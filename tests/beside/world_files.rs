@@ -29,7 +29,7 @@ fn sha(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
 }
 
-fn step(what: &str, op: Op) -> Made {
+pub fn step(what: &str, op: Op) -> Made {
     Made {
         what: what.to_owned(),
         bytes: Vec::new(),

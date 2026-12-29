@@ -9,6 +9,7 @@
 use super::bytes;
 use super::planted::{Plant, Planted};
 use super::reads::{ask, Ans, Read};
+use super::roots;
 use super::rules::TOKEN_TWICE;
 use super::world::{genesis as genesis_of_the_world, Door, Op, Step, NODE_SEED};
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
@@ -296,7 +297,11 @@ impl Side {
 
     /// Do the step here; the answer as a value.
     pub async fn act(&mut self, s: &Step) -> Ans {
-        if let Some(a) = bytes::act(self, &s.op).await {
+        let of_bytes = match bytes::act(self, &s.op).await {
+            None => roots::act(self, &s.op).await,
+            some => some,
+        };
+        if let Some(a) = of_bytes {
             if let Some((_, Some(sha))) = s.op.file() {
                 let plant = self.plant.as_ref();
                 if plant.is_some_and(|p| p.loses(&s.op, &a)) && bytes::lose(self, &sha.0).await {
@@ -353,11 +358,6 @@ impl Side {
                 self.engine().purge_finalize(&n.hex()).await
             )),
             Op::Mark => self.mark(s.n).await,
-            Op::KeepBytes(..)
-            | Op::Manifest(..)
-            | Op::Chunk(..)
-            | Op::Receive { .. }
-            | Op::Cut(_) => unreachable!("done above"),
             Op::Reopen | Op::Kill => {
                 // What a store in memory holds would be gone with it, so there
                 // the engine alone is new: what an engine keeps in memory (the
@@ -372,6 +372,7 @@ impl Side {
                 self.tokens.get_mut().expect("no panic").last = None;
                 Ans::Text(String::new())
             }
+            _ => unreachable!("done above"),
         }
     }
 

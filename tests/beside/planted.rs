@@ -10,6 +10,7 @@
 
 use super::bytes;
 use super::reads::{Ans, Read};
+use super::roots;
 use super::secrets;
 use super::world::Op;
 use ciris_persist::federation::edition2::door::AdmittedRow;
@@ -64,7 +65,14 @@ pub const VALUES: [&str; 8] = [
 ];
 
 /// The steps that bring bytes.
-const BRING: [&str; 4] = ["KeepBytes", "Manifest", "Chunk", "Receive"];
+const BRING: [&str; 6] = [
+    "KeepBytes",
+    "Manifest",
+    "Chunk",
+    "Receive",
+    "BuildBytes",
+    "TreeBytes",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -132,7 +140,9 @@ impl Plant {
             "still-token" => Kind::StillToken,
             "begins-anew" => Kind::BeginsAnew,
             "old-token" => Kind::OldToken,
-            "answer" if secrets::NAMES.contains(&of) => Kind::Answer(of.to_owned()),
+            "answer" if secrets::NAMES.contains(&of) || roots::NAMES.contains(&of) => {
+                Kind::Answer(of.to_owned())
+            }
             "answer" => Kind::Answer(known(&bytes::NAMES)?),
             "lose" => Kind::Lose(known(&BRING)?),
             _ => return Err(format!("no such plant: {s:?}")),
@@ -185,12 +195,10 @@ impl Plant {
             out.push(p.to_owned());
         }
         out.extend(BRING.iter().map(|k| format!("lose:{k}")));
-        out.extend(
-            bytes::NAMES
-                .iter()
-                .chain(&secrets::NAMES)
-                .map(|q| format!("answer:{q}")),
-        );
+        let graph = |q: &&&str| cfg!(feature = "cirisgraph") || !q.starts_with("graph");
+        let reads = [&bytes::NAMES[..], &secrets::NAMES, &roots::NAMES];
+        let reads = reads.into_iter().flatten().filter(graph);
+        out.extend(reads.map(|q| format!("answer:{q}")));
         out
     }
 

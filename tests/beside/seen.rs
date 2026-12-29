@@ -2,6 +2,7 @@
 
 use super::reads::{read, Read};
 use super::rng::Rng;
+use super::world::root::{PROJECT, VERSIONS};
 use super::world::{node_ref, Op, Step};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::door::AdmittedRow;
@@ -142,10 +143,17 @@ pub struct Seen {
     streams: Once<String>,
     /// Key grants: the row, to whom, and `(room, minter, epoch)`.
     grants: Once<(RowId, String, Option<Mint>)>,
-    /// MLS rows: `(room, family, row)`; a Welcome names no room.
+    /// MLS rows: `(room, family, row)`.
     mls: Once<(String, String, RowId)>,
     /// Who wrote them: `(room, author)`.
     mls_by: Once<(String, String)>,
+    /// Rows of builds and of file trees.
+    builds: Once<RowId>,
+    trees: Once<RowId>,
+    /// The accord was invoked.
+    accord: bool,
+    /// Nodes of the graph and their scopes.
+    nodes: Once<(String, String)>,
     marks: Vec<u64>,
 }
 
@@ -173,9 +181,32 @@ impl Seen {
                 .and_then(|s| s.strip_prefix("stream:"));
             self.streams.add(id.expect("a stream").to_owned());
         }
+        let node = |v: &Json, k: &str| {
+            let text = |k: &str| v[k].as_str().expect("a text").to_owned();
+            (text(k), text("scope"))
+        };
+        match &s.op {
+            Op::Node(n, _) => {
+                let n = serde_json::from_str(n).expect("a node");
+                self.nodes.add(node(&n, "node_id"));
+            }
+            Op::Edge(e) => {
+                let e = serde_json::from_str(e).expect("an edge");
+                self.nodes.add(node(&e, "source_node_id"));
+                self.nodes.add(node(&e, "target_node_id"));
+            }
+            Op::Accord(_) => self.accord = true,
+            _ => {}
+        }
         let Some(t) = t else { return };
         let a = &t.a;
         self.rows.add(a.row_id);
+        if a.family.starts_with("provenance:build") {
+            self.builds.add(a.row_id);
+        }
+        if a.family.starts_with("provenance:file") {
+            self.trees.add(a.row_id);
+        }
         if a.family.starts_with("key_grant") {
             let text = |k: &str| Some(a.payload.get_text(k)?.as_text()?.to_owned());
             let epoch = a.payload.get_text("epoch").and_then(Value::as_u64);
@@ -185,7 +216,11 @@ impl Seen {
             self.grants.add((a.row_id, a.sub.clone(), mint));
         }
         if a.family.starts_with("mls:") {
-            let room = t.groups.first().cloned().unwrap_or_default();
+            // A Welcome names no room, but the Commit it is for.
+            let commit = |m: &&(String, String, RowId)| a.names.iter().any(|n| n.row == m.2);
+            let of_commit = self.mls.all.iter().find(commit).map(|m| m.0.clone());
+            let room = t.groups.first().cloned().or(of_commit);
+            let room = room.unwrap_or_default();
             self.mls_by.add((room.clone(), a.iss.clone()));
             self.mls.add((room, a.family.clone(), a.row_id));
         }
@@ -251,6 +286,7 @@ impl Seen {
             }
         }
         self.bytes_touched(rng, op, t, &mut out);
+        self.root_touched(rng, op, &mut out);
         let Some(t) = t else { return out };
         let a = &t.a;
         let id = a.row_id;
@@ -341,6 +377,64 @@ impl Seen {
         costly.truncate(usize::from(rng.chance(50)));
         out.extend(costly);
         out
+    }
+
+    /// The reads of builds, trees, the accord and the graph a step can have
+    /// changed.
+    fn root_touched(&self, rng: &mut Rng, op: &Op, out: &mut Vec<Read>) {
+        let version = VERSIONS[rng.usize(VERSIONS.len())];
+        match op {
+            Op::BuildBytes(row, _) => {
+                out.push(read("build_standing", &[*row], &[], &[]));
+                out.push(read("builds_of", &[], &[PROJECT, version], &[]));
+            }
+            Op::TreeBytes(row, _) => {
+                out.push(read("tree_standing", &[*row], &[], &[]));
+                out.push(read("trees_of", &[], &[PROJECT, version], &[]));
+                out.push(read("tree_cache_bytes", &[], &[], &[]));
+            }
+            Op::Evict(_) => {
+                out.push(read("tree_cache_bytes", &[], &[], &[]));
+                let trees: BTreeSet<_> = self.trees.all.iter().collect();
+                let bytes = self.files.all.iter().filter(|f| trees.contains(&f.0));
+                out.extend(bytes.map(|f| read("blob_len", &[f.1], &[], &[])));
+            }
+            Op::Accord(_) | Op::Reopen | Op::Kill if self.accord => {
+                for name in ["halt_in_force", "halt_latch", "accord_history"] {
+                    out.push(read(name, &[], &[], &[]));
+                }
+            }
+            Op::Node(..) | Op::Edge(_) | Op::Forget(..) => {
+                for (id, scope) in self.nodes.all.iter().rev().take(6) {
+                    out.push(read("graph_node", &[], &[id, scope], &[]));
+                    out.push(read("graph_edges", &[], &[id, scope], &[]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One read of builds, trees, the accord or the graph.
+    fn any_of_root(&self, rng: &mut Rng) -> Option<Read> {
+        let version = VERSIONS[rng.usize(VERSIONS.len())];
+        Some(match rng.below(8) {
+            0 => read("build_standing", &[*self.builds.some(rng)?], &[], &[]),
+            1 => read("tree_standing", &[*self.trees.some(rng)?], &[], &[]),
+            2 => read("builds_of", &[], &[PROJECT, version], &[]),
+            3 => read("trees_of", &[], &[PROJECT, version], &[]),
+            4 if self.accord => read("halt_in_force", &[], &[], &[]),
+            5 if self.accord => read("accord_history", &[], &[], &[]),
+            6 | 7 => {
+                let (id, scope) = self.nodes.some(rng)?;
+                read(
+                    rng.of(&["graph_node", "graph_edges"]),
+                    &[],
+                    &[id, scope],
+                    &[],
+                )
+            }
+            _ => read("tree_cache_bytes", &[], &[], &[]),
+        })
     }
 
     /// The reads of bytes that a step can have changed: those of the files it is
@@ -483,7 +577,7 @@ impl Seen {
         }
         let (room, family, row) = self.mls.some(rng)?;
         if family.contains("welcome") {
-            return Some(self.of_mls("mls_welcome_counts", "", Some(*row)));
+            return Some(self.of_mls("mls_welcome_counts", room, Some(*row)));
         }
         if rng.chance(15) {
             return Some(read("mls_signer_voice", &[], &[self.keys.some(rng)?], &[]));
@@ -546,6 +640,9 @@ impl Seen {
         }
         if rng.chance(20) {
             return self.any_secret(rng);
+        }
+        if rng.chance(15) {
+            return self.any_of_root(rng);
         }
         let kind = 45 + rng.below(19);
         self.any(rng, kind)
@@ -851,6 +948,28 @@ impl Seen {
         out.push(read("owed_files", &[], &[], &[100_000]));
         out.push(read("seals", &[], &[], &[]));
         out.push(read("seal_recipients", &[], &[], &[]));
+        for r in &self.builds.all {
+            out.push(of("build_standing", r));
+        }
+        for r in &self.trees.all {
+            out.push(of("tree_standing", r));
+        }
+        if !self.trees.all.is_empty() {
+            out.push(read("tree_cache_bytes", &[], &[], &[]));
+            for v in VERSIONS {
+                out.push(read("builds_of", &[], &[PROJECT, v], &[]));
+                out.push(read("trees_of", &[], &[PROJECT, v], &[]));
+            }
+        }
+        if self.accord {
+            for name in ["halt_in_force", "halt_latch", "accord_history"] {
+                out.push(read(name, &[], &[], &[]));
+            }
+        }
+        for (id, scope) in &self.nodes.all {
+            out.push(read("graph_node", &[], &[id, scope], &[]));
+            out.push(read("graph_edges", &[], &[id, scope], &[]));
+        }
         let mut mints = BTreeSet::new();
         let mut to = BTreeSet::new();
         for (row, voice, mint) in &self.grants.all {

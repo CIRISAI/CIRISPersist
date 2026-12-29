@@ -125,7 +125,7 @@ pub fn compare(q: Option<&Read>, a: &Ans, b: &Ans) -> Verdict {
 }
 
 /// The kinds of step that can be left out. (`genesis`: a world begins without.)
-const STEPS: [&str; 14] = [
+const STEPS: [&str; 21] = [
     "genesis",
     "Mark",
     "Reopen",
@@ -140,6 +140,13 @@ const STEPS: [&str; 14] = [
     "Chunk",
     "Receive",
     "Cut",
+    "BuildBytes",
+    "TreeBytes",
+    "Evict",
+    "Accord",
+    "Node",
+    "Edge",
+    "Forget",
 ];
 const DOORS: [(&str, Door); 3] = [
     ("Ask", Door::Ask),
@@ -179,10 +186,11 @@ impl LeaveOut {
             if !good {
                 return Err(format!(
                     "{n:?} is nothing to leave out: read:<one of {NAMES:?} or \
-                     {:?} or {:?}>, step:<one of \
+                     {:?}, {:?} or {:?}>, step:<one of \
                      {STEPS:?}>, door:<Ask, Put or Engine>, what:<words>",
                     bytes::NAMES,
-                    super::secrets::NAMES
+                    super::secrets::NAMES,
+                    super::roots::NAMES
                 ));
             }
         }

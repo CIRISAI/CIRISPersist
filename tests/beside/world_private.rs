@@ -10,8 +10,8 @@ use ciris_persist::ask::produce::mls::{
     KEM_XWING_PUBKEY_LEN,
 };
 use ciris_persist::ask::produce::{
-    found_room, further_voice, key_grant, key_record, occurrence, owner_binding, BindingScope,
-    Founder, Founding, GrantAt, GrantAxis, GrantTo, GroupKind, KeyRecord, Occurrence,
+    forward_grant, found_room, further_voice, key_grant, key_record, occurrence, owner_binding,
+    BindingScope, Founder, Founding, GrantAt, GrantAxis, GrantTo, GroupKind, KeyRecord, Occurrence,
     OccurrenceKind, Pen, RoomKeyFacts, RoomVoice, WRAP_ALGORITHMS,
 };
 use ciris_persist::federation::edition2::group_id::derive_group_id;
@@ -271,6 +271,7 @@ impl World {
         let further: Vec<[u8; 32]> = other.iter().map(|o| o.0).collect();
         let members = members.clone();
         let at = self.now();
+        let mut given = Vec::new();
         for m in members {
             if self.rng.chance(15) {
                 continue;
@@ -318,6 +319,59 @@ impl World {
             let st = self.sign(hand, &d);
             self.row(&st, "key_grant", Kind::Other, by, Some(r));
             self.push("a member is given an epoch's key", &st);
+            given.push((m, RowId::of_statement(&st).expect("row id")));
+        }
+        // A member hands it on to a further key of its own.
+        for (m, grant) in given {
+            let a = &self.actors[m];
+            let Some(dev) = a.devices.last().copied() else {
+                continue;
+            };
+            if self.rng.chance(40) {
+                continue;
+            }
+            let own = self.actors[m].pen.clone();
+            let key = self.actors[dev].pen.iss.clone();
+            let list = self.actors[m].list_head;
+            let voice = self.voice_head(r, m);
+            let secret = self.rng.bytes(60);
+            let d = forward_grant(
+                &own,
+                &[],
+                &GrantTo {
+                    voice: &own.iss,
+                    key: &key,
+                    roster: &[list],
+                },
+                &grant,
+                &GrantAxis::Epoch {
+                    community: &group,
+                    minter: &pen.iss,
+                    epoch,
+                },
+                &match &voice {
+                    Some(voice) => GrantAt::PrivateRoom {
+                        kind,
+                        id: &group,
+                        head: ref32(&head),
+                        further_heads: &further,
+                        voice,
+                    },
+                    None => GrantAt::Room {
+                        kind,
+                        id: &group,
+                        head: ref32(&head),
+                        further_heads: &further,
+                    },
+                },
+                WRAP_ALGORITHMS[usize::from(voice.is_some())],
+                &secret,
+                at,
+            );
+            let Ok(d) = d else { continue };
+            let st = self.sign(m, &d);
+            self.row(&st, "key_grant", Kind::Other, m, Some(r));
+            self.push("a key is handed on to a further key", &st);
         }
     }
 
@@ -366,7 +420,7 @@ impl World {
             return;
         }
         let Some(last) = last.filter(|_| what >= 7) else {
-            let (spent, _) = *self.rng.of(&packages);
+            let (spent, owner) = *self.rng.of(&packages);
             // Now and then over the Commit before the last, so two stand.
             let commits = &self.rooms[r].commits;
             let back = usize::from(commits.len() > 1 && self.rng.chance(20));
@@ -395,23 +449,39 @@ impl World {
             self.push("an MLS commit", &st);
             let id = RowId::of_statement(&st).expect("row id");
             self.rooms[r].commits.push(id);
+            // The one who made it welcomes the owner of the package it spends.
+            if self.rng.chance(60) {
+                self.welcome(r, (hand, &pen, voice), owner, id);
+            }
             return;
         };
         let (_, to) = *self.rng.of(&packages);
+        self.welcome(r, (hand, &pen, voice), to, last);
+    }
+
+    /// `pen` welcomes `to` into the group as the Commit `at` leaves it.
+    fn welcome(
+        &mut self,
+        r: usize,
+        (hand, pen, voice): (usize, &Pen, Option<[u8; 32]>),
+        to: usize,
+        at: RowId,
+    ) {
         let member = self.actors[to].pen.iss.clone();
+        let message = self.rng.bytes(80);
         let d = welcome(
-            &pen,
+            pen,
             &WelcomeFacts {
                 member: &member,
                 message: &message,
-                commit: ref32(&last),
+                commit: ref32(&at),
                 voice: said(&voice),
-                asserted_at_ms: at,
+                asserted_at_ms: self.now(),
             },
         );
         let Ok(d) = d else { return };
         let st = self.sign(hand, &d);
-        self.row(&st, "mls:welcome:v1", Kind::Other, by, Some(r));
+        self.row(&st, "mls:welcome:v1", Kind::Other, hand, Some(r));
         self.push("an MLS welcome", &st);
     }
 }

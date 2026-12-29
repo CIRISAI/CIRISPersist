@@ -14,6 +14,8 @@
 mod files;
 #[path = "world_private.rs"]
 mod private;
+#[path = "world_root.rs"]
+pub mod root;
 
 use super::rng::Rng;
 use ciris_crypto::composite::CompositeSigningKey;
@@ -52,6 +54,7 @@ use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
 use files::BigFile;
 use private::said;
+use root::Root;
 use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -118,6 +121,20 @@ pub enum Op {
     },
     /// `Engine::cut_withdrawn_file_chunks`, then `cut_withdrawn_file_blob`.
     Cut(RowId),
+    /// `Engine::put_build_manifest_bytes`, for a build's row.
+    BuildBytes(RowId, Vec<u8>),
+    /// `Engine::put_file_tree_bytes`, for a file tree's row.
+    TreeBytes(RowId, Vec<u8>),
+    /// `Engine::evict_file_tree_cache` down to so many bytes.
+    Evict(u64),
+    /// `halt::put_accord_row`: an invocation of the accord, or a voice on a halt.
+    Accord(Vec<u8>),
+    /// `Engine::agent_graph_put_node`: the node as JSON, the version expected.
+    Node(String, i32),
+    /// `Engine::agent_graph_put_edge`: the edge as JSON.
+    Edge(String),
+    /// `Engine::agent_graph_forget_node`: the node and its scope.
+    Forget(String, String),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
     /// Close the store and open it again (a store in memory stays, and gets a
@@ -151,6 +168,13 @@ impl Op {
             Op::Chunk(..) => "Chunk",
             Op::Receive { .. } => "Receive",
             Op::Cut(_) => "Cut",
+            Op::BuildBytes(..) => "BuildBytes",
+            Op::TreeBytes(..) => "TreeBytes",
+            Op::Evict(_) => "Evict",
+            Op::Accord(_) => "Accord",
+            Op::Node(..) => "Node",
+            Op::Edge(_) => "Edge",
+            Op::Forget(..) => "Forget",
             Op::Mark => "Mark",
             Op::Reopen => "Reopen",
             Op::Kill => "Kill",
@@ -158,12 +182,24 @@ impl Op {
         .to_owned()
     }
 
+    /// The statement a step gives, if it gives one.
+    pub fn statement(&self) -> Option<&[u8]> {
+        match self {
+            Op::Admit { bytes, .. } | Op::Accord(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
     /// For a step about a file's bytes: the file row, and the address of the
     /// bytes it brings.
     pub fn file(&self) -> Option<(RowId, Option<RowId>)> {
         let sha = |b: &[u8]| Some(RowId(Sha256::digest(b).into()));
         Some(match self {
-            Op::KeepBytes(r, b) | Op::Manifest(r, b, _) | Op::Chunk(r, _, b) => (*r, sha(b)),
+            Op::KeepBytes(r, b)
+            | Op::BuildBytes(r, b)
+            | Op::TreeBytes(r, b)
+            | Op::Manifest(r, b, _)
+            | Op::Chunk(r, _, b) => (*r, sha(b)),
             Op::Receive { row, id, .. } => (*row, Some(RowId(*id))),
             Op::Cut(r) => (*r, None),
             _ => return None,
@@ -240,6 +276,13 @@ impl Step {
                 "end": format!("{end:?}"),
             }),
             Op::Cut(r) => json!({ "cut": r.hex() }),
+            Op::BuildBytes(r, b) => json!({ "build": r.hex(), "bytes": hex::encode(b) }),
+            Op::TreeBytes(r, b) => json!({ "tree": r.hex(), "bytes": hex::encode(b) }),
+            Op::Evict(n) => json!({ "evict": n }),
+            Op::Accord(b) => json!({ "accord": hex::encode(b) }),
+            Op::Node(n, v) => json!({ "node": n, "version": v }),
+            Op::Edge(e) => json!({ "edge": e }),
+            Op::Forget(n, s) => json!({ "forget": n, "scope": s }),
         };
         json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
     }
@@ -248,6 +291,7 @@ impl Step {
         let o = &v["op"];
         let row = |k: &str| o[k].as_str().and_then(hex32).map(RowId);
         let bytes = |k: &str| hex::decode(o[k].as_str()?).ok();
+        let words = |k: &str| o[k].as_str().map(str::to_owned);
         let op = if let Some(b) = o["admit"].as_str() {
             Op::Admit {
                 bytes: hex::decode(b).ok()?,
@@ -278,6 +322,20 @@ impl Step {
             Op::Chunk(r, o["seq"].as_u64()?, bytes("bytes")?)
         } else if let Some(r) = row("cut") {
             Op::Cut(r)
+        } else if let Some(r) = row("build") {
+            Op::BuildBytes(r, bytes("bytes")?)
+        } else if let Some(r) = row("tree") {
+            Op::TreeBytes(r, bytes("bytes")?)
+        } else if let Some(n) = o["evict"].as_u64() {
+            Op::Evict(n)
+        } else if let Some(b) = bytes("accord") {
+            Op::Accord(b)
+        } else if let Some(n) = words("node") {
+            Op::Node(n, i32::try_from(o["version"].as_i64()?).ok()?)
+        } else if let Some(e) = words("edge") {
+            Op::Edge(e)
+        } else if let Some(n) = words("forget") {
+            Op::Forget(n, words("scope")?)
         } else if let Some(r) = row("receive") {
             let parts = o["parts"].as_array()?.iter();
             Op::Receive {
@@ -435,6 +493,9 @@ pub struct World {
     ended: BTreeMap<RowId, Vec<[u8; 32]>>,
     /// The files whose bytes are not in their row, newest last.
     big: Vec<BigFile>,
+    root: Root,
+    /// The versions of the graph's nodes, as this book knows them.
+    graph: BTreeMap<(&'static str, u64), i32>,
 }
 
 /// Every second world begins with the test's genesis in both stores.
@@ -513,6 +574,8 @@ impl World {
             refusals: 0,
             ended: BTreeMap::new(),
             big: Vec::new(),
+            root: Root::default(),
+            graph: BTreeMap::new(),
             bundle: begins_with_genesis(seed).then(|| genesis().object_id),
         };
         // Actor 0 is the node both stores belong to.
@@ -599,6 +662,7 @@ impl World {
                 };
             }
             117..=126 => return ("mark".into(), Op::Mark),
+            128..=145 if cfg!(feature = "cirisgraph") => return self.of_graph(),
             127 if self.rng.chance(30) => return ("close and open".into(), Op::Reopen),
             127 if self.rng.chance(40) => return ("kill and open".into(), Op::Kill),
             _ => {}
@@ -995,9 +1059,11 @@ impl World {
             56..=59 => self.make_big_file(),
             60..=63 => self.make_edit(),
             64..=74 => self.make_withdrawal(),
+            75 | 76 if self.bundle.is_some() && self.rng.chance(50) => self.make_of_root(),
             75 | 76 => self.make_own_claim(),
             77..=79 => self.make_grant(),
             80 | 81 => self.make_consent(),
+            82 | 83 if self.bundle.is_some() => self.make_of_root(),
             82 | 83 => self.make_own_claim(),
             84..=86 => self.make_duty(),
             87..=89 if self.bundle.is_some() && self.rng.chance(50) => self.make_purge(),

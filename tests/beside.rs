@@ -2,7 +2,7 @@
 //! every read is compared (CIRISPersist#1389, step 2).
 //!
 //! The stores are given by their addresses, `BESIDE_A` and `BESIDE_B`. By
-//! default A is SQLite in memory and B is SQLite in a file. `{}` in an address
+//! default both are SQLite in a file. `{}` in an address
 //! stands for a new folder of the test's own (`sqlite:///{}/store.db`).
 //!
 //! | test | what it does |
@@ -41,6 +41,8 @@ mod planted;
 mod reads;
 #[path = "beside/rng.rs"]
 mod rng;
+#[path = "beside/roots.rs"]
+mod roots;
 #[path = "beside/rules.rs"]
 mod rules;
 #[path = "beside/run.rs"]
@@ -79,9 +81,17 @@ fn address(name: &str, otherwise: &str) -> Base {
 }
 
 fn setup() -> Setup {
+    let a = address("BESIDE_A", "sqlite:///{}/a.db");
+    let b = address("BESIDE_B", "sqlite:///{}/store.db");
+    let mut leave = std::env::var("BESIDE_LEAVE_OUT").unwrap_or_default();
+    if side::in_memory(&a.0) != side::in_memory(&b.0) {
+        // The fuse of a halt counts from the start of a process, and a store in
+        // memory cannot be killed. So the accord is for two of one sort.
+        leave.push_str(",step:Accord");
+    }
     Setup {
-        a: address("BESIDE_A", "sqlite::memory:"),
-        b: address("BESIDE_B", "sqlite:///{}/store.db"),
+        a,
+        b,
         plant: std::env::var("BESIDE_PLANT")
             .ok()
             .map(|p| Plant::parse(&p).unwrap_or_else(|e| panic!("BESIDE_PLANT: {e}"))),
@@ -89,8 +99,7 @@ fn setup() -> Setup {
         steps: number("BESIDE_STEPS", 600),
         handful: number("BESIDE_HANDFUL", 5),
         all_every: number("BESIDE_ALL_EVERY", 2_500),
-        leave: LeaveOut::parse(&std::env::var("BESIDE_LEAVE_OUT").unwrap_or_default())
-            .unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
+        leave: LeaveOut::parse(&leave).unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
     }
 }
 

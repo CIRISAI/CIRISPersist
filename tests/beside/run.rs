@@ -146,10 +146,7 @@ pub fn run(s: &Setup) -> (Stats, End) {
             *stats.left_out.entry(name).or_default() += 1;
         }
         let Some(step) = step else { continue };
-        let touch = match &step.op {
-            Op::Admit { bytes, .. } => Touch::of(bytes),
-            _ => None,
-        };
+        let touch = step.op.statement().and_then(Touch::of);
         seen.note(&step, touch.as_ref());
         given.push(step.clone());
         let kind = step.what.trim_start_matches("late: ").to_owned();
@@ -324,7 +321,7 @@ impl Case {
                 });
             }
             // The rule about places in the feed goes by the place of each row.
-            if let Op::Admit { bytes, .. } = &s.op {
+            if let Some(bytes) = s.op.statement() {
                 if let Some(t) = Touch::of(bytes) {
                     let q = read("first_held", &[t.a.row_id], &[], &[]);
                     if let Some((_, a, b)) = pair.ask(std::slice::from_ref(&q), &mut stats) {
@@ -375,15 +372,12 @@ fn concerned(f: &Found, steps: &[Step], wide: bool) -> Vec<Step> {
         rows.extend(a[n.min(a.len())..].iter().take(2));
         rows.extend(b[n.min(b.len())..].iter().take(2));
     }
-    if let Op::Admit { bytes, .. } = &f.at.op {
+    if let Some(bytes) = f.at.op.statement() {
         rows.extend(Touch::of(bytes).map(|t| t.a.row_id));
     }
     let touches: Vec<Option<Touch>> = steps
         .iter()
-        .map(|s| match &s.op {
-            Op::Admit { bytes, .. } => Touch::of(bytes),
-            _ => None,
-        })
+        .map(|s| s.op.statement().and_then(Touch::of))
         .collect();
     loop {
         let before = rows.len();

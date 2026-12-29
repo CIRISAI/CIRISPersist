@@ -6,6 +6,7 @@
 //! What is NOT compared as it stands, and why, is in [`HIDDEN`].
 
 use super::bytes;
+use super::roots;
 use super::secrets;
 use super::side::Side;
 use ciris_persist::ask::seats::{self, Reader};
@@ -25,7 +26,7 @@ use std::time::Duration;
 
 /// The fields left out of a comparison, each with its reason. The lead of the
 /// work decides whether one stays here.
-pub const HIDDEN: [(&str, &str); 3] = [
+pub const HIDDEN: [(&str, &str); 4] = [
     (
         "Generation::token",
         "16 random bytes of the store. Compared instead, within one open: whether it \
@@ -43,6 +44,11 @@ pub const HIDDEN: [(&str, &str); 3] = [
         "BlobStorage::blob_first_seen_ms",
         "SQLite takes this instant from the system's clock, the new store from the \
          host's, which the test sets. Compared instead: whether there is one.",
+    ),
+    (
+        "the order of a graph node's edges of one instant",
+        "SQLite leaves it open; the new store puts the lower id first. Compared \
+         instead: the edges, and the order of the instants.",
     ),
 ];
 
@@ -152,6 +158,7 @@ impl Ans {
             Ans::Text(s) if s.contains(ENVELOPE) => Some(1),
             _ if name.starts_with("seal") && self.says() => Some(1),
             _ if name == "blob_first_seen" => Some(2),
+            _ if name == "graph_edges" && self.says() => Some(3),
             _ => None,
         }
     }
@@ -262,8 +269,8 @@ impl Read {
 
 /// A read's name, if there is one of that name.
 pub fn known(name: &str) -> Option<&'static str> {
-    let all = NAMES.iter().chain(&bytes::NAMES).chain(&secrets::NAMES);
-    all.copied().find(|n| *n == name)
+    let all = [&NAMES[..], &bytes::NAMES, &secrets::NAMES, &roots::NAMES];
+    all.into_iter().flatten().copied().find(|n| *n == name)
 }
 
 pub fn read(name: &'static str, r: &[RowId], k: &[&str], n: &[u64]) -> Read {
@@ -436,6 +443,9 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
     }
     if secrets::NAMES.contains(&q.name) {
         return secrets::ask(side, q).await;
+    }
+    if roots::NAMES.contains(&q.name) {
+        return roots::ask(side, q, now_ms).await;
     }
     let d = side.dir();
     let r0 = || q.r[0];
