@@ -130,7 +130,6 @@ fn a_fault_while_the_index_breaks_and_is_made_again() {
 /// The index breaks again and again, or the disk is full, so it is given up. A caller has places from before a tidying and reads them. The
 /// statements are whole: the store may say that it cannot look them up without its index, but not that they are damaged.
 #[test]
-#[ignore = "fails on f78a9b2f, as the words of `Store::read` say: without an index a place from before a tidying reads \"damaged\""]
 fn a_whole_statement_is_not_called_damaged_because_the_index_is_gone() {
     let set = Settings { index_cache: Some(0), ..settings() };
     let files = SimFiles::new();
