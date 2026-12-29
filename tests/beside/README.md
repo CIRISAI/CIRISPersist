@@ -131,7 +131,8 @@ have been told: the answer names the loss or the damage itself, or the store's n
 that moment under the store's own function, with the way it errs; for a reading above the store, under some function that it
 asked. News of another function, or news from before, are not enough: then the test fails. (A damaged record is told once, by the name of its
 kind, when it is first met; the reads for which that is enough are listed, each looked at: `TOLD_ONCE`.) It prints how each unequal answer
-was told, by read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400).
+was told, by read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400). With `BESIDE_LOSE=index` only
+the index goes, which is a cache, and no fact is spoilt.
 
 **A row that waits.** After a loss a person's word to keep an own copy may be gone, so the cut of a withdrawn row waits
 (`Engine::words_to_ask`). Every key asks for each such row, at the gate and at `statement_for_peer`, before side B is told

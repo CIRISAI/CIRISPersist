@@ -186,14 +186,11 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
 /// A damaged record is told once, when it is first met, with its key; the answers
 /// after that do not count it again. These were looked at one by one: the read,
 /// and the kind of record whose damage it shows.
-const TOLD_ONCE: [(&str, &str); 11] = [
+const TOLD_ONCE: [(&str, &str); 9] = [
     // Served with the receipts it came with; those merged in later are damaged.
     ("statement", "damaged RECEIPTS"),
     ("voices", "damaged RECEIPTS"),
     ("about", "damaged RECEIPTS"),
-    // The record of a key cannot be read, so its row does not present.
-    ("load_row", "damaged KEYS"),
-    ("person_directory", "damaged KEYS"),
     // A list where a missing entry only holds something back passes over a
     // damaged one (`or_passed_over` in the store). See `only_lacks`.
     ("dag_chunks", "damaged DAG_CHUNK"),
@@ -281,6 +278,11 @@ fn spoil(url: &str, rng: &mut Rng) {
             name.starts_with("own-0")
         })
         .collect();
+    if std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "index") {
+        // The index alone, which is a cache: nothing may change by it.
+        std::fs::remove_file(folder.join("index")).expect("the index goes");
+        return;
+    }
     facts.sort();
     let file = &facts[0];
     let mut bytes = std::fs::read(file).expect("the facts");
