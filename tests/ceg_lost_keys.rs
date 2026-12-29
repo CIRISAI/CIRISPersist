@@ -243,10 +243,11 @@ async fn the_state_of_rooms_is_refused_and_not_empty() {
         assert!(opened.is_ok(), "the hardware's key is the same again");
         return;
     }
-    let why = opened.err().expect("refused").to_string();
-    println!("a host gets: {why}");
+    // the second says that a store of v49 may be meant and that no hardware is there to try it. The news says what it is
+    use ciris_persist::encrypted_kv::KVError::{HardwareCustodyUnavailable, WrongPassphrase};
+    let why = opened.err().expect("refused");
     assert!(
-        why.contains("passphrase") || why.contains("custody"),
+        matches!(why, WrongPassphrase | HardwareCustodyUnavailable(_)),
         "{why}"
     );
     assert!(

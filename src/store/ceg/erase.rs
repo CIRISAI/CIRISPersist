@@ -963,6 +963,8 @@ impl CegBackend {
             let header = read(s.store, PURGE_NOTICES, &id)?;
             if header.is_none() && !s.store.absence().sure() {
                 if open.words.may_be_lost(&s, &id)? {
+                    // the host is told that a cut waits; the error is this part's own
+                    _ = s.store.absence().may_delete::<Error>("purge_execution");
                     return refused(WORD_MAY_BE_LOST);
                 }
                 s.store.absence().may_lack("purge_execution");

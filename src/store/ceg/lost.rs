@@ -168,7 +168,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it counts what there is on the disk", &[
         "storage_summary", "storage_summary_with_table_bytes", "store_space",
     ]),
-    ("it looks for what was lost", &["purges_to_look_at"]),
+    ("it looks for what was lost", &["erased_bytes_left", "purges_to_look_at"]),
     ("it writes, and what it calls takes the lock", &[
         "purge_put_execution", "put_transport_destination", "record_hard_case", "store_planned_blob", "store_planned_dag",
     ]),

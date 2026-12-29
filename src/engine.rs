@@ -1467,6 +1467,37 @@ impl Engine {
         }
     }
 
+    /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
+    /// among them. [`Self::own_copy_answer`] ends it. [`Self::own_copies_waiting`] is an error as a whole while one waits.
+    /// Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn words_to_ask(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::WordToAsk>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.words_to_ask().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **Bytes that were to be erased and are still in a file**, because the record that said whose they are was lost. Nobody is
+    /// given them. Each has its remedy. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn erased_bytes_left(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::ErasedBytes>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.erased_bytes_left().await,
+            _ => Ok(vec![]),
+        }
+    }
+
     /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
     /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
     /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
