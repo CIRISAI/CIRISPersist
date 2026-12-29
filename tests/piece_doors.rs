@@ -24,11 +24,31 @@ use ciris_persist::engine::piece_doors::{Begun, BlobReceiver, NotKept, Received,
 use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::blobs::{ChunkManifest, ChunkRef, CHUNK_MANIFEST_VERSION_STREAM};
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
 use ciris_persist::federation::types::cohort_scope::CryptoTier;
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
 use ciris_persist::Engine;
 use erase_scene::*;
 use sha2::Digest as _;
+
+/// `$x` with `$b` the backend of the engine `$e`, on SQLite or on the CEG store.
+macro_rules! on_store {
+    ($e:expr, $b:ident => $x:expr) => {
+        match $e.backend() {
+            BackendDispatch::Sqlite(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+            #[allow(unreachable_patterns)]
+            _ => panic!("neither SQLite nor the CEG store"),
+        }
+    };
+}
 
 fn sha(b: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(b).into()
@@ -204,25 +224,6 @@ impl Scene {
 
 fn stream(n: u8) -> String {
     format!("file-{}", hex::encode([n; 32]))
-}
-
-/// `$x` with `$b` the backend of the engine `$e`, on SQLite or on the CEG store.
-macro_rules! on_store {
-    ($e:expr, $b:ident => $x:expr) => {
-        match $e.backend() {
-            BackendDispatch::Sqlite(b) => {
-                let $b = b.as_ref();
-                $x
-            }
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
-                let $b = b.as_ref();
-                $x
-            }
-            #[allow(unreachable_patterns)]
-            _ => panic!("neither SQLite nor the CEG store"),
-        }
-    };
 }
 
 /// How much a store keeps for bytes. On SQLite: how many rows each table has that a byte door writes. On the CEG store the
@@ -741,7 +742,7 @@ async fn two_lengths(dsn: String) {
     assert!(!got.held());
 }
 
-/// `finish` asks everything again: a row withdrawn while the bytes came
+/// `finish` asks again what can change: a row withdrawn while the bytes came
 /// keeps nothing.
 async fn withdrawn_on_the_way(dsn: String) {
     let sc = scene(&dsn).await;
@@ -783,6 +784,288 @@ async fn withdrawn_on_the_way(dsn: String) {
         e.has_blobs(&[sha(blob), sha(&bytes)]).await.unwrap(),
         [false, false]
     );
+}
+
+/// What a takedown writes first: a tombstone that names the blob.
+async fn tombstone(e: &Engine, n: u8, blob: &[u8; 32]) {
+    let now = chrono::Utc::now();
+    let notice_id = hex::encode([n; 32]);
+    let header = PurgeExecution {
+        notice_id: notice_id.clone(),
+        selection_digest: hex::encode([n; 32]),
+        claimant_key_id: "claimant".into(),
+        legal_basis: "a basis".into(),
+        record_count: 1,
+        notice_jcs: String::new(),
+        cosignatures_json: "[]".into(),
+        executed_by: "node".into(),
+        origin: "local".into(),
+        executed_at: now,
+        admitted_at: now,
+        finalized_at: None,
+    };
+    let record = PurgeTombstone {
+        notice_id,
+        ordinal: 0,
+        plane: PurgePlane::Blob,
+        record_ref: hex::encode(blob),
+        derived_from: None,
+    };
+    let put = e.federation_directory();
+    put.purge_put_execution(&header, &[record])
+        .await
+        .expect("the tombstone");
+}
+
+/// **What can change between `begin_blob` and `finish`.** The receiver keeps
+/// the positions and nothing else, so each of these is heard at `finish`, the
+/// old way's answer in the same state is the same, and nothing is held.
+async fn changed_on_the_way(dsn: String) {
+    let sc = scene(&dsn).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let bytes = b"CHANGED-ON-THE-WAY ".repeat(3_000);
+    let mark = b"CHANGED-ON-THE-WAY ".to_vec();
+    for (n, what) in [(1u8, "a takedown"), (2, "no manifest"), (3, "no row")] {
+        let c = sc
+            .chunked(n, &[&[n][..], &bytes].concat(), 20_000, false)
+            .await;
+        sc.hold_manifest(&c).await;
+        let (row, blob) = (&c.file.row, &c.plan.chunks[0]);
+        let before = counts(e).await;
+        let mut r = begin(e, row, blob).await;
+        send(&mut r, std::slice::from_ref(blob)).await;
+        for x in [e, w] {
+            let dir = x.federation_directory();
+            match n {
+                // The chunk itself is taken down.
+                1 => tombstone(x, n, &sha(blob)).await,
+                // The manifest is, and its bytes are deleted.
+                2 => {
+                    tombstone(x, n, &c.plan.manifest_sha256).await;
+                    assert!(
+                        on_store!(x, b => b.delete_blob(&c.plan.manifest_sha256).await).unwrap()
+                    );
+                }
+                // The file row is purged.
+                _ => {
+                    tombstone(x, n, &[n; 32]).await;
+                    let (record, notice) = (hex::encode([n; 32]), hex::encode([n; 32]));
+                    let gone =
+                        dir.purge_drop_tombstoned_row(&row.0, "blob", &record, &notice, None);
+                    assert_eq!(gone.await.expect("dropped"), 1);
+                }
+            }
+        }
+        let after = counts(e).await;
+        let got = r.finish().await;
+        match n {
+            1 => {
+                let old = old_way(w, row, blob).await.unwrap_err();
+                assert_eq!(got.unwrap_err().to_string(), old.to_string(), "{what}");
+            }
+            _ => {
+                let no = [NotKept::NoManifest, NotKept::NoFileRow][usize::from(n) - 2];
+                assert_eq!(got.unwrap(), Received::NotKept(no), "{what}");
+                let old = old_way(w, row, blob).await.unwrap();
+                assert_eq!(old, Received::NotKept(no), "{what}");
+            }
+        }
+        assert_eq!(e.has_blobs(&[sha(blob)]).await.unwrap(), [false], "{what}");
+        assert_eq!(counts(e).await, after, "{what}: finish kept something");
+        if n != 2 {
+            assert_eq!(after, before, "{what}");
+        }
+        if let Some(dir) = folder(&dsn) {
+            assert_eq!(
+                found_on_disk(&dir, std::slice::from_ref(&mark)),
+                vec![],
+                "{what}"
+            );
+        }
+    }
+
+    // A withdrawal that cuts nothing yet, on a node whose device keys were
+    // never told: the manifest is still there, and still nothing is taken.
+    let n = person(0x61, &dsn.replace("node.db", "untold.db")).await;
+    let c = sc.chunked(9, &bytes, 20_000, false).await;
+    for st in [&sc.author.record, &sc.founding, &c.file.statement] {
+        n.engine.put_edition2_statement(st, None).await.unwrap();
+    }
+    let (row, blob) = (&c.file.row, &c.plan.chunks[0]);
+    n.engine
+        .put_file_manifest(row, &c.plan.manifest, &c.sth)
+        .await
+        .unwrap();
+    let mut r = begin(&n.engine, row, blob).await;
+    send(&mut r, std::slice::from_ref(blob)).await;
+    let gone = withdraw_chat(&sc.author, &c.file.statement, &sc.head).await;
+    n.engine.put_edition2_statement(&gone, None).await.unwrap();
+    assert!(n.engine.file_manifest(row).await.unwrap().is_some());
+    assert_eq!(
+        r.finish().await.unwrap(),
+        Received::NotKept(NotKept::Withdrawn)
+    );
+    assert_eq!(n.engine.has_blobs(&[sha(blob)]).await.unwrap(), [false]);
+}
+
+/// A chunk that came by another way meanwhile, at one of its two positions and
+/// then at both: `finish` says of each position what is so.
+async fn came_by_another_way(dsn: String) {
+    let sc = scene(&dsn).await;
+    let e = &sc.node.engine;
+    let half = Rng(21).bytes(20_000);
+    let mut bytes = half.repeat(2);
+    bytes.extend_from_slice(b"the tail");
+    let c = sc.chunked(1, &bytes, 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    let row = &c.file.row;
+    let stored = ChunkOutcome::Stored(sha(&half));
+    let held = ChunkOutcome::AlreadyHeld(sha(&half));
+    let mut two = [begin(e, row, &half).await, begin(e, row, &half).await];
+    for r in &mut two {
+        send(r, std::slice::from_ref(&half)).await;
+    }
+    let [one, two] = two;
+    e.put_file_chunk(row, 1, &half).await.unwrap();
+    assert_eq!(
+        one.finish().await.unwrap(),
+        Received::Chunk(vec![(0, stored), (1, held.clone())])
+    );
+    assert_eq!(
+        two.finish().await.unwrap(),
+        Received::Chunk(vec![(0, held.clone()), (1, held)])
+    );
+    assert!(e.file_chunk(row, 0).await.unwrap().is_some());
+}
+
+/// **Why `finish` may keep the positions `begin_blob` read.** A stream has one
+/// chunk list for good: another manifest is refused while the first is held,
+/// and also after the first was deleted. The first one is taken again.
+async fn one_list_for_good(dsn: String) {
+    let sc = scene(&dsn).await;
+    let e = &sc.node.engine;
+    let bytes = Rng(22).bytes(50_000);
+    let c = sc.chunked(1, &bytes, 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    let row = &c.file.row;
+    // The same stream and size, cut otherwise, with the author's own head.
+    let other = sc.chunked(1, &bytes, 25_000, false).await;
+    let another = || e.put_file_manifest(row, &other.plan.manifest, &other.sth);
+    let conflict = ManifestOutcome::Conflict(c.plan.manifest_sha256);
+    assert_eq!(another().await.unwrap(), conflict);
+    let blob = &c.plan.chunks[2];
+    let mut r = begin(e, row, blob).await;
+    send(&mut r, std::slice::from_ref(blob)).await;
+    assert!(on_store!(e, b => b.delete_blob(&c.plan.manifest_sha256).await).unwrap());
+    assert_eq!(another().await.unwrap(), conflict, "after a delete too");
+    assert_eq!(
+        e.put_file_manifest(row, &c.plan.manifest, &c.sth)
+            .await
+            .unwrap(),
+        ManifestOutcome::Stored(c.plan.manifest_sha256)
+    );
+    assert_eq!(
+        r.finish().await.unwrap(),
+        Received::Chunk(vec![(2, ChunkOutcome::Stored(sha(blob)))])
+    );
+}
+
+#[cfg(not(feature = "ceg-under-test"))]
+/// Every SQL statement that runs on a store in memory, by its text.
+static RAN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(not(feature = "ceg-under-test"))]
+unsafe extern "C" fn ran(
+    _: u32,
+    _: *mut std::ffi::c_void,
+    statement: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+) -> i32 {
+    // SAFETY: SQLite gives a prepared statement here, whose text outlives the
+    // call.
+    let sql = rusqlite::ffi::sqlite3_sql(statement.cast());
+    if !sql.is_null() {
+        let sql = std::ffi::CStr::from_ptr(sql).to_string_lossy();
+        RAN.lock().unwrap().push(sql.into_owned());
+    }
+    0
+}
+
+#[cfg(not(feature = "ceg-under-test"))]
+/// The SQL that ran since the last call, sorted.
+fn sql_since() -> Vec<String> {
+    let mut sql = std::mem::take(&mut *RAN.lock().unwrap());
+    sql.sort();
+    sql
+}
+
+/// **What a chunk costs.** Counted, not timed: `finish` asks the store what
+/// `put_file_chunk` asks it and nothing more, so it does not read the chunk
+/// list a second time; and `begin_blob` asks no more than one read of the list
+/// does. So a chunk in steps costs no more than the way it was taken before:
+/// read the list, put the chunk.
+///
+/// It counts SQL, so it is of SQLite alone; the door is the same code on both.
+/// Only this store is watched. But the rows kept in memory are the whole
+/// process's, and other stores push them out: so it runs alone ([`ALONE`]).
+#[cfg(not(feature = "ceg-under-test"))]
+#[test]
+fn a_chunk_costs_no_more_than_before() {
+    let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    spawned(false, |dsn| async move {
+        let sc = scene(&dsn).await;
+        let c = sc.chunked(1, &Rng(23).bytes(90_000), 10_000, true).await;
+        sc.hold_manifest(&c).await;
+        let (e, row, chunks) = (&sc.node.engine, &c.file.row, &c.plan.chunks);
+        #[allow(irrefutable_let_patterns)]
+        let BackendDispatch::Sqlite(b) = e.backend() else {
+            panic!("this counts SQL")
+        };
+        b.read(|conn| {
+            // SAFETY: the connection lives as long as the store, and `ran`
+            // takes no context.
+            let done = unsafe {
+                rusqlite::ffi::sqlite3_trace_v2(
+                    conn.handle(),
+                    rusqlite::ffi::SQLITE_TRACE_STMT,
+                    Some(ran),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(done, rusqlite::ffi::SQLITE_OK);
+        })
+        .await;
+        let is_list = |sql: &&String| sql.contains("federation_dag_chunks");
+        // The first chunk makes the stream's row, the second is like the rest.
+        for chunk in &chunks[..2] {
+            assert!(old_way(e, row, chunk).await.unwrap().held());
+        }
+        sql_since();
+        let _ = e.file_chunks(row, 0, 1 << 20).await.unwrap();
+        let list = sql_since();
+        assert_eq!(list.iter().filter(is_list).count(), 1, "the list is seen");
+        let _ = e.put_file_chunk(row, 2, &chunks[2]).await.unwrap();
+        let put = sql_since();
+        assert_eq!(put.iter().filter(is_list).count(), 1);
+
+        for chunk in &chunks[3..6] {
+            let mut r = begin(e, row, chunk).await;
+            let begun = sql_since();
+            assert_eq!(begun.iter().filter(is_list).count(), 1);
+            assert!(
+                begun.len() <= list.len(),
+                "begin asks {} times, the list is read with {}",
+                begun.len(),
+                list.len()
+            );
+            send(&mut r, &steps(1, chunk, &mut Rng(1))).await;
+            assert!(sql_since().is_empty(), "a write asks nothing");
+            assert!(r.finish().await.unwrap().held());
+            let done = sql_since();
+            assert_eq!(done.len(), put.len(), "finish asks more than the put");
+            assert!(done == put, "finish asks something else than the put");
+        }
+    });
 }
 
 /// Two receivers for one blob: a stalled one and one that lies keep nobody
@@ -1018,9 +1301,22 @@ async fn small_doors(dsn: String) {
     assert_eq!(both(Some(Default::default())).await, (Some(false), false));
 }
 
+/// Held shared by every test, and alone by the one that counts.
+static ALONE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// [`spawned`], beside the other tests.
+fn run<F, Fut>(on_disk: bool, f: F)
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let _beside = ALONE.read().unwrap_or_else(|e| e.into_inner());
+    spawned(on_disk, f);
+}
+
 /// Run a test body on a big stack, as `chunked_files` does. `on_disk`: the
 /// store of the node under test is a file.
-fn run<F, Fut>(on_disk: bool, f: F)
+fn spawned<F, Fut>(on_disk: bool, f: F)
 where
     F: FnOnce(String) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -1064,6 +1360,9 @@ both!(
     here_already,
     two_lengths,
     withdrawn_on_the_way,
+    changed_on_the_way,
+    came_by_another_way,
+    one_list_for_good,
     two_receivers,
     ranges,
     a_clear_manifest,
