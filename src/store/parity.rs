@@ -194,8 +194,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_family_widening", Class::Plumbing),
     // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
     ("put_identity_occurrence_planned", Class::Plan),
-    // The occurrence plans' shared body (same-file helper): the device-class and encryption-key gates, the hash, the encodings, the projected route.
-    ("plan_occurrence", Class::Delegates),
     // The occurrence executor (storage only; compared across backends as the `OccurrenceStore` trait).
     ("store_planned_occurrence", Class::Plumbing),
     ("index_occurrence_row", Class::Plumbing),
@@ -347,13 +345,10 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
     ("list_key_plane_wire_hashes_planned", Class::Plan),
-    ("held_owner", Class::Plan),
     // `held_owner`'s reads (Plumbing: a held-state lookup that fails only on
     // the store's terms) and its axis decode (`sha_of`, Gate: a malformed
     // hex digest on the caller's axis is refused).
     ("blob_provenance", Class::Plumbing),
-    ("stream_key_state", Class::Plumbing),
-    ("sha_of", Class::Gate),
     // The key-grant projection itself (same-file helper of
     // `project_if_key_grant_row`).
     ("project_key_grant_row", Class::Delegates),
@@ -1186,7 +1181,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v61 (CIRISPersist#1122) — the occurrence write projects its route
     // through one shared step, which skips an agent's and otherwise runs the
     // local route door (its gates).
-    ("project_occurrence_route", Class::Delegates),
     ("query", Class::Plumbing),
     ("query_map", Class::Plumbing),
     ("query_one", Class::Plumbing),
@@ -1489,7 +1483,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 15] = [
+    const TRAITS: [(&str, &str); 14] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1497,8 +1491,6 @@ mod tests {
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
         ("FamilyStore", "src/federation/family_admit.rs"),
-        // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        ("OccurrenceStore", "src/federation/occurrence_admit.rs"),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         ("TransportStore", "src/federation/transport_admit.rs"),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the byte writes.
@@ -1530,7 +1522,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 54] = [
+    const SHARED_PLANS: [(&str, &str); 53] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1659,7 +1651,6 @@ mod tests {
             "list_key_plane_wire_hashes_planned",
         ),
         ("src/federation/key_grant.rs", "project_if_key_grant_row"),
-        ("src/federation/key_grant.rs", "held_owner"),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         ("src/federation/key_plane.rs", "key_record_write_planned"),
         (

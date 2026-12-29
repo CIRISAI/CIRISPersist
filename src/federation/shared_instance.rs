@@ -61,12 +61,3 @@ pub struct SharedInstanceLease {
     /// were paused and we must demote to client.
     pub lease_version: i64,
 }
-
-/// The instant before which a `last_heartbeat_at` counts as stale. The
-/// caller computes this client-side (= `now - stale_after`) and passes it
-/// to the backend so the new row's timestamps and the staleness
-/// comparison share one clock — no server/client clock-skew in the race.
-#[must_use]
-pub fn staleness_threshold(now: DateTime<Utc>, stale_after: Duration) -> DateTime<Utc> {
-    now - chrono::Duration::from_std(stale_after).unwrap_or_else(|_| chrono::Duration::seconds(30))
-}

@@ -76,8 +76,8 @@ pub(crate) mod family_admit;
 /// per-backend `GroupSupersedeStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod group_supersede_admit;
-/// v61 (CIRISPersist#934, S4b) — the identity-occurrence writes, decided
-/// once, with the per-backend `OccurrenceStore` executor.
+/// v61 (CIRISPersist#934, S4b) — what an identity-occurrence write hands a
+/// backend.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod occurrence_admit;
 /// v61 (CIRISPersist#934, S4b) — the transport-destination writes, decided
@@ -667,20 +667,6 @@ pub use types::{
     FamilyMembershipWidening, ServedFamilyMembershipWidening, SignedFamilyMembershipWidening,
 };
 pub use types::{GroupSupersedeProof, RosterCosignature, RosterEventSigner};
-
-/// v52.0.0 (CIRISPersist#930) — the ONE order every backend returns the
-/// occurrence history in: `(asserted_at, identity_key_id, attesting_key_id)`
-/// ascending, a trusted-local row (`None`) first among equals. Sorted on the
-/// parsed instant, never on a stored text spelling.
-pub fn sort_occurrence_history(rows: &mut [OccurrenceAssertion]) {
-    rows.sort_by(|a, b| {
-        (a.asserted_at, &a.identity_key_id, &a.attesting_key_id).cmp(&(
-            b.asserted_at,
-            &b.identity_key_id,
-            &b.attesting_key_id,
-        ))
-    });
-}
 
 /// v49.0.0 (CIRISPersist#908) — substantive: every signer is known to the room
 /// and the room's `consensus_protocol` is not met by them.

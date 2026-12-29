@@ -49,17 +49,6 @@ use super::{Error, FederationDirectory};
 /// recovery ceremony) does not.
 pub const DESCENDING_RULES: &[u8] = &[1, 2, 3, 4];
 
-/// [`DESCENDING_RULES`] as a SQL list (`1, 2, 3, 4`), for the delete
-/// doors' twin of the lift (`steward_purge::withdrawal_descent_sql`).
-#[must_use]
-pub fn descending_rules_sql() -> String {
-    DESCENDING_RULES
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// What [`descend`] did with one withdrawal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Descent {

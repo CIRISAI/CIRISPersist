@@ -570,8 +570,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_family_signature", ConnClass::Write),
     ("store_planned_family_revocation", ConnClass::Write),
     ("store_planned_family_widening", ConnClass::Write),
-    // v61 (CIRISPersist#934, S4b) — the identity-occurrence executor.
-    ("store_planned_occurrence", ConnClass::Write),
     // v62.0.0 (wave O1) — the edition-2 bind: the door's transaction, and
     // the tx-level helper C1's genesis import calls inside its own.
     ("sqlite_store_edition2_occurrence", ConnClass::HelperWrite),
@@ -719,13 +717,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v46.0.0 (#876) — the derivation input is a plain SELECT on the reader
     // path; the repair is a single guarded UPDATE on the writer's.
     ("community_dek_minters_granting", ConnClass::Read),
-    // #1271 — `rebind_stranded_blob_epochs` no longer touches a
-    // connection: it runs the shared author-checked repair
-    // (`epoch_minter::rebind_stranded_for_authors`), which lists the
-    // stranded rows (a plain SELECT on the reader path) and re-points each
-    // with one guarded compare-and-set UPDATE on the writer's.
-    ("list_stranded_blob_epochs", ConnClass::Read),
-    ("rebind_blob_epoch_minter_cas", ConnClass::Write),
     // v46.3.0 (#884) — the content-axis half of `minter_of_blob` is one
     // SELECT on the reader path (the community half delegates to
     // `community_dek_blob_epoch`, itself Read).
@@ -804,8 +795,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("replace_at_rest_grant", ConnClass::Write),
     ("stamp_at_rest_grant", ConnClass::Write),
     ("put_at_rest_grants", ConnClass::Write),
-    // v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168).
-    ("stream_key_state", ConnClass::Read),
     // v52.0.0 (#957) — the chunk floor's ONE body, batched: ONE write
     // transaction for a run of chunks. `put_blob_chunk_floor` is its batch of
     // one and touches no connection; `put_blob_chunk_with_scope`,

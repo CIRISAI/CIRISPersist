@@ -68,23 +68,6 @@ pub async fn check_route_key_not_agent<F: FederationDirectory + ?Sized>(
     Ok(())
 }
 
-/// The route an occurrence's transport binding projects, written through the
-/// unsigned local door, unless the occurrence key is an agent's: an agent is
-/// reached through its node's binding, so its occurrence projects no route.
-/// The one projection step every backend's occurrence write takes.
-///
-/// # Errors
-/// A directory read or the put's own error.
-pub async fn project_occurrence_route<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    route: &TransportDestination,
-) -> Result<(), Error> {
-    if is_agent_key(dir, &route.occurrence_key_id).await? {
-        return Ok(());
-    }
-    dir.put_transport_destination(route).await
-}
-
 /// Each key's single owner, read once per fold. `owner_of` costs two
 /// attestation queries, and a destination anyone can mint may carry thousands
 /// of keys, so a fold pays for distinct keys and never for pairs.

@@ -1057,33 +1057,6 @@ pub fn stream_abandoned_refusal(stream_id: &str) -> BlobError {
     ))
 }
 
-/// v52.0.0 (#954) — the one mapping from a backend's `record_manifest_child`
-/// outcome to its answer (`None` = recorded), so both dialects refuse with
-/// the same text.
-#[doc(hidden)]
-pub fn manifest_child_record_outcome(
-    root_sha256: &[u8; 32],
-    index: u64,
-    child_sha256: &[u8; 32],
-    refusal: Option<(&str, Option<Vec<u8>>)>,
-) -> Result<(), BlobError> {
-    match refusal {
-        None => Ok(()),
-        Some(("root", _)) => Err(BlobError::NotHeld {
-            sha256_hex: hex::encode(root_sha256),
-        }),
-        Some(("child", _)) => Err(BlobError::NotHeld {
-            sha256_hex: hex::encode(child_sha256),
-        }),
-        Some((_, other)) => Err(BlobError::InvalidArgument(format!(
-            "manifest {} child {index} is already recorded as {}, not {}",
-            hex::encode(root_sha256),
-            other.map(hex::encode).unwrap_or_default(),
-            hex::encode(child_sha256)
-        ))),
-    }
-}
-
 /// v52.0.0 (#954) — what `BlobStorage::abandon_stream_floor` did.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AbandonFloorReport {
@@ -1287,7 +1260,7 @@ impl std::fmt::Display for ChunkKeyRef {
     }
 }
 
-/// v53.0.0 (CIRISPersist#969) — what [`BlobStorage::stream_key_state`]
+/// v53.0.0 (CIRISPersist#969) — what `BlobStorage::stream_key_state`
 /// reads in one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StreamKeyState {
@@ -1642,12 +1615,6 @@ pub trait BlobStorage: Send + Sync {
 
     // ── v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168) ─────────
 
-    /// The stream's key state in one snapshot — see [`StreamKeyState`].
-    fn stream_key_state(
-        &self,
-        stream_id: &str,
-    ) -> impl Future<Output = Result<StreamKeyState, BlobError>> + Send;
-
     /// #832 (§12.4) — the row HEAD a read door dispatches on:
     /// `(storage_kind, crypto_tier, cohort_scope, size_bytes)`, or `None`
     /// if absent. Columns only; nothing sniffs bytes (I2).
@@ -1963,44 +1930,6 @@ pub trait BlobStorage: Send + Sync {
         viewer_key_id: &str,
     ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
 
-    /// CIRISPersist#1271 (`FSD/EPOCH_MINTER.md` §3) — **the
-    /// stranded rows, with their authors**: every
-    /// `federation_community_blob_epoch` row at `(community_key_id, epoch)`
-    /// whose recorded minter holds no DEK state and no member grant at that
-    /// community and epoch, as `(at_rest_sha256, recorded_minter_key_id,
-    /// author_key_id)`. The author is `federation_blobs.author_key_id`
-    /// (`None` when unrecorded). Ordered by `at_rest_sha256`.
-    ///
-    /// The input of the author-checked repair: the stranded predicate is SQL
-    /// here, the "acts for the author" predicate is the self-collective fold
-    /// in Rust, and the rebind is
-    /// [`rebind_blob_epoch_minter_cas`](Self::rebind_blob_epoch_minter_cas).
-    fn list_stranded_blob_epochs(
-        &self,
-        community_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Vec<StrandedBlobEpoch>, BlobError>> + Send;
-
-    /// CIRISPersist#1271 — **re-point one binding, compare-and-set.**
-    /// Set the `federation_community_blob_epoch` row for `at_rest_sha256` to
-    /// `new_minter_key_id` only if it still records `expected_minter_key_id`.
-    /// `true` iff the row was changed. Community and epoch are untouched: the
-    /// bytes name those (the signed pointer carries them); only the minter
-    /// was ever derived.
-    ///
-    /// Not an authority. The two callers each prove the new minter first:
-    /// the stranded repair by the author predicate
-    /// ([`rebind_stranded_for_authors`](super::epoch_minter::rebind_stranded_for_authors)),
-    /// and the read-side heal by AEAD — the bytes OPENED under the new
-    /// minter's DEK at the row's `(community, epoch)`, which no other DEK can
-    /// do. A caller holding neither proof must not call this.
-    fn rebind_blob_epoch_minter_cas(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        expected_minter_key_id: &str,
-        new_minter_key_id: &str,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
     /// v9.0.0 G5 — the `(community_key_id, epoch)` a sealed blob belongs
     /// to, or `None` if the blob carries no community-DEK binding (a
     /// self/family or plaintext blob).
@@ -2111,7 +2040,7 @@ pub struct EvictActorReport {
 }
 
 /// CIRISPersist#1271 — one stranded `federation_community_blob_epoch` row,
-/// as [`BlobStorage::list_stranded_blob_epochs`] returns it:
+/// as `BlobStorage::list_stranded_blob_epochs` returns it:
 /// `(at_rest_sha256, recorded_minter_key_id, author_key_id)`. The author is
 /// `federation_blobs.author_key_id`, `None` when unrecorded.
 pub type StrandedBlobEpoch = ([u8; 32], String, Option<String>);
