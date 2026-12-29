@@ -228,6 +228,23 @@ The same holds with the index gone, since B10.
 On 11,903 disks that keep no syncs every store opens on 78c16078, and no later call fails. Before B7 262 did not open and 58
 failed later. After cuts alone on a disk that keeps syncs every store opened, always.
 
+**These numbers are not good for more than they are.** `proof_best_effort` asked for 2,000 disks of each workload. The workload
+grew past 1,000 operations, so since then most of its disks were only two for each operation: the one that lost all it may
+and the one that lost nothing. No mixed one was looked at, and a planted mistake it had once found was not found any more;
+that is how it came out (2026-12-29). The harness makes at least four for each now. With them, on c1e4f9e5, 21 of 5,359 disks
+do not open by themselves (all of them do when the caller says to begin the lost log anew), and on 117 the second open shows
+an erased row under its keys that the first one showed without (`proof_hurt::an_erased_row_has_its_keys_...`, ignored).
+
+**Three things that the hurts above did not ask,** found by others or by the above, asked now:
+
+- Whether one wrong bit takes something that it is not in. `a_wrong_bit_takes_nothing_but_what_it_is_in`: a bit in every record
+  of 3 stores, in its head, mark, fields and body. It fails on c1e4f9e5 (ignored): a wrong bit in the end of an erasure's
+  commit, its segment tidied since, an open without the index: a statement that nobody erased is gone at the next open.
+- Whether `Store::check` writes. It does on c1e4f9e5, on 44 of the 600 disks with a flipped bit of `proof_faults`. What is asked
+  of those after the check (that it takes changes, and that an erasure leaves no text) is not shown for a store that nobody
+  checked. On no disk that was only cut. The table of hurts above never calls it. Each look compares the files now.
+- Zeros over whole records: above.
+
 **Facts that are gone, and whether the store says so** (`Opening::facts_lost`, written down for every later open). After each
 hurt above every fact and piece that was there is there, or reads as damaged, or `facts_lost` is true. One limit:
 

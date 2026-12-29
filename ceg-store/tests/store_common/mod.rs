@@ -910,7 +910,17 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
 ) -> Result<Seen> {
     let found = content(&store)?;
     // every entry of every table by the rule; and what a store made from this disk without its index says
+    // and it only reads, but for the pages of a small cache that the index writes: what is asked after it is asked of
+    // the disk that the open has left
+    let but_the_index = |mut disk: Disk| {
+        disk.0.remove("index");
+        disk
+    };
+    let before = but_the_index(files.disk());
     let checked = store.check()?;
+    if but_the_index(files.disk()) != before {
+        return Err(Error::Invalid("Store::check has written to a file"));
+    }
     let index_right = checked.found_nothing() && index_is_right(&store, files.disk(), settings)?;
     proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));

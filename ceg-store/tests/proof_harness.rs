@@ -121,3 +121,12 @@ fn a_part_of_the_work_is_cut_by_itself() {
     assert!(third.different > 20 && third.different <= third.disks);
     assert!(matches!(cut("no such part"), Err(Error::Invalid(_))));
 }
+
+/// However few disks are asked for, every operation gets some that lost a part of what they may, and the opening is cut.
+/// Two for each were not enough: a workload grew, and a test that asked for 2,000 looked at no such disk any more.
+#[test]
+fn few_disks_are_not_only_the_two_plain_ones() {
+    let r = power_cuts(&Small { resync: true }, Plan::disks(1)).unwrap();
+    println!("{r}");
+    assert!(r.disks - r.second_cuts >= 4 * r.operations && r.second_cuts > 0, "{r}");
+}

@@ -1061,3 +1061,162 @@ fn an_erasure_that_searches_meets_zeros() {
     }
     assert!(searched > 0 && told == moved.len() as u64 - 1, "{searched} erased, told {told} times");
 }
+
+/// Two hurts: of an erased statement what was kept of it (its keys, names and room) is not whole in its record, as a cut
+/// in the erasure can leave it, and the end of the commit before the word of that erasure has one wrong bit. The erasure's record has
+/// all that was kept. The open writes it once more, so it must also show it, and not only the next one.
+#[test]
+#[ignore = "fails on c1e4f9e5: the walk does that erasure again only after it has told of the row"]
+fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
+    let mut wrong = vec![];
+    let put = |s: &Sim, n: u64| {
+        let bytes = statement(&[1, 2], &[3], 1, 1, &[n as u8; 200]);
+        s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
+    };
+    for (kept, other) in [(false, false), (true, false), (false, true), (true, true)] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        (1..=3).for_each(|n| put(&s, n));
+        let [erased, last] = [101, 103].map(|n| s.voices(&id(n)).unwrap()[0].at);
+        let (erased, end) = (erased.offset as usize, (last.offset + last.len) as usize);
+        s.erase(&id(101)).unwrap();
+        // what the last commit asks for is done before anything is shown
+        put(&s, 4);
+        s.close().unwrap();
+        let mut disk = without_index(files.disk()).disk();
+        let file = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+        let head = u32::from_le_bytes(file[erased + 8..erased + 12].try_into().unwrap()) as usize;
+        file[erased + head + 2] ^= u8::from(kept);
+        file[end + 5] ^= u8::from(other);
+        let under = [1, 2, 3].map(|_| {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let (s, _) = open(&files).unwrap();
+            let under: Vec<_> = s.under(&key(3), 99).unwrap().iter().map(|h| h.number).collect();
+            drop(s);
+            disk = without_index(files.disk()).disk();
+            under
+        });
+        println!("what was kept is hurt: {kept}, an end is hurt: {other}: {under:?}");
+        if under[0] != under[1] || under[1] != under[2] {
+            wrong.push((kept, other));
+        }
+    }
+    assert!(wrong.is_empty(), "one open shows its keys and another does not: {wrong:?}");
+}
+
+/// One wrong bit in each record of a store that has seen erasures, tidyings and changed facts: in its head, its mark and
+/// its body. Whatever is not in that record reads as before, with the index kept and gone, at the first open and the
+/// second. But for the last commit of each log, which may be cut off.
+#[test]
+#[ignore = "fails on c1e4f9e5: an old erasure done again writes over what lies in a tidied file now (part B found it)"]
+fn a_wrong_bit_takes_nothing_but_what_it_is_in() {
+    let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
+    for seed in 0..env("SEEDS", 3) {
+        let (files, mut rng) = (SimFiles::new(), Rng(seed));
+        let (s, _) = open(&files).unwrap();
+        let mut truth = Truth::default();
+        for n in 0..60u64 {
+            // Few lengths, so that in a tidied file the old place of an erased row often ends where a record begins. Then
+            // nothing but that old place says that it is not to be written over any more. 112 bytes are what is kept of one.
+            let size = 106 + 48 * rng.below(if seed % 2 == 0 { 6 } else { 14 });
+            let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, size));
+            s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
+            truth.voices.insert(id(n), (id(100 + n), Some(bytes)));
+            if n % 3 == 1 {
+                let gone = rng.below(n);
+                s.erase(&id(100 + gone)).unwrap();
+                truth.voices.get_mut(&id(gone)).unwrap().1 = None;
+            }
+            if n % 5 == 4 && s.segments() > 1 {
+                s.tidy(1 + rng.below(u64::from(s.segments()) - 1) as u32).unwrap();
+            }
+            let (key, value) = (vec![rng.below(12) as u8], text(&mut rng, 300));
+            s.change(&[Fact { space: 1, key: &key, value: Some(&value) }]).unwrap();
+            truth.facts.insert((1, key), value);
+        }
+        s.flush().unwrap();
+        // where each thing is, by its file and the place in it
+        let whole = files.disk();
+        let own = |at: ceg_store::types::At| format!("own-{:08}", at.segment);
+        let log = |at: ceg_store::types::At| {
+            let name = format!("log-{:08}", at.segment);
+            if whole.0.contains_key(&name) {
+                name
+            } else {
+                name + "-b"
+            }
+        };
+        let voices: BTreeMap<Id, (String, usize)> =
+            s.feed(0, usize::MAX).unwrap().iter().map(|h| (h.statement, (log(h.at), h.at.offset as usize))).collect();
+        drop(s);
+        let last = |prefix: &str| whole.0.keys().rfind(|n| n.starts_with(prefix)).unwrap().clone();
+        for (name, content) in whole.0.iter().filter(|f| f.0.starts_with("log-0") || f.0.starts_with("own-0")) {
+            let all = borders(content);
+            // the last commit, of a statement or a fact and its end, may be taken for one that was never confirmed
+            let ends = if [last("log-"), last("own-0")].contains(name) { all.len() - 3 } else { all.len() - 1 };
+            for r in 0..ends {
+                let (from, to) = (all[r], all[r + 1]);
+                let head = u32::from_le_bytes(content[from + 8..from + 12].try_into().unwrap()) as usize;
+                for (part, at) in
+                    [("head", from + 9), ("mark", from + 25), ("fields", from + 41), ("body", from + head)]
+                {
+                    if at >= to {
+                        continue;
+                    }
+                    hurts += 1;
+                    let kind = content[from + 1];
+                    *kinds.entry(kind).or_default() += 1;
+                    let mut disk = whole.clone();
+                    Arc::make_mut(disk.0.get_mut(name).unwrap())[at] ^= 1;
+                    for index in ["kept", "gone"] {
+                        let mut disk = if index == "kept" { disk.clone() } else { without_index(disk.clone()).disk() };
+                        for time in 1..=2 {
+                            let (s, _, files) = open_any(&disk, false).unwrap();
+                            let mut say = |what: &str| {
+                                let what = format!(
+                                    "a wrong bit in the {part} of a record of kind {kind}, index {index}: {what}"
+                                );
+                                let place = format!("seed {seed}, {name} at {from}, open {time}");
+                                wrong.entry(what).or_insert((0, place)).0 += 1;
+                            };
+                            for (v, (_, bytes)) in &truth.voices {
+                                let is_hurt = voices[v] == (name.clone(), from);
+                                match (s.statement(v).unwrap().map(|v| v.text), bytes) {
+                                    (Some(Text::Whole(b)), Some(t)) if b == *t => {}
+                                    (Some(Text::Erased), None) => {}
+                                    // it may be the one that was hurt, or have no name any more
+                                    _ if is_hurt => {}
+                                    (None, _) => say("another statement is not there"),
+                                    (Some(Text::Damaged), _) => say("another statement is damaged"),
+                                    (Some(Text::Erased), _) => say("another statement is erased"),
+                                    (Some(Text::Whole(_)), _) => say("another statement has another text, or is back"),
+                                }
+                            }
+                            for ((space, key), value) in &truth.facts {
+                                let is = s.fact(*space, key);
+                                let in_it = content[from..to].windows(16).any(|w| w == &value[value.len() - 16..]);
+                                match is {
+                                    Ok(Some(v)) if v == *value => {}
+                                    Ok(Some(_)) => say("a fact has another value"),
+                                    _ if in_it => {}
+                                    Ok(None) => say("another fact is not there"),
+                                    Err(_) => say("another fact is damaged"),
+                                }
+                            }
+                            drop(s);
+                            disk = files.disk();
+                            if index == "gone" {
+                                disk = without_index(disk).disk();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{hurts} wrong bits, by kind of record {kinds:?}");
+    wrong.iter().for_each(|(what, (n, first))| println!("{n} times: {what}; first: {first}"));
+    // statement, fact, erasure, end; and the word of a tidying
+    assert!([1, 2, 4, 6, 7].iter().all(|k| kinds.contains_key(k)), "{kinds:?}");
+    assert!(wrong.is_empty());
+}
