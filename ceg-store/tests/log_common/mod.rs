@@ -4,7 +4,7 @@
 use ceg_store::{
     files::{check_name, Durability, File, Files},
     index::{Commit, Fact},
-    log::{Change, Damage, Log, PieceWriter, Settings, Tidying, LOOSE, PIECES},
+    log::{Change, Current, Damage, Log, PieceWriter, Settings, Tidying, LOOSE, PIECES},
     sim::SimFiles,
     types::{At, Entry, Id, Key, Number, Position, Put, Reading, Rule, Space},
     Error, Result,
@@ -60,6 +60,8 @@ pub enum Fault {
     ShortWrite,
     /// This sync fails, and what it should have made safe is lost.
     FailedSync,
+    /// The same, and the system says that there is no room.
+    FullAtSync,
     /// This read has one wrong bit.
     WrongBit,
 }
@@ -197,6 +199,10 @@ impl File for MemFile {
     }
     fn sync(&self) -> Result<()> {
         let mut s = self.0 .0.lock().unwrap();
+        if s.now(Fault::FullAtSync) {
+            s.trace.push(Op::LostSync(self.1.clone()));
+            return Err(Error::Full);
+        }
         if s.now(Fault::FailedSync) {
             s.trace.push(Op::LostSync(self.1.clone()));
             return Err(Error::Io(std::io::Error::other("the sync failed")));
@@ -394,6 +400,20 @@ pub struct Content {
 }
 
 pub type Store<F = Mem> = (Log<F>, Model);
+
+/// The two calls that give a commit beside an error, for a test in which there is room: that error as any other.
+pub trait Pieces<F: Files> {
+    fn begin(&mut self, hash: &Id, len: u64, current: Current) -> Result<(PieceWriter<F>, Commit)>;
+    fn put_whole(&mut self, hash: &Id, len: u64, from: &mut dyn std::io::Read, current: Current) -> Result<Commit>;
+}
+impl<F: Files> Pieces<F> for Log<F> {
+    fn begin(&mut self, hash: &Id, len: u64, current: Current) -> Result<(PieceWriter<F>, Commit)> {
+        self.begin_piece(hash, len, current).and_then(|(w, c)| Ok((w?, c)))
+    }
+    fn put_whole(&mut self, hash: &Id, len: u64, from: &mut dyn std::io::Read, current: Current) -> Result<Commit> {
+        self.put_piece(hash, len, from, current).and_then(|(done, c)| done.map(|()| c))
+    }
+}
 
 pub fn content<F: Files>((log, m): &Store<F>) -> Result<Content> {
     let mut c = Content { erased: m.erased.clone(), ..Content::default() };
@@ -711,7 +731,12 @@ impl<F: TestDisk> Work<'_, F> {
                 let bytes = if len == 0 { vec![] } else { text(rng, len) };
                 now.pieces.insert(hash, bytes.clone());
                 tell(now);
-                ("put piece", log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current)?)
+                let (done, c) = log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current)?;
+                if let Err(e) = done {
+                    m.add(&c);
+                    return Err(e);
+                }
+                ("put piece", c)
             }
             REMOVE => {
                 let Some(hash) = now.pieces.keys().next().copied() else { return Ok("nothing") };
@@ -746,6 +771,13 @@ impl<F: TestDisk> Work<'_, F> {
                     let (hash, len) = (rng.id(), [0, 20, 700, 3000][rng.below(4)]);
                     let bytes = if len == 0 { vec![] } else { text(rng, len) };
                     let (w, c) = log.begin_piece(&hash, bytes.len() as u64, &current)?;
+                    let w = match w {
+                        Ok(w) => w,
+                        Err(e) => {
+                            m.add(&c);
+                            return Err(e);
+                        }
+                    };
                     self.writer = Some((w, bytes, 0));
                     ("begin piece", c)
                 }

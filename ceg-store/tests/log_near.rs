@@ -239,7 +239,7 @@ fn pieces_leave_no_last_word() {
     let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
     put(&mut s, 1);
     for i in 0..6 {
-        let c = s.0.put_piece(&[i; 32], 5, &mut &b"piece"[..], &|space, k| s.1.fact(space, k)).unwrap();
+        let c = s.0.put_whole(&[i; 32], 5, &mut &b"piece"[..], &|space, k| s.1.fact(space, k)).unwrap();
         s.1.add(&c);
         if i % 2 == 0 {
             let c = s.0.remove_piece(&[i; 32], &|space, k| s.1.fact(space, k)).unwrap();

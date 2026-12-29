@@ -294,7 +294,7 @@ fn goes_on(files: &Disk1, m: Model, what: &str) {
     let c = log.change(&[Change { space: 7, key: b"new", value: Some(b"new") }], &|s, k| m.fact(s, k));
     m.add(&c.unwrap_or_else(|e| panic!("{what}: a new fact: {e}")));
     let piece = [5; 3000];
-    let c = log.put_piece(&[9; 32], piece.len() as u64, &mut &piece[..], &|s, k| m.fact(s, k));
+    let c = log.put_whole(&[9; 32], piece.len() as u64, &mut &piece[..], &|s, k| m.fact(s, k));
     m.add(&c.unwrap_or_else(|e| panic!("{what}: a piece: {e}")));
     // every second row that was there, and one of the new ones
     let gone: Vec<Id> = rows.into_iter().step_by(2).chain([[1; 32]]).collect();

@@ -151,17 +151,17 @@ fn pieces_are_read_in_parts_and_checked() {
     let mut rng = Rng(1);
     let bytes: Vec<u8> = (0..300_000).map(|_| rng.next() as u8).collect();
     let hash = [0xff; 32];
-    m.add(&log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+    m.add(&log.put_whole(&hash, bytes.len() as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
     let at = m.fact(PIECES, &hash).unwrap().unwrap();
     for _ in 0..200 {
         let (from, len) = (rng.below(310_000), rng.below(150_000));
         let want = &bytes[from.min(bytes.len())..(from + len).min(bytes.len())];
         assert!(log.read_piece(at, &hash, from as u64, len).unwrap() == want, "{from} {len}");
     }
-    let r = log.put_piece(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k));
+    let r = log.put_whole(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k));
     assert!(matches!(r, Err(Error::Invalid(_))));
     // bytes that do not come: nothing is left, and the log goes on
-    let r = log.put_piece(&[1; 32], 10, &mut &[1u8][..], &|s, k| m.fact(s, k));
+    let r = log.put_whole(&[1; 32], 10, &mut &[1u8][..], &|s, k| m.fact(s, k));
     assert!(matches!(r, Err(Error::Io(_))));
     assert!(!log.is_stopped());
     assert_eq!(files.image().keys().filter(|n| n.starts_with("bytes/")).count(), 1);
@@ -277,7 +277,7 @@ fn the_rule_reads() {
 fn a_removed_piece_is_overwritten_first() {
     let (files, (mut log, mut m)) = fresh(SETTINGS);
     let bytes = vec![7; 100_000];
-    m.add(&log.put_piece(&[0xab; 32], 100_000, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+    m.add(&log.put_whole(&[0xab; 32], 100_000, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
     let name = format!("bytes/ab/{}", "ab".repeat(32));
     assert_eq!(files.image()[&name], bytes);
     let before = files.ops();
@@ -308,11 +308,11 @@ fn a_piece_in_steps() {
     let bytes: Vec<u8> = (0..200_000).map(|_| rng.next() as u8).collect();
     let hash = [5; 32];
     let invalid = |r: ceg_store::Result<_>| assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
-    let (mut w, c) = log.begin_piece(&hash, 200_000, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&hash, 200_000, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     // nobody else may write it
-    invalid(log.begin_piece(&hash, 9, &|s, k| m.fact(s, k)).map(drop));
-    invalid(log.put_piece(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).map(drop));
+    invalid(log.begin(&hash, 9, &|s, k| m.fact(s, k)).map(drop));
+    invalid(log.put_whole(&hash, 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).map(drop));
     let mut at = 0;
     while w.missing() > 0 {
         invalid(log.finish_piece(&mut w, &|s, k| m.fact(s, k)).map(drop));
@@ -340,18 +340,18 @@ fn a_piece_in_steps() {
     assert!(log.read_piece(at, &hash, 0, 300_000).unwrap() == bytes);
 
     // a writer whose file was removed, and begun anew by another, finishes nothing
-    let (mut old, c) = log.begin_piece(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
+    let (mut old, c) = log.begin(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     m.add(&log.remove_piece(&[6; 32], &|s, k| m.fact(s, k)).unwrap());
     invalid(log.finish_piece(&mut old, &|s, k| m.fact(s, k)).map(drop));
-    let (new, c) = log.begin_piece(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
+    let (new, c) = log.begin(&[6; 32], 0, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     invalid(log.finish_piece(&mut old, &|s, k| m.fact(s, k)).map(drop));
     invalid(log.give_up_piece(old, &|s, k| m.fact(s, k)).map(drop));
     // nor in another log, where the same piece was begun at the same place
     let (mut one, mut two) = (fresh(SETTINGS).1, fresh(SETTINGS).1);
-    let (mut w, _) = one.0.begin_piece(&hash, 0, &|_, _| Ok(None)).unwrap();
-    two.1.add(&two.0.begin_piece(&hash, 0, &|_, _| Ok(None)).unwrap().1);
+    let (mut w, _) = one.0.begin(&hash, 0, &|_, _| Ok(None)).unwrap();
+    two.1.add(&two.0.begin(&hash, 0, &|_, _| Ok(None)).unwrap().1);
     invalid(two.0.finish_piece(&mut w, &|s, k| two.1.fact(s, k)).map(drop));
 
     drop(log);
@@ -365,7 +365,7 @@ fn a_piece_in_steps() {
 #[test]
 fn no_room_for_a_piece() {
     let (files, (mut log, mut m)) = fresh(SETTINGS);
-    let (mut w, c) = log.begin_piece(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     w.write(&[1; 50]).unwrap();
     files.fail(Fault::Full, 0);
@@ -376,7 +376,7 @@ fn no_room_for_a_piece() {
     assert!(!log.is_stopped());
     m.add(&log.give_up_piece(w, &|s, k| m.fact(s, k)).unwrap());
     assert!(files.image().keys().all(|n| !n.starts_with("bytes")));
-    m.add(&log.put_piece(&[5; 32], 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).unwrap());
+    m.add(&log.put_whole(&[5; 32], 1, &mut &[1u8][..], &|s, k| m.fact(s, k)).unwrap());
     assert_eq!(content(&(log, m)).unwrap().pieces.len(), 1);
 }
 
@@ -395,7 +395,7 @@ fn a_disk_the_piece_filled() {
         let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
         let v = vec![b'v'; fill];
         m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&v) }], &|s, k| m.fact(s, k)).unwrap());
-        let (mut w, c) = log.begin_piece(&hash, 5000, &|s, k| m.fact(s, k)).unwrap();
+        let (mut w, c) = log.begin(&hash, 5000, &|s, k| m.fact(s, k)).unwrap();
         m.add(&c);
         w.write(&bytes).unwrap();
         if kind == "remove" {
@@ -455,7 +455,7 @@ fn nothing_is_left_of_what_did_not_fit() {
         let files = SimFiles::new();
         let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
         m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&vec![1; fill]) }], &|_, _| Ok(None)).unwrap());
-        m.add(&log.put_piece(&hash, 5000, &mut &[2; 5000][..], &|s, k| m.fact(s, k)).unwrap());
+        m.add(&log.put_whole(&hash, 5000, &mut &[2; 5000][..], &|s, k| m.fact(s, k)).unwrap());
         files.set_free(Some(free as u64));
         let c = log.remove_piece(&hash, &|s, k| m.fact(s, k)).unwrap();
         // two facts are told of if there was room, and one if not

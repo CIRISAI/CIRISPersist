@@ -106,8 +106,8 @@
 //!   goes too, and that is synced: then the log is as it was, the change is refused with [`Error::Full`], and the next one is
 //!   taken once there is room. Ask [`Log::is_stopped`]. **It stops all the same** where that cutting off fails; where the commit was made and what
 //!   follows it found no room: overwriting an erased or replaced text, or an old file's end (only on file systems that need
-//!   room to write over old bytes); and in [`Log::begin_piece`] and [`Log::put_piece`] where a piece's name just fit, its file did not, and the word that takes the
-//!   name back does not either, for the index was not told of that name.
+//!   room to write over old bytes); and where a sync says that there is no room, as after any sync that failed
+//!   (`Error::Io`). No step is refused half done without a word: [`Log::begin_piece`] gives the commit that was made beside the error.
 //! - **Tidying** writes the segment under its other name while the log goes on with the old one. Which
 //!   file that is stands in `tidying` before it is begun. Its header is written last, after a sync, so a file
 //!   with a header is whole. The log's word that it is done (kind 6) makes it the segment, and the old file is

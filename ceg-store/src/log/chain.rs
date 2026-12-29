@@ -355,6 +355,15 @@ pub(super) fn make<F: Files>(files: &F, name: &str) -> Result<F::File> {
     files.open(name, true)?.ok_or(Error::Invalid("a file layer that makes no file"))
 }
 
+/// Sync. No room for that is no [`Error::Full`], which says that a change was refused and nothing is left of it: what a sync that failed
+/// has left on the disk is not known.
+fn sync<F: File>(file: &F) -> Result<()> {
+    file.sync().map_err(|e| match e {
+        Error::Full => Error::Io(std::io::ErrorKind::StorageFull.into()),
+        e => e,
+    })
+}
+
 /// Cut a file to nothing, safely, and delete it. The deletion itself may not outlive a power cut; an
 /// empty file that comes back says nothing.
 pub(super) fn remove<F: Files>(files: &F, name: &str) -> Result<()> {
@@ -740,7 +749,7 @@ impl<F: Files> Chain<F> {
         self.files.delete(&name)?;
         let file = make(&*self.files, &name)?;
         file.write_at(&header.encode(), 0)?;
-        file.sync()?;
+        sync(&file)?;
         // it may have been looked at before it was one
         self.close(n);
         self.note(n)?;
@@ -817,7 +826,7 @@ impl<F: Files> Chain<F> {
         record::encode(&mut b, seal, offset, &end, &[], 0);
         let s = self.segment(self.last)?;
         s.file.write_at(&b, start.into())?;
-        s.file.sync()?;
+        sync(&s.file)?;
         self.len += b.len() as u32;
         self.next = next;
         self.vouch();
@@ -1206,7 +1215,7 @@ fn write_two<F: Files>(files: &F, name: &str, magic: [u8; 8], a: u32, b: u32) ->
     // one after the other: one of them is whole at any time
     for at in [0, COPY as u64] {
         f.write_at(&out, at)?;
-        f.sync()?;
+        sync(&f)?;
     }
     Ok(())
 }
