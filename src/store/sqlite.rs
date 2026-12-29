@@ -3538,18 +3538,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
-    // v61.4.0 (CIRISPersist#1244) — the directory capsule reaches the
-    // blackhole and edge-detection surfaces through these, so those calls
-    // run inside persist's `.so`.
-    fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
-        Some(self)
-    }
-
     fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
-        Some(self)
-    }
-
-    fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         Some(self)
     }
 
@@ -4173,13 +4162,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     fn node_key_id(&self) -> Option<String> {
         self.node_key_id.read().expect("node_key_id lock").clone()
-    }
-    // v62.0.0 (WD-fix3 rev 2) — this backend evicts its own bytes for the
-    // descent a statement door runs in its own admission.
-    fn withdrawn_bytes_evictor(
-        &self,
-    ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
-        Some(self)
     }
     // v13.0.1 (CIRISPersist#375) — expose the #371 upgrade-aware apply on
     // the trait so `Arc<dyn FederationDirectory>` holders (CIRISEdge's
@@ -6603,148 +6585,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ── Shared-instance leases (CIRISPersist#210) ──────────────────
 
-    async fn try_acquire_shared_instance(
-        &self,
-        instance_name: &str,
-        owner_pid: i32,
-        owner_hostname: &str,
-        stale_after: Option<std::time::Duration>,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let now = crate::host::clock::now();
-        let stale = stale_after.unwrap_or(crate::federation::shared_instance::DEFAULT_STALE_AFTER);
-        // Fixed Micros+Z format on every write AND the threshold so the
-        // staleness check is a plain TEXT `<` (lexical == chronological
-        // only with one consistent format; every row here is written by
-        // these methods, so the invariant holds).
-        let now_s = now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        let threshold_s = crate::federation::shared_instance::staleness_threshold(now, stale)
-            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        let name = instance_name.to_owned();
-        let host = owner_hostname.to_owned();
-        self.write(
-            move |conn| -> Result<Option<crate::federation::SharedInstanceLease>, rusqlite::Error> {
-                // Insert fresh, or steal iff the incumbent's heartbeat is
-                // stale. SQLite serializes writers, so the race is naturally
-                // single-winner; the WHERE makes a live incumbent a 0-row
-                // no-op. `execute` returns rows-affected: >0 = we own it.
-                let affected = conn.execute(
-                    "INSERT INTO shared_instance_leases \
-                    (instance_name, owner_pid, owner_hostname, acquired_at, \
-                     last_heartbeat_at, lease_version) \
-                 VALUES (?1, ?2, ?3, ?4, ?4, 1) \
-                 ON CONFLICT(instance_name) DO UPDATE SET \
-                    owner_pid = excluded.owner_pid, \
-                    owner_hostname = excluded.owner_hostname, \
-                    acquired_at = excluded.acquired_at, \
-                    last_heartbeat_at = excluded.last_heartbeat_at, \
-                    lease_version = shared_instance_leases.lease_version + 1 \
-                 WHERE shared_instance_leases.last_heartbeat_at < ?5",
-                    rusqlite::params![name, i64::from(owner_pid), host, now_s, threshold_s],
-                )?;
-                if affected == 0 {
-                    return Ok(None); // a live owner holds it
-                }
-                let lease = conn.query_row(
-                    "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version \
-                 FROM shared_instance_leases WHERE instance_name = ?1",
-                    [&name],
-                    sqlite_row_to_shared_instance_lease,
-                )?;
-                Ok(Some(lease))
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("try_acquire_shared_instance: {e}")))
-    }
-
-    async fn heartbeat_shared_instance(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let now_s = crate::host::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        let lease = lease.clone();
-        self.write(
-            move |conn| -> Result<Option<crate::federation::SharedInstanceLease>, rusqlite::Error> {
-                // Refresh only if we're still the current owner (match on
-                // version + pid). 0 rows = our lease was stolen or is gone.
-                let affected = conn.execute(
-                    "UPDATE shared_instance_leases SET last_heartbeat_at = ?1 \
-                 WHERE instance_name = ?2 AND lease_version = ?3 AND owner_pid = ?4",
-                    rusqlite::params![
-                        now_s,
-                        lease.instance_name,
-                        lease.lease_version,
-                        i64::from(lease.owner_pid),
-                    ],
-                )?;
-                if affected == 0 {
-                    return Ok(None); // demoted — sibling took over
-                }
-                let updated = conn.query_row(
-                    "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version \
-                 FROM shared_instance_leases WHERE instance_name = ?1",
-                    [&lease.instance_name],
-                    sqlite_row_to_shared_instance_lease,
-                )?;
-                Ok(Some(updated))
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("heartbeat_shared_instance: {e}")))
-    }
-
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let name = instance_name.to_owned();
-        self.read(
-            move |conn| -> Result<Option<crate::federation::SharedInstanceLease>, rusqlite::Error> {
-                match conn.query_row(
-                    "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version \
-                 FROM shared_instance_leases WHERE instance_name = ?1",
-                    [&name],
-                    sqlite_row_to_shared_instance_lease,
-                ) {
-                    Ok(l) => Ok(Some(l)),
-                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                    Err(e) => Err(e),
-                }
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("lookup_shared_instance_lease: {e}"))
-        })
-    }
-
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<(), crate::federation::Error> {
-        let lease = lease.clone();
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            // Ownership-checked + idempotent: only our own current lease.
-            conn.execute(
-                "DELETE FROM shared_instance_leases \
-                 WHERE instance_name = ?1 AND lease_version = ?2 AND owner_pid = ?3",
-                rusqlite::params![
-                    lease.instance_name,
-                    lease.lease_version,
-                    i64::from(lease.owner_pid),
-                ],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("release_shared_instance_lease: {e}"))
-        })
-    }
-
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 
     async fn put_transport_destination(
@@ -8078,127 +7918,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         outcome
     }
 
-    async fn update_peer_alias(
-        &self,
-        key_id: &str,
-        alias: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        sqlite_update_peer_field(self, key_id, SqlitePeerUpdate::Alias(alias)).await
-    }
-
-    async fn update_peer_trust(
-        &self,
-        key_id: &str,
-        trust: crate::federation::TrustClass,
-    ) -> Result<(), crate::federation::Error> {
-        sqlite_update_peer_field(self, key_id, SqlitePeerUpdate::Trust(trust)).await
-    }
-
-    async fn update_peer_notes(
-        &self,
-        key_id: &str,
-        notes: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        sqlite_update_peer_field(self, key_id, SqlitePeerUpdate::Notes(notes)).await
-    }
-
-    async fn update_peer_policy(
-        &self,
-        key_id: &str,
-        policy: crate::federation::PeerPolicyBlob,
-    ) -> Result<(), crate::federation::Error> {
-        sqlite_update_peer_field(self, key_id, SqlitePeerUpdate::Policy(policy)).await
-    }
-
-    // v3.4.1 (CIRISPersist#127) — read accessor; returns `None` for
-    // non-existent or soft-removed peers.
-    async fn peer_metadata_for(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<crate::federation::PeerMetadataRow>, crate::federation::Error> {
-        let key_id_owned = key_id.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Option<crate::federation::PeerMetadataRow>,
-                crate::federation::Error,
-            > {
-                type Row = (
-                    String,         // key_id
-                    Option<String>, // alias
-                    String,         // trust
-                    Option<String>, // notes
-                    Option<String>, // policy_blob (TEXT-as-JSON)
-                    Option<String>, // transport_identity
-                    Option<String>, // removed_at
-                    String,         // inserted_at
-                    String,         // updated_at
-                    String,         // persist_row_hash
-                );
-                let row_opt: Option<Row> = conn
-                    .query_row(
-                        "SELECT key_id, alias, trust, notes, policy_blob, transport_identity, \
-                                removed_at, inserted_at, updated_at, persist_row_hash \
-                         FROM federation_peer_metadata WHERE key_id = ?1",
-                        rusqlite::params![key_id_owned],
-                        |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                row.get(2)?,
-                                row.get(3)?,
-                                row.get(4)?,
-                                row.get(5)?,
-                                row.get(6)?,
-                                row.get(7)?,
-                                row.get(8)?,
-                                row.get(9)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .map_err(|e| {
-                        crate::federation::Error::Backend(format!("peer_metadata_for query: {e}"))
-                    })?;
-                let Some((
-                    key_id,
-                    alias,
-                    trust_str,
-                    notes,
-                    policy_text,
-                    transport_identity,
-                    removed_at_text,
-                    inserted_at_text,
-                    updated_at_text,
-                    persist_row_hash,
-                )) = row_opt
-                else {
-                    return Ok(None);
-                };
-                if removed_at_text.is_some() {
-                    return Ok(None);
-                }
-                let updated_at = chrono::DateTime::parse_from_rfc3339(&updated_at_text)
-                    .map_err(|e| {
-                        crate::federation::Error::Backend(format!("updated_at parse: {e}"))
-                    })?
-                    .with_timezone(&chrono::Utc);
-                let tuple: PeerMetadataRowTuple = (
-                    key_id,
-                    alias,
-                    trust_str,
-                    notes,
-                    policy_text,
-                    transport_identity,
-                    inserted_at_text,
-                );
-                let mut meta = sqlite_row_tuple_to_peer_metadata(tuple, None, updated_at)?;
-                meta.persist_row_hash = persist_row_hash;
-                Ok(Some(meta))
-            },
-        )
-        .await
-    }
-
     // ─── v10.0.0 — fountain holdings/eviction surface (CIRISPersist#270) ──
     // Delegate to the inherent `Backend` methods of the SAME NAME via
     // fully-qualified syntax (a bare `self.<name>` would re-dispatch to
@@ -8260,25 +7979,6 @@ type PeerMetadataRowTuple = (
     String,
 );
 
-/// Row-tuple shape that adds `removed_at` for the update path.
-type PeerMetadataRowTupleWithRemoved = (
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<String>,
-);
-
-enum SqlitePeerUpdate {
-    Alias(Option<String>),
-    Trust(crate::federation::TrustClass),
-    Notes(Option<String>),
-    Policy(crate::federation::PeerPolicyBlob),
-}
-
 /// Hydrate a row-tuple read from federation_peer_metadata into a
 /// [`crate::federation::PeerMetadataRow`] suitable for canonical-bytes
 /// hashing. `removed_at_override` lets the soft-remove path stamp the
@@ -8318,134 +8018,6 @@ fn sqlite_row_tuple_to_peer_metadata(
         updated_at,
         persist_row_hash: String::new(),
     })
-}
-
-async fn sqlite_update_peer_field(
-    backend: &SqliteBackend,
-    key_id: &str,
-    update: SqlitePeerUpdate,
-) -> Result<(), crate::federation::Error> {
-    let key_id_owned = key_id.to_owned();
-    let now = crate::host::clock::now();
-    let now_str = now.to_rfc3339();
-    let outcome = backend
-        .write(
-            move |conn| -> Result<Result<(), crate::federation::Error>, rusqlite::Error> {
-                let tx = write_tx(conn)?;
-
-                // Fetch live-row tuple; PeerNotFound on missing or
-                // soft-removed.
-                let row_opt: Option<PeerMetadataRowTupleWithRemoved> = tx
-                    .query_row(
-                        "SELECT key_id, alias, trust, notes, policy_blob, \
-                            transport_identity, inserted_at, removed_at \
-                     FROM federation_peer_metadata WHERE key_id = ?1",
-                        [&key_id_owned],
-                        |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                                r.get(6)?,
-                                r.get(7)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let row = match row_opt {
-                    None => {
-                        return Ok(Err(crate::federation::Error::PeerNotFound {
-                            key_id: key_id_owned.clone(),
-                        }));
-                    }
-                    Some(r) => r,
-                };
-                if row.7.is_some() {
-                    return Ok(Err(crate::federation::Error::PeerNotFound {
-                        key_id: key_id_owned.clone(),
-                    }));
-                }
-
-                let mut mut_row = match sqlite_row_tuple_to_peer_metadata(
-                    (
-                        row.0.clone(),
-                        row.1.clone(),
-                        row.2.clone(),
-                        row.3.clone(),
-                        row.4.clone(),
-                        row.5.clone(),
-                        row.6.clone(),
-                    ),
-                    None,
-                    now,
-                ) {
-                    Ok(r) => r,
-                    Err(e) => return Ok(Err(e)),
-                };
-                mut_row.updated_at = now;
-
-                match &update {
-                    SqlitePeerUpdate::Alias(v) => mut_row.alias = v.clone(),
-                    SqlitePeerUpdate::Trust(v) => mut_row.trust = *v,
-                    SqlitePeerUpdate::Notes(v) => mut_row.notes = v.clone(),
-                    SqlitePeerUpdate::Policy(v) => mut_row.policy_blob = Some(v.clone()),
-                }
-                let new_hash = match crate::federation::types::compute_persist_row_hash(&mut_row) {
-                    Ok(h) => h,
-                    Err(e) => return Ok(Err(e)),
-                };
-
-                match update {
-                    SqlitePeerUpdate::Alias(_) => {
-                        tx.execute(
-                            "UPDATE federation_peer_metadata SET \
-                            alias = ?2, updated_at = ?3, persist_row_hash = ?4 \
-                         WHERE key_id = ?1",
-                            rusqlite::params![key_id_owned, mut_row.alias, now_str, new_hash],
-                        )?;
-                    }
-                    SqlitePeerUpdate::Trust(_) => {
-                        let wire = mut_row.trust.as_wire_str().to_owned();
-                        tx.execute(
-                            "UPDATE federation_peer_metadata SET \
-                            trust = ?2, updated_at = ?3, persist_row_hash = ?4 \
-                         WHERE key_id = ?1",
-                            rusqlite::params![key_id_owned, wire, now_str, new_hash],
-                        )?;
-                    }
-                    SqlitePeerUpdate::Notes(_) => {
-                        tx.execute(
-                            "UPDATE federation_peer_metadata SET \
-                            notes = ?2, updated_at = ?3, persist_row_hash = ?4 \
-                         WHERE key_id = ?1",
-                            rusqlite::params![key_id_owned, mut_row.notes, now_str, new_hash],
-                        )?;
-                    }
-                    SqlitePeerUpdate::Policy(_) => {
-                        let policy_text: Option<String> = match &mut_row.policy_blob {
-                            Some(p) => Some(serde_json::to_string(p.as_value()).map_err(|e| {
-                                rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-                            })?),
-                            None => None,
-                        };
-                        tx.execute(
-                            "UPDATE federation_peer_metadata SET \
-                            policy_blob = ?2, updated_at = ?3, persist_row_hash = ?4 \
-                         WHERE key_id = ?1",
-                            rusqlite::params![key_id_owned, policy_text, now_str, new_hash],
-                        )?;
-                    }
-                }
-                tx.commit()?;
-                Ok(Ok(()))
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("update_peer_* sqlite: {e}")))?;
-    outcome
 }
 
 // ─── BlobStorage impl (v2.3, CIRISPersist#103) ─────────────────────
@@ -16343,21 +15915,6 @@ fn sqlite_row_to_location_proof(
         attestation_evidence: row.get("attestation_evidence")?,
         withdrawn_at: withdrawn_at.as_deref().map(parse_rfc3339),
         persist_row_hash: row.get("persist_row_hash")?,
-    })
-}
-
-fn sqlite_row_to_shared_instance_lease(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::SharedInstanceLease> {
-    let acquired_at: String = row.get("acquired_at")?;
-    let last_heartbeat_at: String = row.get("last_heartbeat_at")?;
-    Ok(crate::federation::SharedInstanceLease {
-        instance_name: row.get("instance_name")?,
-        owner_pid: row.get("owner_pid")?,
-        owner_hostname: row.get("owner_hostname")?,
-        acquired_at: parse_rfc3339(&acquired_at),
-        last_heartbeat_at: parse_rfc3339(&last_heartbeat_at),
-        lease_version: row.get("lease_version")?,
     })
 }
 
@@ -24721,7 +24278,7 @@ impl crate::federation::community_admit::CommunityStore for SqliteBackend {
 }
 
 /// v62.0.0 (WD-fix3 rev 2; CC 6.1.5 N5) — the backend's own bytes plane for a
-/// door's descent ([`FederationDirectory::withdrawn_bytes_evictor`](crate::federation::FederationDirectory::withdrawn_bytes_evictor)):
+/// door's descent (`FederationDirectory::withdrawn_bytes_evictor`):
 /// the purge's one eviction (`engine::purge_evict_blob_on`: the bytes, then
 /// the DAG children no live manifest keeps), with no signer, so no holding
 /// claim is retracted (an Engine door supplies its own, which does).

@@ -4277,8 +4277,7 @@ impl TrustClass {
     /// Parse the TEXT-column wire form. `None` for any value outside
     /// the closed set — the caller surfaces it as a backend decode
     /// error (the DB CHECK constraint should make this unreachable on
-    /// reads, but writes via [`update_peer_trust`](super::
-    /// FederationDirectory::update_peer_trust) use the typed variant
+    /// reads, but writes via `update_peer_trust` use the typed variant
     /// directly).
     pub fn from_wire_str(s: &str) -> Option<Self> {
         match s {

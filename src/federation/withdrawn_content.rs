@@ -193,7 +193,7 @@ tokio::task_local! {
 /// v62.0.0 (WD-fix3 rev 2) — run a statement door with `bytes` as the bytes
 /// plane of the descent it runs in its own admission
 /// ([`descend_at_admission`]). A door run outside it uses its directory's
-/// own ([`FederationDirectory::withdrawn_bytes_evictor`]).
+/// own (`FederationDirectory::withdrawn_bytes_evictor`).
 pub async fn with_door_bytes<T, Fut>(bytes: std::sync::Arc<dyn BytesEvictor>, fut: Fut) -> T
 where
     Fut: std::future::Future<Output = T>,

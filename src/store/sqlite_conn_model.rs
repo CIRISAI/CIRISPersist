@@ -740,7 +740,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_trust_grant", ConnClass::Write),
     ("has_blob", ConnClass::Write),
     ("hash_chain_gaps", ConnClass::Read),
-    ("heartbeat_shared_instance", ConnClass::Write),
     ("index_stored_record", ConnClass::Write),
     ("insert_trace_events_batch", ConnClass::Write),
     ("insert_trace_llm_calls_batch", ConnClass::Write),
@@ -880,7 +879,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("lookup_keys_for_identity", ConnClass::Read),
     ("lookup_public_key", ConnClass::Read),
     ("lookup_role_withdrawal", ConnClass::Read),
-    ("lookup_shared_instance_lease", ConnClass::Read),
     ("lookup_signed_community", ConnClass::Read),
     // v51.0.0 (CIRISPersist#938) — the witness plane (V159).
     ("list_lineage_head_cosigns_for", ConnClass::Read),
@@ -893,7 +891,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("match_ack_to_outbound", ConnClass::Read),
     ("next_key_admission_position", ConnClass::Read),
     ("outbound_status", ConnClass::Read),
-    ("peer_metadata_for", ConnClass::Read),
     ("pinned_blob_bytes", ConnClass::Read),
     ("purge_attestation_projections", ConnClass::Write),
     ("put_at_rest_grant", ConnClass::Write),
@@ -1020,7 +1017,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("record_role_withdrawal", ConnClass::Write),
     ("refresh_factor_rollup", ConnClass::Write),
     ("register_accord_public_key", ConnClass::Write),
-    ("release_shared_instance_lease", ConnClass::Write),
     ("remove_peer_record", ConnClass::Write),
     ("remove_transport_destination", ConnClass::Write),
     ("replay_abandoned", ConnClass::Write),
@@ -1054,7 +1050,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v45.0.0 (#871) — the V149 `blob_renditions` projection, a free fn over
     // the writer's connection called from the three attestation doors.
     ("sqlite_project_rendition_row", ConnClass::HelperWrite),
-    ("sqlite_update_peer_field", ConnClass::Write),
     ("sqlite_upsert_wire_index", ConnClass::HelperWrite),
     // v55.0.0 (CIRISPersist#989) — the three claim doors' shared INSERT.
     ("store_planned_local_attestation", ConnClass::Write),
@@ -1171,7 +1166,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("sweep_expired_claims", ConnClass::Write),
     ("sweep_ttl_expired", ConnClass::Write),
     ("temporal_drift", ConnClass::Read),
-    ("try_acquire_shared_instance", ConnClass::Write),
     ("write", ConnClass::Door),
     // v62.0.5 — the erasure write: `self.write(` owing the WAL truncation
     // (`store::sqlite_erasure_floor`).
@@ -1990,16 +1984,14 @@ mod witnesses {
             backend.run_migrations().await.unwrap();
             point_read(&backend).await;
             // A write, too — the dispatcher is one function for both.
-            let lease = FederationDirectory::try_acquire_shared_instance(
-                &backend,
-                "reticulum:829",
-                std::process::id() as i32,
-                "no-runtime-host",
-                None,
-            )
-            .await
-            .expect("write with no runtime");
-            assert!(lease.is_some(), "first acquire wins");
+            let made = backend
+                .write(|conn| {
+                    conn.execute_batch("CREATE TABLE t829_no_runtime (n INTEGER NOT NULL)")?;
+                    conn.execute("INSERT INTO t829_no_runtime (n) VALUES (1)", [])
+                })
+                .await
+                .expect("write with no runtime");
+            assert_eq!(made, 1, "the row is written");
         });
     }
 
@@ -2173,23 +2165,17 @@ mod witnesses {
             .await
             .unwrap();
         assert_eq!(mode, "wal", "readers must see the WAL the writer set");
-        for i in 0..20 {
-            let lease = FederationDirectory::try_acquire_shared_instance(
-                &backend,
-                &format!("instance-{i}"),
-                std::process::id() as i32,
-                "vis-host",
-                None,
-            )
+        backend
+            .write(|conn| conn.execute_batch("CREATE TABLE t829_seen (n INTEGER NOT NULL)"))
             .await
             .unwrap();
-            assert!(lease.is_some());
+        for i in 0..20 {
+            backend
+                .write(move |conn| conn.execute("INSERT INTO t829_seen (n) VALUES (?1)", [i]))
+                .await
+                .unwrap();
             let count: i64 = backend
-                .read(|conn| {
-                    conn.query_row("SELECT COUNT(*) FROM shared_instance_leases", [], |r| {
-                        r.get(0)
-                    })
-                })
+                .read(|conn| conn.query_row("SELECT COUNT(*) FROM t829_seen", [], |r| r.get(0)))
                 .await
                 .unwrap();
             assert_eq!(count, i + 1, "reader saw a stale snapshot after write {i}");

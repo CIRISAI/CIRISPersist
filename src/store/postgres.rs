@@ -8021,18 +8021,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
     }
 
-    // v61.4.0 (CIRISPersist#1244) — the directory capsule reaches the
-    // blackhole and edge-detection surfaces through these, so those calls
-    // run inside persist's `.so`.
-    fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
-        Some(self)
-    }
-
     fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
-        Some(self)
-    }
-
-    fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         Some(self)
     }
 
@@ -8768,13 +8757,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     fn node_key_id(&self) -> Option<String> {
         self.node_key_id.read().expect("node_key_id lock").clone()
-    }
-    // v62.0.0 (WD-fix3 rev 2) — this backend evicts its own bytes for the
-    // descent a statement door runs in its own admission.
-    fn withdrawn_bytes_evictor(
-        &self,
-    ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
-        Some(self)
     }
     // v13.0.1 (CIRISPersist#375) — expose the #371 upgrade-aware apply on
     // the trait so `Arc<dyn FederationDirectory>` holders (CIRISEdge's
@@ -11273,132 +11255,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ── Shared-instance leases (CIRISPersist#210) ──────────────────
 
-    async fn try_acquire_shared_instance(
-        &self,
-        instance_name: &str,
-        owner_pid: i32,
-        owner_hostname: &str,
-        stale_after: Option<std::time::Duration>,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let now = crate::host::clock::now();
-        let stale = stale_after.unwrap_or(crate::federation::shared_instance::DEFAULT_STALE_AFTER);
-        let threshold = crate::federation::shared_instance::staleness_threshold(now, stale);
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Single-statement atomic election: insert fresh, or steal iff the
-        // incumbent's heartbeat is stale. A live incumbent fails the DO
-        // UPDATE WHERE → 0 rows → RETURNING empty → we lost. Two racers:
-        // the first writes a fresh heartbeat, the second's WHERE then sees
-        // it as live → exactly one winner.
-        let row = client
-            .query_opt(
-                "INSERT INTO cirislens.shared_instance_leases \
-                    (instance_name, owner_pid, owner_hostname, acquired_at, \
-                     last_heartbeat_at, lease_version) \
-                 VALUES ($1, $2, $3, $4, $4, 1) \
-                 ON CONFLICT (instance_name) DO UPDATE SET \
-                    owner_pid = EXCLUDED.owner_pid, \
-                    owner_hostname = EXCLUDED.owner_hostname, \
-                    acquired_at = EXCLUDED.acquired_at, \
-                    last_heartbeat_at = EXCLUDED.last_heartbeat_at, \
-                    lease_version = shared_instance_leases.lease_version + 1 \
-                 WHERE shared_instance_leases.last_heartbeat_at < $5 \
-                 RETURNING instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version",
-                &[
-                    &instance_name,
-                    &owner_pid,
-                    &owner_hostname,
-                    &now,
-                    &threshold,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("try_acquire_shared_instance: {e}"))
-            })?;
-        row.map(pg_row_to_shared_instance_lease).transpose()
-    }
-
-    async fn heartbeat_shared_instance(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let now = crate::host::clock::now();
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Refresh only if WE are still the current owner — match on
-        // (instance, lease_version, pid). If the lease was stolen the
-        // version/pid moved on → 0 rows → None (demotion signal).
-        let row = client
-            .query_opt(
-                "UPDATE cirislens.shared_instance_leases SET last_heartbeat_at = $1 \
-                 WHERE instance_name = $2 AND lease_version = $3 AND owner_pid = $4 \
-                 RETURNING instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version",
-                &[
-                    &now,
-                    &lease.instance_name,
-                    &lease.lease_version,
-                    &lease.owner_pid,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("heartbeat_shared_instance: {e}"))
-            })?;
-        row.map(pg_row_to_shared_instance_lease).transpose()
-    }
-
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row = client
-            .query_opt(
-                "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
-                    last_heartbeat_at, lease_version \
-                 FROM cirislens.shared_instance_leases WHERE instance_name = $1",
-                &[&instance_name],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("lookup_shared_instance_lease: {e}"))
-            })?;
-        row.map(pg_row_to_shared_instance_lease).transpose()
-    }
-
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<(), crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Ownership-checked + idempotent: only delete our own current
-        // lease. A no-op if it was already stolen (never delete a sibling's).
-        client
-            .execute(
-                "DELETE FROM cirislens.shared_instance_leases \
-                 WHERE instance_name = $1 AND lease_version = $2 AND owner_pid = $3",
-                &[&lease.instance_name, &lease.lease_version, &lease.owner_pid],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("release_shared_instance_lease: {e}"))
-            })?;
-        Ok(())
-    }
-
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 
     async fn put_transport_destination(
@@ -12795,76 +12651,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(())
     }
 
-    async fn update_peer_alias(
-        &self,
-        key_id: &str,
-        alias: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        pg_update_peer_field(self, key_id, PgPeerUpdate::Alias(alias)).await
-    }
-
-    async fn update_peer_trust(
-        &self,
-        key_id: &str,
-        trust: crate::federation::TrustClass,
-    ) -> Result<(), crate::federation::Error> {
-        pg_update_peer_field(self, key_id, PgPeerUpdate::Trust(trust)).await
-    }
-
-    async fn update_peer_notes(
-        &self,
-        key_id: &str,
-        notes: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        pg_update_peer_field(self, key_id, PgPeerUpdate::Notes(notes)).await
-    }
-
-    async fn update_peer_policy(
-        &self,
-        key_id: &str,
-        policy: crate::federation::PeerPolicyBlob,
-    ) -> Result<(), crate::federation::Error> {
-        pg_update_peer_field(self, key_id, PgPeerUpdate::Policy(policy)).await
-    }
-
-    // v3.4.1 (CIRISPersist#127) — read accessor; returns `None` for
-    // non-existent or soft-removed peers.
-    async fn peer_metadata_for(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<crate::federation::PeerMetadataRow>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT key_id, alias, trust, notes, policy_blob, \
-                        transport_identity, removed_at, inserted_at, updated_at, persist_row_hash \
-                 FROM cirislens.federation_peer_metadata WHERE key_id = $1",
-                &[&key_id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("peer_metadata_for: {e}")))?;
-        let Some(row) = row_opt else { return Ok(None) };
-        let removed_at: Option<chrono::DateTime<chrono::Utc>> =
-            row.safe_get_with("removed_at", crate::federation::Error::Backend)?;
-        if removed_at.is_some() {
-            return Ok(None);
-        }
-        let inserted_at: chrono::DateTime<chrono::Utc> =
-            row.safe_get_with("inserted_at", crate::federation::Error::Backend)?;
-        let updated_at: chrono::DateTime<chrono::Utc> =
-            row.safe_get_with("updated_at", crate::federation::Error::Backend)?;
-        let persist_row_hash: String =
-            row.safe_get_with("persist_row_hash", crate::federation::Error::Backend)?;
-        let mut meta = pg_row_to_peer_metadata_for_hash(&row, None, updated_at)?;
-        meta.inserted_at = inserted_at;
-        meta.updated_at = updated_at;
-        meta.persist_row_hash = persist_row_hash;
-        Ok(Some(meta))
-    }
-
     // ─── v10.0.0 — fountain holdings/eviction surface (CIRISPersist#270) ──
     // Delegate to the inherent `Backend` methods of the SAME NAME via
     // fully-qualified syntax (a bare `self.<name>` would re-dispatch to
@@ -12918,126 +12704,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 // back inside a single transaction. Encapsulated as an enum + a
 // shared helper so the SQL templates don't drift across the four
 // methods.
-
-enum PgPeerUpdate {
-    Alias(Option<String>),
-    Trust(crate::federation::TrustClass),
-    Notes(Option<String>),
-    Policy(crate::federation::PeerPolicyBlob),
-}
-
-/// Apply a peer-metadata field update under a single transaction.
-/// Returns `Error::PeerNotFound` when the row is missing or
-/// soft-removed (matches the v3.1.0 #117 contract — updates against
-/// removed peers fail loudly, not silently).
-async fn pg_update_peer_field(
-    backend: &PostgresBackend,
-    key_id: &str,
-    update: PgPeerUpdate,
-) -> Result<(), crate::federation::Error> {
-    let mut client = backend
-        .get_client()
-        .await
-        .map_err(crate::store::Error::into_federation)?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("begin tx: {e}")))?;
-
-    // PeerNotFound if no live row.
-    let row_opt = tx
-        .query_opt(
-            "SELECT key_id, alias, trust, notes, policy_blob, \
-                    transport_identity, removed_at, inserted_at \
-             FROM cirislens.federation_peer_metadata WHERE key_id = $1",
-            &[&key_id],
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("update_peer_* fetch: {e}")))?;
-    let row = match row_opt {
-        None => {
-            return Err(crate::federation::Error::PeerNotFound {
-                key_id: key_id.to_owned(),
-            });
-        }
-        Some(r) => r,
-    };
-    let removed_at: Option<chrono::DateTime<chrono::Utc>> =
-        row.safe_get_with("removed_at", crate::federation::Error::Backend)?;
-    if removed_at.is_some() {
-        return Err(crate::federation::Error::PeerNotFound {
-            key_id: key_id.to_owned(),
-        });
-    }
-
-    // Hydrate the row, then mutate the targeted field. Recompute
-    // persist_row_hash against the mutated shape.
-    let inserted_at: chrono::DateTime<chrono::Utc> =
-        row.safe_get_with("inserted_at", crate::federation::Error::Backend)?;
-    let mut mut_row = pg_row_to_peer_metadata_for_hash(&row, None, crate::host::clock::now())?;
-    mut_row.inserted_at = inserted_at;
-    let now = crate::host::clock::now();
-    mut_row.updated_at = now;
-
-    match &update {
-        PgPeerUpdate::Alias(v) => mut_row.alias = v.clone(),
-        PgPeerUpdate::Trust(v) => mut_row.trust = *v,
-        PgPeerUpdate::Notes(v) => mut_row.notes = v.clone(),
-        PgPeerUpdate::Policy(v) => mut_row.policy_blob = Some(v.clone()),
-    }
-    let new_hash = crate::federation::types::compute_persist_row_hash(&mut_row)?;
-
-    let sql = match update {
-        PgPeerUpdate::Alias(_) => {
-            "UPDATE cirislens.federation_peer_metadata SET \
-                alias = $2, updated_at = $3, persist_row_hash = $4 WHERE key_id = $1"
-        }
-        PgPeerUpdate::Trust(_) => {
-            "UPDATE cirislens.federation_peer_metadata SET \
-                trust = $2, updated_at = $3, persist_row_hash = $4 WHERE key_id = $1"
-        }
-        PgPeerUpdate::Notes(_) => {
-            "UPDATE cirislens.federation_peer_metadata SET \
-                notes = $2, updated_at = $3, persist_row_hash = $4 WHERE key_id = $1"
-        }
-        PgPeerUpdate::Policy(_) => {
-            "UPDATE cirislens.federation_peer_metadata SET \
-                policy_blob = $2, updated_at = $3, persist_row_hash = $4 WHERE key_id = $1"
-        }
-    };
-
-    // Bind the value for $2 based on which variant we have.
-    let res = match &update {
-        PgPeerUpdate::Alias(_) => {
-            tx.execute(sql, &[&key_id, &mut_row.alias, &now, &new_hash])
-                .await
-        }
-        PgPeerUpdate::Trust(_) => {
-            let trust_wire = mut_row.trust.as_wire_str();
-            tx.execute(sql, &[&key_id, &trust_wire, &now, &new_hash])
-                .await
-        }
-        PgPeerUpdate::Notes(_) => {
-            tx.execute(sql, &[&key_id, &mut_row.notes, &now, &new_hash])
-                .await
-        }
-        PgPeerUpdate::Policy(_) => {
-            // policy_blob is serde_json::Value (JSONB column).
-            let value = mut_row
-                .policy_blob
-                .as_ref()
-                .map(|p| p.as_value().clone())
-                .unwrap_or(serde_json::Value::Null);
-            tx.execute(sql, &[&key_id, &value, &now, &new_hash]).await
-        }
-    };
-    res.map_err(|e| crate::federation::Error::Backend(format!("update_peer_* update: {e}")))?;
-
-    tx.commit()
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("commit tx: {e}")))?;
-    Ok(())
-}
 
 /// Hydrate a `federation_peer_metadata` row into a
 /// [`crate::federation::PeerMetadataRow`] for the canonical-bytes
@@ -20947,20 +20613,6 @@ fn pg_row_to_location_proof(
     })
 }
 
-fn pg_row_to_shared_instance_lease(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::SharedInstanceLease, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    Ok(crate::federation::SharedInstanceLease {
-        instance_name: row.safe_get_with("instance_name", mk_err)?,
-        owner_pid: row.safe_get_with("owner_pid", mk_err)?,
-        owner_hostname: row.safe_get_with("owner_hostname", mk_err)?,
-        acquired_at: row.safe_get_with("acquired_at", mk_err)?,
-        last_heartbeat_at: row.safe_get_with("last_heartbeat_at", mk_err)?,
-        lease_version: row.safe_get_with("lease_version", mk_err)?,
-    })
-}
-
 fn pg_row_to_hard_case_event(
     row: tokio_postgres::Row,
 ) -> Result<crate::federation::HardCaseEvent, crate::federation::Error> {
@@ -25797,7 +25449,7 @@ pub(crate) mod postgres_serial_scan {
 }
 
 /// v62.0.0 (WD-fix3 rev 2; CC 6.1.5 N5) — the backend's own bytes plane for a
-/// door's descent ([`FederationDirectory::withdrawn_bytes_evictor`](crate::federation::FederationDirectory::withdrawn_bytes_evictor)):
+/// door's descent (`FederationDirectory::withdrawn_bytes_evictor`):
 /// the purge's one eviction (`engine::purge_evict_blob_on`: the bytes, then
 /// the DAG children no live manifest keeps), with no signer, so no holding
 /// claim is retracted (an Engine door supplies its own, which does).

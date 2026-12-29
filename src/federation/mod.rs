@@ -1213,26 +1213,10 @@ pub trait FederationDirectory: Send + Sync {
     /// through this. Every implementor returns `self`.
     fn as_dyn_directory(&self) -> &dyn FederationDirectory;
 
-    /// v61.4.0 (CIRISPersist#1244) — the backend's [`BlackholeRules`]
-    /// surface, when it has one, so the directory capsule can dispatch the
-    /// blackhole ops inside persist's `.so` from a `&dyn FederationDirectory`.
-    /// `None` by default; the sqlite and postgres backends return `self`.
-    fn blackhole_rules_surface(&self) -> Option<&dyn BlackholeRules> {
-        None
-    }
-
     /// v62.8.0 — the backend's manifest-blob read ([`blobs::ManifestBlobs`]),
     /// for the seat lane's judgement of an occurrence that cites its build.
     /// `None` by default; the sqlite and postgres backends return `self`.
     fn manifest_blobs_surface(&self) -> Option<&dyn blobs::ManifestBlobs> {
-        None
-    }
-
-    /// v61.4.0 (CIRISPersist#1244) — the backend's edge-detection admission
-    /// ([`crate::derived::DerivedSchema::put_edge_detection_event`]), when it
-    /// has one. `None` by default; the sqlite and postgres backends return
-    /// `self`.
-    fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         None
     }
 
@@ -2082,18 +2066,6 @@ pub trait FederationDirectory: Send + Sync {
     /// host sets it, the trait exposes it, and no gate reaches past the host to
     /// invent one.
     fn node_key_id(&self) -> Option<String> {
-        None
-    }
-
-    /// v62.0.0 (WD-fix3 rev 2; CC 6.1.5 N5) — this directory's own bytes
-    /// plane, for the descent a statement door runs in its own admission
-    /// (`withdrawn_content::descend_at_admission`) when its caller supplied
-    /// none: the sqlite and postgres backends evict their own bytes (no
-    /// holding claim is retracted: a directory holds no signer). `None` (the
-    /// default) for a directory with no bytes plane: a descent of a row that
-    /// binds bytes then records its execution and stops at
-    /// `retraction_inadmissible`, the row kept, and the next open finishes it.
-    fn withdrawn_bytes_evictor(&self) -> Option<&dyn steward_purge::BytesEvictor> {
         None
     }
 
@@ -4991,39 +4963,6 @@ pub trait FederationDirectory: Send + Sync {
     // haven't been ported yet compile cleanly. The real backends
     // (memory, postgres, sqlite) override every method.
 
-    /// Insert a new peer row. Atomically:
-    /// 1. Inserts a minimal `federation_keys` identity row carrying
-    ///    `key_id`, `pubkey_ed25519_base64`, `identity_type`.
-    /// 2. Inserts the sibling `federation_peer_metadata` row with
-    ///    default `trust = TrustClass::Untrusted` + the supplied
-    ///    `transport_identity`.
-    ///
-    /// Both writes happen in a single transaction; either both land
-    /// or neither does.
-    ///
-    /// Errors:
-    /// - [`Error::Conflict`] when `key_id` already exists with
-    ///   different content.
-    /// - [`Error::InvalidArgument`] when `key_id` /
-    ///   `pubkey_ed25519_base64` / `identity_type` are empty.
-    async fn add_peer_record(
-        &self,
-        key_id: &str,
-        pubkey_ed25519_base64: &str,
-        identity_type: &str,
-        transport_identity: Option<String>,
-    ) -> Result<(), Error> {
-        let _ = (
-            key_id,
-            pubkey_ed25519_base64,
-            identity_type,
-            transport_identity,
-        );
-        Err(Error::Backend(
-            "add_peer_record not implemented for this backend".into(),
-        ))
-    }
-
     /// Remove a peer row. Two modes:
     /// - `hard = false` (recommended): marks
     ///   `federation_peer_metadata.removed_at = NOW()`; subsequent
@@ -5057,167 +4996,10 @@ pub trait FederationDirectory: Send + Sync {
         ))
     }
 
-    /// Set the peer's operator-local alias. `None` clears it. Bumps
-    /// `updated_at` and recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_alias(&self, key_id: &str, alias: Option<String>) -> Result<(), Error> {
-        let _ = (key_id, alias);
-        Err(Error::Backend(
-            "update_peer_alias not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's operator-trust class. Typed enum (no silent
-    /// coercion of unrecognized strings). Bumps `updated_at` and
-    /// recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_trust(&self, key_id: &str, trust: TrustClass) -> Result<(), Error> {
-        let _ = (key_id, trust);
-        Err(Error::Backend(
-            "update_peer_trust not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's operator-local notes. `None` clears the field.
-    /// Bumps `updated_at` and recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_notes(&self, key_id: &str, notes: Option<String>) -> Result<(), Error> {
-        let _ = (key_id, notes);
-        Err(Error::Backend(
-            "update_peer_notes not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's opaque policy blob. Persist round-trips the
-    /// JSON verbatim; the shape is owned by the consumer (CIRISEdge
-    /// UniFFI's `PeerPolicy`). Bumps `updated_at` and recomputes
-    /// `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_policy(&self, key_id: &str, policy: PeerPolicyBlob) -> Result<(), Error> {
-        let _ = (key_id, policy);
-        Err(Error::Backend(
-            "update_peer_policy not implemented for this backend".into(),
-        ))
-    }
-
-    /// v3.4.1 (CIRISPersist#127) — read accessor for
-    /// `federation_peer_metadata`. Returns the full row shape for
-    /// active peers; `None` for non-existent or soft-removed peers
-    /// (`removed_at IS NOT NULL`).
-    ///
-    /// Symmetric to [`update_peer_policy`] + the four other peer
-    /// update methods — the write side shipped in v3.1.0 (#117); this
-    /// is the read side CIRISEdge#48 (cohort_scope consumer-side
-    /// enforcement) requires for `peer.policy_blob.cohort_scope`
-    /// comparison.
-    ///
-    /// The `policy_blob` field is opaque JSON (the same shape callers
-    /// pass to [`update_peer_policy`]); consumer is responsible for
-    /// the typed decode.
-    async fn peer_metadata_for(&self, key_id: &str) -> Result<Option<PeerMetadataRow>, Error> {
-        let _ = key_id;
-        Err(Error::Backend(
-            "peer_metadata_for not implemented for this backend".into(),
-        ))
-    }
-
     // ── Shared-instance leases (CIRISPersist#210; CIRISEdge#100) ────
     //
     // Cross-process leader election for a named singleton (the RNS
     // shared-instance owner). See [`shared_instance`] for the model.
-
-    /// Try to become the owner of `instance_name`. Atomic across racing
-    /// siblings — exactly one wins.
-    ///
-    /// - `Ok(Some(lease))` — won. The caller is now the server: hold the
-    ///   lease and call [`heartbeat_shared_instance`](Self::heartbeat_shared_instance)
-    ///   periodically. Won either because no row existed, or the prior
-    ///   owner's heartbeat aged past `stale_after` (a dead owner is
-    ///   stolen; `lease_version` increments so the demoted owner detects
-    ///   the takeover on its next heartbeat).
-    /// - `Ok(None)` — a *live* owner already holds it. The caller is a
-    ///   client; use [`lookup_shared_instance_lease`](Self::lookup_shared_instance_lease)
-    ///   to find who to dial.
-    /// - `Err(_)` — transport failure (DB unreachable etc.).
-    ///
-    /// `stale_after` defaults to
-    /// [`shared_instance::DEFAULT_STALE_AFTER`] (30s) when `None`. The
-    /// staleness threshold is computed client-side so the new row's
-    /// timestamps and the staleness comparison share one clock.
-    async fn try_acquire_shared_instance(
-        &self,
-        instance_name: &str,
-        owner_pid: i32,
-        owner_hostname: &str,
-        stale_after: Option<std::time::Duration>,
-    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
-        let _ = (instance_name, owner_pid, owner_hostname, stale_after);
-        Err(Error::Backend(
-            "try_acquire_shared_instance not implemented for this backend".into(),
-        ))
-    }
-
-    /// Refresh the lease's `last_heartbeat_at`. The owner calls this on a
-    /// timer (e.g. every 10s against a 30s `stale_after`).
-    ///
-    /// - `Ok(Some(lease))` — heartbeat landed; the caller is still owner
-    ///   (returned lease carries the refreshed `last_heartbeat_at`).
-    /// - `Ok(None)` — the lease was **stolen** (a stale window elapsed
-    ///   while the owner was paused and a sibling took over; the stored
-    ///   row's `lease_version`/owner no longer matches the held lease, or
-    ///   the row is gone). Treat as a demotion: stop owning, become a
-    ///   client, reconnect to the new owner.
-    /// - `Err(_)` — transport failure.
-    async fn heartbeat_shared_instance(
-        &self,
-        lease: &shared_instance::SharedInstanceLease,
-    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
-        let _ = lease;
-        Err(Error::Backend(
-            "heartbeat_shared_instance not implemented for this backend".into(),
-        ))
-    }
-
-    /// Look up the current owner of `instance_name` (live or stale).
-    /// `None` if no row exists. Clients use it to find who to dial;
-    /// operators use it to debug. Liveness is the caller's call from
-    /// `last_heartbeat_at` age.
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
-        let _ = instance_name;
-        Err(Error::Backend(
-            "lookup_shared_instance_lease not implemented for this backend".into(),
-        ))
-    }
-
-    /// Explicitly release the lease on graceful shutdown so a sibling can
-    /// take over immediately without waiting out `stale_after`. Idempotent
-    /// and ownership-checked: only deletes the row if the held lease is
-    /// still the current owner (matching `lease_version`); a no-op if the
-    /// lease was already stolen (never deletes another process's lease).
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &shared_instance::SharedInstanceLease,
-    ) -> Result<(), Error> {
-        let _ = lease;
-        Err(Error::Backend(
-            "release_shared_instance_lease not implemented for this backend".into(),
-        ))
-    }
 
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 

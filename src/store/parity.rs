@@ -1841,7 +1841,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 52] = [
+    const SHARED_DOORS: [(&str, &str, &str); 51] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1941,11 +1941,6 @@ mod tests {
             "stream_dek_put_grants_planned",
         ),
         // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
-        (
-            "FederationDirectory",
-            "add_peer_record",
-            "add_peer_record_planned",
-        ),
         (
             "FederationDirectory",
             "purge_put_execution",
