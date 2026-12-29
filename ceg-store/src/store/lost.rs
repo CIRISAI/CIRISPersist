@@ -62,6 +62,9 @@ pub(super) struct News {
     pub lost: bool,
     /// The log may have lost records that the index has, and will not say so again.
     pub indexed: bool,
+    /// There is any damage, and from where on it was looked for.
+    damaged: bool,
+    from: Position,
     /// Where the log still has a fact whose key can be read.
     read: HashSet<(u32, u32)>,
     /// What was deleted after the place that the index covers.
@@ -76,8 +79,8 @@ pub(super) struct News {
 ///
 /// `covered`: up to where the index has the facts. `all`: it is to be made again, so the log is read from its beginning.
 pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Position>, all: bool) -> Result<News> {
-    let mut news = News::default();
     let from = if all { Position::default() } else { covered.unwrap_or_default() };
+    let mut news = News { from, ..News::default() };
     let damage = log.look_through((log.covers().0, from), rule, &mut |commit| {
         for fact in commit.facts {
             match fact {
@@ -108,7 +111,17 @@ pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Posi
         }
     }
     news.any |= news.lost;
+    news.damaged = !damage.is_empty();
     Ok(news)
+}
+
+/// Let the log mend what [`news`] has found, once that is written down. The walk that tells the index does it too, but only
+/// after it has told: of an old value that is overwritten only half it would name the place, and then empty it.
+pub(super) fn mend<F: Files>(log: &Log<F>, rule: &dyn Rule, news: &News) -> Result<()> {
+    if news.damaged {
+        log.walk((log.covers().0, news.from), rule, &mut |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
