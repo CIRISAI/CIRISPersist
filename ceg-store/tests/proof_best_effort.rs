@@ -345,3 +345,39 @@ fn a_second_open_finds_what_the_first_one_found() {
     }
     assert_eq!(found[1], found[0], "the second open lost what the first one had shown");
 }
+
+/// A key has three records: a value, the value that took its place, and the last word, which is lost. The second was
+/// overwritten when the third came, but where syncs are not kept the overwriting of the first may be lost: it is whole.
+/// The open overwrites it once more, and if that commit is not whole only after it was told. So it must not list the key by that place, or the next open lists other keys.
+#[test]
+fn a_key_whose_last_word_is_lost_is_listed_by_every_open_or_by_none() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let put = |key, value| ceg_store::log::Change { space: 1, key, value: Some(value) };
+    s.change(&[put(b"kk", b"the first value of it")]).unwrap();
+    let first = files.disk().0["own-00000001"].clone();
+    s.change(&[put(b"kk", b"the second one"), put(b"l", b"in the same commit")]).unwrap();
+    // so that this one is not the last, which is seen to before anything is shown
+    s.change(&[put(b"m", b"another")]).unwrap();
+    let before = files.disk().0["own-00000001"].len();
+    s.change(&[put(b"kk", b"the last word")]).unwrap();
+    drop(s);
+    let mut disk = without_index(files.disk()).disk();
+    let own = Arc::make_mut(disk.0.get_mut("own-00000001").unwrap());
+    own.truncate(before);
+    own[..first.len()].copy_from_slice(&first);
+    let beside = own.windows(18).position(|w| w == b"in the same commit").unwrap();
+    own[beside] ^= 1;
+    let listed = [1, 2, 3].map(|_| {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let (s, opening) = open(&files).unwrap();
+        let read = s.fact(1, b"kk").map_err(|e| e.to_string());
+        println!("lists {:?}, reads {read:?}; {opening:?}", s.facts(1, &[], 9).unwrap());
+        assert!(!matches!(read, Ok(Some(_))), "an old value is served");
+        let listed = s.facts(1, &[], 9).unwrap();
+        drop(s);
+        disk = without_index(files.disk()).disk();
+        listed
+    });
+    assert!(listed[0] == listed[1] && listed[1] == listed[2], "{listed:?}");
+}
