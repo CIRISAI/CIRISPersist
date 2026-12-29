@@ -1,0 +1,225 @@
+//! Scenes for the review ROOMS_REVIEW.md. Cases against the table of ROOMS.md 4.2.
+#![cfg(feature = "sqlite")]
+#[path = "common/big_stack.rs"]
+mod big_stack;
+#[allow(unused_macros)]
+#[path = "common/unread_world.rs"]
+mod world;
+use ciris_persist::ask::moderation::*;
+use ciris_persist::ask::produce::*;
+use ciris_persist::ask::rows::forget_kept_for_tests;
+use ciris_persist::ask::seats::*;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_verify_core::cde::Value;
+use world::*;
+
+async fn say(w: &World, g: &str) -> String {
+    let kept = say_once(w, g).await;
+    forget_kept_for_tests();
+    let anew = say_once(w, g).await;
+    assert_eq!(kept, anew, "63.9.0 kept a stale answer");
+    let _ = say_once(w, g).await;
+    anew
+}
+async fn say_once(w: &World, g: &str) -> String {
+    let dir = w.engine().federation_directory();
+    match concluded_room(dir.as_ref(), &group_id32(g).unwrap()).await {
+        Ok(r) => format!(
+            "roster {} keys {:?} rows {} over {}",
+            r.roster().len(),
+            r.keys_of(),
+            r.presented().rows().len(),
+            &hex::encode(r.over())[..8]
+        ),
+        Err(e) => format!("{e:?}").chars().take(160).collect(),
+    }
+}
+async fn message(w: &World, by: &Person, at: u64) -> Vec<u8> {
+    let body = Value::Map(vec![(t("text"), t(&hex::encode(fresh())))]);
+    let f = ContentFacts {
+        kind: GroupKind::Community, group: &w.group, head: &w.head.0, prev: None,
+        further_prev: &[], answers: None, voice: RoomVoice::Public, asserted_at_ms: at,
+    };
+    sign(by, &content_row(&by.pen, "chat:message:v1", &body, &f).unwrap().draft).await
+}
+
+/// 1. A member's room message undoes the removal of the member's own key.
+#[test]
+fn life_sign() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        // member a gets a second device d
+        let d = person("sqlite::memory:").await;
+        let rec = key_record(&KeyRecord { key: &d.key, identity_types: &["user"], asserted_at_ms: 1_000,
+            valid_until_ms: None, evidence: None, room: None, issuer: Some(&w.ra.pen.iss) }).unwrap();
+        let rec = w.put(&sign(&d, &rec).await, "d rec").await;
+        let head = RowId::of_statement(&w.ra.record).unwrap();
+        let add = sign(&w.ra, &occurrence(&w.ra.pen, &add_at(&w.ra, &head, &d, 2_000)).unwrap()).await;
+        let v = sign(&d, &further_voice(&add, &d.pen).unwrap()).await;
+        let add = w.put(&add, "add").await;
+        w.put(&v, "add voice").await;
+        println!("L0 {}", say(&w, &w.group).await);
+        let as_p = Pen { kid: d.pen.kid.clone(), iss: w.ra.pen.iss.clone() };
+        let ev = evict_device(&as_p, &Eviction { placement: GrantPlacement::SelfScope,
+            identity_key_id: &w.ra.pen.iss, occurrence_key_id: &w.ra.pen.iss, author: None, for_key_id: None,
+            revoked_at_ms: 3_000, effective_at_ms: 3_000, head: &add.0, further_heads: &[],
+            cites: &[rec.0, add.0], trusted_through: &[], asserted_at_ms: 3_000 }).unwrap();
+        let r = w.put(&sign(&d, &ev).await, "request").await;
+        let cited = w.head; // the founding: a's newest row so far
+        let held = window_held_citing(&d.pen, &at_self(), &r.0, &[cited.0], 3_100).unwrap();
+        let held = w.put(&sign(&d, &held).await, "held").await;
+        let land = window_landing(&d.pen, &at_self(), Landing::Landed, &r.0, &held.0, &[], 3_100 + DAY_MS).unwrap();
+        w.put(&sign(&d, &land).await, "landed").await;
+        println!("L1 landed  {}", say(&w, &w.group).await);
+        let m = message(&w, &w.rb, 5_000).await;
+        w.put(&m, "msg b").await;
+        println!("L2 b wrote {}", say(&w, &w.group).await);
+        let m = message(&w, &w.ra, 5_001).await;
+        w.put(&m, "msg a").await;
+        println!("L3 a wrote {}", say(&w, &w.group).await);
+    });
+}
+
+/// 2. A second room whose founding cites a row of the first; then rows of the second.
+#[test]
+fn two_rooms() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        println!("R0 {}", say(&w, &w.group).await);
+        let founders = [&w.ra, &w.x].map(|q| Founder { key: q.pen.iss.clone(), role: None });
+        let holder = [w.ra.pen.iss.as_str()];
+        let duties: [(&str, &[&str]); 1] = [("moderate", &holder)];
+        let f = found_room(&w.ra.pen, &Founding { kind: GroupKind::Community, name: "second", founders: &founders,
+            duty_holders: &duties, consensus_protocol: "majority", founded_at_ms: 1_500, nonce: &fresh(),
+            membership: None, cites: &[w.head.0], voice: None }).unwrap();
+        let fa = sign(&w.ra, &f.draft).await;
+        let h2 = w.put(&fa, "second founding").await;
+        println!("R1 G2 founded, cites G1's head   G1: {}", say(&w, &w.group).await);
+        let fx = sign(&w.x, &further_voice(&fa, &w.x.pen).unwrap()).await;
+        w.put(&fx, "x voice").await;
+        println!("R2 second voice                  G1: {}", say(&w, &w.group).await);
+        let ch = Change { kind: GroupKind::Community, group: &f.group, member: &w.x.pen.iss, head: &h2.0,
+            further_heads: &[], effective_at_ms: 3_000, asserted_at_ms: 3_000, voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited };
+        let rm = sign(&w.ra, &counted_removal(&w.ra.pen, &ch, 3_000, &[], None).unwrap()).await;
+        w.put(&rm, "G2 removal").await;
+        println!("R3 G2 removal, names G2 only     G1: {}", say(&w, &w.group).await);
+        // the same kind of row, one name of it not held
+        let nobody = [0xB2u8; 32];
+        let ch = Change { effective_at_ms: 3_500, asserted_at_ms: 3_500, ..ch };
+        let d = counted_removal(&w.ra.pen, &ch, 3_500, &[], None).unwrap();
+        let d = redraft(&w.ra.pen, &d, &w.x.pen.iss, "scores",
+            &ciris_persist::federation::edition2::emit::family_of_dimension("membership:removal:v1").unwrap(),
+            |m| with_also_cites(m, &[nobody]));
+        w.put(&sign(&w.ra, &d).await, "G2 removal, waits").await;
+        println!("R4 G2 removal over a row not held G1: {}", say(&w, &w.group).await);
+        println!("R4 G2 itself: {}", say(&w, &f.group).await);
+        // a duty seat of G2 (a delegation) over a row not held
+        let d = duty_conferral(&w.ra.pen, &DutyConferral { voice_entries: VoiceEntries::NoneCited,
+            delegate: &w.ra.pen.iss, duty: "moderate", valid_until_ms: None, room: &f.group, head: &h2.0,
+            asserted_at_ms: T0 }).unwrap();
+        let d = redraft(&w.ra.pen, &d, &w.ra.pen.iss, "delegates_to",
+            ciris_persist::federation::edition2::emit::DELEGATES_TO_FAMILY, |m| with_also_cites(m, &[nobody]));
+        w.put(&sign(&w.ra, &d).await, "G2 conferral, waits").await;
+        println!("R5 G2 conferral over a row not held G1: {}", say(&w, &w.group).await);
+    });
+}
+
+/// 3. A row in the past of a seat row: erased; and one that gets its author's voice late.
+#[test]
+fn under_a_seat_row() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        let m = message(&w, &w.rb, 2_000).await;
+        let mid = w.put(&m, "msg").await;
+        let flag = |at| { let f = Flag { item: &mid.0, after: &[], author: &w.rb.pen.iss, class: "reported" };
+            content_class_flag(&w.rc.pen, &w.act(at), &f).unwrap() };
+        let f1 = sign(&w.rc, &flag(2_003)).await;
+        let f1id = w.put(&f1, "report").await;
+        println!("U0 {}", say(&w, &w.group).await);
+        let at = WindowAt { cohort_scope: "community", group: Some(("community_id", &w.group)) };
+        let held = window_held(&w.rb.pen, &at, &f1id.0, 2_005).unwrap();
+        w.put(&sign(&w.rb, &held).await, "held").await;
+        println!("U1 window over the report {}", say(&w, &w.group).await);
+        let dir = w.engine().federation_directory();
+        println!("dropped msg {:?}", dir.drop_held_row(&mid).await);
+        println!("U2 message erased         {}", say(&w, &w.group).await);
+        println!("dropped rep {:?}", dir.drop_held_row(&f1id).await);
+        println!("U3 report erased          {}", say(&w, &w.group).await);
+        // a report first held in another key's voice alone
+        let f2 = flag(2_004);
+        let f2a = sign(&w.rc, &f2).await;
+        let f2b = sign(&w.ra, &further_voice(&f2a, &w.ra.pen).unwrap()).await;
+        let f2id = RowId::of_statement(&f2a).unwrap();
+        println!("door, further voice alone: {:?}", door(w.engine(), &f2b).await.is_ok());
+        w.put(&m, "msg again").await;
+        w.put(&f1, "report again").await;
+        let held = window_held(&w.rb.pen, &at, &f2id.0, 2_006).unwrap();
+        w.put(&sign(&w.rb, &held).await, "held2").await;
+        println!("U4 window over a row in a stranger's voice {}", say(&w, &w.group).await);
+        println!("author's voice {:?}", door(w.engine(), &f2a).await.is_ok());
+        println!("U5 its author's voice came                 {}", say(&w, &w.group).await);
+    });
+}
+
+/// 4. Two steps: an answer to a list change, and the withdrawal of that answer.
+#[test]
+fn two_steps() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        println!("T0 keys {}", w.keys().await.unwrap().len());
+        let yes = w.p.vote(&w.p.b, VoteState::Assent, &w.p.prop).await;
+        w.put(&yes, "yes").await;
+        println!("T1 yes: keys {}", w.keys().await.unwrap().len());
+        let at = u64::try_from(now_ms()).unwrap() + 2_000;
+        let back = claim_withdraw(&w.p.b.pen, &yes, None, at).unwrap();
+        println!("the withdrawal states: {:?}", ciris_verify_core::cde::decode(&back.payload).unwrap());
+        w.put(&sign(&w.p.b, &back).await, "taken back").await;
+        forget_kept_for_tests();
+        println!("T2 taken back: keys {:?}", w.keys().await.map(|k| k.len()));
+    });
+}
+
+/// 5. The room under its other name: the digest of its founding row.
+#[test]
+fn other_name() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        let other = group_text(&w.head.0);
+        println!("same text? {}", other == w.group);
+        println!("N0 {}", say(&w, &w.group).await);
+        println!("N0 by the digest {}", say(&w, &other).await);
+        let d = duty_conferral(&w.rb.pen, &DutyConferral { voice_entries: VoiceEntries::NoneCited,
+            delegate: &w.rb.pen.iss, duty: "moderate", valid_until_ms: None, room: &w.group, head: &w.head.0,
+            asserted_at_ms: T0 }).unwrap();
+        let d = redraft(&w.rb.pen, &d, &w.rb.pen.iss, "delegates_to",
+            ciris_persist::federation::edition2::emit::DELEGATES_TO_FAMILY, |m| {
+                set_member(m, "community_id", t(&other));
+                without_ref(m, "head");
+                with_also_cites(m, &[[0xB3u8; 32]]);
+            });
+        println!("door {:?}", door(w.engine(), &sign(&w.rb, &d).await).await.map(|_| ()));
+        println!("N1 {}", say(&w, &w.group).await);
+    });
+}
+
+/// 6. A key record of a stranger that targets a member's record.
+#[test]
+fn targets_a_record() {
+    big_stack::big(|| async {
+        let w = world::world("sqlite::memory:").await;
+        let y = person("sqlite::memory:").await;
+        println!("K0 {}", say(&w, &w.group).await);
+        let rec = key_record(&KeyRecord { key: &y.key, identity_types: &["user"], asserted_at_ms: 1_000,
+            valid_until_ms: None, evidence: None, room: None, issuer: None }).unwrap();
+        let b_rec = RowId::of_statement(&w.rb.record).unwrap();
+        for cites in [vec![], vec![[0xB4u8; 32]]] {
+            let d = redraft(&y.pen, &rec, &y.pen.iss, "scores", "key:record", |m| {
+                with_ref(m, "target", ciris_verify_core::edition2::row_ref(&b_rec.0));
+                if !cites.is_empty() { with_also_cites(m, &cites); }
+            });
+            println!("door {:?}", door(w.engine(), &sign(&y, &d).await).await.map(|_| ()));
+            println!("K1 {}", say(&w, &w.group).await);
+        }
+    });
+}
