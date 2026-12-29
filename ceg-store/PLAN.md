@@ -2161,6 +2161,15 @@ for Unix only). `tests/log_folder.rs` passes in a real folder on both: a log beg
 the old one, and with a removed file still open elsewhere the open named the right files without a
 record and did not say "not known".
 
+**The fork, 012df3ba (2026-12-29, tests only on c1e4f9e5):** the Intel Mac is green (365 passed).
+**Windows is red by one test, and it is the test's fault:** `proof_size::every_function_is_measured`
+looks for a line end in a source file, and git on Windows checks files out with other line ends.
+Mended by the lead for all such tests at once: `ceg-store/.gitattributes` keeps one kind of line end.
+41d1b3f1, which runs there now, has the same line and will be red by it. The new test that prints
+when each reader ran shows it directly on Windows: the readers BEGIN 42 to 369 ms after the changes
+began, and once running each has the index at once. So it is the late start of threads there and not
+the lock. The arm64 Mac got no runner for the sixth commit in a row.
+
 **The fork, c1e4f9e5 (2026-12-29):** green on Windows (355 passed) and on the Intel Mac (358 passed);
 the planted mistakes 13 of 13; clippy clean; 41 and 53 minutes. `store_gap` and `log_folder` pass on
 both in a real folder. The kills: 12 kills with about 570 confirmed commits all there and no half
@@ -2225,6 +2234,19 @@ the store's locks.
   list on both stores; the other eight stay unwritten, and the test fails on both stores the day
   somebody mends `owner_of`. **The rule for the rest of the 49 from now on: before a function is
   written, something is sent through its door on SQLite, and it is written only if that reaches it.**
+
+- **Three more, from sending something through each door on SQLite** (part "agent";
+  `tests/ceg_doors_2.rs` and `design/ceg-store/step2/DOORS-2.md` on `ceg-store/s2-agent`; nothing
+  mended):
+  1. `Engine::delegations_to` answers "none" for a key to which a delegation is held (run: the
+     owner's binding, both voices held). It reads the table of the time before v62.
+  2. `Engine::community_dek_set_retain_past_epochs` keeps the number it is given (run); nothing in
+     the crate reads that number (read).
+  3. `edition2::store::lookup_by_id` serves nothing for any id (run for two rows);
+     `served_anonymously` behind it is one line that answers none.
+  For the refactor: the new store answers as SQLite does in each case. Of the twelve functions of
+  that group eight are reached and are written, two are reached and answer "none" on SQLite always,
+  three are reached by no door and stay unwritten.
 
 ### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
 
