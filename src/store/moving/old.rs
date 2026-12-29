@@ -6,7 +6,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use super::look::{count, Look, Uses, MARK};
 use super::over::Refused;
-use super::tables::{Class, TABLES};
+use super::tables::{Class, Holds, TABLES};
 use crate::store::ceg::copy::Moved;
 
 const HISTORY: &str = "refinery_schema_history";
@@ -23,6 +23,11 @@ type Sql<T> = rusqlite::Result<T>;
 pub(super) struct Old {
     c: Connection,
     path: PathBuf,
+}
+
+/// Is this table not moved?
+fn stays(class: Class) -> bool {
+    matches!(class, Class::Host(_) | Class::Own | Class::Earlier { .. })
 }
 
 /// What a statement is known by, without its bytes.
@@ -131,22 +136,20 @@ impl Old {
 
     /// Take what was moved out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
     /// was stopped. `step` is called between two of them.
-    pub(super) fn empty(&self, step: &mut dyn FnMut()) -> Sql<()> {
+    pub(super) fn empty(&self, uses: &Uses, step: &mut dyn FnMut()) -> Sql<()> {
         let names = |sql: &str| -> Sql<Vec<String>> {
             self.c.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
         };
         // Empty tables go in one commit: with their indexes they are most of the file's pages, and hold nothing.
         let (mut empty, mut filled) = (String::new(), vec![]);
         for (table, class) in TABLES {
-            let there =
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
-            if !self.c.query_row(there, [table], |r| r.get::<_, bool>(0))? {
+            if !self.has_table(table)? {
                 continue;
             }
             let one = format!("SELECT EXISTS (SELECT 1 FROM {table})");
             if !self.c.query_row(&one, [], |r| r.get::<_, bool>(0))? {
                 empty += &format!("DROP TABLE {table};");
-            } else if !matches!(class, Class::Host(_) | Class::Own | Class::Earlier { .. }) {
+            } else if !stays(class) || uses.deletes(class) {
                 filled.push(table);
             }
         }
@@ -208,7 +211,41 @@ impl Old {
         self.c.execute_batch("DROP TABLE moved_zeros; VACUUM;")?;
         self.cut_wal()?;
         step();
-        self.line(EMPTIED, "emptied_of_what_was_moved")
+        if !self.is_emptied()? {
+            self.line(EMPTIED, "emptied_of_what_was_moved")?;
+        }
+        Ok(())
+    }
+
+    /// The tables that stay, have rows and can hold text, with the count.
+    pub(super) fn left(&self) -> Sql<Vec<(&'static str, Class, u64)>> {
+        let mut left = vec![];
+        for (table, class) in TABLES {
+            let no_text = Class::Own == class
+                || matches!(
+                    class,
+                    Class::Earlier {
+                        text: Holds::Neither,
+                        ..
+                    }
+                );
+            if !stays(class) || no_text || !self.has_table(table)? {
+                continue;
+            }
+            let rows: i64 =
+                self.c
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            if rows > 0 {
+                left.push((table, class, rows.unsigned_abs()));
+            }
+        }
+        Ok(left)
+    }
+
+    fn has_table(&self, table: &str) -> Sql<bool> {
+        let there =
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
+        self.c.query_row(there, [table], |r| r.get(0))
     }
 
     /// Count again, now that nobody else has the file.

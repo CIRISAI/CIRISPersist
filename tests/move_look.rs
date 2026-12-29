@@ -2,7 +2,7 @@
 #![cfg(all(feature = "ceg", feature = "host"))]
 
 use ciris_persist::store::moving::look::{look, Error, Look, Stop, Uses, MARK};
-use ciris_persist::store::moving::tables::{Class, Group, ReadBy, FROM, TABLES};
+use ciris_persist::store::moving::tables::{Class, Group, Holds, ReadBy, FROM, TABLES};
 use ciris_persist::store::{sqlite::SqliteBackend, Backend};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -217,6 +217,10 @@ async fn a_row_in_any_table_is_told_and_its_words_are_not() {
                 read_by: ReadBy::Door | ReadBy::Public,
                 ..
             } => vec![Stop::StillRead(table, 2)],
+            Class::Earlier {
+                text: Holds::Statement | Holds::Words,
+                ..
+            } => vec![Stop::EarlierNotSaid(2)],
             _ => vec![],
         };
         assert_eq!(stops(&l), expected, "{table}");
@@ -274,13 +278,24 @@ async fn the_host_says_which_groups_it_uses() {
     let ask = |used: &[Group], not_used: &[Group]| {
         let uses = Uses {
             used: used.to_vec(),
-            not_used: not_used.to_vec(),
+            delete: not_used.to_vec(),
+            ..Uses::default()
         };
         stops(&look(&path, &uses).expect("look"))
     };
     assert_eq!(ask(&[], &[]), [Stop::NotSaid(Group::Tickets, 4)]);
     assert_eq!(ask(&[], &[Group::Tickets]), []);
     assert_eq!(ask(&[Group::Tickets], &[]), [Stop::InUse(Group::Tickets)]);
+    let both = Uses {
+        delete: vec![Group::Tickets],
+        keep: vec![Group::Tickets],
+        ..Uses::default()
+    };
+    assert_eq!(
+        stops(&look(&path, &both).expect("look")),
+        [Stop::NotSaid(Group::Tickets, 4)],
+        "two answers are none"
+    );
     // one that is used stops the move also without a row
     assert_eq!(
         ask(&[Group::Audit], &[Group::Tickets]),

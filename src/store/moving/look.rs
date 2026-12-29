@@ -57,8 +57,47 @@ const NOT_PLACED: [(&str, &str, &str); 5] = [
 pub struct Uses {
     /// The groups it still uses through this engine.
     pub used: Vec<Group>,
-    /// Those it does not use any more. What is in them is left over.
-    pub not_used: Vec<Group>,
+    /// Those it does not use any more, and whose rows are to be deleted from the old file, written over like what was moved.
+    pub delete: Vec<Group>,
+    /// Those it does not use any more, and whose rows it keeps in the old file. **No later erasure of this store reaches them: the host
+    /// answers for that.** They are named at every start until the file is gone.
+    pub keep: Vec<Group>,
+    /// The same choice for the tables of an earlier form that nobody reads.
+    pub earlier: Option<Left>,
+}
+
+/// What becomes of rows that are left over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// They are deleted from the old file, and written over.
+    Delete,
+    /// They stay, and the host answers for erasing in them.
+    Keep,
+}
+
+impl Uses {
+    /// What the host said of the rows of a group. `None`: nothing, or two things.
+    pub(super) fn left(&self, group: Group) -> Option<Left> {
+        match (self.delete.contains(&group), self.keep.contains(&group)) {
+            (true, false) => Some(Left::Delete),
+            (false, true) => Some(Left::Keep),
+            _ => None,
+        }
+    }
+
+    /// Whether the rows of this table are to be deleted, though they are not moved.
+    pub(super) fn deletes(&self, class: Class) -> bool {
+        match class {
+            Class::Host(group) => {
+                !self.used.contains(&group) && self.left(group) == Some(Left::Delete)
+            }
+            Class::Earlier {
+                read_by: ReadBy::Nobody,
+                ..
+            } => self.earlier == Some(Left::Delete),
+            _ => false,
+        }
+    }
 }
 
 /// Why nothing could be counted.
@@ -95,8 +134,10 @@ pub enum Stop {
     StillRead(&'static str, u64),
     /// The host uses this group.
     InUse(Group),
-    /// There are rows, and the host has not said whether it uses the group.
+    /// There are rows, and the host has not said whether it uses the group, or whether they go or stay.
     NotSaid(Group, u64),
+    /// There are rows of an earlier form that nobody reads and that can hold text, and the host has not said whether they go or stay.
+    EarlierNotSaid(u64),
     /// The code that moves this table is not written yet.
     NotBuilt(&'static str, u64),
     /// Too little room.
@@ -237,6 +278,7 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         }
     }
     let mut of_groups = vec![0; Group::ALL.len()];
+    let mut earlier = 0;
     for (name, class) in TABLES {
         if !there.iter().any(|t| t == name) {
             missing.push(name);
@@ -251,6 +293,10 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
                 read_by: ReadBy::Door | ReadBy::Public,
                 ..
             } => stops.push(Stop::StillRead(name, rows)),
+            Class::Earlier {
+                text: Holds::Statement | Holds::Words,
+                ..
+            } => earlier += rows,
             Class::Host(group) => {
                 for (n, g) in of_groups.iter_mut().zip(Group::ALL) {
                     *n += if g == group { rows } else { 0 };
@@ -271,9 +317,13 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
     for (group, rows) in Group::ALL.into_iter().zip(of_groups) {
         if uses.used.contains(&group) {
             stops.push(Stop::InUse(group));
-        } else if rows > 0 && !uses.not_used.contains(&group) {
+        } else if rows > 0 && uses.left(group).is_none() {
             stops.push(Stop::NotSaid(group, rows));
         }
+    }
+
+    if earlier > 0 && uses.earlier.is_none() {
+        stops.push(Stop::EarlierNotSaid(earlier));
     }
 
     let bytes_of = |table: &str, column: &str| {
@@ -351,8 +401,13 @@ impl fmt::Display for Stop {
             Self::InUse(g) => write!(f, "waits for: {}, which the host still uses", g.name()),
             Self::NotSaid(g, n) => write!(
                 f,
-                "{}: {n} rows. The host has to say whether it still uses them",
+                "{}: {n} rows. The host has to say whether it still uses them, and if not, whether they are deleted or kept",
                 g.name()
+            ),
+            Self::EarlierNotSaid(n) => write!(
+                f,
+                "earlier: {n} rows of an earlier form that this release neither reads nor erases, in tables that can hold text. \
+                 The host has to say whether they are deleted or kept"
             ),
             Self::NotBuilt(t, n) => {
                 write!(f, "{t}: {n} rows, and the code that moves them is not written yet")

@@ -2,11 +2,12 @@
 //! may run beside a node. What it prints is names of tables and numbers.
 //!
 //! ```sh
-//! cargo run --release --features ceg,host --example look_before_move -- /path/to/store.db --uses audit,traces --left secrets
+//! cargo run --release --features ceg,host --example look_before_move -- /path/to/store.db --uses audit,traces --delete secrets --keep tickets
 //! ```
-//! `--uses`: groups of tables that the host still uses through this engine. `--left`: those it does not use any more.
+//! `--uses`: groups of tables that the host still uses through this engine. Of the others it says whether left-over rows are deleted from the old
+//! file (`--delete`) or kept there (`--keep`), where no later erasure reaches them. `earlier` stands for the tables of an earlier form.
 use ciris_persist::store::moving::{
-    look::{look, Uses},
+    look::{look, Left, Uses},
     tables::Group,
 };
 use std::process::ExitCode;
@@ -22,19 +23,43 @@ fn groups(text: &str) -> Result<Vec<Group>, String> {
     text.split(',').map(one).collect()
 }
 
+/// The groups, and whether the word `earlier` stands among them.
+fn with_earlier(
+    text: &str,
+    said: Option<Left>,
+    left: Left,
+) -> Result<(Vec<Group>, Option<Left>), String> {
+    let named: Vec<&str> = text.split(',').filter(|n| *n != "earlier").collect();
+    let has = named.len() < text.split(',').count();
+    let all = if named.is_empty() {
+        vec![]
+    } else {
+        groups(&named.join(","))?
+    };
+    Ok((all, if has { Some(left) } else { said }))
+}
+
 fn run() -> Result<(), String> {
     let (mut path, mut uses) = (None, Uses::default());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let mut list = || groups(&args.next().unwrap_or_default());
+        let next = if arg.starts_with("--") {
+            args.next().unwrap_or_default()
+        } else {
+            String::new()
+        };
         match &arg[..] {
-            "--uses" => uses.used = list()?,
-            "--left" => uses.not_used = list()?,
+            "--uses" => uses.used = groups(&next)?,
+            "--delete" => {
+                (uses.delete, uses.earlier) = with_earlier(&next, uses.earlier, Left::Delete)?
+            }
+            "--keep" => (uses.keep, uses.earlier) = with_earlier(&next, uses.earlier, Left::Keep)?,
             _ if path.is_none() => path = Some(arg),
             _ => return Err("one path, please".into()),
         }
     }
-    let path = path.ok_or("look_before_move <store.db> [--uses a,b] [--left c,d]")?;
+    let path =
+        path.ok_or("look_before_move <store.db> [--uses a,b] [--delete c,d] [--keep e,earlier]")?;
     print!("{}", look(path.as_ref(), &uses).map_err(|e| e.to_string())?);
     Ok(())
 }

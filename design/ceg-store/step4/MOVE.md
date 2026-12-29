@@ -103,13 +103,14 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 | the host says of a group | what the move does |
 |---|---|
 | "I use it" | no move: "waits for: <group>". Nothing is written. So the engine never needs two files; it has one backend (`src/engine.rs:10340`), and the new one refuses these tables by name |
-| "I do not use it any more" | its rows are left over. They stay in the old file, are counted and told, and stop nothing. The file stays, emptied of what was moved, and the host says when it goes |
-| nothing, and there are rows | no move: the host has to say |
+| "I do not use it any more: delete" | its rows go when the old file is emptied, written over like the moved tables |
+| "I do not use it any more: keep" | its rows stay in the old file, and **the host answers for erasing in them**. The answer of every call names the tables and the counts, until the file is gone |
+| nothing, or both, and there are rows | no move: the host has to say. **There is no default** |
 
 `trace_events_factor_rollup_meta` has one row in every new store (ran) and `store_edition_deletions` one on a node that came from before v62. Neither stops a move.
 
-**What is left over is out of the reach of every later erasure.** On SQLite a steward's purge that names a trace deletes its rows. The new store keeps none and answers 0, and nobody looks into the old file any more. So a host that says "not used" of the traces
-has to delete the file, or the answer of the call must say at every start that these rows are there. The same holds for the texts in (f).
+**What is kept is out of the reach of every later erasure.** On SQLite a steward's purge that names a trace deletes its rows. The new store keeps none and answers 0, and nobody looks into the old file any more. So telling is not enough, and the host has to choose.
+It can say "delete" later, too: the next call then takes the rows out.
 
 ### (f) Nobody writes them
 
@@ -117,7 +118,7 @@ has to delete the file, or the answer of the call must say at every start that t
 
 - **12 are still read, so a row there stops the move.** A door of the engine leads to 10: `canonical_role_withdrawal`, `federation_community_dek`, `federation_community_dek_member_grants`, `federation_communities`, `federation_community_membership_widenings`, `federation_families`,
   `federation_family_membership_widenings`, `federation_identity_occurrences`, `federation_identity_occurrence_revocations`, `federation_stream_deks`. A public function that no door reaches leads to 2: `federation_cosign_aliases`, `federation_role_withdrawals`.
-- **46 are read by nobody in this crate.** Their rows change no answer. They are told as "a table of an earlier form holds N rows that this release neither reads nor erases".
+- **46 are read by nobody in this crate.** Their rows change no answer. Where such a table can hold text the host has to say "delete" or "keep" for all of them together, as for a group. A row in one that can hold no text is told and stays.
 - **13 of the 58 can hold a statement or evidence, 7 more can hold words** (a name, a note, a reason).
 
 How it was found: each table's name behind `INSERT`, `UPDATE`, `DELETE` and `SELECT` in `src`, and the callers as `step2/NOT-YET-DOORS.md` has them from the compiler. Two limits: a host can call the store's traits itself, which no search here sees; and SQL that puts a table's name together
@@ -268,6 +269,7 @@ is opened. The same move is not tried again at each start: the program's version
 | **a copy in another table**: a revocation's whole statement, a purge notice, the payload in a stub | read | yes. The old store keeps and serves these after an erasure by today's rule. Changing that is not the mover's |
 | names of a row that is gone (`ceg_row_names`) | ran | no. The table is not moved |
 | grants, seals and links of a blob that is gone (`BLOBS.md`, section 8) | read | yes. They hold hashes and wrapped keys, no text |
+| **rows that are left in the old file** (section 1, (e) and (f)) | ran | they are not moved. The host says that they are deleted, or that it answers for them |
 | **the copy itself**, if a move stopped half way and the old store was used and erased something | read | **this is the one real way.** Below |
 
 **What makes it impossible:**
@@ -413,12 +415,21 @@ Open: which groups the Server and the Agent in use still call, and how many proc
 - Tests: `tests/move_look.rs`, nine. 24 mistakes were planted and each was caught, among them: the write-ahead file not looked for, a read left open, a table out of the list, each condition of a row without a place, a word of a row in the output.
   They were planted in a small crate that has the same two source files and the same test on a store made from the migrations; Persist's own build runs the nine tests without a plant.
 
+## 8b. The move of statements
+
+**Built:** `src/store/moving/over.rs` (the door), `old.rs` (the SQLite side), `src/store/ceg/copy.rs` (the new store as a copy). A store with a row in a table of facts is refused by name, for the facts are not written yet. So no real node can be moved with it.
+
+- `tests/move_over.rs`: every line of "which store is in use"; the answers of the old and the new store with their cursors; going on; a copy of another state; damage in the old store and in the copy; another process on the file; the rehearsal; what is left over; and **a kill at every step**. The process ends itself at each of its steps in turn. After each kill exactly one
+  store was in use with every answer, and the next call ended the move.
+- 16 mistakes were planted, all in one build of Persist and switched by a variable. The first tests saw 14 of them. No comparison at all, and free pages left as they were, passed. For the second the tests now look at the file just before it is made small: later the pages have left the file, and what was in them stays on the disk unseen.
+- **Not tried yet:** a power cut in any step, a kill from outside at a random time, a full disk, a read-only root, 100,000 rows, a host that keeps the engine open on the old store in the same process.
+
 ## 9. What was run and what was only read
 
 **Ran** (`measure/README.md` says how): the 152 tables and their lists; the order and the cursors of the feed; statements moved, and 19 reads of them compared for every argument (`where_past` and `where_over` for 20 rows each), at 2,000, 17,000 and 100,000 rows; the mark on 63.9.0's code; where SQLite keeps deleted text; the exclusive lock; the emptying of the two files, and of free pages.
 The scripts for deleted text, the lock and the emptying used Python's SQLite 3.55, and the tests the system's 3.45.1.
 
-**Ran since:** the look of section 8a.
+**Ran since:** the look of section 8a and the move of statements of section 8b.
 
-**Only read:** everything about the other facts and their encodings, the pieces, layer 3, what a stop leaves, who writes each table, `sqlite_stat4`. **Not tried at all:** a power cut or a kill, a full disk, a read-only root, a phone, Windows, a Mac, a store of a real node. A browser's store
+**Only read:** everything about the other facts and their encodings, the pieces, layer 3, what a stop leaves, who writes each table, `sqlite_stat4`. **Not tried at all:** a power cut, a full disk, a read-only root, a phone, Windows, a Mac, a store of a real node. A browser's store
 (`HostStoreProfile::SingleProcess`) is not in this design.

@@ -100,7 +100,7 @@ impl Copy {
         let index = || settings.open_index(for_index);
         let files = Arc::new(files);
         let (store, found) = CegStore::open(files.clone(), index, CegRule, settings, folder)?;
-        if strict && (found.facts_lost || !found.damage.is_empty()) {
+        if strict && (found.facts_lost || !found.damage.is_empty() || !found.aside.is_empty()) {
             return Err(Error::Invalid("the copy is damaged"));
         }
         Ok(Self {

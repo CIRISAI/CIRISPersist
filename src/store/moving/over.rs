@@ -50,6 +50,9 @@ pub enum Outcome {
         folder: PathBuf,
         /// **The old file could not be emptied, and still holds texts.** Why. The next call tries again.
         old_still_holds: Option<String>,
+        /// The tables that were left in the old file, with their rows, and that can hold text. **No erasure in the new store reaches them**, and the
+        /// host answers for them. They are named at every call as long as they are there.
+        left: Vec<(&'static str, u64)>,
     },
     /// A rehearsal went through. The old store is in use, and nothing of the copy is left.
     Rehearsed {
@@ -57,6 +60,8 @@ pub enum Outcome {
         look: Box<Look>,
         /// How many statements were moved and compared.
         statements: u64,
+        /// Whether a power cut can bring nothing of the copy back. False on a volume that does not keep syncs.
+        wiped_for_good: bool,
     },
 }
 
@@ -191,9 +196,10 @@ pub fn move_store(
             Folder::Store => Ok(Outcome::New {
                 folder: new,
                 old_still_holds: None,
+                left: vec![],
             }),
             // the change was made if the copy says so: a power cut can bring its mark back
-            Folder::Copy if Copy::open_as_it_is(&new)?.is_in_use()? => finish(None, new, tell),
+            Folder::Copy if Copy::open_as_it_is(&new)?.is_in_use()? => finish(None, new, how, tell),
             Folder::Copy => Err(Refused::Unclear(
                 "the old store is gone, and the new one was not moved to its end",
             )),
@@ -214,7 +220,7 @@ pub fn move_store(
             Folder::Nothing => Err(Refused::Unclear(
                 "the old store says that it was moved, and there is no new one",
             )),
-            Folder::Copy | Folder::Store => finish(Some(held), new, tell),
+            Folder::Copy | Folder::Store => finish(Some(held), new, how, tell),
         };
     }
     match there {
@@ -229,23 +235,24 @@ pub fn move_store(
     let seen = held_look(&held, how, there == Folder::Copy)?;
     match fill(&held, &new, tell) {
         Ok(statements) if how.rehearse => {
-            wipe_folder(&new)?;
+            let wiped = wipe(&new)?;
             Ok(Outcome::Rehearsed {
                 look: Box::new(seen),
                 statements,
+                wiped_for_good: wiped,
             })
         }
         Ok(_) => {
             point();
             held.mark()?;
             point();
-            finish(Some(held), new, tell)
+            finish(Some(held), new, how, tell)
         }
         // the copy is as far as it is, and the next call goes on
         Err(Refused::Stopped) => Err(Refused::Stopped),
         Err(e) => {
             // whatever it was, the old store goes on, and no text stays beside it
-            wipe_folder(&new)?;
+            wipe(&new)?;
             Err(e)
         }
     }
@@ -301,7 +308,7 @@ fn fill(
         Err(Refused::Full) => return Err(Refused::Full),
         Err(Refused::InUse) => return Err(Refused::InUse),
         Err(_) => {
-            wipe_folder(new)?;
+            wipe(new)?;
             let copy = Copy::open(new)?;
             copy_rest(held, &copy, &all, 0, tell)?;
             copy
@@ -387,7 +394,7 @@ fn compare(
             return Err(Refused::Differs("statement", hex::encode(k.statement)));
         }
         let n = n as u64 + 1;
-        if (n % 4096 == 0 || n == whole) && tell(At::Compared(n, whole)).is_break() {
+        if (n.is_multiple_of(4096) || n == whole) && tell(At::Compared(n, whole)).is_break() {
             return Err(Refused::Stopped);
         }
     }
@@ -410,6 +417,7 @@ fn compare(
 fn finish(
     held: Option<Old>,
     new: PathBuf,
+    how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<Outcome, Refused> {
     if is_marked(&new) {
@@ -418,23 +426,34 @@ fn finish(
         copy.close()?;
     }
     point();
-    let mut old_still_holds = None;
+    let (mut old_still_holds, mut left) = (None, vec![]);
     if let Some(held) = held {
         let mut empty = || -> rusqlite::Result<()> {
-            if !held.is_emptied()? {
+            let goes = |(_, class, _): &(_, Class, _)| how.uses.deletes(*class);
+            // also later, when the host says that what it kept is to go
+            if !held.is_emptied()? || held.left()?.iter().any(goes) {
                 let _ = tell(At::Emptying);
-                held.empty(&mut point)?;
+                held.empty(&how.uses, &mut point)?;
             }
+            left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();
             Ok(())
         };
         if let Err(e) = empty() {
             tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
             old_still_holds = Some(e.to_string());
         }
+        for (table, rows) in &left {
+            tracing::warn!(
+                table,
+                rows,
+                "left in the old store, where no erasure of the new one reaches it"
+            );
+        }
     }
     Ok(Outcome::New {
         folder: new,
         old_still_holds,
+        left,
     })
 }
 
@@ -454,8 +473,19 @@ pub fn before_it_is_used(old: &Path) -> Result<(), Refused> {
             "it was moved, or is being moved. Call the move again, and open what it says",
         ));
     }
-    wipe_folder(&new)?;
+    wipe(&new)?;
     Ok(())
+}
+
+/// Wipe a copy. Whether that is for good.
+fn wipe(new: &Path) -> Result<bool, Refused> {
+    let wiped = wipe_folder(new)?;
+    if !wiped.safe {
+        tracing::warn!(
+            "this volume does not keep syncs: a power cut can bring back a wiped copy of the store"
+        );
+    }
+    Ok(wiped.safe)
 }
 
 /// A place where a test can end the process: `CIRIS_MOVE_DIES_AT=<n>` ends it at the n-th.

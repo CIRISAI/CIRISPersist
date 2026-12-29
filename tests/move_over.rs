@@ -7,10 +7,11 @@ use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::receipts::with_receipts;
 use ciris_persist::federation::edition2::store::put_row_sqlite;
 use ciris_persist::federation::FederationDirectory;
-use ciris_persist::store::moving::look::{look, Stop, Uses};
+use ciris_persist::store::moving::look::{look, Left, Stop, Uses};
 use ciris_persist::store::moving::over::{
     before_it_is_used, folder_of, move_store, At, How, Outcome, Refused,
 };
+use ciris_persist::store::moving::tables::Group;
 use ciris_persist::store::{ceg::CegBackend, sqlite::SqliteBackend, Backend};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{row_ref, sign_row_statement};
@@ -169,6 +170,7 @@ fn moved(path: &Path) -> Outcome {
     Outcome::New {
         folder: folder_of(path),
         old_still_holds: None,
+        left: vec![],
     }
 }
 
@@ -232,7 +234,12 @@ async fn a_rehearsal_leaves_everything_as_it_was() {
         ..How::default()
     };
     match move_store(&path, &how, &mut go).expect("rehearsed") {
-        Outcome::Rehearsed { statements, look } => {
+        Outcome::Rehearsed {
+            statements,
+            look,
+            wiped_for_good,
+        } => {
+            assert!(wiped_for_good);
             assert_eq!(statements, ROWS - 1);
             assert_eq!(look.stops, []);
         }
@@ -493,40 +500,56 @@ fn old_free_pages(path: &Path) {
     assert!(free > 1000);
 }
 
-/// Text in pages that were free before `secure_delete` was set, and a table of a group that stays.
+/// Left-over rows with a text: the host says that they go or that they stay, and what stays is named at every call.
 #[tokio::test(flavor = "multi_thread")]
-async fn old_free_pages_are_written_over_and_what_stays_is_there() {
+async fn what_is_left_over_goes_or_is_named_each_time() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     old_free_pages(&path);
     let c = Connection::open(&path).expect("open");
-    c.execute(
-        "INSERT INTO cirislens_revoked_service_tokens VALUES ('a token', 'x', 'y', 'z')",
-        [],
+    c.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO cirislens_revoked_service_tokens VALUES ('SOMEBODYS-WORDS', 'x', 'y', 'z'); \
+         INSERT INTO cirislens_maintenance_locks (lock_key, locked_by, locked_at) VALUES ('KEPT-WORDS', 'x', 'y'); \
+         INSERT INTO federation_group_tips VALUES ('family', 'b', 'c', 'd', '\"SOMEBODYS-WORDS\"', NULL, 'g');",
     )
-    .expect("a token");
+    .expect("three rows");
     drop(c);
-    let how = How {
-        uses: Uses {
-            used: vec![],
-            not_used: vec![ciris_persist::store::moving::tables::Group::TokenRevocations],
-        },
-        rehearse: false,
+    let mut how = How::default();
+    let stops = |r| match r {
+        Err(Refused::Stops(l)) => l.stops.len(),
+        other => panic!("{other:?}"),
     };
     assert_eq!(
-        move_store(&path, &how, &mut go).expect("moved"),
-        moved(&path)
+        stops(move_store(&path, &how, &mut go)),
+        3,
+        "there is no default"
     );
+    how.uses.delete = vec![Group::TokenRevocations];
+    how.uses.keep = vec![Group::Work];
+    assert_eq!(stops(move_store(&path, &how, &mut go)), 1);
+    how.uses.earlier = Some(Left::Delete);
+    let with = |left: &[(&'static str, u64)]| Outcome::New {
+        folder: folder_of(&path),
+        old_still_holds: None,
+        left: left.to_vec(),
+    };
+    let kept = with(&[("cirislens_maintenance_locks", 1)]);
+    assert_eq!(move_store(&path, &how, &mut go).expect("moved"), kept);
     is_emptied(&path);
-    let c = Connection::open(&path).expect("open");
-    let stays: String = c
-        .query_row(
-            "SELECT token_hash FROM cirislens_revoked_service_tokens",
-            [],
-            |r| r.get(0),
-        )
-        .expect("it stays");
-    assert_eq!(stays, "a token");
+    let old = std::fs::read(&path).expect("read");
+    assert!(
+        old.windows(10).any(|w| w == b"KEPT-WORDS"),
+        "what is kept is not there"
+    );
+    // also when the host says nothing any more
+    assert_eq!(moves(&path).expect("moved"), kept);
+    // and it can let it go later
+    how.uses.keep = vec![];
+    how.uses.delete = vec![Group::Work];
+    assert_eq!(move_store(&path, &how, &mut go).expect("moved"), with(&[]));
+    let old = std::fs::read(&path).expect("read");
+    assert!(!old.windows(10).any(|w| w == b"KEPT-WORDS"));
 }
 
 /// Run by [`a_kill_at_every_step`] in a process of its own.
