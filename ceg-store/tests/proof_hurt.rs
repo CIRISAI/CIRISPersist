@@ -1136,10 +1136,12 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
 fn a_hurt_takes_nothing_but_what_it_is_in() {
     let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
     let (mut unknown, mut still_gone) = (0u64, 0u64);
-    // The fault of an old erasure done again needs places that meet, which few workloads have: 16 is one. Whoever changes the
-    // work below has to look for another (`Z4` in proof_breakages.py must be seen to fail).
-    let many = env("SEEDS", 0);
-    for seed in if many > 0 { (0..many).collect() } else { vec![0, 1, 16] } {
+    // The fault of an old erasure done again needs places that meet, which about one workload in thirty has, and another one after
+    // each change of what the log writes (`Z4` in proof_breakages.py). So after the first two there are many, with that hurt alone:
+    // a wrong bit in the head of a commit's end, and the index gone.
+    let (many, aimed) = (env("SEEDS", 2), env("AIMED", 60));
+    for seed in 0..many + aimed {
+        let all_hurts = seed < many;
         let (files, mut rng) = (SimFiles::new(), Rng(seed));
         let (s, _) = open(&files).unwrap();
         let (mut truth, mut deleted) = (Truth::default(), std::collections::BTreeSet::<Vec<u8>>::new());
@@ -1215,6 +1217,9 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                     if bit && at >= to || !bit && hit.end > all[ends] {
                         continue;
                     }
+                    if !all_hurts && !(part == "head" && content[from + 1] == 7 && name.starts_with("log-0")) {
+                        continue;
+                    }
                     hurts += 1;
                     let kind = content[from + 1];
                     *kinds.entry(kind).or_default() += 1;
@@ -1228,6 +1233,9 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                         }
                     };
                     for index in ["kept", "gone"] {
+                        if !all_hurts && index == "kept" {
+                            continue;
+                        }
                         let mut disk = if index == "kept" { disk.clone() } else { without_index(disk.clone()).disk() };
                         for time in 1..=2 {
                             let (s, _, files) = open_any(&disk, false).unwrap();

@@ -452,6 +452,9 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - `proof_few_syncs` took two workloads in a plain run. It had been seen to fail with an index that is trusted without a close (S1), and on
   04f8c975 it no longer was: the log writes more words now, every draw after them is another, and the two workloads had no such disk any more.
   5 workloads have 1, 10 have 3, 20 have 4, 40 have 10. A plain run takes ten. Nothing had said so but running the breakage again.
+- `a_hurt_takes_nothing_but_what_it_is_in` again: on 7fd41462, 64 of the 65 breakages were seen, and Z4 was not. Workload 16, chosen for it, had
+  no such places any more, for a tidying writes one record more now; number 4 of the first 30 had. So it no longer rests on a number: after two whole workloads
+  there are 60 with the one hurt that shows it. With the breakage in, 120 have it at 11 places, 40 at 3.
 
 ## Three questions that were open
 
