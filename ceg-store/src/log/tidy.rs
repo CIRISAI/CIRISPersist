@@ -283,6 +283,11 @@ fn part<F: Files>(chain: &Shared<F>, segment: u32, at: &mut Cursor, most: usize)
                 record::encode(b, seal, at.to, &h.what, &record::encode_targets(&[]), 0);
                 at.records += 1;
             }
+            // an index from before this word may come back, and has the places that the segment had then
+            (What::TidyDone { .. }, _) => {
+                record::encode(b, seal, at.to, &h.what, &[], 0);
+                at.records += 1;
+            }
             (What::End { next, .. }, _) if at.records > 0 => {
                 let end = What::End { start: at.start, records: at.records, next: *next };
                 record::encode(b, seal, at.to, &end, &[], 0);
@@ -435,14 +440,15 @@ impl<F: Files> Log<F> {
         let (mut fits, mut again) = (true, vec![]);
         let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
         for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
-            let mut done = finished
-                || last_commit.iter().any(|(h, _)| {
-                    // a generation without a header is known only by its name
-                    matches!(h.what, What::TidyDone { segment: s, generation: g }
-                        if s == segment && g % 2 == generation % 2)
-                });
             let old = self.there(segment, generation.wrapping_sub(1))?.is_some();
             let new = self.there(segment, generation)?;
+            let mut done = finished
+                || last_commit.iter().any(|(h, _)| {
+                    // A generation without a header is known only by its name, and every second one has the same. A word of
+                    // an earlier one stays in the log (`part`), and it says nothing of a file that is not whole.
+                    matches!(h.what, What::TidyDone { segment: s, generation: g }
+                        if s == segment && (g == generation || g % 2 == generation % 2 && new == Some(true)))
+                });
             if !done && old && new == Some(true) {
                 // It is whole, so it may have been finished long ago and the old file is back. Where that cannot
                 // be told it counts: it has all the old one has, and what was erased since is overwritten in it,
