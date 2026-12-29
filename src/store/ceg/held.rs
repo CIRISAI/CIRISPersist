@@ -68,7 +68,17 @@ struct Merged {
 }
 
 /// The right to write. One at a time has it. [`Statements::lock`] says what must not be done with it.
-pub(super) struct Lock<'a>(MutexGuard<'a, Last>);
+pub(super) struct Lock<'a>(
+    MutexGuard<'a, Last>,
+    #[cfg(feature = "ceg-under-test")] &'a CegStore,
+);
+
+#[cfg(feature = "ceg-under-test")]
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        self.1.locked(false);
+    }
+}
 
 /// A statement to keep.
 pub(super) struct New<'a> {
@@ -214,12 +224,17 @@ impl<'a> Statements<'a> {
     /// in a running process where no open mends it. So each sequence of several calls under it has to bear that: the
     /// same call made again has to finish it.
     pub(super) fn lock(&self) -> Lock<'a> {
-        Lock(
+        let lock = Lock(
             self.state
                 .last
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
-        )
+            #[cfg(feature = "ceg-under-test")]
+            self.store,
+        );
+        #[cfg(feature = "ceg-under-test")]
+        self.store.locked(true);
+        lock
     }
 
     /// Keep statements: the new ones in one commit, then the receipts that the others bring in one more. Which of them
