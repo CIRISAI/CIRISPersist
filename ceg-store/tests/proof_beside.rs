@@ -143,6 +143,10 @@ impl Beside {
                 }
                 // an erasure that failed half way stops the store, and nothing else can do this to a statement
                 Text::Damaged => {
+                    // or the index is given up on a full disk: then `held` is all there is, and a tidying has moved it since
+                    if matches!(s.newest(), Err(Error::IndexBroken)) {
+                        return Err(Error::IndexBroken);
+                    }
                     assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
                     return Err(Error::Stopped);
                 }
