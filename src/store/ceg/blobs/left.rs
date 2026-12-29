@@ -7,6 +7,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use super::facts::{first_under, hash, links_of, or_passed_over, sha_at, under, Sha};
 use super::{from_manifests, has_bytes_without_a_row, is_held, notices_of, work, Done};
 use crate::ask::rows::decode_statement;
+use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::store::FILE_FAMILY;
 use crate::federation::erasable;
 use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
 use crate::federation::BlobError;
@@ -27,6 +29,12 @@ pub enum WhyLeft {
     /// This held row states their digest and has no record that it had them. Facts were lost and nobody knows which, so the
     /// record may be one of them. **A row that only quotes the digest looks the same.**
     ItsRecordMayBeLost {
+        /// The row.
+        row: [u8; 32],
+    },
+    /// This held row is of a public file of the same size, and nothing says which list of chunks it has. Facts were lost, so it may
+    /// have the same one, or have been the same file. **A file that never came looks the same.**
+    AnotherFileMayHaveThem {
         /// The row.
         row: [u8; 32],
     },
@@ -62,10 +70,32 @@ pub struct BytesLeft {
 pub(in crate::store::ceg) struct Waits {
     /// What a delete was asked for since the open and left.
     asked: Mutex<BTreeSet<Sha>>,
-    /// Each digest of hidden words that a held row states, and the rows. Made at the first question after an open that says that
-    /// facts were lost, from every held statement. **A row that comes later is not in it, and need not be:** nothing more is lost
-    /// before the next open, so that it has no record is true.
-    stated: OnceLock<HashMap<Sha, Vec<Sha>>>,
+    stated: OnceLock<Stated>,
+}
+
+/// What the held rows state of words and files. Made at the first question after an open that says that facts were lost, from
+/// every held statement. **A row that comes later is not in it, and need not be:** nothing more is lost before the next open, so
+/// that it has no record is true.
+#[derive(Default)]
+pub(super) struct Stated {
+    /// Each digest of hidden words, and the rows.
+    words: HashMap<Sha, Vec<Sha>>,
+    /// The public files in chunks by their size: row and stream.
+    files: HashMap<u64, Vec<(Sha, String)>>,
+}
+
+/// The size and the stream of a public file in chunks, as `file_row_of` in `src/ask/blobs.rs` reads them. The list of a sealed one
+/// names its stream, so no other file has the same.
+fn file_in_chunks(row: &AdmittedRow) -> Option<(u64, String)> {
+    let body = row
+        .payload
+        .get_text("body")
+        .filter(|_| row.family == FILE_FAMILY)?;
+    if body.get_text("epoch").is_some() || body.get_text("digest").is_some() {
+        return None;
+    }
+    let stream = body.get_text("stream_id")?.as_text()?.to_owned();
+    Some((body.get_text("size")?.as_u64()?, stream))
 }
 
 impl Waits {
@@ -73,13 +103,13 @@ impl Waits {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The rows that state each digest. It reads the whole store the first time, so whoever will ask under the writer's lock
+    /// It reads the whole store the first time, so whoever will ask under the writer's lock
     /// calls it before it takes that.
-    pub(super) fn stated(&self, s: &Statements) -> Done<&HashMap<Sha, Vec<Sha>>> {
+    pub(super) fn stated(&self, s: &Statements) -> Done<&Stated> {
         if let Some(made) = self.stated.get() {
             return Ok(made);
         }
-        let mut stated: HashMap<Sha, Vec<Sha>> = HashMap::new();
+        let mut stated = Stated::default();
         let mut after = 0;
         loop {
             let page = s.store.feed(after, 256)?;
@@ -94,9 +124,15 @@ impl Waits {
                     continue;
                 };
                 for digest in erasable::digests(&row.payload) {
-                    let rows = stated.entry(digest).or_default();
+                    let rows = stated.words.entry(digest).or_default();
                     if !rows.contains(&held.row) {
                         rows.push(held.row);
+                    }
+                }
+                if let Some((size, stream)) = file_in_chunks(&row) {
+                    let files = stated.files.entry(size).or_default();
+                    if !files.iter().any(|(row, _)| *row == held.row) {
+                        files.push((held.row, stream));
                     }
                 }
             }
@@ -125,6 +161,9 @@ impl Waits {
             }
             WhyLeft::ItsRecordMayBeLost { .. } => {
                 "words left: another row states their digest, and its record may be lost"
+            }
+            WhyLeft::AnotherFileMayHaveThem { .. } => {
+                "bytes of a file left: another file of the same size may have them"
             }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
                 "bytes of a stream left: whose it is may be lost"
@@ -167,9 +206,13 @@ fn why(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<Opti
     }
     if !absence.sure() && is_held(s.store, sha)? {
         let listed = from_manifests::that_list(s.store, sha)?;
+        let other = another_file(s, waits, sha, &listed)?;
         if let Some(l) = listed.into_iter().find(|l| l.stream.is_none()) {
             let manifest = l.manifest;
             return Ok(Some(WhyLeft::AFileMayNeedThem { manifest }));
+        }
+        if other.is_some() {
+            return Ok(other);
         }
         // of a stream as its chunk, or as the manifest of it
         let mut streams = vec![];
@@ -222,10 +265,56 @@ fn another_row(
         known.insert(sha_at(&k, 32)?);
     }
     let stated = waits.stated(s)?;
-    for row in digests.iter().filter_map(|d| stated.get(d)).flatten() {
+    for row in digests.iter().filter_map(|d| stated.words.get(d)).flatten() {
         // it may have been erased since
         if !known.contains(row) && s.store.voices(row)?.iter().any(|v| !v.erased) {
             return Ok(Some(WhyLeft::ItsRecordMayBeLost { row: *row }));
+        }
+    }
+    Ok(None)
+}
+
+/// Where facts were lost: a held row of a public file that may have the same list of chunks, for it states the same size, and
+/// nothing tells whoever deletes that this list or this chunk is of its stream. Not if its stream has a list of its own.
+fn another_file(
+    s: &Statements,
+    waits: &Waits,
+    sha: &Sha,
+    listed: &[from_manifests::Lists],
+) -> Done<Option<WhyLeft>> {
+    let mut manifests: BTreeSet<Sha> = listed.iter().map(|l| l.manifest).collect();
+    if work::row_of(s.store, sha)?.is_some_and(|r| r.kind == "chunk_dag") {
+        manifests.insert(*sha);
+    }
+    // the streams that the reads before a delete name
+    let mut told: BTreeSet<Sha> = listed
+        .iter()
+        .flat_map(|l| &l.stream)
+        .map(|s| hash(s))
+        .collect();
+    for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
+        told.insert(sha_at(&k, 32)?);
+    }
+    told.extend(links_of(s.store, sha)?.iter().map(|l| hash(&l.2)));
+    let stated = waits.stated(s)?;
+    for manifest in &manifests {
+        let Some(row) = work::row_of(s.store, manifest)?.filter(|r| r.is_clear_manifest()) else {
+            continue;
+        };
+        let size = u64::try_from(row.size).unwrap_or_default();
+        for (row, stream) in stated.files.get(&size).into_iter().flatten() {
+            let of = hash(stream);
+            if told.contains(&of) || s.store.voices(row)?.iter().all(|v| v.erased) {
+                continue;
+            }
+            let mut its_own = false;
+            for k in under(s.store, spaces::DAG_OF_STREAM, &of)? {
+                let its = sha_at(&k, 32)?;
+                its_own |= !manifests.contains(&its) && is_held(s.store, &its)?;
+            }
+            if !its_own {
+                return Ok(Some(WhyLeft::AnotherFileMayHaveThem { row: *row }));
+            }
         }
     }
     Ok(None)
@@ -262,6 +351,8 @@ impl CegBackend {
                 let why = why(&s, &absence, &open.waits, &sha256)?.unwrap_or(WhyLeft::NoRecord);
                 left.push(BytesLeft::of(sha256, len, notices, why));
             }
+            // the lists of chunks behind the chunks: without its list nothing says any more that a chunk has to wait
+            let mut lists = vec![];
             let asked = open.waits.asked().clone();
             for k in under(s.store, spaces::BLOB, &[])? {
                 let sha256 = sha_at(&k, 0)?;
@@ -271,10 +362,13 @@ impl CegBackend {
                 }
                 if let Some(why) = why(&s, &absence, &open.waits, &sha256)? {
                     let row = work::row_of(s.store, &sha256)?;
-                    let len = row.and_then(|r| r.piece).unwrap_or_default();
-                    left.push(BytesLeft::of(sha256, len, notices, why));
+                    let len = row.as_ref().and_then(|r| r.piece).unwrap_or_default();
+                    let is_list = row.is_some_and(|r| r.kind == "chunk_dag");
+                    let to = if is_list { &mut lists } else { &mut left };
+                    to.push(BytesLeft::of(sha256, len, notices, why));
                 }
             }
+            left.append(&mut lists);
             Ok(left)
         })
         .await
@@ -318,6 +412,9 @@ impl BytesLeft {
             }
             WhyLeft::ItsRecordMayBeLost { .. } => {
                 "this row offered again with its words, and they are its; or judge that it never had them, then Engine::delete_bytes_left with this hash"
+            }
+            WhyLeft::AnotherFileMayHaveThem { .. } => {
+                "judge whether the file of this row has the same bytes. If not: Engine::delete_bytes_left with each hash in the order of the list, or with that of the manifest and then Engine::withdrawal_sweep"
             }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
                 "judge whose file it is. If it is to stay: Engine::delete_bytes_left with the hash of its manifest alone, and the manifest offered again with its head, which is not taken in while that is held. If not: with each hash"

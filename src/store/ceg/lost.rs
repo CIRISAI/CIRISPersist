@@ -115,7 +115,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
     ("dag_streams_naming", LetsThrough, Partly, "a kept file row that names a chunk is not found, and the chunk is deleted or not offered; the bytes of finished manifests say the stream", None),
     ("dial_hints_for", Hint, No, "a node is not dialled by its code", Some("Engine::record_dial_hints, with the code shown again")),
-    ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked", None),
+    ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked; and a withdrawal leaves the sealed copy in its file", None),
     ("disclosure_seal_rows_at", LetsThrough, No, "a sealed copy counts as no row's, and can be deleted though a row still needs it", None),
     ("fold_held", LetsThrough, Partly, "a row that was held back counts as concluded", None),
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
