@@ -2,6 +2,8 @@
 """The planted mistakes of the part "agent": each has to make a test fail. Run on every commit that is named for a merge or a tag.
 
     plants_agent.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those, or all that begin so ("names:").
+    plants_agent.py places                     builds nothing: does each plant, of both sets, still have its place? After every
+                                               change of the code. It reads the files as they are, changed ones too.
 
 With `ceg-under-test` in FEATURES the plants in the new store run, without it those in SQLite. As in `plants.py`, all are put
 in at once, each behind the variable PLANT, and the files are put back at the end. It builds in a folder of its own,
@@ -229,16 +231,55 @@ def place(text, what, which):
     return at
 
 
+def put_in(plants, kept):
+    """(the files with every plant in them, the names of those that have no place)"""
+    now, lost = dict(kept), set()
+    for name, _, edits in plants:
+        condition = f'std::env::var("PLANT").is_ok_and(|p| p == "{name}")'
+        then = dict(now)
+        for file, text, other, *which in edits:
+            old = then[SRC + file]
+            at = place(old, text, which[0] if which else None)
+            if at is None:
+                lost.add(name)
+                break
+            then[SRC + file] = old[:at] + re.sub(r"\bIF\b", lambda _: condition, other) + old[at + len(text) :]
+        else:
+            now = then
+    return now, lost
+
+
+def files_of(plants):
+    return sorted({SRC + e[0] for _, _, edits in plants for e in edits})
+
+
+def places():
+    os.chdir(ROOT)
+    lost, sets = [], [[p for p in PLANTS if (p[1] is SQLITE) == s] for s in (False, True)]
+    for plants in sets:
+        # a file that is gone has no place for any
+        kept = {f: open(f).read() if os.path.exists(f) else "" for f in files_of(plants)}
+        without = put_in(plants, kept)[1]
+        lost += [name for name, _, _ in plants if name in without]
+    print(f"{len(PLANTS)} plants, {len(PLANTS) - len(lost)} have their place")
+    for name in lost:
+        print(f"  NOT PLANTED: {name}")
+    sys.exit(bool(lost))
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     features, only = sys.argv[1], sys.argv[2:]
+    # a script that uses this one puts the features in itself
+    if "places" in (features, *only):
+        places()
     in_sqlite = "ceg-under-test" not in features
     plants = [p for p in PLANTS if (p[1] is SQLITE) == in_sqlite]
     for o in only:
         if not any(p[0].startswith(o) for p in plants):
             sys.exit(f"no such plant with these features: {o}")
-    files = sorted({SRC + e[0] for _, _, edits in plants for e in edits})
+    files = files_of(plants)
     os.chdir(ROOT)
     if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *files]).returncode:
         sys.exit("one of the files has changes; commit them first")
@@ -251,23 +292,13 @@ def main():
     ends, planted = {}, []
     try:
         # all, also where only some run: the place of one may depend on those before it
-        now = dict(kept)
-        for name, tests, edits in plants:
-            condition = f'std::env::var("PLANT").is_ok_and(|p| p == "{name}")'
-            then = dict(now)
-            for file, text, other, *which in edits:
-                at = place(then[SRC + file], text, which[0] if which else None)
-                if at is None:
-                    break
-                old = then[SRC + file]
-                then[SRC + file] = old[:at] + re.sub(r"\bIF\b", lambda _: condition, other) + old[at + len(text) :]
-            else:
-                now = then
+        now, lost = put_in(plants, kept)
+        for name, tests, _ in plants:
             if not only or any(name.startswith(o) for o in only):
-                if now is then:
-                    planted.append((name, tests))
-                else:
+                if name in lost:
                     ends[name] = "NOT PLANTED"
+                else:
+                    planted.append((name, tests))
         for f, text in now.items():
             open(f, "w").write(text)
         programs = build(features, sorted({p for _, t in planted for p, _ in t}))

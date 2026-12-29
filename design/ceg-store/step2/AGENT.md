@@ -416,7 +416,7 @@ A node, an edge and a record are found here by a hash with the content master in
 
 ## 16. The planted mistakes, in one file
 
-`design/ceg-store/step2/plants_agent.py FEATURES` plants all mistakes of this part at once and runs each: 149 in the new store, and 13 in SQLite where `ceg-under-test` is not in the features. It runs on any checkout.
+`design/ceg-store/step2/plants_agent.py FEATURES` plants all mistakes of this part at once and runs each: 149 in the new store, and 13 in SQLite where `ceg-under-test` is not in the features. It runs on any checkout. `plants_agent.py places` builds nothing, and says at once which of them have lost their place in the code: for after every change.
 
 The first run of all of them together found two that no test caught any more or yet:
 - **A damaged edge that goes with its node and leaves the keys at its ends.** It was found when it was first planted. Then the test began to write the damaged edge anew before it deletes the node, and no test deleted a damaged one. `a_damaged_edge_goes_with_its_node` does.
