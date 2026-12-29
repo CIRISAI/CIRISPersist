@@ -116,6 +116,12 @@ async fn take(engine: &Engine, _: &Path, halt: &RowId, gone: Gone) {
     };
     assert!(tests.fact(space, key).await.unwrap().is_some(), "{gone:?}");
     tests.delete_fact(space, key).await.unwrap();
+    if gone == Gone::Latch {
+        // this store keeps it twice
+        for copy in tests.fact_keys(space).await.unwrap() {
+            tests.delete_fact(space, &copy).await.unwrap();
+        }
+    }
 }
 
 /// What the news of the new store says of halts that were put in force at a read: whether this node had judged each before. `None`: today's
