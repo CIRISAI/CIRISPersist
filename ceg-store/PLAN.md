@@ -4180,6 +4180,45 @@ answer that is not a go; a go is never kept. On Postgres every value says "ask a
 **Step 4:** all 45 planted mistakes of the move seen on a4440a21. Persist's part waits for
 part S's first commit on the tag.
 
+## The first pull request is being made ready; three decisions (12:41 UTC)
+
+**The pull requests, in this order:** the store's functions that nothing calls (step 5a); the
+doors for Edge (part P); `room_tips_of` (step 3); then step 3's part A on top of 5a.
+
+**Step 5a, the first:** 126 functions go, not 132. Six are still called by the Server's `main`
+(`src/communities.rs` and tests); the issue's words are "that nothing calls ... in Persist, Edge
+or Server", so they stay until the Server's side answers (CIRISAI/CIRISServer#1164). The branch
+for the pull request is `ceg-store/s5-uncalled-126`: 3ddc72dd plus one commit in `design/`.
+
+- Run by step 5a on the code with all 132 out: SQLite whole suite 2,584 of 2,585 (one at its
+  time limit under load; alone it passes); clippy in every set of the matrix; the gates; Edge
+  47.11.0 builds on it. The whole SQLite suite runs once more on the 126 before the pull request.
+- Read by the lead: outside `design/` 101 lines are truly new (words in docs, the sizes of five
+  lists, the scan I288 with a planted pair, the generator of the double). The rest is taken out
+  or moved. 16 of the names that sound like a protection or evidence were looked up in the tag's
+  documents: none is named there.
+- The Server's branch `test/0711-cand` does not build on 63.9.0, with or without this change, at
+  two places; both are in CIRISAI/CIRISServer#1164 with what to write instead.
+
+**Decided, step 2: the record of a steward's purge or a takedown that is damaged** is made again
+from the held notice and says "not finished". The act is carried out once more; that deletes
+only while the act is in force. `purges_to_look_at()` names it with the ids of the rows it
+deleted. No new door. A lost record does the same already. The difference to SQLite that stays:
+a row that came back while the act was not in force, and that the act covers again, is deleted
+here and kept, withheld, in SQLite. "Beside" names and counts it. Built after the first commit
+on the tag.
+
+**Decided, the final million of "beside":** the run prints for each gate how often both stores
+said yes, no and wait, and names a gate whose yes was never compared. The trial million asked
+the gates only for the stores' own node, which never signs a receipt, so it compared refusals
+and waits and most likely never a yes. The same count for every door with more than one kind of
+answer.
+
+**Measured by part E on real ext4, with part B's bound:** the word is at most 31 commits behind
+at 1, 10, 100 and 735 commits a second (it was 36, 308, 3,075 and 30,946). Through a quiet time
+of 12 s without the host's call it stays 28 behind; with `Store::note_the_end()` 2 s after the
+last write it is 0. So the host's call is part of the design, and part S's timer makes it.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
