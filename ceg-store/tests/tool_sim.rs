@@ -161,7 +161,8 @@ fn a_wrong_bit_is_found() {
             let original = &files.disk().0[name];
             let area = original[at.saturating_sub(3)..original.len().min(at + 4)].contains(&0);
             // a power cut may leave one of the two copies, so that is a note
-            let noted = check.out.contains(&format!("{name} has not two sound copies"));
+            let noted = check.out.contains(&format!("{name} has not two sound copies"))
+                || name == "confirmed" && check.out.contains("note: confirmed has 1 torn words of the log of ");
             assert!(area || noted, "{name} at {at}: check does not see it");
         }
     });
@@ -327,98 +328,171 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     assert!(unsound.into_inner() > 0 && gave_up.into_inner() > 0);
 }
 
-/// Damage from somewhere in a log up to its end, with the index gone: an open takes all of it for a commit that was never
-/// confirmed. If the end of the last commit can still be read, it says where that began, so what was before it was
-/// confirmed, and the tool says so. Where nothing can be read any more it says only that it does not know.
+/// What comes to the file `confirmed`, in which each commit is noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Words {
+    Whole,
+    /// One of the three words of the log cannot be read.
+    OneTorn,
+    AllTorn,
+    Gone,
+    /// The words of the last commits did not arrive.
+    Old,
+    /// They are of another log.
+    Foreign,
+}
+const WORDS: [Words; 6] = [Words::Whole, Words::OneTorn, Words::AllTorn, Words::Gone, Words::Old, Words::Foreign];
+
+/// All that a store serves: its statements and its facts, and "damaged" where it says that.
+fn content(store: &Sim) -> (Vec<Line>, Vec<(u16, Vec<u8>, Option<Vec<u8>>)>) {
+    let mut facts = vec![];
+    for space in 0..12 {
+        for key in store.facts(space, &[], usize::MAX).unwrap() {
+            let value = store.fact(space, &key).map(Option::unwrap).ok();
+            facts.push((space, key, value));
+        }
+    }
+    (lines(store), facts)
+}
+
+/// Damage from somewhere in a log up to its end, with the index gone, looks like a commit that was never confirmed. The log
+/// notes how far it is confirmed, and what can still be read of the last commits says it too. So whatever is lost, the store
+/// tells of it, and then so does the tool. There is one exception, and this test says exactly which: only commits behind the
+/// last word that arrived are hurt, and nothing that can be read says that there was more than one.
 #[test]
-#[ignore = "the store keeps and tells now what the tool warns of here; part G turns it round"]
-fn damage_up_to_the_end_of_a_log_is_no_power_cut() {
+fn damage_up_to_the_end_of_a_log_is_told() {
     let files = SimFiles::new();
     let mut one_file = settings();
     (one_file.log.statements, one_file.log.facts) = (1 << 20, 1 << 20);
     let mut run = Run::new(&files, 21, one_file, None).unwrap();
     (0..2 * KINDS.len()).for_each(|_| run.step().unwrap());
-    // without pieces nothing but the log says that there was something
+    let mut old = None;
     for i in 0..12u8 {
-        run.store().change(&[Change { space: 1, key: &[b'k', i % 4], value: Some(&[i; 90]) }]).unwrap();
+        if i == 6 {
+            old = files.disk().0.get("confirmed").cloned();
+        }
+        // Behind the old words the keys are new, or a value from before that would tell that a newer one is lost. The last
+        // takes the place of one of them
+        let key = match i {
+            0..6 => i % 4,
+            11 => 7,
+            _ => i,
+        };
+        run.store().change(&[Change { space: 1, key: &[b'k', key], value: Some(&[i; 90]) }]).unwrap();
+        let put = Put { statement: id(1 << 40 | u64::from(i)), row: id(1 << 41), first_held: 1, bytes: &[i; 90] };
+        run.store().put(&[put]).unwrap();
     }
     drop(run);
-    let mut whole = files.disk();
-    whole.0.retain(|name, _| name != "index" && !name.starts_with("bytes/"));
-    let pieces = files.disk().0.keys().any(|n| n.starts_with("bytes/"));
-    let n = env("TOOL_ENDS", 300) as usize;
-    let [silent, told, by_an_older, only_last, unreadable, by_a_file] = [(); 6].map(|()| AtomicUsize::new(0));
+    let (whole, old) = (files.disk(), old.unwrap());
+    let mut whole = whole;
+    whole.0.remove("index");
+    let open = |disk: &Disk| open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file).unwrap();
+    let number = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    // up to where the words say it
+    let up_to = |words: &[u8], kind: usize| {
+        let words = words[kind * 1536..].chunks(512).take(3).filter(|w| w.len() >= 32 && w.starts_with(b"cegsures"));
+        let sound = words.filter(|w| crc32fast::hash(&w[..28]).to_le_bytes() == w[28..32]);
+        sound.map(|w| number(w, 16)).max()
+    };
+    let right = content(&open(&whole).0);
+    let n = env("TOOL_ENDS", 600) as usize;
+    let [lost, silent, told, tool_only, by_what_is_read] = [(); 5].map(|()| AtomicUsize::new(0));
     each(n, |i| {
         let mut rng = Rng(i as u64 * 3 + 8);
-        let name = ["own-00000001", "log-00000001"][i % 2];
+        let kind = i % 2;
+        let name = ["log-00000001", "own-00000001"][kind];
         let file = &whole.0[name];
         // the end of a commit has 56 bytes, and says where that began
         let end = file.len() - 56;
         assert_eq!(file[end..end + 2], [0xCE, 7]);
-        let last = u32::from_le_bytes(file[end + 40..end + 44].try_into().unwrap()) as usize;
-        // an older value that is lost is named by the record that took its place: the facts have that
-        let what = if i % 12 == 0 { 3 } else { i / 2 % 3 };
+        let last = number(file, end + 40);
+        let what = i / 2 % 4;
+        let words = WORDS[i / 8 % WORDS.len()];
+        // where the old words are half of it begins behind them: there only what can be read of the last commits says more
+        let behind = up_to(&old, kind).unwrap();
+        let least = if words == Words::Old && rng.below(2) == 0 { behind } else { 1024 };
+        let from = least + rng.below((last - least) as u64) as usize;
         let (from, to) = match what {
             // into the last commit, whose end is whole
-            0 => (1024 + rng.below((last - 1024) as u64) as usize, last + 1 + rng.below((end - last) as u64) as usize),
+            0 => (from, last + 1 + rng.below((end - last) as u64) as usize),
             // all of it
-            1 => (1024 + rng.below((last - 1024) as u64) as usize, file.len()),
-            // Up to the last commit, and its end too: what is left of it is a record that took the place of an older one.
-            // That was four commits before, and these are all of one length
-            3 => (1024 + rng.below((last - 1024 - 4 * (file.len() - last)) as u64) as usize, last),
-            // only the last commit, with its end or without: that is what a power cut does too
+            1 => (from, file.len()),
+            // up to the last commit, and its end too: what is left of that is one record
+            2 => (from, last),
+            // only the last commit, with its end or without
             _ => (last + rng.below((end - last) as u64) as usize, if rng.below(2) == 0 { end } else { file.len() }),
         };
         let mut disk = whole.clone();
         let b = std::sync::Arc::make_mut(disk.0.get_mut(name).unwrap());
         let zeros = rng.below(2) == 0;
         b[from..to].iter_mut().for_each(|b| *b = if zeros { 0 } else { rng.next() as u8 });
-        if what == 3 {
+        if what == 2 {
             b[end..].fill(0);
         }
-        let why = format!("{i}: {name}, {from} to {to} of {}, the last commit is at {last}, zeros {zeros}", file.len());
-        let folder = folder(&disk);
-        let (check, list) = (folder.run("check", &[]), folder.run("list", &[]));
-        let said = check.out.contains("the next open cuts this off as never confirmed, and a part of it was: ");
-        assert_eq!(said, list.out.contains("AND A PART OF THEM WAS CONFIRMED"), "{why}: {list:?}");
-        let (_, opening) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file).unwrap();
-        silent.fetch_add(usize::from(what != 2 && opening.damage.is_empty() && !opening.facts_lost), Ordering::Relaxed);
-        match what {
-            3 => {
-                assert!(
-                    said && check.code == 1 && check.out.contains(" takes the place of an older value at "),
-                    "{why}: {check:?}"
-                );
-                by_an_older.fetch_add(1, Ordering::Relaxed);
+        let w = std::sync::Arc::make_mut(disk.0.get_mut("confirmed").unwrap());
+        let mine = kind * 1536..(kind * 1536 + 1536).min(w.len());
+        match words {
+            Words::Whole => {}
+            Words::OneTorn => w[mine.start + 512 * rng.below(3) as usize + 20] ^= 1,
+            Words::AllTorn => w[mine].chunks_mut(512).for_each(|w| w[20] ^= 1),
+            Words::Gone => _ = disk.0.remove("confirmed"),
+            Words::Old => w[..old.len()].copy_from_slice(&old),
+            Words::Foreign => w[mine].chunks_mut(512).filter(|w| w.starts_with(b"cegsures")).for_each(|w| {
+                w[20] ^= 1;
+                let crc = crc32fast::hash(&w[..28]).to_le_bytes();
+                w[28..32].copy_from_slice(&crc);
+            }),
+        }
+        let noted = disk.0.get("confirmed").filter(|_| words != Words::Foreign).and_then(|w| up_to(w, kind));
+        let why = format!(
+            "{i}: {name}, {from} to {to} of {}, kind {what}, the last commit is at {last}, zeros {zeros}, words {words:?} up \
+             to {noted:?}",
+            file.len()
+        );
+        let (store, opening) = open(&disk);
+        let store_tells = !opening.damage.is_empty() || opening.facts_lost;
+        let is_lost = content(&store) != right;
+        lost.fetch_add(usize::from(is_lost), Ordering::Relaxed);
+        if is_lost && !store_tells {
+            // the end of the last commit, or in the facts a record that took the place of an older one, would have said more
+            assert!(noted.is_some_and(|n| from >= n), "{why}: the store says nothing of a loss");
+            let could_be_read = match what {
+                0 => true,
+                // The last record names the place of its older value. If that is whole it says nothing of what is between
+                2 if kind == 1 => {
+                    let older = number(file, last + 48);
+                    from < older + number(file, older + 4) + 56
+                }
+                _ => false,
+            };
+            assert!(!could_be_read, "{why}: something could still be read");
+            silent.fetch_add(1, Ordering::Relaxed);
+        }
+        let only_that = is_lost && store_tells && noted.is_some_and(|n| from >= n);
+        by_what_is_read.fetch_add(usize::from(only_that), Ordering::Relaxed);
+        let check = folder(&disk).run("check", &[]);
+        assert!(!store_tells || check.code == 1, "{why}: the store tells of it and the tool does not: {check:?}");
+        told.fetch_add(usize::from(store_tells), Ordering::Relaxed);
+        tool_only.fetch_add(usize::from(!store_tells && check.code == 1), Ordering::Relaxed);
+        let log = ["the log of statements", "the log of own facts"][kind];
+        let said = match (words, noted) {
+            (Words::OneTorn, _) => format!("note: confirmed has 1 torn words of {log}"),
+            (Words::AllTorn, _) => {
+                format!("DAMAGED confirmed at {}, 1536 bytes: every word of how far {log}", kind * 1536)
             }
-            0 => {
-                assert!(said && check.code == 1, "{why}: {check:?}");
-                told.fetch_add(1, Ordering::Relaxed);
-            }
-            1 => {
-                assert!(
-                    !said && check.out.contains("damage that reaches to its end looks the same"),
-                    "{why}: {check:?}"
-                );
-                unreadable.fetch_add(1, Ordering::Relaxed);
-                // the pieces: their files are there and their records are not
-                let mut with = disk.clone();
-                with.0.extend(files.disk().0.into_iter().filter(|(n, _)| n.starts_with("bytes/")));
-                let check = self::folder(&with).run("check", &[]);
-                let by_file = check.out.contains("so records of facts are lost, unless somebody put it here");
-                assert!(!by_file || check.code == 1, "{why}: {check:?}");
-                by_a_file.fetch_add(usize::from(by_file), Ordering::Relaxed);
-            }
-            _ => {
-                assert!(!said, "{why}: {check:?}");
-                only_last.fetch_add(1, Ordering::Relaxed);
-            }
+            (Words::Foreign, _) => format!("note: 3 words in confirmed are of another log than {log}"),
+            (_, None) => format!("{log}: no word of how far it is confirmed. So an open cuts nothing off its end"),
+            (_, Some(n)) => format!("{log} is confirmed up to {n} in segment 1, as noted"),
+        };
+        assert!(check.out.contains(&said), "{why}: {said:?} is not in {check:?}");
+        if noted.is_none() {
+            assert!(!check.out.contains(&format!(" bytes off {name} at ")), "{why}: something is cut off: {check:?}");
         }
     });
     println!(
-        "{n} logs damaged up to the end: the store says nothing of {silent:?}. The tool tells {told:?} by the end of the \
-         last commit, {by_an_older:?} by a record that took the place of an older one. {unreadable:?} have nothing left to read; {by_a_file:?} of those it tells by a file of bytes. \
-         {only_last:?} times only the last commit was hurt, and it says nothing"
+        "{n} logs damaged up to the end, in {lost:?} of them something is lost. The store tells of {told:?}, and the tool of \
+         the same; {by_what_is_read:?} times it was what can be read behind the last word. {silent:?} times nothing can say \
+         it. {tool_only:?} only the tool"
     );
-    assert!(pieces && silent.into_inner() > n / 3 && by_a_file.into_inner() > 0);
+    assert!(lost.into_inner() > n / 2 && silent.into_inner() < n / 5 && by_what_is_read.into_inner() > 0);
 }

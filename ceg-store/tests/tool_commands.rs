@@ -1747,3 +1747,20 @@ fn set_aside_with_another_salt() {
     let show = shown(&files);
     assert!(show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, "), "{show:?}");
 }
+
+/// The words of how far the logs are confirmed are all that is left. They say that there was a store, and that it is lost.
+#[test]
+fn only_the_words_are_left() {
+    let mut files = closed().files();
+    files.retain(|name, _| name == "confirmed" || name == "lock");
+    let folder = Folder::of(&files);
+    let opened = Store::open_folder(&Folder::of(&files).0, Rules, Settings::default()).map(drop);
+    assert!(matches!(opened, Err(Error::Lost { .. })), "{opened:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("the log of statements is lost whole"), "{check:?}");
+    assert!(check.out.contains("the log of own facts is lost whole"), "{check:?}");
+    // with nothing in it there is no store
+    files.insert("confirmed".into(), vec![]);
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.code == 2 && check.err.contains("there is no store in this folder"), "{check:?}");
+}

@@ -11,11 +11,11 @@ use super::{
     list::all,
     look::Change,
     raw::{
-        first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
-        TIDYING,
+        confirmed, first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, CONFIRMED, HEADER,
+        LOG_FIRST, NEWEST, OWN_FIRST, TIDYING,
     },
     say::{hex, line, Stop},
-    view::{guarded, Confirmed, Found, NoRule, View, FACTS_INDEXED},
+    view::{guarded, Found, NoRule, View, FACTS_INDEXED},
 };
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
@@ -136,6 +136,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     }
     small(view, &mut faults, out)?;
     ends(view, &mut faults, out)?;
+    words(view, &mut faults, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -160,24 +161,16 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
 
-    let confirmed = view.confirmed_and_cut()?;
-    for Confirmed { file, at, len, why } in &confirmed {
-        let what = format!(
-            "the next open cuts this off as never confirmed, and a part of it was: {why}. Copy the store first"
-        );
-        faults.add(file, Some((*at, *len)), what);
-    }
     pieces(view, &anew.index, &mut faults, out)?;
     index(view, &anew, &mut faults, out)?;
 
     writeln!(out, "not checked: signatures, and whether an id is the hash of its bytes")?;
     view.notes(Some(&anew.index), out)?;
-    let cuts = view.changes.iter().filter(|(name, c)| is_cut(c) && Segment::of_name(name).is_some()).count();
-    if cuts > confirmed.len() {
-        writeln!(
-            out,
-            "note: a power cut leaves such an end of a log, and damage that reaches to its end looks the same"
-        )?;
+    if view.changes.iter().any(|(name, c)| is_cut(c) && Segment::of_name(name).is_some()) {
+        let what =
+            "a power cut leaves such an end of a log. Damage to its last commits looks the same if the word that \
+                    they were confirmed did not arrive";
+        writeln!(out, "note: {what}")?;
     }
     for Fault { file, unknown, at, what, between } in &faults.0 {
         let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
@@ -323,7 +316,7 @@ fn body(r: &Record) -> Vec<String> {
             }
             (What::Statement { number, .. }, _) => format!("what was kept of the erased statement {number}"),
             // the key may tell too much to print it
-            (What::Put { space, .. }, _) => format!("the value of a fact in space {space}"),
+            (What::Put { space }, _) => format!("the value of a fact in space {space}"),
             (What::Erase { row }, _) => format!("the list of places in the erasure of row {}", hex(row)),
             (What::EraseVoice { number, row }, _) => {
                 format!("the place in the erasure of number {number}, a voice of row {}", hex(row))
@@ -389,6 +382,36 @@ fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Sto
     for (kind, name) in view.beyond()? {
         let what = format!("{} ends before this segment, so nobody sees what is in it", kind.words());
         faults.add(&name, None, what);
+    }
+    Ok(())
+}
+
+/// Up to where each log says that it was confirmed. An open cuts nothing off before that, and nothing at all if no word is
+/// there. The words are written behind each commit without a sync, so a power cut tears or loses some, never all.
+fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for kind in [Kind::Statements, Kind::Own] {
+        let (log, found) = (kind.words(), confirmed(&view.look, kind)?);
+        let salt = view.salt(kind, AsIt::Lies)?;
+        let is_its_own = |word: &&(u64, u32, u32)| salt.is_none_or(|salt| word.0 == salt);
+        let up_to = found.words.iter().filter(is_its_own).map(|w| (w.1, w.2)).max();
+        let others = found.words.iter().filter(|w| !is_its_own(w)).count();
+        match up_to {
+            Some((n, at)) => writeln!(out, "{log} is confirmed up to {at} in segment {n}, as noted")?,
+            None => writeln!(out, "{log}: no word of how far it is confirmed. So an open cuts nothing off its end")?,
+        }
+        if others > 0 {
+            writeln!(out, "note: {others} words in {CONFIRMED} are of another log than {log}, and count for nothing")?;
+        }
+        match (up_to, found.torn) {
+            (_, 0) => {}
+            (Some(_), n) => {
+                writeln!(out, "note: {CONFIRMED} has {n} torn words of {log}, as a power cut may leave it")?
+            }
+            (None, _) => {
+                let at = (kind as u64 * 1536, 1536);
+                faults.add(CONFIRMED, Some(at), format!("every word of how far {log} is confirmed"));
+            }
+        }
     }
     Ok(())
 }
