@@ -80,8 +80,9 @@ impl Leave {
     }
     pub(super) fn is_set(&self) -> bool {
         #[cfg(feature = "check")]
-        return self.0.load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(feature = "check"))]
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
         false
     }
 }
