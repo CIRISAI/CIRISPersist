@@ -462,7 +462,6 @@ impl File for ToldFile {
 /// Pieces that were begun before the disk was full. Each time an erasure has cut the reserve, one of them is written to, by
 /// another thread and at that very moment: before the record of the erasure is. The room is the erasure's all the same.
 #[test]
-#[ignore = "ea49cda8: a piece that was begun writes without asking the log, and takes what an erasure has freed: 47 erasures and not 168"]
 fn a_piece_that_was_begun_takes_nothing_from_erasures() {
     let count = |writes: bool| {
         let sim = SimFiles::new();
@@ -518,7 +517,6 @@ fn a_piece_that_was_begun_takes_nothing_from_erasures() {
 /// A store that never tidied its facts, on a disk without a free byte: facts are deleted until whole segments are needed no more.
 /// Tidying gives their room back, and then something new is taken again.
 #[test]
-#[ignore = "ea49cda8: the first tidying needs room for its note, and is refused"]
 fn the_first_tidying_of_facts_gives_room_back_on_a_full_disk() {
     let files = SimFiles::new();
     let (s, _) = filled(&files);

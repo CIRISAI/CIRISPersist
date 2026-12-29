@@ -573,7 +573,7 @@ impl<F: Files> Log<F> {
 
     /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
     /// say nothing any more and are written again, and a log that is begun anew. Only if there is
-    /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
+    /// something to tell, and again if the open had to begin over for want of room. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
     /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
     /// nothing was written over.
     ///
