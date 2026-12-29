@@ -1505,3 +1505,67 @@ fn an_older_value_does_not_come_back_when_the_word_of_its_end_is_lost() {
     println!("{disks} disks, {lost} records lost; old values that are back: {back:?}");
     assert!(lost > 1000 && back.is_empty());
 }
+
+/// Where syncs are not kept a cut can leave of an overwritten record: a mark that is half the old one and half the new, and the old
+/// text as it was; and of what was written after it nothing. The mark says all the same that something was done to it: the old
+/// text is not served, as a value nor as a statement. Every way to tear the mark is made, none waited for.
+#[test]
+fn a_text_whose_mark_is_torn_is_not_served() {
+    let mut set = settings();
+    (set.log.statements, set.log.facts) = (1 << 20, 1 << 20);
+    let (mut torn, mut served) = (0, vec![]);
+    for what in
+        ["a fact that is replaced", "a fact that is deleted", "a row that is erased", "a statement that is erased"]
+    {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        let (old, mut rng) = (b"the old text, which is long enough to be seen in a file".to_vec(), seeded(1));
+        let bytes = statement(&[1], &[2], 1, 1, &old);
+        for n in 0..4u64 {
+            let b = if n == 2 { bytes.clone() } else { statement(&[1], &[2], 1, 1, &text(&mut rng, 80)) };
+            s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &b }]).unwrap();
+            let value = if n == 2 { old.clone() } else { text(&mut rng, 80) };
+            s.change(&[Fact { space: 1, key: &[n as u8], value: Some(&value) }]).unwrap();
+        }
+        let before = files.disk();
+        match what {
+            "a fact that is replaced" => s.change(&[Fact { space: 1, key: &[2], value: Some(b"new") }]).unwrap(),
+            "a fact that is deleted" => s.change(&[Fact { space: 1, key: &[2], value: None }]).unwrap(),
+            "a row that is erased" => _ = s.erase(&id(102)).unwrap(),
+            _ => _ = s.erase_voice(&id(2)).unwrap(),
+        }
+        drop(s);
+        let after = files.disk();
+        let name = if what.starts_with("a fact") { "own-00000001" } else { "log-00000001" };
+        let (was, is) = (&before.0[name], &after.0[name]);
+        let r =
+            raw_records(name, was).into_iter().find(|r| r.body.as_ref().is_some_and(|b| b.ends_with(&old))).unwrap();
+        let mark = r.from + 24..r.from + 40;
+        assert!(was[mark.clone()] != is[mark.clone()], "{what}: it was marked");
+        for k in 0..=16 {
+            for new_first in [true, false] {
+                // the file as it was before, but for the mark
+                let mut b = was.to_vec();
+                let part = if new_first { mark.start..mark.start + k } else { mark.start + k..mark.end };
+                b[part.clone()].copy_from_slice(&is[part]);
+                if b[mark.clone()] == was[mark.clone()] {
+                    // nothing of the new mark has arrived: then nobody can know
+                    continue;
+                }
+                torn += 1;
+                let mut disk = before.clone();
+                disk.0.insert(name.to_owned(), Arc::new(b));
+                let (s, _) = open_as(&without_index(disk), 1, set).unwrap();
+                let shown = match what.starts_with("a fact") {
+                    true => matches!(s.fact(1, &[2]), Ok(Some(v)) if v == old),
+                    false => s.statement(&id(2)).unwrap().is_some_and(|v| v.text == Text::Whole(bytes.clone())),
+                };
+                if shown {
+                    served.push(format!("{what}, {k} bytes, the new ones first: {new_first}"));
+                }
+            }
+        }
+    }
+    println!("{torn} torn marks; the old text is served: {} {:?}", served.len(), served.first());
+    assert!(torn > 100 && served.is_empty());
+}

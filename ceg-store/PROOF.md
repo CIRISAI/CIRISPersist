@@ -161,6 +161,8 @@ gone. So `proof_breakages.py` runs each test on the sound code first now.
 That volume was in memory, and the machine of these runs is stopped when it is idle and started again: then its folder is there and the volume is not. The
 script refuses such a folder now.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
+F3 to F5 are of a full disk, G1 to G4 of the reserve. One more for the reserve was tried and left out: that an erasure too large for all of it takes a part
+first. Nothing outside shows that, for the part is given back in the same call.
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -436,7 +438,7 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
-the store on purpose in 65 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+the store on purpose in 72 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
 - `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
   nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
@@ -458,6 +460,9 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - `a_hurt_takes_nothing_but_what_it_is_in` again: on 7fd41462, 64 of the 65 breakages were seen, and Z4 was not. Workload 16, chosen for it, had
   no such places any more, for a tidying writes one record more now; number 4 of the first 30 had. So it no longer rests on a number: after two whole workloads
   there are 60 with the one hurt that shows it. With the breakage in, 120 have it at 11 places, 40 at 3.
+- **Luck is measured now, and not read.** `SHIFT=1`, `2`, .. gives every test other workloads. All 68 breakages on 96119d02 with `SHIFT=1`: 66 found, 2 not. T1, "a torn mark
+  says that nothing was overwritten", needed a rare disk among 6,000 of three workloads; `a_text_whose_mark_is_torn_is_not_served` makes the torn marks now, all 128 ways, and waits
+  for none. L2, "a panic of redb in an open is not caught": such a panic comes about 0.7 times in a workload (44 in 60), and the test had two; it has ten.
 
 ## Three questions that were open
 
@@ -602,6 +607,16 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
+**OPEN, and red: what a refused open found is told to nobody** (`what_a_refused_open_found_is_told_by_the_next`, ignored; measured on 4c3bada88). An open that is refused for want of
+room has mended the log already, and returns only the error. Of 1,626 refused opens (one workload, every 23rd cut, nine kinds of hurt, with the index and without) 754 were followed by an open that
+tells less than an open with room at once: a note that was hurt is not in `damage`, nor (2 cases, on a disk that keeps no syncs) that the log was begun anew; `cut` is 0 where bytes were cut off;
+`counts` is another; `index_broke` is `None`. **What is read, `facts_lost` and `statements_lost` were the same in all 1,626**, and each store opened when there was room. A second refused open loses no more than the first.
+How far it reaches: the run with FULL is not made, and only opens refused for want of room were asked, no other error.
+
+**Which reads can say "the disk is full"** (4c3bada88). When the index waits for room, every question that needs it does: `statement`, `held`, `feed`, `newest`, `row`, `voices`, `rows_from`, `statements_from`,
+`namers`, `waiting`, `under`, `rows_under`, `room`, `facts`, `fact`, `pieces`, `has_piece`, `read_piece`, `losses`. `Store::read` with a place in hand works, but where that record is damaged (9 of 15); `trouble` always
+works; `check` says that the index is broken. It takes a small cache: with the default of 8 MB none of 151 opens waited, with 0 or 64 KB about 36 of 285.
+
 ## The index on a full disk (2026-12-29, part C)
 
 Shown on the simulated disk (`index_full`, `index_rule`), not on a real volume. The store's part of it is part D's.
@@ -649,7 +664,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 65 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 72 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
