@@ -3,7 +3,7 @@
 - Side A: `sqlite::memory:`. Side B: `ceg://<a new folder>`, the backend of `ceg-store/step2` at **08360190**, nothing changed in it.
 - The test: `ceg-store/s2-beside` at **99d46883**. Built with the features `sqlite,test-anchor,ceg`, optimised.
 - Begun 2026-12-29 00:09 UTC, two worlds at a time, seeds from 1 upward. `BESIDE_STEPS=1000000`, nothing left out.
-- State at 2026-12-29 03:39 UTC: **302,682 steps in 292 worlds, 13,414,340 reads of each side, no difference but the allowed ones below.**
+- State at 2026-12-29 04:14 UTC: **400,621 steps in 385 worlds, 17,804,879 reads of each side, no difference but the allowed ones below.**
 
 The files `part-*.jsonl.gz` are the keep file (`BESIDE_KEEP`), one line for each world that ended. The worlds are made
 from seeds: nothing in them is of a real node. To go on elsewhere: build the two commits above, unpack the parts in order
@@ -18,8 +18,8 @@ began), and `held_rows` is always empty.
 
 | how often | what |
 |---|---|
-| 21,062 | after an open the new store cannot say what changed before it |
-| 8 | SQLite gives a place in the feed a second time, after the newest statement was dropped and while the clock is not ahead of it; the new store does not. The world ends there |
+| 28,093 | after an open the new store cannot say what changed before it |
+| 10 | SQLite gives a place in the feed a second time, after the newest statement was dropped and while the clock is not ahead of it; the new store does not. The world ends there |
 
 Nothing was left out.
 
@@ -27,145 +27,145 @@ Nothing was left out.
 
 | steps | kind |
 |---|---|
-| 124,507 | a statement through Ask |
-| 99,438 | a statement through Put |
-| 36,630 | a statement through Engine |
-| 12,028 | Receive |
-| 8,270 | Chunk |
-| 6,004 | Manifest |
-| 3,485 | KeepBytes |
-| 2,862 | Mark |
-| 2,860 | Finalize |
-| 2,554 | Takedown |
-| 1,876 | Cut |
-| 1,130 | Purge |
-| 794 | TakedownSweep |
-| 95 | WithdrawalSweep |
-| 77 | Reopen |
-| 72 | Kill |
+| 164,842 | a statement through Ask |
+| 131,611 | a statement through Put |
+| 48,466 | a statement through Engine |
+| 15,728 | Receive |
+| 10,943 | Chunk |
+| 7,880 | Manifest |
+| 4,722 | KeepBytes |
+| 3,869 | Finalize |
+| 3,784 | Mark |
+| 3,400 | Takedown |
+| 2,509 | Cut |
+| 1,472 | Purge |
+| 1,069 | TakedownSweep |
+| 127 | WithdrawalSweep |
+| 102 | Reopen |
+| 97 | Kill |
 
 ## Reads of each side
 
 | read | asked | not empty |
 |---|---|---|
-| about | 390,166 | 373,538 |
-| addressed_to | 76,444 | 28,938 |
-| at_address | 87,563 | 84,645 |
-| authored_in_family | 335,354 | 322,656 |
-| blob | 221,702 | 74,059 |
-| blob_associations | 48,214 | 3,240 |
-| blob_first_seen | 48,226 | 24,729 |
-| blob_head | 203,371 | 99,435 |
-| blob_is_a_disclosure | 18,367 | 8,839 |
-| blob_len | 25,070 | 12,374 |
-| blob_provenance | 48,158 | 24,719 |
-| blob_range | 32,711 | 11,532 |
-| blob_received_under | 203,355 | 15,428 |
-| changed_since | 335,333 | 332,635 |
-| changed_since_foreign | 29,681 | 3,282 |
-| chunk_positions | 53,096 | 13,667 |
-| contacts | 26,360 | 26,360 |
-| dag_chunks | 53,106 | 9,415 |
-| device_grants_by | 35,435 | 8,010 |
-| device_grants_to | 43,965 | 3,971 |
-| devices | 33,757 | 6,465 |
-| duty_holders | 6,703 | 4,953 |
-| erased_row | 246,559 | 6,283 |
-| family | 293,772 | 288,496 |
-| file_blobs_of | 210,105 | 107,283 |
-| file_bytes | 25,094 | 9,618 |
-| file_chunk | 7,713 | 1,646 |
-| file_chunks | 14,493 | 6,312 |
-| file_head | 9,158 | 3,693 |
-| file_holders | 33,925 | 27,619 |
-| file_holdings | 46,244 | 30,941 |
-| file_manifest | 40,886 | 18,507 |
-| file_plan | 40,969 | 18,497 |
-| file_received_by | 5,972 | 4,719 |
-| file_rows_of_stream | 8,926 | 8,557 |
-| first_held | 476,492 | 447,898 |
-| first_held_each | 505,841 | 475,482 |
-| generation | 302,682 | 302,682 |
-| grant_reading | 8,799 | 6,347 |
-| grantable | 3,656 | 2,639 |
-| grants_to | 6,367 | 6,367 |
-| has_blob | 24,947 | 15,362 |
-| heads | 319,674 | 308,236 |
-| held_reason | 67,562 | 67,562 |
-| held_rows | 5,443 | 0 |
-| key_ends | 26,929 | 1,181 |
-| key_lane | 30,131 | 29,654 |
-| lacks | 226,766 | 7,278 |
-| linked_keys | 26,348 | 7,408 |
-| list_waiting | 33,809 | 33,663 |
-| live_config | 1,553 | 925 |
-| load_row | 503,714 | 503,714 |
-| may_offer_blob | 4,139 | 3,419 |
-| may_offer_file_blob | 4,135 | 3,376 |
-| may_receive | 12,577 | 12,553 |
-| may_receive_blob | 4,157 | 3,455 |
-| may_receive_file_blob | 4,001 | 3,279 |
-| may_serve | 21,223 | 21,210 |
-| mint_is_open | 3,616 | 658 |
-| mls_branch_standing | 2,576 | 743 |
-| mls_commit_head | 788 | 762 |
-| mls_package_servable | 3,344 | 3,164 |
-| mls_package_spent_by | 7,705 | 1,967 |
-| mls_signer_voice | 1,635 | 973 |
-| mls_welcome_counts | 1,017 | 0 |
-| mls_welcome_starts | 851 | 238 |
-| naming | 506,867 | 473,368 |
-| objects | 29,736 | 15,590 |
-| occurrence_concluded | 4,852 | 933 |
-| of_key | 587,987 | 569,454 |
-| open_of_key | 341,361 | 322,072 |
-| over_key | 5,203 | 5,196 |
-| owed_files | 8,014 | 3,365 |
-| pending_of | 6,695 | 2,702 |
-| person_directory | 26,376 | 25,983 |
-| person_keys | 33,807 | 30,856 |
-| person_of_key | 32,608 | 29,136 |
-| person_rows | 5,003 | 4,955 |
-| placement | 226,875 | 56,016 |
-| public_key | 54,500 | 21,883 |
-| purge_execution | 35,906 | 10,109 |
-| purge_executions_since | 36,443 | 34,132 |
-| read_file | 46,085 | 3,441 |
-| refused_peers | 2,589 | 1,952 |
-| revocations_for | 55,076 | 657 |
-| room | 11,476 | 8,450 |
-| rooms_of | 26,330 | 25,934 |
-| roster_heads | 11,615 | 8,607 |
-| row_reading | 7,293 | 5,478 |
-| row_stub | 271,048 | 6,658 |
-| rows_about_in_family | 5,014 | 4,710 |
-| seal_recipients | 4,216 | 2,528 |
-| seals | 11,834 | 7,036 |
-| statement | 534,751 | 504,148 |
-| statement_for_peer | 12,467 | 11,119 |
-| statement_ids_since | 29,964 | 29,884 |
-| statements_since | 59,317 | 58,610 |
-| stored_range | 15,829 | 2,168 |
-| stream_chunks | 39,761 | 39,761 |
-| stream_head | 39,839 | 30,766 |
-| subs_of_family | 66,003 | 57,107 |
-| tombstone_notices | 160,676 | 2,058 |
-| tombstoned | 629,415 | 8,133 |
-| tombstones_of | 36,012 | 36,012 |
-| voice_readings | 7,486 | 7,068 |
-| voice_status | 7,473 | 7,473 |
-| voices | 528,273 | 493,986 |
-| waiting_on | 476,484 | 111,230 |
-| where_lane | 62,160 | 60,741 |
-| where_naming | 572,410 | 432,391 |
-| where_occurrence_key | 62,111 | 24,409 |
-| where_over | 70,196 | 68,998 |
-| where_over_in | 29,718 | 2,778 |
-| where_past | 69,602 | 69,566 |
-| where_signer | 311,727 | 311,621 |
-| where_sub | 311,940 | 311,749 |
-| where_targeted_by_record | 249,059 | 1,747 |
-| where_targeting | 7,604 | 7,494 |
-| withdrawals | 224,439 | 17,662 |
-| withheld_bytes | 66,938 | 841 |
-| withheld_row | 355,447 | 5,715 |
+| about | 517,268 | 495,209 |
+| addressed_to | 101,609 | 38,430 |
+| at_address | 115,573 | 111,688 |
+| authored_in_family | 444,551 | 427,713 |
+| blob | 293,508 | 96,344 |
+| blob_associations | 63,703 | 4,236 |
+| blob_first_seen | 63,786 | 32,333 |
+| blob_head | 269,306 | 129,793 |
+| blob_is_a_disclosure | 24,406 | 11,593 |
+| blob_len | 33,312 | 16,208 |
+| blob_provenance | 63,716 | 32,340 |
+| blob_range | 43,449 | 15,090 |
+| blob_received_under | 269,274 | 20,423 |
+| changed_since | 443,871 | 440,351 |
+| changed_since_foreign | 39,173 | 4,401 |
+| chunk_positions | 70,182 | 17,619 |
+| contacts | 35,030 | 35,030 |
+| dag_chunks | 70,193 | 12,353 |
+| device_grants_by | 47,014 | 10,557 |
+| device_grants_to | 58,463 | 5,173 |
+| devices | 44,873 | 8,639 |
+| duty_holders | 8,922 | 6,550 |
+| erased_row | 328,490 | 8,471 |
+| family | 388,849 | 381,935 |
+| file_blobs_of | 278,119 | 140,699 |
+| file_bytes | 33,244 | 12,499 |
+| file_chunk | 10,290 | 2,124 |
+| file_chunks | 19,173 | 8,273 |
+| file_head | 12,160 | 4,890 |
+| file_holders | 44,637 | 36,277 |
+| file_holdings | 61,084 | 40,687 |
+| file_manifest | 54,021 | 24,156 |
+| file_plan | 54,113 | 24,153 |
+| file_received_by | 7,856 | 6,198 |
+| file_rows_of_stream | 11,797 | 11,318 |
+| first_held | 632,888 | 594,730 |
+| first_held_each | 671,903 | 631,419 |
+| generation | 400,621 | 400,621 |
+| grant_reading | 11,708 | 8,385 |
+| grantable | 4,821 | 3,486 |
+| grants_to | 8,466 | 8,466 |
+| has_blob | 33,084 | 20,237 |
+| heads | 423,036 | 407,877 |
+| held_reason | 89,934 | 89,934 |
+| held_rows | 7,152 | 0 |
+| key_ends | 35,860 | 1,560 |
+| key_lane | 40,090 | 39,453 |
+| lacks | 302,354 | 9,783 |
+| linked_keys | 35,061 | 9,971 |
+| list_waiting | 44,897 | 44,697 |
+| live_config | 2,056 | 1,240 |
+| load_row | 668,935 | 668,935 |
+| may_offer_blob | 5,521 | 4,578 |
+| may_offer_file_blob | 5,449 | 4,442 |
+| may_receive | 16,680 | 16,647 |
+| may_receive_blob | 5,430 | 4,493 |
+| may_receive_file_blob | 5,358 | 4,392 |
+| may_serve | 28,195 | 28,181 |
+| mint_is_open | 4,759 | 846 |
+| mls_branch_standing | 3,464 | 972 |
+| mls_commit_head | 1,046 | 1,012 |
+| mls_package_servable | 4,432 | 4,207 |
+| mls_package_spent_by | 10,285 | 2,674 |
+| mls_signer_voice | 2,146 | 1,282 |
+| mls_welcome_counts | 1,339 | 0 |
+| mls_welcome_starts | 1,115 | 311 |
+| naming | 673,872 | 629,475 |
+| objects | 39,367 | 20,573 |
+| occurrence_concluded | 6,428 | 1,263 |
+| of_key | 778,758 | 754,260 |
+| open_of_key | 452,097 | 426,643 |
+| over_key | 6,790 | 6,783 |
+| owed_files | 10,549 | 4,386 |
+| pending_of | 8,874 | 3,568 |
+| person_directory | 35,089 | 34,566 |
+| person_keys | 44,932 | 40,999 |
+| person_of_key | 43,331 | 38,747 |
+| person_rows | 6,686 | 6,629 |
+| placement | 302,450 | 74,530 |
+| public_key | 72,449 | 28,936 |
+| purge_execution | 47,714 | 13,428 |
+| purge_executions_since | 48,259 | 45,294 |
+| read_file | 60,930 | 4,244 |
+| refused_peers | 3,402 | 2,571 |
+| revocations_for | 73,373 | 875 |
+| room | 15,182 | 11,127 |
+| rooms_of | 35,053 | 34,526 |
+| roster_heads | 15,411 | 11,332 |
+| row_reading | 9,726 | 7,352 |
+| row_stub | 360,959 | 8,964 |
+| rows_about_in_family | 6,663 | 6,256 |
+| seal_recipients | 5,563 | 3,335 |
+| seals | 15,716 | 9,281 |
+| statement | 710,333 | 669,513 |
+| statement_for_peer | 16,576 | 14,792 |
+| statement_ids_since | 39,840 | 39,730 |
+| statements_since | 78,291 | 77,375 |
+| stored_range | 21,041 | 2,883 |
+| stream_chunks | 52,582 | 52,582 |
+| stream_head | 52,659 | 40,575 |
+| subs_of_family | 87,389 | 75,635 |
+| tombstone_notices | 214,042 | 2,746 |
+| tombstoned | 836,890 | 10,944 |
+| tombstones_of | 47,514 | 47,514 |
+| voice_readings | 9,896 | 9,375 |
+| voice_status | 9,899 | 9,899 |
+| voices | 701,481 | 655,794 |
+| waiting_on | 632,878 | 148,185 |
+| where_lane | 82,549 | 80,656 |
+| where_naming | 761,347 | 574,992 |
+| where_occurrence_key | 82,426 | 32,413 |
+| where_over | 92,838 | 91,229 |
+| where_over_in | 39,173 | 3,677 |
+| where_past | 92,074 | 92,026 |
+| where_signer | 412,872 | 412,733 |
+| where_sub | 413,273 | 413,008 |
+| where_targeted_by_record | 331,625 | 2,292 |
+| where_targeting | 10,066 | 9,912 |
+| withdrawals | 299,223 | 23,549 |
+| withheld_bytes | 89,192 | 1,130 |
+| withheld_row | 474,187 | 7,674 |
