@@ -452,6 +452,9 @@ pub struct Opening {
     /// Whether the positions the index covers are places in this log. If not, the index is not of this
     /// log, or the log has lost its end: reset the index and walk from the beginning.
     pub index_fits: bool,
+    /// It does not, for it is an older one of this very log: a segment that it covers a place in was tidied since. So a
+    /// backup or a copied folder leaves it.
+    pub index_is_older: bool,
     /// Bytes cut off after the last whole commit, of which nothing says that they were confirmed: what a power cut
     /// leaves. Anything else that is damaged there stays, and the walk tells of it.
     pub cut: u64,
@@ -623,7 +626,8 @@ impl<F: Files> Log<F> {
             log.say_tidied_again(segment, generation)?;
         }
         log.found = last.damage;
-        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
+        let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
+        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, index_is_older, cut: a.cut + b.cut }))
     }
 
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are

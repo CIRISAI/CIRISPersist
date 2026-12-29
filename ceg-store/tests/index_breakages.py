@@ -236,8 +236,11 @@ M = [
      [('src/log/tidy.rs', '            (What::TidyDone { .. }, _) => {\n                record::encode(b, seal, at.to, &h.what, &[], 0);\n                at.records += 1;\n            }\n', '')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('an index goes on inside a tidied segment',
-     [('src/log/chain.rs', '&& (p.offset == HEADER || !tidied)', '&& (p.offset == HEADER || !tidied || tidied)')],
+     [('src/log/chain.rs', '            && !self.is_inside_a_tidied(p)?\n', '')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
+    ('that an index is older is not told',
+     [('src/store/mod.rs', 'opening.index_broke = Some(Broke::Older);', '')],
+     [('index_older', {}, 'an_index')]),
     ('an old word counts for a file that is not whole',
      [('src/log/tidy.rs', '&& new == Some(true)))\n                });', '))\n                });')],
      [('index_older', {}, 'old_word')]),
@@ -251,7 +254,7 @@ M = [
      [('src/log/tidy.rs', '.and_then(|at| self.wipe_facts(&old).map(|()| at))', '')],
      [('index_lost_deletion', {}, 'has_moved')]),
     ('what is given up is not written down',
-     [('src/store/change.rs', '            super::lost::say(&*self.files, super::lost::INDEXED)?;\n', '')],
+     [('src/store/change.rs', 'super::lost::say(&*self.files, super::lost::INDEXED, &[mark])?;', '_ = mark;')],
      [('index_lost_deletion', {}, 'gives_up')]),
 ]
 only = sys.argv[2:]

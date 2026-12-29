@@ -4,26 +4,26 @@
 mod store_common;
 use ceg_store::{
     sim::{Disk, Rng, SimFiles},
-    store::Text,
+    store::{Broke, Text},
     types::Put,
 };
 use std::sync::Arc;
 use store_common::*;
 
-/// What is wrong with the store on this disk though its open told of nothing.
-fn wrong(files: &SimFiles) -> Option<(String, bool)> {
+/// What is wrong with the store on this disk, and whether its open told of anything. And why the index broke.
+fn wrong(files: &SimFiles) -> (Option<(String, bool)>, Option<Broke>) {
     let (s, opening) = match open(files) {
         Ok(it) => it,
-        Err(e) => return Some((format!("does not open: {e}"), false)),
+        Err(e) => return (Some((format!("does not open: {e}"), false)), None),
     };
     let held = s.feed(0, usize::MAX).unwrap();
     let damaged = held.iter().filter(|h| !s.read(h).is_ok_and(|v| v.text != Text::Damaged)).count();
     let right = index_is_right(&s, files.disk(), settings()).unwrap();
     let told = opening.index_made_again || opening.index_broke.is_some() || !opening.damage.is_empty();
-    match (damaged, right) {
-        (0, true) => None,
-        _ => Some((format!("{damaged} of {} read damaged, index right: {right}", held.len()), told)),
-    }
+    let wrong = (damaged, right) != (0, true);
+    let what = wrong.then(|| (format!("{damaged} of {} read damaged, index right: {right}", held.len()), told));
+    assert!(opening.index_made_again || opening.index_broke != Some(Broke::Older), "older, and not made again");
+    (what, opening.index_broke)
 }
 
 /// The store at work, where much is erased and tidied, so that a segment is tidied more than once.
@@ -44,7 +44,7 @@ fn work(files: &SimFiles, seed: u64, steps: u64, mut each: impl FnMut()) {
 
 #[test]
 fn an_index_of_another_time() {
-    let (mut older, mut newer, mut told) = (0, 0, 0);
+    let (mut older, mut newer, mut told, mut said) = (0, 0, 0, 0);
     let mut found = vec![];
     // in a plain run those that show both ways in which it was wrong
     let all = 1..=env("SEEDS", 0);
@@ -53,6 +53,8 @@ fn an_index_of_another_time() {
         let mut steps = vec![];
         work(&files, seed, env("STEPS", 60), || steps.push(files.disk()));
         for (l, log) in steps.iter().enumerate() {
+            // with its own index it is not older
+            assert_eq!(wrong(&SimFiles::from_disk(log.clone(), false)), (None, None), "seed {seed}, step {l}");
             for (i, index) in
                 steps.iter().enumerate().filter(|(i, _)| *i != l && (i * 7 + l) % env("EACH", 3) as usize == 0)
             {
@@ -63,7 +65,12 @@ fn an_index_of_another_time() {
                 disk.0.insert("index".into(), b.clone());
                 let files = SimFiles::from_disk(disk, false);
                 *if i < l { &mut older } else { &mut newer } += 1;
-                match wrong(&files) {
+                let (what, broke) = wrong(&files);
+                if broke == Some(Broke::Older) {
+                    assert!(i < l, "log {l}, index {i}: it is not older");
+                    said += 1;
+                }
+                match what {
                     Some((_, true)) => told += 1,
                     Some((what, false)) => found.push(format!("seed {seed}, log {l}, index {i}: {what}")),
                     None => {}
@@ -75,6 +82,8 @@ fn an_index_of_another_time() {
         "{older} with an older index, {newer} with a newer one; {told} not as the log and told of; {} WITHOUT A WORD",
         found.len()
     );
+    println!("{said} were made again, and the open says that they are older");
+    assert!(said > 20);
     found.iter().take(40).for_each(|f| println!("  {f}"));
     assert!(found.is_empty());
 }
