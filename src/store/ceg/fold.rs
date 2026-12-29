@@ -67,6 +67,11 @@ fn state_of(store: &CegStore, row: &RowId) -> Result<Option<FoldState>, StoreErr
     Ok(fold_of(store, row)?.map(|f| f.state(*row)))
 }
 
+/// Is this row held with a reason, so that it concludes nothing? For `drop_held_row`.
+pub(super) fn waits(store: &CegStore, row: &RowId) -> Result<bool, StoreError> {
+    Ok(fold_of(store, row)?.is_some_and(|f| f.held.is_some()))
+}
+
 /// The change that deletes a row's fold record, for whoever drops the row. It does no harm if there is none.
 pub(super) fn forget(row: &RowId) -> Change<'_> {
     Change {

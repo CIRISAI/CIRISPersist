@@ -5,12 +5,12 @@ page says was run, unless it says "read".
 
 ## In short
 
-- 17 sequences, 87 calls of the backend, 1,885 operations on files. After each operation 8 disks: 15,216 disks opened and compared.
-- While a store was opened the power went again: 104,667 times. An open that was cut and made again gives the same store.
-- 1,888 calls that were cut were made again, and each came to the state it has without a cut.
+- 19 sequences, 98 calls of the backend, 2,074 operations on files. After each operation 8 disks: 16,744 disks opened and compared.
+- While a store was opened the power went again: 115,486 times. An open that was cut and made again gives the same store.
+- 1,955 calls that were cut were made again, and each came to the state it has without a cut.
 - **No call that had returned was lost, and no state was found that nothing mends.** One state was found that the map did not name (below).
-- 29 mistakes were planted. 28 are caught, and one cannot be seen here (below).
-- The time: 1 minute in all, with four threads and an unoptimised build.
+- 36 mistakes were planted. 35 are caught, and one cannot be seen here (below).
+- The time: 80 seconds in all, with four threads and an unoptimised build.
 
 ## How it goes
 
@@ -32,7 +32,7 @@ A text that has to go is searched in every file: right after the call, before an
 writes says by itself what must be there after it and what must not (`leaves`, `takes`, `gone`). That these answers are SQLite's is
 the matter of the other tests, not of this one.
 
-**Three kinds of disk.** The tests take one where a delete is safe, as on Linux. By hand all 17 were run on two others too, 15,016 disks on each, and
+**Three kinds of disk.** The tests take one where a delete is safe, as on Linux. By hand the first 17 were run on two others too, 15,016 disks on each, and
 nothing was found: `CIRIS_CUTS_DISK=back`, where a deleted file may be back after the cut, and `by-file`, where a name is safe when its file was synced, as the
 store takes Windows to be.
 
@@ -43,12 +43,14 @@ store takes Windows to be.
 | a genesis that drops voices | 2 | 90 | 728 | 5,163 | 120 |
 | a blob is written and deleted | 6 | 171 | 1,376 | 9,036 | 329 |
 | a file in chunks | 5 | 152 | 1,224 | 8,113 | 420 |
-| a root goes with its children | 5 | 180 | 1,448 | 10,685 | 325 |
 | a purged row is dropped | 6 | 102 | 824 | 5,665 | 38 |
-| a withdrawn row is dropped | 7 | 101 | 816 | 5,646 | 73 |
+| a root goes with its children | 5 | 180 | 1,448 | 10,685 | 325 |
+| a row that waits is dropped | 6 | 103 | 832 | 5,808 | 28 |
 | an agent's graph | 7 | 102 | 824 | 5,561 | 46 |
 | an agent's notes | 9 | 106 | 856 | 5,647 | 51 |
 | bytes that a takedown names | 3 | 114 | 920 | 6,349 | 126 |
+| an old note drops no row | 5 | 86 | 696 | 5,011 | 39 |
+| a withdrawn row is dropped | 7 | 101 | 816 | 5,646 | 73 |
 | fold records | 4 | 88 | 712 | 5,004 | 31 |
 | keys and revocations | 2 | 83 | 672 | 4,847 | 26 |
 | peers | 6 | 103 | 832 | 5,543 | 41 |
@@ -64,6 +66,7 @@ These calls make more than one write under the lock. The list was made by readin
 |---|---|---|
 | `put_edition2_genesis` | each voice that goes, the put, the merged receipts | see below |
 | `drop_erased_row`, `purge_drop_tombstoned_row` | the stub and the fold record, the erasure, the receipts | the stub beside a row that is held; the same call ends it (ERASE.md, section 3). The receipts go at the open |
+| `drop_held_row` | the note, the erasure, the fold record and the note out | the open does the rest (ERASE.md, section 5): before or after, and nothing between |
 | `store_planned_blob`, `store_planned_dag`, `store_planned_chunk_batch` | each piece, the facts | before: the open removes the pieces |
 | `delete_blob`, `tree_cache_delete_blob`, `discard_trace_blob` | the facts, each piece | after: the open removes the pieces |
 | the open itself | noted pieces, their notes, loose pieces, left receipts | the next open does the rest |
@@ -116,6 +119,8 @@ Each alone, in a copy. "Third" is a third state.
 | a peer and the last number; a route and the last number; a prune one by one | third |
 | keys and revocations one by one; a fold record deleted and written; a halt cleared and set | third |
 | an agent's key and its note; a node's edges and the node; a grant and its seal, each in two | third |
+| `drop_held_row`: no note; the fold record first; the last step left out; an open that does not look at notes; one that takes the note away first | third; the last but one when the opening is cut too |
+| an open that drops a row for an old note: the numbers of its voices, or that it waits, not looked at | the row is gone |
 
 **A delete without its note** leaves a piece without a row. The open removes such a piece anyhow, note or not. The note counts where facts were
 lost, for then loose pieces are kept, and in a process that goes on after a panic. The part "blobs" tests both (`blobs/tests.rs`).

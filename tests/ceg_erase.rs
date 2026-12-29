@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use ciris_persist::ask::rows::decode_statement;
-use ciris_persist::federation::edition2::fold::FoldRecord;
+use ciris_persist::federation::edition2::fold::{lapse_short_counted_rows, FoldRecord};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
 use ciris_persist::federation::{Error, FederationDirectory};
@@ -342,16 +342,23 @@ async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
     row.row_id
 }
 
-async fn record(d: &dyn FederationDirectory, row_id: RowId, held: bool) {
-    let record = FoldRecord {
+fn fold_record(row_id: RowId) -> FoldRecord {
+    FoldRecord {
         row_id,
         family: CHAT.into(),
         tier: "local".into(),
         replicated: false,
         plane: "p".into(),
         slot: "s".into(),
-        held: held.then(|| ("why".into(), "detail".into())),
+        held: None,
         reads: [row_id.hex()].into(),
+    }
+}
+
+async fn record(d: &dyn FederationDirectory, row_id: RowId, held: bool) {
+    let record = FoldRecord {
+        held: held.then(|| ("why".into(), "detail".into())),
+        ..fold_record(row_id)
     };
     d.put_fold_record(&record).await.expect("fold record");
 }
@@ -496,8 +503,8 @@ async fn an_erased_row(d: &dyn FederationDirectory) {
     );
 }
 
-/// `drop_held_row` and `purge_delete_tombstoned_statements`, which nobody calls.
-async fn the_two_nobody_calls(d: &dyn FederationDirectory) {
+/// `drop_held_row`.
+async fn a_held_row(d: &dyn FederationDirectory) {
     let row = put(d, &statement(1, 1, &[])).await;
     assert_eq!(d.drop_held_row(&row).await.expect("no record"), 0);
     record(d, row, false).await;
@@ -513,6 +520,53 @@ async fn the_two_nobody_calls(d: &dyn FederationDirectory) {
     assert_eq!(d.drop_held_row(&row).await.expect("a record alone"), 0);
     assert!(!has_record(d, &row).await);
 
+    // Two voices, and the generation moves for each. Offered again it is a new row, held with its new record.
+    let row = put(d, &statement(1, 5, &[])).await;
+    assert_eq!(put(d, &statement(2, 5, &[])).await, row);
+    record(d, row, true).await;
+    let from = moves(d).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("held"), 2);
+    assert_eq!(moves(d).await, from + 2);
+    assert_eq!(stub(d, &row).await, None);
+    assert_eq!(put(d, &statement(2, 5, &[])).await, row);
+    assert_eq!(d.drop_held_row(&row).await.expect("no record"), 0);
+    record(d, row, true).await;
+    assert_eq!(
+        (voices(d, &row).await, has_record(d, &row).await),
+        (1, true)
+    );
+}
+
+/// The one door that leads to `drop_held_row`, `lapse_short_counted_rows`: what waits for its count longer than its
+/// window is dropped, and what waits for something else, or not so long, stays.
+async fn a_short_count_lapses(d: &dyn FederationDirectory) {
+    let mut rows = Vec::new();
+    for (n, reason) in [(1, Some("count_short")), (2, Some("why")), (3, None)] {
+        let row = put(d, &statement(1, n, &[])).await;
+        put(d, &statement(2, n, &[])).await;
+        let record = FoldRecord {
+            held: reason.map(|r| (r.into(), "detail".into())),
+            ..fold_record(row)
+        };
+        d.put_fold_record(&record).await.expect("fold record");
+        rows.push(row);
+    }
+    // 72 hours, for a row that names no group
+    let at = |hours| Utc::now() + chrono::Duration::hours(hours);
+    let early = lapse_short_counted_rows(d, at(71)).await.expect("lapse");
+    assert_eq!((early.examined, early.lapsed.len()), (1, 0));
+    let late = lapse_short_counted_rows(d, at(73)).await.expect("lapse");
+    assert_eq!((late.lapsed, late.statements), (vec![rows[0]], 2));
+    for (row, left) in rows.iter().zip([0, 2, 2]) {
+        assert_eq!(voices(d, row).await, left);
+        assert_eq!(has_record(d, row).await, left > 0);
+    }
+    let again = lapse_short_counted_rows(d, at(99)).await.expect("lapse");
+    assert_eq!(again.examined, 0);
+}
+
+/// `purge_delete_tombstoned_statements`, which nobody calls.
+async fn the_one_nobody_calls(d: &dyn FederationDirectory) {
     let row = put(d, &statement(1, 2, &[])).await;
     let purge = |id: String| async move {
         d.purge_delete_tombstoned_statements(&id)
@@ -671,7 +725,9 @@ on_sqlite!(
     a_refused_header_leaves_nothing,
     a_purged_row,
     an_erased_row,
-    the_two_nobody_calls,
+    a_held_row,
+    a_short_count_lapses,
+    the_one_nobody_calls,
     headers_in_order,
 );
 
@@ -690,6 +746,8 @@ mod ceg {
         )*};
     }
     on_ceg!(
+        a_held_row,
+        a_short_count_lapses,
         headers_in_order,
         a_purged_row,
         an_erased_row,
@@ -820,6 +878,83 @@ mod ceg {
                 std::fs::copy(&path, &to).expect("copy");
             }
         }
+    }
+
+    /// The machine dies inside `drop_held_row`: after the note, or after the text. The next open does the rest. No call
+    /// could: the first half reads as before, but the second has a record and no row, which no sweep finds again.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_row_that_was_cut_is_dropped_at_the_next_open() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        let words = "words that lapse";
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| home.path().join(name);
+        let hits = |name| found_on_disk(&path(name), &[words.as_bytes().to_vec()]).len();
+        let d = CegBackend::open(path("store")).await.expect("open");
+        let row = put(&d, &saying(1, 1, &[], words)).await;
+        put(&d, &saying(2, 1, &[], words)).await;
+        record(&d, row, true).await;
+        for name in ["noted", "erased"] {
+            let (from, to) = (path("store"), path(name));
+            d.between_the_calls_of_a_drop(&row, move || copy(&from, &to));
+        }
+        assert_eq!(d.drop_held_row(&row).await.expect("drop"), 2);
+        assert_eq!(
+            (hits("store"), hits("erased"), hits("noted") > 0),
+            (0, 0, true)
+        );
+        std::mem::drop(d);
+        for name in ["noted", "erased", "store"] {
+            let d = CegBackend::open(path(name)).await.expect("open the copy");
+            assert_eq!(
+                (voices(&d, &row).await, has_record(&d, &row).await),
+                (0, false),
+                "{name}"
+            );
+            assert_eq!(hits(name), 0, "{name}");
+            assert_eq!(notes_kept(&d).await, None, "{name}");
+        }
+    }
+
+    /// A note that a failed read left behind, in a store that went on: the row was concluded since, or came again with
+    /// another voice. The next open takes the note away and leaves the row.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_note_drops_no_row() {
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        for (case, concluded, new_voice) in
+            [("concluded", true, false), ("came again", false, true)]
+        {
+            let store = home.path().join(case);
+            let d = CegBackend::open(&store).await.expect("open");
+            // its first voice has the number 1
+            let row = put(&d, &statement(1, 1, &[])).await;
+            record(&d, row, !concluded).await;
+            if new_voice {
+                put(&d, &statement(2, 1, &[])).await;
+            }
+            d.for_tests()
+                .put_fact("ROWS_DROPPING", &row.0, b"[1]")
+                .await
+                .expect("fact");
+            std::mem::drop(d);
+            let d = CegBackend::open(&store).await.expect("open again");
+            let left = 1 + usize::from(new_voice);
+            assert_eq!(
+                (voices(&d, &row).await, has_record(&d, &row).await),
+                (left, true),
+                "{case}"
+            );
+            assert_eq!(notes_kept(&d).await, None, "{case}");
+        }
+    }
+
+    #[cfg(feature = "ceg-under-test")]
+    async fn notes_kept(d: &CegBackend) -> Option<usize> {
+        let counts = d.for_tests().counts().await.expect("counts");
+        counts.facts.get("ROWS_DROPPING").copied()
     }
 
     /// The machine dies between the two calls of a drop, or after them and before the caller hears of it. What its

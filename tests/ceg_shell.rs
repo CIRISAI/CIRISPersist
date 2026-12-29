@@ -247,6 +247,7 @@ mod below_every_door {
                 records_lost: None,
                 served_without_merged_receipts: 0,
                 bytes_without_record: Some(vec![]),
+                damage_at_open: vec![],
             };
             assert_eq!(engine.store_news(), Some(well), "and the host is told so");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
@@ -264,6 +265,11 @@ mod below_every_door {
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
             let news = engine.store_news().expect("this backend has news");
             assert_eq!(news.records_lost, Some(0), "{again}: no read went on");
+            let told = news
+                .damage_at_open
+                .iter()
+                .any(|(f, ..)| f.starts_with("own-"));
+            assert_eq!(told, again == "the first open", "{again}: {news:?}");
             let files = news.bytes_without_record.expect("this host can list");
             assert_eq!(
                 files,

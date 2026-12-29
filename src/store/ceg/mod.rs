@@ -20,6 +20,7 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
@@ -38,6 +39,7 @@
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+mod footprint;
 #[cfg(feature = "ceg-under-test")]
 pub mod for_tests;
 mod held;
@@ -110,6 +112,9 @@ pub struct News {
     /// The files of bytes that nothing names, each with its hash and its length. There are none unless facts were lost.
     /// Such a file may be whole, and the only copy, or one that was never finished. `None`: it could not be found out.
     pub bytes_without_record: Option<Vec<([u8; 32], u64)>>,
+    /// What this open found damaged in the log: a file of the store, where in it, how many bytes. An open tells only of
+    /// the part it read, so it may be empty at the next one, though nothing was mended.
+    pub damage_at_open: Vec<(String, u64, u64)>,
 }
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
@@ -128,6 +133,10 @@ struct OpenStore {
     held: held::HeldState,
     /// The files of bytes that no fact names, as the open found them.
     unrecorded: ceg_store::store::Unrecorded,
+    /// What it found damaged: the file, where, how many bytes.
+    damage: Vec<(String, u64, u64)>,
+    /// How long the files of the pieces are together, where the files are the system's.
+    pieces: Option<Arc<footprint::PieceBytes>>,
     /// Whether "there is no such fact" can be believed.
     absence: lost::Absence,
     /// The folder's lock, where there is a folder.
@@ -147,6 +156,7 @@ impl OpenStore {
     /// Open what is in these files; the store and its index each have a handle on them.
     fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
         let lock = files.lock()?;
+        let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
             ..Default::default()
@@ -159,12 +169,19 @@ impl OpenStore {
         // before anybody has the store, and this before the others
         let absence = lost::Absence::new(found.facts_lost);
         blobs::at_open(&store, &absence)?;
+        erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         Ok(Self {
             store,
             held,
             absence,
+            pieces,
             unrecorded: found.unrecorded,
+            damage: found
+                .damage
+                .into_iter()
+                .map(|d| (d.file, d.at, d.len))
+                .collect(),
             _lock: lock,
             folder: None,
             path: PathBuf::new(),
@@ -259,6 +276,7 @@ impl CegBackend {
                 Unrecorded::Files(files) => Some(files.clone()),
                 Unrecorded::NotKnown => None,
             },
+            damage_at_open: self.open.damage.clone(),
         }
     }
 
