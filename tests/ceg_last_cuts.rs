@@ -575,10 +575,49 @@ async fn the_members_remove_a_reported_row() {
     }
 }
 
+/// A clock that goes a fiftieth as fast and passes no full minute in the first 100 seconds. The cache notes the minute in which a list was
+/// served, and a cut run is compared with a whole one: with the system's clock the two differ whenever a minute ends between them.
+struct WithinAMinute(chrono::DateTime<chrono::Utc>, std::time::Instant);
+
+impl WithinAMinute {
+    fn begin() -> Self {
+        use chrono::Timelike as _;
+        let now = chrono::Utc::now();
+        let back = if now.second() >= 57 { 3 } else { 0 };
+        let start = now - chrono::Duration::seconds(back);
+        Self(start, std::time::Instant::now())
+    }
+}
+
+impl ciris_persist::host::clock::Clock for WithinAMinute {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0 + self.1.elapsed() / 50
+    }
+
+    fn monotonic(&self) -> std::time::Duration {
+        self.1.elapsed()
+    }
+}
+
+/// The clock that was there before again, also if the test ends early: another test of this process may have set its own.
+struct ClockBack(Option<Arc<dyn ciris_persist::host::clock::Clock>>);
+
+impl Drop for ClockBack {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(before) => ciris_persist::host::clock::install(before),
+            None => ciris_persist::host::clock::uninstall(),
+        };
+    }
+}
+
 /// The list of a build's files, kept for a while, and taken away again.
 #[tokio::test]
 async fn the_cache_of_file_lists() {
     let _one = ONE_AT_A_TIME.lock().await;
+    let _back = ClockBack(ciris_persist::host::clock::install(Arc::new(
+        WithinAMinute::begin(),
+    )));
     use ciris_persist::ask::produce::{
         file_manifest, further_voice, grant_acceptance, pipeline_grant, BindingScope, FileManifest,
         Pen,
@@ -595,7 +634,7 @@ async fn the_cache_of_file_lists() {
             })
         })
     };
-    let now = || u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
+    let now = || u64::try_from(ciris_persist::host::clock::now().timestamp_millis()).unwrap();
     // the pipeline's node, with its owner, its grant and the owner's yes
     let pipeline = rooted(0xCC)(M.into()).await;
     let own = person(0xCC, M).await;
