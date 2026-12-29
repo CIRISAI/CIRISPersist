@@ -101,14 +101,14 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc24-pre2");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc24");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "c77f46ce1fe18ba9c452137cec663bc81489766f900ebf0d8baea74f774623ce";
+    "537a5e7fa64621b5df34917b0655546423b39aad7c593ca7dd59048cbb9bb283";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
-pub const VENDORED_N_FAMILIES: usize = 195;
+pub const VENDORED_N_FAMILIES: usize = 202;
 
 /// v50.0.0 (CIRISPersist#924, CIRISConstitution#112) — the manifest's
 /// `_meta.registry_sha256`: the hash of the GRAMMAR (families + `_meta` minus
@@ -122,7 +122,7 @@ pub const VENDORED_N_FAMILIES: usize = 195;
 /// `namespace_match_vectors.json` from the same commit. JSON carries no
 /// comments, so this doc is the vendored files' header.
 pub const VENDORED_REGISTRY_SHA256: &str =
-    "462942f4c48584e0a5f9e73195a1fbee93c05bb3b0da7f93c71c69b86113b4a0";
+    "4f3908f0fd6ef06c21520f38561635935be9d7961a4febdcd9aeb6ad4a7a8d28";
 
 /// The CIRISConstitution commit every vendored CC manifest was copied from.
 /// v62.0.0 (PIN-pre3): `6c879e32`, the commit the `v1.0-rc22-pre3` tag names.
@@ -159,17 +159,17 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "a6405c2c1015d5a5f7cb3b3453d299a384d9ddc1";
+pub const VENDORED_CC_COMMIT: &str = "c44b7c16fb0153c7462585fc3b3ae73b111bbe5a";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "5411d3fc67599240ddc3b8de4939314d8a7f47c66c169e7355b68dbd2b70cb35";
+    "017f8e2b6eae27f4666264a1bd391eae2a785391b93d953a9a41b8977a809f2d";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "a93904e1ab3006e5c95a9176e38bdf3415e5e7a5cac3ffc90024bc69dfe7c111";
+    "43c09e7bb24e4e58c777f263849a3da5da5c81675970591057884c885d5323e8";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.

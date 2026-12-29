@@ -3,7 +3,8 @@
 //! The rows are read over the gathered set, before it is presented. An
 //! "opener" is the row a window row names under `refs.target`. Moderation
 //! windows (their opener is a `content_class` row) are read as they always
-//! were.
+//! were, and the windows of a moderator election, which have no opener, are the
+//! Kernel's to read.
 //!
 //! A window row is left out when:
 //!
@@ -39,8 +40,8 @@
 //! and a pass that leaves out nothing new ends it.
 
 use super::{
-    fam, is_moderation_window, present_rows_with, with_concluded, AskError, Key, PRow, RowId,
-    RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
+    fam, is_election_window, is_moderation_window, present_rows_with, with_concluded, AskError,
+    Key, PRow, RowId, RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
 };
 use crate::federation::edition2::names::single;
 use crate::present::k5::seat::{self, CommunityKind, Obj};
@@ -103,11 +104,18 @@ fn step_of(r: &PRow) -> Option<Step> {
     }
 }
 
+/// A window row no rule here is about: of a moderation report, read as it always was, or
+/// (v63.9.0) of a moderator election, whose windows the Kernel reads whole
+/// (`seat::election_stands`: who may hold one, which landing closes it).
+fn read_elsewhere(raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
+    is_moderation_window(raw, r) || is_election_window(raw, r)
+}
+
 /// The window rows of `raw` that are read here: every one whose state is
-/// stated and that is no moderation window.
+/// stated and that is no moderation or election window.
 fn classify(raw: &BTreeMap<RowId, PRow>) -> BTreeMap<RowId, Win<'_>> {
     raw.iter()
-        .filter(|(_, r)| fam(r, P_WINDOW) && !is_moderation_window(raw, r))
+        .filter(|(_, r)| fam(r, P_WINDOW) && !read_elsewhere(raw, r))
         .filter_map(|(id, r)| {
             Some((
                 *id,
@@ -218,7 +226,7 @@ pub(super) fn left_out(
         .iter()
         .filter(|(i, r)| {
             fam(r, P_WINDOW)
-                && !is_moderation_window(raw, r)
+                && !read_elsewhere(raw, r)
                 && !wins.contains_key(*i)
                 && !asked.contains(*i)
                 && !reading.answer_of_target(raw, r)
@@ -233,7 +241,7 @@ pub(super) fn left_out(
     // is read as a row of no kind.
     let base: BTreeMap<RowId, PRow> = raw
         .iter()
-        .filter(|(_, r)| !(fam(r, P_WINDOW) && !is_moderation_window(raw, r)))
+        .filter(|(_, r)| !(fam(r, P_WINDOW) && !read_elsewhere(raw, r)))
         .map(|(i, r)| (*i, r.clone()))
         .collect();
     let standins: BTreeSet<RowId> = reading.defects.keys().copied().collect();
@@ -261,7 +269,7 @@ pub(super) fn left_out(
         let standing = |ids: &BTreeSet<RowId>, out: &BTreeSet<RowId>| {
             ids.iter().any(|i| {
                 raw.get(i)
-                    .is_some_and(|r| fam(r, P_WINDOW) && !is_moderation_window(raw, r))
+                    .is_some_and(|r| fam(r, P_WINDOW) && !read_elsewhere(raw, r))
                     && !out.contains(i)
             })
         };

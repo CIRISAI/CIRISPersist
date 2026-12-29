@@ -778,6 +778,7 @@ fn the_class_is_an_exact_match_on_the_family() {
     assert_eq!(feed_class_of("key"), FeedClass::Rest);
     assert_eq!(feed_class_of("xkey:record"), FeedClass::Rest);
     assert_eq!(feed_class_of("consent"), FeedClass::Rest);
+    assert_eq!(feed_class_of("mls:commit"), FeedClass::Membership);
     assert_eq!(feed_class_of(""), FeedClass::Rest);
     assert!(FeedClass::Identity < FeedClass::Accord && FeedClass::Accord < FeedClass::Membership);
     assert!(FeedClass::Membership < FeedClass::Chat && FeedClass::Chat < FeedClass::Rest);

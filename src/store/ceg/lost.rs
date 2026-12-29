@@ -159,6 +159,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("stream_chunks", HoldsBack, Partly, "a chunk is missing in the list, and a withdrawal leaves it in its file", Some("the chunk offered again")),
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
+    ("streams_of_manifest", LetsThrough, Partly, "the manifest of another file of the same bytes is deleted", None),
     ("stream_producer", LetsThrough, No, "whose a stream is is not known: a row of somebody else that names it counts as its own", Some("the bytes of its manifest deleted (CegBackend::delete_blob, which waits, then delete_bytes_left), and the manifest offered again with its head")),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
     ("unreadable_bundles", LetsThrough, No, "a start does not know that the node had lost its root, and puts the genesis that is built in", Some("Engine::put_genesis_bundle, with the node's own bundle")),

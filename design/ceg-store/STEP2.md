@@ -260,7 +260,7 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
 | `damage_at_open` | the store's own word for the kind of damage, file, place, length, the statement or the fact if a head still says which, and what stands sound next to it as far as the open read. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
-| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (a notice that fails stops no other; which it is stands there, and why is in the log), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
 | `halts_in_force_anew` | the held halts that a question put in force again after their record was lost, and since when their time counts (KEYS.md) |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
@@ -948,6 +948,12 @@ seconds, for each is a burst of its own: with 17,000 held some 4 GB a day would 
 that brings up its own word alone, without the index.
 
 Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
+
+**What can wait is written then too** (`later.rs`). Some changes of facts may be lost in a crash, for they can be made again, and are not worth a
+sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this flush, or at
+the end; or by themselves when 4,096 wait. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
+last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
+lost.
 
 ## What is checked before a commit is named
 

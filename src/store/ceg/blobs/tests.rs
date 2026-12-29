@@ -376,6 +376,7 @@ where
         ));
         out.push(format!("in {h} {}", say(d.dag_manifests_of_chunk(s).await)));
         out.push(format!("naming {h} {}", say(d.dag_streams_naming(s).await)));
+        out.push(format!("of {h} {}", say(d.streams_of_manifest(s).await)));
         out.push(format!(
             "chunks {h} {}",
             say(d.dag_chunks_of_manifest(s).await)
@@ -641,7 +642,10 @@ async fn no_text_in_a_key(ceg: &CegBackend) {
         .unwrap();
     assert!(keys.len() > 20);
     for (space, k) in keys {
-        assert!([1, 32, 34, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
+        assert!(
+            [1, 32, 34, 40, 64, 72, 104].contains(&k.len()),
+            "{space}: {k:?}"
+        );
         for text in STREAMS
             .iter()
             .chain(&PEOPLE)
@@ -1201,6 +1205,73 @@ async fn a_long_manifest() {
     assert_eq!(last.unwrap(), vec![m]);
 }
 
+/// The same unsealed file in two streams: both have their links, the number of a chunk is said once, and what a stream lacks is
+/// added to it alone.
+#[tokio::test]
+async fn one_manifest_of_two_streams() {
+    async fn both<D>(d: &D) -> Vec<String>
+    where
+        D: BlobWriteStore + BlobFloorStore,
+    {
+        let (m, chunk) = (manifest_sha(1), sha(&body(3)));
+        let mut said = vec![];
+        for stream in [STREAMS[1], STREAMS[0], STREAMS[1]] {
+            let mut planned = planned_dag(1, stream);
+            if said.is_empty() {
+                // the first time only a part of it
+                planned.links.pop();
+            }
+            d.store_planned_dag(planned).await.unwrap();
+            said.push(say(d.streams_of_manifest(&m).await));
+            said.push(say(d.dag_chunks_of_manifest(&m).await));
+            said.push(say(d.dag_streams_naming(&chunk).await));
+            said.push(say(d.dag_manifests_of_chunk(&chunk).await));
+            for stream in STREAMS {
+                said.push(say(d.stream_manifests(stream).await));
+            }
+        }
+        said.push(say(d.streams_of_manifest(&chunk).await));
+        said
+    }
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let said = both(&ceg).await;
+    assert_eq!(said[0], say::<_, ()>(Ok(vec![STREAMS[1]])));
+    assert_eq!(said[7], say::<_, ()>(Ok(vec![STREAMS[0], STREAMS[1]])));
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    assert_eq!(said, both(&sqlite).await);
+}
+
+/// Each of two streams has lost something else, and both still count as the manifest's.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_lost_stream_of_a_manifest() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut rng = Rng(5);
+    for stream in &STREAMS[..2] {
+        ceg.store_planned_dag(planned_dag(1, stream)).await.unwrap();
+        let mut chunks = planned_chunks(&mut rng);
+        chunks.stream_id = (*stream).into();
+        chunks.cohort_scope = "federation".into();
+        ceg.store_planned_chunk_batch(chunks).await.unwrap();
+    }
+    ceg.store_planned_blob(plain(&body(2))).await.unwrap();
+    let m = manifest_sha(1);
+    let anna = key(&[&m, &hash(STREAMS[0])]);
+    forget(&ceg, spaces::DAG_CHUNK, &anna).await;
+    assert_eq!(ceg.streams_of_manifest(&m).await.unwrap(), [STREAMS[1]]);
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    let counted = unsure(&ceg);
+    assert_eq!(ceg.streams_of_manifest(&m).await.unwrap(), STREAMS[..2]);
+    assert_eq!(unsure(&ceg), counted + 1, "it may still lack one");
+    let places = ceg.stream_positions_of_chunk(&sha(&body(2))).await.unwrap();
+    let at_the_start = |s: &str| places.iter().any(|(of, at)| of == s && at.seq == 0);
+    assert!(at_the_start(STREAMS[0]) && at_the_start(STREAMS[1]));
+}
+
 /// The children of a root go with it, but for one that another held root has.
 #[tokio::test]
 async fn children_go_with_their_root() {
@@ -1434,6 +1505,15 @@ async fn a_damaged_fact_is_never_none() {
         step(&ceg, &mut Rng(seed)).await;
     }
     ceg.load_or_init_content_kem_identity().await.unwrap();
+    // one manifest is of one stream alone: else another stream's link says the same as the damaged one
+    let links = below(&ceg, |s| under(s, spaces::DAG_CHUNK, &[])).await;
+    let first = links[0][..64].to_vec();
+    for k in links
+        .iter()
+        .filter(|k| k[..32] == first[..32] && k[..64] != first)
+    {
+        forget(&ceg, spaces::DAG_CHUNK, k).await;
+    }
     let before = all(&ceg).await;
     // the first facts of each space and the last one, where a value was written
     let facts = below(&ceg, |s| {
@@ -1633,7 +1713,6 @@ async fn a_delete_that_panicked() {
     }
 }
 
-#[cfg(feature = "ceg-under-test")]
 async fn forget(ceg: &CegBackend, space: ceg_store::types::Space, prefix: &[u8]) {
     let prefix = prefix.to_vec();
     below(ceg, move |s| {

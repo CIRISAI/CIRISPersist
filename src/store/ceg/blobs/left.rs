@@ -207,7 +207,7 @@ fn why(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<Opti
     if !absence.sure() && is_held(s.store, sha)? {
         let listed = from_manifests::that_list(s.store, sha)?;
         let other = another_file(s, waits, sha, &listed)?;
-        if let Some(l) = listed.into_iter().find(|l| l.stream.is_none()) {
+        if let Some(l) = listed.into_iter().find(|l| l.streams.is_empty()) {
             let manifest = l.manifest;
             return Ok(Some(WhyLeft::AFileMayNeedThem { manifest }));
         }
@@ -289,7 +289,7 @@ fn another_file(
     // the streams that the reads before a delete name
     let mut told: BTreeSet<Sha> = listed
         .iter()
-        .flat_map(|l| &l.stream)
+        .flat_map(|l| &l.streams)
         .map(|s| hash(s))
         .collect();
     for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {

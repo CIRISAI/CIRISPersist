@@ -375,6 +375,15 @@ async fn scenario(nodes: NodeMaker) {
     let notice =
         |by: &Person, row: &RowId, bytes: &[u8], at: u64| notice_of(by, row, &sha(bytes), at);
 
+    let big_sha = sha(&big);
+    let dir = node.federation_directory();
+    assert_eq!(
+        ciris_persist::ask::blobs::may_serve(dir.as_ref(), &b.pen.iss, &big_row, &big_sha)
+            .await
+            .unwrap(),
+        ciris_persist::ask::blobs::MayServe::Yes,
+        "served before the takedown"
+    );
     // (1) A NON-HOLDER's notice passes Verify and does not count.
     let bad_st = sign(&b, &notice(&b, &big_row, &big, 3000)).await;
     let bad = RowId(verdict("a non-holder's notice", &bad_st, &kd));
@@ -389,6 +398,13 @@ async fn scenario(nodes: NodeMaker) {
     );
     let e = node.takedown_tombstone(&bad).await.expect_err("refused");
     assert_eq!(token_of(&e), "takedown_unauthorised");
+    assert_eq!(
+        ciris_persist::ask::blobs::may_serve(dir.as_ref(), &b.pen.iss, &big_row, &big_sha)
+            .await
+            .unwrap(),
+        ciris_persist::ask::blobs::MayServe::Yes,
+        "a notice that does not count withholds nothing"
+    );
 
     // (2) The moderator's notice passes Verify and counts.
     let n1_st = sign(&a, &notice(&a, &big_row, &big, 3100)).await;
@@ -430,16 +446,14 @@ async fn scenario(nodes: NodeMaker) {
         .expect("reading");
     assert_eq!(r.of, None, "a digest the row does not name names no row");
     assert!(!r.concluded, "{r:?}");
-    let big_sha = sha(&big);
-    let dir = node.federation_directory();
     assert_eq!(
         ciris_persist::ask::blobs::may_serve(dir.as_ref(), &b.pen.iss, &big_row, &big_sha)
             .await
             .unwrap(),
-        ciris_persist::ask::blobs::MayServe::Yes,
-        "served before the takedown"
+        ciris_persist::ask::blobs::MayServe::No,
+        "withheld once a notice that counts is held (CC 4.5.3), executed or not"
     );
-    // Executing it withholds the blob (kept until the window closes).
+    // Executing it marks the blob (kept until the window closes).
     let rep = node.takedown_tombstone(&n1).await.expect("executed");
     assert!(rep.tombstoned);
     assert_eq!(rep.notice_id, hex::encode(n1.0));
@@ -470,10 +484,6 @@ async fn scenario(nodes: NodeMaker) {
     }
 
     // (3) The small file: its row is withheld whole and its re-offer refused.
-    let n2_st = sign(&a, &notice(&a, &small_row, &small, 3200)).await;
-    let n2 = RowId(verdict("the small file's notice", &n2_st, &kd));
-    put(&node, &n2_st).await;
-    replicated.push(n2_st.clone());
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     assert_eq!(
         may_receive(dir.as_ref(), &small_row, &b.pen.iss)
@@ -481,6 +491,10 @@ async fn scenario(nodes: NodeMaker) {
             .unwrap(),
         MayReceive::Yes
     );
+    let n2_st = sign(&a, &notice(&a, &small_row, &small, 3200)).await;
+    let n2 = RowId(verdict("the small file's notice", &n2_st, &kd));
+    put(&node, &n2_st).await;
+    replicated.push(n2_st.clone());
     node.takedown_tombstone(&n2).await.expect("executed");
     assert_eq!(
         may_receive(dir.as_ref(), &small_row, &b.pen.iss)
@@ -496,13 +510,14 @@ async fn scenario(nodes: NodeMaker) {
     assert_eq!(token_of(&e), "purge_tombstoned");
 
     // (4) Another member's node applies the replicated notices (the sweep).
+    // The bytes come before the notice: after it they are refused.
     for s in &replicated {
         put(&node2, s).await;
+        if *s == big_row_st {
+            let kept = node2.put_file_bytes(&big_row, &big).await;
+            kept.expect("node2 holds the bytes");
+        }
     }
-    node2
-        .put_file_bytes(&big_row, &big)
-        .await
-        .expect("node2 holds the bytes");
     let sw = node2.takedown_sweep().await.expect("sweep");
     let mut executed: Vec<String> = sw.executed.iter().map(|r| r.notice_id.clone()).collect();
     executed.sort();
@@ -783,8 +798,8 @@ async fn scenario(nodes: NodeMaker) {
     );
 
     // (8) The records of a takedown are lost after it was carried out to its end (CIRISPersist#1389). The notice is
-    // still held. Until the next sweep a peer's copy is taken in and served; then the sweep carries it out again,
-    // and the end is the same. If the header is still there, no sweep does.
+    // still held, and since v63.9.0 that is enough: nothing of the file is taken in or given. The next sweep writes the
+    // records again. If the header is still there, no sweep does.
     if on_files() {
         let (big_id, small_id) = (hex::encode(n1.0), hex::encode(n2.0));
         for id in [&big_id, &small_id] {
@@ -806,19 +821,16 @@ async fn scenario(nodes: NodeMaker) {
 
         lose_a_purge::lose_a_purge(&node2, &big_id, true).await;
         lose_a_purge::lose_a_purge(&node2, &small_id, false).await;
-        node2
-            .put_file_bytes(&big_row, &big)
-            .await
-            .expect("taken in");
+        assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
         put(&node2, &small_row_st).await;
-        assert_eq!(served().await.unwrap(), MayServe::Yes);
+        assert_eq!(served().await.unwrap(), MayServe::No);
         assert_eq!(
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
-            MayReceive::Yes
+            MayReceive::No
         );
         let no_header = "NoHeader, RunTheTakedownSweep, community_standards";
         lose_a_purge::trouble_is(&node2, &big_id, no_header).await;
-        let missing = "TombstonesMissing { said: 1, held: 0 }, NoDoorToday, community_standards";
+        let missing = "TombstonesMissing { said: 2, held: 0 }, NoDoorToday, community_standards";
         lose_a_purge::trouble_is(&node2, &small_id, missing).await;
         assert_eq!(
             sweep().await,
@@ -829,12 +841,12 @@ async fn scenario(nodes: NodeMaker) {
         assert_eq!(served().await.unwrap(), MayServe::No);
         assert_eq!(
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
-            MayReceive::Yes,
-            "the header alone keeps the sweep from it"
+            MayReceive::No,
+            "the header keeps the sweep from it, and the held notice holds"
         );
         set_days(62);
         let f = node2.purge_finalize(&big_id).await.expect("again");
-        assert_eq!((f.blobs_evicted, f.voided), (1, false));
+        assert_eq!((f.blobs_evicted, f.voided), (0, false), "none came back");
         assert!(!holds(&node2, &big_sha).await);
         assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
         assert!(sweep().await.is_empty());

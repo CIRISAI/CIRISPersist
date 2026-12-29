@@ -328,13 +328,15 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
 - **`accord_history`** (`tests/halt_history.rs`, run on SQLite and on the new store, by the part "rows" too). It is the first question about the accord after a start:
 
+  **Since 63.9.0** the door that keeps a halt writes it down too, and so does each start, which puts its bundle. So in the lines below it is the start that does it, and the read finds it done.
+
   | what is lost | the node | the time |
   |---|---|---|
   | nothing | halted | runs on |
   | the latch, or the latch and the record that the halt was judged; the signer has a seat in the bundle in force | **halted again by this read**, also after a start | begins anew at the read |
   | the halt is held and was never judged | the same | the same |
   | the latch alone; the signer has no seat any more | the same, by the record | the same |
-  | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. Only `halt::put_invocation` with the older bundle's roster brings it back | |
+  | the latch and the record; the signer has no seat | **goes on**, also after a start. The halt is listed as not in force. No door brings it back since 63.9.0; before, `halt::put_invocation` with the older bundle's roster did | |
   | the latch, and the statement is damaged | **goes on**, also after a start. The halt is not listed. On SQLite, if the statement has lost its form and not only its signature, the whole history is an error | |
 
   **The host is told on the new store**: `News::halts_in_force_anew` has the halt's row, the accord, whether this node had judged the halt before, and since when its time counts; `Signal::HaltInForceAnew` goes

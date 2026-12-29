@@ -74,8 +74,9 @@ pub fn derive(row: &mut PRow, ctx: &WinCtx) {
         // A ranked window reads the moderator ballot as an answer; it says
         // no word (its `ranks` are read by the seat view).
         ["ballot", "moderator", _] => f.kind = Some(WinKind::Answer),
-        // CC 3.1.4: the payload member `choice` is `for` or `against`.
-        ["ballot", "moderation_action", ..] => {
+        // CC 3.1.4: the payload member `choice` is `for` or `against`. A `for` that names
+        // a head is a moderator's keep and no answer.
+        ["ballot", "moderation_action", ..] if !row.is_moderators_keep() => {
             f.kind = Some(WinKind::Answer);
             f.says = row
                 .payload

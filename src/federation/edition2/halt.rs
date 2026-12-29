@@ -2,14 +2,13 @@
 //! 4.2.1.1, CC 4.2.1.3, CC 4.2.6).
 //!
 //! An invocation (`accord:invoke:{constitutional,notify,drill}:…`) is ONE
-//! row with ONE composite statement from a SINGLE accord holder: no count.
-//! Its signer is judged against the holders of the genesis bundle in force
-//! for its `accord_root` ([`HaltRoster`]); the halt names no head.
+//! row with ONE composite statement from a SINGLE accord holder: no count. The
+//! halt names no head.
 //!
-//! v62.0.0 (slice C3) — the reader is CIRISVerify 23.3.0's
-//! `edition2::accord_halt` ([`verify_invocation_row`]), re-exported here with
-//! its types; persist keeps only the store door around it. It answers in
-//! three ways ([`HaltReading`], `#[must_use]`):
+//! A statement is read by CIRISVerify's `edition2::accord_halt`
+//! ([`verify_invocation_row`], [`verify_lifecycle_row`]), re-exported here with
+//! its types, under the holders a held bundle seats ([`HaltRoster`]). It answers
+//! in three ways ([`HaltReading`], `#[must_use]`):
 //! - `valid`;
 //! - `waiting:{kid,bundle,kid+bundle}`: the statement's key is not one the
 //!   roster holds (a later bundle may seat it). A halt is never refused while
@@ -19,58 +18,36 @@
 //!   `family:*`, `member:*`, `wrong_row_type`, `wrong_family`,
 //!   `other_accord`, `valid_until_not_after_asserted_at`.
 //!
-//! With no bundle in force held for the accord, [`put_invocation`] waits on
-//! the bundle itself, before any reading (Verify's reader takes a roster).
+//! v63.9.0 (CIRISPersist#1398) — everything beyond the one statement is the
+//! KERNEL's (`k5::accord_halt`, asked by [`crate::ask::halts`]): which bundles
+//! are in force, who may stop the agents there, what a confirmation and a
+//! resumption count, how long an unconfirmed halt lasts.
 //!
 //! [`put_accord_row`] is the one door a host calls: it routes an admitted
 //! accord statement to [`put_invocation`] or [`put_lifecycle`].
 //!
-//! [`put_invocation`] is the store door: a valid invocation is deduplicated
-//! (`accord_invocation_replayed`: an `invocation_id` or a `nonce` already
-//! held for the accord within its `valid_until`), kept in `ceg_statements`,
-//! and a constitutional halt latches the accord's active halt.
-//!
-//! v62.0.0 (C2-fix, ceremony gap 8; CC 4.2.1.1, CC 4.2.1.3) — **the
-//! lifecycle and the fuse.** [`put_lifecycle`] is the store door of a
-//! counted lifecycle row (`accord:lifecycle:{confirmed,active}`), read by
-//! Verify's [`verify_lifecycle_row`] under the roster of the bundle its
-//! `refs.head` names, over the halt its `refs.target` names. Its voices are
-//! kept as they arrive; short of a strict majority the row is held
-//! (`count_short`); counted, it drives the latch. [`halt_in_force`] reads the
-//! latch at an instant. The transitions are Verify's `HaltLatch` table
-//! (`accord_halt_latch`, model `AccordHaltFuse.tla`):
-//!
-//! | row (verified)          | no record of the halt it names | it stands, lone                              | it stands, confirmed | it lapsed or was resumed |
-//! |-------------------------|--------------------------------|----------------------------------------------|----------------------|--------------------------|
-//! | constitutional          | **latch**, its own fuse        | changes nothing                              | changes nothing      | never latches again      |
-//! | `confirmed` (counted)   | kept for that halt             | **confirm**                                  | changes nothing      | changes nothing          |
-//! | `active` (counted)      | that halt will not latch       | **resume**                                   | **resume**           | changes nothing          |
-//! | time                    | —                              | **lapses** once `halt_fuse_secs` are COUNTED | never lapses         | —                        |
-//!
-//! - v63.8.0 (CC 4.2.1.1, CC 4.2.1.3; CIRISVerify 27.4.0) — EACH HALT LATCHES
-//!   BY ITSELF, and the node is paused while any stands. A halt that arrives
-//!   behind another is not lost when that one is resumed or lapses. The latch
-//!   keeps every halt by row id with how it ended, also while none stands, so
-//!   none latches twice. Every read applies the held halts it has no record of
-//!   ([`read_latch`]): one whose signer only a later bundle seats, and those an
-//!   earlier version kept and never applied, which latch once, from zero,
-//!   unless a counted resumption naming them is held.
-//! - v62.0.0 (HALT-235; CIRISVerify 23.5.0, a SECURITY release) — the fuse
-//!   is ELAPSED time counted on this node's monotonic fuse clock from
-//!   receipt ([`halt_reading`]; Verify's `HaltLatch::advance`), never a
-//!   wall-clock deadline: a wall clock set forward no longer lapses a real
-//!   halt. The latch (its counted `elapsed_ms` and last checkpoint) is stored
-//!   whole with the halt row (`accord_active_halt.latch_json`) at every door
-//!   that judges an accord row and at [`checkpoint_fuse`]; across a process
-//!   restart nothing is counted (a new boot), so it runs long, never short.
-//!   A row stored without a latch re-derives it from the invocation it names
-//!   at zero elapsed (never un-halted). Its length is the bundle in force's
-//!   `halt_fuse_secs` (86400 when the charter omits it); `set_at` is a report.
-//! - A lapsed halt is gone before anything else is judged: a confirmation
-//!   counted after the fuse confirms nothing, and a fresh halt latches anew.
-//! - The counted `confirmed` row that confirmed a halt concludes (its fold
-//!   state is clear); a counted row that changed nothing is not concluded.
-//! - A re-put of a held halt is not a new receipt: it latches nothing.
+//! - **An invocation** ([`put_invocation`]) is kept in `ceg_statements`. A drill
+//!   or a notify that repeats one of its kind is held
+//!   (`accord_invocation_replayed`). A constitutional halt of a holder in force
+//!   LATCHES: each by itself, whatever else stands, once. An `invocation_id` or
+//!   a nonce it shares with another row neither ranks, joins nor clears it (CC
+//!   4.2.1.1): both are the signer's to write, and anybody's to copy.
+//! - **A lifecycle row** ([`put_lifecycle`]; `accord:lifecycle:{confirmed,active}`)
+//!   is counted, over the halt its `refs.target` names and the bundle its
+//!   `refs.head` names. Its voices are kept as they arrive; short of a strict
+//!   majority the row is held (`count_short`). A confirmation counted before the
+//!   fuse ran makes the halt stand until it is resumed; a resumption ends it at
+//!   any time, and keeps a halt that comes later from latching.
+//! - **The fuse** is ELAPSED time counted on this node's monotonic clock from
+//!   receipt ([`halt_reading`]), never a wall-clock deadline, and never across a
+//!   restart: it runs long, never short. Its length is the one in force when the
+//!   halt latched (`halt_fuse_secs` of the charter; a day where it states none).
+//! - **The record** ([`HaltNotes`]) is stored with the active halt
+//!   (`accord_active_halt.latch_json`), also while none stands: it says which
+//!   halts this node has had, so none latches twice. Every read brings it up to
+//!   date with what is held ([`halt_in_force`]): a halt whose signer only a later
+//!   bundle seats, a row another door kept, and what an earlier release kept and
+//!   never applied. A host's tick stores the time ([`checkpoint_fuse`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,9 +56,8 @@ use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::identity_ref;
 
-pub use ciris_verify_core::accord_halt_latch::{
-    ForwardRow, HaltLatch, LatchOutcome, MonotonicReading,
-};
+pub use crate::ask::halts::{HaltNotes, NotedHalt, NotedRow};
+pub use ciris_verify_core::accord_halt_latch::MonotonicReading;
 pub use ciris_verify_core::edition2::accord_halt::{
     named_accord_root, named_head, verify_invocation_row, verify_lifecycle_row, HaltReading,
     HaltRefusal, HaltRoster, HaltWaiting, InvocationRow, InvokeKind, LifecycleKind, LifecycleRow,
@@ -92,6 +68,8 @@ pub use ciris_verify_core::edition2::accord_halt::{
 use super::door::AdmittedRow;
 use super::liveness::statement_parts;
 use super::names::RowId;
+use crate::ask::halts::{a_holders_halt, root_error, AccordHalts};
+use crate::ask::root::{accord_lane, AccordLane};
 use crate::federation::{malformed_row, Error, FederationDirectory};
 
 /// The plane name the halt door's refusals carry.
@@ -113,23 +91,6 @@ pub fn is_invocation(statement: &[u8]) -> bool {
             .and_then(Value::as_text)
             .is_some_and(|f| InvokeKind::from_family(f).is_some())
     })
-}
-
-/// The roster of the genesis bundle in force for `accord_root`, if held:
-/// the holders Verify's bundle reader places, each at its placed key
-/// ([`super::genesis::GenesisInForce::halt_roster`]). `None` with no bundle
-/// held, on a fork of the genesis, or when the accord in force is another:
-/// every invocation at the store door then waits on its bundle.
-///
-/// # Errors
-/// Directory read failures.
-pub async fn roster_in_force<F>(dir: &F, accord_root: &str) -> Result<Option<HaltRoster>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    Ok(super::genesis::genesis_in_force(dir)
-        .await?
-        .halt_roster(accord_root))
 }
 
 /// Is `statement` of the lifecycle family (by its header, unverified)?
@@ -262,9 +223,8 @@ pub enum AccordRowOutcome {
 }
 
 /// v62.0.3 — **the accord row door a host calls**: route one admitted accord
-/// statement by its family header to [`put_invocation`] (under
-/// [`roster_in_force`] for the accord it names; no bundle held waits on the
-/// bundle) or [`put_lifecycle`]. Nothing here judges the statement: Verify's
+/// statement by its family header to [`put_invocation`] or
+/// [`put_lifecycle`]. Nothing here judges the statement: Verify's
 /// reader does, inside the two doors. A statement of neither family is
 /// refused: `accord_invocation_invalid`, `refused:family:not_an_accord_row`.
 ///
@@ -275,11 +235,7 @@ where
     F: FederationDirectory + ?Sized,
 {
     if is_invocation(bytes) {
-        let roster = match named_accord_root(bytes) {
-            Some(root) => roster_in_force(dir, &root).await?,
-            None => None,
-        };
-        put_invocation(dir, bytes, roster.as_ref())
+        put_invocation(dir, bytes)
             .await
             .map(AccordRowOutcome::Invocation)
     } else if is_lifecycle(bytes) {
@@ -296,7 +252,7 @@ where
 }
 
 /// v62.0.0 (CE-fix1) — **the invocation door's pure reading** under
-/// `roster` (the bundle in force for the statement's accord): the statement
+/// `roster` (the holders of one bundle of the statement's accord): the statement
 /// form, Verify's [`verify_invocation_row`], then the edition-2 door's
 /// [`admit_row`](super::door::admit_row) under the roster's keys. No store,
 /// no clock: what [`put_invocation_at`] reads before it keeps anything, and
@@ -481,11 +437,55 @@ pub fn lifecycle_draft(
     .map_err(|e| super::emit::produce_error("accord_lifecycle", e))
 }
 
-/// **The invocation store door.** `roster` is the bundle in force for the
-/// statement's accord ([`roster_in_force`]); `None` waits on that bundle.
+/// v63.9.0 — **the invocation `bytes` states**, read under the bundles this node holds of its
+/// accord: those in force first. The holders of an earlier one are asked for a halt alone: a
+/// holder who moved their key twice still stops the agents under the first (CC 4.2.1.1), and
+/// whether they do is the kernel's.
+///
+/// # Errors
+/// As [`read_invocation`]; with no bundle of the accord held, the retryable
+/// unknown-signer error naming the bundle.
+async fn judge_invocation<F>(dir: &F, bytes: &[u8]) -> Result<(InvocationRow, AdmittedRow), Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    super::door::require_statement_form(bytes)?;
+    let accord_root = named_accord_root(bytes).ok_or_else(|| malformed_member("accord_root"))?;
+    let AccordLane { lane, valid, .. } =
+        accord_lane(dir, &accord_root).await.map_err(root_error)?;
+    let heads = lane.root().heads(&lane.reader).unwrap_or_default();
+    let is_halt = statement_parts(bytes).is_some_and(|(h, _)| {
+        h.get_int(-70002).and_then(Value::as_text) == Some(FAMILY_CONSTITUTIONAL)
+    });
+    let (tips, earlier): (Vec<_>, Vec<_>) = valid
+        .iter()
+        .partition(|p| heads.contains(&RowId(p.object_id)));
+    // The first reading that finds a fault in the statement itself says it; else what it waits on.
+    let mut fault: Option<Error> = None;
+    let asked = tips
+        .into_iter()
+        .chain(earlier.into_iter().filter(|_| is_halt));
+    for bundle in asked {
+        match read_invocation(bytes, &HaltRoster::from_placement(bundle)) {
+            Ok(read) => return Ok(read),
+            Err(e) => {
+                let waits = |e: &Error| matches!(e, Error::AttesterKeyUnknown { .. });
+                if fault.as_ref().is_none_or(|f| waits(f) && !waits(&e)) {
+                    fault = Some(e);
+                }
+            }
+        }
+    }
+    Err(fault.unwrap_or_else(|| {
+        Error::unknown_signer(&format!("{GENESIS_BUNDLE_TYP}:{accord_root}"), PLANE)
+    }))
+}
+
+/// **The invocation store door.**
 ///
 /// - a waiting reading is the retryable `federation_attester_key_unknown`,
-///   naming the key or the bundle;
+///   naming the key or the bundle, and nothing is kept. So is a halt whose signer
+///   holds no seat in force: it latches once a bundle in force seats that key;
 /// - `iss_not_holder` is refused by that name; every other refusal is
 ///   `accord_invocation_invalid` with the reader's token;
 /// - v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — a drill or a notify that collides
@@ -495,76 +495,41 @@ pub fn lifecycle_draft(
 ///   Whichever arrives first, the same one counts. v63.8.0 — a constitutional
 ///   halt is no replay of anything;
 /// - a valid invocation is kept in `ceg_statements`; a constitutional halt
-///   latches the accord's active halt (`set_active_halt(accord_root, row
-///   id)`): ONE holder's statement, no count.
-///
-/// A constitutional halt latches as the latch table above has it: by itself,
-/// also while another stands, once, and not where a counted `active` row that
-/// names it is held.
+///   latches (this module's header): ONE holder's statement, no count.
 ///
 /// # Errors
 /// As above; directory failures.
-pub async fn put_invocation<F>(
-    dir: &F,
-    bytes: &[u8],
-    roster: Option<&HaltRoster>,
-) -> Result<InvocationOutcome, Error>
+pub async fn put_invocation<F>(dir: &F, bytes: &[u8]) -> Result<InvocationOutcome, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    put_invocation_at(dir, bytes, roster, crate::host::clock::now()).await
+    put_invocation_at(dir, bytes, FuseClock::Process).await
 }
 
-/// [`put_invocation`] received at `now` (the wall instant of receipt: a
-/// report, and the `valid_until` comparison; the fuse is counted on
-/// [`halt_reading`]).
+/// v62.0.0 (HALT-235) — [`put_invocation`] at an explicit fuse `reading`
+/// (the witnesses' seam). The wall instant of receipt is the store's own
+/// (`edition2_first_held_us`), and nothing decides on it.
 ///
 /// # Errors
 /// As [`put_invocation`].
-pub async fn put_invocation_at<F>(
+pub(crate) async fn put_invocation_at<F>(
     dir: &F,
     bytes: &[u8],
-    roster: Option<&HaltRoster>,
-    now: DateTime<Utc>,
+    clock: impl Into<FuseClock>,
 ) -> Result<InvocationOutcome, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    put_invocation_with(dir, bytes, roster, now, halt_reading()).await
-}
-
-/// v62.0.0 (HALT-235) — [`put_invocation_at`] at an explicit fuse
-/// `reading` (the witnesses' seam).
-///
-/// # Errors
-/// As [`put_invocation`].
-pub(crate) async fn put_invocation_with<F>(
-    dir: &F,
-    bytes: &[u8],
-    roster: Option<&HaltRoster>,
-    now: DateTime<Utc>,
-    reading: MonotonicReading,
-) -> Result<InvocationOutcome, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // The wall instant of receipt is the store's own (`edition2_first_held_us`).
-    let _ = now;
-    let Some(roster) = roster else {
-        super::door::require_statement_form(bytes)?;
-        // No bundle in force is held for the accord: wait on it.
-        return Err(Error::unknown_signer(
-            &format!(
-                "{GENESIS_BUNDLE_TYP}:{}",
-                named_accord_root(bytes).unwrap_or_default()
-            ),
-            PLANE,
-        ));
-    };
-    // v62.0.0 (CE-fix1) — the pure reading, shared with the offline
-    // ceremony's self-check (`crate::ceremony::check_halt`).
-    let (inv, admitted) = read_invocation(bytes, roster)?;
-    let accord_root = roster.accord_root();
+    let clock = clock.into();
+    let (inv, admitted) = judge_invocation(dir, bytes).await?;
+    let accord_root = admitted.sub.as_str();
+    if inv.kind() == InvokeKind::Constitutional {
+        let held = AccordHalts::held(dir, accord_root, Some(bytes), None).await?;
+        if !held.is_some_and(|h| h.takes(&RowId(*inv.row_id()))) {
+            let key = super::ingest::statement_kid(bytes).map(|k| identity_ref(&k));
+            return Err(Error::unknown_signer(&key.unwrap_or_default(), PLANE));
+        }
+    }
     // v62.0.3 — has THIS door judged the row before? The statement door
     // (`ask::admit`) may have kept the bytes first (a replicated arrival), so
     // "new to the store" is not "new to the halt": the door records its
@@ -576,8 +541,8 @@ where
     // v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — the replay fold over every held
     // invocation of the accord, this one included (it is kept first: a
     // replay is held, never refused). Each row whose standing changed is
-    // recorded: a replay held `accord_invocation_replayed` (and a halt it
-    // latched un-latched), a row no longer a replay cleared.
+    // recorded: a replay held `accord_invocation_replayed`, a row no longer a
+    // replay cleared.
     let mut held = Vec::new();
     let mut family_of: BTreeMap<RowId, &'static str> = BTreeMap::new();
     for family in INVOCATION_FAMILIES {
@@ -659,19 +624,14 @@ where
         )
         .await?;
     }
-    // Every held halt the latch has no record of latches, this one among them:
-    // each by itself, whether or not another stands (CC 4.2.1.1).
-    let fuse = u64::from(roster.halt_fuse_secs());
-    let before = stored_latch(dir, accord_root).await?.0;
-    let offered = (inv.kind() == InvokeKind::Constitutional).then_some((&inv, fuse));
-    settle_latch(dir, accord_root, reading, offered).await?;
-    let after = stored_latch(dir, accord_root).await?.0;
+    // Every held halt this node has no note of latches, this one among them: each by itself,
+    // whether or not another stands (CC 4.2.1.1).
+    let known = |h: &Option<AccordHalts>| h.as_ref().is_some_and(|h| h.notes.of(&own).is_some());
+    let before = AccordHalts::held(dir, accord_root, None, None).await?;
+    let after = settle(dir, accord_root, clock, None).await?;
     let latched = inv.kind() == InvokeKind::Constitutional
-        && !before
-            .records(fuse)
-            .iter()
-            .any(|k| k.halt.halt_row == own.0)
-        && after.active_halts(fuse).any(|h| h.halt_row == own.0);
+        && !known(&before)
+        && after.is_some_and(|h| h.standing().iter().any(|(id, _)| *id == own));
     Ok(InvocationOutcome {
         invocation: inv,
         new,
@@ -720,14 +680,15 @@ pub struct HaltInForce {
     /// Confirmed by a counted `confirmed` row before its fuse ran.
     pub confirmed: bool,
     /// v62.0.0 (HALT-235) — the fuse time a lone halt has left, in
-    /// milliseconds of counted (monotonic) time; `None` once confirmed, for
-    /// an earlier-form halt, or for a latch that could not be re-derived
-    /// (which never lapses).
+    /// milliseconds of counted (monotonic) time; `None` once confirmed, and for
+    /// an earlier-form halt or one that cannot be read here (which never
+    /// lapses).
     pub remaining_ms: Option<u64>,
-    /// v62.0.0 (HALT-235) — the node's latch, advanced to the reading this
-    /// answer was made at (`None` for an earlier-form halt or one that could
-    /// not be re-derived). The door stores it.
-    pub latch: Option<HaltLatch>,
+    /// v62.0.0 (HALT-235) — what this node has written down of the accord's
+    /// halts, at the reading this answer was made at (`None` for an earlier-form
+    /// halt or one that cannot be read here). The door stores it. v63.9.0 — it
+    /// is [`HaltNotes`], no longer CIRISVerify's latch.
+    pub latch: Option<HaltNotes>,
     /// v63.8.0 — every halt that stands, by row id, in the order this node
     /// latched them; `halt_row` is the first. The node is paused while any
     /// stands, and `remaining_ms` is the time until none does.
@@ -738,9 +699,8 @@ pub struct HaltInForce {
 /// fuse clock**: the host clock seam's monotonic reading, under a boot
 /// identity drawn once per process. Persist's node profile carries no
 /// verify-core `host` tier (`FuseMeter`), so every process start is a new
-/// boot: `HaltLatch::advance` counts ZERO across a restart, which only ever
-/// extends a halt (it runs long, never short). A wall-clock change moves
-/// nothing here.
+/// boot, and nothing is counted across a restart, which only ever extends a
+/// halt (it runs long, never short). A wall-clock change moves nothing here.
 #[must_use]
 pub fn halt_reading() -> MonotonicReading {
     use std::sync::OnceLock;
@@ -773,17 +733,30 @@ pub fn halt_reading() -> MonotonicReading {
     }
 }
 
-/// The fuse in force for `accord_root`: the bundle in force's
-/// `halt_fuse_secs`, or 86400.
-async fn fuse_secs<F>(dir: &F, accord_root: &str) -> Result<u64, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    Ok(u64::from(
-        roster_in_force(dir, accord_root)
-            .await?
-            .map_or(DEFAULT_HALT_FUSE_SECS, |r| r.halt_fuse_secs()),
-    ))
+/// What a fuse is counted on: this process's clock, read once the record has been (or a slow
+/// read would count twice what another process counted meanwhile), or one reading (the
+/// witnesses' seam).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FuseClock {
+    /// [`halt_reading`], when it is asked.
+    Process,
+    /// This reading.
+    At(MonotonicReading),
+}
+
+impl FuseClock {
+    fn now(self) -> MonotonicReading {
+        match self {
+            Self::Process => halt_reading(),
+            Self::At(reading) => reading,
+        }
+    }
+}
+
+impl From<MonotonicReading> for FuseClock {
+    fn from(reading: MonotonicReading) -> Self {
+        Self::At(reading)
+    }
 }
 
 fn row_id_of_hex(s: &str) -> Option<RowId> {
@@ -791,190 +764,6 @@ fn row_id_of_hex(s: &str) -> Option<RowId> {
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
         .map(RowId)
-}
-
-fn ms_of(t: DateTime<Utc>) -> Option<u64> {
-    u64::try_from(t.timestamp_millis()).ok()
-}
-
-/// The latch this node stored for `accord_root`, and the reading it was last
-/// advanced to. A clear one where none is stored, or one of a shape that does
-/// not read: then every held row is applied again ([`read_latch`]).
-async fn stored_latch<F>(
-    dir: &F,
-    accord_root: &str,
-) -> Result<(HaltLatch, Option<MonotonicReading>), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let Some(json) = dir.get_halt_latch(accord_root).await? else {
-        return Ok((HaltLatch::new(), None));
-    };
-    let Ok(latch) = serde_json::from_str::<HaltLatch>(&json) else {
-        return Ok((HaltLatch::new(), None));
-    };
-    let at = serde_json::from_str::<serde_json::Value>(&json)
-        .ok()
-        .and_then(|v| serde_json::from_value(v.get("checkpoint")?.clone()).ok());
-    Ok((latch, at))
-}
-
-/// The latch over what this node holds ([`read_latch`]).
-struct LatchRead {
-    latch: HaltLatch,
-    /// The fuse in force, seconds.
-    fuse: u64,
-    /// Whether a held row was applied that the stored latch did not have.
-    applied: bool,
-}
-
-/// v63.8.0 (CC 4.2.1.1, CC 4.2.1.3; CIRISVerify 27.4.0) — **the accord's latch at
-/// `reading`**: the stored one, with every held row applied that it has no
-/// record of. The latch keeps each halt by row id with how it ended, so a halt
-/// never latches twice, and rows may be applied in any order.
-///
-/// So a halt latches, once, from zero, whenever this node first can read it:
-/// when it arrives, also while another stands; when a bundle that seats its
-/// signer is held; and when a store of an earlier version is opened, which kept
-/// one halt and no record of the others. Nothing is ever taken out of it, and an
-/// `invocation_id` or nonce it shares with another row neither ranks, joins nor
-/// clears a halt (CC 4.2.1.1): both are the signer's to write, and anybody's to
-/// copy.
-///
-/// `offered` is a halt the door has just judged valid, with the fuse of the
-/// roster it was judged under.
-///
-/// `None`: this node has no halt and no latch of the accord.
-async fn read_latch<F>(
-    dir: &F,
-    accord_root: &str,
-    reading: MonotonicReading,
-    offered: Option<(&InvocationRow, u64)>,
-) -> Result<Option<LatchRead>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let held = dir
-        .edition2_statements_about(FAMILY_CONSTITUTIONAL, accord_root)
-        .await?;
-    if held.is_empty() && dir.get_halt_latch(accord_root).await?.is_none() {
-        return Ok(None);
-    }
-    let fuse = fuse_secs(dir, accord_root).await?;
-    let (mut latch, at) = stored_latch(dir, accord_root).await?;
-    let mut applied = false;
-    let mut halts: BTreeMap<RowId, Vec<u8>> = BTreeMap::new();
-    for st in held {
-        if let Some(id) = RowId::of_statement(&st) {
-            halts.entry(id).or_insert(st);
-        }
-    }
-    let state = super::genesis::genesis_in_force(dir).await?;
-    // First what is held about the halts the latch has, on the time it had
-    // counted: a confirmation this node counted before the fuse ran holds,
-    // though the latch was not stored with it.
-    let had: BTreeSet<RowId> = latch
-        .records(fuse)
-        .iter()
-        .map(|k| RowId(k.halt.halt_row))
-        .collect();
-    let standing: Vec<RowId> = latch
-        .active_halts(fuse)
-        .map(|h| RowId(h.halt_row))
-        .collect();
-    for id in standing {
-        let Some(inv) = halts
-            .get(&id)
-            .and_then(|st| verified_halt(st, &state.valid))
-        else {
-            continue;
-        };
-        applied |=
-            apply_lifecycle(dir, &mut latch, &inv, &state, at.unwrap_or(reading), fuse).await?;
-    }
-    // A regression signal changes nothing here: the time is not counted.
-    let _ = latch.advance(reading);
-    latch.adopt_fuse(fuse);
-    let new: Vec<RowId> = halts.keys().filter(|h| !had.contains(h)).copied().collect();
-    if !new.is_empty() {
-        let roster = state.halt_roster(accord_root);
-        for id in new {
-            let st = &halts[&id];
-            let offered = offered.filter(|(inv, _)| *inv.row_id() == id.0);
-            let in_force = roster
-                .as_ref()
-                .and_then(|r| read_invocation(st, r).ok())
-                .map(|(inv, _)| inv);
-            // One this node judged valid when it came stays a halt, also where a
-            // later bundle no longer seats its signer.
-            let inv = match offered.map(|(inv, _)| inv.clone()).or(in_force) {
-                Some(inv) => Some(inv),
-                None if dir.fold_state(&id).await?.is_some() => verified_halt(st, &state.valid),
-                None => None,
-            };
-            let Some(inv) = inv else { continue };
-            let received = dir.edition2_first_held_us(&id).await.ok().flatten();
-            let received = received.and_then(|us| u64::try_from(us / 1000).ok());
-            let row = ForwardRow::Invocation(&inv);
-            let fuse = offered.map_or(fuse, |(_, f)| f);
-            let _ = latch.apply_forward(row, reading, received, fuse);
-            apply_lifecycle(dir, &mut latch, &inv, &state, reading, fuse).await?;
-            applied = true;
-        }
-    }
-    Ok(Some(LatchRead {
-        latch,
-        fuse,
-        applied,
-    }))
-}
-
-/// Apply the counted lifecycle rows held of `halt` that `latch` does not have
-/// yet: those this door concluded, and those that count under the bundle in
-/// force. Whether one changed it.
-async fn apply_lifecycle<F>(
-    dir: &F,
-    latch: &mut HaltLatch,
-    halt: &InvocationRow,
-    state: &super::genesis::GenesisInForce,
-    at: MonotonicReading,
-    fuse: u64,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut changed = false;
-    for id in dir
-        .edition2_rows_naming(&RowId(*halt.row_id()), "target")
-        .await?
-    {
-        let voices = dir.edition2_voices(&id).await?;
-        let Some(first) = voices.first().filter(|v| is_lifecycle(v)) else {
-            continue;
-        };
-        let Some(head) = named_head(first) else {
-            continue;
-        };
-        let bundle = match state.head_standing(&head) {
-            super::genesis::HeadStanding::InForce(p) => Some(p),
-            super::genesis::HeadStanding::Superseded => {
-                let concluded =
-                    dir.fold_state(&id).await?.is_some() && dir.fold_held(&id).await?.is_none();
-                state
-                    .valid
-                    .iter()
-                    .find(|p| concluded && p.object_id == head)
-            }
-            super::genesis::HeadStanding::NotHeld => None,
-        };
-        let Some(bundle) = bundle else { continue };
-        let roster = HaltRoster::from_placement(bundle);
-        if let HaltReading::Valid(row) = verify_lifecycle_row(&voices, &roster, halt) {
-            let did = latch.apply_forward(ForwardRow::Lifecycle(&row), at, None, fuse);
-            changed |= !matches!(did, LatchOutcome::Unchanged { .. });
-        }
-    }
-    Ok(changed)
 }
 
 /// The leaf of a lifecycle statement's `dimension`
@@ -1020,13 +809,80 @@ where
     Ok(false)
 }
 
+/// What this node holds of `accord_root`'s halts, brought up to `clock`, with the count of
+/// the lifecycle row `asked`.
+async fn read<F>(
+    dir: &F,
+    accord_root: &str,
+    clock: FuseClock,
+    asked: Option<&RowId>,
+) -> Result<Option<AccordHalts>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let mut held = AccordHalts::held(dir, accord_root, None, asked).await?;
+    if let Some(h) = &mut held {
+        h.settle(clock.now());
+    }
+    Ok(held)
+}
+
+/// [`read`], and store what is written down: every door that judges an accord
+/// row keeps the time counted so far (HALT-235).
+async fn settle<F>(
+    dir: &F,
+    accord_root: &str,
+    clock: FuseClock,
+    asked: Option<&RowId>,
+) -> Result<Option<AccordHalts>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let held = read(dir, accord_root, clock, asked).await?;
+    if let Some(h) = &held {
+        store(dir, accord_root, h).await?;
+    }
+    Ok(held)
+}
+
+/// v63.9.0 (CC 4.2.1.1) — **count the time, and write down what stands**, at a door that keeps
+/// an accord row or a bundle: before it does, and once more when it has. The Kernel's answers
+/// are to be stored "before anything else is admitted". A confirmation that comes when the
+/// fuse has run is then not counted at the time somebody last asked; and a halt has latched
+/// before a later bundle replaces its holder, or the holder revokes their key. Its type is
+/// erased: the doors that ask it are asked by its own readings' futures.
+pub(crate) fn settle_halts<'a, F>(
+    dir: &'a F,
+    accord_root: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>>
+where
+    F: FederationDirectory + ?Sized,
+{
+    Box::pin(async move {
+        settle(dir, accord_root, FuseClock::Process, None).await?;
+        Ok(())
+    })
+}
+
+/// The accord whose halts the row `statement` can change: a halt, or a row that confirms or
+/// resumes one.
+pub(crate) fn halts_it_is_about(statement: &[u8]) -> Option<String> {
+    let (header, _) = statement_parts(statement)?;
+    let family = header.get_int(-70002).and_then(Value::as_text)?;
+    [FAMILY_LIFECYCLE, FAMILY_CONSTITUTIONAL]
+        .contains(&family)
+        .then(|| named_accord_root(statement))?
+}
+
 /// v62.0.0 (C2-fix, ceremony gap 8; HALT-235) — **the halt in force** for
-/// `accord_root`: the latched halt, unless it is a lone halt whose fuse has
-/// run (its COUNTED elapsed time, on this node's monotonic fuse clock,
-/// reached `halt_fuse_secs`: CIRISVerify 23.5.0's `HaltLatch`; never the wall
-/// clock) or a counted `active` row has ended it. A read: it changes nothing
-/// (the next door that judges a row checkpoints the latch, or clears a
-/// lapsed halt from the table).
+/// `accord_root`: the first that stands of those this node holds, unless it is a
+/// lone halt whose fuse has run (its COUNTED elapsed time, on this node's
+/// monotonic fuse clock; never the wall clock) or a counted `active` row has
+/// ended it. A read. It stores only what it found and nobody had written down: a
+/// held halt that had not latched is counted from here, one whose fuse has run
+/// has lapsed for good, and the time counted, every ten seconds.
+///
+/// `now` is the wall clock and decides NOTHING.
 ///
 /// # Errors
 /// Directory read failures.
@@ -1038,66 +894,63 @@ pub async fn halt_in_force<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    halt_in_force_with(dir, accord_root, now, halt_reading()).await
+    let _ = now;
+    halt_in_force_at(dir, accord_root, FuseClock::Process).await
 }
 
 /// v62.0.0 (HALT-235) — [`halt_in_force`] at an explicit fuse `reading`
-/// (the witnesses' seam). `now` is the wall clock and decides NOTHING here:
-/// a lone halt lapses only when its counted elapsed time reaches
-/// `halt_fuse_secs` (CIRISVerify 23.5.0's `HaltLatch`); a wall clock set
-/// forward does not lapse it.
+/// (the witnesses' seam).
 ///
 /// # Errors
 /// Directory read failures.
-pub(crate) async fn halt_in_force_with<F>(
+pub(crate) async fn halt_in_force_at<F>(
     dir: &F,
     accord_root: &str,
-    now: DateTime<Utc>,
-    reading: MonotonicReading,
+    clock: impl Into<FuseClock>,
 ) -> Result<Option<HaltInForce>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    let _ = now;
-    let read = read_latch(dir, accord_root, reading, None).await?;
-    if let Some(r) = read.as_ref().filter(|r| r.applied) {
-        // A held halt that was never applied is noted as of now, so that its
-        // time is counted from here.
-        store_latch(dir, accord_root, &r.latch, r.fuse).await?;
+    let held = read(dir, accord_root, clock.into(), None).await?;
+    if let Some(h) = held.as_ref().filter(|h| h.wrote) {
+        store(dir, accord_root, h).await?;
     }
-    in_force_of(dir, accord_root, read).await
+    in_force_of(dir, accord_root, held).await
 }
 
-/// What `read` says is in force, and a halt the table keeps that the latch
-/// cannot tell of.
+/// Whether the halt the table names, `active`, is one the notes cannot speak
+/// of: a halt of the earlier form, or one whose row cannot be read here. No
+/// edition-2 row confirms, ends or lapses it, so it stays as it stands (never
+/// un-halted), unless this door counted a resumption of it.
+async fn stands_unread<F>(
+    dir: &F,
+    active: &crate::federation::types::ActiveHalt,
+    notes: Option<&HaltNotes>,
+) -> Result<bool, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let Some(row) = row_id_of_hex(&active.active_halt_id) else {
+        return Ok(true);
+    };
+    Ok(notes.is_none_or(|n| n.of(&row).is_none())
+        && !concluded_lifecycle(dir, &row, LifecycleKind::Active).await?)
+}
+
+/// What `held` says is in force, or a halt the table names that it cannot speak
+/// of ([`stands_unread`]).
 async fn in_force_of<F>(
     dir: &F,
     accord_root: &str,
-    read: Option<LatchRead>,
+    held: Option<AccordHalts>,
 ) -> Result<Option<HaltInForce>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
     let active = dir.get_active_halt(accord_root).await?;
     if let Some(a) = &active {
-        let halt_row = row_id_of_hex(&a.active_halt_id);
-        let known = halt_row.is_some_and(|h| {
-            read.as_ref().is_some_and(|r| {
-                r.latch
-                    .records(r.fuse)
-                    .iter()
-                    .any(|k| k.halt.halt_row == h.0)
-            })
-        });
-        // A halt of the earlier form: no edition-2 row confirms, ends or
-        // lapses it here; it is reported as it stands. So is one whose
-        // invocation cannot be read here (never un-halted), unless a counted
-        // resumption ended it.
-        let ended = match &halt_row {
-            Some(h) if !known => concluded_lifecycle(dir, h, LifecycleKind::Active).await?,
-            _ => false,
-        };
-        if !known && !ended {
+        if stands_unread(dir, a, held.as_ref().map(|h| &h.notes)).await? {
+            let halt_row = row_id_of_hex(&a.active_halt_id);
             let confirmed = match &halt_row {
                 Some(h) => concluded_lifecycle(dir, h, LifecycleKind::Confirmed).await?,
                 None => false,
@@ -1113,94 +966,65 @@ where
             }));
         }
     }
-    let Some(LatchRead { latch, fuse, .. }) = read else {
+    let Some(held) = held else {
         return Ok(None);
     };
-    let standing: Vec<RowId> = latch
-        .active_halts(fuse)
-        .map(|h| RowId(h.halt_row))
-        .collect();
-    let Some(first) = latch.active_halt(fuse).cloned() else {
+    let standing = held.standing();
+    let Some((first, left)) = standing.first().copied() else {
         return Ok(None);
     };
-    let halt_id = hex::encode(first.halt_row);
+    let halt_id = first.hex();
     let set_at = active
         .filter(|a| a.active_halt_id == halt_id)
         .map(|a| a.set_at);
-    let received = first
-        .received_wall_ms
+    let received = held.notes.of(&first).and_then(|n| n.received_ms);
+    let received = received
         .and_then(|ms| i64::try_from(ms).ok())
         .and_then(DateTime::from_timestamp_millis);
+    // The node is paused until the last of them has lapsed; a confirmed one has no end but a
+    // resumption.
+    let lefts: Option<Vec<u64>> = standing.iter().map(|(_, left)| *left).collect();
     Ok(Some(HaltInForce {
         halt_id,
-        halt_row: Some(RowId(first.halt_row)),
+        halt_row: Some(first),
         received_at: set_at.or(received).unwrap_or_else(crate::host::clock::now),
-        confirmed: first.confirmed,
-        remaining_ms: latch.remaining_ms(fuse),
-        latch: Some(latch),
-        standing,
+        confirmed: left.is_none(),
+        remaining_ms: lefts.and_then(|l| l.into_iter().max()),
+        latch: Some(held.notes),
+        standing: standing.into_iter().map(|(id, _)| id).collect(),
     }))
 }
 
-/// The latch at `reading`, STORED (HALT-235: every door that judges an accord
-/// row checkpoints the fuse), with every held halt applied. Returns the halt in
-/// force.
-async fn settle_latch<F>(
-    dir: &F,
-    accord_root: &str,
-    reading: MonotonicReading,
-    offered: Option<(&InvocationRow, u64)>,
-) -> Result<Option<HaltInForce>, Error>
+/// v62.0.0 (HALT-235) — store what this node has written down ([`HaltNotes`] as
+/// JSON). v63.8.0 — also while no halt stands: it says which halts this node has
+/// had. The row names the first halt that stands, or none. One the notes cannot
+/// speak of ([`stands_unread`]) stays named, unless its row is held after all.
+async fn store<F>(dir: &F, accord_root: &str, held: &AccordHalts) -> Result<(), Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    let read = read_latch(dir, accord_root, reading, offered).await?;
-    if let Some(r) = &read {
-        store_latch(dir, accord_root, &r.latch, r.fuse).await?;
+    let mut named = held.standing().first().map(|(id, _)| id.hex());
+    if let Some(a) = dir.get_active_halt(accord_root).await? {
+        let held_row = match row_id_of_hex(&a.active_halt_id) {
+            Some(h) => !dir.edition2_voices(&h).await?.is_empty(),
+            None => false,
+        };
+        if !held_row && stands_unread(dir, &a, Some(&held.notes)).await? {
+            named = Some(a.active_halt_id);
+        }
     }
-    in_force_of(dir, accord_root, read).await
-}
-
-/// v62.0.0 (HALT-235) — store the node's latch (the whole `HaltLatch` JSON).
-/// v63.8.0 — also while no halt stands: it says which halts this node has had.
-/// The row names the first halt that stands, or none. One the latch has no
-/// record of, which it cannot speak of, stays named.
-async fn store_latch<F>(
-    dir: &F,
-    accord_root: &str,
-    latch: &HaltLatch,
-    fuse: u64,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let json = serde_json::to_string(latch)
-        .map_err(|e| Error::Backend(format!("halt latch: serialize: {e}")))?;
-    let first = latch
-        .active_halt(fuse)
-        .map(|h| hex::encode(h.halt_row))
-        .unwrap_or_default();
-    let named = match dir.get_active_halt(accord_root).await? {
-        Some(a) => match row_id_of_hex(&a.active_halt_id) {
-            None => Some(a.active_halt_id),
-            Some(h) => {
-                let known = latch.records(fuse).iter().any(|k| k.halt.halt_row == h.0);
-                let ended = known || concluded_lifecycle(dir, &h, LifecycleKind::Active).await?;
-                (!ended && dir.edition2_voices(&h).await?.is_empty()).then_some(a.active_halt_id)
-            }
-        },
-        None => None,
-    };
-    let id = named.unwrap_or(first);
-    dir.set_active_halt(accord_root, &id, Some(&json)).await
+    let stored = dir.get_halt_latch(accord_root).await?;
+    let json = serde_json::to_string(&held.to_store(stored.as_deref()))
+        .map_err(|e| Error::Backend(format!("halt notes: serialize: {e}")))?;
+    dir.set_active_halt(accord_root, &named.unwrap_or_default(), Some(&json))
+        .await
 }
 
 /// v62.0.0 (HALT-235) — **checkpoint the accord's fuse now** (the periodic
-/// store a host's tick drives): advance the latch of a halt in force to this
-/// node's reading and store it; clear a halt whose fuse has run. Without a
-/// tick the fuse is still counted at every door within one process (from
-/// the last stored checkpoint), so it runs long, never short. The halt in
-/// force.
+/// store a host's tick drives): count the time to this node's reading and store
+/// it; clear a halt whose fuse has run. Without a tick every read of
+/// [`halt_in_force`] counts it all the same, and stores it every ten seconds, so a
+/// restart costs at most that. The fuse runs long, never short. The halt in force.
 ///
 /// # Errors
 /// Directory failures.
@@ -1208,23 +1032,23 @@ pub async fn checkpoint_fuse<F>(dir: &F, accord_root: &str) -> Result<Option<Hal
 where
     F: FederationDirectory + ?Sized,
 {
-    settle_latch(dir, accord_root, halt_reading(), None).await
+    checkpoint_fuse_at(dir, accord_root, FuseClock::Process).await
 }
 
 /// [`checkpoint_fuse`] at an explicit fuse `reading` (the witnesses' seam).
 ///
 /// # Errors
 /// As [`checkpoint_fuse`].
-#[cfg(test)]
-pub(crate) async fn checkpoint_fuse_with<F>(
+pub(crate) async fn checkpoint_fuse_at<F>(
     dir: &F,
     accord_root: &str,
-    reading: MonotonicReading,
+    clock: impl Into<FuseClock>,
 ) -> Result<Option<HaltInForce>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    settle_latch(dir, accord_root, reading, None).await
+    let held = settle(dir, accord_root, clock.into(), None).await?;
+    in_force_of(dir, accord_root, held).await
 }
 
 /// What [`put_lifecycle`] did.
@@ -1279,7 +1103,7 @@ impl LifecycleOutcome {
     }
 }
 
-fn malformed_lifecycle(member: &str) -> Error {
+fn malformed_member(member: &str) -> Error {
     Error::malformed_row(
         PLANE,
         malformed_row::ACCORD_INVOCATION_INVALID,
@@ -1287,127 +1111,99 @@ fn malformed_lifecycle(member: &str) -> Error {
     )
 }
 
-/// The halt a lifecycle row targets, verified as Verify read it: under the
-/// roster of a held Valid bundle of `accord_root`. `None`: not verifiable
-/// under any held bundle (it waits).
-fn verified_halt(
-    halt: &[u8],
-    placements: &[super::genesis::GenesisPlacement],
-) -> Option<InvocationRow> {
-    placements.iter().find_map(|p| {
-        match verify_invocation_row(halt, &HaltRoster::from_placement(p)) {
-            HaltReading::Valid(inv) => Some(inv),
-            HaltReading::Waiting(_) | HaltReading::Refused(_) => None,
-        }
-    })
-}
-
 /// v62.0.0 (C2-fix, ceremony gap 8; CC 4.2.1.1, CC 4.2.1.3) — **the
-/// lifecycle store door**, received now. See [`put_lifecycle_at`].
-///
-/// # Errors
-/// As [`put_lifecycle_at`].
-pub async fn put_lifecycle<F>(dir: &F, bytes: &[u8]) -> Result<LifecycleOutcome, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    put_lifecycle_at(dir, bytes, crate::host::clock::now()).await
-}
-
-/// **The lifecycle store door** at `now`:
+/// lifecycle store door**:
 ///
 /// - the bundle `refs.head` names must be a held Valid bundle, else the
 ///   statement WAITS on it (retryable `federation_attester_key_unknown`
 ///   naming `ceg-genesis-bundle/2:<id>`). v62.0.0 (HL-fix1) — it must be a
-///   bundle IN FORCE (a tip, `GenesisInForce::head_standing`): a held bundle
-///   a later one superseded is refused by name
+///   bundle IN FORCE: a held bundle a later one superseded is refused by name
 ///   ([`LIFECYCLE_HEAD_NOT_IN_FORCE`], under `accord_invocation_invalid`),
-///   nothing kept, and its voices count nothing. The halt `refs.target` names must
-///   be held and verify under a held bundle, else it waits on that row;
+///   nothing kept, and its voices count nothing: the holders sign again over the
+///   one in force. The halt `refs.target` names must be held and verify under a
+///   held bundle, else it waits on that row;
 /// - the statement alone is read by [`verify_lifecycle_row`] under that
 ///   bundle's roster: a key the roster does not hold WAITS; `iss_not_holder`
 ///   is refused by name; every other statement fault is
 ///   `accord_invocation_invalid` with the reader's token. Nothing of a
 ///   refused or waiting statement is kept;
-/// - a valid voice is kept (`ceg_statements`); the row's held voices are
-///   counted: short of a strict majority it is held `count_short`
-///   ([`LifecycleOutcome::Pending`]); counted, it is applied to the latch
-///   at `now` (the table in this module's header). A row that confirmed the
-///   halt in force, and every counted resumption, concludes; a confirmation
-///   that changed nothing is not concluded.
+/// - a valid voice is kept (`ceg_statements`), and the kernel counts the row's
+///   held voices, at every bundle in force: short of a strict majority of one it is held
+///   `count_short` ([`LifecycleOutcome::Pending`]). A row that confirmed the halt
+///   in force, and every counted resumption, concludes; a confirmation that
+///   changed nothing is not concluded.
 ///
 /// # Errors
 /// As above; directory failures.
-pub async fn put_lifecycle_at<F>(
-    dir: &F,
-    bytes: &[u8],
-    now: DateTime<Utc>,
-) -> Result<LifecycleOutcome, Error>
+pub async fn put_lifecycle<F>(dir: &F, bytes: &[u8]) -> Result<LifecycleOutcome, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    super::door::require_statement_form(bytes)?;
-    let state = super::genesis::genesis_in_force(dir).await?;
-    put_lifecycle_in(dir, bytes, now, halt_reading(), &state).await
+    put_lifecycle_at(dir, bytes, FuseClock::Process).await
 }
 
-/// v62.0.0 (HALT-235) — [`put_lifecycle_at`] at an explicit fuse `reading`
-/// over the genesis in force `state` (the witnesses' seam).
+/// v62.0.0 (HALT-235) — [`put_lifecycle`] at an explicit fuse `reading` (the
+/// witnesses' seam).
 ///
 /// # Errors
-/// As [`put_lifecycle_at`].
-pub(crate) async fn put_lifecycle_in<F>(
+/// As [`put_lifecycle`].
+pub(crate) async fn put_lifecycle_at<F>(
     dir: &F,
     bytes: &[u8],
-    now: DateTime<Utc>,
-    reading: MonotonicReading,
-    state: &super::genesis::GenesisInForce,
+    clock: impl Into<FuseClock>,
 ) -> Result<LifecycleOutcome, Error>
 where
     F: FederationDirectory + ?Sized,
 {
     super::door::require_statement_form(bytes)?;
-    let head = named_head(bytes).ok_or_else(|| malformed_lifecycle("head"))?;
+    let head = named_head(bytes).ok_or_else(|| malformed_member("head"))?;
     let target = statement_parts(bytes)
         .and_then(|(_, p)| super::names::names_of(&p).ok())
         .and_then(|n| super::names::single(&n, "target"))
-        .ok_or_else(|| malformed_lifecycle("target"))?;
-    // v62.0.0 (HL-fix1, SECURITY; CC 4.2.1.3 "against the bundle in force")
-    // — the roster is the bundle IN FORCE that `refs.head` names, never any
-    // held Valid bundle: `state.valid` holds the predecessors too, so a voice
-    // naming a superseded head would count a removed holder against the old
-    // roster. The one head reading, shared with the seat re-bind door.
-    let roster = match state.head_standing(&head) {
-        super::genesis::HeadStanding::InForce(p) => HaltRoster::from_placement(p),
-        // A refusal, nothing kept: no later row brings a superseded bundle
-        // back into force (a bundle is never un-superseded), so there is
-        // nothing a hold could wait for.
-        super::genesis::HeadStanding::Superseded => {
-            return Err(Error::malformed_row(
-                PLANE,
-                malformed_row::ACCORD_INVOCATION_INVALID,
-                format!(
-                    "{LIFECYCLE_HEAD_NOT_IN_FORCE}: `refs.head` names bundle {}, which a later \
-                     held bundle superseded; a lifecycle row is counted against the bundle in \
-                     force (CC 4.2.1.3)",
-                    hex::encode(head)
-                ),
-            ));
-        }
-        super::genesis::HeadStanding::NotHeld => {
-            return Err(Error::unknown_signer(
-                &format!("{GENESIS_BUNDLE_TYP}:{}", hex::encode(head)),
-                PLANE,
-            ));
-        }
+        .ok_or_else(|| malformed_member("target"))?;
+    let accord_root = named_accord_root(bytes).ok_or_else(|| malformed_member("accord_root"))?;
+    let clock = clock.into();
+    let AccordLane {
+        lane,
+        valid,
+        provisional,
+    } = accord_lane(dir, &accord_root).await.map_err(root_error)?;
+    let Some(bundle) = valid.iter().find(|p| p.object_id == head) else {
+        return Err(Error::unknown_signer(
+            &format!("{GENESIS_BUNDLE_TYP}:{}", hex::encode(head)),
+            PLANE,
+        ));
     };
+    // v62.0.0 (HL-fix1, SECURITY; CC 4.2.1.3 "against the bundle in force") — a refusal,
+    // nothing kept: the holders sign again over the one in force. (Where a rival of the
+    // later bundle takes both out of force, the earlier one is in force again, and a voice
+    // over it is taken when it is offered again.)
+    let heads = lane.root().heads(&lane.reader);
+    let superseded = heads.is_some_and(|h| !h.contains(&RowId(head)));
+    if superseded && provisional {
+        // Which bundles are in force here cannot be told yet: it is offered again.
+        return Err(Error::unknown_signer(
+            &format!("{GENESIS_BUNDLE_TYP}:{}", hex::encode(head)),
+            PLANE,
+        ));
+    }
+    if superseded {
+        return Err(Error::malformed_row(
+            PLANE,
+            malformed_row::ACCORD_INVOCATION_INVALID,
+            format!(
+                "{LIFECYCLE_HEAD_NOT_IN_FORCE}: `refs.head` names bundle {}, which a later \
+                 held bundle superseded; a lifecycle row is counted against the bundle in \
+                 force (CC 4.2.1.3)",
+                hex::encode(head)
+            ),
+        ));
+    }
     let wait_on_halt = || Error::unknown_signer(&format!("row:{}", target.hex()), PLANE);
-    let Some(halt_bytes) = dir.edition2_voices(&target).await?.into_iter().next() else {
-        return Err(wait_on_halt());
-    };
-    let Some(halt) = verified_halt(&halt_bytes, &state.valid) else {
-        return Err(wait_on_halt());
-    };
+    let halt = dir.edition2_voices(&target).await?.into_iter().next();
+    let halt = halt.and_then(|st| a_holders_halt(&st, &valid));
+    let halt = halt.ok_or_else(wait_on_halt)?;
+    let roster = HaltRoster::from_placement(bundle);
     // The statement alone: a voice, a wait, or a refusal.
     match verify_lifecycle_row(&[bytes.to_vec()], &roster, &halt) {
         HaltReading::Valid(_) => {}
@@ -1425,37 +1221,37 @@ where
     let admitted: AdmittedRow =
         super::door::admit_row(bytes, &roster, None, SelectContext::default())?;
     let row_id = admitted.row_id;
-    let accord_root = roster.accord_root();
-    // As the latch stands without this row.
-    settle_latch(dir, accord_root, reading, None).await?;
-    let new = dir.put_edition2_statement(&admitted).await?;
-    let mut voices = dir.edition2_voices(&row_id).await?;
-    if !voices.iter().any(|v| v.as_slice() == bytes) {
-        voices.push(bytes.to_vec());
-    }
-    let row = match verify_lifecycle_row(&voices, &roster, &halt) {
-        HaltReading::Valid(row) => row,
-        HaltReading::Waiting(_) | HaltReading::Refused(_) => {
-            super::fold::record_pending(
-                dir,
-                row_id,
-                FAMILY_LIFECYCLE,
-                super::ingest::INGEST_TIER,
-                None,
-                std::iter::once(super::fold::Dep::Row(target).read_key()).collect(),
-            )
-            .await?;
-            return Ok(LifecycleOutcome::Pending { row_id, new });
-        }
+    // How the halt stands without this voice, at the time counted now.
+    let of_target = |h: Option<&AccordHalts>| {
+        let standing = h.map(AccordHalts::standing).unwrap_or_default();
+        standing.into_iter().find(|(id, _)| *id == target)
     };
-    let kind = row.kind();
-    let (mut latch, _) = stored_latch(dir, accord_root).await?;
-    let fuse = fuse_secs(dir, accord_root).await?;
-    let did = latch.apply_forward(ForwardRow::Lifecycle(&row), reading, ms_of(now), fuse);
-    store_latch(dir, accord_root, &latch, fuse).await?;
-    let applied = matches!(did, LatchOutcome::Confirmed | LatchOutcome::Resumed);
+    let before = settle(dir, &accord_root, clock, Some(&row_id)).await?;
+    let before = of_target(before.as_ref());
+    let new = dir.put_edition2_statement(&admitted).await?;
+    let after = settle(dir, &accord_root, clock, Some(&row_id)).await?;
+    let reads_target = std::iter::once(super::fold::Dep::Row(target).read_key()).collect();
+    if !after.as_ref().is_some_and(|h| h.is_counted(&row_id)) {
+        let why = after.as_ref().and_then(AccordHalts::why_not_counted);
+        super::fold::record_pending(
+            dir,
+            row_id,
+            FAMILY_LIFECYCLE,
+            super::ingest::INGEST_TIER,
+            why.map(|why| (super::fold::reason::COUNT_SHORT.to_owned(), why.to_owned())),
+            reads_target,
+        )
+        .await?;
+        return Ok(LifecycleOutcome::Pending { row_id, new });
+    }
+    let after = of_target(after.as_ref());
+    let kind = match lifecycle_leaf(bytes) {
+        Some(leaf) if leaf == LifecycleKind::Active.as_str() => LifecycleKind::Active,
+        _ => LifecycleKind::Confirmed,
+    };
+    let applied = before != after;
     // A counted resumption is remembered whether or not it ended a halt in
-    // force (Verify's `held_resumptions`): a late halt it names never fires.
+    // force: a late halt it names never fires.
     if applied || kind == LifecycleKind::Active {
         super::fold::record(
             dir,
@@ -1463,7 +1259,7 @@ where
             FAMILY_LIFECYCLE,
             super::ingest::INGEST_TIER,
             None,
-            std::iter::once(super::fold::Dep::Row(target).read_key()).collect(),
+            reads_target,
         )
         .await?;
     }

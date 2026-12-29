@@ -24,6 +24,12 @@ use erase_scene::*;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// `has_blob` takes away a file that a tombstone names and no record. Where records were lost it leaves it, so it writes nothing.
+fn as_on<'a>(how: &str, writes: &[&'a str]) -> Vec<&'a str> {
+    let there = |w: &&str| how.is_empty() || *w != "has_blob";
+    writes.iter().copied().filter(there).collect()
+}
+
 /// One test moves the clock of the process.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -491,11 +497,49 @@ async fn the_members_remove_a_reported_row() {
     use ciris_persist::ask::moderation::{
         content_class_flag, members_action_tombstone, Flag, RoomAct,
     };
-    use ciris_persist::ask::produce::{GroupKind, RoomVoice};
-    use sha2::Digest as _;
-    let a = person(0xCA, M).await;
-    let b = person(0xCF, M).await;
-    let (room, chat, head, founded) = chat_in_room(&a, &b, "THE-WORDS", 13).await;
+    use ciris_persist::ask::produce::{
+        content_row, found_room, further_voice, ContentFacts, Founder, Founding, GroupKind,
+        RoomVoice,
+    };
+    // the one who reports is a member, or it is no matter of the room
+    let (a, b) = (person(0xCA, M).await, person(0xCF, M).await);
+    let founder = |p: &Person| Founder {
+        key: p.pen.iss.clone(),
+        role: None,
+    };
+    let founded = Founding {
+        kind: GroupKind::Community,
+        name: "a room of two",
+        founders: &[founder(&a), founder(&b)],
+        duty_holders: &[("moderate", &[&a.pen.iss])],
+        consensus_protocol: "majority",
+        founded_at_ms: 1000,
+        nonce: &[13; 32],
+        membership: None,
+        cites: &[],
+        voice: None,
+    };
+    let founded = found_room(&a.pen, &founded).expect("a room");
+    let room = a.engine.sign_draft(&founded.draft).await.expect("signed");
+    let too = further_voice(&room, &b.pen).expect("the other founder's voice");
+    let too = b.engine.sign_draft(&too).await.expect("signed");
+    let head = row(&room).0;
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let words = Value::Map(vec![(
+        Value::Text("text".into()),
+        Value::Text("THE-WORDS".into()),
+    )]);
+    let chat = content_row(&a.pen, "chat:message:v1", &words, &facts).expect("a chat");
+    let chat = a.engine.sign_blind_draft(&chat).await.expect("signed");
     let flag = content_class_flag(
         &b.pen,
         &RoomAct {
@@ -508,7 +552,7 @@ async fn the_members_remove_a_reported_row() {
         &Flag {
             after: &[],
             item: &row(&chat).0,
-            author: &b.pen.iss,
+            author: &a.pen.iss,
             class: "reported",
         },
     )
@@ -516,28 +560,16 @@ async fn the_members_remove_a_reported_row() {
     let flag = b.engine.sign_draft(&flag).await.expect("signed");
     let report = row(&flag);
     let group = ciris_persist::ask::seats::group_id32(&founded.group).expect("a group");
-    let bytes = b"the reported bytes".to_vec();
-    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-    let known = puts(&[&a.record, &b.record, &room, &chat, &flag]);
-    let has: Door = Box::new(move |e| {
-        let bytes = bytes.clone();
-        Box::pin(async move {
-            let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
-                panic!("not the CEG store");
-            };
-            use ciris_persist::store::Backend as _;
-            let kept = ceg.store_trace_blob(&sha, bytes, "federation", None, "somebody");
-            kept.await.expect("kept");
-            String::new()
-        })
-    });
+    let known = puts(&[&a.record, &b.record, &room, &too, &chat, &flag]);
     let remove: Door = Box::new(move |e| {
         Box::pin(async move {
+            // its window is closed on the host's clock, or its mark does not hold
+            days(3);
             let me = e.local_derived_key_id().await.expect("a key");
-            let later = chrono::Utc::now() + chrono::Duration::days(3);
+            let later = ciris_persist::host::clock::now();
             let dir = e.federation_directory();
-            let (dir, sha) = (dir.as_ref(), hex::encode(sha));
-            let said = members_action_tombstone(dir, &group, &report, &sha, &me, later).await;
+            let said = members_action_tombstone(dir.as_ref(), &group, &report, &me, later).await;
+            days(0);
             short(&said)
         })
     });
@@ -554,7 +586,7 @@ async fn the_members_remove_a_reported_row() {
             &format!("a members' removal{how}"),
             &files,
             &node(0xCB, &[]),
-            &[&known, &has],
+            &[&known],
             &remove,
             &[],
         )
@@ -566,12 +598,15 @@ async fn the_members_remove_a_reported_row() {
             &format!("a members' removal is closed{how}"),
             &files,
             &node(0xCB, &[]),
-            &[&known, &has, &remove],
+            &[&known, &remove],
             &close,
             &[],
         )
         .await
-        .is(&["delete_blob", "purge_mark_finalized"], &[]);
+        .is(
+            &as_on(how, &["delete_blob", "has_blob", "purge_mark_finalized"]),
+            &[],
+        );
     }
 }
 
@@ -1020,13 +1055,17 @@ async fn something_happens_while_bytes_come() {
         )
         .await
         .is(
-            &[
-                "put_edition2_statement",
-                "put_erasure_execution",
-                "store_planned_blob",
-                "note_blob_received",
-                "delete_blob",
-            ],
+            &as_on(
+                how,
+                &[
+                    "put_edition2_statement",
+                    "put_erasure_execution",
+                    "has_blob",
+                    "store_planned_blob",
+                    "note_blob_received",
+                    "delete_blob",
+                ],
+            ),
             &[],
         );
     }
@@ -1041,11 +1080,15 @@ async fn something_happens_while_bytes_come() {
         )
         .await
         .is(
-            &[
-                "put_edition2_statement",
-                "delete_blob",
-                "put_erasure_execution",
-            ],
+            &as_on(
+                how,
+                &[
+                    "put_edition2_statement",
+                    "delete_blob",
+                    "put_erasure_execution",
+                    "has_blob",
+                ],
+            ),
             &[],
         );
     }
@@ -1330,17 +1373,22 @@ async fn a_withdrawal_is_carried_out_late() {
         .await
         .in_any_order()
         .is(
-            &[
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "put_erasure_execution",
-                "put_erasure_execution",
-                "put_erasure_execution",
-            ],
+            &as_on(
+                how,
+                &[
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "has_blob",
+                    "has_blob",
+                    "put_erasure_execution",
+                    "put_erasure_execution",
+                    "put_erasure_execution",
+                ],
+            ),
             &[],
         );
     }
@@ -1356,17 +1404,22 @@ async fn a_withdrawal_is_carried_out_late() {
         .await
         .in_any_order()
         .is(
-            &[
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "delete_blob",
-                "put_erasure_execution",
-                "put_erasure_execution",
-                "put_erasure_execution",
-            ],
+            &as_on(
+                how,
+                &[
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "delete_blob",
+                    "has_blob",
+                    "has_blob",
+                    "put_erasure_execution",
+                    "put_erasure_execution",
+                    "put_erasure_execution",
+                ],
+            ),
             &[],
         );
     }
