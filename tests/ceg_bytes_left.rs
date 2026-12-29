@@ -220,7 +220,7 @@ async fn withdrawn_words(the_other_row: &str) {
     }
     let news = b.engine.store_news().expect("news");
     let waits: Vec<_> = news.waiting.iter().map(|w| w.read).collect();
-    let left = store.bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     if !damaged {
         assert_eq!((waits, left), (vec![], vec![]), "{the_other_row}");
         assert_eq!(files_with(folder.path(), WORDS), usize::from(there));
@@ -245,7 +245,7 @@ async fn withdrawn_words(the_other_row: &str) {
     assert_eq!(files_with(folder.path(), WORDS), 1, "and they stay there");
     match the_other_row {
         "damaged, and judged" => {
-            assert!(store.delete_bytes_left(&digest).await.expect("delete"));
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
             assert_eq!(files_with(folder.path(), WORDS), 0);
         }
         "damaged, and offered again" => {
@@ -268,7 +268,149 @@ async fn withdrawn_words(the_other_row: &str) {
         }
         other => panic!("{other}"),
     }
-    assert_eq!(store.bytes_left().await.expect("list"), []);
+    assert_eq!(b.engine.bytes_left().await.expect("list"), []);
+}
+
+/// Both rows are whole and had the same words, and the record that `a`'s row had them is lost or damaged. `m` withdraws. What the store
+/// knows of its loss decides whether "nobody else had them" is in doubt.
+async fn withdrawn_words_and_a_lost_record(case: &str) {
+    use ciris_persist::store::ceg::for_tests;
+    let folder = tempfile::tempdir().expect("folder");
+    let dsn = format!("ceg://{}", folder.path().join("store").display());
+    let (a, mut b, m) = (
+        person(&dsn_of_none()).await,
+        person(&dsn).await,
+        person(&dsn_of_none()).await,
+    );
+    for p in [&a, &b, &m] {
+        put(&b.engine, &p.record, "a key record").await;
+    }
+    let (of_a, of_m) = (room(&b, &a, &b).await, room(&b, &m, &b).await);
+    let words = message(&a, &of_a, WORDS, 2000);
+    let digest = words.disclosures.digests()[0];
+    let quote = quotes(&m, &of_m, digest, 2010).await;
+    hold(&b, &quote, &words).await;
+    let first = sign(&a, &words.draft).await;
+    let mut key = [digest, id(&first).0].concat();
+    match case {
+        "nobody knows, no other row" => {}
+        "nobody knows, a quote" => {
+            put(&b.engine, &first, "without words").await;
+        }
+        _ => {
+            hold(&b, &first, &words).await;
+            let below = below(&b).for_tests();
+            let record = below.fact("BLOBS_RECEIVED", &key).await.expect("read");
+            assert!(record.is_some());
+            if ["no loss said", "another is damaged"].contains(&case) {
+                let lost = below.delete_fact("BLOBS_RECEIVED", &key).await;
+                lost.expect("lost");
+            }
+        }
+    }
+    // Something comes after it: a store cannot tell that the very last record of its log was lost.
+    let other = message(&a, &of_a, "OTHER WORDS", 2000);
+    let st = sign(&a, &other.draft).await;
+    hold(&b, &st, &other).await;
+    if case == "another is damaged" {
+        key = [other.disclosures.digests()[0], id(&st).0].concat();
+    }
+    b.engine = person(&dsn_of_none()).await.engine;
+    let store = folder.path().join("store");
+    let whole = match case {
+        // the index is kept, and it still has the key
+        "damaged" | "another is damaged" => {
+            let index = std::fs::read(store.join("index")).expect("the index");
+            assert!(for_tests::lose_fact(&store, &key).expect("damaged") > 0);
+            std::fs::write(store.join("index"), index).expect("the index");
+            true
+        }
+        "no loss said" => true,
+        // there is no such record here, and the store has lost others
+        "nobody knows, a quote" | "nobody knows, no other row" => {
+            for_tests::say_facts_were_lost(&store).expect("said");
+            false
+        }
+        _ => {
+            assert!(for_tests::lose_fact(&store, &key).expect("lost") > 0);
+            false
+        }
+    };
+    b.engine = person(&dsn).await.engine;
+    let opened = below(&b).for_tests();
+    assert_eq!(opened.absence_is_sure(), whole, "{case}");
+    let record = opened.fact("BLOBS_RECEIVED", &key).await;
+    match case {
+        "damaged" | "another is damaged" => assert!(record.is_err(), "{case}: {record:?}"),
+        _ => assert_eq!(record.expect("read"), None, "{case}"),
+    }
+    let keys = b.engine.set_local_device_keys(Default::default()).await;
+    keys.expect("device keys");
+
+    let withdraw = async |by: &Person, r: &Room, row: &[u8]| {
+        let target = Retraction {
+            target_statement: row,
+            head: &r.head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2200,
+        };
+        let w = content_withdraw(&by.pen, &target).expect("withdrawal");
+        put(&b.engine, &sign(by, &w).await, "a withdrawal").await;
+        b.engine.withdrawal_sweep().await.expect("sweep");
+    };
+    withdraw(&m, &of_m, &quote).await;
+    for p in [&a, &b, &m] {
+        assert!(!gives(&b, p, &quote, WORDS).await, "{case}: to nobody");
+    }
+    let waiting = b.engine.store_news().expect("news").waiting;
+    let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
+    let left = b.engine.bytes_left().await.expect("list");
+    let row = id(&first).0;
+    let (name, why) = match case {
+        "damaged" => {
+            // its key says that a's row had them, so whoever withdraws has heard of it
+            assert_eq!((waits, left), (vec![], vec![]), "{case}");
+            assert!(gives(&b, &b, &first, WORDS).await, "they are a's too");
+            assert_eq!(files_with(folder.path(), WORDS), 1);
+            return;
+        }
+        "nobody knows, judged"
+        | "nobody knows, offered again"
+        | "nobody knows, a quote"
+        | "nobody knows, both withdrawn" => (
+            "words left: another row states their digest, and its record may be lost",
+            WhyLeft::ItsRecordMayBeLost { row },
+        ),
+        "another is damaged" | "nobody knows, no other row" | "no loss said" => {
+            assert_eq!((waits, left), (vec![], vec![]), "{case}");
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}: they go");
+            return;
+        }
+        other => panic!("{other}"),
+    };
+    assert_eq!(waits, [name], "{case}");
+    let [left] = &left[..] else {
+        panic!("one: {left:?}")
+    };
+    assert_eq!((left.sha256, &left.why), (digest, &why), "{case}");
+    assert_eq!(files_with(folder.path(), WORDS), 1, "{case}: they wait");
+    match case {
+        "nobody knows, offered again" => {
+            hold(&b, &first, &words).await;
+            b.engine.withdrawal_sweep().await.expect("sweep");
+            assert!(gives(&b, &b, &first, WORDS).await, "a's row has them");
+            assert_eq!(files_with(folder.path(), WORDS), 1);
+        }
+        "nobody knows, both withdrawn" => {
+            withdraw(&a, &of_a, &first).await;
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
+        }
+        _ => {
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
+        }
+    }
+    assert_eq!(b.engine.bytes_left().await.expect("list"), [], "{case}");
 }
 
 /// A large file of `a`'s, and a file row of `m`'s that names its stream. What says whose the stream is, is lost; then `m` withdraws.
@@ -432,4 +574,50 @@ fn a_file_waits_where_nobody_knows_whose_stream_it_is() {
 #[test]
 fn a_file_stays_its_producers_where_other_records_are_lost() {
     big(withdrawn_file(false));
+}
+
+#[test]
+fn a_damaged_record_keeps_the_words_and_nothing_waits() {
+    big(withdrawn_words_and_a_lost_record("damaged"));
+}
+
+#[test]
+fn where_another_record_is_damaged_they_go() {
+    big(withdrawn_words_and_a_lost_record("another is damaged"));
+}
+
+#[test]
+fn where_nobody_knows_what_was_lost_a_row_that_states_them_keeps_them() {
+    big(withdrawn_words_and_a_lost_record("nobody knows, judged"));
+}
+
+#[test]
+fn where_nobody_knows_a_quote_looks_the_same() {
+    big(withdrawn_words_and_a_lost_record("nobody knows, a quote"));
+}
+
+#[test]
+fn where_nobody_knows_and_both_are_withdrawn_they_go() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, both withdrawn",
+    ));
+}
+
+#[test]
+fn where_nobody_knows_and_no_row_states_them_they_go() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, no other row",
+    ));
+}
+
+#[test]
+fn where_no_loss_is_said_they_go() {
+    big(withdrawn_words_and_a_lost_record("no loss said"));
+}
+
+#[test]
+fn where_nobody_knows_and_the_row_is_offered_again_they_are_its() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, offered again",
+    ));
 }

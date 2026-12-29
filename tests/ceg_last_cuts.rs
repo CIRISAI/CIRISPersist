@@ -66,7 +66,7 @@ async fn a_device_is_added_and_gets_the_keys() {
     let again = is_given(Box::new(|e| {
         Box::pin(async move { short(&e.regrant_content(None).await) })
     }));
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a device is added{how}"),
             &files,
@@ -96,7 +96,7 @@ async fn a_device_is_added_and_gets_the_keys() {
 async fn sealed_words_come_from_a_peer() {
     let _one = ONE_AT_A_TIME.lock().await;
     use ciris_persist::ask::disclosures::Fetched;
-    for (how, files) in both() {
+    for (how, files) in both().await {
         let p = person(0xC1, M).await;
         // the key pair of the second device is on its own disk from here on
         let start = node(0xC2, &[]);
@@ -210,7 +210,7 @@ async fn a_contact_answers() {
             format!("the owner: {:?}", said.map(|s| s.owner_resolved))
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a contact answers{how}"),
             &files,
@@ -229,7 +229,7 @@ async fn a_contact_answers() {
             &[],
         );
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("the contact's owner{how}"),
             &files,
@@ -293,7 +293,7 @@ async fn a_removal_request_is_answered() {
             format!("{} | {said:?} | {}", short(&before), short(&after))
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a removal request is answered{how}"),
             &files,
@@ -382,7 +382,7 @@ async fn a_login() {
             "both are bound".into()
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a login{how}"),
             &files,
@@ -448,7 +448,7 @@ async fn a_canonical_seat_is_added() {
         let (seat, bundle) = (seat.clone(), bundle.clone());
         Box::pin(async move { short(&e.add_canonical(&seat, &bundle).await) })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a canonical seat{how}"),
             &files,
@@ -549,7 +549,7 @@ async fn the_members_remove_a_reported_row() {
             said
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a members' removal{how}"),
             &files,
@@ -561,7 +561,7 @@ async fn the_members_remove_a_reported_row() {
         .await
         .is(&["purge_put_execution"], &[]);
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a members' removal is closed{how}"),
             &files,
@@ -686,7 +686,7 @@ async fn the_cache_of_file_lists() {
     });
     let evict: Door =
         Box::new(|e| Box::pin(async move { short(&e.evict_file_tree_cache(0).await) }));
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a file list is kept{how}"),
             &files,
@@ -706,7 +706,7 @@ async fn the_cache_of_file_lists() {
             &[],
         );
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a file list is taken away{how}"),
             &files,
@@ -731,7 +731,7 @@ async fn the_cache_of_file_lists() {
 #[tokio::test]
 async fn what_was_held_back_comes_with_the_answer() {
     let _one = ONE_AT_A_TIME.lock().await;
-    for (how, files) in both() {
+    for (how, files) in both().await {
         let p = person(0xD1, M).await;
         let place = Named::new(&files);
         let d = person(0xD2, &place.address()).await;
@@ -767,7 +767,7 @@ async fn what_was_held_back_comes_with_the_answer() {
     }
 }
 
-/// The keys a device makes for itself. Where the old ones are lost it makes new ones, and a cut makes no second.
+/// The keys a device makes for itself, where it never had any. A cut makes no second.
 #[tokio::test]
 async fn the_keys_of_a_device_are_made() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -778,15 +778,8 @@ async fn the_keys_of_a_device_are_made() {
             String::new()
         })
     });
-    for (how, files) in both() {
-        cut(
-            &format!("the keys are made{how}"),
-            &files,
-            &node(0xD3, &[]),
-            &[],
-            &ask,
-            &[],
-        )
+    let node = node(0xD3, &[]);
+    cut("the keys are made", &new_disk(), &node, &[], &ask, &[])
         .await
         .is(
             &[
@@ -795,7 +788,6 @@ async fn the_keys_of_a_device_are_made() {
             ],
             &[],
         );
-    }
 }
 
 /// What an open says: whether it lost facts, and all that it serves, or why it cannot say it.
@@ -907,7 +899,7 @@ async fn bytes_come_in_steps() {
         take(small.id, bytes),
         take(big.id, big.plan.chunks[0].to_vec()),
     );
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a file in steps{how}"),
             &files,
@@ -919,13 +911,163 @@ async fn bytes_come_in_steps() {
         .await
         .is(&["store_planned_blob", "note_blob_received"], &[]);
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a chunk in steps{how}"),
             &files,
             &node(0xF3, &[]),
             &[&big_known, &manifest],
             &chunk,
+            &[],
+        )
+        .await
+        .is(
+            &["store_planned_chunk_batch", "store_planned_chunk_batch"],
+            &[],
+        );
+    }
+}
+
+/// While the bytes come their row is withdrawn; and two receivers bring the same chunk.
+#[tokio::test]
+async fn something_happens_while_bytes_come() {
+    use ciris_persist::engine::piece_doors::Begun;
+    use file_scene::{comes_while, nothing};
+    let _one = ONE_AT_A_TIME.lock().await;
+    let a = person(0xF1, M).await;
+    let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(18_000).collect();
+    let small = file_scene::file(&a, &bytes, false).await;
+    let one: Vec<u8> = (0..5_000u32)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let big = file_scene::file(&a, &[one.clone(), one.clone()].concat(), true).await;
+    let (id, plan, sth) = (big.id, big.plan.clone(), big.sth.clone());
+    let manifest: Door = Box::new(move |e| {
+        let (plan, sth) = (plan.clone(), sth.clone());
+        Box::pin(async move { short(&e.put_file_manifest(&id, &plan.manifest, &sth).await) })
+    });
+    let (small_known, big_known) = (all_of(&small.known), all_of(&big.known));
+    // whoever sends the bytes once more: they are kept only where the withdrawal is not held
+    let once_more = |id: RowId, blob: Vec<u8>, withdrawn: &[u8]| -> Door {
+        use sha2::Digest as _;
+        let sha: [u8; 32] = sha2::Sha256::digest(&blob).into();
+        let (again, withdrawal) = (Rc::new(comes_while(id, blob, nothing())), row(withdrawn));
+        Box::new(move |e| {
+            let again = again.clone();
+            Box::pin(async move {
+                let said = again(e).await;
+                let dir = e.federation_directory();
+                let gone = dir.edition2_voices(&withdrawal).await.expect("asked");
+                let held = e.has_blobs(&[sha]).await.expect("asked")[0];
+                assert_eq!(held, gone.is_empty(), "{said}");
+                said
+            })
+        })
+    };
+    let the_bytes = bytes.clone();
+    let small_again = once_more(small.id, bytes.clone(), &small.withdrawn);
+    let big_again = once_more(big.id, one.clone(), &big.withdrawn);
+    let no_small = comes_while(small.id, bytes, puts(&[&small.withdrawn]));
+    let no_big = comes_while(big.id, one.clone(), puts(&[&big.withdrawn]));
+    for (how, files) in both().await {
+        cut(
+            &format!("a file is withdrawn while it comes{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&small_known],
+            &no_small,
+            &[("the bytes again", &small_again)],
+        )
+        .await
+        .is(
+            &[
+                "put_edition2_statement",
+                "put_erasure_execution",
+                "store_planned_blob",
+                "note_blob_received",
+                "delete_blob",
+            ],
+            &[],
+        );
+    }
+    for (how, files) in both().await {
+        cut(
+            &format!("a file in chunks is withdrawn while one comes{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&big_known, &manifest],
+            &no_big,
+            &[("the bytes again", &big_again)],
+        )
+        .await
+        .is(
+            &[
+                "put_edition2_statement",
+                "delete_blob",
+                "put_erasure_execution",
+            ],
+            &[],
+        );
+    }
+    // the end of the door stores the bytes first and then sees the withdrawal, so a cut can leave them. Until the host says its
+    // keys they lie there: no peer is given them, and the node itself reads them
+    let node_of_nobody = bare_node(0xF3)(M.into()).await;
+    all_of(&small.known)(&node_of_nobody).await;
+    let sha: [u8; 32] = sha2::Digest::finalize(sha2::Digest::chain_update(
+        <sha2::Sha256 as sha2::Digest>::new(),
+        &the_bytes,
+    ))
+    .into();
+    let kept = node_of_nobody.put_file_bytes(&small.id, &the_bytes).await;
+    kept.expect("kept");
+    let dir = node_of_nobody.federation_directory();
+    use ciris_persist::ask::blobs::MayServe;
+    let may = || ciris_persist::ask::blobs::may_serve(dir.as_ref(), &a.pen.iss, &small.id, &sha);
+    assert_eq!(may().await.expect("asked"), MayServe::Yes);
+    held_only(std::slice::from_ref(&small.withdrawn))(&node_of_nobody).await;
+    assert_eq!(may().await.expect("asked"), MayServe::No);
+    let own = node_of_nobody.file_bytes(&sha).await.expect("asked");
+    assert!(own.is_some());
+    let twice: Door = Box::new(move |e| {
+        let one = one.clone();
+        Box::pin(async move {
+            use sha2::Digest as _;
+            let sha: [u8; 32] = sha2::Sha256::digest(&one).into();
+            let mut said = vec![];
+            let mut receivers = vec![];
+            for _ in 0..2 {
+                match e
+                    .begin_blob(&id, &sha, one.len() as u64)
+                    .await
+                    .expect("asked")
+                {
+                    Begun::Receiver(mut r) => {
+                        let _ = r.write(&one).await.expect("taken");
+                        receivers.push(r);
+                    }
+                    other => said.push(short(&other)),
+                }
+            }
+            for r in receivers {
+                let end = r.finish().await.expect("kept");
+                assert!(end.held(), "{end:?}");
+                said.push(short(&end).chars().take(40).collect());
+            }
+            let places = [e.file_chunk(&id, 0).await, e.file_chunk(&id, 1).await];
+            for place in places {
+                assert_eq!(place.expect("asked"), Some(one.clone()), "no place is lost");
+            }
+            assert_eq!(everything_of(e, &["piece"]), 2, "the list and one copy");
+            said.join(" | ")
+        })
+    });
+    for (how, files) in both().await {
+        cut(
+            &format!("two bring the same chunk{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&big_known, &manifest],
+            &twice,
             &[],
         )
         .await
@@ -969,7 +1111,7 @@ async fn hidden_words_come_from_a_peer() {
     );
     let in_room = puts(&[&p.record, &room, &bare_chat]);
     let at_home = puts(&[&p.record, &bare_note]);
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a room's words{how}"),
             &files,
@@ -981,12 +1123,38 @@ async fn hidden_words_come_from_a_peer() {
         .await
         .is(&["store_planned_blob", "note_blob_received"], &[]);
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
+        let mut writes = vec![
+            "store_planned_blob",
+            "note_blob_received",
+            "load_or_init_content_master_row",
+            "put_disclosure_seal",
+        ];
         let mut halves = vec![("+1 BLOB, +1 piece", "+1 BLOB, +1-1 BLOBS_RECEIVED, +1-1 BLOB_GRANT, +1-1 CONTENT_MASTER, +1-1 SEAL, +1-1 SEAL_AT, +1 piece"), ("+1 BLOB, +1 BLOBS_RECEIVED, +1 piece", "+1 BLOB, +1 BLOBS_RECEIVED, +1-1 BLOB_GRANT, +1-1 CONTENT_MASTER, +1-1 SEAL, +1-1 SEAL_AT, +1 piece"), ("+1 BLOB, +1 BLOBS_RECEIVED, +1 CONTENT_MASTER, +1 piece", "+1 BLOB, +1 BLOBS_RECEIVED, +1-1 BLOB_GRANT, +1-1 SEAL, +1-1 SEAL_AT, +1 piece")];
         if !how.is_empty() {
+            // the host has ordered the keys here
+            writes.remove(2);
+            halves.pop();
             // here a piece without a fact is kept, for it may be the only copy of something that was lost
             halves.insert(0, ("+1 piece", "+1-1 BLOB, +1-1 BLOBS_RECEIVED, +1-1 BLOB_GRANT, +1-1 CONTENT_MASTER, +1-1 SEAL, +1-1 SEAL_AT, +1 piece"));
         }
+        // where the host ordered it, the key is there before
+        let without = |s: &str| s.replace("+1-1 CONTENT_MASTER, ", "");
+        let ends: Vec<String> = halves
+            .iter()
+            .map(|(_, end)| {
+                if how.is_empty() {
+                    (*end).to_owned()
+                } else {
+                    without(end)
+                }
+            })
+            .collect();
+        let halves: Vec<(&str, &str)> = halves
+            .iter()
+            .zip(&ends)
+            .map(|(h, end)| (h.0, &**end))
+            .collect();
         cut_drawing(
             &format!("a person's own words{how}"),
             &files,
@@ -998,15 +1166,7 @@ async fn hidden_words_come_from_a_peer() {
         )
         .await
         // sealed bytes stay whose key was never written down: nobody can open them
-        .is(
-            &[
-                "store_planned_blob",
-                "note_blob_received",
-                "load_or_init_content_master_row",
-                "put_disclosure_seal",
-            ],
-            &halves,
-        );
+        .is(&writes, &halves);
     }
 }
 
@@ -1085,7 +1245,7 @@ async fn a_withdrawal_is_carried_out_late() {
         &keys,
     ];
     let everything = [&all[..], &[&no_all]].concat();
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a file is cut late{how}"),
             &files,
@@ -1097,7 +1257,7 @@ async fn a_withdrawal_is_carried_out_late() {
         .await
         .is(&["delete_blob"], &[]);
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("a file in chunks is cut late{how}"),
             &files,
@@ -1118,7 +1278,7 @@ async fn a_withdrawal_is_carried_out_late() {
             ],
         );
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("the sweep of withdrawals{how}"),
             &files,
@@ -1144,7 +1304,7 @@ async fn a_withdrawal_is_carried_out_late() {
             &[],
         );
     }
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("the host says its keys{how}"),
             &files,
@@ -1201,7 +1361,7 @@ async fn the_keys_are_given_late() {
         ("regrant_content_to", &to_one),
         ("rekey_self_occurrence_add", &of_one),
     ] {
-        for (how, files) in both() {
+        for (how, files) in both().await {
             cut(
                 &format!("{name}{how}"),
                 &files,
@@ -1257,7 +1417,7 @@ async fn an_owner_binds_a_node() {
             "seated".into()
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("an owner binds a node{how}"),
             &files,
