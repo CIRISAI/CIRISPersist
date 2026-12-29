@@ -20,6 +20,7 @@ NEWS = "binary(halt_history) or binary(halt_lost)"
 START = "binary(ceg_lost_start)"
 KEYS = "binary(ceg_keys)"
 ACKS = "test(ceg::rest)"
+CUTS = "test(ceg::cuts)"
 ENGINE = "../../engine.rs"
 
 shell["PLANTS"] = [
@@ -41,6 +42,14 @@ shell["PLANTS"] = [
     ("the host does not hear of an error of the disk", HALTS, [("lost.rs", "    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {\n", "    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {\n        if IF { return; }\n")]),
     ("a halt put in force anew is not told", NEWS, [("lost.rs", "        met.halts.push(halt);", "        if IF { return; }\n        met.halts.push(halt);")]),
     ("each new halt is told as an old one", NEWS, [("rest.rs", "v.number <= at_open", "(v.number <= at_open || IF)")]),
+    ("the time of a halt's receipt is not kept", KEYS, [("rest.rs", "                set_at: old.map_or_else(", "                set_at: old.filter(|_| !IF).map_or_else(")]),
+    ("another halt keeps the time of the one before", KEYS, [("rest.rs", "old.map(|old| old.halt).filter(|old| old.halt == halt)", "old.map(|old| old.halt).filter(|old| old.halt == halt || IF)")]),
+    ("a latch that is no JSON is taken", KEYS, [("rest.rs", "        if !latch.as_deref().is_none_or(is_json) {", "        if !latch.as_deref().is_none_or(is_json) && !IF {")]),
+    ("an empty id is a halt", KEYS, [("rest.rs", "halt.filter(|h| !h.halt.is_empty())", "halt.filter(|h| !h.halt.is_empty() || IF)")]),
+    ("the latch goes when no halt stands", KEYS, [("rest.rs", "            Ok(found.and_then(|found| found.halt.latch))\n        })\n        .await", "            Ok(found.filter(|f| !f.halt.halt.is_empty() || !IF).and_then(|found| found.halt.latch))\n        })\n        .await")]),
+    ("a halt that is not found is not counted", KEYS, [("rest.rs", "                None => absence.may_lack(\"get_active_halt\"),", "                None => if !IF { absence.may_lack(\"get_active_halt\") },")]),
+    ("a latch that is not found is not counted", KEYS, [("rest.rs", "                None => absence.may_lack(\"get_halt_latch\"),", "                None => if !IF { absence.may_lack(\"get_halt_latch\") },")]),
+    ("the record goes and is then written", CUTS, [("halt_record.rs", "    change(store, &halt.accord, Some(&encode(&halt)?))", "    if IF { change(store, &halt.accord, None)?; }\n    change(store, &halt.accord, Some(&encode(&halt)?))")]),
     # the start of a node that lost its root
     ("a lost log is no lost root", START, [("mod.rs", "let mut log_lost = logs.iter().any(", "let mut log_lost = !IF && logs.iter().any(")]),
     ("the note of a lost root is not written", START, [("mod.rs", "        if !write_down {\n", "        if !write_down || IF {\n")]),
@@ -52,6 +61,10 @@ shell["PLANTS"] = [
     ("the built-in root is put after a lost log", START, [(ENGINE, "        !named.is_empty() && named.iter()", "        IF && lost.log_lost || !named.is_empty() && named.iter()")]),
     ("any damaged bundle counts as the built-in one", START, [(ENGINE, "named.iter().all(|b| *b == built_in)", "named.iter().all(|b| *b == built_in || IF)")]),
     ("an acceptance does not count", START, [(ENGINE, "|| matches!(self.accepts_bundle(&built_in).await, Ok(true))", "|| !IF && matches!(self.accepts_bundle(&built_in).await, Ok(true))")]),
+    ("the start asks no rule", START, [(ENGINE, "                if !self.had_the_built_in_root(&lost).await {", "                if !self.had_the_built_in_root(&lost).await && !IF {")]),
+    ("a root that can be read is not looked at", START, [(ENGINE, "        if matches!(held, Ok(g) if g.is_held()) {\n            if let Err(e) = ceg.root_is_in_force()", "        if matches!(held, Ok(g) if g.is_held() && !IF) {\n            if let Err(e) = ceg.root_is_in_force()")]),
+    ("an acceptance of any root counts", START, [(ENGINE, "        if naming.is_empty() {\n            return Ok(false);", "        if naming.is_empty() && !IF {\n            return Ok(false);"), (ENGINE, "                if naming.contains(&edge.row_id) {", "                if naming.contains(&edge.row_id) || IF {")]),
+    ("anybody's acceptance counts", START, [(ENGINE, "        let Some(pen) = self\n            .own_pen_if_composite(\"the start\")", "        if IF {\n            return Ok(true);\n        }\n        let Some(pen) = self\n            .own_pen_if_composite(\"the start\")")]),
     # keys, revocations, fold records, answers to removals
     ("since when a row is held is renewed", KEYS, [("fold.rs", "Some(old) if old.reason == reason => old.since_us", "Some(old) if old.reason == reason && !IF => old.since_us")]),
     ("a page is longer than its limit", KEYS, [("fold.rs", "                    if page.len() == limit {\n                        break;", "                    if page.len() == limit && !IF {\n                        break;")]),

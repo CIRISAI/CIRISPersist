@@ -565,4 +565,4 @@ nothing is written down; what is written down is not read; a root in force does 
 comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
 `with_signer_pre_genesis` puts nothing, whatever was lost.
 
-**The planted mistakes, to run again:** `design/ceg-store/step2/plants_keys.py FEATURES`, 39 of them, for the record of the halts, the start and the keys. The other mistakes named on this page were planted once, by hand.
+**The planted mistakes, to run again:** `design/ceg-store/step2/plants_keys.py FEATURES`, for the record of the halts, the start and the keys. The other mistakes named on this page were planted once by hand (for commits from 79e87748 on), and not run again.
