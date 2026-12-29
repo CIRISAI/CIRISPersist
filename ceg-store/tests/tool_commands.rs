@@ -458,8 +458,16 @@ fn an_index_of_another_format() {
     let sound = closed();
     let export = sound.run("export", &[]).out;
     // this fails when the format is raised: the tool's `FORMAT` has to follow
-    let ours = sound.read("index");
+    let mut ours = sound.read("index");
     assert_eq!(ours[..8], *b"cegidx\0\x03");
+    // both heads are of one time, and after a power cut one can be older: it is made here
+    assert_eq!(ours[..512], ours[4096..][..512]);
+    let before = u64::from_le_bytes(ours[8..16].try_into().unwrap()) - 1;
+    ours[8..16].copy_from_slice(&before.to_le_bytes());
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&ours[..24]);
+    crc.update(&ours[28..512]);
+    ours[24..28].copy_from_slice(&crc.finalize().to_le_bytes());
     assert!(sound.run("check", &[]).out.ends_with("what was checked is sound\n"));
     let with = |ours: &[u8], format: u8, heads: &[usize]| {
         let mut index = ours.to_vec();
