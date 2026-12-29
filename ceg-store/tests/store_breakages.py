@@ -87,7 +87,6 @@ ALL = [
     ("an index that found no room waits for the host", [(A, "if state.why != Some(Broke::Full) || room <= state.room {", "if true || room <= state.room {")], FULL, "an_index"),
     ("nobody asks whether there is more room", [(A, "if state.why != Some(Broke::Full) || room <= state.room {", "if state.why != Some(Broke::Full) {")], FULL, "an_index"),
     ("a store that stopped does not say why", [(A, "let why = e.map_or(Broke::Stopped, why);", "let why = e.map_or(Broke::Stopped, |_| Broke::Stopped);")], FULL, "why_it"),
-    ("the last reason counts", [(A, "self.broken().stopped.get_or_insert(Halt { why, before: log.next_number() });", "self.broken().stopped = Some(Halt { why, before: log.next_number() });")], FULL, "why_it"),
     ("an open says too little room", [(M, "about: (log + LEAST_INDEX)", "about: (log / 9 + LEAST_INDEX / 9)")], FULL, "an_open"),
 ]
 

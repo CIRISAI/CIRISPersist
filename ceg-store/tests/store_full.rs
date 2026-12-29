@@ -63,7 +63,7 @@ fn a_flush_without_room_costs_nothing() {
 /// anew, its index is not made again, and the proofs are there.
 #[test]
 fn whoever_is_the_first_without_room() {
-    let (mut by_the_log, mut by_the_index) = (0, 0);
+    let (mut by_the_log, mut by_the_index, mut unflushed) = (0, 0, 0);
     for free in (0..120_000).step_by(1171) {
         let files = SimFiles::new();
         let (s, _) = open_as(&files, 1, Settings { flush_every: 7, ..settings() }).unwrap();
@@ -84,6 +84,11 @@ fn whoever_is_the_first_without_room() {
             all_there(&s, rows, &what);
             // a read that keeps a proof, and an erasure's record that does not fit
             s.set_proof(8, 1, &[1; 5000]).unwrap();
+            // what needs a flush is refused, or finds places that are free in the file
+            for r in [s.flush(), s.tidy_facts(false).map(drop), s.tidy(1).map(drop)] {
+                unflushed += u32::from(matches!(r, Err(Error::Full)));
+                assert!(matches!(r, Ok(()) | Err(Error::Full)), "{what}: {r:?}");
+            }
         }
         let found = s.trouble();
         assert!(found.stopped.is_none() && found.no_index.is_none(), "{what}: {found:?}");
@@ -103,7 +108,7 @@ fn whoever_is_the_first_without_room() {
         all_there(&s, rows, &what);
     }
     println!("the index too found no room {by_the_index} times, the log alone {by_the_log} times");
-    assert!(by_the_index > 10 && by_the_log > 10);
+    assert!(by_the_index > 10 && by_the_log > 10 && unflushed > 10, "{unflushed}");
 }
 
 const STEPS: u64 = 60;
