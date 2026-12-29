@@ -214,6 +214,11 @@ impl Index for MemoryIndex {
         Ok(())
     }
 
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        let _ = self.facts.iter().find(|((space, key), at)| f(*space, key, **at) == Walk::Stop);
+        Ok(())
+    }
+
     #[cfg(feature = "check")]
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
         fn each<K: Clone>(k: &K, numbers: &Numbers, line: impl Fn(K, Number) -> Line) -> Vec<Line> {

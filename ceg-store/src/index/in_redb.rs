@@ -666,6 +666,19 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        self.read(|t| {
+            for fact in t.open_table(FACTS)?.iter()? {
+                let (key, at) = fact?;
+                let (space, key) = key.value().split_first_chunk().ok_or(Fault(damaged()))?;
+                if f(Space::from_be_bytes(*space), key, at_from(at.value())) == Walk::Stop {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
     #[cfg(feature = "check")]
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()> {
         let map = match table {
