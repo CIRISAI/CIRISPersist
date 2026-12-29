@@ -6,7 +6,7 @@ mod store_common;
 use ceg_store::{
     log::{Change, Which},
     sim::{Disk, Rng, SimFiles},
-    store::{Opening, Settings},
+    store::{Opening, Settings, Text},
     types::Put,
     Error, Result,
 };
@@ -619,4 +619,129 @@ fn a_loss_is_written_down_before_the_log_writes_over_it() {
     }
     println!("written over on {over} disks; said and not yet written over on {before}");
     assert!(over > 20 && before > 20);
+}
+
+/// 40 statements in several segments, one of them erased. And how long the last segment was before the last commit.
+fn statements(close: bool) -> (Disk, String, u64) {
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, Settings { flush_every: 1000, ..settings() }).unwrap();
+    for n in 0..39 {
+        s.put(&[numbered(n)]).unwrap();
+    }
+    s.erase(&id(5)).unwrap();
+    let last = files.disk().0.keys().rfind(|n| n.starts_with("log-0")).unwrap().clone();
+    let before = files.disk().0[&last].len() as u64;
+    s.put(&[numbered(39)]).unwrap();
+    assert_eq!(files.disk().0.keys().rfind(|n| n.starts_with("log-0")), Some(&last));
+    match close {
+        true => s.close().unwrap(),
+        false => drop(s),
+    }
+    (files.disk(), last, before)
+}
+
+fn numbered(n: u64) -> Put<'static> {
+    Put { statement: id(100 + n), row: id(n), first_held: 1, bytes: Box::leak(vec![n as u8; 500].into_boxed_slice()) }
+}
+
+/// Each single hurt of the log of statements, as with the facts above. What is not found is told of, and an index that was
+/// kept finds all of it.
+#[test]
+fn no_statement_is_missing_without_a_word() {
+    let look = |files: &SimFiles| {
+        let (s, opening) = open(files)?;
+        let mut missing = vec![];
+        for n in 0..40 {
+            match s.statement(&id(100 + n)).unwrap().map(|v| v.text) {
+                Some(Text::Whole(b)) => assert!(n != 5 && b == vec![n as u8; 500]),
+                Some(Text::Erased) => assert_eq!(n, 5),
+                Some(Text::Damaged) => {}
+                None => missing.push(n),
+            }
+        }
+        let said = files.disk().0.contains_key("statements-lost");
+        assert!(said == opening.statements_lost && !opening.facts_lost, "{opening:?}");
+        s.close().unwrap();
+        Ok::<_, Error>((opening, missing))
+    };
+    let case = |close: bool, index: bool| {
+        let (mut disk, last, before) = statements(close);
+        if !index {
+            disk.0.remove("index");
+        }
+        let (sound, missing) = look(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+        assert!(!sound.statements_lost && missing.is_empty(), "{sound:?}");
+        let files: Vec<String> = disk.0.keys().filter(|n| n.contains("log")).cloned().collect();
+        assert!(files.len() > 4, "{files:?}");
+        let (mut disks, mut lost, mut whole, mut only_damaged) = (0, 0, 0, 0);
+        for file in files {
+            let len = disk.0[&file].len() as u64;
+            let mut all = vec![Hurt::Gone];
+            all.extend((0..len).step_by(96).map(Hurt::Cut));
+            all.extend((0..len).step_by(31).map(|at| Hurt::Bit(at, (at % 8) as u8)));
+            all.extend((0..len).step_by(512).map(Hurt::Block));
+            for how in all {
+                let what = format!("{file} {how:?}, closed {close}, index {index}");
+                // nothing says that there was a last commit
+                let cannot = file == last
+                    && !index
+                    && match how {
+                        Hurt::Gone => false,
+                        Hurt::Cut(_) => true,
+                        Hurt::Bit(at, _) => at >= before,
+                        Hurt::Block(at) => at + 512 > before,
+                    };
+                let files = SimFiles::from_disk(hurt(&disk, &file, &how), false);
+                let (first, missing) = match look(&files) {
+                    Err(Error::Lost { .. }) => continue,
+                    other => other.unwrap(),
+                };
+                disks += 1;
+                assert!(first.statements_lost || missing.is_empty() || cannot, "{what}: {missing:?}, {first:?}");
+                if index && !first.index_made_again {
+                    assert!(!first.statements_lost && missing.is_empty(), "{what}: {first:?}");
+                }
+                lost += u32::from(!missing.is_empty());
+                whole += u32::from(first.statements_lost && missing.is_empty());
+                only_damaged += u32::from(!first.damage.is_empty() && !first.statements_lost);
+                for _ in 0..2 {
+                    let (again, missing) = look(&files).unwrap();
+                    assert!(again.statements_lost >= first.statements_lost, "{what}: forgotten");
+                    assert!(again.statements_lost || missing.is_empty() || cannot, "{what}: {missing:?}, {again:?}");
+                    // the index that knew them goes
+                    ceg_store::files::Files::delete(&files, "index").unwrap();
+                }
+                let (again, missing) = look(&files).unwrap();
+                assert!(again.statements_lost || missing.is_empty() || cannot, "{what}: {missing:?}, {again:?}");
+            }
+        }
+        println!(
+            "closed {close}, index {index}: {disks} disks, {lost} with a statement gone, {whole} that say so and have all, \
+             {only_damaged} with damage that takes none"
+        );
+        assert!(lost > if index { 5 } else { 100 } && only_damaged > if index { 5 } else { 50 });
+    };
+    std::thread::scope(|scope| {
+        for (close, index) in [(true, true), (true, false), (false, false)] {
+            scope.spawn(move || case(close, index));
+        }
+    });
+}
+
+/// An index knows the ids of what a lost segment had. One that is made again, here for a new rule, does not.
+#[test]
+fn a_new_rule_does_not_take_the_lost_statements_along() {
+    let (mut disk, _, _) = statements(true);
+    disk.0.remove("log-00000002");
+    let files = SimFiles::from_disk(disk, false);
+    let there = |version, lost| {
+        let (s, opening) = open_as(&files, version, settings()).unwrap();
+        assert_eq!((opening.statements_lost, opening.facts_lost), (lost, false));
+        let n = (0..40).filter(|n| s.statement(&id(100 + n)).unwrap().is_some()).count();
+        s.close().unwrap();
+        n
+    };
+    assert_eq!(there(1, false), 40);
+    let left = there(2, true);
+    assert!(left < 37 && there(2, true) == left && there(1, true) == left);
 }

@@ -242,6 +242,16 @@ pub struct Opening {
     /// was not flushed since. If the fact had an older value in the log, that one says it ([`log::Harm::LastWord`]). A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
+    /// **The log of signed statements lost records, and nobody knows which.** Then a statement, or a row, that is not found
+    /// may have been there; ask others for it. [`Opening::damage`] says where, at the open that finds it.
+    ///
+    /// While an index is kept it knows the ids of what was lost before its last flush, and reading one says "damaged": that
+    /// does not count. An index that is made again does not take them along. A damaged record whose head can be read does
+    /// not count either, for its id is known.
+    ///
+    /// It stays true at every later open: the store writes it down in a file `statements-lost`. Nothing takes it back
+    /// yet. What it cannot tell of is as with [`Opening::facts_lost`].
+    pub statements_lost: bool,
     /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that
     /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
     /// kept that names it, the file is known. What `facts_lost` cannot tell of, this does not find either.
@@ -349,7 +359,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // before the index is told of anything: once it covers a place, no open tells of damage there
         let covered = (b != nothing.1).then_some(b);
         let fits = found.index_fits && version == rule.version();
-        let mut news = lost::news(&log, &rule, covered, !fits)?;
+        let mut news = lost::news(&log, a, covered, !fits)?;
+        news.statements |= mended.iter().any(lost::hides_statements);
         news.lost |= mended.iter().any(lost::is_of_facts) || lost::were_dropped(&*files, (a, b, version))?;
         let mut names = vec![];
         if !fits || covered.is_none() {
@@ -371,7 +382,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             Some(it) => it,
             None => {
                 if fits && covered.is_some() {
-                    news = lost::news(&log, &rule, covered, true)?;
+                    news = lost::news(&log, a, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     opening.facts_lost |= write_down(&*files, &news)?;
                 }
@@ -399,6 +410,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if from == nothing && walked.something {
             (from, walked.since, opening.index_made_again) = (log.covers(), 0, true);
         }
+        opening.statements_lost = lost::is_said(&*files, lost::STATEMENTS)?;
         // the names are safe, or it is written down that they are lost
         lost::have_moved(&*files)?;
         opening.damage = walked.damage;
@@ -620,6 +632,9 @@ fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
     if news.indexed {
         lost::say(files, lost::INDEXED)?;
     }
+    if news.statements {
+        lost::say(files, lost::STATEMENTS)?;
+    }
     if news.lost {
         lost::say(files, lost::LOST)?;
     }
@@ -665,6 +680,9 @@ fn open_log<F: Files>(
     Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
             lost::say(&**files, lost::what_to_say(d))?;
+        }
+        if damage.iter().any(lost::hides_statements) {
+            lost::say(&**files, lost::STATEMENTS)?;
         }
         Ok(())
     })

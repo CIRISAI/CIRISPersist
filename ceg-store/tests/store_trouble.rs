@@ -649,6 +649,27 @@ mod no_sync {
         assert!(all_there(&s, &all));
     }
 
+    /// Only the word of the close says how far the log went, and the first of the two opens has it. What is cut off is gone.
+    #[test]
+    fn a_lost_end_is_told_of_for_good() {
+        let files = SimFiles::new();
+        let b = statement(&[2], &[4], 1, 1, b"text");
+        let (s, _) = open_best(&files).unwrap();
+        (0..5).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+        s.close().unwrap();
+        let at = open_best(&copy(&files)).unwrap().0.newest().unwrap().unwrap().at;
+        let mut disk = files.disk();
+        Arc::make_mut(disk.0.get_mut("log-00000001").unwrap()).truncate(at.offset as usize);
+        let files = SimFiles::from_disk(disk, false);
+        for close in [false, true, false] {
+            let (s, opening) = open_best(&files).unwrap();
+            assert!(opening.statements_lost && s.feed(0, 9).unwrap().len() == 4, "{opening:?}");
+            if close {
+                s.close().unwrap();
+            }
+        }
+    }
+
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
     /// deletes the new one and tells nobody, and the index has the places of the new one.
     #[test]
