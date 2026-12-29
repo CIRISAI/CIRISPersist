@@ -178,6 +178,11 @@
 //! that the log did this. **Zeros without it are damage** like anything else, for the log did not write them: a
 //! tidying stops there. It goes past a kind 8, and of one among the statements it keeps the head, so that an index
 //! made from the log later is told that something is missing there. Of one among the facts nothing stays.
+//! For among the facts it is written in two cases only: where a value was to go, and by a walk, which tells whoever
+//! makes an index that facts are lost. A program that does not know kind 8 yet tells of it as damage and leaves it.
+//!
+//! What a commit asks for beside itself is done once more if nothing says that it was done. An erasure only if
+//! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying.
 //!
 //! # What erasing leaves
 //!
@@ -441,7 +446,7 @@ impl<F: Files> Log<F> {
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
         let body = record::encode_targets(&[]);
-        for (number, row) in self.unsaid(self.statements.end())?.take() {
+        for (number, row) in self.unsaid(self.statements.end(), true)?.take() {
             self.statements.append(&[New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }])?;
         }
         Ok(())

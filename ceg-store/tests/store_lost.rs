@@ -567,7 +567,6 @@ fn a_fact_written_anew_is_no_loss() {
 /// The comparison leaves a damaged record as it is. If it wrote over it as an open does that tells of it, a tidying
 /// would take it afterwards for something that is needed no more, and drop a fact without a word.
 #[test]
-#[ignore = "fails until the comparison walks over the log without writing to it (`Anew::of`)"]
 fn a_comparison_leaves_the_damage_as_it_is() {
     let (disk, ..) = filled(settings(), true);
     let files = SimFiles::from_disk(disk, false);

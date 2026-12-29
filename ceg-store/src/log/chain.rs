@@ -687,10 +687,11 @@ impl<F: Files> Chain<F> {
             }
             Some(_) => Found::Other,
             None => {
-                // If a record or the end follows it is surely a record's place. If not, more is damaged here: it
-                // may be overwritten if nothing sound lies in it.
+                // If a record or the end follows it is surely a record's place, but in a segment that was tidied it may be
+                // that of another record by now. And if none follows, more is damaged here. So it may be overwritten if
+                // nothing sound lies in it.
                 let sure = end == last || end < last && self.head_at(&s, end, FIXED + 16 + record::MAX_KEY)?.is_some();
-                if sure || !moved && self.is_hole(&s, at.offset, end)? {
+                if (sure || !moved) && (sure && !moved || self.is_hole(&s, at.offset, end)?) {
                     Found::Unsound
                 } else {
                     Found::Other
