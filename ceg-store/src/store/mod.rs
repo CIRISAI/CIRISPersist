@@ -134,6 +134,10 @@ type LogFiles<F> = F;
 type LogFiles<F> = mistakes::MistakenFiles<F>;
 
 /// The index's file, as the design names it.
+/// What only a store writes that was used: that something was lost, or that names of facts are on their way. A first open that
+/// was cut short leaves none of these. It may leave the index and the notes of how far the logs go, so those say nothing by being
+/// there, only by what is in them; so does the word of a close (`distrust`). An empty one says nothing either: a file that was deleted may come back so.
+pub(crate) const NOTES: &[&str] = &[lost::LOST, lost::INDEXED, lost::STATEMENTS, lost::MOVING];
 const INDEX: &str = "index";
 /// Where the store ended when it was closed, on a disk that does not keep syncs.
 const CLOSED: &str = "closed";
@@ -770,7 +774,8 @@ fn distrust<F: Files>(
 ) -> Result<Vec<Damage>> {
     let closed = take_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
-    if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced {
+    let nothing_to_ask = files.open(INDEX, false)?.is_none() && closed.is_none();
+    if nothing_to_ask || files.durability() == Durability::Synced {
         return Ok(vec![]);
     }
     let (mut same, mut mended) = (false, vec![]);
