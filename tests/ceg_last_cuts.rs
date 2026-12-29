@@ -3,6 +3,8 @@
 //! of its own**: it goes on serving, so its doors must come to their end too.
 #![cfg(all(feature = "ceg-under-test", feature = "test-anchor"))]
 
+#[path = "common/cut_scene.rs"]
+mod cut_scene;
 #[path = "common/door_cuts.rs"]
 mod door_cuts;
 #[path = "common/erase_scene.rs"]
@@ -11,135 +13,19 @@ mod erase_scene;
 #[path = "common/file_scene.rs"]
 mod file_scene;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
 use ceg_store::sim::SimFiles;
-use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::federation::edition2::emit::{key_record_draft, sorted_map};
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
+use cut_scene::*;
 use door_cuts::*;
-use ed25519_dalek::SigningKey;
 use erase_scene::*;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const M: &str = "ceg::memory:";
-
 /// One test moves the clock of the process.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn row(statement: &[u8]) -> RowId {
-    RowId::of_statement(statement).expect("a row")
-}
-
-fn t(s: &str) -> Value {
-    Value::Text(s.to_owned())
-}
-
-/// The signer of [`person`] with this seed.
-fn signer(seed: u8) -> Arc<LocalSigner> {
-    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "kept-row").unwrap();
-    Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[seed; 32]),
-        format!("kept-row-{seed}"),
-        Some(Arc::new(mldsa)),
-        Some("kept-row".into()),
-    ))
-}
-
-/// A person's node, on which the keys of these seeds are this device's.
-fn node(seed: u8, own: &'static [u8]) -> Start {
-    Box::new(move |address| {
-        Box::pin(async move {
-            let engine = person(seed, &address).await.engine;
-            let mut keys = std::collections::BTreeSet::new();
-            for s in own {
-                keys.insert(signer(*s).federation_id().await);
-            }
-            engine.set_local_device_keys(keys).await.expect("the keys");
-            engine
-        })
-    })
-}
-
-/// A disk with a store that lost facts, and says so at each open.
-fn lost_disk() -> SimFiles {
-    let mut disk = SimFiles::new().disk();
-    let said = b"the log of facts has lost records\n".to_vec();
-    disk.0.insert("facts-lost".into(), Arc::new(said));
-    SimFiles::from_disk(disk, true).deletes_are_safe()
-}
-
-/// A store where all is well, and one that lost facts.
-fn both() -> [(&'static str, SimFiles); 2] {
-    [("", new_disk()), (", records lost", lost_disk())]
-}
-
-/// All statements a node holds, in the order in which they came.
-async fn held_by(e: &Engine) -> Vec<Vec<u8>> {
-    let dir = e.federation_directory();
-    let all = dir.edition2_statements_since(None, 1000).await;
-    all.expect("the feed")
-        .into_iter()
-        .map(|s| s.bytes)
-        .collect()
-}
-
-fn all_of(statements: &[Vec<u8>]) -> Door {
-    puts(&statements.iter().collect::<Vec<_>>())
-}
-
-fn short(said: &impl std::fmt::Debug) -> String {
-    format!("{said:?}").chars().take(160).collect()
-}
-
-/// The content keys of a node, made if it has none.
-async fn kem_of(e: &Engine) -> (Vec<u8>, Vec<u8>) {
-    let id = e.local_identity_aggregate(None, None).await.expect("keys");
-    let of = |s: Option<String>| BASE64.decode(s.expect("a key")).expect("base64");
-    (
-        of(id.content_x25519_pubkey_b64),
-        of(id.content_ml_kem_768_pubkey_b64),
-    )
-}
-
-/// A person's note to themselves with a hidden text: without it, and as it is presented.
-async fn note(p: &Person, text: &str, at: u64) -> (Vec<u8>, Vec<u8>) {
-    use ciris_persist::federation::edition2::emit::{draft_row, family_of_dimension};
-    use ciris_persist::federation::erasable;
-    let dim = "chat:message:v1";
-    let payload = sorted_map(vec![
-        (t("dimension"), t(dim)),
-        (t("author"), t(&p.pen.iss)),
-        (t("asserted_at"), Value::Uint(at)),
-        (t("cohort_scope"), t("self")),
-        (t("body"), Value::Map(vec![(t("note"), t(text))])),
-    ]);
-    let family = family_of_dimension(dim).expect("a family");
-    let (kid, iss) = (&p.pen.kid, &p.pen.iss);
-    let clear = draft_row(kid, iss, iss, "scores", &family, &payload).expect("a draft");
-    let blind = erasable::seal_draft(&clear, &["body.note"]).expect("sealed");
-    let bare = p.engine.sign_draft(&blind.draft).await.expect("signed");
-    let shown = erasable::with_disclosures(&bare, &blind.disclosures.disclosures);
-    (bare, shown.expect("presented"))
-}
-
-/// The rows that add `device` under `person`, its content keys stated: the person's record, the device's, and two voices.
-async fn added(
-    p: &Person,
-    device: &Person,
-    at: u64,
-    kem: Option<&(Vec<u8>, Vec<u8>)>,
-) -> Vec<Vec<u8>> {
-    let scratch = person(0xE0, M).await.engine;
-    puts(&[&p.record])(&scratch).await;
-    let kem = kem.map(|(x, k)| (&x[..], &k[..]));
-    add_device_with(&scratch, p, device, at, true, None, kem).await;
-    held_by(&scratch).await
-}
 
 /// A person's first device holds a note, and a second device is added: the note's key is wrapped for it, and it is told so.
 #[tokio::test]
@@ -969,33 +855,10 @@ async fn the_open_that_finds_the_loss() {
     assert!(lost > 2, "{lost}");
 }
 
-/// The same node, whose host has not said yet which keys are this device's: no sweep runs at its start.
-fn bare_node(seed: u8) -> Start {
-    Box::new(move |address| Box::pin(async move { person(seed, &address).await.engine }))
-}
-
 /// How many things of these kinds a node holds.
 fn everything_of(e: &Engine, kinds: &[&str]) -> usize {
     let all = everything(e);
     all.iter().filter(|l| kinds.contains(&&*kind(l))).count()
-}
-
-/// Statements put below the door of the engine: they are held, and nothing that follows an admission is done. It is what a cut
-/// right behind the first write leaves.
-fn held_only(statements: &[Vec<u8>]) -> Door {
-    let statements = statements.to_vec();
-    Box::new(move |e| {
-        let statements = statements.clone();
-        Box::pin(async move {
-            use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
-            let dir = e.federation_directory();
-            for st in &statements {
-                let put = put_statement(dir.as_ref(), st, None, INGEST_TIER).await;
-                put.expect("held");
-            }
-            String::new()
-        })
-    })
 }
 
 /// Bytes that come in steps, by the door for a transport: a whole file, and a chunk that the file has at two places.
