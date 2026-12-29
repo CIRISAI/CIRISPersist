@@ -971,3 +971,31 @@ async fn under_another_master_the_records_are_found() {
     assert_eq!(keys_in(&new, &[spaces::AGENT_NOTES]).await, 3);
     assert_eq!(new.news().damaged[0].kind, "AGENT_NOTES");
 }
+
+/// How long the renaming takes, and how much is written. Run by hand: `--run-ignored only`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measurement"]
+async fn how_long_a_large_graph_takes() {
+    let folder = tempfile::tempdir().unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    keep_master(&new, [1; 32]).await;
+    let n = 100_000;
+    let put = new.statements::<_, crate::graph::Error, _>("a test", move |s| {
+        let _alone = s.lock();
+        super::super::graph::many_nodes(s.store, &[1; 32], n)?;
+        Ok(())
+    });
+    put.await.unwrap();
+    let size = || -> u64 {
+        let files = std::fs::read_dir(folder.path()).unwrap();
+        files.map(|f| f.unwrap().metadata().unwrap().len()).sum()
+    };
+    let (before, at) = (size(), crate::host::clock::current().monotonic());
+    let (graph, _) = rename(&new, [2; 32]).await;
+    println!(
+        "{graph} renamed in {:?}; files {before} -> {}",
+        crate::host::clock::current().monotonic() - at,
+        size()
+    );
+    assert_eq!(graph, n + n / 10);
+}

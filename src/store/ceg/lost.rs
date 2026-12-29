@@ -261,6 +261,11 @@ pub enum Signal {
         /// Which key.
         what: &'static str,
     },
+    /// A work over the whole store was not brought to its end ([`Unfinished`]). Its name can be the door that ends it.
+    Unfinished {
+        /// Which.
+        work: &'static str,
+    },
     /// The host ordered a new key, now or before this open ([`NewKey`]).
     NewKey {
         /// Which key.
@@ -705,6 +710,7 @@ impl Absence {
             met.unfinished.remove(work);
         } else {
             met.unfinished.insert(work, (left, first));
+            met.send(Signal::Unfinished { work });
         }
     }
 

@@ -189,7 +189,7 @@ pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
     const AT_ONCE: usize = 256;
     let (keyed, mut renamed) = (Keyed(*master), 0);
     for some in under(store, spaces::GRAPH_NODES, &[])?.chunks(AT_ONCE) {
-        let mut batch = Batch::default();
+        let (mut batch, before_it) = (Batch::default(), renamed);
         for old in some {
             let node = before(get::<Node>(store, spaces::GRAPH_NODES, old))?;
             let Some(node) = node else { continue };
@@ -200,14 +200,16 @@ pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
                 renamed += 1;
             }
         }
-        batch.write(store)?;
+        if renamed > before_it {
+            batch.write(store)?;
+        }
     }
     let mut ends: BTreeMap<Sha, Vec<Vec<u8>>> = BTreeMap::new();
     for end in under(store, spaces::GRAPH_EDGES_AT, &[])? {
         ends.entry(sha_at(&end, 32)?).or_default().push(end);
     }
     for some in under(store, spaces::GRAPH_EDGES, &[])?.chunks(AT_ONCE) {
-        let mut batch = Batch::default();
+        let (mut batch, before_it) = (Batch::default(), renamed);
         for old in some {
             let edge = before(get::<Edge>(store, spaces::GRAPH_EDGES, old))?;
             let Some(edge) = edge else { continue };
@@ -224,9 +226,57 @@ pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
                 renamed += 1;
             }
         }
-        batch.write(store)?;
+        if renamed > before_it {
+            batch.write(store)?;
+        }
     }
     Ok(renamed)
+}
+
+/// For a measurement: `n` nodes with 300 bytes of words each, and an edge for every tenth.
+#[cfg(test)]
+pub(super) fn many_nodes(store: &CegStore, master: &[u8; 32], n: usize) -> Kept<()> {
+    let keyed = Keyed(*master);
+    let name = |i: usize| format!("user/{i}");
+    for from in (0..n).step_by(1_000) {
+        let mut batch = Batch::default();
+        for i in from..(from + 1_000).min(n) {
+            let node = Node {
+                id: name(i),
+                scope: "LOCAL".into(),
+                kind: "user".into(),
+                attributes: format!("{{\"words\":\"{}\"}}", "w".repeat(300)),
+                version: 1,
+                by: "test".into(),
+                updated: String::new(),
+                created: String::new(),
+                signature: None,
+                signer: None,
+                verified: false,
+            };
+            let at = keyed.node(&node.scope, &node.id);
+            batch.put(spaces::GRAPH_NODES, at.to_vec(), encode(&node)?);
+            if i % 10 == 0 {
+                let edge = Edge {
+                    id: format!("edge/{i}"),
+                    from: name(i),
+                    to: name(i + 1),
+                    scope: "LOCAL".into(),
+                    relationship: "KNOWS".into(),
+                    weight: None,
+                    attributes: "{}".into(),
+                    created: String::new(),
+                };
+                for end in keyed.ends(&edge) {
+                    batch.put(spaces::GRAPH_EDGES_AT, end, vec![]);
+                }
+                let at = keyed.edge(&edge.id).to_vec();
+                batch.put(spaces::GRAPH_EDGES, at, encode(&edge)?);
+            }
+        }
+        batch.write(store)?;
+    }
+    Ok(())
 }
 
 impl CegBackend {

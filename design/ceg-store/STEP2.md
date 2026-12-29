@@ -187,13 +187,14 @@ the content master, which seals private words and files here, and the pair that 
   loss nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
 - **The old master comes back after new keys were ordered.** The new one still counts. The content keys that the old one wrapped are wrapped anew under
   the new one (`wrap_anew_from_old_masters`), so the old words open again and no reader has to know of two masters. Cost: every wrapped key is
-  read once, and one of the old master's is written once; 512 at a time under the lock. A cut leaves some of them for the next call.
+  read once, and one of the old master's is written once; 512 at a time under the lock. A cut leaves some of them for the next call, and every open says how many are left: `News::unfinished`, by the
+  name of the door that ends it. An open counts them by reading every wrapped key, until a call came to its end and noted it.
 - **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open, and
   `Engine::wrap_anew_from_old_masters()` does the same for it.
 - **What does not come back with it:** what peers wrapped for the old pair and send now (the readers take one pair, in `src/ask`).
 - **The graph and the agent's records are found by names with the master in them.** So when a master is ordered or put back, each gets its name under that one,
   before the master is kept, and a cut is mended by the next call of either door (AGENT.md, section 15). What an agent forgot is not known by its name until the
-  row that says so opens again: `News::unfinished` says how many, until the next open.
+  row that says so opens again: it is counted as an answer of `agent_record_versions`, and `agent_graph_sync(true)` mends it.
 - **The hardware's master:** its record says only that it is the hardware's, and the same key is derived again. Where the pair opens under it the record is
   written anew and told as mended; nobody has to decide that, for no key changes. No seed is made for it. Run with a stand-in for the hardware's
   key, not with hardware. Where the pair is missing too, nothing proves that it is the same key, and the host is asked.
@@ -231,6 +232,7 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | message | when |
 |---|---|
 | `LogLost { log }` | a whole log was lost and is begun anew |
+| `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
 | `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
