@@ -122,7 +122,11 @@ async fn what_is_put_and_what_goes(address: &str, node: Engine) {
     for n in 0..CHATS {
         let text = hex::encode(noise(100 + n, TEXT / 2));
         let chat = chat_as(&author, &author.pen, &founded, &head, &text).await;
+        let last = space(&node).await.total_bytes;
         node.put_edition2_statement(&chat, None).await.unwrap();
+        let grew = space(&node).await.total_bytes.saturating_sub(last);
+        // a put that has returned is in the number, and nothing has to be called before
+        assert!(!new_store || grew >= chat.len() as u64, "row {n}: {grew}");
         put += chat.len() as u64;
     }
     let chats = space(&node).await;

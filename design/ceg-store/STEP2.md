@@ -785,6 +785,9 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 ## The commands
 
+Before a commit is named, clippy with `-D warnings` runs over the library and all tests in three sets of features: with `ceg
+ceg-under-test`, with `ceg` alone, and without `ceg`. The middle one found tests that did not build, on 2026-12-28.
+
 ```
 # the backend as it is, with the notes
 CIRIS_CEG_NOT_YET=/tmp/notes cargo nextest run --no-fail-fast --status-level all \

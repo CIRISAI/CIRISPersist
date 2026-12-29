@@ -452,7 +452,7 @@ is in `src/store/ceg/footprint.rs`.
 - **How soon a put shows.** When it returns: the log or the piece is written before. A piece that is under way counts with what is written
   of it. Nothing waits for a sync or for a flush of the index.
 - **The index grows in steps** (ran, 200,000 facts put by thousands): mostly by some 100 KB, and now and then by a third or more of itself at once: 2.4 to
-  4.5 MB, 5.1 to 8.5, 10.5 to 17, 20.9 to 33.6, and hardly at all from 35.7 MB on until the end. So a host that holds the growth
+  4.5 MB, 5.1 to 8.5, 10.5 to 17, 20.9 to 33.6, and hardly at all from 35.7 MB on until the end. A step can come at any put, not only at a flush. So a host that holds the growth
   against what it put sees at least the bytes it put, and sometimes one step more. It should compare over many rows and not over one.
 - **What it costs** (ran, a build that is not optimised): the first call after an open asks for the length of every piece's file, 0.12 s for
   100,000 pieces with the system's cache warm. Every later call asks for the few files beside them, 0.05 to 0.09 ms with 70 of them. That is

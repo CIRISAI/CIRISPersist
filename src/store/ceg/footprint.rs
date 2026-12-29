@@ -17,7 +17,7 @@ use crate::maintenance::{Error, StoreFootprint};
 const PIECES: &str = "bytes";
 
 /// How long the files of the pieces are together, for each of their folders.
-pub(super) struct PieceBytes {
+pub(crate) struct PieceBytes {
     folder: PathBuf,
     parts: Vec<Mutex<Part>>,
 }
@@ -137,7 +137,9 @@ impl CegBackend {
     ///
     /// A store "in memory" is a folder among the system's temporary files, and says what that takes. SQLite says 0 there.
     pub(super) async fn footprint(&self) -> Result<StoreFootprint, Error> {
-        let pieces = self.open.pieces.clone();
+        let Some(pieces) = self.open.pieces.clone() else {
+            return Ok(StoreFootprint::default()); // a simulated disk, in a test
+        };
         self.store("store_space", move |_| {
             let own = lengths(&pieces.folder).map_err(ceg_store::Error::from)?;
             let bytes = pieces.all().map_err(ceg_store::Error::from)?;
@@ -170,7 +172,7 @@ mod tests {
             old.write_at(&[1; 5000], 0).unwrap();
             drop(old);
             let files = HostFiles::new(folder.path(), Durability::BestEffort).unwrap();
-            let pieces = files.pieces();
+            let pieces = files.pieces().unwrap();
             if asked_before {
                 assert_eq!(pieces.all().unwrap(), 5000);
             }
@@ -217,7 +219,7 @@ mod tests {
         // a change that has begun before and ends after it
         let layer = files();
         let file = layer.open("bytes/00/slow", true).unwrap().unwrap();
-        let pieces = layer.pieces();
+        let pieces = layer.pieces().unwrap();
         let changing = pieces.changing("bytes/00/slow");
         assert_eq!(pieces.all().unwrap(), 0);
         std::fs::write(folder.path().join("bytes/00/slow"), [1; 700]).unwrap();
@@ -231,7 +233,7 @@ mod tests {
         }
         for round in 0..150u64 {
             let layer = files();
-            let pieces = layer.pieces();
+            let pieces = layer.pieces().unwrap();
             std::thread::scope(|s| {
                 s.spawn(|| pieces.all().unwrap());
                 s.spawn(|| {
@@ -293,7 +295,7 @@ mod tests {
     #[ignore = "a measurement"]
     async fn how_the_index_grows() {
         let ceg = CegBackend::open_in_memory().await.unwrap();
-        let index = ceg.open.pieces.folder.join("index");
+        let index = ceg.open.path.join("index");
         let mut last = length(&index);
         for n in 0..200u32 {
             let puts = ceg.store("test", move |store| {
