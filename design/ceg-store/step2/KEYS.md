@@ -489,3 +489,11 @@ will do; damage without a name not counted; the host not told; a genesis that ca
    it is. A lasting note in the store ends it, and is asked for.
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
    has something behind its genesis.
+   **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls
+   `register_self_federation_key`, or once? I cannot see a host's code from here. By the lists of v62 in `FSD/archive/v62_release/HOST_SURFACE_KEPT.md`, Edge calls the door
+   when a peer hands it a bundle, and the Server did not call it. **So once, as far as can be read.** Then this limit means that the built-in root can be in force where the host believes its own
+   is. A host with a root of its own should look at `genesis_in_force` at each start.
+
+**How a store comes to have another root only** (read). `Engine::with_signer` and its like put the built-in genesis at the first start of a store, before a host can put another. So another root alone
+comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
+`with_signer_pre_genesis` puts nothing, and so it does not ask the rule either: with a damaged genesis it opens without a root, and `opened_without_root` does **not** say so yet.

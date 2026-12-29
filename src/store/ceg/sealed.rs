@@ -83,21 +83,15 @@ fn made_here(store: &CegStore, space: Space) -> ceg_store::Result<Vec<Vec<u8>>> 
     under(store, space, ONLY)
 }
 
-/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last. Where the clock went
-/// back, right behind the last one there is.
-fn key_for_a_new_one(
-    store: &CegStore,
-    absence: &Absence,
-    space: Space,
-    now: DateTime<Utc>,
-) -> ceg_store::Result<Vec<u8>> {
+/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last.
+///
+/// If the clock went back between two losses, the older counts as the newest **if it is restored**. A master is made only
+/// where none is seen, and of the pairs the one that opens is taken, so nothing else depends on the order.
+fn key_for_a_new_one(absence: &Absence, now: DateTime<Utc>) -> Vec<u8> {
     if absence.sure() {
-        return Ok(ONLY.to_vec());
+        return ONLY.to_vec();
     }
-    let last = made_here(store, space)?.pop();
-    let last = last.and_then(|k| Some(i64::from_be_bytes(k[ONLY.len()..].try_into().ok()?)));
-    let at = last.map_or(now.timestamp_millis(), |last| now.timestamp_millis().max(last + 1));
-    Ok(key(&[ONLY, &at.to_be_bytes()]))
+    key(&[ONLY, &now.timestamp_millis().to_be_bytes()])
 }
 
 /// Tell the host of the keys that were made for lost ones, before anybody has the store.
@@ -251,7 +245,7 @@ impl CegBackend {
                 if let Some(held) = pair_of(store, &absence, &key)? {
                     return Ok(held);
                 }
-                let at = key_for_a_new_one(store, &absence, spaces::CONTENT_KEM, now)?;
+                let at = key_for_a_new_one(&absence, now);
                 let mut batch = Batch::default();
                 batch.put(spaces::CONTENT_KEM, at, encode(&fresh)?);
                 batch.write(store)?;
@@ -996,7 +990,7 @@ impl CegBackend {
                 let value = Zeroizing::new(encode(&row)?);
                 store.change(&[ceg_store::log::Change {
                     space: spaces::CONTENT_MASTER,
-                    key: &key_for_a_new_one(store, &absence, spaces::CONTENT_MASTER, now)?,
+                    key: &key_for_a_new_one(&absence, now),
                     value: Some(&value),
                 }])?;
                 if !absence.sure() {

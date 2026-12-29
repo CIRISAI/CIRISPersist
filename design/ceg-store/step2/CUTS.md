@@ -60,11 +60,12 @@ store takes Windows to be.
 | statements and receipts | 4 | 85 | 688 | 4,957 | 19 |
 | what is sealed, and the cache | 8 | 133 | 1,072 | 7,034 | 142 |
 
-These calls make more than one write under the lock. The list was made by reading; `watch()` of "rows" showed no other so far.
+These calls make more than one write under the lock. The list was made by reading, and checked against a run of the whole suite (`WATCHED.md`, part "rows"), which had one more: the second line.
 
 | what | its writes | what a cut leaves |
 |---|---|---|
 | `put_edition2_genesis` | each voice that goes, the put, the merged receipts | see below |
+| `put_edition2_statement`, behind a drop that stopped after its erasure in the same process | the old receipts out, the put | a power cut meets it only behind a panic, for an open takes such receipts away. The part "rows" tests it with panics (`another_write_meets_a_drop_that_was_cut`) |
 | `drop_erased_row`, `purge_drop_tombstoned_row` | the stub and the fold record, the erasure, the receipts | the stub beside a row that is held; the same call ends it (ERASE.md, section 3). The receipts go at the open |
 | `drop_held_row` | the note, the erasure, the fold record and the note out | the open does the rest (ERASE.md, section 5): before or after, and nothing between |
 | `store_planned_blob`, `store_planned_dag`, `store_planned_chunk_batch` | each piece, the facts | before: the open removes the pieces |
@@ -170,7 +171,7 @@ for an agent a sync, and for a node that is forgotten the sweep and a sync (`AGE
 **1. A node's own key: mended.** `register_self_federation_key` puts the key's record, then the read model. After a cut between them the door found the record held,
 answered "registered" and wrote nothing, and `lookup_public_key` did not know the node's own key from then on. SQLite did the same (run, with a trigger). Now the door
 looks the key up where it finds the record held, and writes the read model if it is not there. A host calls the door at each start, so the next start ends it.
-The change is in `src/engine.rs` and counts for every store; `tests/own_key_cut.rs` and the door's cut here are its proof, and both failed without it.
+The change is in `src/engine.rs` and counts for every store; `tests/own_key_cut.rs` and the door's cut here are its proof, and both showed the fault without it. Postgres takes the same path; it was not run there.
 
 **2. A trace's bytes.** The batch door stores the bytes, puts the statement, then notes under which row the bytes came. After a cut before the note the same
 batch finds the bytes held, so it takes them for somebody else's and notes nothing. `own_content` says that "nothing but words is anybody's

@@ -167,6 +167,13 @@ async fn damage_the_genesis(folder: &Path, nameless: bool) {
 /// What a host is told: the damaged bundles, by the beginning of their ids, and whether there is damage without a name.
 fn told(engine: &Engine) -> Option<(Vec<String>, bool)> {
     let news = engine.store_news().expect("this backend has news");
+    let mut signals = engine.store_signals().expect("and signals");
+    let signals: Vec<_> = std::iter::from_fn(|| signals.try_recv().ok()).collect();
+    assert_eq!(
+        signals.contains(&ciris_persist::store::ceg::Signal::OpenedWithoutRoot),
+        news.opened_without_root.is_some(),
+        "a host that listens is told: {signals:?}"
+    );
     let left = news.opened_without_root?;
     let named = left.damaged_bundles.iter().map(|b| hex::encode(&b[..4]));
     Some((named.collect(), left.damaged_without_name))

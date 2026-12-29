@@ -156,7 +156,8 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "archive_audit_range", "delete_traces_for_agent_id_hash", "delete_traces_older_than", "evict_fountain_content_hard_delete",
         "evict_fountain_content_hard_delete_federation_directory", "evict_fountain_content_to_tier",
         "evict_fountain_content_to_tier_federation_directory", "insert_trace_events_batch", "insert_trace_llm_calls_batch",
-        "list_attestations", "list_canonical_withdrawals", "list_settled_edition2_roster_proposals",
+        "list_attestations", "list_canonical_withdrawals", "list_identity_occurrences_by_occurrence_key",
+        "list_settled_edition2_roster_proposals",
         "list_signed_transport_destinations_for", "list_signed_transport_destinations_since", "lookup_audit_archive",
         "put_signed_transport_destination", "record_entry",
     ]),
@@ -164,15 +165,15 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "prune_announced_peers_not_seen_since", "prune_transport_destinations_not_seen_since",
     ]),
     ("it counts what there is on the disk", &[
-        "footprint", "storage_summary", "storage_summary_with_table_bytes", "store_space", "summary",
+        "storage_summary", "storage_summary_with_table_bytes", "store_space",
     ]),
     ("it looks for what was lost", &["purges_to_look_at"]),
     ("it writes, and what it calls takes the lock", &[
         "purge_put_execution", "put_transport_destination", "record_hard_case", "store_planned_blob", "store_planned_dag",
     ]),
     ("it is the way to the store, or a help for tests", &[
-        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck",
-        "seed_content_master", "statements", "store",
+        "content_master_kind_if_there", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "store",
     ]),
     ("NOT SORTED YET, for the part \"blobs\"", &[
         "blob_associations", "blob_first_seen_ms", "blob_head", "blob_provenance", "dag_chunks_of_manifest", "dag_streams_naming",
@@ -715,7 +716,12 @@ mod tests {
         }
         let listed = SAYS_NOTHING.iter().flat_map(|(_, names)| *names);
         let listed: BTreeSet<String> = listed.map(|n| (*n).to_owned()).collect();
-        assert_eq!(quiet, listed);
+        let (new, gone) = (quiet.difference(&listed), listed.difference(&quiet));
+        let (new, gone): (Vec<_>, Vec<_>) = (new.collect(), gone.collect());
+        assert!(
+            new.is_empty() && gone.is_empty(),
+            "say it or give a reason: {new:?}; no such quiet read: {gone:?}"
+        );
         assert!(READS.iter().all(|(read, ..)| !listed.contains(*read)));
     }
 
