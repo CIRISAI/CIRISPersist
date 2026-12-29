@@ -258,7 +258,10 @@ fn an_index_that_breaks_off_is_made_again_by_the_next_call() {
             Does::Panics => Broke::Panicked,
             _ => Broke::Damaged { file: "index".into(), at: 9 },
         };
-        assert_eq!(s.index_news(), [IndexNews { why, made_again: Some(true), before: 5, facts_lost: false }]);
+        assert_eq!(
+            s.index_news(),
+            [IndexNews { why, made_again: Some(true), before: 5, facts_lost: false, statements_lost: false }]
+        );
         s.put(&[put(5, 5, b"\0\0\0\0")]).unwrap();
         assert!(s.check().unwrap().found_nothing() && s.feed(0, 9).unwrap().len() == 5);
     }

@@ -182,8 +182,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         })
     }
 
-    /// The text of what a list gave. It may have been erased or moved since. Without an index (`Error::IndexBroken`) it is read
-    /// from the place that `held` says: what was moved since is "damaged" then.
+    /// The text of what a list gave. It may have been erased or moved since. Without an index it is read
+    /// from the place that `held` says. If it cannot be read there this gives `Error::IndexBroken`, for nobody can say then
+    /// whether it is damaged or was only moved.
     pub fn read(&self, held: &Held) -> Result<Voice> {
         let read = self.together(|during| {
             let now = self.list(1, |i, f| i.feed(held.number.saturating_sub(1), f))?;
@@ -195,7 +196,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         match read {
             Err(Error::IndexBroken) => {
                 let _kept_out = self.no_changes();
-                self.voice(During::Nothing, *held)?.ok_or(Error::Stopped)
+                match self.voice(During::Nothing, *held)?.ok_or(Error::Stopped)? {
+                    Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),
+                    voice => Ok(voice),
+                }
             }
             read => read,
         }
