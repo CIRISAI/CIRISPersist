@@ -3,8 +3,8 @@ A kept seat reading ends by the questions it asked, not by any seat row (#1389, 
 **For the reviewer, first**
 
 - *What changes for a node:* a row that comes makes it work out again only the rooms and people that row can matter to. Before, one such row made it work out every room again. The answers are the same.
-- *What could go wrong:* if a reading forgets to note a question, a kept answer about who sits in a room could be out of date. So the tests make every kept reading again and compare it, and SQLite marks a read that says nothing of what it asks.
-- *Tested:* on SQLite, scenes, random worlds and planted mistakes; the whole suite, with Postgres in its legs. *Only read:* that the readings note every question on Postgres, which has no such mark.
+- *What could go wrong:* if a reading forgets to note a question, a kept answer about who sits in a room could be out of date. So the tests make every kept reading again and compare it, and SQLite marks a read that says nothing of what it asks. A reading that read a fact beside the rows (a blob, a tombstone, a stream's list) is not kept, for no change tells of such a fact.
+- *Tested:* on SQLite, scenes, random worlds and planted mistakes; the whole suite, with Postgres in its legs. *Only read:* that the readings note every question on Postgres, which has no such mark, and which facts they can reach there.
 - *The limits:* a change that cannot be told of still ends every reading. A node with many such changes gains little; three new counters show how many.
 
 This pull request stands on #1407 (step 5a) and shows part A alone. When #1407 is merged, its base becomes `main`, `main` is merged in, and the suite and the planted mistakes run once more.
@@ -15,6 +15,7 @@ This pull request stands on #1407 (step 5a) and shows part A alone. When #1407 i
 
 - A change that cannot be told of still ends every reading: an erased row, a signed object, more than 256 rows at once, more than 8,192 rows behind the changed ones. Three new counters say how often and why: `seat_ends_gone`, `seat_ends_many`, `seat_ends_far`.
 - SQLite notes what is asked at its one door for reads. A read there that does not say what it asks makes the reading good for one state only. A forgotten question costs a reading, not a wrong answer. Postgres has no such door; there the list of questions was checked by reading.
+- A reading that read a fact beside the rows is not kept. One fact is excepted, the stub that is kept of an erased row: it is written only of a row that goes, in the same transaction, and never deleted, and a row that goes ends every reading. *Tested on SQLite* by a count over the `test-anchor` suite (each reading that came to be kept, with the facts it had read, written down by a build that only counts; `cargo nextest run --all-targets` with that leg's features): of 37,384 readings to be kept, 1,866 had read a fact, and it was the stub in every one. *Read for Postgres*, in the call graph: a kept reading reaches the stub, and the tombstone through one function that says itself that the reading is not to be kept. The graph can miss a call through a macro.
 - A fault from before this change is mended: `purge_drop_tombstoned_row` wrote a stub also for a row that was not held, and no count of changes moved. A stub is written now only of a row that goes.
 
 **What it buys**
@@ -29,28 +30,19 @@ The time a door saves by this was not measured.
 
 - `FederationDirectory` has a new method, `edition2_rows_behind(ids, most)`. It has a default, so a store of one's own still builds. The default reads step by step; SQLite and Postgres ask it in one query.
 - `Counters` has three new public fields. Code that writes the struct out in full needs them.
+- A store of one's own must write a stub only of a row that goes, in the same transaction, and never delete one. The kept readings rest on it.
 - No new table and no migration.
 - A room with a landed removal by one key is still read again after every row, as before.
 
 **What was run**
 
-The whole suite, on tree `82718f84` (commit 03fd349b). Linux only. The head of this branch (9bbd4f39, tree `7415e232`) is that and one more test in `tests/kept_reading_scenes.rs`; on it fmt, both clippy runs, the tests of that file and the planted mistakes were run again. Each leg had a new Postgres database (#1405), and `core` and `rest` ran whole, not in parts as in the CI.
+The whole suite, on the head of this branch (7a8ab2f3, tree `dc2a40f9`). Linux only. Each leg had a new Postgres database (#1405), and `core` and `rest` ran whole, not in parts as in the CI.
 
 | leg | passed | skipped |
 |---|---|---|
-| fmt, clippy as shipped, clippy with all features | yes | |
-| test-anchor | 2,599 | 18 |
-| test-anchor-pg | 412 | 0 |
-| core | 3,457 | 22 |
-| rest | 3,992 | 22 |
-| benches | 72 | 0 |
-| fixtures | 9 | 0 |
-| secrets | 3,507 | 22 |
-| cirisaudit | 3,494 | 22 |
-| cirisgraph | 3,554 | 22 |
-| telemetry | 3,588 | 22 |
+@@TABLE@@
 
-**Planted mistakes.** 16 mistakes were written into the source, one at a time, and each makes a test fail: `all`, `ids`, `keys`, `targets`, `rooms`, `groups`, `about`, `families`, `over`, `behind`, `wide`, `put`, `stub`, `bound`, `sql`, `door`. All tests pass with none. In the run of all 16 on this tree, 15 were found and `put` was not: in the random worlds it shows only when a reader and the writer meet. The library has a test of it that does not depend on that (`a_reading_begun_before_a_change_is_not_taken_in_after_it`), which the script had not run. Run with it on the same tree, `put` is found by both. One of them, `wide` (the question "every row over this one", of which no change is told, is passed over), was found by no test at first. The new test is for it: a row that comes late joins an old message of a removed key to the removal, and the key is back.
+**Planted mistakes.** 17 mistakes were written into the source, one at a time: `all`, `ids`, `keys`, `targets`, `rooms`, `groups`, `about`, `families`, `over`, `behind`, `wide`, `put`, `stub`, `bound`, `sql`, `door`, `fact`. @@LINE@@ Each is found by a test of its own that does not depend on timing; none by the random worlds alone. One test is a race, `a_reading_begun_before_a_change_is_not_kept_after_it`: it finds `put` only when a reader and the writer meet, and the library's own test finds it always. `fact` (a reading that read a fact is kept) is found by the library's own test. `wide` (the question "every row over this one", of which no change is told, is passed over) was found by no test at first; `a_row_between_brings_a_removed_key_back` was written for it.
 
 **Not run:** macOS, Windows, iOS, the wheels.
 
