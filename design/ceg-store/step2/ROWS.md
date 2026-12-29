@@ -852,3 +852,24 @@ They are told all the same. A gate that reads one more kind in a scene that is n
 
 **Planted, each found:** each of the 14 lines left out; a change that is not told, at once and later; and seven more in `plants_rows.py`. By hand: a space without a line, where the
 build stops; and each line that the gates need set to "no gate reads it", 12 of 12 found by the test of the gates.
+
+## 19. The first open after the rule changed
+
+When `CegRule::version` is another, the open makes the index again from the log before anybody has the store. **Measured** on 2026-12-29, release build without link-time
+optimisation, 4 processors, a virtual disk; statements of 3,917 bytes made from ten signed ones, each with three keys, one key in order of row and one name; `CegBackend::open` in
+a process of its own. How: `index_again_measure.rs.txt`.
+
+| | 17,000 statements | 1,000,000 |
+|---|---|---|
+| the same rule | 4 ms, cold 13 ms | 3 ms, cold 20 ms |
+| **another rule** | **0.6 to 0.7 s**, cold 0.7 s | **84 to 95 s**, cold 87 s |
+| another rule that gives two keys more | 0.7 s | 90 to 92 s |
+| most memory of the process | 34 MB | 45 MB |
+| the index's file; with the two keys | 17.9 MB, the same | 1,095 MB; 1,142 MB |
+
+- Reading a statement by the rule takes 12 to 14 us, so about 13 s of the 87. The rest is the log's and the index's.
+- **Killed after 30 s, the next open goes on** and does not begin again: 72 s more, then 4 ms. A power cut at this place was not run here.
+- Two keys more cost little of it. What costs is that the index is made again at all.
+- **It happens today with every release that moves `PROOF_RULES`**, for that text is in the version: from 63.4.0 to 63.9.0 it moved twice (26.1.0, 27.0.0, 27.4.0). It is there because
+  a family and an address are read by tables of CIRISVerify. Most releases may leave these as they are; that was not looked into.
+- Not measured: a phone, a slow disk, a store with facts and blobs.
