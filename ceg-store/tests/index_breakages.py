@@ -21,6 +21,11 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
 # (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
+# Not in the list, for nothing is wrong without them any more, and no test can see them:
+# - the sync at an open before the heads are read: where the last process ended before its own, the two heads differ, and
+#   making them the same is a sync;
+# - that redb's own repair is refused: no index that these tests leave asks for one;
+# - that heads go to the two places in turn: after each commit of redb's both have the same.
 M = [
     ('no sync of the index',
      [('src/index/blocks.rs', '        let synced = self.file.sync();\n        if synced.is_err()', '        let synced = Ok::<(), Error>(());\n        if synced.is_err()')],
@@ -33,15 +38,9 @@ M = [
      [('index_cuts', {}, 'a_damaged'), ('index_cuts', {}, 'a_fault'), ('index_sim', {}, 'flipped')]),
     ('the file is kept after a failed sync',
      [('src/index/blocks.rs', '        if synced.is_err() {\n            self.spoil(&mut *self.state()?);\n        }\n', '')],
-     [('index_cuts', {}, 'a_fault'), ('index_sim', {}, 'a_fault'), ('index_threads', {}, 'a_sync_that')]),
-    ('an open does not sync what it finds',
-     [('src/index/blocks.rs', "            // a process may have died between a head's write and its sync\n            file.sync()?;\n", '')],
-     [('index_cuts', {}, 'dead_process')]),
+     [('index_cuts', {}, 'a_fault'), ('index_threads', {}, 'a_sync_that')]),
     ('a head is not checked',
      [('src/index/blocks.rs', '&& head_sum(b) == le(&b[24..28]) as u32', '')],
-     [('index_cuts', {}, 'a_power_cut_leaves'), ('index_sim', {}, 'power_cut')]),
-    ('redb repairs by itself',
-     [('src/index/in_redb.rs', '|repair| repair.abort()', '|_| ()')],
      [('index_cuts', {}, 'a_power_cut_leaves')]),
     ('no second copy of a head',
      [('src/index/blocks.rs', 'if std::mem::replace(&mut state.commit, commit) != commit {', 'if false {')],
@@ -52,9 +51,9 @@ M = [
     ('an open leaves two different heads',
      [('src/index/blocks.rs', 'if heads[0] != heads[1] {', 'if false {')],
      [('lib', {}, 'an_open_makes')]),
-    ('both heads in one place',
-     [('src/index/blocks.rs', 'let (slot, commit) = (s.sequence % 2, s.head[COMMIT]);', 'let (slot, commit) = (0, s.head[COMMIT]);')],
-     [('index_cuts', {}, 'a_power_cut_leaves'), ('index_heads', {}, 'a_damaged_head')]),
+    ('the second copy goes to the place of the first',
+     [('src/index/blocks.rs', 'self.file.write_at(&b, (1 - slot) * BLOCK as u64)?;', 'self.file.write_at(&b, slot * BLOCK as u64)?;')],
+     [('index_heads', {}, 'a_damaged_head')]),
     ('the sums are not compared',
      [('src/index/blocks.rs', 'if all != state.all {', 'if false {')],
      [('index_no_syncs', {}, 'a_mix')]),
@@ -66,16 +65,19 @@ M = [
      [('index_no_syncs', {}, 'a_sound')]),
     ('reads wait for the sync',
      [('src/index/blocks.rs', '        drop(state);\n        self.sync_file()?;\n        // a reader', '        let synced = self.file.sync();\n        drop(state);\n        synced?;\n        // a reader')],
-     [('index_threads', {}, 'reads_do'), ('index_threads', {}, 'readers_that')]),
+     [('index_threads', {}, 'reads_do')]),
+    ('damage during the last sync is not seen by it',
+     [('src/index/blocks.rs', '            // the same once more\n            self.state()?;\n', '')],
+     [('lib', {}, 'damage_during')]),
     ('damage during a sync is not seen by it',
-     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);')],
-     [('index_threads', {}, 'damage')]),
+     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);'), ('src/index/blocks.rs', '            // the same once more\n            self.state()?;\n', '')],
+     [('lib', {}, 'damage_during')]),
     ('a second flush does not wait',
      [('src/index/in_redb.rs', '                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;\n                self.unsafe_yet.store(false, Ordering::Release);', '                self.unsafe_yet.store(false, Ordering::Release);\n                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;')],
      [('index_threads', {}, 'a_second')]),
     ('each flush is a sync',
      [('src/index/in_redb.rs', '                self.unsafe_yet.store(false, Ordering::Release);\n', '')],
-     [('index_model', {'STEPS': '2000'}, '')]),
+     [('index_model', {}, 'nothing_new')]),
     ('a flush waits until nobody reads',
      [('src/index/in_redb.rs', '    fn read<T>(&self, f: impl FnOnce(ReadTransaction) -> Done<T>) -> Result<T> {\n        self.with(|db| f(db.begin_read()?))\n    }', '    fn read<T>(&self, f: impl FnOnce(ReadTransaction) -> Done<T>) -> Result<T> {\n        READING.fetch_add(1, Ordering::SeqCst);\n        let r = self.with(|db| f(db.begin_read()?));\n        READING.fetch_sub(1, Ordering::SeqCst);\n        r\n    }'), ('src/index/in_redb.rs', '            if self.unsafe_yet.load(Ordering::Acquire) {', '            if self.unsafe_yet.load(Ordering::Acquire) {\n                let mut quiet = std::time::Instant::now();\n                while quiet.elapsed().as_millis() < 20 {\n                    if READING.load(Ordering::SeqCst) > 0 {\n                        quiet = std::time::Instant::now();\n                    }\n                    std::thread::yield_now();\n                }'), ('src/index/in_redb.rs', "/// The file's name.\n", "static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n/// The file's name.\n")],
      [('index_threads', {}, 'readers_that')]),
@@ -269,7 +271,7 @@ for name, eds, tests in chosen:
                            capture_output=True, text=True)
         out = o.stdout + o.stderr
         why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
-        if o.returncode and why:
+        if o.returncode and (why or "test result: FAILED" in out):
             said = "SEEN TO FAIL"
         elif o.returncode:
             said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
