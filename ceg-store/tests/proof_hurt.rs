@@ -1097,7 +1097,7 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
         let mut disk = without_index(files.disk()).disk();
         if cut {
             // the power went when the segment had its name and nothing else
-            Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).truncate(0);
+            Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).clear();
         }
         let file = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
         // and the end of the erasure's commit may not be there whole
