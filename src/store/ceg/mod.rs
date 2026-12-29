@@ -100,8 +100,8 @@ use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
 pub use lost::{
     Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
-    HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal, Unfinished,
-    Waiting,
+    HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal,
+    StoppedForWrites, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -144,6 +144,10 @@ pub struct News {
     /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
     /// `made_again: None`: it is being made just now.
     pub index: Vec<IndexNews>,
+    /// Since when the index is broken, or is being made again. `None`: it is whole.
+    pub index_broken_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **The store takes no writes any more until the node is started anew**: since when, and why. Reads go on.
+    pub stopped_for_writes: Option<StoppedForWrites>,
     /// This open could not use the index that was there, and made it again from the log: why.
     pub index_broke_at_open: Option<Broke>,
     /// **The accords of which this node could not read what it had written down of their halts.** For each a halt stands that only the
@@ -204,6 +208,7 @@ impl News {
             && self.halts_in_force_anew.is_empty()
             && self.logs_lost.is_empty()
             && self.index.is_empty()
+            && self.stopped_for_writes.is_none()
             && self.halt_records_damaged.is_empty()
             && self.halt_records_not_read.is_empty()
             && !self.records_lost
@@ -333,9 +338,12 @@ impl OpenStore {
 }
 
 impl OpenStore {
-    /// If the index broke during a piece of work, the host hears of it before the answer goes out.
+    /// If the index broke during a piece of work, or the store stopped, the host hears of it before the answer goes out.
     fn index_met(&self) {
         self.store.absence().index_met(&self.store.index_news());
+        if self.store.is_stopped() {
+            self.store.absence().stopped(None);
+        }
     }
 }
 

@@ -244,6 +244,8 @@ pub enum Signal {
         /// Which one.
         log: Which,
     },
+    /// **The store takes no writes any more until it is opened anew**, and goes on answering reads ([`StoppedForWrites`]).
+    StoppedForWrites,
     /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
     IndexBroke,
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
@@ -535,6 +537,16 @@ impl From<&Damage> for Place {
     }
 }
 
+/// **The store takes no writes any more.** An error of the disk left it not knowing what the disk holds, so every change is refused until the
+/// node is started anew. Reads go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedForWrites {
+    /// When this backend saw it first.
+    pub since: DateTime<Utc>,
+    /// What the store said at the write that failed.
+    pub why: String,
+}
+
 /// All that is lost or damaged in the store ([`super::CegBackend::everything_lost`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EverythingLost {
@@ -553,6 +565,8 @@ pub struct EverythingLost {
     /// So many commits in a row could not note how far their log goes, as on a full disk. The commits are safe, but damage to them could go
     /// untold until a note goes through.
     pub notes_missed: u32,
+    /// As in the news.
+    pub stopped_for_writes: Option<StoppedForWrites>,
 }
 
 /// Whether "there is no such fact" can be believed, and all else that is wrong with this store. One for the open store;
@@ -596,8 +610,10 @@ struct Met {
     purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool)>,
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
-    /// How often the index had broken when it was last looked at.
+    /// How often the index had broken when it was last looked at, and when that was seen to change.
     index_news: usize,
+    index_since: Option<DateTime<Utc>>,
+    stopped: Option<StoppedForWrites>,
     halt_records: Vec<HaltRecordDamaged>,
     halts_not_read: Vec<HaltRecordNotRead>,
     /// SHA-256 of the accords whose record could not be read at the open.
@@ -726,6 +742,7 @@ impl Absence {
             return;
         }
         met.index_news = news.len();
+        met.index_since = Some(crate::host::clock::now());
         drop(met);
         if let Some(newest) = news.iter().map(|n| n.counts.facts).max() {
             self.0.facts_counted.fetch_max(newest, SeqCst);
@@ -737,6 +754,19 @@ impl Absence {
             self.met().send(Signal::AtOpen { records_lost: true });
         }
         self.met().send(Signal::IndexBroke);
+    }
+
+    /// The store has stopped taking writes. `why`: what it said, for who heard it. The first word counts.
+    pub(super) fn stopped(&self, why: Option<&ceg_store::Error>) {
+        let mut met = self.met();
+        if met.stopped.is_some() {
+            return;
+        }
+        let why = why.map_or_else(|| "an error of the disk".to_owned(), ToString::to_string);
+        tracing::error!(why, "ceg: THE STORE TAKES NO WRITES ANY MORE until the node is started anew. It goes on answering reads");
+        let since = crate::host::clock::now();
+        met.stopped = Some(StoppedForWrites { since, why });
+        met.send(Signal::StoppedForWrites);
     }
 
     fn met(&self) -> MutexGuard<'_, Met> {
@@ -1056,6 +1086,7 @@ impl Absence {
             statements_lost: found.statements_lost,
             records_lost: found.facts_lost,
             notes_missed: found.words_missed,
+            stopped_for_writes: self.met().stopped.clone(),
         }
     }
 
@@ -1100,6 +1131,11 @@ impl Absence {
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),
             logs_lost: self.aside().clone(),
+            // whoever needs it waits, or gets an error
+            index_broken_since: (index.last())
+                .filter(|newest| newest.made_again != Some(true))
+                .and(met.index_since),
+            stopped_for_writes: met.stopped.clone(),
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,

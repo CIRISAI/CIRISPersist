@@ -2,7 +2,9 @@
 """Every planted mistake of the part "rows" (step 2), on the commit that is checked out (CIRISPersist#1389).
 
     python3 plants_rows.py FOLDER [NAME ...]      FOLDER: a checkout that nothing else uses, with no change in it
-    python3 plants_rows.py FOLDER --write         only writes them all into the source, to see that each still has its place
+    python3 plants_rows.py FOLDER --write         only writes them all into the source
+    python3 plants_rows.py places                 only says which have lost their place, in the checkout this file is in. It writes and builds
+                                                  nothing, so it does not see one that no longer compiles
 
 It writes all mistakes into the source, each behind the variable PLANT, builds once, and runs the tests with none and then with each. It ends
 with how many ran and the names of those that no test found, and with a failure if there is one, or if a test fails with none planted. The source is
@@ -18,6 +20,7 @@ FEATURES = "sqlite test-anchor ceg ceg-under-test"
 D = "src/store/ceg/"
 H, W, U, X = D + "held.rs", D + "rows.rs", D + "rule.rs", D + "erase.rs"
 WORK, FOLD, REST = D + "blobs/work.rs", D + "fold.rs", D + "rest.rs"
+C, N, L = D + "changed.rs", D + "noted.rs", D + "lost.rs"
 P = 'crate::store::ceg::held::planted("%s")'
 
 HELPER = '''
@@ -26,7 +29,7 @@ pub(crate) fn planted(name: &str) -> bool {
 }
 '''
 
-ROWS, THREADS = "store::ceg::rows", "store::ceg::threads"
+ROWS, THREADS, CHANGED = "store::ceg::rows", "store::ceg::threads", "store::ceg::changed"
 # name, file, the text, what stands there instead (%s: "is it planted"), the tests that are to find it
 EDITS = [
     # the generation and the receipts
@@ -126,6 +129,16 @@ EDITS = [
     ("a read takes the lock", W, 'self.statements("edition2_voices", move |s| {',
      'self.statements("edition2_voices", move |s| { let _l = (%s).then(|| s.lock());', THREADS),
     ("the lock taken twice", REST, None, None, THREADS),  # see twice()
+    # the list of the changed facts
+    ("a change of facts is not told", N, "self.changed.note(changes); done?;", "if !%s { self.changed.note(changes); } done?;", CHANGED),
+    ("a change that waits is not told", N, "self.changed.note(changes); done }", "if !%s { self.changed.note(changes); } done }", CHANGED),
+    ("lost records: the list goes on", N, "if !self.absence.sure() { return None; }", "if !self.absence.sure() && !%s { return None; }", CHANGED),
+    ("an index made again ends no mark", N, "index: self.store.index_news().len(),", "index: if %s { 0 } else { self.store.index_news().len() },", CHANGED),
+    ("a damaged record ends no mark", L, "self.damages += 1;", "if !%s { self.damages += 1; }", CHANGED),
+    ("a mark of another list counts", C, "mark.list != now.list ||", "(mark.list != now.list && !%s) ||", CHANGED),
+    ("one entry more is kept", C, "list.last.len() == KEPT", "list.last.len() == KEPT + usize::from(%s)", CHANGED),
+    ("a stream more for a list is told by half", C, "add(one, 0) && add(two, 32)", "add(one, 0) && (%s || add(two, 32))", CHANGED),
+    ("a space without a line is passed over", C, "None => false,", "None => %s,", CHANGED),
 ]
 
 
@@ -163,9 +176,21 @@ def lock_functions(folder):
     return re.findall(r'"([a-z0-9_]+)"', text[i:text.index(".into()", i)])
 
 
-def write(folder):
+def edits(folder):
+    """Those of EDITS that are of this commit: the list of changed facts came later than the rest."""
+    return [e for e in EDITS if e[4] != CHANGED or os.path.exists(os.path.join(folder, C))]
+
+
+def told_spaces(folder):
+    """The spaces whose changes tell something, as the table has them."""
+    if not os.path.exists(os.path.join(folder, C)):
+        return []
+    return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
+
+
+def write(folder, only_look=False):
     gone, texts = [], {}
-    for name, path, old, new, _ in EDITS:
+    for name, path, old, new, _ in edits(folder):
         path, on = os.path.join(folder, path), P % name
         text = texts.get(path) or open(path).read()
         if old is None:
@@ -194,14 +219,30 @@ def write(folder):
             texts[path] = texts[path][: at.start()] + new + texts[path][at.end():]
         else:
             gone.append("no lock (%s)" % os.path.basename(path))
+    # A line of the table left out: the space tells nothing.
+    changed = os.path.join(folder, C)
+    at = changed in texts and place(texts[changed], "match tells(space) { // beside")
+    if changed not in texts:
+        pass
+    elif at:
+        texts[changed] = (texts[changed][: at.start()] + 'if std::env::var("PLANT").is_ok_and(|p| p.strip_prefix("no line: ") == '
+                          "Some(spaces::name_of(space))) { return true; } " + texts[changed][at.start():])
+    else:
+        gone.append("no line")
     texts[held] += HELPER
     if gone:
         sys.exit("the text of these mistakes is not there any more; write them anew: " + "; ".join(gone))
+    if only_look:
+        return
     for path, text in texts.items():
         open(path, "w").write(text)
 
 
 def main():
+    if sys.argv[1:] == ["places"]:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
+        write(root, only_look=True)
+        return print(len(edits(root)) + len(lock_functions(root)) + len(told_spaces(root)), "mistakes, each has its place")
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
     if git("status", "--porcelain", "--untracked-files=no"):
@@ -210,8 +251,9 @@ def main():
         return write(folder)
     # a library with a mistake in it is left nowhere that others build
     build = os.path.join(folder, "target", "plants")
-    plants = [(name, tests) for name, _, _, _, tests in EDITS]
+    plants = [(name, tests) for name, _, _, _, tests in edits(folder)]
     plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
+    plants += [("no line: " + s, CHANGED) for s in told_spaces(folder)]
     if rest:
         plants = [p for p in plants if p[0] in rest]
     try:
@@ -233,7 +275,7 @@ def main():
             return name, red or (["the run died"] if run.returncode else [])
 
         print("on", git("rev-parse", "HEAD").strip())
-        clean = [t for tests in (ROWS, THREADS) for t in found_by(("none", tests))[1]]
+        clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
         missed = []
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
