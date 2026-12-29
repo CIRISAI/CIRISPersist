@@ -3162,6 +3162,22 @@ before the second tag or after, is the owner's; Edge is putting it to the owner 
 order. A test of Edge that reads Persist's set of accords failed twice in Edge's CI; the cause was
 in Edge and is mended there. The paired table: two of five machines done.
 
+**One damaged statement is enough to lose bytes for good, with no fact lost** (part "rows", run on
+the new store, `tests/ceg_damaged_row.rs` on `ceg-store/s2-rows`; 2026-12-29, 03:25 UTC). Two rows
+name the same bytes, one is damaged and reads as gone, the other is withdrawn: the bytes are
+deleted. Run in three cases: two files; a message with hidden words and a file row that states
+their digest; two messages with the same hidden words. The rule decided for it: the delete asks
+whether a damaged statement may still need the bytes, and only a notice whose basis is not a
+withdrawal's lets the delete through (a withdrawal writes a tombstone too, so "a tombstone names
+the bytes" was not enough). The test is red on purpose until the call is in `delete_blob`; part S
+takes no commit on which it is red.
+**A halt that is held and not applied has no door** (part "rows", run): the usual door does not
+bring it back, since it judges under the holders of today and refuses again; the crate's own
+function with the roster of the older bundle that seats the signer does, and the halt then stands
+after a checkpoint and an open. Neither `Engine` nor the Python door has this. None is built: who
+may apply a halt is not the store's to say. The news names the halts and says that no door of the
+engine applies them. **A question for the owner.**
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
