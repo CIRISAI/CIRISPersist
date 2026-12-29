@@ -329,9 +329,23 @@ ordered the erasure.
 | **a steward's purge** | **is taken in and served as any other** | **not by itself.** The notice is held but names its records by a hash only, and no sweep has the list |
 | a takedown notice | is taken in and served | the header lost too: the next `takedown_sweep` carries it out again. **The header still there: nobody does it**, since a header means "done" |
 | the members' removal of a report | is taken in and served | **not by itself**, no sweep has it. If the host asks for the removal again (`members_action_tombstone`), it is withheld again. With the header lost too it is also deleted again. With the header there "done" stays, and the text that came back stays in a file |
-| a withdrawal | is not served | the withdrawal is a statement and is still held. It is asked at the door for a small file and for private words, and right after the row is taken in for the rest |
+| a withdrawal | a small file and private words are refused at the door. Any other row is taken in and cut right after | the withdrawal is a statement and is still held, **but it holds only once the cut has gone through**: see "A withdrawal and the sweep" |
 
 So the news must name the first three apart: **"erasures may not hold against a peer's copy"**.
+
+**A withdrawal and the sweep.** A cut that did not go through is asked again by `Engine::withdrawal_sweep`. It runs when the host reports the
+device's keys, which is after each start, and when the host calls it. While the store stops reads in the state "records lost", the cut
+fails, and so does each later sweep: the withdrawn row stays, and is served. Three reads do it: `purge_execution` (the person's word about
+their own copy is asked first), `purge_tombstone_notices`, `blob_received_under`. With any one of them stopped nothing is cut. Once all
+three answer from what is left, the next sweep goes through. The sweep's own answer has `failed` above 0 until then, so a host can see it, but the
+store's news does not say it.
+
+And one thing stays also then: if the record is lost that says under which row the words came (`BLOBS_RECEIVED`, beside the record of the bytes),
+**the sweep says "settled" and the words are still in a file**. Nobody reads them: the row's tombstone withholds them. The news names the file by
+its hash (`bytes_without_record`). A file there whose hash has a tombstone (`purge_tombstoned("blob", hash)`) is text that was to be deleted.
+
+Run on both stores with facts really lost: `a_waiting_withdrawal_is_carried_out_at_the_next_start` in `tests/own_copy.rs`. The row there keeps its
+statement and loses its words. That a row which is dropped whole goes the same way is read: it is the same call.
 
 **The evidence: `CegBackend::purges_to_look_at()`.** It gives a list, one entry for each purge in trouble: the notice's id, the legal basis, what is
 wrong, what can be done. It reads every header, so it is for when the store has news.
