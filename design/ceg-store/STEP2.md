@@ -483,6 +483,7 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | 9298c066 | 1,100 | **1,074** |
 | a3d9e7b1 | 1,112 | **1,086** |
 | 1dc11798 | 1,126 | **1,100** |
+| e02aff66 | 1,169 | **1,143**; two more ran out of time under a second load, and pass alone |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
@@ -919,6 +920,16 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
+
+## What is checked before a commit is named
+
+- The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
+  other's test programs without a word, and a second load makes slow tests run out of time. Both happened.
+- The names of the tests that fail, compared with `step2/tests/take-an-address-and-fail.tsv`.
+- Clippy with `-D warnings` on the library and all tests in three sets: with `ceg ceg-under-test`, with `ceg`, without.
+- All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
+  and a test file did not build there. Nothing is run with Postgres, for lack of a server.
+- `shell.py check`, and the lists made again.
 
 ## The commands
 
