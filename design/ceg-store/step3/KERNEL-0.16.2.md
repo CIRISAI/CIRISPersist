@@ -662,34 +662,78 @@ is not noticed (2.1).
 
 The question: take a list of today (4.1) and put the room before its key. Does one read of it then give the ask, and nothing else? A reading and a proposal; nothing was built.
 
-**Which rows can be put under a room by their own bytes.** The rule reads one statement and nothing beside it (`rule.rs`, `read`). A row placed in a room or a family states `community_id` or `family_id`; a membership row states
-`group`, an epoch grant `community`, a room key's record `room`. **These do not say it, or not always:**
+**What a row says of its room.** The first version of this section said: I found no sentence that a withdrawal must say its room. There is one, in the door that every row passes (CIRISVerify 27.4.0, which Persist pins, `edition2/mod.rs:1254`):
 
-- rows of the families that follow another row: `custody:{kind}`, `duty:{kind}`, `stream:head`, `view_consent:{class}` (the Kernel's `src/audience_table.rs:445`);
-- rows of a room's lane that are placed elsewhere than in the room. The Kernel's table allows it for receipts, membership rows, delegations, windows, objections, quarantines, slashings, takedowns and reconsiderations, and not
-  for the four ballots and `duty_seat:end`, which can only be in a room (`src/audience_table.rs:31` and on);
-- a withdrawal: where it is counted, Persist's seat reading takes the room from the row it names (`src/present/seat.rs`, `withdraws`). I found no sentence that its own bytes must say the room;
-- a Welcome (addressed to one key), and a leaf vouch (placed at `self`, its room in blind words).
+> "Every row and every composer states its placement (CC 2.1: no wire default): `cohort_scope` one of the seven, with the group id it asks."
 
-So "the room in front" is right for them only if the room is taken over from the row they name **when they come in**, or when that row comes in after them. That is the one thing a rule over single statements cannot do.
+"Composer" is `withdraws`, `recants` and `supersedes`. The group id is `community_id` at `community` and `affiliations`, `family_id` at `family`, **and at any other scope it must be absent** (`check_cohort_placement`, `edition2/family_shapes.rs:685`). A row
+without all that is refused, but for the accord's rows, and for a key record or a seat's binding that a genesis bundle names. So:
+
+- **Every row says where IT is placed. A withdrawal does too**, and so does a row that follows another (custody, stream head, duty, view consent). ROWS.md, section 3, says that a following row "names no room": by this door it does.
+- **But that is not always the room the row is ABOUT.** I found no rule, in the door or in the Kernel, that a withdrawal is placed where the row it withdraws is. The Kernel says that a signer MAY keep a row and its `withdraws` at `self` (`src/withdraws.rs:58`).
+  Persist's door checks only that the two are of one family (`check_composer_target`). Such a row still counts in the room: the Kernel finds it by the row it names.
+
+**The families whose rows name another row.** READ: the door's shape rules (`edition2/family_shapes.rs`), Persist's `payloads.rs`, the Kernel's placement table (`src/audience_table.rs`) and `src/audience.rs`.
+*own*: the row's own bytes give the room, always; where the Kernel's table is named as the reason, a row placed elsewhere passes the door and has no placement at all. *placement*: they give the row's own placement, which can be another place than the room it is about; the row it names decides. *no*: they cannot say it.
+
+| family | names | the room | why, and what would have to be kept |
+|---|---|---|---|
+| `group:roster`; `membership` widening, removal, keeps, resignation | the head; what they cite | **own** | the door asks that `group` and the placement's group id are equal (`check_group_row_placement`) |
+| `membership` proposal | the head | **own** | by its placement: the Kernel's table has a family or a room for it, and refuses this leaf at the commons (`src/audience.rs`, `leaf_refused`). It also states `group`, but no rule of the door that I found asks for it, or compares the two |
+| `duty_seat:end` | the head | **own** | the door asks for `community` and `community_id` |
+| `ballot:moderator`, `:moderator_decline`, `:moderator_acceptance`, `:moderation_action` | the election's rows; the report | **own** | the Kernel's table places them only in a room |
+| `mls:commit`, `mls:key_package` | the head, the Commit before, KeyPackages; a Commit | **own** | the table allows a room or a family only |
+| `key_grant`, epoch | the head; the grant it passes on | **own** | by `community`, wherever it is placed. In a community the door asks that both are equal |
+| `key:record` of a room key | the record before it | **own** | by `room` |
+| content: `chat`, `file`, and the other nine of a room's content | the row before, the message answered, the file revised | **own** | the row's placement is the room of its content |
+| `self:delegates_to` over a room; `quarantine`, `slashing`, `takedown_notice`, `reconsideration` | the seat or act they stand on or are about | **own** | a room's act by its `community_id` or `family_id` alone: Persist takes the act's room from there (`present/seat.rs`). One placed at `self` or at the commons is no act of a room |
+| `content_class` (reports, withholds) | the item, a release | **placement** | the row says where the report is; the item it names can be in another place, and I found no rule that compares them |
+| `membership` acceptance and decline | what they answer | **placement** | "a reply is placed as that row is", says the door's doc, and that it does not check it (`check_reply_placement`). `group` is optional for it in the Kernel's copy of the family model |
+| `act:ack` | the acts | **placement** | any of four places. The act decides |
+| `window` held, landed, refused | the opener, the held row, what was counted | **placement** | `self`, a family or a room. The opener decides |
+| `objection` | what it answers | **placement** | any of four places. A vote in a person's own list is about the person (`cohort_key_id`), not a room |
+| `identity:occurrence`, `identity:occurrence_revocation` of a room key | the roster of the voice | **placement** | the map puts them in the room (`WIRE_MAP.md:409`). The voice's roster decides, and its founding record says `room` |
+| `custody` | nothing by id: a digest | **placement** | "The follower's own placement must equal the followed row's" (`src/audience.rs:90`): the kind of placement is compared, not the room's id. A blob can be in several rooms, and a report is for the one it states |
+| `stream:head`, `view_consent` | the stream by `sub`; the item | **placement** | the same rule |
+| `duty` | the permission it cites | **placement** | the same or narrower, so it may be in a room while the permission is not |
+| `deferral:request`, `deferral:response` | what they answer | **placement** | the request at `self`, a family or a room; the response also at the commons |
+| **`withdraws` and `recants` of ANY family** | the row they take back | **placement** | the target decides. The payload has the common members only: of the family's own (`group`, `community`, `room`) it carries none |
+| `supersedes` of any family | the row it replaces | as its family | it carries its family's full payload |
+| `key:revocation` of a room key | the owner's binding, where an owner signs | **placement** | the Kernel reads its room over all held records of the key in `sub`, and takes the narrower (`key_room_of_records`). To keep: key to room, from the records |
+| **`mls:welcome`** | one Commit | **no** | the door asks for `self`, so a group id is refused. To keep: this Welcome is for this room, taken from the Commit, when the Commit is held |
+| **`mls:leaf_vouch` at `self`** | the voice's roster head, or nothing | **no** | it names no row that would say it either. Its 1, 8 or 32 blinded entries are for one room each. To keep, when a disclosure is held and opened: this vouch is for these rooms. A vouch placed in a room says that room |
+
+Not in the table: the families that are about no room (consent, ownership, config, trust, amendments, manifests, the accord). Families with no shape rule at the door may name rows under any role; for them the same holds: they say their own placement.
+
+**What follows for the room key of step 3.**
+
+1. The key can be read from one statement: `community_id`, or else `family_id`; for `key_grant` epoch `community`, for a room key's record `room`. That puts each row where it says it is, and no row of the *own* lines is missed.
+2. For the *placement* lines it is not enough, as long as nobody can say that such a row is always placed with the row it names. **One fact makes it whole: (row, room), taken over from the row it names, written when both are held and the two rooms differ.** For a withdrawal both
+   are held when it is admitted, for the door makes it wait for its target. The other families can come first; `waiting` gives them when the named row comes.
+3. For the two *no* lines a fact is needed in every case: for a Welcome from its Commit, for a vouch from its opened words.
+
+**A question for whoever keeps the text (CC 2.1, CC 2.4.1.1):** must a withdrawal, a receipt, a window row and an objection be placed where the row they name is? If yes, point 2 falls away. How many held rows differ today was not looked at.
+Rows admitted by a release from before this rule of the door may state no placement; whether a store holds such rows was not looked at either.
+
+**Each ask, and its list:**
 
 | the ask | the list that would serve it with the room in front | what is left over |
 |---|---|---|
 | the founding row of a room | **`roster`: it has the room in front today**, and the row with the group id among them | nothing |
-| **ROOM**, all of it: the roster, delegations, receipts, ballots, declines, windows, `duty_seat:end`, moderators' acts, objections, lifts; with it `room_answer`, the election, `act_in_force`, `live_holders`, `room_removals`, `keep_counts` | **`family`**: (room, family). This is `Store::room(room, families)`, which is there and empty | the rows above that do not say their room. The keys: next line |
+| **ROOM**, all of it: the roster, delegations, receipts, ballots, declines, windows, `duty_seat:end`, moderators' acts, objections, lifts; with it `room_answer`, the election, `act_in_force`, `live_holders`, `room_removals`, `keep_counts` | **`family`**: (room, family). This is `Store::room(room, families)`, which is there and empty | the *placement* rows whose own placement is another one (above). The keys: next line |
 | **KEYS** and a person's list | **none.** A person's list is in no room; the room is the wrong prefix. `in_family` and `occurrence` give the rows of one key today; the fixpoint over the keys stays | needs the person in front, not the room |
 | **OWN**: the reader's rows over a room | **`signer`**: (room, key) | nothing |
 | the past of heads | none needed: a past lies within what `family` gave, and the owner's and key rows beside it | the names of each row, now in its text |
 | the roster at a head, `members_at`, who may read a row (`place`) | **`family`**, only the seat families; and KEYS | |
-| the copy rule (`audiences`) | **names (`namers`)**: (room, named row). The Kernel asks for just this: the rows of the room that name the row | custody rows, which follow |
+| the copy rule (`audiences`) | **names (`namers`)**: (room, named row). The Kernel asks for just this: the rows of the room that name the row | rows that name it from another placement: the Kernel does not ask for them here |
 | **about one item or act** (`item_answer`, `report_word`, `lift_standing`, `outcome`) | **`family`** gives them with all other reports, votes and windows of the room: a walk over the room's cases, no more over the store. **names** with the room in front does not cut out the replies | to give one item alone the FAMILY has to be in front of the named row, not the room: (named row, family) |
 | quarantine markers | **`family`** for those placed in the room | markers placed at the commons are in no room; `in_family` by `sub` has them |
 | the lone admission: rows offered and not held | **`waiting`**: (room, missing row), read for the whole room | what each row lacks deeper in its past |
 | **who got a room's key** | **`address`**: (room, minter, epoch) as parts of a key and not as one hash. Then (room, minter) is one read over all epochs, whoever signed. `in_family` by author with the room in front still misses the rows that another key signed | nothing |
 | `key_grant::concludes` | as today by id and `SEAL_AT`; then ROOM | |
 | MLS: Commits, KeyPackages, withdrawals of vouches | **`family`** | nothing. The map places a vouch's withdrawal at the room's scope (`WIRE_MAP.md`, 6.5) |
-| MLS: Welcomes | none: they say no room. The namers of a Commit give them | a few other namers |
-| MLS: leaf vouches | **none, with any prefix**: the bytes do not say the room | a fact of this device |
+| MLS: Welcomes | none from their bytes; `family`, once the room is taken over from the Commit. Today the namers of a Commit give them | a few other namers |
+| MLS: leaf vouches | none from their bytes; `family`, once the fact is written | a fact of this device |
 | one member's content in one room (`content::answers`) | **`in_family` by author**: (room, family, author) | one read for each content family |
 | the files of a room (`claims`) | **`family`** | nothing |
 | a blob, by digest | **none**: the ask goes over all rooms. `address` gives it today | the room in front would make it worse |
@@ -698,8 +742,8 @@ So "the room in front" is right for them only if the room is taken over from the
 | the refused peer | `RoomRoster` from `roster` today; `Seats` and `Ends` over a room from `family` | the other questions are about a key or a row |
 
 **The sentence for step 3.** With the room in front of `family`, every ask about a room is one read of that room's own rows; `signer`, names, `waiting`, `address` (epoch grants) and `in_family` by author with the room in front serve five
-more asks, each alone. **Three things no room prefix gives:** the persons behind the keys (they need the person in front), the rows about one item alone (the named row and the family), and the rows that do not say their room (taken over from the row they name,
-or a fact of this device).
+more asks, each alone. **Three things no room prefix gives:** the persons behind the keys (they need the person in front), the rows about one item alone (the named row and the family), and the rows whose own bytes give no room or another one:
+Welcomes, vouches at `self`, and the *placement* lines above (one fact each, taken over from the row they name or from opened words).
 
 ## 5. What the Kernel says a store must guarantee
 
