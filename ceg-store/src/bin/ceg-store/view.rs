@@ -6,7 +6,7 @@ use super::{
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, LOOSE, PIECES},
+    log::{Log, Settings, Which, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -76,6 +76,14 @@ pub struct View {
     unlocked: bool,
     /// Held as long as the process lives.
     _lock: Option<fs::File>,
+}
+
+/// Bytes at the end of a log that the next open cuts off, though not all of them are of a commit that was never confirmed.
+pub struct Confirmed {
+    pub file: String,
+    pub at: u64,
+    pub len: u64,
+    pub why: String,
 }
 
 /// What was erased.
@@ -448,6 +456,66 @@ impl View {
         Ok(files)
     }
 
+    /// Files of a log that was lost: which log, the name, how long. They lie in the folder under the names they had, and no
+    /// store reads them. If the log is one that only this look has begun anew, the next open would set them aside.
+    pub fn aside(&self) -> Vec<(Kind, String, u64)> {
+        let kind = |log| if log == Which::Statements { Kind::Statements } else { Kind::Own };
+        self.log.aside().iter().map(|a| (kind(a.log), a.file.clone(), a.bytes)).collect()
+    }
+
+    /// A file that is set aside, with the salt of its log. That is said by its header, or by another of these files. Else by
+    /// the other log, for both are begun with one salt, turned in one of them; but that one may have been begun anew too.
+    pub fn read_aside(&self, name: &str) -> Result<Option<(Kind, Segment, u64)>> {
+        let aside = self.aside();
+        let Some((kind, ..)) = aside.iter().find(|a| a.1 == name) else { return Ok(None) };
+        let Some(segment) = Segment::of_file(&self.look, name)? else { return Ok(None) };
+        let mut salt = segment.header().map(|h| h.salt);
+        for (_, other, _) in aside.iter().filter(|a| a.0 == *kind) {
+            if salt.is_none() {
+                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);
+            }
+        }
+        let salt = match salt {
+            Some(salt) => salt,
+            None => self.salt(kind.other(), AsIt::Lies)?.unwrap_or(0).rotate_left(32),
+        };
+        Ok(Some((*kind, segment, salt)))
+    }
+
+    /// What the next open cuts off the end of a log as a commit that was never confirmed, though something there says that
+    /// commits before the last one were in it. A store syncs each commit before it writes the next, so a power cut
+    /// leaves a part of one commit at most. **Nothing said here is no proof:** if all of it is unreadable nothing can say it.
+    pub fn confirmed_and_cut(&self) -> std::result::Result<Vec<Confirmed>, Stop> {
+        let mut all = vec![];
+        for (name, change) in &self.changes {
+            let (Change::Cut { to, from }, Some((kind, n))) = (change, Segment::of_name(name)) else { continue };
+            let Some(segment) = Segment::read(&self.look, kind, n, AsIt::Lies)?.filter(|s| s.name == *name) else {
+                continue;
+            };
+            let salt = match segment.header() {
+                Some(h) => h.salt,
+                None => self.salt(kind, AsIt::Lies)?.unwrap_or(0),
+            };
+            let is_in = |at: u32| (*to..*from).contains(&at.into());
+            let why = segment.items(salt).find_map(|item| match item {
+                Item::Record(r) if is_in(r.at.offset) => match r.what {
+                    What::End { start, .. } if u64::from(start) > *to && is_in(start) => {
+                        Some(format!("the commit that ends at {} began at {start}, behind others", r.at.offset))
+                    }
+                    What::Put { old: Some((s, at)), .. } | What::Delete { old: Some((s, at)) }
+                        if s == n && is_in(at) =>
+                    {
+                        Some(format!("the record at {} takes the place of an older value at {at}", r.at.offset))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            all.extend(why.map(|why| Confirmed { file: name.clone(), at: *to, len: from - to, why }));
+        }
+        Ok(all)
+    }
+
     /// Which of these files the index still names as a piece. The log has lost the record.
     pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
         let Some(index) = self.index() else { return vec![false; files.len()] };
@@ -516,6 +584,20 @@ impl View {
             }
             Found::There(_) => {}
         }
+        let aside = self.aside();
+        for kind in [Kind::Statements, Kind::Own] {
+            let files = || aside.iter().filter(|a| a.0 == kind);
+            let (n, bytes) = (files().count(), files().fold(0u64, |n, a| n.saturating_add(a.2)));
+            if n > 0 && !self.is_lost(kind) {
+                let log = kind.words();
+                writeln!(
+                    out,
+                    "note: {log} was lost and begun anew. {n} files of the lost one, {bytes} bytes, are set aside: no store \
+                     reads them, and no erasure reaches what is in them. See list. Whoever has judged them can have the \
+                     program remove them (Store::remove_aside); this tool does not"
+                )?;
+            }
+        }
         // damage, or a power cut while it was written. The open does without, and writes it again
         if note(&self.look, TIDYING)?.is_some_and(|n| n.sound.len() < 2) {
             writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
@@ -560,6 +642,7 @@ impl View {
                 writeln!(out, "note: the next open refuses this store. Told to go on without what is lost, it would")?;
             }
         }
+        let confirmed = self.confirmed_and_cut()?;
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
@@ -571,6 +654,9 @@ impl View {
                 Change::Cut { to, from } => {
                     let n = from - to;
                     writeln!(out, "  cut {n} bytes off {name} at {to}: they follow the last whole commit")?;
+                    if let Some(c) = confirmed.iter().find(|c| c.file == *name) {
+                        writeln!(out, "    AND A PART OF THEM WAS CONFIRMED: {}. Copy the store first", c.why)?;
+                    }
                 }
                 Change::Written { at } => writeln!(out, "  write in {name} from {at} on")?,
             }

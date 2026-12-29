@@ -47,10 +47,14 @@ pub enum What {
         statement: Id,
         row: Id,
     },
+    /// `old`: the segment and the place of the value before it, if there was one.
     Put {
         space: Space,
+        old: Option<(u32, u32)>,
     },
-    Delete,
+    Delete {
+        old: Option<(u32, u32)>,
+    },
     Erase {
         row: Id,
     },
@@ -242,6 +246,27 @@ impl Segment {
         Self::names(kind, number).iter().any(|n| n == name).then_some((kind, number))
     }
 
+    /// One file as it lies on the disk, whatever log or segment counts: for files that a store has set aside.
+    pub fn of_file(look: &Look, name: &str) -> Result<Option<Segment>> {
+        let (Some((kind, number)), Some(file)) = (Self::of_name(name), Look::new(look.root()).open(name, false)?)
+        else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; file.size()?.min(u32::MAX.into()) as usize];
+        file.read_at(&mut bytes, 0)?;
+        let headers = [0, COPY].map(|at| Header::read(bytes.get(at..)?, kind, number));
+        Ok(Some(Segment { number, name: name.into(), headers, bytes }))
+    }
+
+    /// The space and the key of a record of a fact.
+    pub fn fact(&self, r: &Record) -> Option<(Space, &[u8])> {
+        let head = self.bytes.get(r.at.offset as usize..)?.get(FIXED..r.head_len as usize)?;
+        let mut f = Bytes(head);
+        let (space, len) = (f.u16()?, f.u16()?);
+        // behind them the place of the older value
+        Some((space, head.get(16..16 + usize::from(len))?))
+    }
+
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
     /// `None`: there is none.
     pub fn read(look: &Look, kind: Kind, number: u32, as_it: AsIt) -> Result<Option<Segment>> {
@@ -357,8 +382,15 @@ impl Segment {
         let mut f = Bytes(fields);
         Some(match kind {
             1 => What::Statement { number: f.u64()?, first_held: f.u64()?, statement: f.array()?, row: f.array()? },
-            2 => What::Put { space: f.u16()? },
-            3 => What::Delete,
+            2 | 3 => {
+                let (space, _, segment, offset) = (f.u16()?, f.u16()?, f.u32()?, f.u32()?);
+                let old = (segment > 0).then_some((segment, offset));
+                if kind == 2 {
+                    What::Put { space, old }
+                } else {
+                    What::Delete { old }
+                }
+            }
             4 => What::Erase { row: f.array()? },
             5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
