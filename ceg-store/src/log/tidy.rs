@@ -4,7 +4,7 @@ use super::{
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
     scan::{Hole, Item, Scanner},
     shared::{name, Shared},
-    Current, Damage, Log,
+    Current, Damage, Harm, Log,
 };
 use crate::{
     files::{Durability, File, Files},
@@ -394,7 +394,7 @@ pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
     // is made after the note is safe, so two files without one are damage. With one file each nothing is
     // missing, and the note is written again.
     let (mend, told) = (something || tidied.is_some() || !two.is_empty(), !two.is_empty());
-    let damage = Damage::of(NOTE.into(), 0, size);
+    let damage = Damage::of(Harm::Note, NOTE.into(), 0, size);
     let copy = two.first().copied().or(tidied);
     let others = two.into_iter().skip(1).map(|(n, generation)| (n, generation, false)).collect();
     Ok(Last { copy, others, loose, mend, damage: told.then_some(damage).into_iter().collect() })
@@ -459,7 +459,7 @@ impl<F: Files> Log<F> {
                     Some(word) => {
                         fits = false;
                         let file = name(Kind::Statements, segment, generation);
-                        last.damage.push(Damage::of(file, 0, 0));
+                        last.damage.push(Damage::of(Harm::Segment, file, 0, 0));
                         self.erase_again(segment, word)?;
                     }
                     // it was given up: the note says nothing that has to be looked at each time
@@ -879,7 +879,7 @@ impl<F: Files> Log<F> {
                 _ => None,
             })
             .collect();
-        let at = self.own.append(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self.append_facts(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = old.iter().zip(at).map(|((space, key, _), at)| Fact::Put(*space, key.to_vec(), at));
         Ok(Some(Commit { facts: facts.collect(), ..self.commit() }))

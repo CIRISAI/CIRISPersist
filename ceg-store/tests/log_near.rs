@@ -1,0 +1,172 @@
+//! What a damage says of itself: of what kind it is, and what stands sound before and behind it.
+mod log_common;
+use ceg_store::{
+    log::{Change, Damage, Harm, Settings},
+    types::{At, Number, Put},
+};
+use log_common::*;
+
+fn put((log, m): &mut Store, i: u8) {
+    let bytes = [&[0; 11][..], &[i; 700]].concat();
+    let put = Put { statement: [i; 32], row: [i; 32], first_held: 1000 + u64::from(i), bytes: &bytes };
+    m.add(&log.put(&[put], &TestRule).unwrap());
+}
+
+fn set((log, m): &mut Store, key: u8) {
+    let c = log.change(&[Change { space: 1, key: &[key], value: Some(&[key; 900]) }], &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+}
+
+/// Rows 1 to 20, each with the number that it is, and after every second one a fact of that name.
+fn full() -> (Image, Model) {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 1..=20 {
+        put(&mut s, i);
+        if i % 2 == 0 {
+            set(&mut s, i);
+        }
+    }
+    assert!(s.1.covers.0.segment >= 4 && s.1.covers.1.segment >= 3 && s.1.rows[&20].statement == [20; 32]);
+    (files.image(), s.1)
+}
+
+fn file(log: &str, at: At) -> String {
+    format!("{log}-{:08}", at.segment)
+}
+
+/// The only damage there is.
+fn one(image: &Image, settings: Settings, index: &Model, what: &str) -> Damage {
+    let (_, damage) = open(&Mem::from(image.clone()), settings, index.clone()).unwrap();
+    assert_eq!(damage.len(), 1, "{what}: {damage:?}");
+    damage.into_iter().next().unwrap()
+}
+
+type Two = (Option<Number>, Option<Number>);
+
+fn numbers(d: &Damage) -> Two {
+    (d.between.before.map(|n| n.number), d.between.after.map(|n| n.number))
+}
+
+/// Of statements: the neighbours are the last statement before it and the first one behind, with when they were first held.
+#[test]
+fn between_two_statements() {
+    let (whole, m) = full();
+    let none = Model::default();
+    let last = *m.rows.keys().max().unwrap();
+    for n in 1..last {
+        let at = m.rows[&n].at;
+        for (byte, kind) in [(60, Harm::Hole), (at.len as usize - 9, Harm::Record)] {
+            let mut image = whole.clone();
+            image.get_mut(&file("log", at)).unwrap()[at.offset as usize + byte] ^= 1;
+            let d = one(&image, SETTINGS, &none, "a bit");
+            assert_eq!((d.kind, d.file.clone(), d.at), (kind, file("log", at), at.offset.into()));
+            assert_eq!(d.statement, (kind == Harm::Record).then_some([n as u8; 32]));
+            assert_eq!(numbers(&d), ((n > 1).then(|| n - 1), Some(n + 1)), "{kind:?} {n}");
+            for near in [d.between.before, d.between.after].into_iter().flatten() {
+                assert_eq!(near.first_held, Some(1000 + near.number));
+            }
+        }
+    }
+    // whole segments, their ends and their headers
+    for segment in 1..m.covers.0.segment {
+        let of: Vec<_> = m.rows.values().filter(|e| e.at.segment == segment).collect();
+        let (first, end) = (of[0].number, of[of.len() - 1]);
+        let name = format!("log-{segment:08}");
+        let before = (first > 1).then(|| first - 1);
+        let mut image = whole.clone();
+        image.remove(&name);
+        let d = one(&image, SETTINGS, &none, "gone");
+        assert_eq!((d.kind, &d.file, numbers(&d)), (Harm::Segment, &name, (before, Some(end.number + 1))));
+        // whoever has seen it reads nothing around it
+        let d = one(&image, SETTINGS, &m, "gone, with the index");
+        assert_eq!((d.kind, &d.file, numbers(&d)), (Harm::Segment, &name, (None, None)));
+
+        let mut image = whole.clone();
+        image.get_mut(&name).unwrap().truncate(end.at.offset as usize);
+        let d = one(&image, SETTINGS, &none, "an end");
+        assert_eq!((d.kind, &d.file, numbers(&d)), (Harm::End, &name, (Some(end.number - 1), Some(end.number + 1))));
+
+        let mut image = whole.clone();
+        image.get_mut(&name).unwrap()[..1024].fill(0);
+        let d = one(&image, SETTINGS, &none, "a header");
+        assert_eq!((d.kind, &d.file, numbers(&d)), (Harm::Header, &name, (before, Some(first))));
+    }
+    // two in a row have the same neighbours
+    let mut image = whole.clone();
+    for n in [4, 5] {
+        image.get_mut(&file("log", m.rows[&n].at)).unwrap()[m.rows[&n].at.offset as usize + 60] ^= 1;
+    }
+    let (_, damage) = open(&Mem::from(image), SETTINGS, none).unwrap();
+    assert!(damage.iter().all(|d| numbers(d) == (Some(3), Some(6))) && !damage.is_empty(), "{damage:?}");
+}
+
+/// Of facts: which number the next statement was to get before it was written, and behind it. A tidying writes a fact anew,
+/// and then it is as late as that.
+#[test]
+fn a_fact_between_two_statements() {
+    let (whole, m) = full();
+    let last = m.facts.values().max().copied();
+    for (key, at) in m.facts.iter().filter(|f| Some(*f.1) != last) {
+        // the fact came after the statement of its name
+        let n = Number::from(key.1[0]);
+        for (byte, kind) in [(60, Harm::Hole), (at.len as usize - 9, Harm::Record)] {
+            // a record that cannot be read takes its length with it, and the end of its commit stands
+            let mut image = whole.clone();
+            image.get_mut(&file("own", *at)).unwrap()[at.offset as usize + byte - 20 * usize::from(byte == 60)] ^= 1;
+            let d = one(&image, SETTINGS, &Model::default(), "a bit");
+            assert_eq!((d.kind, d.at), (kind, at.offset.into()));
+            assert_eq!(numbers(&d), ((n > 2).then(|| n - 1), Some(n + 1)), "{kind:?} {n}");
+            assert!([d.between.before, d.between.after].iter().flatten().all(|n| n.first_held.is_none()));
+        }
+    }
+    let name = "own-00000002";
+    let of: Vec<Number> = m.facts.iter().filter(|f| f.1.segment == 2).map(|f| f.0 .1[0].into()).collect();
+    let mut image = whole.clone();
+    image.remove(name);
+    let d = one(&image, SETTINGS, &Model::default(), "gone");
+    let (first, end) = (of.iter().min().unwrap(), of.iter().max().unwrap());
+    assert_eq!((d.kind, &d.file[..], numbers(&d)), (Harm::Segment, name, (Some(first - 1), Some(end + 3))));
+
+    let files = Mem::from(whole);
+    let mut s = open(&files, SETTINGS, m).unwrap().0;
+    let c = s.0.tidy_facts(s.1.covers.1, &|space, k| s.1.fact(space, k), false).unwrap().unwrap();
+    s.1.add(&c);
+    set(&mut s, 99);
+    let at = s.1.facts[&(1, vec![2])];
+    drop(s);
+    let mut image = files.image();
+    image.get_mut(&file("own", at)).unwrap()[(at.offset + at.len) as usize - 9] ^= 1;
+    let d = one(&image, SETTINGS, &Model::default(), "tidied");
+    assert_eq!((d.kind, numbers(&d)), (Harm::Record, (Some(21), Some(21))));
+}
+
+/// A log of facts from before this was written: the number is 1 in every commit, and nothing is said.
+#[test]
+fn facts_that_do_not_say_it() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (1..5).for_each(|key| set(&mut s, key));
+    let at = s.1.facts[&(1, vec![2])];
+    drop(s);
+    let mut image = files.image();
+    image.get_mut(&file("own", at)).unwrap()[(at.offset + at.len) as usize - 9] ^= 1;
+    let d = one(&image, SETTINGS, &Model::default(), "no statement");
+    assert_eq!((d.kind, numbers(&d)), (Harm::Record, (None, None)));
+}
+
+/// The notes, a log begun anew, and a record that a newer program wrote.
+#[test]
+fn the_other_kinds() {
+    let (whole, _) = full();
+    for note in ["newest-log", "newest-own"] {
+        let mut image = whole.clone();
+        image.remove(note);
+        let d = one(&image, SETTINGS, &Model::default(), note);
+        assert_eq!((d.kind, &d.file[..], numbers(&d)), (Harm::Note, note, (None, None)));
+    }
+    let mut image = whole.clone();
+    image.retain(|name, _| !name.starts_with("own-0"));
+    let d = one(&image, Settings { begin_lost_anew: true, ..SETTINGS }, &Model::default(), "anew");
+    assert_eq!((d.kind, numbers(&d)), (Harm::BegunAnew, (None, None)));
+}

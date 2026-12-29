@@ -83,7 +83,7 @@ fn look_as(files: &Disk1, mut m: Model, settings: Settings) -> Result<Shown, Err
     if some {
         // what was overwritten just now is damaged no more
         let still = log.walk(Default::default(), &TestRule, &mut |_| Ok(()))?;
-        damage.retain(|d| still.contains(d));
+        damage.retain(|d| has(&still, d));
     }
     let mut things = BTreeMap::new();
     let mut say = |name: String, is| match is {
@@ -106,6 +106,12 @@ fn look_as(files: &Disk1, mut m: Model, settings: Settings) -> Result<Shown, Err
     Ok(Shown { things, damage, cut: found.cut, index: m })
 }
 
+/// Whether this is told of too. What stands next to it depends on where the reading began.
+fn has(told: &[Damage], d: &Damage) -> bool {
+    let what = |d: &Damage| (d.kind, d.file.clone(), d.at, d.len, d.statement);
+    told.iter().any(|t| what(t) == what(d))
+}
+
 /// These are mended by the open that tells of them: the next one has nothing to tell.
 fn is_mended(d: &Damage) -> bool {
     d.file == "tidying" || d.file == "own-first"
@@ -119,7 +125,7 @@ fn is_told_once(d: &Damage, before: &Image, bare: &Option<Shown>, now: &Image, t
     // the first segment of the own facts is lost, and nothing sound says where they begin: the next open says that
     let begins_later =
         d.file == "own-00000001" && (d.at, d.len) == (0, 0) && told.iter().any(|t| t.file == "own-first");
-    begun_anew || begins_later || nothing_there && bare.as_ref().is_none_or(|b| !b.damage.contains(d))
+    begun_anew || begins_later || nothing_there && bare.as_ref().is_none_or(|b| !has(&b.damage, d))
 }
 
 fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Option<bool> {
@@ -212,7 +218,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
                     !is_mended(d)
                         && !removed(d)
                         && !mended(d)
-                        && !second.damage.contains(d)
+                        && !has(&second.damage, d)
                         && !is_told_once(d, image, &bare, &now, &second.damage)
                         && place(&now, d) == place(&after, d)
                 })

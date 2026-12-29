@@ -189,7 +189,10 @@ pub struct Opening {
     pub cut: u64,
     /// The index was made again from the whole log: it was gone, damaged, of another rule or of another log.
     pub index_made_again: bool,
-    /// What is damaged in the part of the log that was read.
+    /// What is damaged in the part of the log that was read. With an index that was kept that is only what came after its
+    /// last flush, and whether each older segment is there: a damage in the middle of one is not found, and what
+    /// stands next to a missing one is not said. [`Log::look_through`] from the beginning tells all of it; it reads
+    /// the whole log and writes nothing.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,

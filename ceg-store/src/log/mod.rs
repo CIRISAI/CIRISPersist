@@ -52,7 +52,7 @@
 //! | 4 erase | row id | for each statement of it: place, length u32, what is kept of it |
 //! | 5 erase one voice | number u64, row id | the same, for that one |
 //! | 6 a segment was tidied | segment u32, its new generation u32 | |
-//! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 | |
+//! | 7 end of a commit | where the commit begins u32, how many records u32, next number u64 (also for facts) | |
 //! | 8 nothing can be read here | | zeros |
 //!
 //! A record that was tidied after its body was overwritten has a body of 0 bytes with the checksum
@@ -305,19 +305,67 @@ pub struct Aside {
 /// Something in the log that does not match its checksum, or is gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Damage {
+    /// What it is.
+    pub kind: Harm,
     /// The file.
     pub file: String,
     /// Its first byte.
     pub at: u64,
-    /// How many bytes.
+    /// How many bytes. 0: that is not known, or it is a whole file.
     pub len: u64,
     /// The statement, if its head still says so.
     pub statement: Option<Id>,
+    /// What stands sound before and behind it, as far as the walk that found it has read.
+    pub between: Between,
+}
+
+/// What a [`Damage`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harm {
+    /// A statement or a fact whose head can be read and whose text or value cannot. It is known what it is of.
+    Record,
+    /// Bytes in which no record can be read, between others that can. Nobody can say what was there, nor how many.
+    Hole,
+    /// The end of a segment is cut off.
+    End,
+    /// A whole segment is gone.
+    Segment,
+    /// Both copies of a segment's header. Its records can still be read.
+    Header,
+    /// A note beside the segments, which was written again.
+    Note,
+    /// The log was lost whole and is begun anew: see [`Settings::begin_lost_anew`].
+    BegunAnew,
+    /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
+    Unknown,
+}
+
+/// The sound records nearest to a damage. In the log of statements these are statements. `None`: there is none, or the
+/// walk did not read it: one that begins where a kept index ends says nothing of what is before that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Between {
+    /// The last one before it.
+    pub before: Option<Neighbour>,
+    /// The first one behind it.
+    pub after: Option<Neighbour>,
+}
+
+/// See [`Between`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Neighbour {
+    /// The number of that statement. In the log of facts, which has no numbers and no times, it is the number that the
+    /// next statement was to get when that commit of facts was written. So a fact that is lost was written between two
+    /// statements, by the numbers they had then. **A tidying writes facts anew**, so of those it says when they were
+    /// last written, and not when first.
+    pub number: Number,
+    /// When that statement was first held. `first_held` is the caller's number, not a time the store vouches for.
+    /// `None` for facts.
+    pub first_held: Option<u64>,
 }
 
 impl Damage {
-    fn of(file: String, at: u64, len: u64) -> Self {
-        Damage { file, at, len, statement: None }
+    fn of(kind: Harm, file: String, at: u64, len: u64) -> Self {
+        Damage { kind, file, at, len, statement: None, between: Between::default() }
     }
 }
 
@@ -724,7 +772,7 @@ impl<F: Files> Log<F> {
             _ => Ok(vec![]),
         };
         let begun = first.is_ok();
-        let at = match first.and_then(|_| self.own.append(&new)) {
+        let at = match first.and_then(|_| self.append_facts(&new)) {
             Err(Error::Full) if room_can_be_made && if begun { self.own.intact } else { self.statements.intact } => {
                 return Err(Error::Full)
             }
@@ -737,6 +785,12 @@ impl<F: Files> Log<F> {
             _ => None,
         });
         Ok(Commit { facts: facts.collect(), ..self.commit() })
+    }
+
+    /// The end of a commit of facts says which number the next statement gets: see [`Neighbour::number`].
+    fn append_facts(&mut self, new: &[New]) -> Result<Vec<At>> {
+        self.own.next = self.statements.next;
+        self.own.append(new)
     }
 
     fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {

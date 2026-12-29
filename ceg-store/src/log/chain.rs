@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     files::{Durability, File, Files},
-    log::{Aside, Damage, Which},
+    log::{Aside, Damage, Harm, Which},
     types::{At, Number, Position},
     Error, Result,
 };
@@ -139,12 +139,13 @@ impl Place {
         let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
         let first = self.mend.then(|| first_note(self.kind));
         let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
-        notes.map(|name| Damage::of(name.into(), 0, 0)).collect()
+        notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0)).collect()
     }
 
     /// What to say of a chain of which nothing can be read.
     pub fn lost(&self) -> Damage {
-        Damage::of(name(self.kind, if self.is_there { self.last } else { self.first }, 0), 0, 0)
+        let file = name(self.kind, if self.is_there { self.last } else { self.first }, 0);
+        Damage::of(Harm::BegunAnew, file, 0, 0)
     }
 }
 
@@ -387,10 +388,10 @@ impl<F: Files> Chain<F> {
             s => s?,
         };
         if covers.segment > last {
-            lost.push(Damage::of(name(kind, covers.segment, 0), 0, 0));
+            lost.push(Damage::of(Harm::Segment, name(kind, covers.segment, 0), 0, 0));
         } else if covers.segment == last && covers.offset > s.size {
             let (file, at, len) = (s.name.clone(), s.size.into(), (covers.offset - s.size).into());
-            lost.push(Damage::of(file, at, len));
+            lost.push(Damage::of(Harm::End, file, at, len));
         }
 
         // where to read from, and what is confirmed whatever is read there
@@ -416,7 +417,10 @@ impl<F: Files> Chain<F> {
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
         let next = next.max(covered.map_or(0, |(_, next)| next)).max(s.header.map_or(0, |h| h.next));
-        c.next = if next == 0 { c.next_after(last)? } else { next }.saturating_add(dark);
+        c.next = if next == 0 { c.next_after(last)? } else { next };
+        if kind == Kind::Statements {
+            c.next = c.next.saturating_add(dark);
+        }
         let cut = if ruin { 0 } else { s.size.saturating_sub(t.end) };
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;

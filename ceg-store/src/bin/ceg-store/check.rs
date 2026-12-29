@@ -20,7 +20,7 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
-    log::{Damage, PIECES},
+    log::{Damage, Harm, PIECES},
     types::{Id, Number},
     Error,
 };
@@ -78,7 +78,10 @@ impl Faults {
 
     fn add_error(&mut self, e: Error, or: &str) -> Result<(), Stop> {
         match e {
-            Error::Damaged { file, at } => self.add_new(&Damage { file, at, len: 0, statement: None }),
+            Error::Damaged { file, at } => {
+                let (kind, between) = (Harm::Record, Default::default());
+                self.add_new(&Damage { kind, file, at, len: 0, statement: None, between })
+            }
             Error::Invalid(what) => self.add(or, None, what),
             e => return Err(e.into()),
         }

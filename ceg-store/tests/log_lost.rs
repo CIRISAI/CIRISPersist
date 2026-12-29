@@ -3,7 +3,7 @@ mod log_common;
 use ceg_store::{
     files::{Durability, File, Files},
     index::MemoryIndex,
-    log::{Change, Damage, Log, Settings, Which},
+    log::{Change, Damage, Harm, Log, Neighbour, Settings, Which},
     sim::{Disk as SimDisk, Rng as SimRng, SimFiles},
     types::Put,
     Error,
@@ -73,7 +73,13 @@ fn a_tidied_segment_lost_its_end() {
         let len = image[name].len();
         image.get_mut(name).unwrap().truncate(cut);
         let ((_, m), damage) = told(image, Model::default(), "tidied");
-        assert_eq!(damage, [Damage { file: name.into(), at: cut as u64, len: (len - cut) as u64, statement: None }]);
+        let [d] = &damage[..] else { panic!("{damage:?}") };
+        assert_eq!((d.kind, &d.file[..], d.at, d.len), (Harm::End, name, cut as u64, (len - cut) as u64));
+        // the row before the cut, and the first of the next segment
+        let number = |n: Option<Neighbour>| n.map(|n| n.number);
+        let before = m.rows.keys().rfind(|n| m.rows[*n].at.segment == 1).copied();
+        let after = m.rows.keys().find(|n| m.rows[*n].at.segment > 1).copied();
+        assert_eq!((number(d.between.before), number(d.between.after)), (before, after));
         assert!(m.rows.len() < 14 && m.rows.contains_key(&14));
     }
     assert_eq!(open(&Mem::from(whole), SETTINGS, Model::default()).unwrap().1, []);
