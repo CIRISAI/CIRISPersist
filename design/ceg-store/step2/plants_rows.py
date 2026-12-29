@@ -115,7 +115,7 @@ EDITS = [
      "let moves = self.will_move(std::iter::repeat_n(*row,", THREADS),
     ("old receipts at a new put", H, "self.forget_receipts(&[n.statement])?;", "if !%s { self.forget_receipts(&[n.statement])?; }", THREADS),
     ("no second look", WORK, "let _no_changes = s.lock(); if !is_held",
-     'if %s { return Err(Error::Invalid("gone")); } let _no_changes = s.lock(); if !is_held', THREADS),
+     'if %s { return Err(Error::Invalid("gone").into()); } let _no_changes = s.lock(); if !is_held', THREADS),
     ("facts before the bytes", WORK, "let store = self.store; let put",
      "let store = self.store; if %s { std::mem::take(&mut self.batch).write(store)?; } let put", THREADS),
     ("a row erased before its stub", X, "changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);",
