@@ -3857,7 +3857,7 @@ made stronger and it is not finished. Tables of an earlier form that are read on
 function that is an error on every backend do not stop a move.
 **"Beside":** 901,846 steps in 860 worlds, no difference.
 
-### What step 5 waits for, read; what stays because a document names it (2026-12-29, 07:35 UTC)
+### What step 5 waits for, read; what stays because a document names it (2026-12-29, 07:29 UTC)
 
 **The two that the issue names as "waits for" are open pull requests, not merged** (read by the lead):
 - CIRISAI/CIRISServer#1148, "0.7.11: one agent can run on several of its owner's devices". It pins
