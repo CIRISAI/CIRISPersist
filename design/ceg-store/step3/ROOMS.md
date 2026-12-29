@@ -1,7 +1,9 @@
 # Step 3: rooms kept ready. What there is, what it costs, and a design
 
-CIRISPersist#1389, step 3. Before anything is built. It stands on `origin/v63.9.0-kernel16` at 82beaad3 (63.9.0, not tagged yet, Kernel 0.16.2) and on the trial
+CIRISPersist#1389, step 3. Before anything is built. It stands on the tag **`v63.9.0`** (240124d0, Kernel 0.16.2) and on the trial
 `origin/ceg-store/s2-on-639` at ae8d3d83, the same with the new store.
+
+The measurements were made at 82beaad3, before the tag; `git diff` between the two is empty.
 
 **READ** means from the source and not run. **MEASURED** means by `bench/step3_rooms_measure.rs` beside this page. A line that says neither is a proposal. Paths are under `src/`.
 
@@ -70,7 +72,15 @@ There is a check: with `CIRIS_PERSIST_CHECK_KEPT_SETS` set, a test build makes e
 **Not in 63.9.0.** Each statement still has its signer's keys gathered (`gather_keys`, `ask/admit.rs:1938`, with the note "cache the directory per engine" above it), Verify's directory built from nothing and the statement read. The second proof at the
 first read was gone before (the door notes what it has proven, `:934`). SQLite is still set to `synchronous = NORMAL` (`store/sqlite.rs:88`).
 
-### 1.6 Corrections to `KERNEL-0.16.2.md`
+### 1.6 The halts, on the way of a row
+
+63.9.0 writes down what is held of an accord's halts before it keeps a row about one, and once more after a new one (`settle_halts`, called in `judge`, `ask/admit.rs`). READ:
+
+- **A message pays nothing for it.** `halts_it_is_about` (`federation/edition2/halt.rs:869`) looks at the family in the statement's header, and only a constitutional halt or a row of the accord's life goes on to the read. So it is in none of the figures of section 2, and step 3 need not count it there.
+- A row about a halt pays for two such readings. Those rows are few. They were not measured.
+- On the new store a record of the halts that cannot be read makes the door refuse the halt itself (`ON-63.9.md`, "Open"). That is for the part that owns the record; see 4.8.
+
+### 1.7 Corrections to `KERNEL-0.16.2.md`
 
 That page reads 63.8.0. In 63.9.0 `find_room` asks the list of a room's membership rows and no longer every roster row, and a reading of a room does not load every delegation of every room (`named_groups`). It still **looks through the ids** of three
 whole families, and over the founding row through the 19 families, when it is made anew.
@@ -245,7 +255,7 @@ The issue wants the rows in an arena beside `Held`. I propose to build that only
 | `room_tips_of` under 1 ms | parts A and C, for a room that was asked about before. The first question after a start reads the member's rows once (234 ms here for 3,000 by one member; the key (room, author) spares the other rooms, not this) |
 | an answer dropped only by its own room | parts A and B |
 
-**At once, without any of this:** `room_tips` under `rows::held` takes 404 ms to 17 (MEASURED). It is one line in `ask/party.rs`, it only reads, and it could go into 63.9.0 or the release after.
+**At once, without any of this:** `room_tips` under `rows::held` takes 404 ms to 17 (MEASURED). It is one line in `ask/party.rs`, it only reads, and it could go into the release after 63.9.0.
 
 ### 4.8 When records were lost
 
@@ -257,14 +267,21 @@ The owner's rule: a node keeps serving and says so loudly; no silent answer.
 | a statement of a room is damaged | the store counts it as missing and says so (`store_news`). **It is met at a read, and no mark moves then.** So where a read for a room meets one, the entry is marked: it is not kept, its answer names the row as lacking where the reading waits on it, and `store_news` names the room. What was kept from before the damage stays until its mark moves: it is the better answer |
 | a statement is damaged that no row names | the reading cannot see that it lacks something. The store knows the damaged id and, if its index was kept, its room. So the room entry asks the store "is anything of this room damaged?" and says so with the answer. **New, and the new store has to offer it.** After an index made again nobody knows the room; then it is said for the whole store |
 | this device's facts (first held, a tombstone, a disclosure) | not kept in a room's entry as if they were rows. An answer that rests on one is good for one mark, as today (`unsettled`) |
+| the record of the halts (`HALTS`) | no room rests on it, and nothing of step 3 keeps an answer from it. A mark `Root` that moved is not enough to say "no halt": who asks for the halt goes to the record itself, and hears an error, as now |
 | the room of a leaf vouch | read from the disclosure while it is held. If that is gone the vouch belongs to no room here, and the MLS answer says that vouches could not be read |
 | the entry itself (memory, a restart) | read again |
 
 **Nothing step 3 keeps is written to the disk.** That is what makes this table short, and I would keep it so.
 
+### 4.9 Found by other parts, and beside the rooms
+
+**An eviction cut in two.** `evict` (`ask/tree_cache.rs:198`) has the node sign that it does not hold the bytes ("none") and deletes them after. A cut between leaves bytes that the node says it does not hold, until the next eviction that comes to them (the part "keys and fold" ran it, `CUTS.md`; here READ).
+**I would keep the order.** The other way round, a cut leaves a node that says it holds what it has lost, and peers count on that copy. What is missing is the end of the work: at an open, and before an eviction, look for bytes of the cache for which this node's own newest report is "none", and delete them if nothing
+else needs them. That is part J. It touches no kept answer about a room.
+
 ## 5. The parts
 
-Each has a test and a mistake to be planted. A and E can begin at once and side by side; C and I need A's function; B needs A; D needs B; F needs E and B; G and H come last.
+Each has a test and a mistake to be planted. A and E can begin at once and side by side; C and I need A's function; B needs A; D needs B; F needs E and B; G and H come last. J stands alone.
 
 | part | what | files | the test | the mistake that is planted |
 |---|---|---|---|---|
@@ -277,6 +294,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 | **G** | the budget | with B | rooms past the budget: memory stays under it, the answers are the same, the last used stay | a room's keys are not weighed |
 | **H** | loss | `store/ceg`, B and D | a statement of a kept room is damaged below the doors: the answer says so, also when no row names it; a node goes on serving | the read of a damaged statement counts as "not held" and nothing is said |
 | **I** | #1391: a signer's proven keys kept by `Key` marks | `ask/admit.rs` | the count of signature checks for a second message of a known signer is at most one; a revocation, a rotation, an agent's further key and a new Verify are each read at once | the key's mark does not move with its revocation |
+| **J** | an eviction that was cut is finished (4.9) | `ask/tree_cache.rs`, `engine` | the power goes after the "none" and before the delete: after the next open the bytes are gone, and bytes that another kept row names are not | the look at the open leaves out the question whether another row needs the bytes |
 
 **A decides whether the rest is right.** It should be reviewed by somebody who did not write it, and its random worlds should first be run against 63.9.0's own rule, which must pass.
 
@@ -285,7 +303,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 ## 6. To be decided by the lead
 
 1. `Held` later or now (4.6).
-2. Whether `room_tips` under `rows::held` goes into 63.9.0 (4.7).
+2. Whether `room_tips` under `rows::held` goes into the release after 63.9.0 (4.7).
 3. Whether part I belongs here or stays with #1391.
 4. Whether SQLite gets the room lists too, or only the default.
 
