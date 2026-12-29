@@ -2365,6 +2365,27 @@ The dial hints are written (part "agent", 1e53c403; three tests through the engi
 stores, 600 random calls beside SQLite, 11 planted mistakes caught); part S runs the whole suite before
 they are merged, then Edge runs its five again.
 
+### A power cut under the new backend, a first time (part "keys and fold"; 474dd19f, not merged yet)
+
+Run by that part, not by the lead. The backend runs on the store's simulated disk; a cut is made after
+every operation on a file, the disk is opened again, and every fact, statement and piece is compared
+with "before the call" and "after the call".
+- 17 sequences, 87 calls of the backend, 1,885 operations on files, 8 disks after each: 15,216 disks
+  opened and compared. The opening itself was cut 104,667 times. 1,888 calls that were cut were made
+  again, and each came to its end.
+- **No call that had returned was lost, and no state was found that the same call or the next open does
+  not mend.**
+- 29 planted mistakes (a write left out, two swapped, one split): 28 caught. The one not caught is a
+  delete that writes no note; the open removes such a piece anyway.
+- One state the maps did not name: a genesis with a held row that brings a new receipt is a put and
+  then a change; a cut between them leaves the new statements without the receipt until the same offer
+  comes again, and the held statement then stands later in the feed. SQLite does this in one
+  transaction. **Open:** whether a follower that has passed that place can miss it, and what finds the
+  state if the offer never comes again.
+- **Not tested:** a cut between two calls of the backend that each take the lock (a door that puts a
+  row and then its fold record), which is where a door can be left half done; the engine's own start;
+  a full disk or a failed sync; a real machine without power. The first two are that part's next work.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2396,8 +2417,8 @@ owner's to ask for.
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
   out (begun 00:09 UTC on 29 December, about 8 hours)**; **the 49 functions reachable from a door that
   still answer "not yet" (about 28 to write, 16 to refuse by name, the dial hints done)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
-  above); a power cut and the
-  writer's lock on the new backend (never tried).
+  above); a power cut between two calls of a door, and the engine's start (not tried; a cut inside
+  each call is tried, above); the writer's lock on the new backend under threads (being written).
 - Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
 - The owner's word: what a node does after it lost records (today every read stops, and a node whose
   genesis is seeded does not open); whether one process for each store is enough.
