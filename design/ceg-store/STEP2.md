@@ -961,6 +961,26 @@ last change of facts writes them all, in 4 commits. No read of the store sees th
 last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
 lost.
 
+## The upkeep that a host's clock asks for
+
+`EngineMaintenance::Ceg(..).maintain()` gives the room of erased statements and of replaced facts back to the disk (`upkeep.rs`). **Nothing else does.** A
+host that matches on `EngineMaintenance` needs an arm for `Ceg` once it switches the feature on.
+
+- **When:** where a quarter or more is dead, as SQLite's `maintain` does; of the facts at least 4 MB too, one segment, for each step writes needed facts again.
+- **Bound:** a call looks at 4 segments of statements (64 MB each) and the next goes on behind them; where nothing was erased since the last round it looks
+  at none. 1,000,000 statements of 3 KB are some 50 segments: 13 calls, three and a quarter hours at one each 15 minutes. Changes wait while one segment is read; how long
+  was not measured on a node's sizes.
+- **The last segment of statements is never tidied.** So a store with less than 64 MB of statements does not get smaller, whatever is erased, and up to one segment
+  of dead room can stay for good. Up to a quarter of each other segment can stay too.
+- **A full disk is no error:** `skipped_reason` is SQLite's `free_space_low`, with the bytes needed and free. **Damage** stops the tidying of its segment only;
+  `News::unfinished` and `Signal::Unfinished` name it.
+- **Expired rows:** a key that ended 180 days ago goes from the read model, as on SQLite, and its signed record stays. Telemetry, incidents and the
+  secrets' access log are not kept here, and are not in the report.
+- `vacuum_substrate()` does the same for all segments at once. `prune_audit_chain` and the retention policies are "not yet": nothing in this crate calls them; whether a host does was not looked at.
+- **Seen:** 2,000 rows of 1 KB with 1,500 erased and 300 facts replaced ten times, with small segments: 4.18 MB before and 1.93 MB after, in 4 calls. Power cuts in a
+  tidying are step 1's proofs (`store_cuts::a_power_cut_loses_nothing`, with both kinds of tidying, and `proof_beside::a_cut_in_an_erasure_beside_a_tidying`), and are not
+  written again here.
+
 ## What is checked before a commit is named
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
