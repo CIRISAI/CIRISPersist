@@ -387,8 +387,16 @@ such a node it is the time between the open and that call. Edge at v47.10.1 does
 neither do Server's `main` (0.5.255) and the Agent's `main` (all found by search, none run). A node with a host that never does stays so.
 
 **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
-is cut. No host is known that does it. An open that tells of damage in the facts moves the note
-also where nothing new was lost, since on a full disk the count can miss a loss: so some more rows wait then. A waiting row that is offered again is refused as tombstoned, though it is held.
+is cut. No host is known that does it. A waiting row that is offered again is refused as tombstoned, though it is held.
+
+**What a host should know:** after an open that finds damage in the facts the note moves also where nothing new was lost, since on a full disk the count can miss a loss. So
+some more rows wait for their person's word then. What ends it: the host tells the device's keys (`Engine::set_local_device_keys`), and rows of other persons wait no more; for those left,
+which `Engine::words_to_ask()` names, the person says keep or delete, and the host passes it on (`Engine::own_copy_answer`).
+
+**A start with a loss and a full disk** (`an_engine_starts_with_a_loss_and_a_full_disk`, the disk full from before the start on): the engine starts, reads answer, the rows
+wait as they should, and `everything_lost()` and the news say that records are lost, though the note is in memory only: they do not go by the note. The first write gets
+"the disk is full". From then on each write gets "the store was stopped by an earlier error", **also when there is room again, until the store is opened anew**; reads go on.
+That is the store's own rule for every write that fails (`ceg-store`, `Store::is_stopped`), and not the note's.
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
 says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its
@@ -400,7 +408,7 @@ first read after the open, after a sweep, over a second start, and after both an
 `a_strangers_withdrawal_withholds_nothing_after_a_loss`; `a_word_that_cannot_be_read_still_counts`. In `tests/own_copy_removal.rs`: the lost "keep" on a device
 that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. And the same where
 something else was lost before the word was said. In `tests/ceg_lost_after.rs`: the note, with the power gone behind each operation of the first open and its end; a second and a
-third loss, each of which moves it; a loss while the store runs; a start with a full disk. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
+third loss, each of which moves it; a loss while the store runs; a start with a full disk, of the store and of an engine. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
 nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
 without the scope, the scope without effect, and the mark left out for everybody.

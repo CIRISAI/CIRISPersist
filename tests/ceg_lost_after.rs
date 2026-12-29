@@ -3,6 +3,9 @@
 //! goes behind every operation of the open that writes it.
 #![cfg(feature = "ceg-under-test")]
 
+#[path = "common/erase_scene.rs"]
+mod erase_scene;
+
 #[path = "common/door_cuts.rs"]
 mod door_cuts;
 
@@ -198,4 +201,65 @@ async fn a_higher_count_alone_moves_the_note() {
     }
     // each time as many statements as there were at the first open that counted so many
     assert_eq!(notes, [0, 0, 2, 2, 4]);
+}
+
+/// An engine whose store lost records starts with a disk that is full from before the start on. It answers reads and tells of the
+/// loss, though nothing of it can be written. What wants to write hears that the disk is full.
+#[tokio::test]
+async fn an_engine_starts_with_a_loss_and_a_full_disk() {
+    let first = SimFiles::new().deletes_are_safe();
+    let place = Named::new(&first);
+    let one = erase_scene::person(0xD3, &place.address()).await;
+    let put = one.engine.put_edition2_statement(&one.record, None).await;
+    put.expect("held");
+    let row = RowId::of_statement(&one.record).expect("a row");
+    drop((one, place));
+    let other = erase_scene::person(0xD4, "sqlite::memory:").await.record;
+    let mut disk = first.disk();
+    disk.0.insert("facts-lost".into(), Arc::new(vec![]));
+
+    for tries_to_write in [false, true] {
+        let files = SimFiles::from_disk(disk.clone(), false).deletes_are_safe();
+        files.set_free(Some(0));
+        let place = Named::new(&files);
+        let one = erase_scene::person(0xD3, &place.address()).await;
+        let e = &one.engine;
+        let reads = async || {
+            let dir = e.federation_directory();
+            assert_eq!(dir.edition2_voices(&row).await.expect("read").len(), 1);
+            let lost = e
+                .everything_lost()
+                .await
+                .expect("read")
+                .expect("the CEG store");
+            assert!(lost.records_lost && e.store_news().expect("news").records_lost);
+        };
+        reads().await;
+        let write = async || {
+            let put = e.put_edition2_statement(&other, None).await;
+            put.map(|_| ()).map_err(|e| e.to_string())
+        };
+        if tries_to_write {
+            let said = write().await.expect_err("no room");
+            assert!(said.contains("the disk is full"), "{said}");
+            let said = write().await.expect_err("no room");
+            assert!(
+                said.contains("the store was stopped by an earlier error"),
+                "{said}"
+            );
+            reads().await;
+        } else {
+            // longer than the store waits before it writes by itself what was left (`quiet.rs`): the note alone starts no such write
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            reads().await;
+        }
+        files.set_free(None);
+        // the first write that fails stops the writing until the next start, also when there is room again
+        assert_eq!(write().await.is_err(), tries_to_write);
+        drop((one, place));
+        let place = Named::new(&files);
+        let one = erase_scene::person(0xD3, &place.address()).await;
+        let put = one.engine.put_edition2_statement(&other, None).await;
+        put.expect("a new start writes again");
+    }
 }
