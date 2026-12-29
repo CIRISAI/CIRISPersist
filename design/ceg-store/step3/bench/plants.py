@@ -67,9 +67,10 @@ A = {
 
 # With the notes at SQLite's door for reads (9def75ab and later).
 DOOR = {
-    "edits": A["edits"] + [("door", S, "self.read_asked(|n| n.wide = true, f).await", "self.read_asked(|n| n.wide = !%s, f).await")],
+    "edits": A["edits"] + [("door", S, "self.read_asked(|n| n.wide = true, f).await", "self.read_asked(|n| n.wide = !%s, f).await"),
+                           ("fact", K, "reads.unsettled || reads.facts ||", "reads.unsettled || (reads.facts && !%s) ||")],
     "tests": A["tests"],
-    "plants": A["plants"] + ["door"],
+    "plants": A["plants"] + ["door", "fact"],
 }
 
 
