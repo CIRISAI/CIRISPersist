@@ -5155,6 +5155,30 @@ itself), 115 plants all found.
 - **Part G on 96bbbc86:** 81 planted, 81 found, plain and with `SHIFT=1`; the whole suite 581 passed, 0
   failed, 29 ignored.
 
+## Side by side on full disks and in loss worlds, on "erase"'s 1399788dd (22:25 UTC)
+
+Step 1's mend for the full disk is not in that commit.
+
+- **20 worlds of 600 steps, 60 of them on full disks** (every read, a start, erasures and a kill in the
+  stretch): 16 equal to the end; 4 fail on the known fault (the store stays stopped after a refused write
+  though there is room again), which step 1's new hash mends. A start on the full disk opens on both sides
+  in all 20. Reads on the full disk: 151,643 equal, 61,505 not compared (one side had done a step the
+  other had not).
+- **Reads without an answer on a full disk:** the new store 27, of which SQLite could not answer 25 either;
+  2 on the new store alone, both `has_blob`: to part S. SQLite could not answer 2,950 reads that the new
+  store answered, for it notes when a blob was read.
+- In 8 worlds the new store erased at its start on the full disk what a withdrawal still owed; SQLite had no
+  room for it.
+- **To mend in the second commit:** a refused step moved the new store's generation (696 times) and its
+  list of changes named the refused row (662). A reader that keeps answers takes such a row for one that
+  went and makes every answer again. The generation moves only where something was written; a test and a
+  plant; "beside" then counts it as a difference.
+- **50 loss worlds** (seeds 6201+ and 6301+): 48 passed; the 2 others were read answer by answer: no fault
+  of the store, but three kinds needed a new rule in the test (`WithoutItsSub`, `CutMadeAgain`,
+  `seal_recipients` told by `damaged SEAL`). So "the rules fit" is still not shown; 50 further worlds run.
+  In the one world that met a purge carried out again, the news named it each time `purges_to_look_at()`
+  did.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
