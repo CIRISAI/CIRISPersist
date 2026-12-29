@@ -5,11 +5,13 @@
 
 It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
 it. First the same tests have to pass on the code as it is: else a test that fails anyway would look as if it had found
-something. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile). A breakage that no longer fits the code is
-told of before any is run, and has to be written anew. That a breakage was found once says nothing of later code: run it
-on whatever is to be merged. With SHIFT=1, 2, .. in the environment every test has other random numbers and workloads: a
-breakage that is found only without it was found by luck, and its test has to see more. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
-shared one can be taken for this code; and it removes the folder when it ends.
+something. Each line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile), or DOES NOT FIT the code any more: that one
+has to be written anew, and the others are run all the same. The last line counts them, one that is BROKEN as one that
+did not fit, and this ends with an error unless every one was found. That a breakage was found once says nothing of
+later code: run it on whatever is to be merged. With SHIFT=1, 2, .. in the environment every test has other random
+numbers and workloads: a breakage that is found only without it was found by luck, and its test has to see more. It
+builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a shared one can be taken for
+this code; and it removes the folder when it ends.
 """
 import atexit
 import os
@@ -164,22 +166,38 @@ def test(tests):
 
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
-unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+found, lost, unfit = 0, [], []
 as_it_is = test(sorted({t for m in chosen for t in m[2]}))
-if as_it_is[0] != "NOT FOUND":
-    sys.exit(f"the tests do not pass on the code as it is: {as_it_is}")
-print(f"the tests pass on the code as it is; {len(chosen)} breakages, SHIFT={ENV.get('SHIFT', 0)}", flush=True)
-bad = 0
-for name, eds, tests in chosen:
-    subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
-    for f, a, b in eds:
-        s = open(f"{W}/{f}").read()
-        open(f"{W}/{f}", "w").write(s.replace(a, b))
-    started = time.time()
-    said, which = test(tests)
-    bad += said != "SEEN TO FAIL"
-    print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
-          f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-sys.exit(f"{bad} not seen to fail" if bad else 0)
+sound = as_it_is[0] == "NOT FOUND"
+try:
+    if sound:
+        print(f"the tests pass on the code as it is; {len(chosen)} breakages, SHIFT={ENV.get('SHIFT', 0)}", flush=True)
+    else:
+        print(f"the tests do not pass on the code as it is, so nothing is planted: {as_it_is}")
+    for name, eds, tests in chosen if sound else []:
+        subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
+        if any(open(f"{W}/{f}").read().count(a) != 1 for f, a, _ in eds):
+            unfit.append(name)
+            print(f"DOES NOT FIT | {name}", flush=True)
+            continue
+        for f, a, b in eds:
+            s = open(f"{W}/{f}").read()
+            open(f"{W}/{f}", "w").write(s.replace(a, b))
+        started = time.time()
+        said, which = test(tests)
+        if said == "SEEN TO FAIL":
+            found += 1
+        else:
+            (unfit if said == "BROKEN" else lost).append(name)
+        print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
+              f"{time.time() - started:.0f}s", sep=" | ", flush=True)
+finally:
+    # also if this stops on the way, so that no end looks clean that is none
+    for what, names in [("not found", lost), ("did not fit", unfit)]:
+        for name in names:
+            print(f"{what}: {name}")
+    not_run = len(chosen) - found - len(lost) - len(unfit)
+    print(f"{len(chosen)} planted, {found} found, {len(unfit)} that did not fit, {not_run} not run", flush=True)
+sys.exit(0 if found == len(chosen) else 1)

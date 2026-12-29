@@ -1854,7 +1854,11 @@ fn what_is_kept_for_a_full_disk_is_never_a_fault() {
         for byte in [None, Some(0), Some(0xFF)] {
             let bytes: Vec<u8> = (0..len).map(|i| byte.unwrap_or(right[i % WHOLE])).collect();
             folder.write("reserve", &bytes);
-            let more = if len < WHOLE { ". The next open fills it, if the disk has room" } else { "" };
+            let more = if len < WHOLE {
+                ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+            } else {
+                ""
+            };
             let expected = sound.out.replace(&line(WHOLE, ""), &line(len.min(WHOLE), more));
             let check = folder.run("check", &[]);
             assert_eq!((check.code, &check.out), (0, &expected), "{len} bytes of {byte:?}");
@@ -1864,7 +1868,11 @@ fn what_is_kept_for_a_full_disk_is_never_a_fault() {
     std::fs::remove_file(folder.0.join("reserve")).unwrap();
     let check = folder.run("check", &[]);
     assert!(
-        check.code == 0 && check.out.contains(&line(0, ". The next open fills it, if the disk has room")),
+        check.code == 0
+            && check.out.contains(&line(
+                0,
+                ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+            )),
         "{check:?}"
     );
     assert_eq!(folder.run("list", &[]).out, list.out);

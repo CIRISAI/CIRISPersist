@@ -454,7 +454,7 @@ pub fn index_format(look: &Look) -> Result<Option<u8>> {
 }
 
 /// Room that an erasure on a full disk may take. What is in it says nothing, and how much of it is there is no fault.
-pub const RESERVE: (&str, u64) = ("reserve", 64 << 10);
+pub const RESERVE: (&str, u64) = ("reserve", ceg_store::log::RESERVE_WHOLE);
 
 /// How far each log was confirmed, as the log notes it behind each commit: three words for each.
 pub const CONFIRMED: &str = "confirmed";
