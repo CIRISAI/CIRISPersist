@@ -2509,8 +2509,9 @@ owner's to ask for.
   that is named as final; the fork's run of that commit on three systems
   (Windows and the Intel Mac are green at c1e4f9e5, 355 and 358 tests; the arm64 Mac has had no runner
   since f127b14d, five commits in a row).
-- Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
-  `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
+- Step 2 (`ceg-store/step2` at 2bf8ca38, with the dial hints and the door for what a store takes on
+  disk): 1,074 of the 1,100 tests that take an address pass (part S's whole run), and the 26 others
+  are SQLite's own, in `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
   out (begun 00:09 UTC on 29 December, about 8 hours)**; **the 49 functions reachable from a door that
   still answer "not yet" (about 28 to write, 16 to refuse by name, the dial hints done)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
   above); a power cut between two calls of a door, and the engine's start (not tried; a cut inside
