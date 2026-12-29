@@ -132,7 +132,7 @@ fn measure() {
 #[ignore = "a measurement, not a check"]
 fn measure_pieces() {
     use ceg_store::{files::SystemFiles, log::PIECES, sim::SimFiles, types::At};
-    use log_common::{Mem, Model, Op};
+    use log_common::{Mem, Model, Op, Pieces};
     let count = |files: &Mem, from: usize| {
         let ops = files.trace().split_off(from);
         let (mut w, mut s, mut b) = (0, 0, 0);
