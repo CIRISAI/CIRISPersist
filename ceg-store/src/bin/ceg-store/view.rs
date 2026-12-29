@@ -1,12 +1,15 @@
 //! A store, opened to be looked at.
 use super::{
     look::{Change, Look},
-    raw::{first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, HEADER, SMALL, TIDYING},
+    raw::{
+        first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER, SMALL,
+        TIDYING,
+    },
     say::{line, Stop},
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, LOOSE, PIECES},
+    log::{salts, Log, Settings, Which, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -52,7 +55,9 @@ pub enum Found {
     /// There is one, and it does not open. Why, if the index says it. Whoever opens it begins a new one in its place: here
     /// that was in memory only, and it is not used, for it is empty.
     Unusable(Option<String>),
-    /// It opens, and is not of this log, or the log has lost its end.
+    /// It opens, and says that it was made from a log that neither of these two is.
+    OfAnotherStore,
+    /// It opens, and covers more than there is of this log: the log has lost its end.
     OfAnotherLog,
     /// Never dropped: its engine would write once more, and on a file that was written wrong, under a right checksum, it
     /// may panic there twice, which ends the process.
@@ -173,7 +178,7 @@ fn signs(folder: &Path) -> io::Result<Signs> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let small = SMALL.iter().any(|s| s.0 == name) && entry.metadata()?.len() > 0;
+        let small = (SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED) && entry.metadata()?.len() > 0;
         if small || name.starts_with("log-0") || name.starts_with("own-0") {
             return Ok(Signs::Files);
         }
@@ -238,6 +243,17 @@ impl View {
 
         if signs == Signs::OnlyIndex && covers == Default::default() {
             return Err(no_store());
+        }
+
+        // As a store does it: an index of another one says nothing here. Where nothing of either log can be read nobody can
+        // tell. Two zeros: it was never said
+        if let Found::There(there) = &index {
+            let (salts, tied) = (salts(&Look::new(folder))?, Some(there.borrow().tied_to()));
+            // one that was just begun has nothing in it yet, but the version of its rule
+            let is_new = (covers.0, covers.1) == Default::default();
+            if salts != (None, None) && tied != salts.0 && tied != salts.1 && !is_new {
+                (index, covers) = (Found::OfAnotherStore, Default::default());
+            }
         }
 
         let open = |covers, begin_lost_anew| {
@@ -360,7 +376,7 @@ impl View {
     }
 
     /// The salt of a log, as its last sound header says it.
-    fn salt(&self, kind: Kind, as_it: AsIt) -> Result<Option<u64>> {
+    pub fn salt(&self, kind: Kind, as_it: AsIt) -> Result<Option<u64>> {
         for n in (1..=self.end(kind).segment).rev() {
             if let Some(h) = Segment::read(&self.look, kind, n, as_it)?.and_then(|s| s.header()) {
                 return Ok(Some(h.salt));
@@ -448,6 +464,32 @@ impl View {
         Ok(files)
     }
 
+    /// Files of a log that was lost: which log, the name, how long. They lie in the folder under the names they had, and no
+    /// store reads them. If the log is one that only this look has begun anew, the next open would set them aside.
+    pub fn aside(&self) -> Vec<(Kind, String, u64)> {
+        let kind = |log| if log == Which::Statements { Kind::Statements } else { Kind::Own };
+        self.log.aside().iter().map(|a| (kind(a.log), a.file.clone(), a.bytes)).collect()
+    }
+
+    /// A file that is set aside, with the salt of its log. That is said by its header, or by another of these files. Else by
+    /// the other log, for both are begun with one salt, turned in one of them; but that one may have been begun anew too.
+    pub fn read_aside(&self, name: &str) -> Result<Option<(Kind, Segment, u64)>> {
+        let aside = self.aside();
+        let Some((kind, ..)) = aside.iter().find(|a| a.1 == name) else { return Ok(None) };
+        let Some(segment) = Segment::of_file(&self.look, name)? else { return Ok(None) };
+        let mut salt = segment.header().map(|h| h.salt);
+        for (_, other, _) in aside.iter().filter(|a| a.0 == *kind) {
+            if salt.is_none() {
+                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);
+            }
+        }
+        let salt = match salt {
+            Some(salt) => salt,
+            None => self.salt(kind.other(), AsIt::Lies)?.unwrap_or(0).rotate_left(32),
+        };
+        Ok(Some((*kind, segment, salt)))
+    }
+
     /// Which of these files the index still names as a piece. The log has lost the record.
     pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
         let Some(index) = self.index() else { return vec![false; files.len()] };
@@ -508,6 +550,13 @@ impl View {
                 let why = why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
                 writeln!(out, "note: the index does not open{why}. The next open makes a new one")?;
             }
+            Found::OfAnotherStore => {
+                let what = "a store takes nothing from it, and makes a new one";
+                writeln!(
+                    out,
+                    "note: the index was made from the log of another store, or of logs that were lost since: {what}"
+                )?;
+            }
             Found::OfAnotherLog => {
                 writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;
             }
@@ -515,6 +564,21 @@ impl View {
                 writeln!(out, "note: the store was not closed: its index ends before the log does")?;
             }
             Found::There(_) => {}
+        }
+        let aside = self.aside();
+        for kind in [Kind::Statements, Kind::Own] {
+            let files = || aside.iter().filter(|a| a.0 == kind);
+            let (n, bytes) = (files().count(), files().fold(0u64, |n, a| n.saturating_add(a.2)));
+            if n > 0 && !self.is_lost(kind) {
+                let log = kind.words();
+                writeln!(
+                    out,
+                    "note: {log} was lost and begun anew. {n} files of the lost one, {bytes} bytes, are set aside: no store \
+                     reads them, and no erasure reaches what is in them. See list. Whoever has judged them can have the \
+                     program remove them (Store::remove_aside); this tool does not. Old files of it are brought back into a \
+                     copy only: an open can take one for a segment that was tidied away, and delete it"
+                )?;
+            }
         }
         // damage, or a power cut while it was written. The open does without, and writes it again
         if note(&self.look, TIDYING)?.is_some_and(|n| n.sound.len() < 2) {
@@ -563,7 +627,9 @@ impl View {
         for (name, change) in &self.changes {
             match change {
                 Change::Made => writeln!(out, "  make {name}")?,
-                Change::Removed if is_before(name) => writeln!(out, "  remove {name}: its log begins behind it")?,
+                Change::Removed if is_before(name) => {
+                    writeln!(out, "  remove {name}: its log begins behind it. If somebody put it there, copy it first")?
+                }
                 Change::Removed if name.starts_with("log-") => {
                     writeln!(out, "  remove {name}: a tidying was interrupted, and the segment's other file counts")?;
                 }

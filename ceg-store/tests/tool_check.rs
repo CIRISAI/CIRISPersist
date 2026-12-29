@@ -538,7 +538,8 @@ fn a_block_with_a_wrong_sum() {
 
 /// On a store that has said that only its index still names some facts, a wrong place of a key that never was is told all the
 /// same, by the tool and by `Store::check`: wherever it is, but for a place of no length and for a segment that is gone. Those
-/// two are what such a name looks like, and nobody can tell it apart.
+/// two are what such a name looks like, and nobody can tell it apart. That an index says which log it is of changes nothing
+/// here, for this one is of the right log.
 #[cfg(any(unix, windows))]
 #[test]
 fn a_wrong_place_where_facts_were_given_up() {

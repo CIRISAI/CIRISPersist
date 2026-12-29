@@ -85,7 +85,16 @@ fn stores() -> Vec<Disk> {
     for log in ["log-", "own-"] {
         assert!(written_over(mended.0.iter().map(|(n, b)| (n, &**b)), log) > 0, "{log}");
     }
-    vec![many.disk(), make(true, false).disk(), make(true, true).disk(), cut, mended]
+    // one whose logs were lost, and it went on without them: their files are set aside
+    let mut lost = many.disk();
+    lost.0.iter_mut().filter(|(n, _)| n.contains("-0")).for_each(|(_, b)| Arc::make_mut(b).fill(0));
+    let files = SimFiles::from_disk(lost, false);
+    let mut word = settings();
+    word.log.begin_lost_anew = true;
+    open_as(&files, 1, word).unwrap().0.close().unwrap();
+    let lost = files.disk();
+    assert!(["log-first", "own-first"].iter().all(|n| lost.0[*n].starts_with(b"cegaside")));
+    vec![many.disk(), make(true, false).disk(), make(true, true).disk(), cut, mended, lost]
 }
 
 fn hex(b: &[u8]) -> String {
@@ -107,6 +116,7 @@ fn commands() -> Vec<Vec<String>> {
         "show --fact 1 text:z".into(),
         "show --fact 1 7a00 --print-the-secret-value".into(),
         format!("show --piece {piece}"),
+        "show --aside log-00000001".into(),
         "check".into(),
         "export".into(),
         "export --from 2 --to 9".into(),
@@ -124,6 +134,7 @@ fn every_command_is_tried() {
     let tried: BTreeSet<_> = commands().iter().map(|c| c[0].clone()).collect();
     assert_eq!(there, tried);
     assert!(there.len() == 4 && help.contains("No command changes STORE"), "{help}");
+    assert!(help.contains("Bring old files of a log back only into a copy of STORE"), "{help}");
     // what an owner does with a file that `list --pieces` marks
     assert!(help.contains("still names\nit: keep the file, and keep the index"), "{help}");
 }

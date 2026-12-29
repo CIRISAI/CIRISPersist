@@ -13,7 +13,7 @@ use ceg_store::{
         harness::{faults, power_cuts, power_cuts_in, Change, Ledger, Plan, Report, Seen, Subject},
         Rng, SimFiles,
     },
-    store::Text,
+    store::{Broke, Text},
     types::{Id, Put},
     Error, Result,
 };
@@ -143,7 +143,8 @@ impl Beside {
                 }
                 // an erasure that failed half way stops the store, and nothing else can do this to a statement
                 Text::Damaged => {
-                    assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
+                    let reason = s.is_stopped() && v.erased.is_some();
+                    assert!(reason, "a statement is damaged that nobody erases: {:?}, {:?}", held.at, s.index_news());
                     return Err(Error::Stopped);
                 }
             };
@@ -167,7 +168,9 @@ impl Subject for Beside {
         let (all, done, at) = (Mutex::default(), AtomicBool::new(false), AtomicU32::new(0));
         // an error of a thread beside is only right in a store with a fault
         let ends = |e: Error| match (e, s.is_stopped()) {
-            (_, true) | (Error::Io(_) | Error::Full | Error::IndexBroken, _) => {}
+            (_, true) | (Error::Io(_) | Error::Full, _) => {}
+            // the index is given up only where the disk stays full: any other fault comes once, and it is made again
+            (Error::IndexBroken, _) if s.index_news().iter().any(|n| n.why == Broke::Full) => {}
             (e, false) => panic!("an error with no reason: {e}"),
         };
         std::thread::scope(|scope| {

@@ -31,6 +31,9 @@ struct When {
     /// Only a question for one statement, whatever `at` says: it is made again well each time, and is of no use.
     questions: Arc<AtomicBool>,
     panics: bool,
+    flushes: Arc<AtomicU64>,
+    /// A reset waits as long as this is so.
+    hold: Arc<AtomicBool>,
 }
 
 impl When {
@@ -77,16 +80,27 @@ impl<I: Index> Index for Breaks<I> {
     fn covers(&self) -> (Position, Position, u64) {
         self.0.covers()
     }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.call()?;
+        self.0.tie(log)
+    }
     fn add(&mut self, commit: &Commit) -> Result<()> {
         self.call()?;
         self.0.add(commit)
     }
     fn flush(&self) -> Result<()> {
         self.call()?;
+        self.1.flushes.fetch_add(1, Ordering::SeqCst);
         self.0.flush()
     }
     fn reset(&mut self, rule: u64) -> Result<()> {
         self.2.store(false, Ordering::SeqCst);
+        while self.1.hold.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
         self.call()?;
         self.0.reset(rule)
     }
@@ -373,7 +387,7 @@ fn twice_and_then_no_more() {
         when.at.store(when.calls.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
         assert!(s.put(&[put(5, BYTES)]).unwrap()[0].new, "it is kept");
         let news = s.index_news();
-        assert!(news.len() == 2 && news.iter().all(|n| !n.made_again && !n.facts_lost), "{news:?}");
+        assert!(news.len() == 2 && news.iter().all(|n| n.made_again == Some(false) && !n.facts_lost), "{news:?}");
         assert!(news.iter().all(|n| (n.why == Broke::Panicked) == panics), "{news:?}");
 
         let calls = when.calls.load(Ordering::SeqCst);
@@ -386,6 +400,9 @@ fn twice_and_then_no_more() {
         assert!(matches!(s.flush(), Err(Error::IndexBroken)) && !s.is_stopped());
         assert_eq!(when.calls.load(Ordering::SeqCst), calls, "it tries on");
         assert!(matches!(s.read(&held).unwrap().text, Text::Whole(b) if b == BYTES));
+        // nor does the door for losses, but it has nobody to ask for names
+        let losses = s.losses().unwrap();
+        assert!(losses.no_index && losses.damage.is_empty() && losses.facts.is_empty(), "{losses:?}");
         assert!(s.segments() == 1 && s.usage(1).unwrap().live > 0 && s.usage_facts().is_ok());
 
         // the host says so, but it is not good yet
@@ -397,7 +414,7 @@ fn twice_and_then_no_more() {
         s.index_try_again();
         assert_eq!(s.held(&id(103)).unwrap(), Some(held));
         assert!(s.held(&id(105)).unwrap().is_some() && s.held(&id(106)).unwrap().is_none());
-        assert!(s.index_news().len() == 5 && s.index_news()[4].made_again);
+        assert!(s.index_news().len() == 5 && s.index_news()[4].made_again == Some(true));
         assert!(s.check().unwrap().found_nothing());
         // after a flush it may break twice again
         s.flush().unwrap();
@@ -420,7 +437,7 @@ fn made_well_and_of_no_use() {
     when.questions.store(true, Ordering::SeqCst);
     assert!(matches!(s.held(&id(103)), Err(Error::IndexBroken)));
     let news = s.index_news();
-    assert!(news.len() == 2 && news.iter().all(|n| n.made_again), "{news:?}");
+    assert!(news.len() == 2 && news.iter().all(|n| n.made_again == Some(true)), "{news:?}");
     assert!(matches!(s.put(&[put(5, BYTES)]), Err(Error::IndexBroken)));
     when.questions.store(false, Ordering::SeqCst);
     when.heal();
@@ -453,7 +470,7 @@ fn a_damaged_block_does_not_stop_the_store() {
             assert!((0..ROWS).all(|n| s.row(&id(n)).unwrap().len() == 1));
             let news = s.index_news();
             assert!(!s.is_stopped() && news.len() < 2, "{news:?}");
-            if let Some(IndexNews { why: Broke::Damaged { file, at }, made_again: true, .. }) = news.first() {
+            if let Some(IndexNews { why: Broke::Damaged { file, at }, made_again: Some(true), .. }) = news.first() {
                 assert!(file == "index" && *at > 0);
                 *met += 1;
             }
@@ -479,26 +496,38 @@ fn what_only_the_index_knew_is_told_of() {
     let (s, _) = open(&files).unwrap();
     for n in 0..60u8 {
         s.change(&[Change { space: 1, key: &[n % 30], value: Some(&[n; 200]) }]).unwrap();
+        s.put(&[put(n.into(), &[n; 200])]).unwrap();
     }
     s.close().unwrap();
     let mut disk = files.disk();
     let own: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
     disk.0.remove(&own[own.len() - 2]);
+    assert!(disk.0.remove("log-00000002").is_some());
     let files = SimFiles::from_disk(disk, false);
     let when = When::new(u64::MAX, false);
     let (s, opening) = Breaking(files.clone(), when.clone()).open_store(1, settings()).unwrap();
-    assert!(!opening.facts_lost);
+    assert!(!opening.facts_lost && !opening.statements_lost);
+    let is_there = |s: &OnIt| (0..60).filter(|n| s.statement(&id(100 + n)).unwrap().is_some()).count();
+    assert_eq!(is_there(&s), 60);
     let damaged = |s: &OnIt| (0..30).filter(|n| matches!(s.fact(1, &[*n]), Err(Error::Damaged { .. }))).count();
     let named = damaged(&s);
     assert!(named > 3);
     let mut w = s.begin_piece(&id(9), 6).unwrap();
     w.write(b"abc").unwrap();
+    // there is no room to write down that they are lost: it is not made again before that is safe
     when.break_now();
-    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (0, 30 - named));
+    files.fail_at(files.operations(), Fault::Full);
+    assert!(matches!(s.fact(1, &[1]), Err(Error::Full)));
+    files.heal();
+    // but each of them has an older value in the log, which says that it is lost
+    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (named, 30));
     let news = s.index_news();
-    assert!(news.len() == 1 && news[0].made_again && news[0].facts_lost, "{news:?}");
+    assert!(news.len() == 2 && news.iter().all(|n| n.facts_lost && n.statements_lost), "{news:?}");
+    assert!(news[0].made_again == Some(false) && news[1].made_again == Some(true), "{news:?}");
+    assert!((30..60).contains(&is_there(&s)));
     w.write(b"def").unwrap();
     s.finish_piece(&mut w).unwrap();
+    s.flush().unwrap();
     assert_eq!(s.read_piece(&id(9), 0, 9).unwrap().unwrap(), b"abcdef");
     // and one that is given up when the index breaks, at whichever question, leaves nothing
     for call in 0..6 {
@@ -511,7 +540,8 @@ fn what_only_the_index_knew_is_told_of() {
         s.flush().unwrap();
     }
     s.close().unwrap();
-    assert!(open(&files).unwrap().1.facts_lost);
+    let (_, opening) = open(&files).unwrap();
+    assert!(opening.facts_lost && opening.statements_lost);
 }
 
 /// A statement that is there twice, and the index breaks between the erasures of its two copies: something was erased.
@@ -535,7 +565,12 @@ fn an_erasure_of_several_copies_says_what_it_did() {
 /// Four who read and one who changes meet the broken index at once: it is made again once, and everybody gets their answer.
 #[test]
 fn many_meet_it_at_once() {
-    let when = When::new(u64::MAX, false);
+    many_meet(false);
+    many_meet(true);
+}
+
+fn many_meet(panics: bool) {
+    let when = When::new(u64::MAX, panics);
     let (s, _) = Breaking(SimFiles::from_disk(Disk::default(), false), when.clone()).open_store(1, settings()).unwrap();
     (0..200).for_each(|n| _ = s.put(&[put(n, BYTES)]).unwrap());
     let done = AtomicBool::new(false);
@@ -570,9 +605,58 @@ fn many_meet_it_at_once() {
     });
     let news = s.index_news();
     println!("{} reads, made again {} times", reads.load(Ordering::Relaxed), news.len());
-    assert!(news.len() <= TIMES && news.len() > TIMES / 2 && news.iter().all(|n| n.made_again));
+    assert!(news.len() <= TIMES && news.len() > TIMES / 2 && news.iter().all(|n| n.made_again == Some(true)));
     let kept: BTreeMap<_, _> = s.feed(0, 999).unwrap().iter().map(|h| (h.statement, h.number)).collect();
     assert_eq!(kept.len(), 200 + TIMES);
+}
+
+/// Whoever waits can learn why from another thread, before the making has read anything.
+#[test]
+fn it_is_told_before_it_begins() {
+    let when = When::new(u64::MAX, false);
+    let (s, _) = Breaking(SimFiles::new(), when.clone()).open_store(1, settings()).unwrap();
+    (0..20).for_each(|n| _ = s.put(&[put(n, BYTES)]).unwrap());
+    when.hold.store(true, Ordering::SeqCst);
+    when.break_now();
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| s.row(&id(1)).unwrap().len());
+        let begun = std::time::Instant::now();
+        let mut news = vec![];
+        while news.is_empty() && begun.elapsed().as_secs() < 20 {
+            news = s.index_news();
+        }
+        let waits = !read.is_finished();
+        when.hold.store(false, Ordering::SeqCst);
+        assert!(news.len() == 1 && news[0].made_again.is_none() && news[0].before == 21 && waits, "{news:?}");
+        assert_eq!(read.join().unwrap(), 1);
+    });
+    let news = s.index_news();
+    assert!(news.len() == 1 && news[0].made_again == Some(true), "{news:?}");
+}
+
+/// A making ends with a flush, and the store knows that: the next one is due `flush_every` commits later, and what asks
+/// for a flush first has none to do.
+#[test]
+fn a_making_is_a_flush() {
+    let when = When::new(u64::MAX, false);
+    let settings = Settings { flush_every: 10, ..settings() };
+    let (s, _) = Breaking(SimFiles::new(), when.clone()).open_store(1, settings).unwrap();
+    let flushes = || when.flushes.load(Ordering::SeqCst);
+    (0..5).for_each(|n| _ = s.put(&[put(n, BYTES)]).unwrap());
+    s.change(&[Change { space: 1, key: b"k", value: Some(b"v") }]).unwrap();
+    let before = flushes();
+    when.break_now();
+    assert_eq!(s.row(&id(1)).unwrap().len(), 1);
+    assert_eq!((s.index_news().len(), flushes()), (1, before + 1));
+    _ = s.tidy_facts(false).unwrap();
+    assert_eq!(flushes(), before + 1, "nothing was new");
+    when.break_now();
+    assert_eq!(s.row(&id(1)).unwrap().len(), 1);
+    assert_eq!((s.index_news().len(), flushes()), (2, before + 2));
+    (10..19).for_each(|n| _ = s.put(&[put(n, BYTES)]).unwrap());
+    assert_eq!(flushes(), before + 2, "it is not due yet");
+    s.put(&[put(19, BYTES)]).unwrap();
+    assert_eq!(flushes(), before + 3);
 }
 
 /// How long it takes: `ROWS=1000000 cargo test --release --test store_again -- --ignored --nocapture`
@@ -601,6 +685,10 @@ fn how_long_it_takes() {
     let took = begun.elapsed();
     println!("{rows} rows: the read that met it took {took:?}; {:?}", s.index_news());
     assert_eq!(s.index_news().len(), 1);
+    let begun = std::time::Instant::now();
+    let losses = s.losses().unwrap();
+    println!("the door for all losses: {:?}", begun.elapsed());
+    assert!(losses.damage.is_empty() && losses.statements.is_empty());
     drop(s);
     std::fs::remove_dir_all(&folder).unwrap();
 }

@@ -58,7 +58,8 @@ fn a_commit_is_one_write_and_one_sync() {
     let before = files.ops();
     log.put(&[put(1, b"one"), put(2, b"two"), put(3, b"three")], &TestRule).unwrap();
     let ops = files.trace().split_off(before);
-    assert!(matches!(&ops[..], [Op::Write(..), Op::Sync(_)]), "{ops:?}");
+    // and a word of how far it is confirmed, which waits for no sync
+    assert!(matches!(&ops[..], [Op::Write(..), Op::Sync(_), Op::Write(word, ..)] if word == "confirmed"), "{ops:?}");
 }
 
 #[test]

@@ -550,67 +550,76 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
 }
 
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_same_answers_as_sqlite() {
-    let runs = (1..=4u64).map(|seed| {
-        tokio::spawn(async move {
-            let folder = tempfile::tempdir().unwrap();
-            let sqlite = SqliteBackend::open_in_memory().await.unwrap();
-            crate::store::Backend::run_migrations(&sqlite)
-                .await
-                .unwrap();
-            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
-            let mut steps = Rng(seed);
-            let mut did = std::collections::BTreeMap::<String, usize>::new();
-            for n in 0..250 {
-                let seed = steps.below(u64::MAX) | 1;
-                let theirs = step(&sqlite, &mut Rng(seed)).await;
-                let ours = step(&ceg, &mut Rng(seed)).await;
-                assert_eq!(ours, theirs, "step {n}");
-                let kind = theirs.split(' ').next().unwrap().to_owned();
-                *did.entry(
-                    kind + if theirs.contains("Err") {
-                        " refused"
-                    } else {
-                        ""
-                    },
-                )
-                .or_default() += 1;
-                if n % 40 == 39 {
-                    drop(ceg);
-                    ceg = CegBackend::open(folder.path()).await.unwrap();
-                }
-                let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
-                for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}");
-                }
-                let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
-                let differ = |a: &[String], b: &[String]| -> Vec<String> {
-                    a.iter().filter(|x| !b.contains(x)).cloned().collect()
-                };
-                let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
-                assert!(
-                    more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
-                    "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
-                );
-            }
-            no_text_in_a_key(&ceg).await;
-            did
-        })
-    });
+async fn the_same_answers(seed: u64) {
+    let folder = tempfile::tempdir().unwrap();
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
-    for run in runs.collect::<Vec<_>>() {
-        for (kind, n) in run.await.unwrap() {
-            *did.entry(kind).or_default() += n;
+    for n in 0..250 {
+        let seed = steps.below(u64::MAX) | 1;
+        let theirs = step(&sqlite, &mut Rng(seed)).await;
+        let ours = step(&ceg, &mut Rng(seed)).await;
+        assert_eq!(ours, theirs, "step {n}");
+        let kind = theirs.split(' ').next().unwrap().to_owned();
+        *did.entry(
+            kind + if theirs.contains("Err") {
+                " refused"
+            } else {
+                ""
+            },
+        )
+        .or_default() += 1;
+        if n % 40 == 39 {
+            drop(ceg);
+            ceg = CegBackend::open(folder.path()).await.unwrap();
         }
+        let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
+        for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
+            assert_eq!(ours, theirs, "after step {n}");
+        }
+        let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
+        let differ = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
+        assert!(
+            more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
+            "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
+        );
     }
+    no_text_in_a_key(&ceg).await;
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
         "stamp", "symbol",
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
+        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
     }
+}
+
+// Four tests and not one: beside other tests, all four together ran out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite() {
+    the_same_answers(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_2() {
+    the_same_answers(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_3() {
+    the_same_answers(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_4() {
+    the_same_answers(4).await;
 }
 
 /// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.
@@ -1823,6 +1832,63 @@ async fn how_long_a_delete_takes_after_a_loss() {
             took.push(ms(start));
         }
         println!("DELETE after a loss, {many} statements: {took:.1?} ms");
+    }
+}
+
+/// What the flush of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// the numbers are in `STEP2.md`. By hand, on Linux.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_much_a_flush_writes() {
+    let written = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.unwrap().parse().unwrap()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let put = async |from: u64, many: u64| {
+        let rows: Vec<_> = (from..from + many)
+            .map(|n| quote(n, &sha(&n.to_be_bytes())))
+            .collect();
+        let put = ceg.statements("test", move |s| {
+            let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                statement: r.statement_id,
+                row: r.row_id.0,
+                bytes: &r.bytes,
+            });
+            let new: Vec<_> = new.collect();
+            Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+        });
+        put.await.unwrap();
+    };
+    let mut held = 0;
+    for many in [100, 17_000] {
+        while held < many {
+            let part = (many - held).min(500);
+            put(held, part).await;
+            held += part;
+        }
+        for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
+            // the backend's own flush of what came before
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let before = written();
+            put(held, burst).await;
+            held += burst;
+            let (put, start) = (written(), std::time::Instant::now());
+            below(&ceg, |s| s.flush()).await;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let index = std::fs::metadata(folder.path().join("index"))
+                .unwrap()
+                .len();
+            println!(
+                "FLUSH {held} statements, index {} KB: burst of {burst}: put {} KB, flush {} KB in {ms:.1} ms",
+                index / 1024,
+                (put - before) / 1024,
+                (written() - put) / 1024
+            );
+        }
     }
 }
 

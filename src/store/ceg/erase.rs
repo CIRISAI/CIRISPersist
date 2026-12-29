@@ -810,7 +810,7 @@ fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<I
 impl CegBackend {
     /// **The rows that wait for the person's word**: their author withdrew them, records were lost, and the word to keep the
     /// person's own copy on this device may be among those. Only their deletion waits: from the open on nobody is given them.
-    /// The list is empty until the host has told this device's keys, for before that nobody knows whose rows they are.
+    /// Until the host has told this device's keys nobody knows whose rows they are, and other persons' rows are in it too.
     ///
     /// `Engine::own_copy_answer` ends it, with keep or with delete. `Engine::own_copies_waiting` cannot name them.
     ///
@@ -819,10 +819,10 @@ impl CegBackend {
     pub async fn words_to_ask(&self) -> Result<Vec<WordToAsk>, crate::federation::Error> {
         let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
         self.statements("words_to_ask", move |s| {
-            // nobody can be asked before it is known whose device this is
-            if keys.is_none() {
-                return Ok(Vec::new());
-            }
+            let remedy = match keys.is_some() {
+                true => "Engine::own_copy_answer, with what the person says",
+                false => "Engine::set_local_device_keys: then it is known whose rows wait. Or Engine::own_copy_answer",
+            };
             let rows = |w: &Withdrawn| Ok(Some(w.rows.keys().copied().collect::<Vec<_>>()));
             let rows = open.words.before_the_loss(&s, rows)?;
             let mut found = Vec::new();
@@ -831,7 +831,7 @@ impl CegBackend {
                     found.push(WordToAsk {
                         row,
                         withdrawal: withdrawal.0,
-                        remedy: "Engine::own_copy_answer, with what the person says",
+                        remedy,
                     });
                 }
             }

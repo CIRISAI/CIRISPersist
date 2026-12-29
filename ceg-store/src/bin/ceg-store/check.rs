@@ -11,8 +11,8 @@ use super::{
     list::all,
     look::Change,
     raw::{
-        first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
-        TIDYING,
+        confirmed, first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, CONFIRMED, HEADER,
+        LOG_FIRST, NEWEST, OWN_FIRST, TIDYING,
     },
     say::{hex, line, Stop},
     view::{guarded, Found, NoRule, View, FACTS_INDEXED},
@@ -20,7 +20,7 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
-    log::{Damage, Harm, PIECES},
+    log::{Between, Damage, Harm, Neighbour, PIECES},
     types::{Id, Number},
     Error,
 };
@@ -40,6 +40,24 @@ struct Fault {
     /// Where, and how many bytes; 0: not known.
     at: Option<(u64, u64)>,
     what: String,
+    /// What stands sound before and behind it, by the log's own reader.
+    between: Option<String>,
+}
+
+/// The records nearest to a damage in words. Of a fact the number is that which the next statement was to get then.
+fn between(d: &Damage) -> Option<String> {
+    let facts = d.file.starts_with("own-");
+    let say = |n: Option<Neighbour>, none: &str| match n {
+        None => none.to_owned(),
+        Some(Neighbour { number, first_held: Some(held) }) => format!("statement {number}, first held {held}"),
+        Some(Neighbour { number, first_held: None }) if facts => {
+            format!("a fact written when {} statements had come", number.saturating_sub(1))
+        }
+        Some(Neighbour { number, .. }) => format!("statement {number}"),
+    };
+    let Between { before, after } = d.between;
+    (before.is_some() || after.is_some())
+        .then(|| format!("sound before it: {}; behind it: {}", say(before, "none"), say(after, "none")))
 }
 
 #[derive(Default)]
@@ -47,18 +65,20 @@ struct Faults(Vec<Fault>);
 
 impl Faults {
     fn add(&mut self, file: &str, at: Option<(u64, u64)>, what: impl Into<String>) {
-        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()) });
+        self.0.push(Fault { file: file.into(), unknown: false, at, what: line(&what.into()), between: None });
     }
 
     /// A sound record of a kind that a newer program wrote. The log of this version tells of it as damage.
     fn add_unknown(&mut self, file: &str, at: (u64, u64), kind: u8) {
         let what = format!("a sound record of kind {kind}, which this tool does not know. A newer one may");
-        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what });
+        self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what, between: None });
     }
 
     /// Add what the log's own reader says, unless it is said already.
     fn add_new(&mut self, d: &Damage) {
-        if self.0.iter().any(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at)) {
+        let known = self.0.iter_mut().find(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at));
+        if let Some(known) = known {
+            known.between = known.between.take().or_else(|| between(d));
             return;
         }
         let what = match (&d.statement, d.at) {
@@ -70,13 +90,18 @@ impl Faults {
                 format!("no sound note of the newest segment of this log ({NO_SYNCS})")
             }
             _ if d.kind == Harm::LastWord => {
-                "a fact was overwritten here because something newer came for its key, and that is lost".into()
+                // its key may tell too much to print it
+                let space = d.fact.as_ref().map(|f| format!(" in space {}", f.0)).unwrap_or_default();
+                format!("a fact{space} was overwritten here because something newer came for its key, and that is lost")
             }
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
         };
         self.add(&d.file, Some((d.at, d.len)), what);
+        if let Some(new) = self.0.last_mut() {
+            new.between = between(d);
+        }
     }
 
     fn add_error(&mut self, e: Error, or: &str) -> Result<(), Stop> {
@@ -111,6 +136,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     }
     small(view, &mut faults, out)?;
     ends(view, &mut faults, out)?;
+    words(view, &mut faults, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -140,15 +166,21 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
 
     writeln!(out, "not checked: signatures, and whether an id is the hash of its bytes")?;
     view.notes(Some(&anew.index), out)?;
-    if view.changes.iter().any(|(_, c)| matches!(c, Change::Cut { .. })) && view.index().is_none() {
-        writeln!(out, "note: without an index damage to the last commit looks like one that was never confirmed")?;
+    if view.changes.iter().any(|(name, c)| is_cut(c) && Segment::of_name(name).is_some()) {
+        let what =
+            "a power cut leaves such an end of a log. Damage to its last commits looks the same if the word that \
+                    they were confirmed did not arrive";
+        writeln!(out, "note: {what}")?;
     }
-    for Fault { file, unknown, at, what } in &faults.0 {
+    for Fault { file, unknown, at, what, between } in &faults.0 {
         let word = if *unknown { "NOT KNOWN" } else { "DAMAGED" };
         match at {
             Some((at, 0)) => writeln!(out, "{word} {file} at {at}: {what}")?,
             Some((at, len)) => writeln!(out, "{word} {file} at {at}, {len} bytes: {what}")?,
             None => writeln!(out, "{word} {file}: {what}")?,
+        }
+        if let Some(between) = between {
+            writeln!(out, "  {between}")?;
         }
     }
     match faults.0.len() {
@@ -157,6 +189,9 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         }
         0 if view.facts_lost()?.is_some() => {
             writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
+        }
+        0 if !view.aside().is_empty() => {
+            writeln!(out, "what was checked is sound. But a log was lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
@@ -351,6 +386,36 @@ fn ends(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Sto
     Ok(())
 }
 
+/// Up to where each log says that it was confirmed. An open cuts nothing off before that, and nothing at all if no word is
+/// there. The words are written behind each commit without a sync, so a power cut tears or loses some, never all.
+fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
+    for kind in [Kind::Statements, Kind::Own] {
+        let (log, found) = (kind.words(), confirmed(&view.look, kind)?);
+        let salt = view.salt(kind, AsIt::Lies)?;
+        let is_its_own = |word: &&(u64, u32, u32)| salt.is_none_or(|salt| word.0 == salt);
+        let up_to = found.words.iter().filter(is_its_own).map(|w| (w.1, w.2)).max();
+        let others = found.words.iter().filter(|w| !is_its_own(w)).count();
+        match up_to {
+            Some((n, at)) => writeln!(out, "{log} is confirmed up to {at} in segment {n}, as noted")?,
+            None => writeln!(out, "{log}: no word of how far it is confirmed. So an open cuts nothing off its end")?,
+        }
+        if others > 0 {
+            writeln!(out, "note: {others} words in {CONFIRMED} are of another log than {log}, and count for nothing")?;
+        }
+        match (up_to, found.torn) {
+            (_, 0) => {}
+            (Some(_), n) => {
+                writeln!(out, "note: {CONFIRMED} has {n} torn words of {log}, as a power cut may leave it")?
+            }
+            (None, _) => {
+                let at = (kind as u64 * 1536, 1536);
+                faults.add(CONFIRMED, Some(at), format!("every word of how far {log} is confirmed"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A segment with two files that the next open leaves there.
 ///
 /// The open settles the segment that its note `tidying` names, and without a sound note it looks at every segment
@@ -417,6 +482,15 @@ fn pieces(view: &View, model: &MemoryIndex, faults: &mut Faults, out: &mut dyn W
         if named > 0 {
             writeln!(out, "  {named} of them the index still names: they are pieces whose record is lost")?;
         }
+        // what is damaged there, or was, is told already
+        let is_told = faults.0.iter().any(|f| f.file.starts_with("own-") || f.file == NEWEST[1].0);
+        if !is_told && view.facts_lost()?.is_none() {
+            let file = piece_file(&unrecorded[0].0);
+            let what =
+                "no record names it, or any other that list --pieces shows so. A store makes such a file only when \
+                        its record is safe, so records of facts are lost, unless somebody put it here";
+            faults.add(&file, None, what);
+        }
     }
     let strays = strays(&view.look).map_err(Error::Io)?;
     if strays > 0 {
@@ -448,6 +522,10 @@ fn strays(look: &super::look::Look) -> std::io::Result<usize> {
     Ok(n)
 }
 
+fn is_cut(c: &Change) -> bool {
+    matches!(c, Change::Cut { .. })
+}
+
 /// Compare the index with one made again from the log. The library does it, here without the rule.
 fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> Result<(), Stop> {
     let index = match &view.index {
@@ -464,12 +542,16 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
             faults.add("index", None, format!("it does not open{why}: damaged, or the power went when it was begun"));
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
+        Found::OfAnotherStore => {
+            faults.add("index", None, "it was made from the log of another store, or of logs that were lost since");
+            return Ok(writeln!(out, "index: it is of another log, so nothing was compared")?);
+        }
         // it is not the index's fault, and the log tells of what is lost
         Found::OfAnotherLog if !anew.damage.is_empty() || !view.lost.is_empty() => {
             return Ok(writeln!(out, "index: it covers more than is left of the log, so nothing was compared")?);
         }
         Found::OfAnotherLog => {
-            faults.add("index", None, "it covers more than this log has: the log lost its end, or it is another's");
+            faults.add("index", None, "it covers more than this log has: the log lost its end");
             return Ok(writeln!(out, "index: it does not fit the log, so nothing was compared")?);
         }
         Found::There(index) => index,

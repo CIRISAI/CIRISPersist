@@ -242,6 +242,27 @@ impl Segment {
         Self::names(kind, number).iter().any(|n| n == name).then_some((kind, number))
     }
 
+    /// One file as it lies on the disk, whatever log or segment counts: for files that a store has set aside.
+    pub fn of_file(look: &Look, name: &str) -> Result<Option<Segment>> {
+        let (Some((kind, number)), Some(file)) = (Self::of_name(name), Look::new(look.root()).open(name, false)?)
+        else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; file.size()?.min(u32::MAX.into()) as usize];
+        file.read_at(&mut bytes, 0)?;
+        let headers = [0, COPY].map(|at| Header::read(bytes.get(at..)?, kind, number));
+        Ok(Some(Segment { number, name: name.into(), headers, bytes }))
+    }
+
+    /// The space and the key of a record of a fact.
+    pub fn fact(&self, r: &Record) -> Option<(Space, &[u8])> {
+        let head = self.bytes.get(r.at.offset as usize..)?.get(FIXED..r.head_len as usize)?;
+        let mut f = Bytes(head);
+        let (space, len) = (f.u16()?, f.u16()?);
+        // behind them the place of the older value
+        Some((space, head.get(16..16 + usize::from(len))?))
+    }
+
     /// The file of a segment that counts, as the log found it: `look` knows which of two it would remove.
     /// `None`: there is none.
     pub fn read(look: &Look, kind: Kind, number: u32, as_it: AsIt) -> Result<Option<Segment>> {
@@ -430,4 +451,37 @@ pub fn index_format(look: &Look) -> Result<Option<u8>> {
         }
     }
     Ok(newest.map(|n| n.1))
+}
+
+/// How far each log was confirmed, as the log notes it behind each commit: three words for each.
+pub const CONFIRMED: &str = "confirmed";
+const WORDS: usize = 3;
+
+/// What the file `confirmed` has of one log.
+#[derive(Default)]
+pub struct Confirmed {
+    /// The salt of the log it was written for, the segment, and the place in it.
+    pub words: Vec<(u64, u32, u32)>,
+    /// So many of the three have something in them that is no such word.
+    pub torn: usize,
+}
+
+pub fn confirmed(look: &Look, kind: Kind) -> Result<Confirmed> {
+    let mut found = Confirmed::default();
+    let Some(file) = Look::new(look.root()).open(CONFIRMED, false)? else { return Ok(found) };
+    for i in 0..WORDS {
+        let mut b = [0; 32];
+        let n = file.read_at(&mut b, ((kind as usize * WORDS + i) * COPY) as u64)?;
+        let mut r = Bytes(&b[8..]);
+        let mut word = || {
+            let (of, segment, offset, salt, sum) = (r.u32()?, r.u32()?, r.u32()?, r.u64()?, r.u32()?);
+            let sound = b[..8] == *b"cegsures" && of == kind as u32 && sum == crc(&[&b[..28]]);
+            (sound && segment > 0 && offset >= HEADER).then_some((salt, segment, offset))
+        };
+        match word() {
+            Some(word) => found.words.push(word),
+            None => found.torn += usize::from(b[..n].iter().any(|b| *b != 0)),
+        }
+    }
+    Ok(found)
 }

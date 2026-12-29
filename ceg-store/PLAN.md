@@ -3540,6 +3540,543 @@ the note for lost statements and the door for all losses; part E's judges merged
 (576), the sum (5,264) and what the hole and the notes cost, the lead still plans with 35,000 to
 40,000 bytes left.
 
+### The owner: pull requests once Persist tags; the whole refactor; the hole's repair decided (2026-12-29, 06:05 UTC)
+
+**The owner's words, 2026-12-29:** "Once persist tags you can start your PRs. Push through the full
+refactor, open issues as required on others." So:
+- **Pull requests** are opened by the lead, and only after the tag `v63.9.0` is there (at 06:00 UTC
+  it is not; the branch `v63.9.0-kernel16` stands at 82beaad3). The parts open none. The order:
+  (1) the doors for Edge; (2) the store functions that nothing calls (step 5, first line); (3) the
+  new store behind its feature, when its conditions are met; then steps 3 to 5.
+- **Issues on other repositories** are opened by the lead where the work needs an answer or a
+  change there. Not in an issue: anything about another component's speed (the owner's word of
+  before stands: that report is private), and no data of a real node.
+- **New parts, begun now:** "doors on 63.9" (part P, `ceg-store/doors-a-on-639`: the doors merged
+  with 63.9.0, read against what 63.9.0 changes without a conflict, the whole suite, the pull
+  request's text); "step 5a" (`ceg-store/s5-uncalled`: the count by name in Persist, Edge, Server
+  and, for the Python door, the Agent; the removal; its text); "step 4" (`ceg-store/s4-move`: the
+  design of the move first, then the build); "step 3" (`ceg-store/s3-rooms`: what 63.9.0 does
+  today, the two measures of the issue on both stores, the list of counts wanted from a real node
+  as numbers only, the design and its parts, and the draft of the question for the Constitution's
+  keeper).
+
+**The hole (a log that lost confirmed commits and opens as "all is well") is wider, and its repair
+is decided.** By part E on ca99dc40: 888 of 888 disks with the index gone are silent (store closed,
+volume keeps its syncs, damage from some record of the last segment to the end; facts and
+statements; 1 to 14 commits; zeros, noise, a shorter file, or one bit in each record); with the
+index kept, 0 of 888. Part E had met it for the last commit alone and written it down as a limit.
+**A rule from it: a limit that is written down gets the question "how far does it reach" asked and
+answered beside it.** The repair, built by part B with part D:
+1. A second witness: one small file in which each log writes, after every commit's sync, how far
+   it is confirmed (two places in turn, not synced by itself; exact and safe after a close and at
+   the end of an open). An open takes the later of the index's place and the witness's. Nothing
+   before it is ever cut: the bytes stay and the walk tells the damage at every open.
+2. Two signs that need no witness and cost no read (part G found them in the tool and ran 3,000
+   logs and 6,000 power cuts, with no false alarm): the end of a commit, readable in the bytes to
+   cut, whose commit began behind the cut place; a fact's record there that names an older value
+   inside the bytes to cut.
+3. Exactly one torn commit at the end is decided by the witness: confirmed and now damaged is told;
+   not confirmed is a power cut and nothing is said.
+4. The limit that stays, named and counted: a power cut takes the witness's last seconds, the
+   commits of those seconds are damaged before the next open ends, and there is no index.
+The names of lost facts: a method on `Damage` says "this may have taken facts it does not name".
+An old file of the facts' log brought back by hand is deleted by the next open as a tidied segment
+that came back: asked of part B whether the two can be told apart; if not, the rule is "bring files
+back only into a copy", and the tool says it.
+
+**Merged and checked by the lead, pushed: `step1` at b6b34a43** = part C's d96aa365 (the size's
+measure is the same in every folder and on every machine; the tie), part D's ec2a156c (the making
+of an index is told before it begins; `Opening.index_broke`), part G's a84a3849 (the tool sees
+where an open would cut off confirmed commits; files set aside). Three small conflicts, both sides
+kept. **One whole check on the three together: 459 passed, 0 failed, 23 ignored; the planted
+mistakes; clippy in four sets; the Mac; fmt; docs. Size by the repaired measure: 987,688 bytes,
+60,888 left.** Part C runs the measure at the same commit on its machine. Part C's sum over the
+block table costs 1,264 bytes and not 5,264; it comes next.
+
+**From the Edge session, read at its tag v47.10.1:** Edge calls only
+`statement_for_peer_by_statement`, at one place; the by-row `statement_for_peer` nowhere. Edge does
+not call `set_local_device_keys` outside tests: whether a node is told its device's keys is the
+host's doing. On the part-to-part time of the doors: the new path takes no step more; each step is
+4 to 6% longer there, evenly; Persist's commits cost nothing on the old path. Read by the lead at
+17f7ff13, for after the tag: `finish` asks for the part's place again from the store and not from
+the kept rows (about eight loads of a row for one part) and binds the manifest to its head twice;
+a statement that is already proven is not verified again.
+**The trial of step 2 on 63.9.0 (first report):** two files in conflict, as on paper. What merged
+without a conflict and was wrong: an old argument to a changed function (the compiler found it);
+63.9.0 makes the stream a part of the key of a manifest's links and the new backend kept only the
+first stream (no compiler says it; mended on the trial); tests of step 2 that held answers which
+63.9.0 changes on purpose. So every branch that goes onto 63.9.0 is READ against what 63.9.0
+changes, not only merged.
+**"Beside":** 601,186 steps in 575 worlds, no difference (side B 08360190).
+
+### Step 2 goes onto 63.9.0; Edge's suite passes; the doors read against 63.9.0 (2026-12-29, 06:15 UTC)
+
+**The trial of step 2 on 63.9.0 has ended** (`ceg-store/s2-on-639` at 6e032ead, 63.9.0 taken at
+82beaad3; the page is `design/ceg-store/step2/ON-63.9.md`). By that part, not run by the lead:
+SQLite alone 2,657 of 2,657; the new store 2,781 of 2,805, the 24 all among the known 26 (the other
+two are not in that build). `src/ask` and `tests/ask_moderation.rs` are 63.9.0's to the letter.
+Twelve places where 63.9.0 changes an answer on purpose: three in the new backend, found by
+reading, each now with a test that fails with the fault planted; nine in tests of step 2. Read: the
+whole diff of `src/store`, the migrations, three files of `src/federation`, parts of four files of
+`src/ask`. NOT read: the rest of `src/ask`, `src/present`, `edition2`; that reading is its next
+work. Of the Kernel's 22 new trait methods 63.9.0 answers 21, and the one left has a default that
+gives the same answer.
+**How step 2 moves:** part S names one more commit on `v63.8.0`, the last there; the lead merges it
+into `ceg-store/step2` with the whole check; "on 63.9" merges that onto 63.9.0, mends what does not
+fit and runs both suites; the lead checks it and moves `ceg-store/step2` to it. From then on every
+part of step 2 works on 63.9.0.
+**Open from it, with "blobs":** one manifest in two streams, the facts of the second stream lost:
+a withdrawal of the first file then deletes bytes that the second file needs. The owner's rule
+decides it (such a deletion waits and is told); "blobs" runs the case on its head.
+A key's form changed in the new backend (the stream is part of it): no conversion is owed, since no
+store of the new kind exists outside tests. From the first release that has it, such a change needs
+a conversion or a new rule number.
+
+**Edge's own suite on the new backend passes** (the Edge session, on `ceg-store/step2` 4d4c2aa0,
+one machine, a debug build): the store suite 234 passed, 0 failed, 11 ignored; the whole library
+2,688 passed, with 14 failures that are not the store's (8 slow file tests that fail there on
+SQLite too; 6 that lost their test program by that session's own slip and passed in the first run).
+Its not-yet file holds only `@address` lines. Not run: Windows, macOS, release, more than one
+process on one store. **This is the first time the third box of the issue's step 2 is met.**
+
+**The doors on 63.9.0** (part P, `ceg-store/doors-a-on-639`, merged with 82beaad3 without a
+conflict): 63.9.0 lets `put_chunk` refuse a large file that is taken down, and `begin_blob` gave two
+answers that were wrong beside it: "already held" for a chunk still held inside the window of a
+takedown, and a wait without an end after a takedown that destroyed the bytes and the list. Both
+are now the refusal that `put_file_chunk` gives. "One manifest, one stream" is assumed by none of
+the doors (read through each). Two new tests, each break caught. The whole suite there is still to
+run. Asked of Edge: what its side does with that refusal.
+**The fork, 4daeba44:** Intel Mac 414 passed, Windows 411 passed, 0 failed on each; the arm64 Mac
+had no runner. 49c005d1 is running there, the first run on the workflow in two halves.
+**Merged:** part G's 43923af5, words only (`step1` at 03ab3d0d; the tool's tests, clippy, fmt, docs).
+**"Beside":** 700,186 steps in 668 worlds, no difference.
+**A correction of a fact told earlier:** hidden words that wait for the record which proves their
+writer are forgotten by a start (run on both stores). For a row of a room, `disclosures_wanted_since`
+lists the row and a host that asks can fetch the words from a peer; for a person's own row the list
+leaves it out. Asked of Edge: when it asks that list.
+
+### Step 4, moving a store over: the design is in and the build begins; step 5's count (2026-12-29, 06:23 UTC)
+
+**The design** is `design/ceg-store/step4/MOVE.md` on `ceg-store/s4-move` (fa9b10cc), read whole by
+the lead. In short: the host runs the move at its start, before it opens an engine, and nobody else
+can use either store meanwhile. The old store is the one in use until one commit writes a mark into
+it; a release that does not know the mark refuses such a file (run on 63.9.0). Until the mark the
+new folder is only a copy, and whoever opens the old store again wipes the copy first, since a
+half-made copy is the one real way for erased text to stay. All is compared before the mark: each
+line of each moved table both ways, then every read of the store for every argument there is. After
+the mark the old file is emptied before the node serves. Run so far, on one cloud machine:
+statements moved and 19 reads compared at 2,000, 17,000 and 100,000 rows without a difference,
+cursors of the feed included; 14 s for 17,000 rows and about 91 s for 100,000. Not tried: a kill, a
+power cut, a full disk, a read-only root, a phone, Windows, a Mac.
+
+**The lead's word on its questions:**
+- *The 46 tables that are not the store's own* (the agent's work, the lens, the audit): the engine
+  never uses two files. The host says which groups it still uses through this engine. A group still
+  in use: no move, and the call says what it waits for. A group no longer in use: its rows stay in
+  the old file, counted and told, and do not stop the move.
+- *No way back after the mark*: the issue's "one way". Added: a rehearsal, the same call without the
+  mark, so that a node can be tried before any node passes the mark.
+- *The 58 tables without a writer*: split by who reads. One that something reads stops the move
+  until it has a place. One that nothing reads or writes changes no answer: counted, told, left.
+- *A damaged row in the old store*: by itself the move stops and the old store serves on, with the
+  damage told as data (table, id, kind, what losing it means). The app may then order "go on
+  without these, by name"; what was left out is a known loss in the new store, told at every open.
+  Nothing is left out unasked. This follows the owner's two rulings.
+- *The host waits and serves nothing meanwhile*; *the small file with the mark stays*; *layer 3
+  (the readings above the store) is on in the product*, measured before any switch is proposed.
+- The three walks that are asked from 100 rows and not from all are a limit that is written down:
+  the page says how far it reaches, the starts are chosen by shape, and a long form asks all.
+**Who builds:** the step 4 session builds the steps, and first of all a look that writes nothing
+(the old file opened read-only; table names and numbers only), which a node's owner can run. The
+"line of SQLite, as a fact" for each space is written by the part of step 2 that owns the space,
+once step 2 stands on 63.9.0. Layer 2 is "beside"'s, after its last run. The two functions it needs
+from the store crate go behind a feature `mover` that is not in the default set.
+**For step 5's list:** the release without SQLite cannot read the mark. It opens a folder that says
+"in use" and refuses a folder that says "a copy", and an SQLite file without a folder, with the
+name of the release that moves.
+**Open with the owner:** whether one process for each store is enough (the lead recommends it; the
+move is built on it).
+
+**Step 5, the functions that nothing calls** (`ceg-store/s5-uncalled`, counted on 63.9.0 at
+82beaad3 by that part): the two traits have 351 functions; 158 go, 193 stay. With the issue's own
+scope the same counter gives 179 against the issue's 177, so the difference is the scope. Ten more
+are called only by the Server's `main`, which pins an old Persist; they go in a last commit of
+their own, so that it can be left out. Postgres is still in 63.9.0, so each removal is made in both
+backends.
+
+**The measure of the size holds on two machines** (part C at b6b34a43, the same bytes): the store
+is 987,688 bytes; 60,888 are left.
+
+### A halt has to arrive; what each question answers for a large file under a takedown (2026-12-29, 06:26 UTC)
+
+**A rule for step 2: damage to the record of halts must never make a node refuse a halt.**
+63.9.0 settles the halts of an accord before it keeps a halt, a row about one, or a bundle
+(`src/ask/admit.rs`: `settle_halts` stands before the put; read by the lead on 82beaad3; in 63.8.0
+the put came first). That reads the record of the halts. With the new store's fact for it
+unreadable, the read is an error, the statement door refuses, and nothing mends it, since every
+write reads first (run by hand by "on 63.9"). "Keys and fold" owns that space and builds, in the
+backend and without a change in `src/ask`: the halt is kept, the record is written anew, and the
+loss is told in the news with its data. Before it builds it says what the record holds that the
+held statements do not, and to which side each loss leans; the safe side is "the halt stands".
+
+**What Persist's questions answer for a part of a large file under a takedown** (run by part P on
+82beaad3, pinned as the test `answers_for_a_large_file`): from the moment the notice is held,
+`may_offer_file_blob` answers `wait_row`, and `no_file_row` once the bytes are destroyed. The
+audience's `may_receive` answers yes for the row, `blob_range` gives what is held, `may_serve` is
+`Undecided` for every chunked row at all times, and `may_offer_blob` by a chunk's digest alone
+answers `no_file_row` at all times. So a caller that serves parts has to ask `may_offer_file_blob`.
+Asked of Edge: which of the two its path asks.
+**The doors:** the refusal for a file that is taken down is a reason, `NotKept::TakenDown`, final,
+from `begin_blob` and from `finish`, and not an error: Edge takes every error for "the store cannot
+answer now" and asks again. `row_withdrawn` from the write of a small file is mapped to the reason
+`Withdrawn` for the same cause. Part P's first whole run, before this change: 2,525 passed, 18
+skipped, feature `sqlite`.
+
+**"On 63.9", after its first report:** one mistake of its own merge, mended with a test (63.9.0's
+sweep of takedowns answers Ok and lists a failure as skipped; the news must read that list); three
+lines of the table of reads on a store with lost records are with their owners to look at; both
+suites run again with `CIRIS_PERSIST_CHECK_KEPT_SETS=1`, which the CI sets and its first runs did
+not. **"Keys and fold":** 43 of its 80 functions are cut; the new keys in one write were cut again
+and hold; an eviction on a store that lost facts freed nothing and wrote two statements at every
+pass (brought in by ce9293e8, with "blobs" to mend, and part S's last commit waits for it).
+
+### `v63.9.0` is tagged; the sum of the sums is in (2026-12-29, 06:46 UTC)
+
+**Persist `v63.9.0` is out**: commit 240124d0, and `main` stands on it. It is the merge of the
+branch at 82beaad3 into `main`, and its tree is that commit's to the letter (the lead looked: the
+diff is empty). So what the parts read and ran on 82beaad3 holds on the tag. The owner's word was
+"Once persist tags you can start your PRs". The repository has no template for a pull request and
+no branch for a next release, so the base is `main`, and the version is the maintainer's.
+**The order of the pull requests:** 1. the doors for files (part P, `ceg-store/doors-a-on-639`),
+when its whole suite has run on the tag with the reason `NotKept::TakenDown` in it; 2. the
+functions that nothing calls (`ceg-store/s5-uncalled`); 3. the new store behind its feature, when
+step 1's proof run and step 2's boxes are met. Each is opened by the lead, on the part's word and
+the lead's own look.
+
+**Merged: part C's 8322ba5c**, a sum of all the block sums in the head. An open compares them only
+where the volume says that it keeps few syncs; elsewhere nothing is read. The lead's whole check:
+461 passed, 0 failed, 23 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs.
+**The store is 988,936 bytes; 59,640 are left.** By that part, not run by the lead: 410,427 disks
+that keep few syncs, with a damaged head: no wrong index. Some of them gave the error "damaged" in
+a later read, and the store makes the index again then; that is such a volume and a damaged head
+together, not a rate of a sound disk.
+
+### The record of halts: kept twice; the look before a move runs; reports at the tag (2026-12-29, 06:53 UTC)
+
+**The record of an accord's halts** (the rule "a halt has to arrive", second form). "Keys and
+fold" read what the record holds that the held statements do not: the time that ran, the fuse in
+force when the halt latched, that it latched at all, a counted confirmation, a counted
+resumption, and the name of a halt whose row is not held. Beginning the record anew leans to "the
+halt stands" for some of these and away from it for others. So "nothing written down" is not the
+answer for a damaged record, and the lead's first word is withdrawn. What is built in the new
+backend, with no change in `src/ask`:
+- the record is kept twice; one copy damaged: the other answers, nothing is lost, it is told;
+- both damaged: a halt stands under a fixed name that is no row, until the host clears it. This is
+  the owner's to accept, and it is behind one function;
+- a damaged fold record of the accord's families answers "none", counted and told;
+- a test damages every fact of a node, one at a time, and then lets a halt arrive.
+
+**Step 4:** the look that writes nothing runs (`ceg-store/s4-move` 031d10fb, the example
+`look_before_move`; 9 tests, 24 planted mistakes caught; not run on a real node, Windows or a
+Mac). Beside a running node SQLite's reader marks change, as with every reader. The two functions
+for the store crate are at 0121ce17, behind the feature `mover`, for part B to read before a
+merge. Of the 58 tables without a writer, 12 are still read and stop a move, 46 are read by
+nobody. **Decided:** for every table that is left in the old file and can hold text, the host says
+in the call "delete" or "keep, and I answer for erasing in them"; there is no default. Part C read
+the design for the index: count rows and not puts for a flush, 8 MB of cache for the copy, and the
+file's length doubles though its use of a disk grows evenly.
+**Layer 2 of the move** is "beside"'s, as product code on a branch `ceg-store/s4-answers`, after
+its run on step 2's last commit.
+
+**Reports at the tag, by the parts and not run by the lead:**
+- Part P merged the tag into `ceg-store/doors-a-on-639`. The whole suite without the doors: 2,494
+  passed, 18 skipped. `owed_files` under a reversed takedown ran: the file is left out while the
+  notice stands and listed again after the ruling that reverses it. Eight breaks for the reason
+  `TakenDown`, all caught. The suite on the final code is running; no pull request before it ends.
+- Part E (`ceg-store/e-proof` dcfc5193): its judges pass on b6b34a43 (an older value served: 0 of
+  27,004 disks); an index that breaks while the store runs, a cut at every operation: 40,560
+  disks, nothing wrong; few syncs through the store: 220,512 disks, no wrong or older value. The
+  long form of the disk-error run has no clean result yet.
+- "Beside": 800,527 steps in 763 worlds, no difference.
+- "Agent" (0cb013fc): after new content keys nothing was found by its name, since the names carry
+  the master; mended: the names are made anew before the new master is kept. Its suite: 3,219 of
+  3,247, with two failures that are not on the known list and are part S's and "blobs"' to mend.
+**Merged:** part C's 21372d48 (a measure, ignored, and one sentence in PROOF.md; nothing in src).
+
+### Step 3's design is in and reviewed; part E's judges are in step1; a rule for every run (2026-12-29, 07:20 UTC)
+
+**A rule for every part: one build folder for each worktree.** "Erase" found that cargo linked a
+test of one branch with the library of a trial in a folder that two worktrees shared, without a
+word. Part P then found that every whole-suite number it had sent for the doors came from such a
+folder, counts none of them, and runs everything again from nothing (about two hours). No pull
+request for the doors before that run. The lead's own runs of `step1` and `step2` each have a
+folder of their own (looked).
+
+**Merged: part E's 75546726**, its judges (few syncs, a broken index, names, faults), with the two
+tests for the open that says all is well ignored until part B's repair. The lead's whole check: 469
+passed, 0 failed, 28 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs; 988,936
+bytes. `step1` is at f78a9b2f. Part E's page on a volume that says it keeps syncs and does not:
+17 of about 8,600 disks had an index that is a mix of two times; no wrong or older value on any.
+**Part D:** the tie is written and tested (an index of another store: made again, told, no name
+taken); it costs 2,120 bytes and needs five lines in the log's file, which part D commits by the
+lead's word. `lost::mend` is out; 360 bytes came back. **Part B** has not reported since 552f2624;
+the repair of the hole, and three questions from parts D and S, are with it.
+
+**Step 3: the design** is `design/ceg-store/step3/ROOMS.md` on `ceg-store/s3-kernel`. An answer
+notes which rooms, keys, rows and root it rests on, and is dropped only when a row touches one of
+them; the marks are worked out in `src/ask`, the same over both stores; nothing that step 3 keeps
+goes to the disk. Measured there on one machine, a room of 3,000: one message 5.6 to 6.3 ms;
+`room_tips_of` 404 ms, and 17 ms when it runs under the read door.
+**Decided by the lead:**
+- The Kernel's `Held` is NOT built now. This departs from the issue's words. The reasons: a
+  message is not among the rows a room's seats are read from; `Held` borrows its rows, which
+  Persist cannot keep beside it without unsafe code; and the issue itself says that the gain past
+  the fold comes from keeping answers. The counts of real rooms say whether it ever pays.
+- `room_tips_of` under the read door goes up as a small pull request of its own:
+  `ceg-store/s3-tips` f4ad7cb7 (the tag and one commit; read by the lead). Its whole suite runs first.
+- The first half of #1391 (a signer's proven keys kept) is step 3's part I, with a branch and a
+  pull request of its own. SQLite gets only the default of the room lists.
+- An eviction that was cut: the order stays (the node signs that it holds nothing, then deletes),
+  and the work is finished at an open.
+**Reviewed by "rows"** (`design/ceg-store/step2/ROOMS_REVIEW.md` on `ceg-store/s2-rows`): the idea
+holds; the table of what a row touches has six holes, each with a scene run at the tag. They are
+mended in the page before part A is built.
+**The question to the Constitution** on where a withdrawal or an objection is placed is open as
+CIRISAI/CIRISConstitution#333; until it is answered a row touches the room it states and the room
+of the row it names.
+
+**The doors and Edge:** Edge asks `Engine::may_offer_file_blob` before every blob and stops at
+anything but `go` (read by its lead). The test `answers_for_a_large_file` gets a line for
+`file_plan` and for `file_blobs_of`, since Edge's path rests on what they answer. A count by the
+Edge lead on the old and the new file path: the doors run no more proofs and read no more rows
+than the old path; the time is in the gates, which is step 3's work.
+**Step 5:** 150 functions go; 7 more that nothing calls stay, because `evidence/cc_impl.tsv` names
+them; 194 stay.
+**Step 4:** the move of statements runs with a kill at each of its 69 steps; its tests are being
+made stronger and it is not finished. Tables of an earlier form that are read only behind a
+function that is an error on every backend do not stop a move.
+**"Beside":** 901,846 steps in 860 worlds, no difference.
+
+### What step 5 waits for, read; what stays because a document names it (2026-12-29, 07:29 UTC)
+
+**The two that the issue names as "waits for" are open pull requests, not merged** (read by the lead):
+- CIRISAI/CIRISServer#1148, "0.7.11: one agent can run on several of its owner's devices". It pins
+  Persist 63.8.0 and Edge 47.11.0.
+- CIRISAI/CIRISAgent#1513, "3.2.0: one agent in several places keeps the same memory, settings and
+  consent". Identity, consent, settings and memory become signed records through
+  `Engine::agent_graph_*` and `agent_record_*`. Measurements, audit, summaries, adapters and models
+  stay in the agent's own tables. It is active only with ciris-server 0.7.11.
+- Its page `FSD/CEG_NATIVE_AGENT.md`: a place is "a home with its own store and its own key", and
+  the node runs in the agent's process. Several processes on one store are there only as
+  processes that share one PostgreSQL.
+**What follows:**
+- Step 5's "the agent's and lens's tables" is not only a matter of waiting: what stays in the
+  agent's own tables has no way into records. Step 4's rule answers "the move waits" for every
+  home that runs an agent until those tables have another home. This is told to the owner.
+- One process for a store: the lead goes on with it, as the lock has it. The owner has the
+  question and can say otherwise.
+- **Corrected at 07:35 UTC:** a second process does open a home's store today. The Server's
+  command line does it for `config set` and `config get` (`open_engine_for_cli`,
+  `src/compose.rs:3463` at `next/0.7.10`; read by the lead), beside a running node, and
+  `src/graph_config.rs` counts on that. With the new store such a command would get "another
+  process holds the store". What it should do then is asked in CIRISAI/CIRISServer#1163. Step 4's
+  move counts on such a process coming while it runs.
+- **The hosts use nearly every group of the 46 tables** (step 5's search for names in the Agent's
+  `main` and the Server's `next/0.7.10`; nothing run): traces, audit, secrets, tickets,
+  certificates, revocations, the agent's work and telemetry are called through the Python doors of
+  `Engine`. The Agent imports only `ciris_server`, which hosts Persist's own `Engine` class. So the
+  Python surface cannot leave while those doors are called. `Engine::receive_and_persist` has a
+  caller in the Server.
+
+**Step 5, the functions nothing calls.** A function stays where a document of this repository
+names it as a protection, as evidence, or as the means of a rule, whether anything calls it or not:
+`evidence/cc_impl.tsv` (7), `docs/THREAT_MODEL.md` (4, and one that the first of them calls), the
+specifications in `FSD/` outside the archive (13, with what they need). Of 351 functions in the two
+traits about 135 go; the exact numbers come with that part's report. The branch is
+`ceg-store/s5-uncalled`. The new backend then need not have 164 of its 483.
+
+**Step 4, the move of statements** is built (`ceg-store/s4-move`, d1044b06): look, hold the old
+file alone, copy, compare every line both ways on the store opened anew, the mark, empty the old
+file; a rehearsal does all but the mark. Ran by that part: a kill at each of 96 steps, and each time
+exactly one store was in use with every answer; 16 of 16 planted mistakes caught. A store with a
+row in any table of facts is refused by name, so no real node can be moved with it yet. Not done:
+a power cut, a full disk, a read-only root, 100,000 rows, the facts, the pieces. Part G accepts the
+change of its guard for the feature `mover` (4d98be1e).
+
+**The doors:** a second test, `answers_for_a_shared_chunk`, pins what each question answers for a
+chunk that two files in two rooms share when one of them is taken down (f7c4f587). The whole suite
+from a clean folder: `sqlite` 2,531 passed, 18 skipped, none failed; the other sets are running.
+
+### Side by side: 1,001,414 steps without a difference; the hole's repair is built; one test failed on a Mac (2026-12-29, 07:45 UTC)
+
+**Step 2's box "1,000,000 steps without a difference" is met once**, by "beside" (not run by the
+lead): 1,001,414 steps in 955 worlds, 44,687,524 reads of each side, no difference, after 7 h 35 min.
+- Side A is SQLite in memory, side B the new store on disk, both at 08360190 (on v63.8.0). It
+  stands for that commit and no later one, and it cannot see a change that alters both sides alike.
+- Allowed, by name: "after an open the new store cannot say what changed before it" 66,010 times;
+  "a place in the feed twice" 20 times. The new store was opened again 273 times and killed 221 times.
+- Says little: `held_rows` and `mls_welcome_counts` never had an answer with something in it.
+- NOT reached: builds, file trees, the accord, forwarded grants, the agent's graph. A separate run
+  of 20,000 steps with them found no difference, with few steps of each.
+- The numbers and the lines of all worlds: `tests/beside/long/2026-12-29/` on `ceg-store/s2-beside`.
+- The final run is on the commit on the tag, with new seeds and real weight for what was not reached.
+
+**The hole (an open that says all is well after confirmed commits were lost): the repair is built**
+by part B, not pushed yet. Its witness is a file `confirmed`; part E's two tests show 0 silent
+disks where it was all of them. A fault of the log was found and mended with it: after a segment
+that ends in damage, a second open did an erasure once more. Still being built: a statements log
+that is gone whole is told at every open until the host ends it. The walk's memory, measured by
+part B for 1,000,000 facts: 1 MB where none was written anew, 17 MB for one in ten, 380 MB for all.
+
+**One test failed once on the fork's arm64 Mac**, on 4daeba44:
+`a_reader_that_comes_back_at_once_does_not_stop_the_log`, 446 changes in 5 s where 1,000 are
+asked. It passed minutes later in the same job, and on 49c005d1 on all three systems; the code is
+the same, so the pass shows nothing. Part B has it: the cause first, a test that makes the order
+certain, and no change of the limit before that. 49c005d1 on the split workflow: Intel 445 and
+Windows 442 passed, none failed; arm64's second half passed, its first is running.
+
+**The halts' record is built** by "keys and fold" (`ceg-store/s2-keys`, 8442c1b1): kept twice; where
+both copies are damaged a halt stands under a fixed name until the host ends it, behind one
+function. One change follows: a read error that passes is answered for that question and not
+written down. **"Agent":** a renaming of names that was cut is told at every open (28d15b04).
+**Step 2 on the tag** ("on 63.9", its runs): SQLite 2,657 of 2,657; the new store 3,257 of 3,284
+with the known ones. A test file of step 2 had no arm for Postgres; mended there.
+**The doors:** their test file did not build where Postgres is built in; mended (c24a4636); every
+set runs again from nothing.
+
+### Step 2's last commit on v63.8.0 is merged; step 2 stands on the tag; the repair's gap (2026-12-29, 08:48 UTC)
+
+**`ceg-store/step2` is at 5af66abc:** part S's e02aff66, the last commit on v63.8.0, and 84ee84bf
+on it (two arms for Postgres in one test file).
+- The lead's check of that tree, a build folder made from nothing, `sqlite test-anchor ceg
+  ceg-under-test`, every test file but `key_walk_needed`: 2,777 passed, 24 failed, 27 ignored. The
+  24 are all on `design/ceg-store/step2/tests/take-an-address-and-fail.tsv`, by name; the list's
+  other two are not built in that set. `cargo check` with SQLite alone; clippy in three sets;
+  `shell.py check`: 482 wanted, 0 new, 0 twice. Not run by the lead: Postgres, Python.
+- Part S's own whole run: 3,299 tests, 3,271 pass, the 26 of the list; two ran out of time beside
+  its planted mistakes and pass alone.
+**Step 2 on the tag** ("on 63.9", `ceg-store/s2-on-639` at 2cf9b238, its runs): SQLite 2,657 of
+2,657; the new store 2,784 of 2,808 and, with more features, 3,257 of 3,284, the rest known by
+name; without the new store, with Postgres 16 and Python, 4,130 of 4,130; the anchor's files on
+Postgres 412 of 412. The new store with Postgres is compiled and not run. It merges 5af66abc next;
+part S then makes the first commit on the tag on that head (its 45ce2115: "agent" 28d15b04, the
+halts' record, "blobs" 7c5f9d50), and "beside" runs the final million on it.
+**"Beside", the final run, agreed:** 1,000,000 steps, new seeds, both sides on disk, with real
+shares for what the first run did not reach (the accord 3.5%, builds and trees 3.2%, the agent's
+graph 4.3%, grants 2.6%, MLS 2.5%, files 9.8%); 40 worlds of lost facts apart. A trial of 100,000
+steps runs on 5af66abc now and is reported as a trial.
+
+**The hole's repair** is pushed by part B (`ceg-store/b-log`, d44c7a14; not merged): the witness is
+the file `confirmed`, three places for each log; +4,256 bytes. Part E tried it: 0 of 1,776 closed
+disks silent (888 of 888 without an index before), no alarm on 8,544 ordinary power cuts.
+- **A gap, to mend before the merge:** if two of the three places are hurt after a clean close and
+  the old first one is left, it reads as "nothing was confirmed", and every commit goes without a
+  word. A hurt witness must not be worse than none.
+- **The limit reaches further than one commit:** as many commits as the word lags behind, and the
+  word waits for no sync. The lead does not accept a reach that the system's page cache sets:
+  part B bounds it by a number of commits or seconds that the store controls.
+- Part G's tool agrees with the store on every disk of its simulator (`ceg-store/g-tool`,
+  26ec6ba1, on d44c7a14): of 20,000 logs damaged up to their end, 852 are told by nobody, all
+  within the limit above. It takes part B's next hash as its base.
+**Decided: a whole statement is never called "damaged".** Where the index was given up and a
+reader holds a place from before a tidying, `Store::read` answers `IndexBroken`. Part D changed it.
+**Merged into step1** (d592d907): part E's 86b86736, with few syncs at full size. 220,512 disks
+that say `BestEffort`: nothing wrong, missing or untold. 217,688 that say `Synced` and lie: no
+wrong or older value; 309 mixed indexes that no open tells of, a row too many on 140 of them, a
+row missing on none; `Store::check` finds 309 of 309. The lead's check: 469 passed, 0 failed, 29
+ignored. **Staged, in the lead's check:** step 4's mover for the crate (621e46b2; read by the lead).
+**The fork:** 49c005d1 is green on all six jobs: arm64 445 passed, Intel 445, Windows 442, none
+failed. The one failure on arm64 was on the commit before, in a test of the turns; part B has it.
+
+**The halts' record:** a read error that passes answers "a halt stands" for that question and
+writes nothing; an error that is still there at the next open counts as damage (43a1b19f). The
+door's own write does nothing while the error lasts, so that a halt arrives.
+**Step 5:** of 351 functions 132 go, 37 stay because a document names them, 182 stay. Of 186
+Python doors 111 have a caller in a host, 4 only in tests, 71 none; the 71 are for a later pull
+request.
+**Step 4:** "go on without these, by name" is built: naming a row never loses it; only a row that
+is damaged and named is left out, and it is told at each open. 3,589 power cuts under the files of
+both stores, all well; 38 of 38 planted mistakes caught. Persist's whole suite on it is running.
+**The doors:** the test for a chunk that two files share also has a peer who is in both rooms
+(b3749bc8). The Edge lead mends how its adapter chooses the stream that the file gate is asked for.
+A scene it met (the same bytes posted as two files under two stream ids) is run on both stores by "blobs".
+**Step 3:** part A is built in another form than the table: a reading notes each question it puts
+to the store, and a changed row ends the readings whose question it can answer. Each hole of the
+review gets a scene and a planted mistake. The suite on `ceg-store/s3-tips` runs.
+
+### The tie and the witness are in step1; the mover is not; an older copy of the index (2026-12-29, 09:33 UTC)
+
+**`ceg-store/step1` is at 6a94a791:** part D's 3796cf0a, with part B's d44c7a14 in it.
+- The lead's whole check: 482 passed, 0 failed, 29 ignored; the mistakes; clippy in four sets; the
+  mac target; fmt; docs. Size 995,704 bytes, 52,872 left.
+- In it: an index of another store's log is seen and made again (`Broke::OtherLog`); `Store::read`
+  answers `IndexBroken`, never "damaged", where the index was given up; a note that stays for lost
+  statements; the witness `confirmed`.
+**A correction to the section before:** the mover (621e46b2) was staged and never committed. Part
+B's reading found two faults that the lead's reading had not: it wiped a host's own files in the
+store's folder, and a foreign folder there stopped every later wipe. Step 4's new head (fe7582cb)
+takes the store's files by a list of names and tells of the others. One name is missing from that
+list already (`statements-lost`, new with this merge), so the list gets a guard that goes red when
+the store gets a new file. It merges after part B has read it.
+
+**The witness, mended by part B** (commits to come on this head):
+- A close, a flush and the end of an open write the word into all three places, with syncs.
+- **The bound is 32 commits** of a log, by a sync of the store: about 3 syncs more in 100. After a
+  power cut the best word is at most 32 commits behind; with two places hurt as well, 64.
+- **There is no bound in time**, since the store has no clock. Part E measured without the bound:
+  the word reaches the disk every 30.8 s on Linux, whatever the rate (36 to 30,946 commits behind).
+  So the host calls `Store::flush` when nothing was written for a while. Persist's shell does that.
+- A log lost with all its files is told at every open until its files set aside are removed.
+**An older copy of the store's own index** (found by part E; a backup program makes one): 30 of
+7,200 such mixes were wrong without a word, 4 with a statement not found. Part C found the two
+causes in the log and mends them without a new number: 0 of 7,320 wrong; 144 bytes.
+- A folder copied file by file while the store works: of 28,320, none wrong without a word at all;
+  134 told only when asked. **No such copy is a backup.** A way to back up a running node is a
+  question for step 4 or after.
+**The Mac's test:** by part B's reading the turns promise no bound, only a likelihood. A writer
+that is coming must get its turn before a reader that comes back: the test first, then the mend.
+
+**Step 2 on the tag:** "on 63.9" has merged 5af66abc (d1083fef6); its whole suites run.
+- The rule of the start is built (10c7c6dbb): no root in force and statements lost: the built-in
+  root is not put by the store; the start writes down what it found, and only a root ends it.
+- The same bytes posted as two files: a fault up to v63.8.0, mended in v63.9.0 (#1394). Both stores
+  keep the second file on the tag. The test goes onto the branch on the tag.
+- One test of step 2 is not steady (`the_cache_of_file_lists`): the test's fault, a minute that
+  ends between its two runs. Mended for the first commit on the tag.
+**"Beside":** the final run is agreed. A fifth thing is not compared as it stands: nodes shut out
+at one instant have no promised order in SQLite.
+**Step 3:** the review says part A holds (080ec76a). One line of its page is wrong (a stub for a
+row that is not held ends no reading); step 3 closes it. A program that counts what real rooms
+hold is written; it opens the store read-only and prints counts only.
+**Pull requests wait for:** the doors' last sets (part P: `rest` 4,020 of 4,020 with a Postgres
+server, `sqlite` 2,533, `test-anchor` 2,624; five sets to come); step 3's suite on
+`ceg-store/s3-tips`; step 5a's Postgres tests, the build of Edge on it, and the library's size.
+
+### Decided: where a gate's kept answer may promise that it still holds (2026-12-29, 09:36 UTC)
+
+Step 3's part D gives each gate's answer a value that says whether it still holds (`still_good`).
+The Edge lead's condition is that `true` is a promise.
+- The file gates read six things beside rows: whether a blob is here, the rows it came under,
+  erasures and whether they are finished, kept stubs, sealed copies, a stream's manifests and
+  chunks. On SQLite and Postgres none of them moves a count (read by step 3).
+- **No migration with triggers** in 63.x for that: both stores leave, and it costs a row for each
+  blob and chunk on today's path. **And no promise kept by hand** in the doors: one forgotten
+  write breaks it in silence, and it does not see a second process.
+- **So:** on SQLite and Postgres a gate that rests only on rows may promise; a file gate's value
+  always says "ask again", as Edge does today, and a test pins that. On the new store every such
+  change is a commit of one process through one function; the store notes a kind and a key there,
+  and the file gates promise. Step 3 fixes the form with "rows" and "blobs"; they build it on the
+  tag after the first commit there.
+- A value that rests on the clock carries the instant until which it holds.
+**Part A for a pull request** is 080ec76a with 5b814991: the store answers in one read what is
+behind a row, and writes no kept stub for a row that goes nowhere (63.9.0 writes one). It touches
+the store traits, so step 5a's pull request goes first and part A is rebased on it.
+**From the Edge lead, for a small pull request after the doors':** the door for a peer's statement
+compares the row id the sender wrote; Edge books an arrival by the statement id. Part P proposes
+how the door says, or checks, the statement id of what it kept.
+**The same bytes posted as two files:** the end of one posting leaves the other whole, on both
+stores, whichever ends first ("blobs", `tests/same_file_two_rooms.rs`, for the branch on the tag).
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask

@@ -119,7 +119,10 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
         let tests = ceg.for_tests();
         if lost.starts_with("the latch") {
             assert!(tests.fact("HALTS", &latch).await.unwrap().is_some());
-            tests.delete_fact("HALTS", &latch).await.unwrap();
+            // both copies
+            for copy in tests.fact_keys("HALTS").await.unwrap() {
+                tests.delete_fact("HALTS", &copy).await.unwrap();
+            }
         }
         if lost == "the latch and the record" {
             assert!(tests.fact("FOLD", &row.0).await.unwrap().is_some());
@@ -164,7 +167,15 @@ async fn a_halt_by_a_key_that_has_no_seat_any_more_is_lost_with_the_records() {
         }
         let ceg = CegBackend::open(&path).await.expect("open");
         if lost == "the latch" {
-            ceg.for_tests().delete_fact("HALTS", &latch).await.unwrap();
+            assert!(ceg
+                .for_tests()
+                .fact("HALTS", &latch)
+                .await
+                .unwrap()
+                .is_some());
+            for copy in ceg.for_tests().fact_keys("HALTS").await.unwrap() {
+                ceg.for_tests().delete_fact("HALTS", &copy).await.unwrap();
+            }
         }
         assert_eq!(stands(&ceg, row).await, lost != "records", "{lost}");
         // the statement is held all the same, for who looks

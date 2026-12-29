@@ -14,7 +14,7 @@ use super::{
 #[cfg(feature = "check")]
 use super::{Line, Table};
 use crate::{
-    files::Files,
+    files::{self, Files},
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
@@ -53,8 +53,10 @@ const WAITING: List = TableDefinition::new("waiting");
 const PROOFS: Map = TableDefinition::new("proofs");
 /// Space, key → place.
 const FACTS: Map = TableDefinition::new("facts");
-/// One value, under no key: see `Meta`.
+/// Two values: under no key, see `Meta`, and under [`LOG`].
 const META: Map = TableDefinition::new("meta");
+/// The key of the log that the index is tied to. There is none before it is, nor in a file of an older program.
+const LOG: &[u8] = b"log";
 
 /// Bytes side by side.
 fn join<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -120,6 +122,8 @@ struct Meta {
     rule_version: u64,
     /// The highest number it has.
     last: Number,
+    /// The log it is tied to. It is not among the bytes below.
+    log: u64,
 }
 
 impl Meta {
@@ -130,7 +134,13 @@ impl Meta {
     fn from(b: &[u8]) -> Self {
         let b: [u8; 32] = join(&[b]);
         let p = |b: &[u8]| Position { segment: be(&b[..4]) as u32, offset: be(&b[4..]) as u32 };
-        Meta { covers: p(&b[..8]), covers_facts: p(&b[8..16]), rule_version: be(&b[16..24]), last: be(&b[24..]) }
+        Meta {
+            covers: p(&b[..8]),
+            covers_facts: p(&b[8..16]),
+            rule_version: be(&b[16..24]),
+            last: be(&b[24..]),
+            log: 0,
+        }
     }
 }
 
@@ -231,8 +241,9 @@ impl<F: Files> RedbIndex<F> {
         })
     }
 
-    fn database(file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
-        let blocks = Blocks::open(file, FILE, leave.clone()).map_err(Fault)?;
+    fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
+        let distrust = files.durability() != files::Durability::Synced;
+        let blocks = Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?;
         let mut builder = Builder::new();
         // redb's repair reads the whole file several times. Every commit here is one that needs none
         builder.set_cache_size(cache).set_repair_callback(|repair| repair.abort());
@@ -244,8 +255,10 @@ impl<F: Files> RedbIndex<F> {
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
-            let db = Self::database(file, cache, leave)?;
-            let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
+            let db = Self::database(files, file, cache, leave)?;
+            let table = db.begin_read()?.open_table(META)?;
+            let log = table.get(LOG)?.map_or(0, |b| be(b.value()));
+            let meta = table.get(&[][..])?.map(|b| Meta { log, ..Meta::from(b.value()) });
             Ok(meta.map(|meta| (db, meta)))
         };
         catch_unwind(AssertUnwindSafe(read))
@@ -259,7 +272,7 @@ impl<F: Files> RedbIndex<F> {
         let file = files.open(FILE, true)?.ok_or(Error::Invalid("a file that was created is not there"))?;
         let meta = Meta { rule_version, ..Meta::default() };
         let make = || -> Done<_> {
-            let db = Self::database(file, cache, leave)?;
+            let db = Self::database(files, file, cache, leave)?;
             let mut t = db.begin_write()?;
             t.set_quick_repair(true);
             t.open_table(ROWS)?;
@@ -438,6 +451,22 @@ fn fact_key(space: Space, key: &[u8]) -> Vec<u8> {
 impl<F: Files> Index for RedbIndex<F> {
     fn covers(&self) -> (Position, Position, u64) {
         (self.meta.covers, self.meta.covers_facts, self.meta.rule_version)
+    }
+
+    fn tied_to(&self) -> u64 {
+        self.meta.log
+    }
+
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.with(|db| {
+            let mut t = db.begin_write()?;
+            t.set_durability(Durability::None)?;
+            t.open_table(META)?.insert(LOG, &log.to_be_bytes()[..])?;
+            Ok(t.commit()?)
+        })?;
+        self.meta.log = log;
+        self.unsafe_yet.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn thrown_away(&self) -> Option<&Error> {
