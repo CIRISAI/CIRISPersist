@@ -235,6 +235,11 @@ And for a chunked file, more:
   It says a wait after a new open where a tombstone names the bytes, and for the others when the next `Engine::withdrawal_sweep` has asked again.
 - **What ends the wait:** the damaged statement comes again from a peer and reads whole, and the next sweep decides as ever; or somebody judges it gone
   and says `Engine::delete_bytes_left(hash)`, which takes only what is in the list.
+- **The rule: where a damaged record stops the judgement of a delete, the bytes wait by address instead of an error.** An error names no bytes, so nobody could end it. It is applied in one
+  place, `why` in `blobs/left.rs`, which every such judgement goes through: `delete_blob` (so the sweep, and whoever makes room in the cache), `bytes_left`, `delete_bytes_left`, and
+  `tree_cache_entries` when it leaves out a list that waits. **Not covered: an error in a read that the caller asks before `delete_blob`.** The delete is not asked for then, and
+  the host hears only that the sweep is unfinished. It was so for `stream_producer`, `stream_chunks` and `stream_positions_of_chunk`, which now go on (the next two points).
+  It is still so for the reads that 4b names as an error on a damaged entry.
 - **A damaged head counts as a lost one** (found by part "beside"). The sweep asks whose the stream is and which chunks it has. When the damaged head was an error there, the sweep
   ended before it asked for a delete, at each run, and `bytes_left()` could name nothing. Now it goes on, and each of the bytes waits by its address. The reads are
   counted by name: `stream_producer`, `latest_stream_sth`, `stream_chunks`. A head that is offered again takes the place of a damaged one.
