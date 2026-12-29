@@ -364,6 +364,8 @@ async fn the_evidence_tells_one_record_from_a_place_on_the_disk() {
     let said = ceg.evidence_of_missing_keys().await.unwrap().expect("some");
     assert!(said.records_lost, "{said:?}");
     assert_eq!(said.missing[0].how, HowMissing::NotFound);
+    let kind = ceg.news().damage_at_open[0].kind;
+    assert_eq!(kind, ciris_persist::store::ceg::Harm::Hole);
     // nothing is missing
     let ceg = CegBackend::open_in_memory().await.unwrap();
     assert_eq!(ceg.evidence_of_missing_keys().await.unwrap(), None);

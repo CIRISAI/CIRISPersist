@@ -210,7 +210,7 @@ by the open of the first and kept by the second, on purpose, and the door asked 
 | a canonical seat is added | 1 | 0 | | |
 | a file list is kept | 4 | 3, and 4 with records lost | all | |
 | a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
-| the same with records lost (KNOWN, told to "blobs") | 2 | 1 | | 1: nothing goes, for the list waits for its own row; the node says "none" and then "here", at every pass, and a cut leaves "none" |
+| the same with records lost | 3 | 2 | 1 | 1, see 8. Up to the mend of "blobs" (a019ba25) nothing went here: the list waited for its own row |
 | a device's own content keys | 2 | 1 | 1 | |
 | the members remove a reported row | 1 | 0 | | |
 | that removal is closed | 2 | 1 | 1 | |

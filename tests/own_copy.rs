@@ -812,51 +812,23 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
     }
 }
 
-/// What the doors answer for a withdrawn claim before its cut has run and after it, the same on both stores (CIRISPersist#1389).
+/// A withdrawn claim is there until its cut has run, and after the cut nobody has it.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawn_claim_before_and_after_its_cut() {
-    use ciris_persist::ask::audience::{may_receive, MayReceive};
+async fn after_its_cut_nobody_has_a_withdrawn_claim() {
     let (_home, dsn, _scan) = disk("other.db");
     let sc = scene(200, &dsn).await;
-    let claim = ciris_persist::ask::produce::age_self_declared(&sc.a.pen, "adult", 3_000, None);
-    let claim = sc.a.engine.sign_draft(&claim.expect("the claim")).await;
-    let claim = claim.expect("signed");
-    let row = RowId::of_statement(&claim).expect("a row");
-    let w = ciris_persist::ask::produce::claim_withdraw(&sc.a.pen, &claim, None, 4_000);
-    let w = sc.a.engine.sign_draft(&w.expect("the withdrawal")).await;
+    let (row, st, w) = put_whole(&sc, Whole::Age).await;
     let node = &sc.n.engine;
+    let put = node.put_edition2_statement(&w, None).await;
+    put.expect("the withdrawal is held");
     let dir = node.federation_directory();
-    let mut seen = Vec::new();
-    for step in ["held", "withdrawn, the cut waits", "cut"] {
-        match step {
-            "held" => {
-                _ = node
-                    .put_edition2_statement(&claim, None)
-                    .await
-                    .expect("held")
-            }
-            "cut" => {
-                let swept = node.set_local_device_keys(BTreeSet::new()).await;
-                assert_eq!(swept.expect("the sweep").failed, 0);
-            }
-            _ => {
-                let put = node.put_edition2_statement(w.as_ref().expect("signed"), None);
-                put.await.expect("held");
-            }
-        }
-        for p in [&sc.a, &sc.o] {
-            let sent = node.statement_for_peer(&p.pen.iss, &row).await;
-            let sent = sent.expect("the door").is_some_and(|sent| sent == claim);
-            let may = may_receive(dir.as_ref(), &row, &p.pen.iss).await;
-            seen.push((sent, matches!(may, Ok(MayReceive::Yes))));
-        }
-    }
-    // of each step: the author, then a stranger; whether the whole row was sent, and whether the gate says yes
-    let waits = [(true, true), (true, false)];
-    assert_eq!(seen[..2], waits, "held");
-    assert_eq!(seen[2..4], waits, "the cut waits");
-    assert_eq!(seen[4..], [(false, false); 2], "cut");
+    let held = || async { dir.edition2_voices(&row).await.expect("read").len() };
+    assert_eq!(held().await, 1);
+    let swept = node.set_local_device_keys(BTreeSet::new()).await;
+    assert_eq!(swept.expect("the sweep").failed, 0);
+    assert_eq!(held().await, 0);
+    assert!(given(&sc, &row, &st).await.is_empty());
 }
 
 /// Whom the node sends the row with its words.
@@ -1029,6 +1001,13 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
             sc.n = person(204, "sqlite::memory:").await;
         }
         sc.n = person(204, &dsn).await;
+        // no keys are told yet, so a row of anybody waits, if it was not cut at the start before
+        #[cfg(feature = "ceg-under-test")]
+        assert_eq!(
+            to_ask(&sc.n.engine).await,
+            vec![row; usize::from(own || start == 0)],
+            "{at}"
+        );
         // the first read after the open, before the sweep
         if lost {
             let first = given(&sc, &row, &st).await;
@@ -1065,6 +1044,61 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
             assert_eq!(held(&sc).await, 0, "{at}");
             assert!(given(&sc, &row, &st).await.is_empty(), "{at}");
         }
+    }
+}
+
+/// While a row waits, nobody is given it, and **its own person reads it on this device**: they are to say whether it stays.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_waits_is_read_on_its_own_device() {
+    const MARK: &str = "KEEP-OR-DELETE";
+    // private words, then a file in its row, a file of one blob, a file in chunks
+    let sizes = [
+        None,
+        Some(Size::InRow),
+        Some(Size::OneBlob),
+        Some(Size::Chunks),
+    ];
+    for (nonce, size) in (150_u8..).zip(sizes) {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = match size {
+            None => put_row(&sc, MARK, nonce).await,
+            Some(size) => put_file(&sc, size, MARK, nonce).await,
+        };
+        let read = |sc: &Scene| {
+            let node = sc.n.engine.clone();
+            async move {
+                let opened = node.row_payload_opened(&row).await.expect("read");
+                let file = match size {
+                    Some(Size::OneBlob) => {
+                        // the bytes as `put_file` makes them
+                        let words = format!("{MARK} ").into_bytes().into_iter();
+                        let bytes: Vec<u8> = words.cycle().take(200 * 1024).collect();
+                        let sha = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+                        node.file_bytes(&sha).await.expect("read")
+                    }
+                    Some(Size::Chunks) => node.file_chunk(&row, 0).await.ok().flatten(),
+                    _ => None,
+                };
+                (format!("{opened:?}"), file)
+            }
+        };
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        // what the device reads of a withdrawn row whose cut waits, with nothing lost
+        let before = read(&sc).await;
+        assert!(size.is_some() || before.0.contains(MARK));
+        let has_a_file = matches!(size, Some(Size::OneBlob | Size::Chunks));
+        assert_eq!(before.1.is_some(), has_a_file, "{size:?}");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+        told.await.expect("the sweep");
+        assert_eq!(to_ask(&sc.n.engine).await, [row]);
+        assert!(read(&sc).await == before, "{size:?}");
     }
 }
 

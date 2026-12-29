@@ -10,6 +10,8 @@
 //! - Each write is one change of facts under the one writer's lock.
 //!
 //! It is no store trait, so `shell.py` does not know it: a new function is added here by hand.
+use std::collections::BTreeMap;
+
 use ceg_store::Error as StoreError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -175,11 +177,123 @@ fn forget_edge(store: &CegStore, batch: &mut Batch, keyed: &Keyed, edge: &Sha) -
     Ok(())
 }
 
+/// **Every node and edge gets the name it has under `master`.** A name has the content master in it, so under a new one none would
+/// be found, and what is to be forgotten would stay. The values have the scope and the id, so the old master is not needed, and
+/// whatever name a fact has now, this makes the right one. How many were renamed.
+///
+/// Each fact goes in one change with its old name, some hundred together. The caller has the lock, and keeps the new master
+/// **after** this: a cut before that leaves the master missing, and the next order renames all of it again.
+///
+/// One that is damaged keeps its old name. No call finds it any more, and the news names it.
+pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
+    // few in tests, so that there is more to cut
+    const AT_ONCE: usize = if cfg!(feature = "ceg-under-test") {
+        4
+    } else {
+        256
+    };
+    let (keyed, mut renamed) = (Keyed(*master), 0);
+    for some in under(store, spaces::GRAPH_NODES, &[])?.chunks(AT_ONCE) {
+        let (mut batch, before_it) = (Batch::default(), renamed);
+        for old in some {
+            let node = before(get::<Node>(store, spaces::GRAPH_NODES, old))?;
+            let Some(node) = node else { continue };
+            let new = keyed.node(&node.scope, &node.id);
+            if old[..] != new {
+                batch.delete(spaces::GRAPH_NODES, old.clone());
+                batch.put(spaces::GRAPH_NODES, new.to_vec(), encode(&node)?);
+                renamed += 1;
+            }
+        }
+        if renamed > before_it {
+            batch.write(store)?;
+        }
+    }
+    let mut ends: BTreeMap<Sha, Vec<Vec<u8>>> = BTreeMap::new();
+    for end in under(store, spaces::GRAPH_EDGES_AT, &[])? {
+        ends.entry(sha_at(&end, 32)?).or_default().push(end);
+    }
+    for some in under(store, spaces::GRAPH_EDGES, &[])?.chunks(AT_ONCE) {
+        let (mut batch, before_it) = (Batch::default(), renamed);
+        for old in some {
+            let edge = before(get::<Edge>(store, spaces::GRAPH_EDGES, old))?;
+            let Some(edge) = edge else { continue };
+            let new = keyed.edge(&edge.id);
+            if old[..] != new {
+                for end in ends.remove(&sha_at(old, 0)?).unwrap_or_default() {
+                    batch.delete(spaces::GRAPH_EDGES_AT, end);
+                }
+                for end in keyed.ends(&edge) {
+                    batch.put(spaces::GRAPH_EDGES_AT, end, vec![]);
+                }
+                batch.delete(spaces::GRAPH_EDGES, old.clone());
+                batch.put(spaces::GRAPH_EDGES, new.to_vec(), encode(&edge)?);
+                renamed += 1;
+            }
+        }
+        if renamed > before_it {
+            batch.write(store)?;
+        }
+    }
+    Ok(renamed)
+}
+
+/// For a measurement: `n` nodes with 300 bytes of words each, and an edge for every tenth.
+#[cfg(test)]
+pub(super) fn many_nodes(store: &CegStore, master: &[u8; 32], n: usize) -> Kept<()> {
+    let keyed = Keyed(*master);
+    let name = |i: usize| format!("user/{i}");
+    for from in (0..n).step_by(1_000) {
+        let mut batch = Batch::default();
+        for i in from..(from + 1_000).min(n) {
+            let node = Node {
+                id: name(i),
+                scope: "LOCAL".into(),
+                kind: "user".into(),
+                attributes: format!("{{\"words\":\"{}\"}}", "w".repeat(300)),
+                version: 1,
+                by: "test".into(),
+                updated: String::new(),
+                created: String::new(),
+                signature: None,
+                signer: None,
+                verified: false,
+            };
+            let at = keyed.node(&node.scope, &node.id);
+            batch.put(spaces::GRAPH_NODES, at.to_vec(), encode(&node)?);
+            if i % 10 == 0 {
+                let edge = Edge {
+                    id: format!("edge/{i}"),
+                    from: name(i),
+                    to: name(i + 1),
+                    scope: "LOCAL".into(),
+                    relationship: "KNOWS".into(),
+                    weight: None,
+                    attributes: "{}".into(),
+                    created: String::new(),
+                };
+                for end in keyed.ends(&edge) {
+                    batch.put(spaces::GRAPH_EDGES_AT, end, vec![]);
+                }
+                let at = keyed.edge(&edge.id).to_vec();
+                batch.put(spaces::GRAPH_EDGES, at, encode(&edge)?);
+            }
+        }
+        batch.write(store)?;
+    }
+    Ok(())
+}
+
 impl CegBackend {
     async fn keyed(&self) -> Result<Keyed, Error> {
         let master = self.load_or_init_content_master().await;
         let failed = |e| Error::Backend(format!("ceg: the key of the graph's names: {e}"));
-        Ok(Keyed(master.map_err(failed)?))
+        let keyed = Keyed(master.map_err(failed)?);
+        self.store("the names of the graph", |store| {
+            Ok(super::own_keys::all_named(store)?.map_err(Error::Backend)?)
+        })
+        .await?;
+        Ok(keyed)
     }
 }
 
