@@ -5,7 +5,7 @@
 
 With `ceg-under-test` in FEATURES the plants in the new store run, without it those in SQLite. As in `plants.py`, all are put
 in at once, each behind the variable PLANT, and the files are put back at the end. Each plant runs its test programs without
-nextest, several plants beside each other. It ends as one of these:
+nextest, several plants beside each other, and ends with the first program in which a test fails. It ends as one of these:
 
     found         a test failed (or did not end)
     NOT FOUND     every test passed: a test is missing, or no longer reaches the place
@@ -23,15 +23,15 @@ SRC = "src/store/ceg/"
 LIMIT = 300  # seconds for one test program
 BESIDE = 3  # plants at one time
 
-# test programs, each with what its tests' names have in them
+# test programs, each with what its tests' names have in them; the quick ones first
 LIB = ("lib", "store::ceg::agent_records::tests")
-OURS = [LIB, ("ceg_agent_damage", "")]
-NOTES = OURS
+DAMAGED = ("ceg_agent_damage", "")
+NOTES = [LIB, DAMAGED]
 DOORS = [("lib", "store::ceg::rest::doors"), ("ceg_doors_2", "")]
 DIAL = [("ceg_dial", "")]
-DAMAGE = COUNTS = [*OURS, *DOORS, *DIAL]
+DAMAGE = COUNTS = [LIB, *DOORS, *DIAL, DAMAGED]
 RENAME = [LIB]
-NAMES = [*OURS, ("ceg_agent_cuts", "all_names_are_made_anew")]
+NAMES = [LIB, ("ceg_agent_damage", "half_made"), ("ceg_agent_cuts", "all_names_are_made_anew"), DAMAGED]
 SQLITE = [("ceg_doors_2", "")]
 
 # IF stands for "this plant is the one that runs".
@@ -207,7 +207,7 @@ PLANTS = [
     ("sqlite: a key has no edition", SQLITE, [("../sqlite.rs", "Result<Option<i16>, crate::federation::Error> {\n        let key_id = key_id.to_owned();", "Result<Option<i16>, crate::federation::Error> {\n        if IF { return Ok(None); }\n        let key_id = key_id.to_owned();")]),
     ("sqlite: a rule said again forgets its hits", SQLITE, [("../sqlite.rs", "                            until = ?2, reason = ?3, persist_row_hash = ?4 \\\n", "                            until = ?2, reason = ?3, persist_row_hash = ?4, hits = CASE ?5 WHEN 1 THEN 0 ELSE hits END, added_at = CASE ?6 WHEN 1 THEN '2020-01-01T00:00:00+00:00' ELSE added_at END \\\n"), ("../sqlite.rs", "{ reason_owned }, new_hash]", "{ reason_owned }, new_hash, i64::from(IF), 0_i64]")]),
     ("sqlite: a rule said again begins anew", SQLITE, [("../sqlite.rs", ", 0_i64]", ", i64::from(IF)]")]),
-    ("sqlite: what has no end goes", SQLITE, [("../sqlite.rs", "                let affected = conn.execute(\n                    \"DELETE FROM blackhole_rules WHERE until", "                if IF { conn.execute(\"DELETE FROM blackhole_rules WHERE until IS NULL\", [])?; }\n                let affected = conn.execute(\n                    \"DELETE FROM blackhole_rules WHERE until")]),
+    ("sqlite: what has no end goes", SQLITE, [("../sqlite.rs", "{ now.to_rfc3339() };\n        let n = self\n            .write(move |conn| -> Result<u64, rusqlite::Error> {\n", "{ now.to_rfc3339() };\n        let n = self\n            .write(move |conn| -> Result<u64, rusqlite::Error> {\n                if IF { conn.execute(\"DELETE FROM blackhole_rules WHERE until IS NULL\", [])?; }\n")]),
     ("sqlite: an id is served", SQLITE, [("../../federation/edition2/store.rs", ") -> Result<Option<Vec<u8>>, crate::federation::Error>\nwhere\n    F: crate::federation::FederationDirectory + ?Sized,\n{\n    Ok(None)\n", ") -> Result<Option<Vec<u8>>, crate::federation::Error>\nwhere\n    F: crate::federation::FederationDirectory + ?Sized,\n{\n    if IF { return Ok(_held); }\n    Ok(None)\n")]),
 ]
 
@@ -269,7 +269,7 @@ def main():
                     sys.exit(f"without a plant {test} has {ran} tests, and these do not pass: {failed}")
 
             def one(plant):
-                failed = [f for t in plant[1] for f in run(programs, plant[0], t)[0]]
+                failed = next(filter(None, (run(programs, plant[0], t)[0] for t in plant[1])), [])
                 end = f"found by {len(failed)}: {failed[0]}" if failed else "NOT FOUND"
                 print(f"{plant[0]}: {end}", flush=True)
                 return plant[0], end
