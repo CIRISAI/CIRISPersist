@@ -185,5 +185,7 @@ fn no_command_changes_a_hurt_store() {
         "{runs:?} commands on {disks} disks, {damaged:?} of them damaged by the word of check: none changed. An open of the \
          store changes {by_open:?} of them, and its own check then {by_check:?}"
     );
+    // the library's check keeps the tool's word
+    assert_eq!(by_check.into_inner(), 0);
     assert!(by_open.into_inner() > disks / 4 && damaged.into_inner() > disks / 4);
 }

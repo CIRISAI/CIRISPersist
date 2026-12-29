@@ -1286,7 +1286,11 @@ fn files_of_bytes_without_a_record() {
         let Unrecorded::Files(mut told) = opening.unrecorded else { panic!("{:?}", opening.unrecorded) };
         told.sort();
         let told: Vec<_> = told.iter().map(|(hash, n)| (hex(hash), *n)).collect();
-        assert_eq!((told.len(), &listed(&list.out)), (4, &told));
+        // The tool lists what the log names. The store takes the names along from an index that it can still read, and
+        // then only the file is told of that never had a record.
+        let of_log = listed(&list.out);
+        assert_eq!((told.len(), of_log.len()), (if index { 1 } else { 4 }, 4));
+        assert!(told.iter().all(|f| of_log.contains(f)));
         assert!(folder.run("check", &[]).out.contains("note: 4 files of bytes, together 100086 bytes, that no"));
     }
 
