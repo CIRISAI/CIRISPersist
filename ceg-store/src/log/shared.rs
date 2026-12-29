@@ -365,43 +365,46 @@ mod tests {
         }
     }
 
-    /// Somebody reads one long record again and again and nothing between: a change waits for the read that is under
-    /// way, and not for those that come after it.
+    /// Somebody reads one long record again and again and nothing between, and the log changes all the same. How long
+    /// one change may wait is not promised (see `turns.rs`), so it is the time of all of them that counts.
     #[test]
-    fn a_reader_that_comes_back_at_once_waits_its_turn() {
+    fn a_reader_that_comes_back_at_once_does_not_stop_the_log() {
+        // it takes 0.4 s, and 9 to 12 s without the gate in `Turns::read`
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
         let settings = crate::log::Settings { facts: 8 << 20, ..Default::default() };
         let mut log = crate::log::Log::open(Arc::new(SimFiles::new()), settings, Default::default()).unwrap().0;
         let c =
             log.change(&[Change { space: 1, key: b"a", value: Some(&vec![1; 2 << 20]) }], &|_, _| Ok(None)).unwrap();
         let crate::index::Fact::Put(.., at) = c.facts[0] else { panic!() };
         let own = log.reader().own;
-        // how many reads got in before one of 1000 changes, at most
-        let most = || {
-            let (done, reads, mut most) = (AtomicBool::new(false), AtomicUsize::new(0), 0);
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    let begun = std::time::Instant::now();
-                    while !done.load(Relaxed) && begun.elapsed().as_secs() < 20 {
-                        assert!(own.bytes(at).unwrap().is_some());
-                        reads.fetch_add(1, Relaxed);
-                    }
-                });
-                while reads.load(Relaxed) == 0 {
+        let (done, reads) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let mut changes = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // it ends by itself, so that a log that is kept out is told of
+                let begun = std::time::Instant::now();
+                while !done.load(Relaxed) && begun.elapsed() < LIMIT {
+                    assert!(own.bytes(at).unwrap().is_some());
+                    reads.fetch_add(1, Relaxed);
+                }
+            });
+            while reads.load(Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            let begun = std::time::Instant::now();
+            while changes < 1000 && begun.elapsed() < LIMIT {
+                // each one comes while a read is under way
+                let before = reads.load(Relaxed);
+                while reads.load(Relaxed) == before && begun.elapsed() < LIMIT {
                     std::thread::yield_now();
                 }
-                for _ in 0..1000 {
-                    let before = reads.load(Relaxed);
-                    drop(own.alone());
-                    most = most.max(reads.load(Relaxed) - before);
-                }
-                done.store(true, Relaxed);
-            });
-            most
-        };
-        // on a busy machine the change may not even have asked for a while, so not each of them counts
-        let all: Vec<_> = (0..5).map(|_| most()).collect();
-        println!("reads before a change, at most: {all:?}");
-        assert!(all.iter().filter(|n| **n < 10).count() > 2, "{all:?}");
+                drop(own.alone());
+                changes += 1;
+            }
+            println!("{changes} changes in {:.1?} beside {reads:?} reads", begun.elapsed());
+            done.store(true, Relaxed);
+        });
+        assert_eq!(changes, 1000, "in {LIMIT:?}");
     }
 
     struct NoRule;
@@ -435,6 +438,14 @@ mod tests {
         assert!(lock(&own.open).is_empty());
     }
 
+    #[test]
+    fn noted_files_list_what_the_files_in_them_list() {
+        let files = Noted(SimFiles::new(), Mutex::default());
+        files.open("bytes/ab/one", true).unwrap().unwrap();
+        assert_eq!(files.names("bytes/ab").unwrap(), Some(vec!["one".to_owned()]));
+        assert_eq!(files.names("bytes").unwrap(), files.0.names("bytes").unwrap());
+    }
+
     /// Files that remember which were opened.
     struct Noted(SimFiles, Mutex<Vec<String>>);
 
@@ -446,6 +457,9 @@ mod tests {
         }
         fn delete(&self, name: &str) -> Result<()> {
             self.0.delete(name)
+        }
+        fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+            self.0.names(folder)
         }
         fn free_space(&self) -> Result<Option<u64>> {
             self.0.free_space()

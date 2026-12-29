@@ -2,6 +2,10 @@
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use super::{not_yet, CegBackend};
 
+/// The audit's entries go to a table of their own in SQLite, which are not CEG statements. This backend has none.
+const NO_AUDIT: &str =
+    "this store keeps no audit: its entries are not statements of the CEG (CIRISPersist#1389)";
+
 impl CegBackend {
     // AuditService
 
@@ -9,7 +13,7 @@ impl CegBackend {
         &self,
         entry: crate::audit::AuditEntry,
     ) -> Result<(), crate::audit::Error> {
-        not_yet("record_entry")
+        Err(crate::audit::Error::Backend(NO_AUDIT.into()))
     }
 
     pub(crate) async fn list_entries(
@@ -70,13 +74,26 @@ impl CegBackend {
         from_ts: chrono::DateTime<chrono::Utc>,
         to_ts: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::retention::ArchiveHandle, crate::retention::RetentionError> {
-        not_yet("archive_audit_range")
+        if from_ts >= to_ts {
+            return Err(crate::retention::RetentionError::InvalidArgument(format!(
+                "from_ts ({from_ts}) must be < to_ts ({to_ts})"
+            )));
+        }
+        // what SQLite answers where there is no entry in the range
+        Ok(crate::retention::ArchiveHandle {
+            archive_id: uuid::Uuid::nil(),
+            from_ts,
+            to_ts,
+            rows_archived: 0,
+            chain_anchor: [0; 32],
+        })
     }
 
     pub(crate) async fn lookup_audit_archive(
         &self,
         archive_id: uuid::Uuid,
     ) -> Result<Option<Vec<u8>>, crate::retention::RetentionError> {
-        not_yet("lookup_audit_archive")
+        // nothing was ever archived here
+        Ok(None)
     }
 }

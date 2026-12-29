@@ -8,7 +8,7 @@ use ceg_store::{
     Error, Result,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -158,6 +158,35 @@ impl Files for Look {
             *s = State { on_disk, deleted: true, ..State::default() };
         }
         Ok(())
+    }
+
+    /// What is on the disk, with what was made and deleted here.
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        if !folder.is_empty() {
+            check_name(folder)?;
+        }
+        let full = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+        let mut names = BTreeSet::new();
+        match fs::read_dir(self.root.join(folder)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            entries => {
+                for entry in entries? {
+                    let name = entry?.file_name().into_string();
+                    names.extend(name.ok().filter(|name| check_name(&full(name)).is_ok()));
+                }
+            }
+        }
+        for (name, state) in locked(&self.files).iter() {
+            let rest = if folder.is_empty() { Some(&**name) } else { name.strip_prefix(&full("")) };
+            let Some(rest) = rest else { continue };
+            let (first, deleted) = (rest.split('/').next().unwrap_or(rest), locked(state).deleted);
+            if !deleted {
+                names.insert(first.to_owned());
+            } else if first == rest {
+                names.remove(first);
+            }
+        }
+        Ok(Some(names.into_iter().collect()))
     }
 
     fn free_space(&self) -> Result<Option<u64>> {
@@ -332,6 +361,41 @@ mod tests {
         ];
         assert_eq!(look.changes().unwrap(), expected);
         assert!(!dir.join("new").exists() && dir.join("gone").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// It lists what the system's files list, and then what was made and deleted here.
+    #[test]
+    fn it_lists_the_disk_with_what_changed() {
+        let dir = std::env::temp_dir().join(format!("ceg-tool-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let disk = ceg_store::files::SystemFiles::new(&dir).unwrap();
+        for name in ["index", "bytes/ab/one", "bytes/ab/two", "bytes/cd/one"] {
+            disk.open(name, true).unwrap().unwrap();
+        }
+        fs::write(dir.join("bytes/ab/None of ours"), "x").unwrap();
+        let sorted = |files: &dyn Fn(&str) -> Result<Option<Vec<String>>>, folder: &str| {
+            let mut names = files(folder).unwrap().unwrap();
+            names.sort();
+            names
+        };
+        let look = Look::new(&dir);
+        let names = |folder| sorted(&|f| look.names(f), folder);
+        for (folder, many) in [("", 2), ("bytes", 2), ("bytes/ab", 2), ("none", 0)] {
+            assert_eq!(names(folder), sorted(&|f| disk.names(f), folder), "{folder}");
+            assert_eq!(names(folder).len(), many, "{folder}");
+        }
+        assert!(matches!(look.names(".."), Err(Error::Invalid(_))));
+        look.delete("bytes/ab/one").unwrap();
+        look.open("bytes/ab/three", true).unwrap().unwrap();
+        look.open("bytes/ef/one", true).unwrap().unwrap();
+        look.open("bytes/ab/two", false).unwrap().unwrap();
+        assert_eq!(names("bytes/ab"), ["three", "two"]);
+        assert_eq!(names("bytes"), ["ab", "cd", "ef"]);
+        assert_eq!(names("bytes/ef"), ["one"]);
+        // another folder that only begins alike
+        assert!(names("bytes/a").is_empty());
+        assert_eq!(sorted(&|f| disk.names(f), "bytes/ab"), ["one", "two"], "nothing reached the disk");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

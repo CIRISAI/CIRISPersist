@@ -1348,6 +1348,37 @@ impl Engine {
         Ok(engine)
     }
 
+    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
+    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
+    /// one server, and what is lost or damaged there is told as an error.
+    #[cfg(feature = "ceg")]
+    pub fn store_news(&self) -> Option<crate::store::ceg::News> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => Some(b.news()),
+            _ => None,
+        }
+    }
+
+    /// **Whether this store keeps the rows that are not statements of the CEG:** trace rows and the audit's entries. A
+    /// host that reads or writes them asks this once at its start. Where the answer is "no", [`Self::receive_and_persist`]
+    /// takes a trace's statement and its bytes and says that it inserted 0 rows, [`Self::keep_trace_local`] refuses, and
+    /// so does the audit service.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn keeps_tables(&self) -> KeptTables {
+        match &self.backend {
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(_) => KeptTables {
+                trace_rows: false,
+                audit: false,
+            },
+            #[allow(unreachable_patterns)] // which entries there are depends on the features
+            _ => KeptTables {
+                trace_rows: true,
+                audit: cfg!(feature = "cirisaudit"),
+            },
+        }
+    }
+
     /// Borrow the public [`BackendDispatch`] enum the Engine
     /// composes. Consumers `match` on the variant and call the
     /// concrete backend's trait methods (`FederationDirectory`,
@@ -1841,6 +1872,16 @@ impl Engine {
                 return Err(KVError::InvalidArgument(format!(
                     "encrypted_kv_shares_the_engine_database: {} is this Engine's own \
                      database; an encrypted key/value store is its own file",
+                    path.display()
+                )));
+            }
+        }
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            if b.has_in_its_folder(&path) {
+                return Err(KVError::InvalidArgument(format!(
+                    "encrypted_kv_shares_the_engine_database: {} is inside this Engine's own \
+                     store; an encrypted key/value store is its own file",
                     path.display()
                 )));
             }
@@ -3838,7 +3879,13 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
+            BackendDispatch::Ceg(_) => {
+                // This door has the trace rows alone, and that store keeps none: said before anything is done.
+                let _ = trace;
+                Err(crate::ingest::IngestError::Store(
+                    crate::store::ceg::CegBackend::no_traces(),
+                ))
+            }
         }
     }
 
@@ -10020,6 +10067,15 @@ impl Engine {
     }
 }
 
+/// Which rows a store keeps that are not statements of the CEG ([`Engine::keeps_tables`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptTables {
+    /// The trace rows that the reads for a lens are made of (`trace_events`, `trace_llm_calls`).
+    pub trace_rows: bool,
+    /// The audit's entries.
+    pub audit: bool,
+}
+
 /// v2.0 (CIRISPersist#93) — per-backend
 /// [`AuditService`](crate::audit::AuditService) handle returned by
 /// [`Engine::audit_service`] /
@@ -10507,6 +10563,10 @@ mod tree_cache_listing_tests {
         let backend = build_backend("sqlite::memory:", crate::store::HostStoreProfile::Native)
             .await
             .expect("a backend");
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &backend {
+            return body(b.as_ref()).await;
+        }
         // With one backend compiled the pattern always matches.
         #[allow(irrefutable_let_patterns)]
         let BackendDispatch::Sqlite(b) = backend

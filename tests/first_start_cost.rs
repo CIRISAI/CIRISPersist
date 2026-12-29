@@ -49,6 +49,18 @@ async fn read_all(e: &Engine, ids: &[RowId]) -> (u64, f64) {
     (counters().proofs_run - before, t.elapsed().as_secs_f64())
 }
 
+/// Say of every kept proof that it was run under other rules, and close the store. How many there were.
+async fn other_rules(node: Engine, file: &std::path::Path) -> usize {
+    #[cfg(feature = "ceg-under-test")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = node.backend() {
+        return b.for_tests().proofs_are_of("verify-0.0.0/1").await.unwrap();
+    }
+    drop(node);
+    let sql = rusqlite::Connection::open(file).expect("open");
+    sql.execute("UPDATE local_voice_proofs SET rules = 'verify-0.0.0/1'", [])
+        .expect("update")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn proofs_run_again_once_after_the_rules_moved() {
     let rows: u32 = std::env::var("FIRST_START_ROWS")
@@ -79,14 +91,8 @@ async fn proofs_run_again_once_after_the_rules_moved() {
         "{rows} statements stored in {:.1} s",
         t.elapsed().as_secs_f64()
     );
-    drop(node);
-
     // The kept proofs are of other rules, as after a release that moved them.
-    let sql = rusqlite::Connection::open(&file).expect("open");
-    let had = sql
-        .execute("UPDATE local_voice_proofs SET rules = 'verify-0.0.0/1'", [])
-        .expect("update");
-    drop(sql);
+    let had = other_rules(node, &file).await;
     println!("{had} kept proofs were of other rules");
 
     std::fs::write(

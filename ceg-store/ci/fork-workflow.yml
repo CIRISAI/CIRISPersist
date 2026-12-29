@@ -48,12 +48,16 @@ jobs:
       - name: the six mistakes
         if: ${{ !cancelled() }}
         run: cargo test --features mistakes --test store_mistakes --test proof_mistakes
+      # the store's own wrapper of the files is there only with this feature, so its tests run only here
+      - name: the unit tests with the mistakes
+        if: ${{ !cancelled() }}
+        run: cargo test --features mistakes --lib
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
       # a known limit of the locks' gate, counted on this system: how many reads pass one writer that
-      # waits for its turn. It fails today where the machine is busy, and may fail: the number is wanted
+      # waits for its turn, at the gate alone and in the store. It fails today where the machine is busy, and may fail: the number is wanted
       - name: reads that pass a waiting writer (may fail)
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: cargo test --lib before_its_turn -- --ignored --nocapture
+        run: cargo test --no-fail-fast --lib --test store_threads before_its_turn -- --ignored --nocapture

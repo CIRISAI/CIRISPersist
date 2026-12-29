@@ -15,16 +15,16 @@ use super::{
         TIDYING,
     },
     say::{hex, line, Stop},
-    view::{guarded, Found, NoRule, View},
+    view::{guarded, Found, NoRule, View, FACTS_INDEXED},
 };
 use ceg_store::{
-    check::{Anew, Answer, How},
-    index::{Index, MemoryIndex},
-    log::{Damage, LOOSE, PIECES},
+    check::{Anew, Answer, How, Wrong},
+    index::{Index, Line, MemoryIndex},
+    log::{Damage, PIECES},
     types::{Id, Number},
     Error,
 };
-use std::{collections::HashSet, fs, io::Write};
+use std::{fs, io::Write};
 
 /// So many differences of the index are told one by one.
 const TOLD: usize = 20;
@@ -148,6 +148,9 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     match faults.0.len() {
         0 if matches!(view.index, Found::OtherFormat(_)) => {
             writeln!(out, "what was checked is sound. The index was not checked")?;
+        }
+        0 if view.facts_lost()?.is_some() => {
+            writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,
         n => writeln!(out, "NOT SOUND: {n} faults")?,
@@ -386,15 +389,21 @@ fn pieces(view: &View, model: &MemoryIndex, faults: &mut Faults, out: &mut dyn W
     }
     writeln!(out, "large pieces of bytes: {}, {read} bytes of them read and sound", known.len())?;
 
-    let known: HashSet<Vec<u8>> = known.into_iter().chain(all(model, LOOSE)?).map(|(key, _)| key).collect();
-    let strays = strays(&view.look, &known).map_err(Error::Io)?;
+    let unrecorded = view.unrecorded(model)?;
+    if !unrecorded.is_empty() {
+        let bytes = unrecorded.iter().fold(0u64, |n, f| n.saturating_add(f.1));
+        let n = unrecorded.len();
+        writeln!(out, "note: {n} files of bytes, together {bytes} bytes, that no record names. See list --pieces")?;
+    }
+    let strays = strays(&view.look).map_err(Error::Io)?;
     if strays > 0 {
-        writeln!(out, "note: {strays} files with something in them under bytes/ that the log does not know")?;
+        writeln!(out, "note: {strays} files with something in them under bytes/ whose names are none of a store's")?;
     }
     Ok(())
 }
 
-fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result<usize> {
+/// Files that are not named as that of a piece is.
+fn strays(look: &super::look::Look) -> std::io::Result<usize> {
     let mut n = 0;
     let bytes = look.root().join("bytes");
     if !bytes.is_dir() {
@@ -407,9 +416,10 @@ fn strays(look: &super::look::Look, known: &HashSet<Vec<u8>>) -> std::io::Result
         }
         for file in fs::read_dir(folder)? {
             let file = file?;
-            let hash = super::say::unhex(&file.file_name().to_string_lossy());
-            // a deletion that a power cut undid leaves an empty file
-            n += usize::from(file.metadata()?.len() > 0 && hash.is_none_or(|h| !known.contains(&h)));
+            let hash = super::say::unhex(&file.file_name().to_string_lossy()).and_then(|h| Id::try_from(&h[..]).ok());
+            let is_a_piece = hash.is_some_and(|h| file.path() == look.root().join(piece_file(&h)));
+            let what = file.metadata()?;
+            n += usize::from(!is_a_piece && what.is_file() && what.len() > 0);
         }
     }
     Ok(n)
@@ -467,6 +477,21 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
     if answer.left_out > 0 {
         let n = answer.left_out;
         writeln!(out, "  {n} statements are damaged in the log: of what they say the index was not checked")?;
+    }
+    let files: Vec<u32> = view.files(Kind::Own)?.into_iter().map(|f| f.0).collect();
+    let given_up = view.has_said(FACTS_INDEXED)?;
+    let before = answer.differences.len();
+    // That index is right: the log gave the segment up in which these were damaged. If its file is gone and the log misses
+    // it, that is damage, and the comparison has left these out
+    answer.differences.retain(|d| match (&d.entry, &d.wrong) {
+        (Some(Line::Fact(space, key, at)), Wrong::TooMany) if given_up && !files.contains(&at.segment) => {
+            !matches!(anew.index.fact(*space, key), Ok(None))
+        }
+        _ => true,
+    });
+    if before > answer.differences.len() {
+        let n = before - answer.differences.len();
+        writeln!(out, "  {n} facts were damaged and given up by the log, and only this index still has their keys")?;
     }
     answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d.to_string()));
     if answer.differences.len() > TOLD {

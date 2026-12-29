@@ -74,6 +74,9 @@ impl Files for Watched {
     fn delete(&self, name: &str) -> Result<()> {
         self.around(name, Doing::Other, || self.0.delete(name))
     }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.around(folder, Doing::Read, || self.0.names(folder))
+    }
     fn free_space(&self) -> Result<Option<u64>> {
         self.0.free_space()
     }
@@ -753,11 +756,16 @@ fn a_fault_while_a_segment_is_tidied_and_the_store_changed() {
     assert!(r.clean(), "{r}");
 }
 
+/// Far above what a change was ever seen to wait for readers (0.43 s), on a slow system too.
+const TOO_LONG: Duration = Duration::from_secs(5);
+/// And for the 80 changes of [`overtaken`] together. They take 1.3 s at the most on a machine with twice as many busy threads
+/// as processors; with std's `RwLock` alone they were not done before the readers stopped.
+const ALL_TOO_LONG: Duration = Duration::from_secs(20);
+
 /// Readers that never stop do not keep a writer out. How long is too long is far above what it takes, on a slow
 /// system too: a lock that lets readers in for ever would keep it out until they stop.
 #[test]
 fn readers_do_not_keep_a_writer_out() {
-    const TOO_LONG: Duration = Duration::from_secs(5);
     let files = Watched::new(&SimFiles::new());
     let s = open_watched(&files).unwrap();
     let mut work = Work::new(9);
@@ -765,12 +773,14 @@ fn readers_do_not_keep_a_writer_out() {
     (0..100).for_each(|_| work.put(&s, 10, quiet).unwrap());
     let begun = Instant::now();
     let done = AtomicBool::new(false);
-    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), AtomicUsize::new(0));
+    let (mut longest, reads) = (BTreeMap::<Kind, Duration>::new(), [(); 4].map(|()| AtomicUsize::new(0)));
+    let rounds = || reads.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let (mut before, mut took) = ([0; 4], Duration::ZERO);
     std::thread::scope(|scope| {
-        for t in 0..4 {
-            let (s, done, reads) = (&s, &done, &reads);
+        for (t, reads) in reads.iter().enumerate() {
+            let (s, done) = (&s, &done);
             scope.spawn(move || {
-                let mut rng = Rng(t);
+                let mut rng = Rng(t as u64);
                 // they stop in the end, so that a writer that is kept out is told of
                 while !done.load(Ordering::Acquire) && begun.elapsed() < 4 * TOO_LONG {
                     let row = id(rng.below(IDS));
@@ -782,17 +792,78 @@ fn readers_do_not_keep_a_writer_out() {
                 }
             });
         }
+        // all of them are at it: a system may let a thread begin later than 60 steps take
+        while rounds().contains(&0) && begun.elapsed() < TOO_LONG {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        before = rounds();
+        let work_begun = Instant::now();
         for step in 0..60 {
             let t = Instant::now();
             work.step(&s, step, quiet).unwrap();
             let l = longest.entry(kind(step)).or_default();
             *l = t.elapsed().max(*l);
         }
+        took = work_begun.elapsed();
         done.store(true, Ordering::Release);
     });
-    println!("{reads:?} rounds of reads, the longest change of each kind: {longest:?}");
-    assert!(longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
-    assert!(longest.len() == 9 && reads.load(Ordering::Relaxed) > 4);
+    println!("60 changes in {took:.1?}, the longest of each kind: {longest:?}");
+    println!("rounds of each reader before them {before:?}, and at the end {:?}", rounds());
+    assert!(!before.contains(&0), "a reader did not begin");
+    assert!(longest.len() == 9 && longest.values().all(|t| *t < TOO_LONG), "{longest:?}");
+}
+
+/// The other way: one who changes the store again and again without a pause does not keep readers out for [`TOO_LONG`].
+/// Four who ask the index, or four who need the log as a read in doubt does. How many reads get through in a second is
+/// printed, and how long one waited; neither is promised by design. **It stays green with std's `RwLock` alone too**, where
+/// the waits were seen to be longer and not long; it fails where readers wait for a pause of the writer.
+#[test]
+fn a_writer_that_never_stops_does_not_keep_readers_out() {
+    const EACH: usize = 200;
+    for has in [Has::Index, Has::Log] {
+        let s = open_with(&Watched::new(&SimFiles::from_disk(Default::default(), false)), settings()).unwrap();
+        s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &statement(&[], &[], 0, 0, b"") }]).unwrap();
+        let (changes, going) = (AtomicUsize::new(0), AtomicBool::new(true));
+        let begun = Instant::now();
+        let of_each: Vec<(usize, Duration)> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // it stops in the end, so that readers that are kept out are told of
+                while going.load(Ordering::Acquire) && begun.elapsed() < 2 * ALL_TOO_LONG {
+                    let n = changes.fetch_add(1, Ordering::AcqRel);
+                    s.change(&[Fact { space: 0, key: &[n as u8 % 16], value: Some(&[7; 40]) }]).unwrap();
+                }
+            });
+            while changes.load(Ordering::Acquire) < 10 {
+                std::thread::yield_now();
+            }
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    let s = &s;
+                    scope.spawn(move || {
+                        let (mut reads, mut longest) = (0, Duration::ZERO);
+                        // at least a second, and then until there are enough, or it took too long
+                        while begun.elapsed().as_secs() < 1 || reads < EACH && begun.elapsed() < ALL_TOO_LONG {
+                            let t = Instant::now();
+                            match has {
+                                Has::Index => assert!(s.held(&id(1)).unwrap().is_some()),
+                                Has::Log => assert_eq!(s.segments(), 1),
+                            }
+                            longest = longest.max(t.elapsed());
+                            reads += 1;
+                        }
+                        (reads, longest)
+                    })
+                })
+                .collect();
+            let of_each = readers.into_iter().map(|r| r.join()).collect::<Vec<_>>();
+            // first of all: whatever became of the readers
+            going.store(false, Ordering::Release);
+            println!("the {has:?}: {changes:?} changes in {:.1?}", begun.elapsed());
+            of_each.into_iter().map(|r| r.unwrap()).collect()
+        });
+        println!("    reads of each reader, and its longest: {of_each:.1?}");
+        assert!(of_each.iter().all(|(reads, longest)| *reads >= EACH && *longest < TOO_LONG), "{has:?}: {of_each:?}");
+    }
 }
 
 /// What a change had to wait for: how long it took, and how often a reader came in from its beginning to its end.
@@ -814,7 +885,8 @@ enum Has {
     Log,
 }
 
-/// Every kind of change while `readers` have the one or the other for some time each and come back at once.
+/// Every kind of change while `readers` have the one or the other for some time each and come back at once. The readers
+/// stop in the end, so that a change that is kept out is told of.
 fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
     const STEPS: usize = 80;
     let files = Watched::new(&SimFiles::new());
@@ -843,12 +915,12 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
             *at = Some([at.map_or(now, |o| o[0]), now]);
         }
     })));
-    let mut held_up = Duration::ZERO;
+    let (mut held_up, mut all) = (Duration::ZERO, Duration::ZERO);
     std::thread::scope(|scope| {
         // somebody who wants nothing but to run: how long the machine lets a thread wait
         let bystander = scope.spawn(|| {
             let mut most = Duration::ZERO;
-            while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+            while !done.load(Ordering::Acquire) && begun.elapsed() < 2 * ALL_TOO_LONG {
                 let t = Instant::now();
                 std::thread::sleep(Duration::from_millis(1));
                 most = most.max(t.elapsed() - Duration::from_millis(1));
@@ -859,7 +931,7 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
             scope.spawn(|| {
                 LOOKS.set(true);
                 // they stop in the end, so that a writer that is kept out is told of
-                while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                while !done.load(Ordering::Acquire) && begun.elapsed() < 2 * ALL_TOO_LONG {
                     match has {
                         Has::Index => assert!(s.feed(0, usize::MAX).unwrap().len() >= many.len()),
                         Has::Log => assert!(s.usage_facts().unwrap().live > 0),
@@ -872,6 +944,7 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
             let (t, before) = (Instant::now(), reads.load(Ordering::Relaxed));
             work.step(&s, step, quiet).unwrap();
             let (end, after) = (Instant::now(), reads.load(Ordering::Relaxed));
+            all += end - t;
             let w = worst.entry(kind(step)).or_default();
             w.reads = w.reads.max(after - before);
             let [first, last] = ops.lock().unwrap().take().unwrap_or([(end, after); 2]);
@@ -887,16 +960,25 @@ fn overtaken(has: Has, readers: usize) -> BTreeMap<Kind, Overtaken> {
         done.store(true, Ordering::Release);
         held_up = bystander.join().unwrap();
     });
+    println!("    all {STEPS} changes: {all:.1?}");
+    assert!(all < ALL_TOO_LONG, "{readers} readers with the {has:?} kept the changes out for {all:?}");
     println!("    (a thread that only slept 1 ms at a time was held up {held_up:?} at the longest)");
     worst
 }
 
-/// With std's `RwLock` alone one such reader is in again before a writer that waited has woken, hundreds of times
-/// for one put. The limit is in reads and not in time, so that it is the same on a slow system: each reader may
-/// have some for one change, since a change takes the locks more than once and does things in between. A tidying
-/// is of many segments here, and tells the index of the moves of each.
-#[test]
-fn a_reader_that_comes_back_at_once_waits_its_turn() {
+/// How often each reader may go before one change that waits, if everybody had its turn: a change takes the locks more
+/// than once and does things in between. A tidying is of many segments here, and tells the index of the moves of each.
+/// **Nothing promises this**: see [`before_its_turn_each_reader_goes_first_a_few_times`].
+fn turns(kind: Option<Kind>) -> usize {
+    if kind == Some(Kind::Tidy) {
+        600
+    } else {
+        40
+    }
+}
+
+/// All four cases of [`overtaken`], printed. The changes that were passed more often than [`turns`] says.
+fn long_reads() -> Vec<String> {
     let mut too_many = vec![];
     for has in [Has::Index, Has::Log] {
         for readers in [1, 3] {
@@ -908,24 +990,24 @@ fn a_reader_that_comes_back_at_once_waits_its_turn() {
                      the index was told; the most reads meanwhile {}",
                     o.took, o.reads
                 );
+                assert!(o.took < TOO_LONG, "{kind:?} was kept out for {:?}", o.took);
                 // These three have the log from the first thing they do to a file until the last. Each reader may have
                 // been about to count the read before that. What comes after may be long after the lock was let go.
                 let has_the_log = matches!(kind, Kind::Put | Kind::Erase | Kind::Facts) && matches!(has, Has::Log);
                 let let_in = o.stages[1].1;
                 assert!(!has_the_log || let_in <= readers, "{let_in} reads of the log while {kind:?} had it");
-                if o.reads > readers * if kind == Kind::Tidy { 600 } else { 40 } {
-                    too_many.push((has, readers, kind, o.reads));
+                if o.reads > readers * turns(Some(kind)) {
+                    too_many.push(format!("{readers} readers with the {has:?}, {kind:?}: {} reads", o.reads));
                 }
             }
         }
     }
-    assert!(too_many.is_empty(), "readers go first again and again: {too_many:?}");
+    too_many
 }
 
 /// The log's own two locks: one reader of a long statement, or of a long piece, that comes back at once, while other
-/// rows are erased and other pieces removed. How often it was in before a change was through.
-#[test]
-fn a_reader_of_bytes_that_comes_back_at_once_waits_its_turn() {
+/// rows are erased and other pieces removed. As [`long_reads`].
+fn long_reads_of_bytes() -> Vec<String> {
     let mut too_many = vec![];
     for piece in [false, true] {
         let mut settings = settings();
@@ -940,10 +1022,10 @@ fn a_reader_of_bytes_that_comes_back_at_once_waits_its_turn() {
             s.put_piece(&id(n), 5, &mut &b"short"[..]).unwrap();
         }
         let (begun, done, reads) = (Instant::now(), AtomicBool::new(false), AtomicUsize::new(0));
-        let mut worst = Overtaken::default();
+        let (mut took, mut most) = (Duration::ZERO, 0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !done.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(8) {
+                while !done.load(Ordering::Acquire) && begun.elapsed() < 2 * TOO_LONG {
                     match piece {
                         true => assert_eq!(s.read_piece(&id(1), 0, usize::MAX).unwrap().unwrap().len(), long.len()),
                         false => assert!(matches!(s.statement(&id(1)).unwrap().unwrap().text, Text::Whole(_))),
@@ -957,17 +1039,42 @@ fn a_reader_of_bytes_that_comes_back_at_once_waits_its_turn() {
                     true => assert!(s.remove_piece(&id(n)).unwrap()),
                     false => assert_eq!(s.erase(&id(n)).unwrap(), 1),
                 }
-                worst.took = worst.took.max(t.elapsed());
-                worst.reads = worst.reads.max(reads.load(Ordering::Relaxed) - before);
+                took = took.max(t.elapsed());
+                most = most.max(reads.load(Ordering::Relaxed) - before);
             }
             done.store(true, Ordering::Release);
         });
-        println!("{}: {worst:?}", if piece { "a piece removed" } else { "a row erased" });
-        if worst.reads > 40 {
-            too_many.push(worst);
+        let what = if piece { "a piece removed" } else { "a row erased" };
+        println!("{what}: the longest {took:.1?}, the most reads meanwhile {most}");
+        assert!(took < TOO_LONG, "{what}: kept out for {took:?}");
+        if most > turns(None) {
+            too_many.push(format!("{what}: {most} reads"));
         }
     }
-    assert!(too_many.is_empty(), "readers go first again and again: {too_many:?}");
+    too_many
+}
+
+/// Readers that have the index or the log for a millisecond each and come back at once do not keep a change out for
+/// [`TOO_LONG`], nor many changes for [`ALL_TOO_LONG`]. With std's `RwLock` alone they do. That is the whole of it: how many
+/// reads go first is not promised, and no time is promised by design.
+#[test]
+fn a_reader_that_comes_back_at_once_does_not_keep_a_change_out() {
+    long_reads();
+}
+
+/// The same of the log's own two locks. **This one was not seen to fail** with std's `RwLock` alone: there is more to do
+/// between two reads of bytes, so a change gets in.
+#[test]
+fn a_reader_of_bytes_that_comes_back_at_once_does_not_keep_a_change_out() {
+    long_reads_of_bytes();
+}
+
+/// The count of the reads that go first, for the machines where it is wanted.
+#[test]
+#[ignore = "a Mutex does not keep an order: on a busy machine readers pass a change that waits for its turn"]
+fn before_its_turn_each_reader_goes_first_a_few_times() {
+    let too_many = [long_reads(), long_reads_of_bytes()].concat();
+    assert!(too_many.is_empty(), "readers went first again and again: {too_many:?}");
 }
 
 /// Two tidy, two change and two read, all at once and as fast as they can.

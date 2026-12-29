@@ -144,6 +144,17 @@ fn every_call(s: &Sim, truth: &Truth) -> std::result::Result<Id, String> {
     Ok(new)
 }
 
+fn is_last(disk: &Disk, name: &str) -> bool {
+    let number = |n: &str| n.strip_prefix("own-").and_then(|n| n.parse::<u32>().ok());
+    number(name).is_some() && number(name) == disk.0.keys().filter_map(|n| number(n)).max()
+}
+
+/// Does the store say of something that it never was? A damaged fact says so.
+fn says_none(s: &Sim, truth: &Truth) -> bool {
+    truth.facts.keys().any(|(space, key)| matches!(s.fact(*space, key), Ok(None)))
+        || truth.pieces.keys().any(|hash| matches!(s.has_piece(hash), Ok(false)))
+}
+
 /// All of [`every_call`], then the store opens again, with its index and without, and has what was put.
 fn and_again(s: Sim, files: &SimFiles, small: bool, truth: &Truth) -> std::result::Result<(), String> {
     let new = every_call(&s, truth)?;
@@ -177,6 +188,14 @@ struct Count {
     /// Every row was erased, and something of a text is in a file: with the index kept, and gone.
     text_kept: u64,
     text_gone: u64,
+    /// Stores that say of a fact or a piece that there is none, though there was, and do not say `facts_lost`: with the
+    /// index kept, and gone.
+    silent_kept: u64,
+    silent_gone: u64,
+    /// Of these, where it was not at the end of the last segment.
+    no_reason: u64,
+    /// And stores that say it where every fact and piece is there, or says that it is damaged.
+    lost_too_much: u64,
     worse: BTreeMap<String, (u64, String)>,
 }
 
@@ -214,7 +233,18 @@ fn all() -> BTreeMap<(String, String, Hurt), Count> {
                             b.iter().filter(|(n, v)| **v != Found::Erased && !a.contains_key(*n)).count() as u64;
                     }
                     for (how, opened) in [("kept", a), ("gone", b)] {
-                        let Ok((s, _, files)) = opened else { continue };
+                        let Ok((s, opening, files)) = opened else { continue };
+                        match (says_none(&s, &store.truth), opening.facts_lost, how) {
+                            (true, false, "kept") => c.silent_kept += 1,
+                            (true, false, _) => {
+                                c.silent_gone += 1;
+                                // the last commits look like one that was never confirmed, and are cut off as that
+                                let end = content.len().saturating_sub(opening.cut as usize + 512);
+                                c.no_reason += u64::from(opening.cut == 0 || at < end || !is_last(&store.disk, name));
+                            }
+                            (false, true, _) => c.lost_too_much += 1,
+                            _ => {}
+                        }
                         let done = and_again(s, &files, small, &store.truth);
                         // a call that fails is told of by itself
                         if done.is_ok() && left(&files.disk(), &store.truth) {
@@ -241,14 +271,15 @@ fn content_of(s: &Sim) -> Names {
 
 fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
     println!(
-        "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the \
-         index | text left after erasing all, index kept | gone"
+        "store | file | hurt | disks | refuses, index kept | gone | they differ | things sound only without the index \
+         | text left after erasing all, index kept | gone | facts gone without a word, index kept | gone | \
+         `facts_lost` and all there"
     );
     for ((kind, file, h), c) in counts {
-        println!(
-            "{kind} | {file} | {h:?} | {} | {} | {} | {} | {} | {} | {}",
-            c.disks, c.refuses_kept, c.refuses_gone, c.differ, c.better_without, c.text_kept, c.text_gone
-        );
+        let refuses = format!("{} | {} | {}", c.refuses_kept, c.refuses_gone, c.differ);
+        let left = format!("{} | {} | {}", c.better_without, c.text_kept, c.text_gone);
+        let lost = format!("{} | {} | {}", c.silent_kept, c.silent_gone, c.lost_too_much);
+        println!("{kind} | {file} | {h:?} | {} | {refuses} | {left} | {lost}", c.disks);
         for (what, (n, first)) in &c.worse {
             println!("    {n} times {what}; first: {first}");
         }
@@ -276,6 +307,8 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
     assert_eq!(wrong, 0);
     // With the index gone nobody knows whose a record without a sound head was. That is printed, and not asked.
     assert_eq!(counts.values().map(|c| c.text_kept).sum::<u64>(), 0, "something of an erased text is in a file");
+    // nor is a fact or a piece gone without a word, but at the end of the log with the index gone
+    assert_eq!(counts.values().map(|c| c.silent_kept + c.no_reason).sum::<u64>(), 0, "gone without a word");
 }
 
 /// An index is a cache: whether a store opens is not for it to say.
@@ -555,4 +588,32 @@ fn a_text_in_the_index_would_be_found() {
     let middle = index.len() / 2;
     index[middle..middle + 48].copy_from_slice(&text[..48]);
     assert!(left(&disk, &store.truth));
+}
+
+/// A large piece, and then the log of facts is lost, where it was noted. The log is begun anew by the caller's word: the
+/// store does not know the piece any more, and its bytes are in their file. Removing the piece must reach them all the
+/// same, or the open must, for nobody else can.
+#[test]
+fn a_piece_whose_note_is_lost_can_be_removed() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let (hash, bytes) = (id(5 << 40), text(&mut Rng(1), 3000));
+    s.put(&[Put { statement: id(100), row: id(1), first_held: 1, bytes: b"\0\0\0\0a statement" }]).unwrap();
+    s.put_piece(&hash, bytes.len() as u64, &mut &bytes[..]).unwrap();
+    s.close().unwrap();
+    let is_in = |disk: &Disk| -> Vec<String> {
+        let there = |f: &[u8]| bytes.chunks_exact(16).any(|c| f.windows(16).any(|w| w == c));
+        disk.0.iter().filter(|f| there(f.1)).map(|f| f.0.clone()).collect()
+    };
+    assert_eq!(is_in(&files.disk()).len(), 1);
+    let mut disk = without_index(files.disk()).disk();
+    disk.0.retain(|n, _| !n.starts_with("own-"));
+    let files = SimFiles::from_disk(disk, false);
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    let (s, opening) = open_as(&files, 1, anew).unwrap();
+    assert!(!opening.damage.is_empty());
+    let (has, removed) = (s.has_piece(&hash).unwrap(), s.remove_piece(&hash).unwrap());
+    println!("has it: {has}; removed: {removed}; its bytes are in {:?}", is_in(&files.disk()));
+    assert!(is_in(&files.disk()).is_empty(), "the bytes of a piece are left and nobody can remove them");
 }

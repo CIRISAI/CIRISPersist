@@ -1,5 +1,6 @@
 //! Every function of the store that a caller has, on a folder of this system. Measured by `proof_size.rs`.
 use ceg_store::{
+    files::SystemFiles,
     log::Change,
     store::{Settings, Store, Text},
     types::{Put, Reading, Rule},
@@ -27,6 +28,7 @@ fn all(folder: &str) -> Result<usize> {
     s.put_piece(&id, 3, &mut &b"abc"[..])?;
     let mut w = s.begin_piece(&id, 3)?;
     w.write(b"abc")?;
+    n += w.missing() as usize + w.hash().len();
     s.finish_piece(&mut w)?;
     s.give_up_piece(w)?;
     n += s.has_piece(&id)? as usize
@@ -44,9 +46,14 @@ fn all(folder: &str) -> Result<usize> {
     n += s.tidy(1)? as usize + s.tidy_facts(true)? as usize;
     s.set_proofs(&[(1, 1, b"p"), (2, 1, b"p")])?;
     n += s.rows_under(&[key], Some(&id), 9)?.len() + s.statements_from(&id, 9)?.len() + s.proofs(1, 0, 9)?.len();
-    n += s.newest()?.is_some() as usize;
+    if let Some(held) = s.newest()? {
+        n += (s.read(&held)?.text == Text::Damaged) as usize;
+    }
     s.flush()?;
     s.close()?;
+    // the index alone, as a host with files of its own opens it for `Store::open`
+    let settings = Settings { index_cache: Some(1 << 16), ..Settings::default() };
+    drop(settings.open_index(SystemFiles::new(folder)?)?);
     Ok(n)
 }
 

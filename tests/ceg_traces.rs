@@ -1,0 +1,182 @@
+//! What the trace doors of the engine do on the CEG store, which keeps no trace rows (CIRISPersist#1389, `KEYS.md`,
+//! section 5d). The same on SQLite, beside it.
+#![cfg(all(feature = "ceg", feature = "scrub", feature = "test-anchor"))]
+
+use std::sync::Arc;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use chrono::{DateTime, Utc};
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::federation::edition2::emit::key_record_draft;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::composite_public_key;
+use ciris_persist::federation::BlobStorage as _;
+use ciris_persist::ingest::{seal_trace_row, BatchSummary, IngestError};
+use ciris_persist::schema::{
+    CompleteTrace, ComponentType, ReasoningEventType, SchemaVersion, TraceComponent, TraceLevel,
+};
+use ciris_persist::scrub::NullScrubber;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::{BackendDispatch, Engine, KeptTables};
+use ed25519_dalek::SigningKey;
+use sha2::{Digest as _, Sha256};
+
+fn ms(t: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(t).unwrap()
+}
+
+fn trace_of(trace_id: &str, at: i64, kinds: &[Option<&str>]) -> serde_json::Value {
+    let stamp = |t: i64| ms(t).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let components = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let mut data = serde_json::Map::new();
+            data.insert("attempt_index".into(), i.into());
+            data.insert("action_executed".into(), "speak".into());
+            data.insert("benefit_exchanged".into(), true.into());
+            if let Some(k) = kind {
+                data.insert("run_kind".into(), (*k).into());
+            }
+            data.insert("requester_id".into(), "r".into());
+            TraceComponent {
+                component_type: ComponentType::Action,
+                event_type: ReasoningEventType::ActionResult,
+                timestamp: stamp(at).parse().expect("wire instant"),
+                data,
+                agent_id_hash: None,
+            }
+        })
+        .collect();
+    let trace = CompleteTrace {
+        trace_id: trace_id.into(),
+        thought_id: format!("th-{trace_id}"),
+        task_id: Some("task-run-kind".into()),
+        agent_id_hash: "run-kind-agent".into(),
+        started_at: stamp(at - 2000).parse().expect("wire instant"),
+        completed_at: stamp(at).parse().expect("wire instant"),
+        trace_level: TraceLevel::Generic,
+        trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
+        components,
+        deployment_profile: None,
+        cohort_scope: "federation".into(),
+        cohort_target_id: None,
+        signature: String::new(),
+        signature_key_id: String::new(),
+        signature_ml_dsa_65: None,
+        pubkey_ml_dsa_65: None,
+        pqc_key_id: None,
+        run_kind: None,
+    };
+    serde_json::to_value(&trace).unwrap()
+}
+
+/// What the doors said of one trace each, and what is there afterwards.
+#[derive(Debug)]
+struct Offered {
+    /// The batch door, for the same batch twice.
+    received: [Result<BatchSummary, IngestError>; 2],
+    /// Whether the trace's statement is held, and its bytes.
+    held: [bool; 2],
+    /// The door for this node's own traces.
+    local: Result<usize, IngestError>,
+    keeps: KeptTables,
+}
+
+async fn offer(address: &str) -> Offered {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x51; 32], "ceg-traces").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x51; 32]),
+        "ceg-traces".into(),
+        Some(Arc::new(mldsa)),
+        Some("ceg-traces".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), address)
+        .await
+        .expect("engine");
+    let key = composite_public_key(&signer).await.expect("key");
+    let record = key_record_draft(&key, &["agent"], 0, None, None).expect("record");
+    let record = engine.sign_draft(&record).await.expect("signed");
+    engine
+        .put_edition2_statement(&record, None)
+        .await
+        .expect("held");
+
+    let trace = trace_of("t-one", 1_500_000, &[Some("production")]);
+    let heads = ciris_persist::ask::seats::OwnerHeads::default();
+    let sealed = seal_trace_row(&signer, &trace, TraceLevel::Generic, &heads)
+        .await
+        .expect("sealed");
+    let batch = serde_json::json!({
+        "events": [{
+            "event_type": "complete_trace",
+            "trace_level": "generic",
+            "statement": BASE64.encode(&sealed.statement),
+            "trace_blob": BASE64.encode(&sealed.trace_blob),
+        }],
+        "batch_timestamp": "1970-01-01T00:25:00+00:00",
+        "consent_timestamp": "1970-01-01T00:00:00+00:00",
+        "trace_level": "generic",
+        "trace_schema_version": "2.7.0",
+    });
+    let batch = batch.to_string();
+    let send = || engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
+    let received = [send().await, send().await];
+    let row = RowId::of_statement(&sealed.statement).unwrap();
+    let directory = engine.federation_directory();
+    let voices = directory.edition2_voices(&row).await.unwrap();
+    let digest: [u8; 32] = Sha256::digest(&sealed.trace_blob).into();
+    let bytes = match engine.backend() {
+        BackendDispatch::Sqlite(b) => b.has_blob(&digest).await,
+        BackendDispatch::Ceg(b) => b.has_blob(&digest).await,
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(b) => b.has_blob(&digest).await,
+    };
+    let own = trace_of("t-two", 1_600_000, &[Some("production")]);
+    Offered {
+        received,
+        held: [!voices.is_empty(), bytes.unwrap()],
+        local: engine.keep_trace_local(&own).await.map(|k| k.events),
+        keeps: engine.keeps_tables(),
+    }
+}
+
+#[cfg(not(feature = "ceg-under-test"))] // the switch opens the other store here
+#[tokio::test]
+async fn sqlite_takes_a_trace_at_both_doors() {
+    let said = offer("sqlite::memory:").await;
+    for received in said.received {
+        assert_eq!(received.expect("taken").signatures_verified, 1);
+    }
+    assert_eq!(said.held, [true; 2]);
+    assert_eq!(said.local.expect("kept"), 1);
+    assert!(said.keeps.trace_rows);
+    assert_eq!(said.keeps.audit, cfg!(feature = "cirisaudit"));
+}
+
+/// The batch door keeps the trace's statement and its bytes, which is all of it that is CEG, and **whoever sent it hears
+/// no error**. The door that has the trace rows alone refuses. A host can ask before.
+#[tokio::test]
+async fn the_ceg_store_takes_a_batch_without_its_rows_and_refuses_rows_alone() {
+    let said = offer("ceg::memory:").await;
+    for received in said.received {
+        let taken = received.expect("the sender hears no error");
+        assert_eq!(
+            (taken.envelopes_processed, taken.signatures_verified),
+            (1, 1)
+        );
+        assert_eq!(
+            (taken.trace_events_inserted, taken.trace_llm_calls_inserted),
+            (0, 0)
+        );
+    }
+    assert_eq!(said.held, [true; 2]);
+    let why = said.local.expect_err("no trace rows here").to_string();
+    assert!(why.contains("this store keeps no traces"), "{why}");
+    let none = KeptTables {
+        trace_rows: false,
+        audit: false,
+    };
+    assert_eq!(said.keeps, none);
+}

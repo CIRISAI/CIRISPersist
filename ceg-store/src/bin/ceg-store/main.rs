@@ -43,6 +43,7 @@ fn main() {
 mod run {
     use super::{
         check, export, list,
+        raw::LOG_FORMAT,
         say::{line, Stop},
         show,
         view::View,
@@ -60,7 +61,8 @@ ceg-store: look into a store, without changing it
   ceg-store list   STORE [--from N] [--to N] [--limit N]   what it holds, then its statements (100 of them)
                         [--by-id]                        in order of their id, not of arrival
   ceg-store list   STORE --facts SPACE                     the keys of this device's own facts in a space
-  ceg-store list   STORE --pieces                          the large pieces of bytes
+  ceg-store list   STORE --pieces                          the large pieces of bytes, and the files of
+                                                           bytes that no record names
   ceg-store show   STORE NUMBER                            one statement, by its number in order of arrival
   ceg-store show   STORE ID                                the same by its id, or all voices of a row by the row's id
   ceg-store show   STORE --key KEY                         the rows under a key, as the index has them
@@ -73,11 +75,12 @@ ceg-store: look into a store, without changing it
 
 STORE is the store's folder. Ids and keys are in hex; the key of a fact may be text:abc as well.
 A store that another process holds is refused: stop that process first.
+A log of a newer program is refused too, and by this tool earlier than by the store: whichever segment says it.
 
 exit status: 0 done, and for check: all is sound
              1 check: something is damaged. show: not held, or damaged. export: something could not be exported.
                list, show, export: one of the two logs is lost whole, and what is left was given
-             2 the tool could not look: the store is held, is not there, or cannot be read
+             2 the tool could not look: the store is held, is not there, cannot be read, or a newer program wrote it
 ";
 
     /// The words after the store's folder.
@@ -130,6 +133,14 @@ exit status: 0 done, and for check: all is sound
                         "another process holds this store, and nothing was read. Stop it, or look at a copy \
                          that was made while it was stopped"
                             .into(),
+                        2,
+                    ),
+                    Stop::Newer { file, format } => (
+                        format!(
+                            "this store was written by a newer program, and this tool is too old for it: {file} has \
+                             format {format}, and this tool knows {}. Nothing else was looked at",
+                            char::from(LOG_FORMAT)
+                        ),
                         2,
                     ),
                     Stop::Store(e @ Error::Damaged { .. }) => (e.to_string(), 1),

@@ -7,6 +7,7 @@ file, and in a group's file only what is missing there: it never changes a funct
 
     python3 design/ceg-store/step2/shell.py check    # what is new, what is gone, what is written twice; exit 1 if any
     python3 design/ceg-store/step2/shell.py write    # traits.rs anew; a "not yet" for each function that is missing
+    python3 design/ceg-store/step2/shell.py not-yet  # the functions that still answer "not yet", by trait: NOT-YET.md
     python3 design/ceg-store/step2/shell.py list     # trait, function, group; one line each
     python3 design/ceg-store/step2/shell.py engine   # in src/engine.rs and src/engine/: a third arm after each
                                                      # SQLite arm that has none
@@ -29,6 +30,7 @@ are the traits' own with one set of imports in place of twenty-six.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -89,6 +91,16 @@ SOURCES: dict[str, tuple[str, dict[str, str]]] = {
 # A trait that is there only under a feature. Its functions are in a file of their own.
 UNDER = {"AuditService": '#[cfg(feature = "cirisaudit")]'}
 
+# Traits that SQLite's backend has and this script does not write: by hand in the file named, or not wanted here.
+BY_HAND = {
+    "AgentRecordNotes": "agent_records.rs", "GraphService": "graph.rs", "DropEdge": "graph.rs",
+    "ArmBytesPause": "", "ArmEvictPause": "",  # hooks of SQLite's own tests
+    # Services over SQLite's connection that only Python's layer uses, and with `ceg` there is no Python.
+    **dict.fromkeys(("CorrelationService", "CreationCeremonyService", "DeferralReportService", "IncidentService",
+                     "LegacyMigrationService", "MaintenanceLockService", "SecretsService", "ServiceTokenRevocationService",
+                     "TaskService", "TelemetryService", "ThoughtService", "TicketService", "WaCertService"), ""),
+}
+
 # Short names every file of Rust knows, and short names of a signature itself.
 KNOWN = {"Self", "Result", "Option", "Vec", "String", "Send", "Sync", "Some", "None", "Fn", "FnMut", "FnOnce", "Box"}
 
@@ -104,14 +116,14 @@ RULES: list[tuple[str, str]] = [
     ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
              r"|unconclude_attestation)$"),
     ("rows", r"::(edition2_\w+|put_edition2_(statement|genesis|object)|stream_named_digests|blob_received_under"
-             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried)$"),
+             r"|\w*voice_proofs|trace_id_of_blob|note_blob_received|root_edges_carried|first_row_stating)$"),
     ("erase", r"::(drop_\w+_row|purge_\w+|list_purge_\w+|put_erasure_\w+|store_purge_execution"
               r"|list_withdrawals_since|delete_traces_for_agent_id_hash)$"),
     ("audit", r"^AuditService::"),
     ("sealed", r"^BlobFloorStore::store_stream_dek(_grants)?$"),
     ("blobs", r"^(HeldBlobScope|ManifestBlobs|BlobFloorStore|BlobWriteStore|TreeCacheStore|RoomEvictionStore)::"),
     ("blobs", r"^Backend::\w*trace_blob\w*$"),
-    ("blobs", r"^FederationDirectory::dag_\w+$"),
+    ("blobs", r"^FederationDirectory::(dag_\w+|held_blob_is_a_disclosure)$"),
     ("sealed", r"^FederationDirectory::\w*disclosure_seal\w*$"),
     ("sealed", r"^BlobStorage::(\w*at_rest_grant\w*|community_dek_\w+|stream_dek_\w+|stream_key_state|\w*key_grant\w*"
              r"|load_\w+|minter_of_blob|\w*blob_epoch\w*)$"),
@@ -268,6 +280,20 @@ def functions_there() -> dict[str, list[str]]:
     return there
 
 
+def unknown_traits() -> list[tuple[str, str]]:
+    """The traits of `SqliteBackend` that are neither in the blocks nor in BY_HAND."""
+    known = {b.path.rsplit("::", 1)[-1] for b in blocks()} | set(BY_HAND)
+    found = set()
+    for file in (ROOT / "src").rglob("*.rs"):
+        if OUT not in file.parents:
+            for m in re.finditer(r"^\s*impl(?:<[^>]*>)? ([\w:]+)(?:<[^>]*>)? for [\w:]*Sqlite\w*Backend\b",
+                                 file.read_text(), re.M):
+                name = m[1].rsplit("::", 1)[-1]
+                if name not in known:
+                    found.add((name, str(file.relative_to(ROOT))))
+    return sorted(found)
+
+
 def write_traits() -> None:
     text = """//! Every store trait for [`CegBackend`], each function handing over to the one of the same name in its group's
 //! file. **Made by `design/ceg-store/step2/shell.py write`: do not change it by hand.**
@@ -284,6 +310,7 @@ use super::CegBackend;
             text += f"        CegBackend::{f.inherent}(self{args}){'.await' if f.is_async else ''}\n    }}\n"
         text += "}\n"
     (OUT / "traits.rs").write_text(text)
+    subprocess.run(["rustfmt", "--edition", "2021", OUT / "traits.rs"], check=True)
 
 
 def write_stubs(missing: list[Function]) -> None:
@@ -308,6 +335,7 @@ def write_stubs(missing: list[Function]) -> None:
             text += "".join(f"    {a}\n" for a in f.attrs) + f"    {f.head(f.inherent, 'pub(crate) ')} {{\n"
             text += f'        not_yet("{f.name}")\n    }}\n\n'
         file.write_text(text.rstrip("\n") + "\n}\n")
+        subprocess.run(["rustfmt", "--edition", "2021", file], check=True)
 
 
 # What the engine asks of SQLite and not of a trait: where the new arm is not the SQLite arm with another name.
@@ -402,10 +430,12 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
         lines, new, i = (OUT / f"{group}.rs").read_text().split("\n"), [], 0
         while i < len(lines):
             new.append(lines[i])
-            if m := re.match(r"    pub\(crate\) async fn (\w+)", lines[i]):
+            m = re.match(r"    pub\(crate\) async fn (\w+)", lines[i])
+            if m and m[1] in bodies:
                 while not lines[i].endswith("{"):
                     i += 1
                     new.append(lines[i])
+                new += ["        #![allow(unused_variables)]"]
                 while lines[i] != "    }":
                     i += 1
                 new += [f'        super::note("{m[1]}");', f"        {bodies[m[1]]}", "    }"]
@@ -417,10 +447,10 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
         ("        crate::host::rt::dispatch_blocking(move || { Self::open_now(&folder, Durability::Synced, None) })\n"
          "            .await",
          '        let file = folder.to_string_lossy().trim_end_matches(".ceg").to_owned();\n'
-         "        let mut it = Self::open_in_memory().await?;\n"
-         "        it.mirror = Arc::new(crate::store::SqliteBackend::open(file).await?);\n"
-         "        crate::store::Backend::run_migrations(&*it.mirror).await?;\n"
-         "        Ok(it)"),
+         # the folder is opened too, for its lock: two engines on one address are refused here as on the real backend
+         "        let mirror = Arc::new(crate::store::SqliteBackend::open(file).await?);\n"
+         "        crate::store::Backend::run_migrations(&*mirror).await?;\n"
+         "        crate::host::rt::dispatch_blocking(move || Self::open_now(&folder, Durability::Synced, None, mirror)).await"),
         ("        crate::host::rt::dispatch_blocking(|| {\n            let folder = TemporaryFolder::new();",
          "        let mirror = Arc::new(crate::store::SqliteBackend::open_in_memory().await?);\n"
          "        crate::store::Backend::run_migrations(&*mirror).await?;\n"
@@ -452,6 +482,51 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
     return 0
 
 
+def write_not_yet(wanted: dict[str, Function]) -> int:
+    """The functions whose whole body is "not yet", and those that say it on one of their ways."""
+    whole, partly = set(), {}
+    for file in sorted(OUT.rglob("*.rs")):
+        if "tests" in file.name:
+            continue
+        function, body, head = None, [], False
+        for line in file.read_text().split("\n"):
+            if m := re.match(r"    (?:pub\(crate\) |pub )?async fn (\w+)", line):
+                function, body, head = m[1], [], not line.endswith("{")
+            elif function and line == "    }":
+                text = " ".join(body)
+                said = re.findall(r'not_yet\("([^"]+)"\)|note\("([^"]+)"\)', text)
+                if re.fullmatch(r'(\w+!\(\w+\); )?not_yet\("[^"]+"\)', text.strip()):
+                    whole.add(function)
+                elif said:
+                    partly[function] = ", ".join(sorted({a or b for a, b in said}))
+                function = None
+            elif function and head:
+                head = not line.endswith("{")
+            elif function:
+                body.append(line.strip())
+    by_trait: dict[str, list[str]] = {}
+    for inherent, f in wanted.items():
+        if inherent in whole:
+            by_trait.setdefault(f.trait, []).append(f.name)
+    n = sum(map(len, by_trait.values()))
+    text = f"""# The functions that still answer "not yet"
+
+Made by `shell.py not-yet`: do not change it by hand. **{n} of the {len(wanted)} functions** of the store's traits. A call gives the
+error `ceg: not yet: <name>`, and with `CIRIS_CEG_NOT_YET=<file>` it is noted there. No test of this repository that
+takes an address meets one of them.
+
+| trait | not yet | functions |
+|---|---|---|
+"""
+    for trait, names in sorted(by_trait.items()):
+        text += f"| `{trait}` | {len(names)} | {', '.join(f'`{x}`' for x in sorted(names))} |\n"
+    text += "\nWritten, but one way through them says \"not yet\":\n\n"
+    text += "".join(f"- `{f}`: {said}\n" for f, said in sorted(partly.items())) or "- none\n"
+    (ROOT / "design/ceg-store/step2/NOT-YET.md").write_text(text)
+    print(f"{n} functions answer not yet, {len(partly)} on one way")
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     wanted, there = functions_wanted(), functions_there()
@@ -461,6 +536,8 @@ def main() -> int:
             for f in b.functions:
                 print(f.trait, f.name, f.group)
         return 0
+    if mode == "not-yet":
+        return write_not_yet(wanted)
     if mode == "write":
         by_hand = [f.name for f in missing if f.group == "settings"]
         if by_hand:
@@ -480,9 +557,12 @@ def main() -> int:
             print(f"new: {f.trait}::{f.name} (group {f.group})")
         for n, files in twice.items():
             print(f"twice: {n} in {' and '.join(files)}")
+        unknown = unknown_traits()
+        for name, where in unknown:
+            print(f"a trait that this script does not know: {name} in {where}")
         print("in no trait:", ", ".join(sorted(n for n in there if n not in wanted)) or "none")
         print(f"{len(wanted)} functions wanted, {len(missing)} new, {len(twice)} twice")
-        return 1 if missing or twice else 0
+        return 1 if missing or twice or unknown else 0
     print(__doc__)
     return 2
 

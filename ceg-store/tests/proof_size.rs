@@ -63,3 +63,45 @@ fn under_one_megabyte() {
     );
     assert!(with - without < TARGET, "{} bytes", with - without);
 }
+
+/// `with.rs` calls every function that a caller of the store has. One that it does not call is left out by the linker,
+/// and the size is too small.
+#[test]
+fn every_function_is_measured() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
+    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap();
+    let main = read("mod.rs");
+    // a module or a function that is behind a feature is not in the program that is measured
+    let gated = |lines: &[&str], n: usize| {
+        lines[..n]
+            .iter()
+            .rev()
+            .map(|l| l.trim_start())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
+            .any(|l| l.starts_with("#[cfg(feature"))
+    };
+    let lines: Vec<&str> = main.lines().collect();
+    let modules = lines.iter().enumerate().filter(|(n, _)| !gated(&lines, *n)).filter_map(|(_, l)| {
+        l.trim_start_matches("pub ").strip_prefix("mod ")?.strip_suffix(';').map(|name| read(&format!("{name}.rs")))
+    });
+    let (mut missing, mut functions) = (vec![], 0);
+    for source in modules.chain([main.clone()]).collect::<Vec<_>>() {
+        let lines: Vec<&str> = source.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            let Some(line) = line.trim_start().strip_prefix("pub fn ") else { continue };
+            if gated(&lines, n) {
+                continue;
+            }
+            let name = line.split(['(', '<']).next().unwrap();
+            functions += 1;
+            // `open_folder` calls it
+            let called = [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c));
+            if !called && name != "open" {
+                missing.push(name.to_owned());
+            }
+        }
+    }
+    assert!(functions > 40, "only {functions} found: is the store somewhere else?");
+    assert!(missing.is_empty(), "with.rs does not call {missing:?}");
+}

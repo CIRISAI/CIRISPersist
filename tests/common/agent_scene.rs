@@ -108,6 +108,8 @@ pub async fn content_keys(of: &Engine) -> (Vec<u8>, Vec<u8>) {
     use ciris_persist::federation::BlobStorage;
     let keys = match of.backend() {
         BackendDispatch::Sqlite(store) => store.load_or_init_content_kem_identity().await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(store) => store.load_or_init_content_kem_identity().await,
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(store) => store.load_or_init_content_kem_identity().await,
     };

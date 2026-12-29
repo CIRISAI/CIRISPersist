@@ -12,6 +12,7 @@
 //! | `settings.rs` | what a host tells a backend and it keeps in memory: its own key, its gate, its caps |
 //! | `spaces.rs` | the spaces of this device's facts, one line for each |
 //! | `rule.rs` | what a statement is found by, read from its bytes |
+//! | `held.rs` | every change of the held statements, the generation, merged receipts ([`CegBackend::statements`]) |
 //! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
 //! | `fold.rs` | fold records and their reads, roster proposals |
 //! | `erase.rs` | dropping, tombstones, purge |
@@ -19,26 +20,41 @@
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `shared.rs` | one open store for a folder in this process |
+//! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
+//! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
+//! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
 //!
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
 //! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
 //!
+//! There is one lock for every writer of the backend ([`held::Statements::lock`]).
+//!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+#[cfg(feature = "ceg-under-test")]
+pub mod for_tests;
+mod held;
+mod lost;
 mod rule;
 mod settings;
+mod shared;
 mod spaces;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
 
+mod agent_records;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
 mod erase;
 mod fold;
+#[cfg(feature = "cirisgraph")]
+mod graph;
 mod keys;
 mod rest;
 mod rows;
@@ -65,17 +81,86 @@ pub struct CegBackend {
     settings: settings::Settings,
 }
 
+/// What a host should know of a store that is open, and show. This backend mends none of it by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    /// `None`: all is well. A number: this store has lost facts, for good, and nobody knows which. Most reads that find
+    /// nothing give an error then, and so many since the open said "none" all the same. The store has to be restored.
+    pub records_lost: Option<u64>,
+    /// So many statements are served with the receipts they came with, because those that were merged in later are
+    /// damaged. A peer that has them mends it.
+    pub served_without_merged_receipts: usize,
+    /// The files of bytes that nothing names, each with its hash and its length. There are none unless facts were lost.
+    /// Such a file may be whole, and the only copy, or one that was never finished. `None`: it could not be found out.
+    pub bytes_without_record: Option<Vec<([u8; 32], u64)>>,
+}
+
+/// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
+fn index_cache() -> Option<usize> {
+    #[cfg(feature = "ceg-under-test")]
+    if let Ok(bytes) = std::env::var("CIRIS_CEG_INDEX_CACHE") {
+        return Some(bytes.parse().expect("CIRIS_CEG_INDEX_CACHE is a number"));
+    }
+    None
+}
+
 /// An open store and what has to be let go after it, in this order.
 struct OpenStore {
     store: CegStore,
-    /// The folder's lock.
-    _lock: ceg_store::lock::Lock,
+    /// What is kept in memory for the held statements.
+    held: held::HeldState,
+    /// The files of bytes that no fact names, as the open found them.
+    unrecorded: ceg_store::store::Unrecorded,
+    /// Whether "there is no such fact" can be believed.
+    absence: lost::Absence,
+    /// The folder's lock, where there is a folder.
+    _lock: Option<ceg_store::lock::Lock>,
     /// The folder of a store that is to leave nothing behind.
     folder: Option<TemporaryFolder>,
+    /// Where the store is, as the system names it.
+    path: PathBuf,
+    /// The functions that a test lets fail.
+    #[cfg(feature = "ceg-under-test")]
+    failing: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Its place in the list of the open ones. The last member, for it goes when all of the above is gone.
+    _place: Option<shared::Place>,
+}
+
+impl OpenStore {
+    /// Open what is in these files; the store and its index each have a handle on them.
+    fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
+        let lock = files.lock()?;
+        let settings = ceg_store::store::Settings {
+            index_cache: index_cache(),
+            ..Default::default()
+        };
+        let index = || settings.open_index(for_index);
+        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
+        for d in &found.damage {
+            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
+        }
+        // before anybody has the store, and this before the others
+        let absence = lost::Absence::new(found.facts_lost);
+        blobs::at_open(&store, &absence)?;
+        let held = held::HeldState::open(&store)?;
+        Ok(Self {
+            store,
+            held,
+            absence,
+            unrecorded: found.unrecorded,
+            _lock: lock,
+            folder: None,
+            path: PathBuf::new(),
+            #[cfg(feature = "ceg-under-test")]
+            failing: std::sync::Mutex::default(),
+            _place: None,
+        })
+    }
 }
 
 impl CegBackend {
-    /// Open the store in `folder`, which is made if it is not there. What a call has confirmed is safe against a
+    /// Open the store in `folder`, which is made if it is not there. If this process has it open already, this is a
+    /// second backend on the same open store, with settings of its own ([`shared`]). What a call has confirmed is safe against a
     /// power cut, where the system keeps its word about a sync.
     ///
     /// # Errors
@@ -110,26 +195,67 @@ impl CegBackend {
         durability: Durability,
         folder: Option<TemporaryFolder>,
     ) -> Result<Self, crate::store::Error> {
-        let open = || {
+        let open = |place| {
             let files = HostFiles::new(path, durability)?;
-            let lock = files.lock()?;
-            let index = || RedbIndex::open(HostFiles::new(path, durability)?);
-            let settings = ceg_store::store::Settings::default();
-            let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
-            Ok::<_, ceg_store::Error>((lock, store, found))
+            let index = HostFiles::new(path, durability)?;
+            let mut open = OpenStore::on(files, index)?;
+            open.folder = folder;
+            open.path = path.canonicalize()?;
+            open._place = Some(place);
+            Ok::<_, ceg_store::Error>(open)
         };
-        let (lock, store, found) = open().map_err(|e| said::<crate::store::Error>("open", &e))?;
-        for d in &found.damage {
-            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
-        }
         Ok(Self {
-            open: Arc::new(OpenStore {
-                store,
-                _lock: lock,
-                folder,
-            }),
+            open: shared::store_of(path, open)
+                .map_err(|e| said::<crate::store::Error>("open", &e))?,
             settings: settings::Settings::default(),
         })
+    }
+
+    /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
+    #[cfg(test)]
+    #[allow(dead_code)] // the tests come with the next commit
+    fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
+        let files = || HostFiles::Sim(disk.clone());
+        Ok(Self {
+            open: Arc::new(OpenStore::on(files(), files())?),
+            settings: settings::Settings::default(),
+        })
+    }
+
+    /// Whether `file` is, or would be, in the folder of this store, by whatever name. No other file belongs there.
+    #[cfg(feature = "encrypted-kv")]
+    pub(crate) fn has_in_its_folder(&self, file: &Path) -> bool {
+        // what is not there yet has no name by the system, but some folder above it has
+        let known = file.ancestors().find_map(|a| {
+            let a = if a.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                a
+            };
+            a.canonicalize().ok()
+        });
+        known.is_some_and(|known| known.starts_with(&self.open.path))
+    }
+
+    /// What the host should know of this store now.
+    pub fn news(&self) -> News {
+        use ceg_store::store::Unrecorded;
+        let absence = &self.open.absence;
+        News {
+            records_lost: (!absence.sure()).then(|| absence.unsure()),
+            served_without_merged_receipts: self.open.held.without_merged_receipts(),
+            bytes_without_record: match &self.open.unrecorded {
+                Unrecorded::Nothing => Some(vec![]),
+                Unrecorded::Files(files) => Some(files.clone()),
+                Unrecorded::NotKnown => None,
+            },
+        }
+    }
+
+    /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
+    /// that found nothing: `absence.is_sure("fold_held")?`. It can be taken along into the work on the store.
+    pub(crate) fn absence(&self) -> lost::Absence {
+        self.open.absence.clone()
     }
 
     /// **The one way to the store.** Its calls block (a write waits for a sync), so `work` runs where the SQLite
@@ -145,12 +271,32 @@ impl CegBackend {
         E: BackendError + Send + 'static,
         W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
     {
+        #[cfg(feature = "ceg-under-test")]
+        self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
         crate::host::rt::dispatch_blocking(move || {
-            work(&open.store).map_err(|failed| match failed {
-                Failed::Store(e) => said(function, &e),
-                Failed::Own(e) => *e,
-            })
+            work(&open.store).map_err(|failed| failed.said(function))
+        })
+        .await
+    }
+
+    /// The same with what is kept beside the store for the held statements. **Whoever puts or erases a statement
+    /// comes in here**, or the generation does not move ([`held`]).
+    async fn statements<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        #[cfg(feature = "ceg-under-test")]
+        self.for_tests().may_run(function)?;
+        let open = Arc::clone(&self.open);
+        crate::host::rt::dispatch_blocking(move || {
+            let statements = held::Statements {
+                store: &open.store,
+                state: &open.held,
+            };
+            work(statements).map_err(|failed| failed.said(function))
         })
         .await
     }
@@ -194,12 +340,24 @@ backend_errors!(
 );
 #[cfg(feature = "cirisaudit")]
 backend_errors!(crate::audit::Error);
+#[cfg(feature = "cirisgraph")]
+backend_errors!(crate::graph::Error);
 
 /// How a piece of work on the store failed: the store did, or the function has something of its own to say.
 /// Boxed, because the function's own errors are large and a `Result` of them is passed about at every `?`.
 pub(crate) enum Failed<E> {
     Store(ceg_store::Error),
     Own(Box<E>),
+}
+
+impl<E: BackendError> Failed<E> {
+    /// As the function's own error, with the function's name where the store failed.
+    fn said(self, function: &str) -> E {
+        match self {
+            Self::Store(e) => said(function, &e),
+            Self::Own(e) => *e,
+        }
+    }
 }
 
 impl<E> From<ceg_store::Error> for Failed<E> {
@@ -216,7 +374,15 @@ impl<E: BackendError> From<E> for Failed<E> {
 
 /// What the store said, in the error type of the function that asked it.
 fn said<E: BackendError>(function: &str, e: &ceg_store::Error) -> E {
-    E::backend(format!("ceg: {function}: {e}"))
+    let hint = match e {
+        // the engine's host shows this to a person
+        ceg_store::Error::Newer => {
+            ". This folder was written by a newer Persist. Nothing in it is damaged, and nothing was changed: open it \
+             with that version or a later one"
+        }
+        _ => "",
+    };
+    E::backend(format!("ceg: {function}: {e}{hint}"))
 }
 
 /// The answer of a function that is not written yet. The call is noted ([`note`]).

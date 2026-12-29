@@ -3,6 +3,7 @@
 
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG              # the tables, in Markdown
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
+    count.py now NOTES LOG                                      # where the backend stands: one number, and what stops the rest
 
 NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
 way. Logs and notes of several runs can be put one after the other in one file.
@@ -43,7 +44,28 @@ def read_notes(path: str) -> dict[str, list[str]]:
     return calls
 
 
+def now(notes_file: str, log_file: str) -> int:
+    """After a run on the backend as it is: how many tests that take an address pass, and what stops the others."""
+    notes, log = read_notes(notes_file), read_log(log_file)
+    opened = {t for t, fs in notes.items() if OPENED in fs and log.get(t, "SKIP") != "SKIP"}
+    passed = {t for t in opened if log[t] == "PASS"}
+    others = {t for t, end in log.items() if t not in opened and end not in ("PASS", "SKIP")}
+    print(f"{len(passed)} of {len(opened)} tests that take an address pass")
+    print(f"{len(others)} tests that take none fail: {', '.join(sorted(others)) or 'none'}")
+    # a caller often goes on after a "not yet", so the first one is not always what stopped the test: it is a hint
+    first = collections.Counter(next((f for f in notes[t] if f != OPENED), "no function is missing") for t in opened - passed)
+    asked = collections.Counter(f for t in opened - passed for f in {f for f in notes[t] if f != OPENED})
+    print("\n| missing function | first for | asked for by |\n|---|---|---|")
+    for f, n in sorted(first.items() | {(f, 0) for f in asked if f not in first}, key=lambda x: (-x[1], -asked[x[0]], x[0])):
+        print(f"| `{f}` | {n} | {asked[f] or '-'} |")
+    left = sorted(t for t in opened - passed if set(notes[t]) == {OPENED})
+    print("\nfail with no function missing:", *left, sep="\n  ")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["now"]:
+        return now(sys.argv[2], sys.argv[3])
     args = [a for a in sys.argv[1:] if a != "--tests"]
     notes, sqlite, mirror, shell = read_notes(args[0]), read_log(args[1]), read_log(args[2]), read_log(args[3])
     group, traits, size = {}, collections.defaultdict(set), collections.Counter()

@@ -1,6 +1,323 @@
 //! Keys and what is worked out about them, people, families and rooms, attestations, consent.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use super::{not_yet, CegBackend};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use ceg_store::log::Change;
+use ceg_store::Error as StoreError;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use super::fold::{before, decode, encode, just_after};
+use super::{not_yet, spaces, CegBackend, CegStore, Failed};
+use crate::federation::edition2::projection::{
+    slim_key_envelope, KeyProjection, RevocationProjection,
+};
+use crate::federation::types::monotonic_admission_instant;
+use crate::federation::{Error, KeyRecord, Revocation};
+
+/// The read model of an edition-2 key, as SQLite's line in `federation_keys` has it. Worked out from held records, and
+/// written after them by the door. An open does **not** do the rest: `design/ceg-store/step2/KEYS.md`, section 3.
+///
+/// Instants are kept as SQLite's text. A year of more than four digits cannot be read back from it, and the answer is
+/// then the time of the read, as SQLite's is.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Key {
+    key_id: String,
+    ed25519: String,
+    ml_dsa_65: String,
+    identity_type: String,
+    valid_from: String,
+    valid_until: Option<String>,
+    content_hash: String,
+    signer: String,
+    signed_at: String,
+    row_hash: String,
+    evidence: serde_json::Value,
+    record_row: String,
+    kid: String,
+    /// Its place in the order of serving, when it was first written and when it was last changed. No function that is
+    /// written asks for them.
+    admitted_at: String,
+    mutated_at: Option<String>,
+}
+
+/// The read model of an honoured revocation, as SQLite's line in `federation_revocations` has it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Revoked {
+    id: String,
+    key_id: String,
+    by: String,
+    reason: Option<String>,
+    revoked_at: String,
+    effective_at: String,
+    revoked_after: Option<String>,
+    envelope: serde_json::Value,
+    content_hash: String,
+    signature: String,
+    signer: String,
+    signed_at: String,
+    row_hash: String,
+    subject: String,
+    /// How many of this subject came before it: the order among those with one `effective_at`.
+    place: u64,
+    /// Its place in the order of serving. No function that is written asks for it.
+    admitted_at: String,
+}
+
+/// Where a space of the two has the last place in the order of serving it gave: its text. No other key is so short.
+pub(super) const LAST_PLACE: &[u8] = &[0];
+
+pub(super) fn hash(id: &str) -> [u8; 32] {
+    Sha256::digest(id).into()
+}
+
+fn key_of(store: &CegStore, key_id: &str) -> Result<Option<Key>, StoreError> {
+    let fact = store.fact(spaces::KEYS, &hash(key_id))?;
+    fact.map(|f| decode(&f)).transpose()
+}
+
+/// The keys of the facts about this subject.
+fn revocations_of(store: &CegStore, subject: &[u8; 32]) -> Result<Vec<Vec<u8>>, StoreError> {
+    let (mut all, mut from) = (vec![], subject.to_vec());
+    loop {
+        let page = store.facts(spaces::REVOCATIONS, &from, 256)?;
+        let Some(last) = page.last() else {
+            return Ok(all);
+        };
+        from = just_after(last);
+        let more = last.starts_with(subject);
+        all.extend(page.into_iter().filter(|k| k.starts_with(subject)));
+        if !more {
+            return Ok(all);
+        }
+    }
+}
+
+/// SQLite's rule for `revoked_key_sha256_ed25519_raw`: 64 lowercase hex digits.
+fn subject_of(digest: &str) -> Option<[u8; 32]> {
+    let mut subject = [0; 32];
+    let lower = !digest.bytes().any(|b| b.is_ascii_uppercase());
+    (lower && hex::decode_to_slice(digest, &mut subject).is_ok()).then_some(subject)
+}
+
+pub(super) fn text(t: DateTime<Utc>) -> String {
+    t.to_rfc3339()
+}
+
+/// As SQLite's backend reads its text (`parse_rfc3339`).
+pub(super) fn instant(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).map_or_else(|_| crate::host::clock::now(), |t| t.to_utc())
+}
+
+fn backend(why: impl Into<String>) -> Error {
+    Error::Backend(why.into())
+}
+
+fn content_hash(said: &str) -> Result<String, Error> {
+    let bytes =
+        hex::decode(said).map_err(|e| backend(format!("original_content_hash hex: {e}")))?;
+    Ok(hex::encode(bytes))
+}
+
+impl Key {
+    /// As it is first written, with this place.
+    fn new(key: &KeyProjection, place: String) -> Result<Self, Error> {
+        Ok(Self {
+            key_id: key.key_id.clone(),
+            ed25519: key.pubkey_ed25519_base64.clone(),
+            ml_dsa_65: key.pubkey_ml_dsa_65_base64.clone(),
+            identity_type: key.identity_type.clone(),
+            valid_from: text(key.valid_from),
+            valid_until: key.valid_until.map(text),
+            content_hash: content_hash(&key.original_content_hash)?,
+            signer: key.scrub_key_id.clone(),
+            signed_at: text(key.scrub_timestamp),
+            row_hash: key.persist_row_hash.clone(),
+            evidence: key.attestation_evidence.clone(),
+            record_row: hex::encode(key.record_row_id),
+            kid: hex::encode(key.kid),
+            admitted_at: place,
+            mutated_at: None,
+        })
+    }
+
+    fn record(self) -> Result<KeyRecord, StoreError> {
+        let mut row = [0; 32];
+        hex::decode_to_slice(&self.record_row, &mut row)
+            .map_err(|_| StoreError::Invalid("a key whose record has no row"))?;
+        Ok(KeyRecord {
+            identity_ref: self.key_id.clone(),
+            key_id: self.key_id,
+            pubkey_ed25519_base64: self.ed25519,
+            pubkey_ml_dsa_65_base64: Some(self.ml_dsa_65),
+            algorithm: "hybrid".into(),
+            identity_type: self.identity_type,
+            valid_from: instant(&self.valid_from),
+            valid_until: self.valid_until.as_deref().map(instant),
+            registration_envelope: slim_key_envelope(&row),
+            original_content_hash: self.content_hash,
+            // the record's statement has it
+            scrub_signature_classical: String::new(),
+            scrub_signature_pqc: None,
+            scrub_key_id: self.signer,
+            scrub_timestamp: instant(&self.signed_at),
+            pqc_completed_at: Some(instant(&self.signed_at)),
+            persist_row_hash: self.row_hash,
+            capability_roles: vec![],
+            attestation_evidence: Some(self.evidence).filter(|e| !e.is_null()),
+            consent_role: None,
+            additional_scrubs: vec![],
+        })
+    }
+}
+
+impl Revoked {
+    fn new(rev: &RevocationProjection, place: u64, admitted_at: String) -> Result<Self, Error> {
+        Ok(Self {
+            id: rev.revocation_id.clone(),
+            key_id: rev.revoked_key_id.clone(),
+            by: rev.revoking_key_id.clone(),
+            reason: rev.reason.clone(),
+            revoked_at: text(rev.revoked_at),
+            effective_at: text(rev.effective_at),
+            revoked_after: rev.revoked_after.map(text),
+            envelope: rev.revocation_envelope.clone(),
+            content_hash: content_hash(&rev.original_content_hash)?,
+            signature: rev.scrub_signature_classical.clone(),
+            signer: rev.scrub_key_id.clone(),
+            signed_at: text(rev.scrub_timestamp),
+            row_hash: rev.persist_row_hash.clone(),
+            subject: rev.revoked_key_sha256_ed25519_raw.clone(),
+            place,
+            admitted_at,
+        })
+    }
+
+    fn revocation(self) -> Revocation {
+        Revocation {
+            revocation_id: self.id,
+            revoked_key_id: Some(self.key_id),
+            revoked_key_sha256_ed25519_raw: self.subject,
+            revoking_key_id: self.by,
+            reason: self.reason,
+            revoked_at: instant(&self.revoked_at),
+            effective_at: instant(&self.effective_at),
+            revocation_envelope: self.envelope,
+            original_content_hash: self.content_hash,
+            scrub_signature_classical: self.signature,
+            scrub_signature_pqc: None,
+            scrub_key_id: self.signer,
+            scrub_timestamp: instant(&self.signed_at),
+            pqc_completed_at: None,
+            observed_region: "us".into(),
+            revoked_after: self.revoked_after.as_deref().map(instant),
+            persist_row_hash: self.row_hash,
+        }
+    }
+}
+
+/// The places in one order of serving: each later than all before it, also where the clock goes back.
+pub(super) struct Places(pub(super) Option<DateTime<Utc>>);
+
+impl Places {
+    pub(super) fn of(store: &CegStore, space: ceg_store::types::Space) -> Result<Self, StoreError> {
+        let last = before(store.fact(space, LAST_PLACE))?;
+        Ok(Self(
+            last.map(|l| decode::<String>(&l))
+                .transpose()?
+                .as_deref()
+                .map(instant),
+        ))
+    }
+
+    pub(super) fn next(&mut self) -> String {
+        let next = monotonic_admission_instant(crate::host::clock::now(), self.0);
+        self.0 = Some(next);
+        text(next)
+    }
+}
+
+/// The subject of the revocation with this id, if one is held. SQLite takes an id once in the whole table, whatever
+/// subject it comes with, so each revocation has a second fact, under the hash of its id alone.
+fn subject_of_id(store: &CegStore, id: &[u8; 32]) -> Result<Option<[u8; 32]>, StoreError> {
+    let fact = before(store.fact(spaces::REVOCATIONS, id))?;
+    Ok(fact.and_then(|f| f.try_into().ok()))
+}
+
+/// What one call writes: keys and revocations by the hash of their id.
+#[derive(Default)]
+struct Written {
+    keys: BTreeMap<[u8; 32], Key>,
+    revocations: BTreeMap<[u8; 32], ([u8; 32], Revoked)>,
+}
+
+impl Written {
+    fn key(&self, store: &CegStore, key_id: &str) -> Result<Option<Key>, StoreError> {
+        match self.keys.get(&hash(key_id)) {
+            Some(key) => Ok(Some(key.clone())),
+            None => key_of(store, key_id),
+        }
+    }
+
+    fn put_key(
+        &mut self,
+        store: &CegStore,
+        key: &KeyProjection,
+        places: &mut Places,
+    ) -> Result<(), Failed<Error>> {
+        let mut now = Key::new(key, String::new())?;
+        match before(self.key(store, &key.key_id))? {
+            None => now.admitted_at = places.next(),
+            Some(old) => {
+                (now.admitted_at, now.mutated_at) =
+                    (old.admitted_at.clone(), old.mutated_at.clone());
+                if now == old {
+                    return Ok(());
+                }
+                now.mutated_at = Some(places.next());
+            }
+        }
+        self.keys.insert(hash(&key.key_id), now);
+        Ok(())
+    }
+
+    fn put_revocation(
+        &mut self,
+        store: &CegStore,
+        rev: &RevocationProjection,
+        places: &mut Places,
+    ) -> Result<(), Failed<Error>> {
+        let mut now = Revoked::new(rev, 0, String::new())?;
+        let Some(subject) = subject_of(&now.subject) else {
+            return Err(backend(
+                "edition-2 revocation projection: CHECK constraint failed: the revoked key's digest",
+            )
+            .into());
+        };
+        let id = hash(&rev.revocation_id);
+        let elsewhere = subject_of_id(store, &id)?.is_some_and(|s| s != subject);
+        let there = before(store.fact(spaces::REVOCATIONS, &[subject, id].concat()))?.is_some();
+        if elsewhere || there || self.revocations.contains_key(&id) {
+            return Ok(());
+        }
+        let held = revocations_of(store, &subject)?;
+        for signer in [&rev.revoking_key_id, &rev.scrub_key_id] {
+            if self.key(store, signer)?.is_none() {
+                return Err(backend(
+                    "edition-2 revocation projection: FOREIGN KEY constraint failed",
+                )
+                .into());
+            }
+        }
+        let here = self.revocations.values().filter(|(s, _)| *s == subject);
+        now.place = (held.len() + here.count()) as u64;
+        now.admitted_at = places.next();
+        self.revocations.insert(id, (subject, now));
+        Ok(())
+    }
+}
 
 impl CegBackend {
     // Backend
@@ -40,7 +357,58 @@ impl CegBackend {
         &self,
         set: &crate::federation::edition2::projection::ProjectionSet,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("upsert_edition2_key_projection")
+        let set = set.clone();
+        self.statements("upsert_edition2_key_projection", move |s| {
+            let (_lock, store) = (s.lock(), s.store);
+            let mut written = Written::default();
+            let mut keys_at = Places::of(store, spaces::KEYS)?;
+            for key in &set.keys {
+                written.put_key(store, key, &mut keys_at)?;
+            }
+            let mut revoked_at = Places::of(store, spaces::REVOCATIONS)?;
+            for rev in &set.revocations {
+                written.put_revocation(store, rev, &mut revoked_at)?;
+            }
+            // SQLite asks for a key's signer at the end of the transaction, so it may come later in the same call
+            for key in written.keys.values() {
+                if written.key(store, &key.signer)?.is_none() {
+                    let why = "edition-2 projection: FOREIGN KEY constraint failed";
+                    return Err(backend(why).into());
+                }
+            }
+            let mut facts = vec![];
+            for (key, value) in &written.keys {
+                facts.push((spaces::KEYS, key.to_vec(), encode(value)?));
+            }
+            for (id, (subject, value)) in &written.revocations {
+                let key = [*subject, *id].concat();
+                facts.push((spaces::REVOCATIONS, key, encode(value)?));
+                facts.push((spaces::REVOCATIONS, id.to_vec(), subject.to_vec()));
+            }
+            for (space, some, places) in [
+                (spaces::KEYS, !written.keys.is_empty(), keys_at),
+                (
+                    spaces::REVOCATIONS,
+                    !written.revocations.is_empty(),
+                    revoked_at,
+                ),
+            ] {
+                if some {
+                    facts.push((space, LAST_PLACE.to_vec(), encode(&places.0.map(text))?));
+                }
+            }
+            let changes: Vec<_> = facts
+                .iter()
+                .map(|(space, key, value)| Change {
+                    space: *space,
+                    key,
+                    value: Some(value),
+                })
+                .collect();
+            // nothing new: nothing is written, and it costs no sync
+            Ok(store.change(&changes)?)
+        })
+        .await
     }
 
     pub(crate) async fn key_edition(
@@ -90,7 +458,15 @@ impl CegBackend {
         &self,
         key_id: &str,
     ) -> Result<Option<crate::federation::KeyRecord>, crate::federation::Error> {
-        not_yet("lookup_public_key")
+        let (key_id, absence) = (key_id.to_owned(), self.absence());
+        self.store("lookup_public_key", move |store| {
+            let key = key_of(store, &key_id)?;
+            if key.is_none() {
+                absence.is_sure::<Error>("lookup_public_key")?;
+            }
+            Ok(key.map(Key::record).transpose()?)
+        })
+        .await
     }
 
     pub(crate) async fn lookup_keys_for_identity(
@@ -291,7 +667,29 @@ impl CegBackend {
         &self,
         revoked_key_sha256_ed25519_raw: &str,
     ) -> Result<Vec<crate::federation::Revocation>, crate::federation::Error> {
-        not_yet("revocations_for_subject")
+        let Some(subject) = subject_of(revoked_key_sha256_ed25519_raw) else {
+            return Ok(vec![]);
+        };
+        let absence = self.absence();
+        self.store("revocations_for_subject", move |store| {
+            // a list with revocations in it can lack one too
+            absence.is_sure::<Error>("revocations_for_subject")?;
+            let mut all: Vec<Revoked> = vec![];
+            for key in revocations_of(store, &subject)? {
+                all.extend(
+                    store
+                        .fact(spaces::REVOCATIONS, &key)?
+                        .map(|f| decode(&f))
+                        .transpose()?,
+                );
+            }
+            // by the text, as SQLite does
+            all.sort_by(|a, b| {
+                (Reverse(&a.effective_at), a.place).cmp(&(Reverse(&b.effective_at), b.place))
+            });
+            Ok(all.into_iter().map(Revoked::revocation).collect())
+        })
+        .await
     }
 
     #[cfg(test)]
