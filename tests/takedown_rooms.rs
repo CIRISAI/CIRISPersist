@@ -1639,23 +1639,171 @@ fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
     });
 }
 
-/// Where a damaged header cannot be made again: a members' removal, and a takedown whose notice is not held any more. What is
+/// `c`'s file in the first room, a small one with its bytes in its row.
+#[cfg(feature = "ceg-under-test")]
+async fn a_file(s: &Scene, bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() > 16_384 {
+        return s.posts(&s.c, &s.first, "ITS NAME", bytes, 2000).await.st;
+    }
+    let public = FileBody::Public {
+        format: "text/plain",
+        name: "ITS NAME",
+        codec: None,
+    };
+    let address = format!("sha256:{}", hex::encode(sha(bytes)));
+    let address = FileAddress::Digest(&address);
+    let (len, facts) = (bytes.len() as u64, s.first.facts(2000));
+    let d = file_row(&s.c.pen, address, len, Some(bytes), &public, &facts).expect("file row");
+    let st = sign(&s.c, &d.draft).await;
+    s.hold(&st, &d).await;
+    st
+}
+
+/// The header of a members' removal that was carried out goes bad. It is made again from the report as it was, the gate says "no",
+/// and the sweep carries it out once more, if the report stands as removed.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_removal_whose_header_is_damaged_is_carried_out_again() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    for small in [false, true] {
+        big(move || async move {
+            let s = Scene::new("sqlite::memory:").await;
+            let e = &s.b.engine;
+            let bytes = match small {
+                true => b"A SMALL FILE THE MEMBERS REMOVED".to_vec(),
+                false => file_of("A FILE THE MEMBERS REMOVED "),
+            };
+            let st = a_file(&s, &bytes).await;
+            let n = reported(&s, &s.c, &st, 2100).await;
+            let (row, notice) = (id(&st), hex::encode(n.0));
+            let (dir, to) = (e.federation_directory(), &s.r.pen.iss);
+            let first = dir.purge_execution(&notice).await.expect("read");
+            let first = first.expect("the header");
+            assert!(lose_a_purge::damage_the_header(e, &notice).await);
+
+            // every door says no, and none the damage
+            let serve = may_serve(dir.as_ref(), to, &row, &sha(&bytes)).await;
+            assert_eq!(serve.expect("asked"), MayServe::No, "small {small}");
+            let gate = may_receive(dir.as_ref(), &row, to).await.expect("asked");
+            assert_eq!(matches!(gate, MayReceive::No), small, "{gate:?}");
+            let again = match small {
+                true => format!("{:?}", e.put_edition2_statement(&st, None).await),
+                false => format!("{:?}", e.put_file_bytes(&row, &bytes).await),
+            };
+            assert!(again.contains("purge_tombstoned"), "small {small}: {again}");
+            let header = dir.purge_execution(&notice).await.expect("read");
+            let as_it_was = ciris_persist::federation::steward_purge::PurgeExecution {
+                executed_at: first.admitted_at,
+                ..first
+            };
+            assert_eq!(header, Some(as_it_was));
+
+            // inside its window nothing goes, past it all does
+            e.takedown_sweep().await.expect("sweep");
+            let open =
+                "CarriedOutAgain { finished: false }, RunTheTakedownSweep, community_standards";
+            lose_a_purge::trouble_is(e, &notice, open).await;
+            assert_ne!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
+            day(34);
+            e.takedown_sweep().await.expect("sweep");
+            let done =
+                "CarriedOutAgain { finished: true }, AskAPeerForTheRows, community_standards";
+            lose_a_purge::trouble_is(e, &notice, done).await;
+            assert_eq!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
+            let look = e.purges_to_look_at().await.expect("the list");
+            let gone = vec![row.0; usize::from(small)];
+            assert_eq!(look[0].deleted_again, gone);
+            day(0);
+        });
+    }
+}
+
+/// Three purges are to be carried out again, and two of them fail. The sweep answers all the same and does the other one. The news
+/// name a failed one and say how many, nobody is given their files meanwhile, and the next sweep does them.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let e = &s.b.engine;
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the CEG store")
+        };
+        let small = [
+            &b"A SMALL FILE THAT FAILS"[..],
+            b"ANOTHER SMALL ONE THAT FAILS",
+        ];
+        let large = file_of("A LARGE ONE ");
+        let mut notices = Vec::new();
+        let mut rows = Vec::new();
+        for (bytes, at) in [(small[0], 2100), (small[1], 2101), (&large, 2102)] {
+            let st = a_file(&s, bytes).await;
+            let digest = sha(bytes);
+            let done = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, at);
+            let (n, _) = done.await;
+            notices.push(hex::encode(n.0));
+            lose_a_purge::damage_the_header(e, &notices[notices.len() - 1]).await;
+            rows.push(st);
+        }
+        let unfinished = || {
+            let all = e.store_news().expect("the CEG store").unfinished;
+            let of_it = all.into_iter().filter(|u| u.work == "takedown_sweep");
+            of_it.map(|u| (u.left, u.first)).collect::<Vec<_>>()
+        };
+        let finished = async |n: usize| {
+            let header = e.federation_directory().purge_execution(&notices[n]).await;
+            header.expect("read").expect("held").finalized_at.is_some()
+        };
+        day(31);
+        // only a file whose bytes are in its row needs this
+        b.for_tests().fails("purge_drop_tombstoned_row");
+        e.takedown_sweep().await.expect("the sweep answers");
+        let done = [finished(0).await, finished(1).await, finished(2).await];
+        assert_eq!(done, [false, false, true]);
+        let news = unfinished();
+        assert_eq!(news.len(), 1, "{news:?}");
+        let first = news[0].1.as_deref().unwrap_or_default();
+        let named = notices[..2].iter().any(|n| first.contains(n));
+        assert!(news[0].0 == 2 && named, "{news:?}");
+        for n in 0..2 {
+            assert!(!s.serves(&s.r, &rows[n], &sha(small[n])).await);
+        }
+        assert_ne!(s.on_disk("A SMALL FILE THAT FAILS"), Some(false));
+        // The record itself is made again, so nothing is lost any more. That it was is told by the purges to look at.
+        let lost = e
+            .everything_lost()
+            .await
+            .expect("read")
+            .expect("the CEG store");
+        assert!(lost.facts.is_empty() && !lost.records_lost, "{lost:?}");
+        let look = e.purges_to_look_at().await.expect("the list");
+        assert_eq!(look.len(), 3, "{look:?}");
+
+        b.for_tests().works_again();
+        e.takedown_sweep().await.expect("the next sweep");
+        assert!(finished(0).await && finished(1).await && unfinished().is_empty());
+        assert_eq!(s.on_disk("A SMALL FILE THAT FAILS"), Some(false));
+        day(0);
+    });
+}
+
+/// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn a_damaged_header_that_cannot_be_made_again_gives_nothing_away() {
-    for (by_the_members, small) in [(true, false), (true, true), (false, false), (false, true)] {
+    for small in [false, true] {
         big(move || async move {
-            Box::pin(a_header_that_stays_damaged(by_the_members, small)).await;
+            Box::pin(a_header_that_stays_damaged(small)).await;
         });
     }
 }
 
 #[cfg(feature = "ceg-under-test")]
-async fn a_header_that_stays_damaged(by_the_members: bool, small: bool) {
+async fn a_header_that_stays_damaged(small: bool) {
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
-    let at = format!("members {by_the_members}, small {small}");
+    let at = format!("small {small}");
     let s = Scene::new("sqlite::memory:").await;
     let e = &s.b.engine;
     let bytes = match small {
@@ -1663,31 +1811,9 @@ async fn a_header_that_stays_damaged(by_the_members: bool, small: bool) {
         false => file_of("A FILE NOBODY IS GIVEN "),
     };
     let digest = sha(&bytes);
-    let st = match small {
-        false => s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await.st,
-        true => {
-            let public = FileBody::Public {
-                format: "text/plain",
-                name: "ITS NAME",
-                codec: None,
-            };
-            let address = format!("sha256:{}", hex::encode(digest));
-            let address = FileAddress::Digest(&address);
-            let (len, facts) = (bytes.len() as u64, s.first.facts(2000));
-            let d = file_row(&s.c.pen, address, len, Some(&bytes), &public, &facts);
-            let d = d.expect("file row");
-            let st = sign(&s.c, &d.draft).await;
-            s.hold(&st, &d).await;
-            st
-        }
-    };
-    let n = match by_the_members {
-        true => reported(&s, &s.c, &st, 2100).await,
-        false => {
-            let done = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
-            done.await.0
-        }
-    };
+    let st = a_file(&s, &bytes).await;
+    let done = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+    let n = done.await.0;
     let (row, notice) = (id(&st), hex::encode(n.0));
     let (dir, to) = (e.federation_directory(), &s.r.pen.iss);
     // a row that has no bytes in it is given as before: its words and its file are what is taken down
@@ -1699,15 +1825,13 @@ async fn a_header_that_stays_damaged(by_the_members: bool, small: bool) {
         "{at}: {before:?}"
     );
     lose_a_purge::damage_the_header(e, &notice).await;
-    if !by_the_members {
-        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
-            panic!("the CEG store")
-        };
-        b.for_tests()
-            .erase_row(&n.0)
-            .await
-            .expect("the notice goes");
-    }
+    let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+        panic!("the CEG store")
+    };
+    b.for_tests()
+        .erase_row(&n.0)
+        .await
+        .expect("the notice goes");
     let damaged = |said: String| said.contains("purge_execution: a damaged record");
     match gate().await {
         Ok(MayReceive::Yes) => assert!(!small, "{at}"),

@@ -600,7 +600,7 @@ fn cut_text(row: &RowId, withdrawal: &RowId) -> String {
 
 /// The header under this id cannot be read. A person's word and the cut of a withdrawal are made again: their id is the hash of
 /// a text that says all, and the withdrawal it names is held. Only when it was written is not known any more, and by which key.
-/// `None`: it is the header of a members' removal, or the withdrawal or the notice is not held.
+/// `None`: the withdrawal or the notice is not held, or this node's own key is not known here.
 fn made_again(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<PurgeExecution>> {
     if let Some(header) = of_a_notice(s, node, id)? {
         return Ok(Some(header));
@@ -642,8 +642,12 @@ fn made_again(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<Purg
     }))
 }
 
-/// The header of a takedown or a steward's purge that cannot be read, made again from its notice, which is a held row, as
-/// `execute` in `src/ask/takedown.rs` and `src/ask/steward.rs` write it. **It says "not finished"**: whether the purge was carried
+/// The family of a report, as `src/ask/moderation.rs` has it.
+const REPORT_PREFIX: &str = "content_class:{class}";
+
+/// The header of a takedown, a steward's purge or a members' removal that cannot be read, made again from its notice, which is a
+/// held row (of a removal the report), as `execute` in `src/ask/takedown.rs` and `src/ask/steward.rs` and
+/// `members_action_tombstone` in `src/ask/moderation.rs` write it. **It says "not finished"**: whether the purge was carried
 /// out to its end is not known, and that it is owed is asked again by who carries it out.
 ///
 /// `None`: no such notice is held here, or this node was not told its own key: whose copy may stay is asked with it.
@@ -662,21 +666,17 @@ fn of_a_notice(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<Pur
     let Ok(row) = crate::present::PRow::from_voices(&voices, &vec![None; voices.len()]) else {
         return Ok(None);
     };
-    let Some(payload) = row
-        .payload
-        .as_ref()
-        .filter(|_| row.family == family_id(TAKEDOWN_PREFIX))
-    else {
-        return Ok(None);
+    // a removal says nothing of a basis, and there is one: no other header has a report's id
+    let removal = row.family == family_id(REPORT_PREFIX);
+    let of_the_notice = |member| {
+        let is_one = row.family == family_id(TAKEDOWN_PREFIX);
+        row.payload.as_ref()?.get_text(member).filter(|_| is_one)
     };
-    let basis = payload.get_text("legal_basis").and_then(|b| b.as_text());
-    let digest = payload
-        .get_text("content_sha256")
-        .and_then(|d| d.as_array());
-    let digest = digest.and_then(|d| Id::try_from(d.get(1)?.as_bytes()?).ok());
-    let (Some(basis), Some(digest), Some(node), Some(at)) =
-        (basis, digest, node, place_of(s.store, id)?)
-    else {
+    let basis = match removal {
+        true => Some(crate::ask::moderation::MEMBERS_ACTION_BASIS),
+        false => of_the_notice("legal_basis").and_then(|b| b.as_text()),
+    };
+    let (Some(basis), Some(node), Some(at)) = (basis, node, place_of(s.store, id)?) else {
         return Ok(None);
     };
     let (mut count, mut marks) = (0, Vec::new());
@@ -690,9 +690,11 @@ fn of_a_notice(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<Pur
     }
     marks.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
     let steward = basis == sp::STEWARD_PURGE_BASIS;
-    let selection = match steward {
-        true => hex::encode(digest),
-        false => {
+    // a steward's names its list itself, so a mark that cannot be read takes nothing from it
+    let digest = of_the_notice("content_sha256").and_then(|d| d.as_array()?.get(1)?.as_bytes());
+    let selection = match digest.filter(|_| steward) {
+        Some(digest) => hex::encode(digest),
+        None => {
             let records: Vec<String> = marks.iter().map(|m| m.tombstone.record_id()).collect();
             sp::selection_digest(&records)
         }
@@ -717,11 +719,17 @@ fn of_a_notice(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<Pur
         },
         legal_basis: basis.to_owned(),
         record_count: count,
-        notice_jcs: sp::edition2_notice_envelope(&statements).to_string(),
+        notice_jcs: match removal {
+            true => String::new(),
+            false => sp::edition2_notice_envelope(&statements).to_string(),
+        },
         cosignatures_json: String::from_utf8(written(&signers)?).unwrap_or_default(),
         executed_by: node.to_owned(),
-        // which of the two is not known; a peer's notice is the common one
-        origin: sp::origin::REPLICATED.to_owned(),
+        // which of the two is not known; a peer's notice is the common one. A removal is each node's own
+        origin: match removal {
+            true => sp::origin::LOCAL.to_owned(),
+            false => sp::origin::REPLICATED.to_owned(),
+        },
         executed_at: at,
         admitted_at: at,
         finalized_at: None,
