@@ -7,8 +7,10 @@ It works in a git worktree of HEAD that it makes in that folder, and never in th
 it. First the same tests have to pass on the code as it is: else a test that fails anyway would look as if it had found
 something. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile). A breakage that no longer fits the code is
 told of before any is run, and has to be written anew. That a breakage was found once says nothing of later code: run it
-on whatever is to be merged. Remove the folder with `git worktree remove --force <folder>`.
+on whatever is to be merged. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
+shared one can be taken for this code; and it removes the folder when it ends.
 """
+import atexit
 import os
 import re
 import subprocess
@@ -20,7 +22,9 @@ if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
 TOP = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
+atexit.register(subprocess.run, ["git", "worktree", "remove", "--force", TOP], cwd=HERE)
 W = TOP + "/ceg-store"
+ENV = {**os.environ, "CARGO_TARGET_DIR": TOP + "/target"}
 RAW, VIEW, CHECK, LIST, LOOK, SHOW = (f"src/bin/ceg-store/{f}.rs" for f in ["raw", "view", "check", "list", "look", "show"])
 CHAIN, SCAN, COMPARE, STORE = "src/log/chain.rs", "src/log/scan.rs", "src/check/mod.rs", "src/store/check.rs"
 CMD, SIM, READS, INDEX = "tool_commands", "tool_sim", "tool_reads_only", "tool_check"
@@ -141,7 +145,8 @@ M = [
 def test(tests):
     """Which tests failed, or why it did not come to that."""
     names = [w for t in tests for w in ("--test", t)]
-    o = subprocess.run(["cargo", "test", "--no-fail-fast", *names], cwd=W, capture_output=True, text=True, errors="replace")
+    o = subprocess.run(["cargo", "test", "--no-fail-fast", *names], cwd=W, env=ENV, capture_output=True, text=True,
+                       errors="replace")
     out = o.stdout + o.stderr
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
     if failed:
@@ -171,5 +176,4 @@ for name, eds, tests in chosen:
     bad += said != "SEEN TO FAIL"
     print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
           f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
 sys.exit(f"{bad} not seen to fail" if bad else 0)
