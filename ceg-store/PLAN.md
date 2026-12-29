@@ -4530,6 +4530,541 @@ Measured by "rows" on step 2's backend (a release build without link-time optimi
 - "Rows" has built the note of changed facts on its own branch (23 plants found); nobody reads
   it yet.
 
+## A full disk stopped the store for good: step1's hash moves (18:30 UTC)
+
+**Run by "erase", an engine on the new store, the disk full from before the start:** the engine
+starts, answers reads and tells its loss. The first write gets "the disk is full". Every write
+after it gets "the store was stopped by an earlier error", also when there is room again, until
+the store is opened anew. Reads go on. Read, not run: on a full disk a mere read may bring the
+stop about, since proofs made by a read are written 2 seconds later.
+
+That is against the owner's rule (a disk error does not take down the whole system): a phone's
+disk is full now and then.
+
+**Where it comes from** (found by part S, read by the lead at 7fd41462): `Chain::append` takes
+back a write that did not fit and sets `intact`; `or_stop` in `log/mod.rs` stops at any error
+and never looks at it.
+
+**Decided:**
+
+1. Step1, part B: where the error is `Full` and the chain is `intact`, the log does not stop;
+   each of the three places judged by itself. Part D: the store above the log, and a way to
+   ask the store whether it is stopped and why. Part E: the test on a volume that is really
+   full gets "room again, the next write is taken by the same store". Part C: what the index
+   does when its own write finds no room.
+2. Step1's hash moves. The plants on 7fd41462 (G 77 of 77, C 90 of 90 runs, D 56 of 56; B and
+   E running) stand for 7fd41462; all run again on the new hash. The fork does not run
+   7fd41462.
+3. Step 2's second commit takes the new step1, "stopped for writes, since when, why" in the
+   news, and the shell's test with a write that is taken without a new start.
+4. The third commit: the log opened anew in place after an error that is not `Full`.
+
+**Also found by "erase" in its own code, in the candidate 35674644:** a node that had lost
+records and then started for the first time with a full disk did not start. Mended (the note of
+the loss is held in memory and written with the next change), with a test, in the second commit.
+And a second loss is told apart from the first: a row whose word "keep" may be lost waits for
+its person's word.
+
+**The candidate 35674644 so far:** the new store 3,415 of 3,441 with the 26 listed; SQLite
+3,152 of 3,152; Postgres `test-anchor-pg` 412 of 412; 20 of 20 runs of `ceg_last_cuts`; clippy
+in three sets. The arm for the ten tests (dfefeefe) and the 23 lines in `src/engine.rs` are
+read by the lead and accepted.
+
+**The fork on 7bec04fa:** the Intel Mac and Windows whole green; the counts of `log_opens` the
+same on Linux, Windows and the Intel Mac; the arm64 Mac got no runner again, its repeat queued.
+
+## The full disk, the whole of it (18:58 UTC)
+
+What the parts ran after the first finding. None of it is in step1 yet.
+
+**Reads.** A full disk stops no read: text, feed, fact and the losses were right all the time
+(part D, a real volume of 16 MB and the simulator).
+
+**Today's stop is safe.** On 7fd41462 part E let the disk run full at each operation: 2,695
+refusals, the store stopped after nearly all of them, and no data wrong on 62,068 disks of a
+power cut in and after the refusal.
+
+**The log.** Not stopping where the error is `Full` and the chain is `intact` is right over 971
+full operations one after the other (part D) and makes the really full volume go on (part E).
+It is not enough. Three calls write more than one record, and a later record can be the one
+without room:
+
+- `put_piece`: the log keeps a fact that the index was never told of;
+- `remove_piece`: the call says "the disk is full" and the piece is gone;
+- `tidy_facts`: still stops the store.
+
+The rule given to parts B and D: a call of several steps that is refused takes back what its
+first steps did, or tells the index and the caller what they did.
+
+**The index.** Its write without room is a clean error, and its file stays sound. But the store
+took the error for "broken", deleted the file with its proofs and made it again, up to seven
+times by a read alone; after the tries a read by id got "the index is broken", also with room
+again (part C: 3 of 9 runs). Agreed: the index gets `open_again()` (the same file, at its last
+flush); the store calls that for `Full`, does not use up its tries, and tries again by itself.
+Reads before proofs: rather a small index made once than a read refused.
+
+**The start.** On a disk without a free byte an engine starts with a loss known before and
+with a loss found now. With the index gone it does not start: making the index needs room (17
+MB for 17,000 statements). SQLite opens on a full disk and reads. Ordered: the error says by
+name what is missing and how many bytes. Asked, not ordered: a start with the index in memory
+for a small store.
+
+**The shell.** It never calls `index_try_again()` by itself; a read that needs a broken index
+gets an error. For errors other than `Full` the shell tries again itself with a pause, in the
+third commit.
+
+**Erasing.** On a disk without a free byte nobody can erase: each erasure needs some bytes for
+its record. Asked of part B: a small reserve for erasures, its cost before anything is built.
+
+**The measure of the round:** part E's three tests on `ceg-store/e-proof` 4110973f
+(`proof_full::at_every_operation_a_full_disk_refuses_and_no_more`,
+`proof_full::a_full_disk_refuses_and_the_store_goes_on`,
+`proof_system::a_volume_that_is_really_full`) run un-ignored and green.
+
+**Step 2 meanwhile:** "erase" is at ece03fbf: the test through the engine's doors in the open
+that finds the loss; and a fault of its own mended (the sweep read no header of a members'
+removal, so a damaged one was never made again). Part S's arm for the ten tests of `src/ask`
+and the two with a second handle passes on the new store. Part S's plants on the candidate:
+43 found of 44, one not planted, mended and to be run alone.
+
+**The fork:** the arm64 Mac got no runner for 7bec04fa in both tries. The lock's two tests
+have not run there in their mended form.
+
+## Step 2's first commit is named (19:04 UTC)
+
+`35674644dea6836092f148114fc0666910cce63c` on `ceg-store/s2-shell`, on the tag v63.9.0, with
+step1 at 0c119b37. Checked by the lead on the hash: the tag is its ancestor; `src/ask` is the
+same as in the tag; outside `src/store/ceg` it changes 16 files of `src`.
+
+Run on this hash by part S: the new store 3,415 of 3,441; of the tests that take a store
+address 1,225 of 1,251 pass, and the 26 are open (ten in `src/ask`, two with a second handle,
+ten on SQLite's own file, four on tables the new store does not keep); SQLite 3,152 of 3,152;
+Postgres 16 `test-anchor-pg` 412 of 412; 20 of 20 runs of `ceg_last_cuts`; clippy in three
+sets. Planted mistakes, all found: the shell 44, "rows" 92, "keys and fold" 52, "blobs" 43,
+"erase" 71, "agent" 149 and 13.
+
+Not run: Postgres' other sets, Python, a model's features, a phone, a real loss of power, a
+hardware key.
+
+Its three faults, for which no pull request is opened on it: a node that lost records and
+starts for the first time on a full disk does not start; after a full disk no write is taken
+until a new start; a store without its index does not open without room for one. The pull
+request is opened on the second commit, which waits for step1's new hash.
+
+## The full disk: what is in this round and what is next (19:14 UTC)
+
+**In this round (step1's new hash):**
+
+- The log goes on after a write without room (part B, f7bbc532 on `ceg-store/b-log`: about
+  2,000 random refusals on the same log; 122 refusals with a power cut at each step, 10,500
+  disks). `Full` out of a sync still stops the log.
+- The three calls of several records: `begin_piece` hands over what is in the log with the
+  error; `remove_piece` frees the file first only where the piece is at least 2 KB, a smaller
+  one is refused whole; `tidy_facts` no longer stops the store.
+- A reserve for erasures: a file `reserve` of 64 KB that only erasures and removals may cut
+  when there is no room. Erasing gives no room back to the disk; the reserve makes about 300
+  erasures possible on a disk that stays full, it does not make room.
+- The index is opened again and not deleted (part C, e80aa434 on `ceg-store/c-index`):
+  after a refused flush with 0 bytes free it is at its last flush with answers and proofs
+  right, and with room it is flushed, nothing deleted.
+- The open's error says how many bytes the index needs.
+- Part B's plants on 7fd41462: 73 of 73.
+
+**Limits of this round, to be written in PROOF.md and in step 2's pull request:**
+
+- Where the sync itself finds no room the index's file is emptied and the index is made again.
+- "Answers throughout a full disk" holds where the rows since the last flush fit the index's
+  cache: with 1 MB and 8 MB in 24 of 24 tries, with 0 and 64 KB in none, and at 1,000,000 rows
+  not for a commit of 100 rows. Then reads by id get "the disk is full" until there is room,
+  and come back by themselves.
+- A store whose index has to be made and whose disk has no room for it does not start. A new
+  version of the rule on a full disk starts where the new index fits the room the old one
+  gave back (8 of 8 stores); where it needs more it does not start.
+- btrfs and ZFS, which want room even to write over what is there: not tried.
+
+**Next, a round of its own before step 4's pull request:** the index's blocks keep in memory
+what the file refuses, up to a bound, and write it out when there is room (part C's way). One
+mend for the start without room, the rows that do not fit the cache, and redb's latch. Not in
+this round because it is at the lowest layer, and no node's data is on this store before
+step 4.
+
+**Bytes:** 1,016,912 with the three parts' first pushes (31,664 left of the megabyte, abort
+build); 1,157,896 with unwinding. The reserve and part D's rest come on top.
+
+## The three pull requests were reviewed (19:47 UTC)
+
+By the repository's side, as comments on each. All three go in together after CIRISServer
+0.7.11 is tagged; the reviewer merges them. Nothing is pushed to them by us.
+
+- **#1408** (`room_tips_of` over kept rows): nothing to change.
+- **#1406** (doors for Edge): read in full; its 39 tests run on SQLite alone, and the reviewer
+  runs the main cases on Postgres itself.
+- **#1407** (126 functions): "a switch must go with what it switches". Two of the 126 are the
+  only reader of a setting that stays (`screen_inline_body` for `perceptual_hash_matcher`;
+  `community_dek_retain_past_epochs` for `community_dek_set_retain_past_epochs`), and
+  `put_scope_blob` stays while `evict_scope_blobs` goes. The reviewer takes the settings out
+  at the merge (CIRISPersist#1411).
+
+**What our count missed, and the rule from now on.** The rule "a function that a document
+names stays" was applied by name. A protection that a document describes in words, without
+the function's name, was not found. And "no caller" has two meanings: the work moved
+elsewhere, or it was never connected again. For everything that step 5 takes out:
+
+1. each function that limits, checks, screens, expires, evicts or deletes, by what its body
+   does: where the work is done today, or since which release nothing does it;
+2. each function or setting that stays and whose only reader or counterpart goes;
+3. each sentence in `FSD/` and `docs/` that promises a check, a limit or a deletion in words,
+   and which function is its means today.
+
+Step 5a does this for the 126 now; the list goes on #1407 as a comment before the merge.
+
+**Search.** GitHub's code search does not reach CIRISEdge and CIRISLens from our sessions (0
+even for a word that is there). Counts for those two stand only from a checkout. Checked from
+checkouts by the lead: none of the 126 is named in CIRISEdge `1bb0b27` or CIRISLens `cc033dd`.
+CIRISLens calls Persist's Python doors and pins 5.5.5; of step 5a's 30 doors it calls one,
+`list_tasks`, which stays: 29 go.
+
+**Step 3, a change of its own on main:** on SQLite the gate for a chunk reads the manifest
+with `get_blob`, and `owed_files` asks `has_blob` once for each chunk; both count the read in
+a write on the one writing connection. A read that does not count comes first, in two commits,
+measured before against after. Nobody decides by the counter today (read: Persist, Server,
+Agent, Edge, Lens). For a file's gates it is the file's own change that ends a kept answer,
+not any row of its room.
+
+**Step1's plants on 7fd41462, all in:** G 77 of 77, C 90 of 90 runs, D 56 of 56, B 73 of 73,
+E 64 of 65. The one not found (Z4) was a test gone blind, not a fault of the store: it rested
+on one chosen workload that no longer held the case. Mended on `ceg-store/e-proof`.
+
+## The reserve belongs to erasures; what the recheck of the 126 gave (20:10 UTC)
+
+### The full disk: where the round stands
+
+- **Part E's three tests are green without a demand changed**, first on 96119d02 in a scratch merge: 2,809
+  operations with 2,749 refusals; the long form with 12 workloads, 16,711 operations and 16,339 refusals;
+  8,088 disks of a power cut; a volume that is really full, in three sizes.
+- **Part B, 0d58354a** (on 7fd41462, with part D's 2fc00d3f): `begin_piece` hands over what is in the log
+  together with the error, so the index is always told; `remove_piece` frees the file first only where the
+  piece is of 2 KB or more; `tidy_facts` no longer stops the log; "full" out of a sync still stops it. And
+  the reserve: a file `reserve` of 64 KB, written and synced, of which only an erasure, an erased voice, a
+  deleted fact and `remove_piece` may cut 8 KB and try again. `log_opens` counts with it: a new store 55 by
+  the look and 112 by its open, the next 36 and 73. Not merged: its suite, size, cuts and plants were stopped
+  for the change below.
+- **Part E tested the reserve from what is promised** (`tests/proof_reserve.rs`, 23b958d9 and 7889d86e on
+  `ceg-store/e-proof`, asked of the store with its index). What holds, without a free byte: 169 rows of two
+  voices, 233 single voices, 409 facts and all 60 small pieces erased, then the next refused whole; a put, a
+  new fact, a mixed change and a new piece refused with the reserve at its length; the erased text in no
+  file; 4,740 disks of a cut at every step; somebody else taking the room at 268 places; tmpfs and ext4 with
+  256 rows.
+- **What did not hold: the case it is built for.** A phone with a full disk keeps getting messages. An
+  erasure cut 8 KB and used some 200 bytes, and the next messages took the rest:
+
+  | messages that keep coming | erasures until refused | messages taken meanwhile |
+  |---|---|---|
+  | none | 169 | 0 |
+  | of 60 bytes | 8 | 202 |
+  | of 600 bytes | 15 | 63 |
+  | of 4,000 bytes | 49 | 8 |
+
+- **The rule, decided by the lead: the reserve belongs to erasures, also indirectly.**
+  1. A change that adds (a put, a new fact, a new piece, the adding half of a mixed change) first makes the
+     reserve whole if it is not. Without room for that it is refused with "the disk is full" and nothing of
+     it is written.
+  2. An erasure that cut the reserve gives back what its record did not use, once the record is safe.
+  3. `tidy` and `tidy_facts` neither need the reserve whole nor use it: they are what brings room back
+     (part B's decision, taken).
+
+  So the promise is one sentence: a full disk takes no new message until there is room, and erasing works.
+  What follows from it and goes into PROOF.md: where the reserve is not whole, a disk with less than 64 KB
+  free refuses also a message of 60 bytes, while the system says that there is some room. The store says how
+  many bytes are missing. Another app can still take the room between the cut and the record.
+- **The measure is part E's, red on 0d58354a:** `messages_that_keep_coming_take_nothing_from_erasures`
+  (exactly as many erasures as with none coming, and not one message taken; today 27, 22 and 21 against 169)
+  and `what_adds_makes_the_reserve_whole_first` (the reserve at 40 KB and 10 KB free: a message, a fact, a
+  piece and a mixed change refused; with room the reserve's file is written before the change's own record).
+- **Part D's side is pushed** on `ceg-store/d-store`, with 0d58354a, part C's b55083e4 and part E's 505f9c66
+  in it. A full disk does not cost the index: it is opened again and told the rest, the proofs of the last
+  flush are kept, no try is used up. Where the rest does not fit the cache nothing is deleted; what needs the
+  index says `Error::Full`, never "not held"; `Store::read` with a known place goes on; the index is back at
+  the next call with room. `Store::trouble()` gives `stopped`, `no_index`, `room_at_least`, `no_room` and
+  `reserve`, and never waits. `Error::NoRoomForIndex { at_least }` where an open cannot make the index. A new
+  rule on a disk without a free byte started, from 3 to 3,000 rows. What still stops the store: every error
+  that is not "full"; "full" out of a sync; and, by reading only, the word `facts-moving` at an open that has
+  no room for the index.
+- **Corrected at 20:14 UTC: "a new rule on a full disk starts in 8 of 8 stores" was luck.** Part C put its
+  seeds through the one place and ran `SHIFT` 0 to 5. Counted over 216 stores: 199 start with a new rule and
+  0 bytes free; the other 17 lacked 4 to 20 KB, though nothing had been added, for a close cuts the end off
+  the old file. The open then says `NoRoomForIndex`, the log is unharmed, and with a little room it opens.
+  So the sentence for PROOF.md and for the pull request is: a new rule on a disk without a free byte starts
+  in most stores (199 of 216), and where it does not, the open names the bytes and nothing is lost.
+  **Made exact at 20:46 UTC by part D: it is the size that decides, not chance.** Every number of rows from
+  1 to 3,000 tried: 2,506 start and 494 do not, in bands (201 to 214 rows, 595 to 636, 1,568 to 1,700, 1,801
+  to 1,905, 2,001 to 2,200; rows put by the hundred, small segments; another way of filling may move the
+  bands). So a count of samples depends on which sizes were picked. Each of the 494 said `NoRoomForIndex`
+  and opened with exactly that many bytes free, with every row. One of each band is in the test for good.
+  The sentence is now: "a new rule on a disk without a free byte starts for about five sizes of store in
+  six; where it does not, the open names the bytes, and with exactly that many it opens with every row." The same
+  run found three more of part C's tests resting on one seed (`index_cuts`, `index_full`, `index_heads`);
+  none was a fault of the index, all are widened and hold with `SHIFT` 0 to 5. Known disks that are not
+  shifted, said in the tests: `index_no_syncs`'s 453 and `index_heads`' `a_panic_in_closing`.
+- **`SHIFT`** moves every seed of the tests by one number (505f9c66). All of `store_*` goes through that one
+  place, but `store_mover` and the measurements. The plants run once plain and once with `SHIFT=1`.
+- **From here:** part B pushes the rule with its tests red first; part D takes it in and runs the suite and
+  all plants, plain and shifted; the lead merges the four parts, runs the whole check and names the hash.
+
+### Step 5: what the recheck of the 126 gave for our own work
+
+- **The Python doors: 29 go, 42 stay, of 71.** CIRISLens calls one of the thirty that were to go,
+  `list_tasks`. `ceg-store/s5-python-doors` begins after #1407 is merged.
+- **The new store has the same three switches with half their pair** (`put_scope_blob` written and
+  `evict_scope_blobs` "not yet"; `KEEP_EPOCHS` written and its one reader among the 126; a matcher kept that
+  only `screen_inline_body` asked). They go in both stores at once, after the merge of #1407. The fact space
+  53 is not used again.
+- **For the Server's adoption of the new store**, into the issue that goes with step 2's pull request:
+  1. the older reads of a person's devices (`list_identity_occurrences_active` and its family) answer "not
+     yet" there. CIRISServer's `signer_acts_for` uses them at six places; `signer_is_owner` beside it already
+     asks `ask::seats::person_of_key`. The six move the same way. Inside Persist two live places ask the old
+     reads, both in the trace ingest (`human_of`, `writer_principal`); the difference to decide is that the
+     newer reading gives nothing where there is not exactly one person, and the old one falls back to the key
+     itself;
+  2. `Engine::takedown_sweep` has to run on a tick: the new store tries a purge that failed again there, and
+     makes a damaged record of a takedown again at the first sweep after a start. The Server tracks the port
+     of takedown in CIRISServer#1035 and #910;
+  3. lens-core's retention calls `delete_traces_older_than` and plans `archive_audit_range`, which are errors
+     on the new store. **Corrected at 20:45 UTC by a checkout:** that holds for a host that carries lens-core,
+     which is the Server's `main` (65defb9, Persist v61.4.4, `crates/ciris-lens-core/src/retention/`). The
+     0.7.11 candidate (`test/0711-cand`, 2c366ca) has no `crates/` folder and calls none of
+     `delete_traces_older_than`, `archive_audit_range`, `prune_audit_chain`, `run_retention`,
+     `archive_expired`. The pull request says which hosts call them;
+  4. the upkeep tick (followed at 20:20 UTC, read by the lead on 35674644 and on the Server's
+     `test/0711-cand`): `EngineMaintenance` has a third kind `Ceg` under the feature, and the enum is not
+     `non_exhaustive`, so a host that matches on it needs an arm when it switches the feature on. And on
+     step 2's first commit `maintain()` is "not yet": the Server would log a warning every 15 minutes and no
+     upkeep would run, so the room of erased and replaced records would not be given back. **That is mended
+     in step 2, not only said:** part S makes `maintain()` do the store's own upkeep (`tidy_facts` always,
+     `tidy` where there is room, a skip named on a full disk) and answer with a report.
+- What else the recheck lists goes to the owner by the lead. What is posted on #1407 is decided there.
+
+### Edge
+
+The order of its two questions stays: "may this peer have the row" first, "is the blob held" last. With the
+other order a peer that may not have a row could tell from the answer when this node holds its blob. The
+repeats of "wait, not held" are met in Edge's wire: the answer is kept by peer, row and blob, and given again
+without asking the store until this node holds the blob or a short time has passed. That needs nothing from
+Persist. Edge measures its chunked test once more with a store in a file; a node in the field has a file.
+
+### The three pull requests at 20:09 UTC
+
+#1406, #1407 and #1408 are open, green and clean at 30acacc5, 61d3b543 and f4ad7cb7. The reviewer merges the
+three after CIRISServer 0.7.11 is tagged. Nothing is pushed to them.
+
+## The open after a change of Verify's rules: way (a) with three guards (20:22 UTC)
+
+"Rows" measured the three things that were asked before a choice (ROWS.md 20 and 21; 1,000,000 statements,
+the open of the whole Engine, in turn on one machine):
+
+- **Today's store at the same event.** After `PROOF_RULES` moved SQLite opens in 1.9 s, as at any open, and
+  makes nothing again; it pays at the reads (the first read of a row proves it again: 5.3 ms instead of 0.14
+  to 0.16, once). The new store pays that too (4.9 ms) and 90 s for the index on top. But SQLite has the
+  event in another form: when a release reads its columns from the statements anew (`index_v`), the open
+  does it before anybody is served: 463 s for a million against our 90; at 17,000, 1.1 s against 0.8 s.
+- **Where the 86 s go:** the index's own inserts in redb 70 s; the rule reads the statement 12 s; the
+  flushes 2.3 s; the log's reads 1.9 s. One of four processors works. No signature is proven at the open.
+  More memory for the index does not help (8, 64 and 256 MB: 89 to 91 s; 1 GB: 68 s).
+- **What the rule takes from Verify:** the decoder, `family_id`, one look into the registry, one constant
+  and one small function. The decoder did change between 26.1.0 and 27.0.0, so a fingerprint of families
+  and addresses alone would have missed it. And the same danger is there without Verify: a change of
+  `address_of` or `names_of` in Persist that leaves REVISION alone is noticed by nothing today.
+
+**Decided: (a), with three guards. Not (b) now.** (b), the old index answering while the new one is made,
+costs bytes of a box that has 27,000 left and twice the index's room for a while. With (a) the index is made
+again only when the way to find statements changes, which is ours to decide.
+
+- `PROOF_RULES` leaves the index's version. Kept proofs end by themselves when the rules move; a test shows
+  that no proof of the old rules is given out and that the open takes the ordinary time.
+- Guard 1: some 100,000 statements from a fixed seed are read by the rule, and one hash of all readings is
+  compared with a hash that belongs to REVISION. It runs in every suite.
+- Guard 2: a hash of the source text of what the rule takes; red until somebody has looked. It fails where
+  the source is not found.
+- Guard 3: at an open, some hundred held statements are taken from the log, read by the rule and looked for
+  in the index; where one is missing the index is made again and the host gets a signal. Under 5 ms warm.
+- Built by "rows" on its branch; into step 2's second commit if it is green when step1's hash is named,
+  else the third.
+
+Two more findings of the same run:
+
+- **An Engine with a million statements needs seconds to open on both stores,** whatever the release: not in
+  the system's cache 15.8 s on SQLite and 3.3 s on the new store, in the cache 1.9 s and 1.7 s. The 105 ms
+  that were agreed are the store's own open. Something at the Engine's start reads every statement once;
+  "rows" finds which call. The pull request states both numbers.
+- Memory of the process with a million statements: SQLite 1.0 to 1.1 GB, the new store 33 MB.
+- For part C after the hash: 70 of the 86 s are redb's inserts on one processor. Whether sorting before the
+  inserts helps is to try. It is also the time to make an index that was lost.
+
+The note of changed facts on "rows"' 5a385bd8: 2,922 of 2,946 tests with the 24 known (they ask for SQLite
+itself), 115 plants all found.
+
+## Step 3: what Edge's times in one process do and do not say (20:30 UTC)
+
+- **Part A:** the suite is through on every leg on tree 82718f84 (fixtures 9, secrets 3,507, cirisaudit
+  3,494, cirisgraph 3,554 with 22 skipped, telemetry 3,588 with 22 skipped). Plants `door`: 8 of 16 run, all
+  found; the rest are running.
+- **Edge measured the same chunked test with stores in memory and in a file** (12 stores, 6 chunks, dev
+  build, by turns): means 32.0, 28.4 and 34.1 s in memory; 33.3, 31.4, 30.6 and 33.5 s in a file. No
+  difference inside the spread. So the time there is work, not the wait for memory's one connection.
+- **Read by step 3 and by the lead on v63.9.0:** what Persist keeps between questions is kept for the
+  PROCESS, for the two newest states of all its stores together (`SHARED_SCANS_MAX = 2` in
+  `src/ask/rows.rs`, `KEPT_CONTEXTS_MAX = 2` in `src/ask/audience.rs`; it was 8 until v62.6.1, #1330, and
+  came down because every generation is a copy of the whole store). Edge's test has twelve stores in one
+  process, so they throw out each other's kept rows and contexts and most questions begin from nothing. A
+  node has one store in its process. **So Edge's 1.6 s for a gate say little about a node.**
+- **Decided: no build before the number.** Step 3's measure in Edge's setting (the gate door by door, how
+  many processors are busy, in memory and in a file, before and after the uncounted read) gets a third run
+  with the two limits raised. If the gate's time falls by more than half: "two states for each store", as a
+  small pull request of its own after part A, where a process with one store keeps exactly what it keeps
+  today, the number of stores kept has a bound, and a kept state is told by the store's identity. If less:
+  nothing is built. The two commits of the uncounted read stand either way, without a promised time.
+- **Edge's repeats, counted by Edge:** of the repeated "wait, not held", serving a peer's want was 4 and 5
+  in two runs; Edge's own search for candidates was 203 and 188. Edge asks less on its side. For "is peer P
+  in the audience of row R" it can ask `ask::audience::may_receive` (public, and no more than that
+  question; the context is loaded once until a statement is stored or removed). `holders_of` answers
+  `NoManifest` until the manifest is held, by the rule that a receipt names a digest and not the file row;
+  after it `Nodes`.
+
+## The upkeep tick is built; the reserve's rule is built (20:45 UTC)
+
+- **Part S, the upkeep tick** (`src/store/ceg/upkeep.rs` on its branch, against step1 7fd41462; nothing in
+  `src/engine.rs`): `maintain()` no longer answers "not yet". It looks at 4 segments of statements a call
+  and goes on at the next, none where nothing was erased since the last round; it tidies where a quarter or
+  more is dead, and the facts where at least 4 MB can be gained. `vacuum_substrate()` does all at once.
+  Measured with small segments: 2,000 rows of 1 KB, 1,500 erased, 300 facts replaced ten times: 4.18 MB
+  before, 1.93 MB after, in 4 calls; then a call does nothing. 1,000,000 statements of 3 KB are some 50
+  segments: 13 calls (calculated). A full disk answers Ok with `free_space_low` and the bytes. Damage stops
+  that segment only, with `News::unfinished` and `Signal::Unfinished`. Six plants, all found.
+  **What stays for good:** up to one segment (64 MB) of dead room at the end of the statements, and up to a
+  quarter of each other segment. So a small store does not get smaller; erased text is written over all the
+  same. Of the four kinds that expire on SQLite the new store keeps one: a key that ended 180 days ago
+  loses its line in the read model. Still wanted: freeing on a full disk (with step1's new hash), and how
+  long a change waits beside a tidying of one segment.
+- **"Erase", 1399788dd:** `Signal::PurgeMadeAgain` when a damaged header of a takedown is made again and at
+  each start after it; `News::purges_made_again` until the host says `Engine::purge_was_looked_at(notice)`.
+  98 plants found. The first sweep of a start reads each members' removal once: 0.65 and 2.0 ms with 1,000
+  and 10,000 headers without removals, 12 and 115 ms where all are removals; later sweeps under 2 ms. A
+  fault of the code found by its own test and mended: a lost log told at each open moved the note each time.
+- **"Beside", 50 worlds with losses:** 310,184 answers compared three times, 290 unequal at the end,
+  nothing given to anybody who may not have it. Its test called 23 of them untold in four worlds; each kind
+  was read and is told by the store's news; the test's rules are mended. That the mended rules fit is not
+  shown until the new run is through.
+- **Part B, ea49cda8: the reserve belongs to erasures, also indirectly.** Part E's measure un-ignored and
+  green by part B's run: 168 erasures without messages and 168 with messages of 60, 600 and 4,000 bytes
+  coming, not one message, fact or piece taken. `tidy`, `tidy_facts` and `remove_piece` fill the reserve at
+  the end of the same call. Not merged: the suite, size, cuts and 98 plants run on it. Three limits named by
+  part B: the first tidying of facts needs 532 free bytes for its note; a piece begun before the disk was
+  full goes on writing without asking the log; the tests count single bytes where a real disk gives blocks.
+  Asked: the note written early; a begun piece's writes refused while the reserve is not whole, unless they
+  are under the writer's lock already; part E's real volumes again on the new head.
+- **Part C, 4ccc413e** (with ea49cda8 in): plants with `SHIFT=1`: 96 of 98 runs seen. The two not found, by
+  name: "the sums of a new group take no room before its blocks" was met at 1 of 700 amounts of room, and
+  its test now counts the room (seen with SHIFT 0 to 4); "zeros are written over sums that count" is no
+  mistake any more since e80aa434 and is gone with the line that guarded against it (two lines in
+  `src/index/blocks.rs`, read by the lead).
+- **Part G, 407242b0:** the tool knows the file `reserve` (how much of 65,536 bytes is left; no length is a
+  fault); four new plants, 81 in all; three of its tests rested on one workload and are widened.
+- **Size, by part B, each apart:** aborting on a panic 1,019,616 on 0d58354a (28,960 left of the megabyte);
+  unwinding 1,160,888. What ea49cda8 has comes with its run.
+
+## Part D on ea49cda8; plants that did not run (20:46 UTC)
+
+- **Part D, 0af2bd664** on `ceg-store/d-store`, with part B's ea49cda8 in. `Error::Full` where a change is
+  refused because the reserve cannot be made whole; `trouble().reserve_missing` gives the bytes the reserve
+  lacks, apart from `no_index` with `room_at_least`; a test has each without the other. Found with it and
+  repaired: after `tidy`, `trouble()` still told the old number. The store's own writes: a proof with its
+  flush is taken with the reserve used up and leaves it as it was, to the byte (run); notes and index do not
+  go through the log (read).
+- **Said by part D itself: its plants on 85efb6ee did not run.** Three of its own and four of the proof's
+  (B1, B2, B3, O3) no longer fitted the code after the full-disk change, and the scripts stop before the
+  first one then. So nothing was proven by plants on that commit. All seven fit again, in a commit of their
+  own, and run on 0af2bd664 plain and with `SHIFT=1`. The run that counts is on the hash.
+- **The full run on 85efb6ee:** 570 passed, 1 failed, 28 ignored. The one is part G's
+  `tool_sim::a_wrong_bit_is_found`: a wrong bit in the file `reserve` is not seen by `check`, and by the
+  design nothing in that file means anything, so the test needs one narrow, counted exception for that name.
+  Cargo stops at the first test file that fails, so the documentation tests are not in that number.
+- **Size:** the store adds 1,020,608 bytes on 0af2bd664 in the build that aborts; 27,968 left.
+
+## The reserve: the two limits are closed, and measured by part E (21:05 UTC)
+
+- **Part B, 2c3262c3** on `ceg-store/b-log` is the head the parts take in. Not merged: the whole suite, the
+  size, the power cuts and 101 plants (plain and with `SHIFT=1`) run on it.
+  - A piece's writes of bytes were not under the writer's lock. Now a write to a piece asks a mark in
+    memory and is refused with `Full` while the reserve is not whole. Red first; then 384 erasures without
+    pieces and 384 with three pieces writing on in between, not a byte taken.
+  - The note of the first tidying of facts cannot be written ahead (an `own-first` with something in it is
+    a sign of a used store). So where whole segments of facts can go and there is no room for the note,
+    `tidy_facts` writes it with room from the reserve and gives it back in the same call. Taken by the lead
+    with three conditions: only where whole segments go in that call; a power cut at every step tested; a
+    plant for "takes from the reserve where nothing can go".
+  - **The rule in one sentence, for PROOF.md: the reserve is spent only on what gives room back or takes
+    text away.**
+- **Part E on 2c3262c3, all un-ignored:** the measure 168 erasures with and without messages, facts and
+  pieces coming, none taken. `a_piece_that_was_begun_takes_nothing_from_erasures`: 168 of 168, the pieces
+  took room 0 times. A write let through BEFORE the cut whose bytes arrive after it, forced by a test of
+  its own: 12 of 12 took their own 777 bytes and no more; the erasure was taken each time. **Decided: the
+  mark is not asked under the cut for this tag; that case is a limit in PROOF.md.** The first tidying on a
+  disk without a free byte: the facts' files went from 152,544 to 49,204 bytes and the reserve is as it
+  was. Real volumes, eight runs each: tmpfs 293; ext4 with 1 KB blocks 252; ext4 with 4 KB blocks 202 to
+  256, mostly 256, also without messages; no message taken in any run.
+- **Part C, 28581846** (with 2c3262c3 and part D's 0af2bd66 in): why a new rule on a full disk starts by
+  size: redb makes its file longer in steps that about double (39, 71, 275, 547 blocks of 4 KB), and a
+  close cuts a few free blocks off the last step; where the new index ends on the same step as the old one
+  it lacks what the close cut off (8 to 40 KB). A flush after `open_again` makes safe what was told since:
+  48 of 48 disks. 85 plants in 98 runs wait for the hash.
+- **Part G:** on 407242b0, 81 planted and 81 found, plain and with `SHIFT=1`. The exception for the file
+  `reserve` in `tool_sim::a_wrong_bit_is_found` is counted now (the bits of one file; widened to a second
+  file and taken away, the test failed both ways). Its next head 96bbbc86 has 2c3262c3 in and is not
+  pushed until its runs are through.
+- **The rule for plants scripts is in at parts B, C, D, E and G:** every plant is tried, the run ends with
+  one counted line, and it exits with an error unless all were found. Parts B, E and G said that their
+  scripts had stopped at the first plant that did not fit; part C's had stopped before any ran.
+- **Step 3, part A:** plants `door` 15 of 16 found on tree 82718f84; `wide` not found. The code was right
+  and a test was missing: `a_row_between_brings_a_removed_key_back` (a removed key's message with an old
+  time goes on from a row nobody has yet; that row comes and goes on from the removal; the key is back in
+  the room). Picked onto `ceg-store/s3-part-a` by the lead: 9bbd4f39e, tree 7415e232, one test file changed.
+  fmt, clippy, the file's tests and all 16 plants run on that tree; not the whole suite again, since `src`
+  is the same to the byte. The pull request goes up stacked on #1407's branch when those are through and
+  the lead has read the diff.
+
+## A store that did not open on a full disk; what an open may take from the reserve (21:27 UTC)
+
+- **Found by a condition of the lead, mended by part B (code at 1b6cf9e1, moving once more):** after a power
+  cut at a bad moment, a store on a disk that was still full did not open. Two ways to it: between the two
+  copies of the note `own-first` (the open wants to write the second copy again and has no room; now the
+  copy that makes the file longer is written first); and, old and not of this round, while the header of a
+  new segment is on its way (3 disks of 6,660).
+- **One more use of the reserve, taken by the lead:** an open that could not be finished without room takes
+  it from the reserve, for a store that does not open can erase nothing. The rule is now: **"The reserve is
+  spent only on what takes text away or gives room back in the same call, and on an open that could not be
+  finished without it."** An open takes once: 17 cases, each opened 100 times without a free byte; in 15
+  the first open took from the reserve, at most 1,024 bytes after giving back; the other 99 took nothing.
+- **Part C, by reading, and right:** where the open ended a first round in `Full` and began over, what the
+  first round found and mended was not found again by the second, so a damage could go untold. Part B
+  mends it by having no second round: each single step of the open that needs room gets it from the reserve
+  and is tried again by itself. A test red first. The cause (an open used the reserve) goes in with it. So
+  the code moves once more, and part B's long runs begin once, on that commit.
+- **Asked of the log by part B:** `every_cut_opens_on_a_full_disk`, 13,320 disks plain, 14,600 and 13,736
+  with `SHIFT` 1 and 2, all open.
+- **Asked of the store with its index by part E, from the promise** (`proof_full::
+  after_every_cut_it_opens_on_a_full_disk`, on 1b6cf9e1): four mixed workloads cut after every operation,
+  the opening cut too, no free byte, with the index as it is and with it gone: 62,420 disks. Each opens and
+  reads right; or says `NoRoomForIndex` (with the index in place only in a first open, in a making, before
+  the index's first flush); or, the third by name, `Full` for a new store with at most a header in its
+  files. On real volumes, 135 such disks: 117 open, 18 have no room for the index, on tmpfs and ext4 alike.
+  A hundred opens on a disk that stays full: the reserve shorter by 0.
+- **Corrected by part E: "opens with exactly that many bytes" holds only for the case part D measured** (a
+  new rule, with the old index there to measure by). Where the index is gone: of 938 stores not one opened
+  with the bytes `NoRoomForIndex` had named; 927 took up to 8 KB more, 11 up to 24 KB; and with the named
+  bytes free it named the same number again, so a host that frees just what it is told goes round in a
+  circle. **To mend, part D:** the open always names more than is free at that moment, and a host's loop
+  that frees what was named ends in an open within a stated number of rounds. The texts say "at the least".
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
