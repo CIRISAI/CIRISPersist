@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Settings, Which},
-    sim::{Rng as SimRng, SimFiles},
+    sim::{Disk, Fault, Record, Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
@@ -163,13 +163,13 @@ fn the_word_of_a_log_that_is_lost() {
     drop(s);
     // one of the old words is still there
     let mut image = files.image();
-    let place = [2048, 2560].into_iter().max_by_key(|at| whole["confirmed"][at + 16..at + 20].to_vec());
+    let place = [1536, 2048, 2560].into_iter().max_by_key(|at| whole["confirmed"][at + 16..at + 20].to_vec());
     let old = &whole["confirmed"][place.unwrap()..][..32];
     assert!(old[..8] == *b"cegsures" && old[17] > 4, "{old:?}");
     image.get_mut("confirmed").unwrap()[2560..2592].copy_from_slice(old);
     for image in [files.image(), image] {
         let (s, damage) = open(&Mem::from(image), word, Model::default()).unwrap();
-        assert!(damage.is_empty() && s.1.facts.len() == 1, "{damage:?}");
+        assert!(damage.iter().all(|d| d.kind == Harm::BegunAnew) && s.1.facts.len() == 1, "{damage:?}");
     }
 }
 
@@ -203,6 +203,90 @@ fn the_word_is_older_than_the_damage() {
     assert!(told(&[a, b, c, a_end, b_end]), "the last end can be read");
     assert!(told(&[a, a_end, b_end, c, c_end]), "the second fact names the place of the first");
     assert!(!told(&[c]) && !told(&[c_end]), "one commit is as if it was not finished");
+}
+
+/// After a close, and after an open, two of the three places of a log may be hurt: the one that is left says it all. With all
+/// three hurt nobody knows, and that is told too.
+#[test]
+fn the_word_is_hurt_in_two_places() {
+    for close in [true, false] {
+        let (files, all) = made();
+        let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        let mut from = s.1.covers;
+        for i in 10..16 {
+            if i == 15 {
+                from = s.1.covers;
+            }
+            put(&mut s, i);
+            change(&mut s, i, Some(&[i; 90]));
+        }
+        assert!(content(&s).unwrap().facts.len() > all.facts.len());
+        if close {
+            s.0.note_the_end().unwrap();
+        } else {
+            s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        }
+        let all = content(&s).unwrap();
+        // the last commit of each
+        let ends = [(0, from.0, s.1.covers.0, "log"), (1536, from.1, s.1.covers.1, "own")];
+        drop(s);
+        for (places, from, end, log) in ends {
+            assert_eq!(from.segment, end.segment);
+            let name = format!("{log}-{:08}", end.segment);
+            for left in 0..4 {
+                let mut image = files.image();
+                let words = image.get_mut("confirmed").unwrap();
+                (0..3).filter(|i| *i != left).for_each(|i| words[places + i * 512 + 14] ^= 4);
+                let f = image.get_mut(&name).unwrap();
+                f[from.offset as usize..].iter_mut().for_each(|b| *b ^= 0x5a);
+                let files = Mem::from(image);
+                for time in 0..2 {
+                    let what = format!("close {close}, {name}, place {left} is left, open {time}");
+                    let (s, damage) = open(&files, WORD, Model::default()).unwrap();
+                    assert!(!damage.is_empty(), "{what}");
+                    nothing_is_lost_in_silence(&all, &s, &damage, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A word that cannot be written stops nothing, and it is counted until one is.
+#[test]
+fn a_word_that_is_not_written() {
+    let files = SimFiles::new();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let missed = [0, 1, 2].map(|i| {
+        if i == 1 {
+            // the write and the sync of the commit, and then this
+            files.fail_at(files.operations() + 2, Fault::ShortWrite);
+        }
+        let c = Change { space: 1, key: &[i], value: Some(b"value") };
+        m.add(&log.change(&[c], &|space, k| m.fact(space, k)).unwrap());
+        log.words_missed()
+    });
+    assert_eq!(missed, [0, 1, 0]);
+}
+
+/// All three places of a log are hurt, and its file ends just behind a commit. It may have ended later, so that the words are
+/// lost is told, of that log; not if the index has all of the file, for then nobody doubts.
+#[test]
+fn no_word_is_left_and_nothing_is_damaged() {
+    let (files, _) = made();
+    let s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let index = s.1.clone();
+    drop(s);
+    for (from, which) in [(0, Which::Statements), (1536, Which::Facts)] {
+        let mut image = files.image();
+        (0..3).for_each(|i| image.get_mut("confirmed").unwrap()[from + i * 512 + 14] ^= 4);
+        let (_, damage) = open(&Mem::from(image.clone()), SETTINGS, index.clone()).unwrap();
+        assert!(damage.is_empty(), "{damage:?}");
+        let files = Mem::from(image);
+        let (_, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!(damage.iter().map(|d| (&*d.file, d.may_hide())).collect::<Vec<_>>(), [("confirmed", Some(which))]);
+        // they are written again: the store has said it by now
+        assert!(open(&files, SETTINGS, Model::default()).unwrap().1.is_empty());
+    }
 }
 
 /// At the end of an open and after `note_the_end` a power cut takes nothing from the word; between them it may.
@@ -277,4 +361,166 @@ fn an_erasure_before_the_damage() {
     });
     assert_eq!(a, b);
     assert_eq!(b, c);
+}
+
+/// The words of the facts that no power cut at this moment can touch: those that are the same on every disk. The simulator
+/// tears no sector in itself, a real disk may: so what still waits for a sync counts as torn.
+fn untouched(record: &Record, after: usize) -> Vec<(u32, u32)> {
+    let disks: Vec<_> = (0..24).map(|v| record.disk(after, v, &mut SimRng(after as u64 * 31 + v))).collect();
+    let word = |disk: &Disk, i: usize| disk.0["confirmed"].get(1536 + i * 512..).map(|w| w[..32.min(w.len())].to_vec());
+    let same = (0..3).filter_map(|i| {
+        let w = word(&disks[0], i)?;
+        disks.iter().all(|d| word(d, i).as_ref() == Some(&w)).then_some(w)
+    });
+    same.filter(|w| w.len() == 32 && w[..8] == *b"cegsures" && crc32fast::hash(&w[..28]).to_le_bytes() == w[28..])
+        .map(|w| [12, 16].map(|at| u32::from_le_bytes(w[at..at + 4].try_into().unwrap())).into())
+        .collect()
+}
+
+/// Whenever the power goes, and whatever waits for a sync is torn, two words are left and say what was confirmed 32 commits
+/// before or later; one while the next two are synced.
+#[test]
+fn the_word_is_never_far_behind() {
+    let files = SimFiles::new();
+    let one_file = Settings { facts: 1 << 20, ..SETTINGS };
+    let (mut log, mut m) = open(&files, one_file, Model::default()).unwrap().0;
+    // when each commit was confirmed, and where it ends
+    let mut commits = vec![(files.operations() as usize, m.covers.1.offset)];
+    for i in 0..150u32 {
+        let c = [Change { space: 1, key: &i.to_le_bytes(), value: Some(b"value") }];
+        m.add(&log.change(&c, &|space, k| m.fact(space, k)).unwrap());
+        commits.push((files.operations() as usize, m.covers.1.offset));
+    }
+    let record = files.record();
+    let (mut most, mut one) = (0, 0);
+    for after in commits[0].0..=record.len() {
+        let begun = commits.iter().rposition(|c| c.0 <= after).unwrap();
+        let words = untouched(&record, after);
+        let at: Vec<_> =
+            words.iter().map(|w| commits.iter().position(|c| c.1 == w.1).expect("a word of no commit")).collect();
+        assert!(at.iter().all(|is| *is <= begun + 1 && is + 32 >= begun), "after {after}: {at:?} at {begun}");
+        assert!(at.len() >= 2 || at.len() == 1 && begun % 32 == 31, "after {after}: {at:?} at {begun}");
+        most = most.max(begun.saturating_sub(*at.iter().max().unwrap()));
+        one += usize::from(at.len() == 1);
+    }
+    println!("behind by {most} commits at most, {one} times one word");
+    assert!((24..=32).contains(&most) && one > 0, "{most}");
+}
+
+/// Only one of the three places is sound. An open writes the others first: whenever the power goes, one is sound.
+#[test]
+fn the_only_sound_word_is_not_risked() {
+    let files = made().0;
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    s.0.note_the_end().unwrap();
+    let words = files.image()["confirmed"].clone();
+    // its own word did not arrive
+    change(&mut s, 8, Some(b"later"));
+    drop(s);
+    for left in 0..3 {
+        let mut image = files.image();
+        let confirmed = image.get_mut("confirmed").unwrap();
+        confirmed.copy_from_slice(&words);
+        let words = confirmed;
+        (0..3).filter(|i| *i != left).for_each(|i| words[1536 + i * 512 + 14] ^= 4);
+        let disk = Disk(image.into_iter().map(|(n, f)| (n, std::sync::Arc::new(f))).collect());
+        let files = SimFiles::from_disk(disk, true);
+        drop(open(&files, SETTINGS, Model::default()).unwrap());
+        let record = files.record();
+        for after in 0..=record.len() {
+            assert!(!untouched(&record, after).is_empty(), "place {left} is left, after {after}");
+        }
+    }
+}
+
+/// The last segment has lost its header, and the end of its only commit is damaged: an erasure that was not carried out. The
+/// first open finishes it, and not only the second.
+#[test]
+fn an_erasure_in_a_segment_without_a_header() {
+    let files = Mem::default();
+    let small = Settings { statements: 1400, ..SETTINGS };
+    let mut s = open(&files, small, Model::default()).unwrap().0;
+    (1..4).for_each(|i| put(&mut s, i));
+    let (before, index) = (files.image(), s.1.clone());
+    s.1.add(&s.0.erase(&[2; 32], &s.1.voices(&[2; 32]), &TestRule).unwrap());
+    let at = s.1.covers.0;
+    drop(s);
+    let last = format!("log-{:08}", at.segment);
+    assert!(!before.contains_key(&last), "the erasure is not alone in its segment");
+    let mut image = files.image();
+    for (name, f) in before.iter().filter(|f| f.0.starts_with("log-0")) {
+        image.insert(name.clone(), f.clone());
+    }
+    image.insert("confirmed".into(), before["confirmed"].clone());
+    let f = image.get_mut(&last).unwrap();
+    f[..1024].fill(0);
+    let end = f.len();
+    f[end - 10] ^= 1;
+    for index in [index, Model::default()] {
+        let files = Mem::from(image.clone());
+        for time in 0..2 {
+            let (s, _) = open(&files, small, if time == 0 { index.clone() } else { Model::default() }).unwrap();
+            assert!(s.1.erased.contains(&2), "open {time}");
+            let there = files.image().values().any(|f| f.windows(19).any(|w| w == b"the text of row 002"));
+            assert!(!there, "open {time}: the text is there");
+        }
+    }
+}
+
+/// The words could not be written everywhere: there was no room for some, or the last sync failed. The next time they are.
+#[test]
+fn a_word_that_is_written_the_second_time() {
+    let mut met = [0; 2];
+    for (n, fault) in [Fault::Full, Fault::Sync].into_iter().enumerate() {
+        for at in 0..12 {
+            let mut image = made().0.image();
+            image.remove("confirmed");
+            let files = SimFiles::from_disk(Disk(image.into_iter().map(|(n, f)| (n, f.into())).collect()), true);
+            files.fail_at(files.operations() + at, fault);
+            let first = open(&files, SETTINGS, Model::default()).and_then(|mut s| {
+                let full = s.0 .0.words_missed() > 0;
+                s.0 .0.note_the_end().map(|()| (s.0 .0, full))
+            });
+            files.heal();
+            let mut log = match first {
+                Ok((log, full)) => {
+                    met[n] += usize::from(full);
+                    log
+                }
+                Err(_) => {
+                    met[n] += 1;
+                    open(&files, SETTINGS, Model::default()).unwrap().0 .0
+                }
+            };
+            log.note_the_end().unwrap();
+            drop(log);
+            all_say_it(&files, &format!("{fault:?} at {at}"));
+        }
+        // and in a log that goes on after the error
+        for at in 0..8 {
+            let files = SimFiles::new();
+            let (mut log, m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+            log.change(&[Change { space: 1, key: b"k", value: Some(b"value") }], &|s, k| m.fact(s, k)).unwrap();
+            files.fail_at(files.operations() + at, fault);
+            _ = log.note_the_end();
+            files.heal();
+            log.note_the_end().unwrap();
+            drop(log);
+            all_say_it(&files, &format!("{fault:?} at {at} of the note"));
+        }
+    }
+    assert!(met.iter().all(|n| *n > 0), "{met:?}");
+}
+
+/// Of each log three words are on the disk whatever a power cut takes, and they are the same.
+fn all_say_it(files: &SimFiles, what: &str) {
+    let record = files.record();
+    for v in 0..12 {
+        let disk = record.disk(record.len(), v, &mut SimRng(v));
+        let words: Vec<_> = disk.0["confirmed"].chunks(512).map(|w| w[..32.min(w.len())].to_vec()).collect();
+        assert_eq!(words.len(), 6, "{what}, disk {v}");
+        for of in words.chunks(3) {
+            assert!(of[0].starts_with(b"cegsures") && of[0] == of[1] && of[1] == of[2], "{what}, disk {v}: {of:?}");
+        }
+    }
 }
