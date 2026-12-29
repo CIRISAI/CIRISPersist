@@ -396,7 +396,7 @@ limit ("One limit" above). It is not one commit: it is as many as the damage rea
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
-the store on purpose in 52 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+the store on purpose in 56 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
 - `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
   nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
@@ -408,6 +408,9 @@ the store on purpose in 52 ways, and each has to be seen to fail again on the co
 A new test can be blind from its first day: `a_wrong_bit_in_a_head_after_a_cut_and_more_work` was clean on part C's repair in 128,832 opens, and as
 clean on the code without it. Only its third form fails there, and that one counts.
 
+**A limit that is written down gets the question how far it reaches.** The last commit that goes without a word was a limit of this page, and
+nobody had asked whether it is one commit. It was all of them.
+
 And one never saw what it was for: the table of hurts took "damaged" as a right answer for any statement, also one that was not hurt.
 
 ## Three questions that were open
@@ -417,10 +420,12 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   fails by the fault below.
 - **Where syncs are not kept** any commit may be lost, so no loss proves a fault. But what is wholly on the disk has to be shown, and
   no whole commit may be cut off: asked with a reader of the log of the test's own (`raw_records`), 113,240 statements on
-  5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. **It is, on ebdfd613**, on
-  16 of 27,004 disks of five workloads: an old value whose overwriting the disk lost, the last record lost with the end of the
-  log, and a record between that says that the value is old. `CUTS=10000` takes five workloads; a plain run takes the first alone, and
-  a number of this page that names no more was made with that one.
+  5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. On ebdfd613 it was, on 16 of 27,004
+  disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
+  value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
+  `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
+- **A volume that does one sync of 2, 3, 5 or 9** (`proof_few_syncs`): the store is closed and the power goes, half of the time with a wrong
+  bit in a head of the index too. What really happened is the judge, for the index can know more than a log that lost records.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
@@ -469,7 +474,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 52 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

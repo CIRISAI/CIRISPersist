@@ -1030,6 +1030,10 @@ pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
     // the files of a lost log are before the number that this note says
     let begins =
         after.0.get("log-first").and_then(|b| b.get(12..16)).map_or(1, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    // nobody has said here that a lost log may be begun anew, so no open may leave files out by itself
+    if begins > 1 && before.0.get("log-first") != after.0.get("log-first") {
+        return Err(format!("the open takes the log before segment {begins} for lost, and nobody allowed it"));
+    }
     let of_the_log = |n: &String| number(n).filter(|n| *n >= begins);
     let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, of_the_log(n)?, raw_records(n, b)))).collect();
     // an erasure, wherever it is, may have reached any statement of its row

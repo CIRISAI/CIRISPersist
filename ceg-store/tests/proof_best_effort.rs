@@ -246,7 +246,6 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 /// The disk is as bad as its word. Much can be lost, and what is erased can be back. But no text is served that
 /// was not put there, nothing panics, a second open is as the first, and the index does not decide whether it opens.
 #[test]
-#[ignore = "fails on ebdfd613: an older value of a fact is served on 16 of 27,004 disks (part B's `an_older_value_is_not_named`)"]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
     let (others, disks) = without_syncs();
     assert_eq!(others, 0, "of {disks} disks");
@@ -356,7 +355,6 @@ fn a_second_open_finds_what_the_first_one_found() {
 /// Then the first is never served, for the second says that it is old; and every open lists the key or none does. With the
 /// commit of the second whole, and with damage in it.
 #[test]
-#[ignore = "fails on ebdfd613: the first value is served if the commit of the second is whole"]
 fn a_key_whose_last_word_is_lost_is_listed_by_every_open_or_by_none() {
     let mut wrong = vec![];
     for damaged in [true, false] {

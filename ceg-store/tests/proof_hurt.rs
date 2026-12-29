@@ -1078,7 +1078,6 @@ fn an_erasure_that_searches_meets_zeros() {
 /// in the erasure can leave it, and the end of the commit before the word of that erasure has one wrong bit. The erasure's record has
 /// all that was kept. The open writes it once more, so it must also show it, and not only the next one.
 #[test]
-#[ignore = "fails on 8df4f1db, and for the last of its cases on e5f96ff4: an open does not do the last erasure that the next one does"]
 fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
     let mut wrong = vec![];
     let put = |s: &Sim, n: u64, size: usize| {
