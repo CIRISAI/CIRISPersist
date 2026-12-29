@@ -4766,30 +4766,35 @@ impl Engine {
         })?;
         let now = crate::host::clock::now();
         let from = crate::ask::takedown::origin::LOCAL;
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                Box::pin(crate::ask::takedown::execute(
-                    b.as_ref(),
-                    notice,
-                    &node,
-                    from,
-                    now,
-                ))
-                .await
+        // In the scope that says which device keys this node holds, here and in the two
+        // doors below: whether another row that has the bytes is withdrawn is read by them.
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::execute(
+                        b.as_ref(),
+                        notice,
+                        &node,
+                        from,
+                        now,
+                    ))
+                    .await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::execute(
+                        b.as_ref(),
+                        notice,
+                        &node,
+                        from,
+                        now,
+                    ))
+                    .await
+                }
             }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                Box::pin(crate::ask::takedown::execute(
-                    b.as_ref(),
-                    notice,
-                    &node,
-                    from,
-                    now,
-                ))
-                .await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **the takedown sweep**: every held takedown notice this node
@@ -4806,16 +4811,19 @@ impl Engine {
             crate::federation::Error::Backend(format!("takedown_sweep signer: {e}"))
         })?;
         let now = crate::host::clock::now();
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
+                }
             }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **finalize** (hard-delete) an executed takedown once its
@@ -4850,16 +4858,19 @@ impl Engine {
             }
         })?;
         let notice = crate::federation::edition2::names::RowId(id);
-        match &self.backend {
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+        self.with_own_copy_keys(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                }
             }
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
-            }
-        }
+        })
+        .await
     }
 
     /// v62.0.3 — **`purge_withheld`**: the takedown notice (row id, hex) that

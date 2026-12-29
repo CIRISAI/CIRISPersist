@@ -67,9 +67,37 @@ impl ModerationRow for PRow {
     fn flag_withdraws(&self) -> Option<&Id> {
         self.view_withdraws()
     }
+
+    // v63.9.0 (Kernel 0.15; CC 4.5.13) -- the row where a report's ballots landed: a
+    // `window:landed` or `window:refused` naming it. The Kernel compares it with the
+    // reports it is asked about, so a landing of another window's opener says nothing.
+    fn landing_of(&self) -> Option<&Id> {
+        self.seat.landing.as_ref().map(|(opener, _)| opener)
+    }
 }
 
 impl PRow {
+    /// v63.9.0 (CC 4.5.13, protective default, A) -- whether the row is a moderator's
+    /// approve-to-keep: a `ballot:moderation_action` that says `for` and names a head. It
+    /// is read from the row alone, and is never a vote, also where it does not count
+    /// (`keep_counts`). A ballot that names no head is a member's, a moderator's too.
+    pub(crate) fn is_moderators_keep(&self) -> bool {
+        self.family == family_id("ballot:moderation_action")
+            && self.refs.iter().any(|n| n.role == "head")
+            && self
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("choice"))
+                .and_then(|v| v.as_text())
+                == Some("for")
+    }
+
+    /// Whether the row can be what its signer decided as a moderator: a withhold, which is any
+    /// content flag of theirs, or a keep.
+    pub(crate) fn may_be_a_moderators_act(&self) -> bool {
+        self.is_content_flag() || self.is_moderators_keep()
+    }
+
     /// Whether the row is a `content_class:{class}` flag.
     pub(crate) fn is_content_flag(&self) -> bool {
         self.row_type != "withdraws" && self.family == family_id("content_class:{class}")

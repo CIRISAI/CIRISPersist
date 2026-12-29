@@ -134,12 +134,7 @@ fn cell_policy() {
     let extra: Vec<&String> = want.keys().filter(|k| !got.contains_key(*k)).collect();
     assert_eq!(
         extra,
-        [
-            "election_open",
-            "majority",
-            "one_voice",
-            "strict_two_thirds_floor_two"
-        ],
+        ["majority", "one_voice", "strict_two_thirds_floor_two"],
         "fixture-only policy rows"
     );
 }
@@ -162,30 +157,8 @@ fn cell_acts() {
             }
         })
         .collect();
-    // The Constitution's acts table at pre17 has no `election_open` row (the
-    // election opening is not in this cut); the Kernel's fixture still
-    // carries it. It is the ONE fixture-only act: every other row is the
-    // fixture's, cell for cell, and a second difference is a surprise.
-    let fixture_only: Vec<&ActRule> = want
-        .iter()
-        .filter(|r| r.policies == ["election_open"])
-        .collect();
-    assert_eq!(fixture_only.len(), 1, "fixture-only act rows");
-    // The Constitution gave an agent in a family its three acts after the tag
-    // these tables are vendored from (v1.0-rc24-pre2). They come with the rc24
-    // tables; a fourth difference is a surprise.
-    let agent_in_family: Vec<Act> = want
-        .iter()
-        .filter(|r| r.scope == ScopeClass::Agent && r.kind == CommunityKind::Family)
-        .map(|r| r.act)
-        .collect();
-    assert_eq!(agent_in_family, [Act::Admit, Act::Remove, Act::Lift]);
-    let want: Vec<ActRule> = want
-        .iter()
-        .filter(|r| r.policies != ["election_open"])
-        .filter(|r| !(r.scope == ScopeClass::Agent && r.kind == CommunityKind::Family))
-        .cloned()
-        .collect();
+    // From v63.9.0 persist's tables and the Kernel's fixture are of one text (the
+    // Constitution's v1.0-rc24): every row is the fixture's, cell for cell.
     assert_eq!(
         format!("{:?}", law().acts),
         format!("{:?}", Some(want)),

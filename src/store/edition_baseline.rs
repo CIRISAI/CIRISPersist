@@ -256,7 +256,7 @@ pub(crate) const KEYS_EDITION_TWO_PG_CONSTRAINTS: &[&str] = &[
 pub(crate) const DELIVERY_SQLITE_DDL: &str = "CREATE TABLE cirisnode_federation_delivery_attestations (\n    announcement_id              TEXT NOT NULL,\n    announcement_canonical_hash  BLOB NOT NULL\n        CHECK (length(announcement_canonical_hash) = 32),\n    peer_key_id                  TEXT NOT NULL,\n    received_at                  TEXT NOT NULL,\n    transport_id                 TEXT NOT NULL\n        CHECK (transport_id IN ('reticulum', 'tcp_tls', 'http_over_tls', 'other')),\n    signature_composite          BLOB NOT NULL\n        CHECK (length(signature_composite) = 3373),\n    inserted_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),\n    signature_verified           INTEGER NOT NULL DEFAULT 0,\n    persist_row_hash             TEXT NOT NULL,\n    PRIMARY KEY (announcement_id, peer_key_id)\n)";
 
 /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the accord halt's stored latch:
-/// `accord_active_halt` gains `latch_json` (the whole `HaltLatch` JSON),
+/// `accord_active_halt` gains `latch_json` (the node's notes of its halts, JSON),
 /// edited in V300's edition-1 `CREATE TABLE` (V300 is unshipped; no `ALTER`).
 /// On SQLite this text replaces the frozen catalog's; on PostgreSQL the added
 /// column leaves `got`.

@@ -1881,17 +1881,18 @@ where
     Ok(true)
 }
 
-/// v63.9.0 — does a stream other than `sid` still have the blob `sha`, as its own
+/// v63.9.0 — does a stream (other than `sid`) still have the blob `sha`, as its own
 /// manifest or as a chunk placed in it? The same file posted twice, unsealed, is
 /// two streams over the same bytes, and so are two files with a piece in common.
 /// One whose file rows this node [`lets_go`] keeps nothing, whatever places are on
-/// record for it. A stream that is no file's (a call's) is not judged here and has
-/// what it has. What a manifest merely lists is no place.
+/// record for it; nor does one of which no row is held any more, for a piece is only ever
+/// placed under a held row ([`put_chunk`]). A stream that is no file's (a call's) is not
+/// judged here and has what it has. What a manifest merely lists is no place.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn another_stream_has<D>(
+pub(crate) async fn another_stream_has<D>(
     dir: &D,
     sha: &[u8; 32],
-    sid: &str,
+    sid: Option<&str>,
     by: &Cutting<'_>,
 ) -> Result<bool, ChunkError>
 where
@@ -1904,7 +1905,7 @@ where
         .map(|(s, _)| s)
         .collect();
     others.extend(dir.streams_of_manifest(sha).await?);
-    others.remove(sid);
+    others.retain(|s| Some(s.as_str()) != sid);
     for other in others {
         if !is_file_stream_id(&other) {
             return Ok(true);
@@ -1943,6 +1944,28 @@ where
     Ok(cut_stream(dir, row, &Cutting::alone(node)).await? > 0)
 }
 
+/// v63.9.0 — every blob of the stream the held file row `row` names, held or not: its
+/// lists and the chunks placed in it. Empty for a row that is no chunked file's.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn blobs_of_stream<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<std::collections::BTreeSet<[u8; 32]>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((_, sid)) = chunked(dir, row).await? else {
+        return Ok(Default::default());
+    };
+    let lists = dir.stream_manifests(&sid).await?;
+    let chunks = dir.stream_chunks(&sid).await?.chunks;
+    let chunks = chunks.iter().map(|c| c.chunk_sha);
+    Ok(lists.into_iter().chain(chunks).collect())
+}
+
 /// **Delete the stream of the chunked file `row`**, whose end the caller has read
 /// (its withdrawal's, or a takedown's: CC 4.5.3): its manifest and every chunk
 /// placed in the stream. What another stream still has stays
@@ -1975,7 +1998,7 @@ where
         .collect();
     let mut cut = 0;
     for sha in &shas {
-        let elsewhere = another_stream_has(dir, sha, &sid, by).await?;
+        let elsewhere = another_stream_has(dir, sha, Some(&sid), by).await?;
         // v62.2.0 (#1302) — nor a chunk another kept row names at its
         // digest (an inline file row, a trace body); v63.8.0 — nor one that is
         // somebody's words too.
@@ -1989,7 +2012,7 @@ where
     }
     for m in &manifests {
         if dir.has_blob(m).await?
-            && !another_stream_has(dir, m, &sid, by).await?
+            && !another_stream_has(dir, m, Some(&sid), by).await?
             && !crate::ask::blobs::named_by_a_kept_row(dir, row, m, by).await?
         {
             cut += u64::from(dir.delete_blob(m).await?);

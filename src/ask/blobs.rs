@@ -957,6 +957,17 @@ where
     }
 }
 
+fn from_chunk_error(e: crate::ask::chunks::ChunkError) -> BlobPlaneError {
+    use crate::ask::chunks::ChunkError as Ce;
+    match e {
+        Ce::Plane(e) => *e,
+        Ce::Store(e) => BlobPlaneError::Store(e),
+        e @ (Ce::Invalid(_) | Ce::DidNotOpen { .. }) => {
+            BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(e.to_string()))
+        }
+    }
+}
+
 fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPlaneError {
     use crate::ask::disclosures::DisclosureError as De;
     match e {
@@ -992,9 +1003,12 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
 ///
 /// # Errors
 /// [`BlobPlaneError`].
+// The two backends are its callers' only stores, and both have the executor.
+#[allow(private_bounds)]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub async fn cut_if_withdrawn<D>(dir: &D, row: &RowId, node: &str) -> Result<bool, BlobPlaneError>
 where
-    D: FederationDirectory + BlobStorage + ?Sized,
+    D: crate::federation::blob_admit::BlobFloorStore,
 {
     let Some(f) = file_row_of(dir, row).await? else {
         return Ok(false);
@@ -1053,7 +1067,9 @@ impl<'a> Cutting<'a> {
 
 /// v63.9.0 — **does this node keep nothing for the held row `row`?** It goes with
 /// the cut being made, a withdrawal cuts it here, or a takedown of it was carried
-/// out (CC 4.5.3: bytes go "once no row it keeps commits to them").
+/// out (CC 4.5.3: bytes go "once no row it keeps commits to them"). A withdrawal that
+/// waits on a row has ended nothing yet, and stops no other row's cut: where it comes to
+/// count, its own takes the bytes.
 ///
 /// # Errors
 /// [`BlobPlaneError`].
@@ -1065,9 +1081,15 @@ pub(crate) async fn lets_go<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(by.going.contains(row)
-        || cutting_withdrawal(dir, row, by.node).await?.is_some()
-        || crate::ask::takedown::carried_out(dir, row).await?)
+    if by.going.contains(row) {
+        return Ok(true);
+    }
+    match cutting_withdrawal(dir, row, by.node).await {
+        Ok(Some(_)) => return Ok(true),
+        Ok(None) | Err(BlobPlaneError::Waiting { .. }) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(crate::ask::takedown::carried_out(dir, row).await?)
 }
 
 /// v63.9.0 — **cut the bytes a taken-down file row addresses by their digest**, as
@@ -1077,13 +1099,14 @@ where
 ///
 /// # Errors
 /// [`BlobPlaneError`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn cut_file<D>(
     dir: &D,
     row: &RowId,
     by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
-    D: FederationDirectory + BlobStorage + ?Sized,
+    D: crate::federation::blob_admit::BlobFloorStore,
 {
     match file_row_of(dir, row).await? {
         Some(FileRow {
@@ -1097,14 +1120,15 @@ where
 /// v62.2.0 (CIRISPersist#1302) — delete the blob at `sha` for the withdrawn
 /// file row `row`, unless this node keeps something else that names it
 /// ([`named_by_a_kept_row`]) or the blob is a stored object of a chunked file
-/// (a chunk at a stream position, a chunk of a manifest, or a manifest:
-/// those are cut by [`crate::ask::chunks`]'s own reading). `true` only when
+/// (a chunk placed in the stream of one it keeps, a chunk a manifest lists, or a
+/// manifest: those are cut by [`crate::ask::chunks`]'s own reading). `true` only when
 /// bytes were held and are now gone.
 ///
 /// The address a file row carries is text its author typed. Before this, a
 /// member who posted a row naming another file's digest (or a trace body's)
 /// and withdrew it had every node that read the withdrawal as an erasure
 /// delete those bytes.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn cut_blob_unless_kept<D>(
     dir: &D,
     row: &RowId,
@@ -1112,16 +1136,19 @@ async fn cut_blob_unless_kept<D>(
     by: &Cutting<'_>,
 ) -> Result<bool, BlobPlaneError>
 where
-    D: FederationDirectory + BlobStorage + ?Sized,
+    D: crate::federation::blob_admit::BlobFloorStore,
 {
     if !dir.has_blob(sha).await? {
         return Ok(false);
     }
     // v63.8.0 — a manifest's list of chunks is text its producer typed: one that
     // merely lists this file's bytes does not hold them against the file's own
-    // row. A chunk that was placed in a stream is that stream's too.
+    // row. A chunk that was placed in a stream is that stream's too; v63.9.0: while a
+    // file row of the stream is kept. The place stays on record after the file has
+    // gone, and held the bytes for nobody then.
     let own = received_under(dir, sha).await?.contains(row);
-    let chunk_plane = !dir.stream_positions_of_chunk(sha).await?.is_empty()
+    let placed = crate::ask::chunks::another_stream_has(dir, sha, None, by);
+    let chunk_plane = Box::pin(placed).await.map_err(from_chunk_error)?
         || (!own && !dir.dag_manifests_of_chunk(sha).await?.is_empty())
         || dir
             .blob_head(sha)

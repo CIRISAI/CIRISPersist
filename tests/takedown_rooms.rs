@@ -23,7 +23,10 @@ mod world;
 use ciris_persist::ask::blobs::{may_offer_blob, may_serve, BlobPlaneError, MayServe};
 use ciris_persist::ask::chunks::{plan_file, ChunkError, ManifestOutcome, PlannedFile};
 use ciris_persist::ask::disclosures::Fetched;
-use ciris_persist::ask::moderation::{content_class_flag, members_action_tombstone, Flag, RoomAct};
+use ciris_persist::ask::moderation::{
+    content_class_flag, items_view, members_action_tombstone, new_report_names, objection_raised,
+    open_reports, report_state, Flag, PageItem, RoomAct,
+};
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, file_row, found_room, further_voice, reconsideration,
     takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind,
@@ -36,6 +39,7 @@ use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::erasable::{self, BlindDraft};
 use ciris_persist::federation::Error;
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
+use ciris_persist::present::k5::moderation::ReportState;
 use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_verify_core::cde::{self, Value};
 use sha2::Digest as _;
@@ -809,8 +813,9 @@ async fn reported(s: &Scene, author: &Person, st: &[u8], at: u64) -> RowId {
     n
 }
 
-/// An undefended report takes what a notice takes: a message's words, a file with its
-/// name in every row of the room, and nothing of another room's.
+/// An undefended report takes the row it names, and no other: a message's words, a file
+/// with its name. The same file in another row of the room stays there, with its bytes:
+/// nobody was asked about that row.
 async fn a_report(dsn: &str) {
     let s = Scene::new(dsn).await;
     let w = "WORDS SOMEBODY REPORTED";
@@ -823,25 +828,203 @@ async fn a_report(dsn: &str) {
     day(0);
     let on_file = reported(&s, &s.c, &one.st, 2101).await;
     assert!(!s.gives(&s.r, &says, w).await);
-    for f in [&one, &two] {
-        assert!(!s.serves(&s.r, &f.st, &f.digest).await);
-    }
+    assert!(!s.serves(&s.r, &one.st, &one.digest).await);
     assert!(!s.gives(&s.r, &one.st, "REPORTED NAME").await);
-    assert!(!s.gives(&s.r, &two.st, "THE SAME FILE").await);
+    assert!(s.serves(&s.c, &two.st, &two.digest).await, "r's own row");
+    assert!(s.gives(&s.c, &two.st, "THE SAME FILE").await);
     assert!(s.serves(&s.b, &of_m.st, &of_m.digest).await, "m's room");
     day(34);
     assert_eq!(s.finalizes(&on_words).await.disclosures_cut, 1);
     let done = s.finalizes(&on_file).await;
     assert_eq!(
         (done.blobs_evicted, done.disclosures_cut),
-        (0, 2),
+        (0, 1),
         "{done:?}"
     );
-    assert_eq!(done.kept_for, [hex::encode(id(&of_m.st).0)]);
-    for mark in [w, "REPORTED NAME", "THE SAME FILE"] {
+    let mut kept = [&two, &of_m].map(|f| hex::encode(id(&f.st).0));
+    kept.sort_unstable();
+    assert_eq!(done.kept_for, kept);
+    for mark in [w, "REPORTED NAME"] {
         assert_ne!(s.on_disk(mark), Some(true), "{mark}");
     }
+    assert!(s.gives(&s.c, &two.st, "THE SAME FILE").await);
     assert!(s.serves(&s.b, &of_m.st, &of_m.digest).await && s.holds(&of_m.digest).await);
+    day(0);
+}
+
+/// A report went undefended and its item is marked, and then something answers it: its
+/// reporter takes it back, or a moderator withholds the item and takes that back. The item
+/// is shown again, so its bytes are given again, and the delete at the end of the 30 days
+/// destroys nothing.
+async fn a_report_answered_later(dsn: &str, by_its_reporter: bool) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("A FILE REPORTED AND KEPT ");
+    let f = s.posts(&s.c, &s.first, "KEPT NAME", &bytes, 2000).await;
+    let n = reported(&s, &s.c, &f.st, 2100).await;
+    assert!(!s.serves(&s.r, &f.st, &f.digest).await);
+    let dir = s.b.engine.federation_directory();
+    if by_its_reporter {
+        let report = dir.edition2_voices(&n).await.expect("held");
+        s.takes_back(&s.b, &s.first, &report[0], 2200).await;
+    } else {
+        let act = RoomAct {
+            kind: GroupKind::Community,
+            group: &s.first.group,
+            head: &s.first.head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2200,
+        };
+        let withhold = Flag {
+            after: &[],
+            item: &id(&f.st).0,
+            author: &s.c.pen.iss,
+            class: "infohazard",
+        };
+        let d = content_class_flag(&s.a.pen, &act, &withhold).expect("a withhold");
+        let st = sign(&s.a, &d).await;
+        put(&s.b.engine, &st, "a withhold").await;
+        s.takes_back(&s.a, &s.first, &st, 2201).await;
+    }
+    assert!(
+        s.serves(&s.r, &f.st, &f.digest).await,
+        "{by_its_reporter}: given again"
+    );
+    assert!(s.gives(&s.r, &f.st, "KEPT NAME").await);
+    day(34);
+    let done = s.finalizes(&n).await;
+    assert!(done.voided && done.blobs_evicted == 0, "{done:?}");
+    assert!(s.serves(&s.r, &f.st, &f.digest).await && s.holds(&f.digest).await);
+    day(0);
+}
+
+async fn a_report_taken_back_later(dsn: &str) {
+    a_report_answered_later(dsn, true).await;
+}
+
+async fn a_withhold_taken_back_later(dsn: &str) {
+    a_report_answered_later(dsn, false).await;
+}
+
+/// A notice by somebody with no seat in the room, over a roster change this node does not
+/// hold, stops no page. One that a member's receipt names may be the notice of a holder who
+/// has left since, and a receipt keeps such a notice in force: the item waits for the change.
+async fn a_notice_that_was_received(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let (says, words) = s.says(&s.c, &s.first, "WORDS UNDER A NOTICE", 2000).await;
+    let over = Room {
+        group: s.first.group.clone(),
+        head: world::fresh(),
+    };
+    let digest = words.disclosures.digests()[0];
+    let n = s.notice(&s.m, &over, &says, &digest, WINDOWED, 2100).await;
+    let dir = s.b.engine.federation_directory();
+    let gid = group_id32(&s.first.group).expect("room");
+    let page = async || {
+        let now = ciris_persist::host::clock::now().timestamp_millis();
+        let got = items_view(dir.as_ref(), &gid, &[id(&says)], &s.r.pen.iss, now).await;
+        got.expect("the page").remove(0).1
+    };
+    assert_eq!(page().await, PageItem::Shown);
+    let dimension = "act:ack:v1";
+    let ack = Value::Array(vec![ciris_verify_core::edition2::row_ref(&n.0)]);
+    let members = vec![
+        (t("author"), t(&s.r.pen.iss)),
+        (t("dimension"), t(dimension)),
+        (t("asserted_at"), Value::Uint(2200)),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(&s.first.group)),
+        (
+            t("refs"),
+            sorted_map(vec![(t("also"), sorted_map(vec![(t("ack"), ack)]))]),
+        ),
+    ];
+    let family = ciris_persist::federation::edition2::emit::family_of_dimension(dimension);
+    let (me, family) = (&s.r.pen, family.expect("family"));
+    let d = draft_row(
+        &me.kid,
+        &me.iss,
+        &me.iss,
+        "scores",
+        &family,
+        &sorted_map(members),
+    );
+    let receipt = sign(&s.r, &d.expect("a receipt")).await;
+    put(&s.b.engine, &receipt, "a receipt").await;
+    let rows = vec![RowId(over.head)];
+    assert_eq!(page().await, PageItem::Undecided { rows });
+}
+
+/// The members lift a takedown of an item that a report had taken before. It is not in plain
+/// view again, and no longer gone: whoever consents sees it, and nothing is destroyed.
+async fn a_lifted_takedown_of_a_reported_item(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("A FILE REPORTED, TAKEN DOWN AND LIFTED ");
+    let f = s.posts(&s.c, &s.first, "LIFTED NAME", &bytes, 2000).await;
+    let report = reported(&s, &s.c, &f.st, 2100).await;
+    let now = || ciris_persist::host::clock::now().timestamp_millis();
+    let at = || u64::try_from(now()).expect("after 1970");
+    let n = s
+        .notice(&s.a, &s.first, &f.st, &f.digest, WINDOWED, at())
+        .await;
+    let dir = s.b.engine.federation_directory();
+    let gid = group_id32(&s.first.group).expect("room");
+    let page = async || {
+        let got = items_view(dir.as_ref(), &gid, &[id(&f.st)], &s.r.pen.iss, now()).await;
+        got.expect("the page").remove(0).1
+    };
+    let state = async || {
+        let read = report_state(dir.as_ref(), &gid, &report, None, now()).await;
+        read.expect("the report")
+    };
+    // What a consent has to answer, or nothing: then none opens it.
+    let asks = |got: PageItem| match got {
+        PageItem::Held { flags, classes } if flags.is_empty() => classes,
+        got => panic!("held, and not by a withhold: {got:?}"),
+    };
+    assert!(asks(page().await).is_empty(), "gone");
+    let act = RoomAct {
+        kind: GroupKind::Community,
+        group: &s.first.group,
+        head: &s.first.head,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at(),
+    };
+    for p in [&s.b, &s.c, &s.r] {
+        let no = objection_raised(&p.pen, &act, &n.0, None).expect("an objection");
+        put(&s.b.engine, &sign(p, &no).await, "an objection").await;
+    }
+    assert_eq!(state().await, ReportState::Gated);
+    assert!(!asks(page().await).is_empty(), "a consent opens it");
+    day(34);
+    let done = s.finalizes(&report).await;
+    assert!(done.voided && done.blobs_evicted == 0, "{done:?}");
+    assert!(s.holds(&f.digest).await);
+    // A report made after the lift names what lifted it, and is a new matter: nobody defends
+    // the item, and it goes.
+    let names = new_report_names(dir.as_ref(), &gid, &id(&f.st)).await;
+    let names: Vec<[u8; 32]> = names.expect("names").iter().map(|r| r.0).collect();
+    assert_eq!(names.len(), 3, "the three objections");
+    let flag = Flag {
+        after: &names,
+        item: &id(&f.st).0,
+        author: &s.c.pen.iss,
+        class: "reported",
+    };
+    let act = RoomAct {
+        asserted_at_ms: at(),
+        ..act
+    };
+    let flag = content_class_flag(&s.r.pen, &act, &flag).expect("flag");
+    let anew = put(&s.b.engine, &sign(&s.r, &flag).await, "a new report").await;
+    let open = open_reports(dir.as_ref(), &gid, now()).await.expect("read");
+    assert_eq!(
+        open.open.iter().map(|o| o.report).collect::<Vec<_>>(),
+        [anew]
+    );
+    day(37);
+    let read = report_state(dir.as_ref(), &gid, &anew, None, now()).await;
+    assert_eq!(read.expect("read"), ReportState::Removed);
+    assert!(asks(page().await).is_empty(), "gone");
     day(0);
 }
 
@@ -854,8 +1037,21 @@ async fn large(
     bytes: &[u8],
     at: u64,
 ) -> (Vec<u8>, [u8; 32], PlannedFile) {
+    large_in(s, by, r, name, bytes, 10_000, at).await
+}
+
+/// The same, in pieces of `piece` bytes.
+async fn large_in(
+    s: &Scene,
+    by: &Person,
+    r: &Room,
+    name: &str,
+    bytes: &[u8],
+    piece: usize,
+    at: u64,
+) -> (Vec<u8>, [u8; 32], PlannedFile) {
     let sid = format!("file-{}", hex::encode(sha(&world::fresh())));
-    let plan = plan_file(&sid, bytes, 10_000, None).expect("plan");
+    let plan = plan_file(&sid, bytes, piece, None).expect("plan");
     let leaves = plan.leaves();
     let head = by
         .engine
@@ -995,6 +1191,212 @@ async fn an_earlier_mark(dsn: &str) {
     day(0);
 }
 
+/// A file that is also a piece of a large file: once the large one is gone, by its author
+/// or by a takedown, the piece's place in the stream is on record still, and holds the
+/// bytes for nobody.
+async fn a_piece_on_record(dsn: &str) {
+    for by_takedown in [false, true] {
+        let s = Scene::new(dsn).await;
+        let piece = file_of("A PIECE ON RECORD ");
+        let whole = [piece.clone(), file_of("AND THE REST ")].concat();
+        let (c, r, size) = (&s.c, &s.first, piece.len());
+        let (st, name, plan) = large_in(&s, c, r, "THE LARGE ONE", &whole, size, 2000).await;
+        assert_eq!(plan.chunks[0], piece);
+        let f = s.posts(&s.c, &s.first, "THE SMALL ONE", &piece, 2001).await;
+        if by_takedown {
+            s.takes_down(&s.a, &s.first, &st, &name, AT_ONCE, 2050)
+                .await;
+        } else {
+            s.takes_back(&s.c, &s.first, &st, 2050).await;
+        }
+        assert!(s.holds(&f.digest).await, "the small file has them");
+        let (_, rep) = s
+            .takes_down(&s.a, &s.first, &f.st, &f.digest, AT_ONCE, 2200)
+            .await;
+        assert!(rep.kept_for.is_empty(), "{rep:?}");
+        assert!(!s.holds(&f.digest).await, "{by_takedown}: {rep:?}");
+        let given = s.b.engine.file_bytes(&f.digest).await;
+        assert!(given.expect("read").is_none(), "{by_takedown}");
+    }
+}
+
+/// `m` states `c`'s file in a room of `m`'s own, and takes that row back by a withdrawal
+/// that names a row nobody ever sends. That holds up no takedown, and no sweep.
+async fn a_withdrawal_that_waits(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("A WITHDRAWAL THAT WAITS ");
+    let f = s.posts(&s.c, &s.first, "OF C", &bytes, 2000).await;
+    let of_m = s.posts(&s.m, &s.second, "OF M", &bytes, 2001).await;
+    let back = Retraction {
+        target_statement: &of_m.st,
+        head: &[0x99; 32],
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2050,
+    };
+    let back = content_withdraw(&s.m.pen, &back).expect("withdrawal");
+    put(&s.b.engine, &sign(&s.m, &back).await, "it is held").await;
+    let n = s
+        .notice(&s.a, &s.first, &f.st, &f.digest, AT_ONCE, 2100)
+        .await;
+    let other = file_of("ANOTHER ");
+    let other = s.posts(&s.c, &s.first, "ANOTHER ONE", &other, 2002).await;
+    s.notice(&s.a, &s.first, &other.st, &other.digest, AT_ONCE, 2101)
+        .await;
+    let swept = s.b.engine.takedown_sweep().await.expect("swept");
+    assert_eq!((swept.executed.len(), swept.skipped.len()), (2, 0));
+    assert!(!s.holds(&other.digest).await, "the other file went");
+    assert!(!s.gives(&s.r, &f.st, "OF C").await);
+    assert_ne!(s.on_disk("OF C"), Some(true));
+    let done = s.finalizes(&n).await;
+    assert!(done.already_finalized, "nothing is left open: {done:?}");
+    // `m`'s row still has the bytes, and the host was told whose they are.
+    let of_f = |r: &&TakedownReport| r.notice_id == hex::encode(n.0);
+    let rep = swept.executed.iter().find(of_f).expect("reported");
+    assert_eq!(rep.kept_for, [hex::encode(id(&of_m.st).0)]);
+}
+
+/// A takedown that destroys on receipt, marked while a change about its signer cannot be
+/// read yet: nothing is given from then on, and once the change can be read the next
+/// sweep destroys what the first could not.
+async fn a_delete_that_waited(dsn: &str) {
+    use ciris_persist::ask::produce::{counted_removal, Change, VoiceEntries};
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("DESTROYED LATER ");
+    let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+    let change = |of: &str, further: &[[u8; 32]], at: u64| {
+        let change = Change {
+            kind: GroupKind::Community,
+            group: &s.first.group,
+            member: of,
+            head: &s.first.head,
+            further_heads: further,
+            effective_at_ms: at,
+            asserted_at_ms: at,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        };
+        counted_removal(&s.r.pen, &change, at, &[], None).expect("a removal")
+    };
+    // `r` asks for `c`'s removal, then for `a`'s, naming the first, which comes late. Each
+    // stays in one voice.
+    let late = sign(&s.r, &change(&s.c.pen.iss, &[], 2050)).await;
+    let about_a = sign(&s.r, &change(&s.a.pen.iss, &[id(&late).0], 2060)).await;
+    put(&s.b.engine, &about_a, "a change about the signer").await;
+    let (n, rep) = s
+        .takes_down(&s.a, &s.first, &f.st, &f.digest, AT_ONCE, 2100)
+        .await;
+    assert!(rep.tombstoned && !rep.bytes_destroyed, "{rep:?}");
+    assert!(!s.serves(&s.r, &f.st, &f.digest).await && s.holds(&f.digest).await);
+    put(&s.b.engine, &late, "what it named").await;
+    let swept = s.b.engine.takedown_sweep().await.expect("swept");
+    assert_eq!(swept.executed.len(), 1, "{swept:?}");
+    let [again] = &swept.executed[..] else {
+        panic!("{swept:?}")
+    };
+    assert!(!again.tombstoned && again.bytes_destroyed, "{again:?}");
+    assert!(!s.holds(&f.digest).await);
+    assert!(s.finalizes(&n).await.already_finalized);
+    let swept = s.b.engine.takedown_sweep().await.expect("swept");
+    assert!(swept.executed.is_empty(), "done is done: {swept:?}");
+}
+
+/// A large file one piece of which another room's file has: the host is told.
+async fn a_large_file_is_reported_kept(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let mut bytes = file_of("IN COMMON ");
+    let mut other = bytes.clone();
+    bytes.extend_from_slice(b"ONE END");
+    other.extend_from_slice(b"ANOTHER END");
+    let (st, name, plan) = large(&s, &s.c, &s.first, "OF C", &bytes, 2000).await;
+    let (of_m, _, _) = large(&s, &s.m, &s.second, "OF M", &other, 2001).await;
+    let (_, rep) = s
+        .takes_down(&s.a, &s.first, &st, &name, AT_ONCE, 2100)
+        .await;
+    assert!(s.holds(&sha(&plan.chunks[0])).await, "m's file has it too");
+    assert_eq!(rep.kept_for, [hex::encode(id(&of_m).0)], "{rep:?}");
+}
+
+/// A file whose bytes are in its row, inside the window of a takedown: the node's own
+/// host is not given them either, and has them again when it is reversed.
+async fn a_small_file_on_the_own_screen(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = b"SMALL BYTES IN THE ROW ITSELF";
+    let digest = sha(bytes);
+    let public = FileBody::Public {
+        format: "text/plain",
+        name: "SMALL NAME",
+        codec: None,
+    };
+    let at = format!("sha256:{}", hex::encode(digest));
+    let d = file_row(
+        &s.c.pen,
+        FileAddress::Digest(&at),
+        bytes.len() as u64,
+        Some(bytes),
+        &public,
+        &s.first.facts(2000),
+    )
+    .expect("file row");
+    let st = sign(&s.c, &d.draft).await;
+    s.hold(&st, &d).await;
+    let shown = async || {
+        let own = s.b.engine.row_payload_opened(&id(&st)).await.expect("read");
+        let own = cde::encode(&own.expect("the row is held"));
+        let has = |w: &[u8]| own.windows(w.len()).any(|x| x == w);
+        (has(bytes), has(b"SMALL NAME"))
+    };
+    assert_eq!(shown().await, (true, true));
+    let (n, _) = s
+        .takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100)
+        .await;
+    assert_eq!(shown().await, (false, false));
+    s.reverses(&s.r, &s.first, &n, 2200).await;
+    assert_eq!(shown().await, (true, true));
+}
+
+/// `r`'s row states `c`'s file: a file row of `r`'s own, or a message with the digest in
+/// the clear. It is reported and nobody defends it. `c`'s file stays.
+async fn a_report_on_a_row_that_states_a_file(dsn: &str) {
+    for a_message in [false, true] {
+        let s = Scene::new(dsn).await;
+        let bytes = file_of("NOBODY REPORTED ME ");
+        let f = s.posts(&s.c, &s.first, "OF C", &bytes, 2000).await;
+        let at = format!("sha256:{}", hex::encode(f.digest));
+        let st = if a_message {
+            let body = Value::Map(vec![(t("text"), t("JUNK"))]);
+            let facts = s.first.facts(2001);
+            let d = content_row(&s.r.pen, "chat:message:v1", &body, &facts).expect("message");
+            let Value::Map(mut p) = cde::decode(&d.draft.payload).expect("payload") else {
+                panic!("a map");
+            };
+            for (_, v) in p.iter_mut().filter(|(k, _)| *k == t("body")) {
+                let Value::Map(mut body) = v.clone() else {
+                    panic!("a map")
+                };
+                body.push((t("digest"), t(&at)));
+                *v = sorted_map(body);
+            }
+            let (pen, p) = (&s.r.pen, sorted_map(p));
+            let d = draft_row(&pen.kid, &pen.iss, &pen.iss, "scores", "chat:.", &p);
+            sign(&s.r, &d.expect("draft")).await
+        } else {
+            // With the bytes sent along, as anybody who was given them can.
+            s.posts(&s.r, &s.first, "JUNK", &bytes, 2001).await.st
+        };
+        if a_message {
+            put(&s.b.engine, &st, "a message that states a file").await;
+        }
+        let n = reported(&s, &s.r, &st, 2100).await;
+        assert!(s.serves(&s.r, &f.st, &f.digest).await, "{a_message}");
+        day(34);
+        let done = s.finalizes(&n).await;
+        assert!(s.holds(&f.digest).await, "{a_message}: {done:?}");
+        assert!(s.serves(&s.r, &f.st, &f.digest).await, "{a_message}");
+        assert!(s.gives(&s.r, &f.st, "OF C").await, "{a_message}");
+        day(0);
+    }
+}
+
 /// Run on a big stack: a debug build's scene does not fit a test thread's.
 fn big<F, Fut>(f: F)
 where
@@ -1052,8 +1454,29 @@ both! {
     a_takedown_takes_every_row_of_the_file_postgres, twice_in_a_room;
     a_takedown_leaves_the_words_a_row_merely_states_sqlite,
     a_takedown_leaves_the_words_a_row_merely_states_postgres, a_stated_digest;
-    a_report_takes_what_a_takedown_does_sqlite,
-    a_report_takes_what_a_takedown_does_postgres, a_report;
+    a_report_takes_the_row_it_names_sqlite,
+    a_report_takes_the_row_it_names_postgres, a_report;
+    a_notice_that_was_received_is_waited_for_sqlite,
+    a_notice_that_was_received_is_waited_for_postgres, a_notice_that_was_received;
+    a_lifted_takedown_reads_the_same_everywhere_sqlite,
+    a_lifted_takedown_reads_the_same_everywhere_postgres, a_lifted_takedown_of_a_reported_item;
+    a_report_taken_back_later_is_lifted_sqlite,
+    a_report_taken_back_later_is_lifted_postgres, a_report_taken_back_later;
+    a_withhold_taken_back_later_is_lifted_sqlite,
+    a_withhold_taken_back_later_is_lifted_postgres, a_withhold_taken_back_later;
+    a_report_takes_no_file_a_row_merely_states_sqlite,
+    a_report_takes_no_file_a_row_merely_states_postgres,
+    a_report_on_a_row_that_states_a_file;
+    a_place_on_record_keeps_no_bytes_sqlite,
+    a_place_on_record_keeps_no_bytes_postgres, a_piece_on_record;
+    a_withdrawal_that_waits_stops_no_takedown_sqlite,
+    a_withdrawal_that_waits_stops_no_takedown_postgres, a_withdrawal_that_waits;
+    a_delete_that_waited_is_made_good_sqlite,
+    a_delete_that_waited_is_made_good_postgres, a_delete_that_waited;
+    a_large_file_is_reported_kept_sqlite,
+    a_large_file_is_reported_kept_postgres, a_large_file_is_reported_kept;
+    a_small_file_taken_down_on_the_own_screen_sqlite,
+    a_small_file_taken_down_on_the_own_screen_postgres, a_small_file_on_the_own_screen;
     a_takedown_takes_a_large_file_sqlite,
     a_takedown_takes_a_large_file_postgres, a_large_file;
     a_takedown_of_an_earlier_version_sqlite,

@@ -10,15 +10,18 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/big_stack.rs"]
+mod big_stack;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, item_view, items_view, lifted_item_view,
     lone_act_in_force, members_action_tombstone, members_count, members_vote, members_window_step,
-    moderation_ballot, objection_raised, open_reports, quarantine_release, quarantine_withhold,
-    refused_peers, report_state, slashing_verdict, view_consent, window_held, window_landing,
-    withholds_ended, Flag, ItemView, Landing, OpenReports, PageItem, RoomAct, Standing, WindowAt,
-    WindowStep, MEMBERS_ACTION_BASIS,
+    moderation_ballot, moderator_keep, new_report_names, objection_raised, open_reports,
+    quarantine_release, quarantine_withhold, refused_peers, report_state, slashing_verdict,
+    view_consent, window_held, window_landing, Flag, ItemView, Landing, OpenReports, PageItem,
+    RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, counted_removal, found_room, further_voice, Change,
@@ -37,6 +40,27 @@ use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// A scene on both databases, on a stack no debug build's scene comes near.
+macro_rules! on_both {
+    ($sq:ident, $pg:ident, $body:ident) => {
+        #[test]
+        fn $sq() {
+            big_stack::big(|| $body("sqlite::memory:"));
+        }
+        #[cfg(feature = "postgres")]
+        #[test]
+        fn $pg() {
+            big_stack::big(|| async {
+                let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+                    eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                    return;
+                };
+                $body(&dsn).await;
+            });
+        }
+    };
+}
 
 fn fresh() -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -623,7 +647,15 @@ async fn tombstone_written_body(dsn: &str) {
         .expect("removed");
     assert!(!again.tombstoned);
 
-    // A second report kept by the moderator's own `for` writes no tombstone.
+    // The report of another message, kept by the moderator's own `for`, writes no tombstone.
+    // (One item has one answer: a vote on a second report of the SAME message would keep
+    // what the first removed.)
+    let msg2 = ContentFacts {
+        asserted_at_ms: 1501,
+        ..facts
+    };
+    let msg2 = content_row(&b.pen, "chat:message:v1", &body, &msg2).unwrap();
+    let item2 = put(&a.engine, &sign(b, &msg2.draft).await).await;
     let flag2 = sign(
         b,
         &content_class_flag(
@@ -631,7 +663,7 @@ async fn tombstone_written_body(dsn: &str) {
             &act(&group, &head, 1650),
             &Flag {
                 after: &[],
-                item: &item.0,
+                item: &item2.0,
                 author: &b.pen.iss,
                 class: "reported",
             },
@@ -639,7 +671,6 @@ async fn tombstone_written_body(dsn: &str) {
         .unwrap(),
     )
     .await;
-    // (same item, another instant: a distinct row)
     let kept = put(&a.engine, &flag2).await;
     let v = sign(
         a,
@@ -1169,7 +1200,8 @@ async fn postgres_no_objection_lifts_an_immediate_removal() {
 /// The members' count on a report, in the Kernel's window lane: a holder of
 /// `moderate` resolves it by its own ballot, two holders that disagree resolve
 /// nothing, and otherwise a strict majority of those who voted carries, floor
-/// two voices.
+/// two voices. Votes that were cast and carry nothing are not none (Kernel 0.13):
+/// the item is held back then, and never removed.
 async fn vote_body(dsn: &str) {
     // (name, holders, ballots (person, choice), want)
     type VoteCase<'a> = (&'a str, Vec<usize>, Vec<(usize, &'a str)>, Vote);
@@ -1191,25 +1223,25 @@ async fn vote_body(dsn: &str) {
             "members' ballots alone: the count at the close needs a landing, not presented yet",
             vec![0],
             vec![(1, "for"), (2, "for")],
-            Vote::None,
+            Vote::Uncarried,
         ),
         (
             "one for and one against: not a strict majority",
             vec![0],
             vec![(1, "for"), (2, "against")],
-            Vote::None,
+            Vote::Uncarried,
         ),
         (
             "one voice alone is below the floor of two",
             vec![0],
             vec![(1, "for")],
-            Vote::None,
+            Vote::Uncarried,
         ),
         (
             "two holders that disagree resolve nothing",
             vec![0, 1],
             vec![(0, "for"), (1, "against")],
-            Vote::None,
+            Vote::Uncarried,
         ),
     ];
     for (name, holders, ballots, want) in cases {
@@ -1289,7 +1321,14 @@ async fn postgres_the_members_vote_is_the_window_lanes() {
 /// held behind the interstitial until its OWN live `view_consent` row names
 /// the item (another person's never counts), and its own withdrawal puts the
 /// interstitial back. The reading is the Kernel's `moderation::held_for`.
-async fn object_to(p: &Person, a: &Person, group: &str, head: &RowId, w: &RowId, now: i64) {
+async fn object_to(
+    p: &Person,
+    a: &Person,
+    group: &str,
+    head: &RowId,
+    w: &RowId,
+    now: i64,
+) -> RowId {
     let st = sign(
         p,
         &objection_raised(
@@ -1301,7 +1340,7 @@ async fn object_to(p: &Person, a: &Person, group: &str, head: &RowId, w: &RowId,
         .unwrap(),
     )
     .await;
-    put(&a.engine, &st).await;
+    put(&a.engine, &st).await
 }
 
 async fn view(
@@ -1813,20 +1852,11 @@ async fn roster_landing_body(dsn: &str) {
     assert_eq!(w.devices().await, BTreeSet::from([w.b.pen.iss.clone()]));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sqlite_a_self_rosters_votes_land_its_change() {
-    roster_landing_body("sqlite::memory:").await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn postgres_a_self_rosters_votes_land_its_change() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
-        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    roster_landing_body(&dsn).await;
-}
+on_both!(
+    sqlite_a_self_rosters_votes_land_its_change,
+    postgres_a_self_rosters_votes_land_its_change,
+    roster_landing_body
+);
 
 // ------------------------------------------------ the clock of a window
 
@@ -1856,13 +1886,13 @@ async fn window_body(dsn: &str) {
             "one for and one against: not a strict majority",
             vec![(1, "for"), (2, "against")],
             Landing::Refused,
-            Vote::None,
+            Vote::Uncarried,
         ),
         (
             "one voice alone is below the floor",
             vec![(1, "for")],
             Landing::Refused,
-            Vote::None,
+            Vote::Uncarried,
         ),
     ];
     for (name, ballots, want, vote) in cases {
@@ -1965,10 +1995,11 @@ async fn window_body(dsn: &str) {
             matches!(step(now + 172_799_000).await, WindowStep::Waiting { .. }),
             "{name}: before the window has run there is no landing"
         );
-        // Before the landing, the members' count reads open.
+        // Before the landing, the members' count reads open: they voted, and
+        // nothing has carried yet.
         assert_eq!(
             members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
-            Vote::None,
+            Vote::Uncarried,
             "{name}"
         );
         // At the window's length: the landing the Kernel concludes.
@@ -2009,7 +2040,7 @@ async fn window_body(dsn: &str) {
         put(&a.engine, &wrong).await;
         assert_eq!(
             members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
-            Vote::None,
+            Vote::Uncarried,
             "{name}: a landing stating the other word concludes nothing"
         );
         // The Kernel's own landing carries (or not).
@@ -2033,14 +2064,13 @@ async fn window_body(dsn: &str) {
             listed(now_ms() + 4 * DAY_MS).await.open.is_empty(),
             "{name}: settled, and off the list"
         );
-        // After it: a carried vote (to keep) writes none; a `window:refused`
-        // (the count carried nothing) lets the undefended tombstone be written.
+        // After it none is written either, whether the count carried or not: somebody voted,
+        // so the item stays, plain or behind the gate (Kernel 0.13).
         let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await;
-        if want == Landing::Landed {
-            assert!(matches!(t, Err(AskError::Undecided { .. })), "{name}");
-        } else {
-            assert!(t.expect("refused: removed").tombstoned, "{name}");
-        }
+        assert!(
+            matches!(t, Err(AskError::Undecided { .. })),
+            "{name}: {t:?}"
+        );
     }
 }
 
@@ -2321,7 +2351,9 @@ async fn recount_body(dsn: &str) {
         "(a) {:?}",
         r.tombstone
     );
-    // (b) nothing carried: one voice, and a tie: removed, tombstone written
+    // (b) nothing carried: one voice, and a tie: held back behind the interstitial, and no
+    // tombstone (CC 4.5.13: "One counted vote is enough for this, though it is below the
+    // floor")
     for (name, steps) in [
         (
             "one voice",
@@ -2340,14 +2372,18 @@ async fn recount_body(dsn: &str) {
         ),
     ] {
         let r = scenario(dsn, &steps).await;
-        assert_eq!(r.state, ReportState::Removed, "(b) {name}");
+        assert_eq!(r.state, ReportState::Gated, "(b) {name}");
         assert_eq!(r.reporter_sees.viewer, Viewer::Held, "(b) {name}");
         assert_eq!(
             r.consenter_sees.viewer,
-            Viewer::Held,
-            "(b) {name}: a consent opens no removed item"
+            Viewer::ShownByChoice,
+            "(b) {name}: their own choice"
         );
-        assert!(r.tombstone.expect("(b) tombstone written"), "(b) {name}");
+        assert!(
+            matches!(r.tombstone, Err(AskError::Undecided { .. })),
+            "(b) {name}: {:?}",
+            r.tombstone
+        );
     }
     // (c) a landed keep: kept, no tombstone
     let r = scenario(
@@ -3928,24 +3964,6 @@ async fn complete_stranger_objection_body(dsn: &str) {
     assert_eq!(after.missing.unheard, before.missing.unheard);
 }
 
-macro_rules! on_both {
-    ($sq:ident, $pg:ident, $body:ident) => {
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $sq() {
-            $body("sqlite::memory:").await;
-        }
-        #[cfg(feature = "postgres")]
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $pg() {
-            let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
-                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-                return;
-            };
-            $body(&dsn).await;
-        }
-    };
-}
-
 on_both!(
     sqlite_a_gap_behind_a_strangers_row_is_no_gap_of_the_read,
     postgres_a_gap_behind_a_strangers_row_is_no_gap_of_the_read,
@@ -4097,7 +4115,7 @@ async fn postgres_a_moderators_flag_hides_the_item() {
 /// - the one nobody acted on is removed (the control);
 /// - the withheld one stays hidden, and once the moderator takes the withhold
 ///   back it is shown again: the report was answered, and is not removed for
-///   want of votes. A report raised after that is a new one and is;
+///   want of votes, now or later. A report raised after that is a new one and is;
 /// - the one whose withhold the members lifted stays behind the interstitial;
 /// - the one under a takedown notice is taken down.
 async fn acted_on_body(dsn: &str) {
@@ -4126,7 +4144,8 @@ async fn acted_on_body(dsn: &str) {
         )
         .unwrap()
     };
-    for i in 0..4u64 {
+    // A message of person 3.
+    let unreported = async |i: u64| {
         // The digest of the bytes the row commits to: a takedown names it.
         let body = Value::Map(vec![
             (Value::Text("a".into()), Value::Uint(i)),
@@ -4148,7 +4167,10 @@ async fn acted_on_body(dsn: &str) {
         let msg = content_row(&d.pen, "chat:message:v1", &body, &facts)
             .unwrap()
             .draft;
-        let item = put(&a.engine, &sign(d, &msg).await).await;
+        put(&a.engine, &sign(d, &msg).await).await
+    };
+    for i in 0..4u64 {
+        let item = unreported(i).await;
         reports.push(put(&a.engine, &sign(c, &flag(c, &item, "reported", at)).await).await);
         items.push(item);
     }
@@ -4238,6 +4260,40 @@ async fn acted_on_body(dsn: &str) {
     };
     assert_eq!(page(a, &gid, &items[0], b, later).await, gone);
     assert_eq!(page(a, &gid, &items[3], b, now).await, gone);
+    // One nobody reported can be taken down as well, and a stranger's notice on it that
+    // names a row nobody holds stops no reading.
+    let quiet = unreported(5).await;
+    let naming = |by: &Person, head: &RowId| {
+        takedown_notice(
+            &by.pen,
+            &TakedownNotice {
+                legal_basis: "dmca512",
+                kind: GroupKind::Community,
+                group: &group,
+                head: &head.0,
+                content_row: &quiet.0,
+                content_sha256: &[7; 32],
+                content_holders: &[a.pen.iss.as_str()],
+                claimant: &by.pen.iss,
+                jurisdiction: "US",
+                good_faith_statement: "in good faith",
+                claim_text: "a claim",
+                counter_notice_channel: None,
+                expires_at_ms: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at + 1,
+            },
+        )
+        .expect("notice")
+    };
+    let stranger = person(dsn).await;
+    put(&a.engine, &stranger.record).await;
+    let junk = naming(&stranger, &RowId(fresh()));
+    put(&a.engine, &sign(&stranger, &junk).await).await;
+    assert_eq!(page(a, &gid, &quiet, b, now).await, PageItem::Shown);
+    let notice = naming(a, &head);
+    put(&a.engine, &sign(a, &notice).await).await;
+    assert_eq!(page(a, &gid, &quiet, b, now).await, gone);
 
     let take_back = |by: &Person, at: u64| {
         content_withdraw(
@@ -4254,7 +4310,7 @@ async fn acted_on_body(dsn: &str) {
     // The moderator takes the withhold back: shown again, and no tombstone.
     put(&a.engine, &sign(a, &take_back(a, at + 2)).await).await;
     for t in [now, later] {
-        assert_eq!(state(1, t).await, ReportState::Keep, "answered");
+        assert_eq!(state(1, t).await, ReportState::Open, "taken back: shown");
         assert_eq!(page(a, &gid, &items[1], b, t).await, PageItem::Shown);
     }
     assert!(matches!(
@@ -4264,7 +4320,7 @@ async fn acted_on_body(dsn: &str) {
     assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
     // A report raised anew names the withhold's end, and is a new matter; one
     // that does not is read as answered by the withhold.
-    let ended = withholds_ended(dir, &gid, &items[1]).await.unwrap();
+    let ended = new_report_names(dir, &gid, &items[1]).await.unwrap();
     assert_eq!(ended.len(), 1);
     let after: Vec<[u8; 32]> = ended.iter().map(|r| r.0).collect();
     let mut raised = Vec::new();
@@ -4285,9 +4341,9 @@ async fn acted_on_body(dsn: &str) {
     let anew = raised[1];
     assert_eq!(listed(now).await, BTreeSet::from([reports[0], anew]));
     let of = |r: RowId| async move { report_state(dir, &gid, &r, None, later).await.unwrap() };
-    assert_eq!(of(raised[0]).await, ReportState::Keep);
+    assert_eq!(of(raised[0]).await, ReportState::Open);
     assert_eq!(of(anew).await, ReportState::Removed);
-    assert_eq!(state(1, later).await, ReportState::Keep);
+    assert_eq!(state(1, later).await, ReportState::Open);
     // A withhold signed after that undefended close answers it too.
     let w3 = content_class_flag(
         &a.pen,
@@ -4314,6 +4370,1117 @@ on_both!(
     sqlite_a_report_reads_what_duty_holders_did_to_its_item,
     postgres_a_report_reads_what_duty_holders_did_to_its_item,
     acted_on_body
+);
+
+/// A room of `ps` that person 0 moderates, and the messages of person 3 in it, to be
+/// reported by the others.
+struct Reported<'a> {
+    ps: &'a [Person],
+    gid: [u8; 32],
+    group: String,
+    head: RowId,
+}
+
+impl<'a> Reported<'a> {
+    async fn new(ps: &'a [Person]) -> Self {
+        let (group, head) = room_n(ps, &[0]).await;
+        Reported {
+            gid: group_id32(&group).expect("group id"),
+            ps,
+            group,
+            head,
+        }
+    }
+
+    async fn put(&self, by: &Person, d: &Draft) -> RowId {
+        put(&self.ps[0].engine, &sign(by, d).await).await
+    }
+
+    /// A message of person 3.
+    async fn message(&self, at: u64) -> RowId {
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(at))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &self.group,
+            head: &self.head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        };
+        let d = &self.ps[3];
+        let msg = content_row(&d.pen, "chat:message:v1", &body, &facts).unwrap();
+        self.put(d, &msg.draft).await
+    }
+
+    fn flag(&self, by: &Person, item: &RowId, after: &[RowId], class: &str, at: u64) -> Draft {
+        let after: Vec<[u8; 32]> = after.iter().map(|r| r.0).collect();
+        content_class_flag(
+            &by.pen,
+            &act(&self.group, &self.head, at),
+            &Flag {
+                after: &after,
+                item: &item.0,
+                author: &self.ps[3].pen.iss,
+                class,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Person `by` reports `item`.
+    async fn report(&self, by: usize, item: &RowId, after: &[RowId], at: u64) -> RowId {
+        let by = &self.ps[by];
+        self.put(by, &self.flag(by, item, after, "reported", at))
+            .await
+    }
+
+    async fn state(&self, report: &RowId, t: i64) -> ReportState {
+        let dir = self.ps[0].engine.federation_directory();
+        let s = report_state(dir.as_ref(), &self.gid, report, None, t).await;
+        s.unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// What a new report of `item` has to name.
+    async fn names(&self, item: &RowId) -> Vec<RowId> {
+        let dir = self.ps[0].engine.federation_directory();
+        let n = new_report_names(dir.as_ref(), &self.gid, item).await;
+        n.unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+/// v63.9.0 (CC 4.5.13; Kernel 0.15, R10) - several reports of one item are one question. The
+/// members vote on the first and keep the item: the second, raised beside it, is answered by
+/// that count, though nobody voted on it. One raised after the count was seen is a new
+/// matter, and goes undefended. The item then follows the worst of them: it goes.
+async fn several_reports_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let first = r.report(2, &item, &[], at + 1).await;
+    let second = r.report(1, &item, &[], at + 2).await;
+    for s in [first, second] {
+        assert_eq!(r.state(&s, later).await, ReportState::Removed);
+    }
+    for p in [1, 2] {
+        let b = moderation_ballot(&ps[p].pen, &act(&r.group, &r.head, at + 3), &first.0, "for");
+        r.put(&ps[p], &b.unwrap()).await;
+    }
+    // Two votes to keep, not landed: both reports are held back from the close on.
+    for s in [first, second] {
+        assert_eq!(r.state(&s, now).await, ReportState::Open);
+        assert_eq!(r.state(&s, later).await, ReportState::Gated, "voted on");
+    }
+    // Person 1 holds the window for two days and lands it.
+    let dir = ps[0].engine.federation_directory();
+    let step = |t: i64| {
+        let (dir, pen) = (dir.clone(), ps[1].pen.clone());
+        async move {
+            let s = members_window_step(dir.as_ref(), &r.gid, &first, &pen, t).await;
+            s.unwrap_or_else(|e| panic!("{e}"))
+        }
+    };
+    let begun = i64::try_from(at).unwrap() + 4;
+    let WindowStep::Hold(held) = step(begun).await else {
+        panic!("a held row first");
+    };
+    r.put(&ps[1], &held).await;
+    let WindowStep::Land(landing) = step(begun + 2 * DAY_MS).await else {
+        panic!("a landing after two days");
+    };
+    let landing = r.put(&ps[1], &landing).await;
+    for t in [now, later] {
+        assert_eq!(r.state(&first, t).await, ReportState::Keep);
+    }
+    // The other is open until its own window closes: votes on it can still gate the item.
+    assert_eq!(r.state(&second, now).await, ReportState::Open);
+    assert_eq!(r.state(&second, later).await, ReportState::Keep, "answered");
+    assert_eq!(
+        page(&ps[0], &r.gid, &item, &ps[1], later).await,
+        PageItem::Shown
+    );
+
+    assert_eq!(r.names(&item).await, vec![landing]);
+    let unseen = r.report(1, &item, &[], at + 5).await;
+    let anew = r.report(1, &item, &[landing], at + 6).await;
+    assert_eq!(r.state(&unseen, later).await, ReportState::Keep);
+    assert_eq!(r.state(&anew, now).await, ReportState::Open);
+    assert_eq!(r.state(&anew, later).await, ReportState::Removed);
+    assert_eq!(r.state(&first, later).await, ReportState::Keep);
+    let gone = PageItem::Held {
+        flags: vec![],
+        classes: vec![],
+    };
+    assert_eq!(page(&ps[0], &r.gid, &item, &ps[1], later).await, gone);
+}
+
+/// v63.9.0 (CC 4.5.13; Kernel 0.15, R11) - a moderator's approve-to-keep. It keeps the item
+/// at once, on every report of it, and goes on doing so when that moderator has laid the duty
+/// down in a row that names it. A member's vote says the same word and is one vote.
+async fn moderators_keep_body(dsn: &str) {
+    use ciris_persist::ask::elections::{acts_of_holder, lay_down, LayDown};
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let first = r.report(2, &item, &[], at + 1).await;
+    let second = r.report(1, &item, &[], at + 2).await;
+    let keep =
+        |p: &Person| moderator_keep(&p.pen, &act(&r.group, &r.head, at + 3), &first.0).unwrap();
+    // The row of a member without the duty keeps nothing.
+    r.put(&ps[1], &keep(&ps[1])).await;
+    assert_ne!(r.state(&first, now).await, ReportState::Keep);
+    let kept = r.put(&ps[0], &keep(&ps[0])).await;
+    for s in [first, second] {
+        for t in [now, later] {
+            assert_eq!(r.state(&s, t).await, ReportState::Keep);
+        }
+    }
+    assert!(r.names(&item).await.contains(&kept));
+
+    let dir = ps[0].engine.federation_directory();
+    let founding = dir.edition2_voices(&r.head).await.expect("held");
+    let did = acts_of_holder(dir.as_ref(), &r.gid, &ps[0].pen.iss).await;
+    let did = did.expect("read");
+    assert_eq!(did, [kept]);
+    let down = LayDown {
+        group: &r.group,
+        seated_by: &founding[0],
+        duty: "moderate",
+        heads: &[r.head],
+        stands: &did,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 4,
+    };
+    r.put(&ps[0], &lay_down(&ps[0].pen, &down).unwrap()).await;
+    let holders = ciris_persist::ask::in_force::duty_holders(dir.as_ref(), &r.group).await;
+    let holders = holders.expect("read").remove("moderate");
+    assert!(
+        holders.unwrap_or_default().is_empty(),
+        "the duty is laid down"
+    );
+    assert_eq!(r.state(&first, later).await, ReportState::Keep);
+    assert_eq!(r.state(&second, later).await, ReportState::Keep);
+}
+
+/// v63.9.0 (CC 4.5.13: "An item restored by a lift returns consent-gated ... and is never
+/// restored to plain view") - two members lift a withhold. That the moderator takes it back
+/// afterwards changes nothing: the item stays behind the interstitial. A report raised after
+/// the lift opens a window of its own.
+async fn lifted_then_taken_back_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let report = r.report(2, &item, &[], at + 1).await;
+    let withhold = r.flag(&ps[0], &item, &[], "infohazard", at + 2);
+    let withhold = sign(&ps[0], &withhold).await;
+    let w = put(&ps[0].engine, &withhold).await;
+    let mut lift = Vec::new();
+    for p in [1, 2] {
+        lift.push(object_to(&ps[p], &ps[0], &r.group, &r.head, &w, now).await);
+    }
+    let gated = || async {
+        for t in [now, later] {
+            assert_eq!(r.state(&report, t).await, ReportState::Gated);
+            let got = page(&ps[0], &r.gid, &item, &ps[1], t).await;
+            assert!(matches!(got, PageItem::Held { .. }), "{got:?}");
+        }
+    };
+    gated().await;
+    let back = content_withdraw(
+        &ps[0].pen,
+        &Retraction {
+            target_statement: &withhold,
+            head: &r.head.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 3,
+        },
+    )
+    .unwrap();
+    r.put(&ps[0], &back).await;
+    gated().await;
+    // A new report comes after the lift where it names what the lift was counted over; one
+    // that does not is answered by it like the first.
+    let names = r.names(&item).await;
+    assert!(lift.iter().all(|o| names.contains(o)), "{names:?}");
+    let answered = r.report(1, &item, &[], at + 4).await;
+    let anew = r.report(1, &item, &names, at + 5).await;
+    assert_eq!(r.state(&answered, now).await, ReportState::Gated);
+    assert_eq!(r.state(&anew, now).await, ReportState::Open);
+}
+
+/// v63.9.0 (CC 4.5.13: "Any member MAY propose a moderation action"; CC 2.7.5) - somebody
+/// who is no member founds a room of their own, and moderates it. What they do there keeps,
+/// hides and removes nothing in this room, and what they raise here opens no window: a
+/// report of theirs would delete any item after two days.
+async fn outsiders_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let main = &ps[0].engine;
+    let dir = main.federation_directory();
+    let dir = dir.as_ref();
+    let s = person(dsn).await;
+    put(main, &s.record).await;
+    put(&s.engine, &s.record).await;
+    let (theirs, their_head) = room_n(std::slice::from_ref(&s), &[0]).await;
+    let founding = s.engine.federation_directory();
+    for st in founding.edition2_voices(&their_head).await.expect("held") {
+        put(main, &st).await;
+    }
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let flag = |group: &str, head: &RowId, class: &str, at: u64| {
+        let f = Flag {
+            after: &[],
+            item: &item.0,
+            author: &ps[3].pen.iss,
+            class,
+        };
+        content_class_flag(&s.pen, &act(group, head, at), &f).unwrap()
+    };
+    // A withhold and a report in their own room, and a report in this one.
+    r.put(&s, &flag(&theirs, &their_head, "infohazard", at + 1))
+        .await;
+    r.put(&s, &flag(&theirs, &their_head, "reported", at + 2))
+        .await;
+    let raised = r
+        .put(&s, &flag(&r.group, &r.head, "reported", at + 3))
+        .await;
+    let tomb = |report: RowId| async move {
+        let t = chrono::DateTime::from_timestamp_millis(later).expect("an instant");
+        members_action_tombstone(dir, &r.gid, &report, "node", t).await
+    };
+    let shown = async |t: i64| page(&ps[0], &r.gid, &item, &ps[1], t).await;
+    for t in [now, later] {
+        assert_eq!(shown(t).await, PageItem::Shown);
+        assert_eq!(r.state(&raised, t).await, ReportState::Open);
+        let open = open_reports(dir, &r.gid, t).await.expect("read");
+        assert_eq!(open, OpenReports::default());
+    }
+    assert!(matches!(
+        tomb(raised).await,
+        Err(AskError::Undecided { .. })
+    ));
+    // A member's report is read as if none of it were there.
+    let report = r.report(2, &item, &[], at + 4).await;
+    let keep = moderator_keep(&s.pen, &act(&theirs, &their_head, at + 5), &report.0);
+    r.put(&s, &keep.unwrap()).await;
+    let open = open_reports(dir, &r.gid, now).await.expect("read");
+    let ids: Vec<RowId> = open.open.iter().map(|o| o.report).collect();
+    assert_eq!((ids, open.waiting.len()), (vec![report], 0));
+    assert!(r.names(&item).await.is_empty(), "nothing was decided");
+    assert_eq!(r.state(&report, now).await, ReportState::Open);
+    assert_eq!(r.state(&report, later).await, ReportState::Removed);
+    assert!(matches!(shown(later).await, PageItem::Held { .. }));
+    assert!(tomb(report).await.is_ok());
+}
+
+/// v63.9.0 - whoever raised a report takes it back: nobody is asked any more, and the item
+/// stays. What the members decided on it before stands.
+async fn a_report_taken_back_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let dir = ps[0].engine.federation_directory();
+    let dir = dir.as_ref();
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    for voted in [false, true] {
+        let item = r.message(at + u64::from(voted)).await;
+        let report = sign(&ps[2], &r.flag(&ps[2], &item, &[], "reported", at + 10)).await;
+        let id = put(&ps[0].engine, &report).await;
+        assert_eq!(r.state(&id, later).await, ReportState::Removed);
+        if voted {
+            for p in [1, 2] {
+                let a = act(&r.group, &r.head, at + 11);
+                let no = moderation_ballot(&ps[p].pen, &a, &id.0, "against");
+                r.put(&ps[p], &no.unwrap()).await;
+            }
+            let begun = i64::try_from(at).unwrap() + 12;
+            for t in [begun, begun + 2 * DAY_MS] {
+                let step = members_window_step(dir, &r.gid, &id, &ps[1].pen, t).await;
+                let (WindowStep::Hold(d) | WindowStep::Land(d)) = step.expect("a step") else {
+                    panic!("held, then landed");
+                };
+                r.put(&ps[1], &d).await;
+            }
+            assert_eq!(r.state(&id, later).await, ReportState::Gated);
+        }
+        let back = Retraction {
+            target_statement: &report,
+            head: &r.head.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 13,
+        };
+        r.put(&ps[2], &content_withdraw(&ps[2].pen, &back).unwrap())
+            .await;
+        let shown = page(&ps[0], &r.gid, &item, &ps[1], later).await == PageItem::Shown;
+        let state = r.state(&id, later).await;
+        match voted {
+            false => assert_eq!((state, shown), (ReportState::Open, true)),
+            true => assert_eq!((state, shown), (ReportState::Gated, false)),
+        }
+        let open = open_reports(dir, &r.gid, now).await.expect("read");
+        assert_eq!(open, OpenReports::default());
+    }
+}
+
+/// v63.9.0 (CC 4.5.13: a keep, and a count of votes, "answer every other report of the
+/// item") - somebody takes a report back on which the item was kept, or voted on. What was
+/// decided is not theirs to take back: the item's other report is answered as before.
+async fn what_was_decided_outlives_the_report_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    for (i, by_moderator) in [true, false].into_iter().enumerate() {
+        let at = at + 10 * i as u64;
+        let item = r.message(at).await;
+        let report = sign(&ps[2], &r.flag(&ps[2], &item, &[], "reported", at + 1)).await;
+        let first = put(&ps[0].engine, &report).await;
+        let second = r.report(1, &item, &[], at + 2).await;
+        assert_eq!(r.state(&second, later).await, ReportState::Removed);
+        let a = act(&r.group, &r.head, at + 3);
+        let (by, says) = match by_moderator {
+            true => (&ps[0], moderator_keep(&ps[0].pen, &a, &first.0)),
+            false => (&ps[1], moderation_ballot(&ps[1].pen, &a, &first.0, "for")),
+        };
+        let decided = r.put(by, &says.unwrap()).await;
+        let want = r.state(&second, later).await;
+        assert_ne!(want, ReportState::Removed);
+        let back = Retraction {
+            target_statement: &report,
+            head: &r.head.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 4,
+        };
+        r.put(&ps[2], &content_withdraw(&ps[2].pen, &back).unwrap())
+            .await;
+        assert_eq!(r.state(&second, later).await, want, "{by_moderator}");
+        let shown = page(&ps[0], &r.gid, &item, &ps[1], later).await;
+        if by_moderator {
+            assert_eq!((want, shown), (ReportState::Keep, PageItem::Shown));
+            assert!(r.names(&item).await.contains(&decided));
+        } else {
+            let opens = matches!(&shown, PageItem::Held { classes, .. } if !classes.is_empty());
+            assert!(want == ReportState::Gated && opens, "{want:?}, {shown:?}");
+        }
+        // Nobody voted on the second itself: at its close it leaves the list. The first stays
+        // on it for its ballot, which nobody has counted.
+        let dir = ps[0].engine.federation_directory();
+        let open = open_reports(dir.as_ref(), &r.gid, later).await;
+        let open = open.expect("read").open;
+        let open: Vec<_> = open.iter().map(|o| (o.report, o.ballots)).collect();
+        let counting = if by_moderator {
+            vec![]
+        } else {
+            vec![(first, 1)]
+        };
+        assert_eq!(open, counting);
+    }
+}
+
+/// v63.9.0 (CC 4.5.13: an act counts after its signer's seat has ended where "the end has"
+/// it "in its past") - the members take the duty from a moderator, or remove them, or they
+/// leave the room. A keep of theirs that the row names stands. One it does not name keeps the
+/// item in plain view no longer, and the item is not removed for it: nobody can tell from the
+/// rows that it was not made before. The same of a withhold. One made after the end, which
+/// names it, is nothing. And a new report names what fell, and is a new matter.
+async fn a_keep_outlives_its_moderator_body(dsn: &str) {
+    for keeps in [true, false] {
+        what_outlives_its_moderator(dsn, keeps).await;
+    }
+}
+
+async fn what_outlives_its_moderator(dsn: &str, keeps: bool) {
+    use ciris_persist::ask::elections::{acts_of_holder, duty_seat_end, DutySeat};
+    use ciris_persist::ask::produce::{resign, ResignRefs, VoiceEntries};
+    for (how, named) in [
+        ("recall", true),
+        ("recall", false),
+        ("removal", true),
+        ("removal", false),
+        ("resignation", false),
+    ] {
+        let ps = people(dsn, 4).await;
+        let r = Reported::new(&ps).await;
+        let (me, now) = (&ps[0].pen, now_ms());
+        let at = u64::try_from(now).unwrap();
+        let later = now + 3 * DAY_MS;
+        let item = r.message(at).await;
+        let report = r.report(2, &item, &[], at + 1).await;
+        let kept = match keeps {
+            true => moderator_keep(me, &act(&r.group, &r.head, at + 2), &report.0).unwrap(),
+            false => r.flag(&ps[0], &item, &[], "infohazard", at + 2),
+        };
+        let kept = r.put(&ps[0], &kept).await;
+        let engine = &ps[0].engine;
+        let dir = engine.federation_directory();
+        let did = acts_of_holder(dir.as_ref(), &r.gid, &me.iss).await;
+        let did = did.expect("read");
+        assert_eq!(did, [kept]);
+        let ids: Vec<[u8; 32]> = did.iter().map(|r| r.0).collect();
+        let heads = [r.head];
+        let end = match how {
+            "recall" => duty_seat_end(
+                &ps[1].pen,
+                &DutySeat {
+                    group: &r.group,
+                    holder: &me.iss,
+                    duty: "moderate",
+                    heads: &heads,
+                    voice: RoomVoice::Public,
+                    voice_entries: VoiceEntries::NoneCited,
+                    stands: if named { &did } else { &[] },
+                    asserted_at_ms: at + 3,
+                },
+            ),
+            "removal" => counted_removal(
+                &ps[1].pen,
+                &Change {
+                    voice_entries: match named {
+                        true => VoiceEntries::Cite(&ids),
+                        false => VoiceEntries::NoneCited,
+                    },
+                    kind: GroupKind::Community,
+                    group: &r.group,
+                    member: &me.iss,
+                    head: &r.head.0,
+                    further_heads: &[],
+                    effective_at_ms: at + 3,
+                    asserted_at_ms: at + 3,
+                    voice: RoomVoice::Public,
+                },
+                at + 3,
+                &[],
+                None,
+            ),
+            _ => resign(
+                me,
+                GroupKind::Community,
+                &r.group,
+                &ResignRefs::PublicRoom {
+                    head: &r.head.0,
+                    voice: &RowId::of_statement(&ps[0].record).unwrap().0,
+                    voice_cites: &[],
+                    trusted_through: &[],
+                },
+                None,
+                at + 3,
+            ),
+        };
+        let theirs = how == "resignation";
+        let by = if theirs { &ps[0] } else { &ps[1] };
+        let end = sign(by, &end.expect("a draft")).await;
+        let ended = put(engine, &end).await;
+        if !theirs {
+            for p in &ps[2..] {
+                put(
+                    engine,
+                    &sign(p, &further_voice(&end, &p.pen).unwrap()).await,
+                )
+                .await;
+            }
+        }
+        let holders = ciris_persist::ask::in_force::duty_holders(dir.as_ref(), &r.group).await;
+        let left = holders.expect("read").remove("moderate");
+        let left = left.unwrap_or_default();
+        assert!(!left.contains(&me.iss), "{how}: the duty has ended");
+        let what = format!("{how}, named: {named}, a keep: {keeps}");
+        let shown = page(&ps[0], &r.gid, &item, &ps[2], later).await;
+        if named && keeps {
+            assert_eq!(r.state(&report, later).await, ReportState::Keep, "{what}");
+            assert_eq!(shown, PageItem::Shown, "{what}");
+        } else {
+            assert_eq!(r.state(&report, later).await, ReportState::Gated, "{what}");
+            let opens = matches!(&shown, PageItem::Held { classes, .. } if !classes.is_empty());
+            assert!(opens, "{what}: a consent opens it: {shown:?}");
+        }
+        let names = r.names(&item).await;
+        assert!(!keeps || names.contains(&kept), "{what}: {names:?}");
+        assert!(keeps || names.contains(&ended), "{what}: {names:?}");
+        // Signed, as every row, over the room's newest head.
+        let newest = ciris_persist::ask::seats::roster_heads(dir.as_ref(), &r.gid).await;
+        let newest = Reported {
+            ps: &ps,
+            gid: r.gid,
+            group: r.group.clone(),
+            head: newest.expect("the heads").heads[0],
+        };
+        let anew = newest.report(3, &item, &names, at + 7).await;
+        let open = open_reports(dir.as_ref(), &r.gid, now).await.expect("read");
+        let open: Vec<RowId> = open.open.iter().map(|o| o.report).collect();
+        assert!(open.contains(&anew), "{what}: the members are asked");
+        assert_eq!(r.state(&anew, later).await, ReportState::Removed, "{what}");
+        let first = if named && keeps {
+            ReportState::Keep
+        } else {
+            ReportState::Gated
+        };
+        assert_eq!(r.state(&report, later).await, first, "{what}");
+        // They keep another item, over the head at which they still had the duty.
+        let item = r.message(at + 4).await;
+        let report = r.report(2, &item, &[], at + 5).await;
+        let after = act_or_gap(&r.group, &ended, &r.head, at + 6);
+        let kept = moderator_keep(me, &after, &report.0).unwrap();
+        r.put(&ps[0], &kept).await;
+        assert_eq!(
+            r.state(&report, later).await,
+            ReportState::Removed,
+            "{what}: made after the end"
+        );
+    }
+}
+
+/// v63.9.0 - a moderator lays the duty down, is given it again and keeps an item then. When
+/// they leave the room, the first of the two ends says nothing of that keep, and the second is
+/// read as for anybody else: the item is gated.
+async fn a_moderator_seated_twice_body(dsn: &str) {
+    use ciris_persist::ask::elections::{lay_down, LayDown};
+    use ciris_persist::ask::produce::{
+        duty_conferral, resign, DutyConferral, ResignRefs, VoiceEntries,
+    };
+    let ps = people(dsn, 4).await;
+    let (group, head) = room_n(&ps, &[0, 1]).await;
+    let mut r = Reported {
+        ps: &ps,
+        gid: group_id32(&group).expect("group id"),
+        group,
+        head,
+    };
+    let (me, store, now) = (&ps[0].pen, &ps[0].engine, now_ms());
+    let at = u64::try_from(now).unwrap() - 1_000;
+    let later = now + 3 * DAY_MS;
+    let dir = store.federation_directory();
+    let founding = dir.edition2_voices(&r.head).await.expect("held");
+    let down = LayDown {
+        group: &r.group,
+        seated_by: &founding[0],
+        duty: "moderate",
+        heads: &[r.head],
+        stands: &[],
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
+    };
+    let down = r.put(&ps[0], &lay_down(me, &down).unwrap()).await;
+    let given = DutyConferral {
+        delegate: &me.iss,
+        duty: "moderate",
+        valid_until_ms: None,
+        room: &r.group,
+        head: &r.head.0,
+        asserted_at_ms: at + 1,
+        voice_entries: VoiceEntries::Cite(&[down.0]),
+    };
+    let given = sign(&ps[1], &duty_conferral(&ps[1].pen, &given).unwrap()).await;
+    let again = put(store, &given).await;
+    r.put(&ps[0], &further_voice(&given, me).unwrap()).await;
+    let heads = ciris_persist::ask::seats::roster_heads(dir.as_ref(), &r.gid).await;
+    assert_eq!(heads.expect("the heads").heads, [again]);
+    let founded = r.head;
+    r.head = again;
+
+    let item = r.message(at + 2).await;
+    let report = r.report(2, &item, &[], at + 3).await;
+    let kept = moderator_keep(me, &act(&r.group, &r.head, at + 4), &report.0);
+    r.put(&ps[0], &kept.unwrap()).await;
+    assert_eq!(r.state(&report, later).await, ReportState::Keep);
+    let bye = resign(
+        me,
+        GroupKind::Community,
+        &r.group,
+        &ResignRefs::PublicRoom {
+            head: &founded.0,
+            voice: &RowId::of_statement(&ps[0].record).unwrap().0,
+            voice_cites: &[],
+            trusted_through: &[],
+        },
+        None,
+        at + 5,
+    );
+    r.put(&ps[0], &bye.unwrap()).await;
+    assert_eq!(r.state(&report, later).await, ReportState::Gated);
+}
+
+/// v63.9.0 - somebody reports an item, votes on their own report and takes it back. The vote
+/// is on record: the members are still asked, and their count settles it. Else it would answer
+/// every later report of the item, and nobody could ever count it.
+async fn a_vote_on_a_report_taken_back_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let dir = ps[0].engine.federation_directory();
+    let dir = dir.as_ref();
+    let now = now_ms();
+    let at = u64::try_from(now - 2 * DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let report = sign(&ps[2], &r.flag(&ps[2], &item, &[], "reported", at + 1)).await;
+    let id = put(&ps[0].engine, &report).await;
+    let votes = async |p: usize, says: &str| {
+        let a = act(&r.group, &r.head, at + 2);
+        let b = moderation_ballot(&ps[p].pen, &a, &id.0, says);
+        r.put(&ps[p], &b.unwrap()).await
+    };
+    votes(2, "for").await;
+    let back = Retraction {
+        target_statement: &report,
+        head: &r.head.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 3,
+    };
+    r.put(&ps[2], &content_withdraw(&ps[2].pen, &back).unwrap())
+        .await;
+    let listed = async || {
+        let open = open_reports(dir, &r.gid, later).await.expect("read");
+        open.open
+            .iter()
+            .map(|o| (o.report, o.ballots))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, [(id, 1)]);
+    for p in [1, 3] {
+        votes(p, "against").await;
+    }
+    let begun = i64::try_from(at).unwrap() + 4;
+    for t in [begun, begun + 2 * DAY_MS] {
+        let step = members_window_step(dir, &r.gid, &id, &ps[1].pen, t).await;
+        let (WindowStep::Hold(d) | WindowStep::Land(d)) = step.expect("a step") else {
+            panic!("held, then landed");
+        };
+        r.put(&ps[1], &d).await;
+    }
+    assert!(listed().await.is_empty(), "it is counted");
+    assert_eq!(r.state(&id, later).await, ReportState::Gated);
+    let anew = r.report(1, &item, &r.names(&item).await, at + 5).await;
+    assert_eq!(r.state(&anew, later).await, ReportState::Removed);
+}
+
+/// `p` puts a phone on their list: a key that signs as `p`.
+async fn a_phone_of(p: &Person, store: &Engine, dsn: &str, at: u64) -> Person {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let mut phone = person(dsn).await;
+    let rec = key_record(&KeyRecord {
+        key: &phone.key,
+        identity_types: &["user"],
+        asserted_at_ms: at,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    });
+    put(store, &sign(&phone, &rec.unwrap()).await).await;
+    let add = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &phone.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &RowId::of_statement(&p.record).unwrap().0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    );
+    let add = sign(p, &add.unwrap()).await;
+    put(store, &add).await;
+    let yes = further_voice(&add, &phone.pen).unwrap();
+    put(store, &sign(&phone, &yes).await).await;
+    phone.pen.iss = p.pen.iss.clone();
+    phone
+}
+
+/// v63.9.0 (CC 2.7.5: who counts is read at the row) - a member votes and another reports from
+/// a phone, and a moderator keeps an item from one. Each phone is off its person's list
+/// afterwards. The vote, the report and the keep are theirs all the same.
+async fn what_a_phone_signed_body(dsn: &str) {
+    use ciris_persist::ask::elections::{acts_of_holder, lay_down, LayDown};
+    use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let store = &ps[0].engine;
+    let dir = store.federation_directory();
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 1_000;
+    let later = now + 3 * DAY_MS;
+    let of_a = a_phone_of(&ps[0], store, dsn, at).await;
+    let of_b = a_phone_of(&ps[1], store, dsn, at).await;
+    let mut items = Vec::new();
+    for i in 1..=3 {
+        items.push(r.message(at + i).await);
+    }
+    let voted_on = r.report(2, &items[0], &[], at + 10).await;
+    let a = act(&r.group, &r.head, at + 11);
+    let vote = moderation_ballot(&of_b.pen, &a, &voted_on.0, "for").unwrap();
+    let vote = r.put(&of_b, &vote).await;
+    let theirs = r.flag(&of_b, &items[1], &[], "reported", at + 12);
+    let theirs = r.put(&of_b, &theirs).await;
+    let kept_on = r.report(2, &items[2], &[], at + 13).await;
+    let kept = moderator_keep(&of_a.pen, &a, &kept_on.0).unwrap();
+    let kept = r.put(&of_a, &kept).await;
+
+    let reads = async |when: &str| {
+        for (report, want) in [
+            (voted_on, ReportState::Gated),
+            (theirs, ReportState::Removed),
+            (kept_on, ReportState::Keep),
+        ] {
+            assert_eq!(r.state(&report, later).await, want, "{when}");
+        }
+        let gone = page(&ps[0], &r.gid, &items[1], &ps[2], later).await;
+        assert!(
+            matches!(&gone, PageItem::Held { classes, .. } if classes.is_empty()),
+            "{when}: the page says what the report says: {gone:?}"
+        );
+        let open = open_reports(dir.as_ref(), &r.gid, now).await.expect("read");
+        let open: BTreeSet<RowId> = open.open.iter().map(|o| o.report).collect();
+        assert_eq!(open, BTreeSet::from([voted_on, theirs]), "{when}");
+        let did = acts_of_holder(dir.as_ref(), &r.gid, &ps[0].pen.iss).await;
+        assert_eq!(did.expect("read"), [kept], "{when}");
+    };
+    reads("the phones are on their lists").await;
+    for (phone, did) in [(&of_a, vec![kept]), (&of_b, vec![vote, theirs])] {
+        let key = ciris_verify_core::edition2::identity_ref(&phone.pen.kid);
+        let did: Vec<[u8; 32]> = did.iter().map(|r| r.0).collect();
+        let end = KeyRevocation {
+            revoked_key: &key,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Federation,
+            cites: &did,
+            trusted_through: &[],
+            asserted_at_ms: at + 20,
+        };
+        r.put(phone, &revoke_key(&phone.pen, &end).unwrap()).await;
+    }
+    let seated = ciris_persist::ask::seats::person_keys(dir.as_ref(), &ps[1].pen.iss).await;
+    assert_eq!(
+        seated.expect("read"),
+        BTreeSet::from([ps[1].pen.iss.clone()])
+    );
+    reads("the phones are off").await;
+    let founding = dir.edition2_voices(&r.head).await.expect("held");
+    let did = acts_of_holder(dir.as_ref(), &r.gid, &ps[0].pen.iss).await;
+    let down = LayDown {
+        group: &r.group,
+        seated_by: &founding[0],
+        duty: "moderate",
+        heads: &[r.head],
+        stands: &did.expect("read"),
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 30,
+    };
+    r.put(&ps[0], &lay_down(&ps[0].pen, &down).unwrap()).await;
+    assert_eq!(r.state(&kept_on, later).await, ReportState::Keep);
+}
+
+/// v63.9.0 (REPORTS.md, R7) - rows about a report that name one nobody has. The reporter's
+/// withdrawal stops no page: they do not stand by the report, whatever that row names. A keep
+/// by somebody who was taken in and made a moderator after the report was made is waited for:
+/// the item is not removed on a reading that missed it.
+async fn an_answer_with_a_gap_body(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, duty_conferral, propose_member, DutyConferral,
+        Proposal, VoiceEntries,
+    };
+    let ps = people(dsn, 5).await;
+    let r = Reported::new(&ps[..4]).await;
+    let (store, new) = (&ps[0].engine, &ps[4]);
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 1_000;
+    let later = now + 3 * DAY_MS;
+    let nobodys = RowId(fresh());
+
+    let item = r.message(at).await;
+    let report = sign(&ps[2], &r.flag(&ps[2], &item, &[], "reported", at + 1)).await;
+    let id = put(store, &report).await;
+    let back = Retraction {
+        target_statement: &report,
+        head: &nobodys.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 2,
+    };
+    r.put(&ps[2], &content_withdraw(&ps[2].pen, &back).unwrap())
+        .await;
+    for t in [now, later] {
+        assert_eq!(r.state(&id, t).await, ReportState::Open);
+        assert_eq!(
+            page(&ps[0], &r.gid, &item, &ps[1], t).await,
+            PageItem::Shown
+        );
+    }
+
+    let item = r.message(at + 3).await;
+    let report = r.report(2, &item, &[], at + 4).await;
+    let kind = GroupKind::Community;
+    let voice = RoomVoice::Public;
+    let ask = propose_member(
+        &ps[0].pen,
+        &new.pen.iss,
+        &Proposal {
+            kind,
+            group: &r.group,
+            head: &r.head.0,
+            role: None,
+            asserted_at_ms: at + 5,
+            expires_at_ms: at + 900_000,
+            voice,
+            voice_entries: VoiceEntries::NoneCited,
+        },
+    );
+    let ask = r.put(&ps[0], &ask.unwrap()).await;
+    let yes = accept_invitation(&new.pen, kind, &r.group, &ask.0, None, &voice, at + 6);
+    let yes = r.put(new, &yes.unwrap()).await;
+    let change = Change {
+        kind,
+        group: &r.group,
+        member: &new.pen.iss,
+        head: &r.head.0,
+        further_heads: &[],
+        effective_at_ms: at + 7,
+        asserted_at_ms: at + 7,
+        voice,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let wid = counted_widening(&ps[0].pen, &change, &yes.0, None, at + 7).unwrap();
+    let wid = sign(&ps[0], &wid).await;
+    let seated = put(store, &wid).await;
+    for p in [1, 2] {
+        let v = further_voice(&wid, &ps[p].pen).unwrap();
+        r.put(&ps[p], &v).await;
+    }
+    let given = DutyConferral {
+        delegate: &new.pen.iss,
+        duty: "moderate",
+        valid_until_ms: None,
+        room: &r.group,
+        head: &seated.0,
+        asserted_at_ms: at + 8,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let given = sign(&ps[0], &duty_conferral(&ps[0].pen, &given).unwrap()).await;
+    put(store, &given).await;
+    r.put(new, &further_voice(&given, &new.pen).unwrap()).await;
+    let dir = store.federation_directory();
+    let holders = ciris_persist::ask::in_force::duty_holders(dir.as_ref(), &r.group).await;
+    let holders = holders
+        .expect("read")
+        .remove("moderate")
+        .unwrap_or_default();
+    assert!(holders.contains(&new.pen.iss), "{holders:?}");
+
+    assert_eq!(r.state(&report, later).await, ReportState::Removed);
+    let kept = moderator_keep(&new.pen, &act(&r.group, &nobodys, at + 9), &report.0);
+    r.put(new, &kept.unwrap()).await;
+    let state = report_state(dir.as_ref(), &r.gid, &report, None, later).await;
+    let waits = matches!(&state, Err(AskError::Waiting { lacks, .. }) if lacks.contains(&nobodys));
+    assert!(waits, "{state:?}");
+}
+
+/// v63.9.0 (CC 4.5.13, R10) - two moderators keep the item on one report, one after the
+/// other. A report that comes after the first of them alone is answered by the second.
+async fn two_keeps_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let (group, head) = room_n(&ps, &[0, 1]).await;
+    let r = Reported {
+        ps: &ps,
+        gid: group_id32(&group).expect("group id"),
+        group,
+        head,
+    };
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let first = r.report(2, &item, &[], at + 1).await;
+    let mut kept = Vec::new();
+    for p in [0, 1] {
+        let k = moderator_keep(&ps[p].pen, &act(&r.group, &r.head, at + 2), &first.0);
+        kept.push(r.put(&ps[p], &k.unwrap()).await);
+    }
+    for (i, one) in kept.iter().enumerate() {
+        let after_one = r.report(2, &item, &[*one], at + 3 + i as u64).await;
+        assert_eq!(r.state(&after_one, later).await, ReportState::Keep);
+    }
+    let after_both = r.report(2, &item, &kept, at + 5).await;
+    assert_eq!(r.state(&after_both, now).await, ReportState::Open);
+    assert_eq!(r.state(&after_both, later).await, ReportState::Removed);
+}
+
+/// v63.9.0 (REPORTS.md, R7) - a moderator's withhold names a roster change this node does
+/// not hold yet. The node cannot say what the item is, so it neither shows it nor removes
+/// it on a report. The same row by a member without the duty changes nothing.
+async fn a_withhold_over_a_head_not_held_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let later = now + 3 * DAY_MS;
+    let item = r.message(at).await;
+    let report = r.report(2, &item, &[], at + 1).await;
+    let newer = RowId(fresh());
+    let withhold = |by: &Person| {
+        let f = Flag {
+            after: &[],
+            item: &item.0,
+            author: &ps[3].pen.iss,
+            class: "infohazard",
+        };
+        content_class_flag(&by.pen, &act(&r.group, &newer, at + 2), &f).unwrap()
+    };
+    r.put(&ps[1], &withhold(&ps[1])).await;
+    assert_eq!(
+        page(&ps[0], &r.gid, &item, &ps[1], now).await,
+        PageItem::Shown
+    );
+    assert_eq!(r.state(&report, later).await, ReportState::Removed);
+    r.put(&ps[0], &withhold(&ps[0])).await;
+    let got = page(&ps[0], &r.gid, &item, &ps[1], later).await;
+    let rows = vec![newer];
+    assert_eq!(got, PageItem::Undecided { rows: rows.clone() });
+    let dir = ps[0].engine.federation_directory();
+    let state = report_state(dir.as_ref(), &r.gid, &report, None, later).await;
+    assert!(
+        matches!(&state, Err(AskError::Waiting { lacks, .. }) if *lacks == rows),
+        "{state:?}"
+    );
+}
+
+/// v63.9.0 (REPORTS.md, R5) - a moderator takes a withhold back, and two members object to
+/// it after that, naming the withdrawal. There is nothing left to lift: the item is plain.
+async fn objected_to_after_it_was_taken_back_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let item = r.message(at).await;
+    let withhold = sign(&ps[0], &r.flag(&ps[0], &item, &[], "infohazard", at + 1)).await;
+    let w = put(&ps[0].engine, &withhold).await;
+    let back = Retraction {
+        target_statement: &withhold,
+        head: &r.head.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 2,
+    };
+    let back = r
+        .put(&ps[0], &content_withdraw(&ps[0].pen, &back).unwrap())
+        .await;
+    for p in [1, 2] {
+        // An objection names its act alone; the voice is where these name the withdrawal.
+        let over = act_or_gap(&r.group, &back, &r.head, at + 3);
+        let no = objection_raised(&ps[p].pen, &over, &w.0, None).unwrap();
+        r.put(&ps[p], &no).await;
+    }
+    let dir = ps[0].engine.federation_directory();
+    let s = act_standing(dir.as_ref(), &r.gid, &w, now)
+        .await
+        .expect("read");
+    assert_eq!(s.standing, Standing::Stands);
+    assert!(s.objections.len() == 2 && s.objections.iter().all(|o| !o.counts));
+    assert_eq!(
+        page(&ps[0], &r.gid, &item, &ps[1], now).await,
+        PageItem::Shown
+    );
+}
+
+on_both!(
+    sqlite_an_outsider_keeps_hides_and_removes_nothing,
+    postgres_an_outsider_keeps_hides_and_removes_nothing,
+    outsiders_body
+);
+on_both!(
+    sqlite_a_report_taken_back_removes_nothing,
+    postgres_a_report_taken_back_removes_nothing,
+    a_report_taken_back_body
+);
+
+on_both!(
+    sqlite_what_was_decided_outlives_the_report,
+    postgres_what_was_decided_outlives_the_report,
+    what_was_decided_outlives_the_report_body
+);
+
+on_both!(
+    sqlite_a_keep_outlives_its_moderator,
+    postgres_a_keep_outlives_its_moderator,
+    a_keep_outlives_its_moderator_body
+);
+
+on_both!(
+    sqlite_a_moderator_seated_twice,
+    postgres_a_moderator_seated_twice,
+    a_moderator_seated_twice_body
+);
+
+on_both!(
+    sqlite_a_vote_on_a_report_taken_back,
+    postgres_a_vote_on_a_report_taken_back,
+    a_vote_on_a_report_taken_back_body
+);
+
+on_both!(
+    sqlite_what_a_phone_signed_is_its_persons,
+    postgres_what_a_phone_signed_is_its_persons,
+    what_a_phone_signed_body
+);
+
+on_both!(
+    sqlite_an_answer_with_a_gap,
+    postgres_an_answer_with_a_gap,
+    an_answer_with_a_gap_body
+);
+on_both!(
+    sqlite_each_keep_answers_the_reports_that_do_not_come_after_it,
+    postgres_each_keep_answers_the_reports_that_do_not_come_after_it,
+    two_keeps_body
+);
+on_both!(
+    sqlite_a_moderators_withhold_over_a_head_not_held_is_waited_for,
+    postgres_a_moderators_withhold_over_a_head_not_held_is_waited_for,
+    a_withhold_over_a_head_not_held_body
+);
+on_both!(
+    sqlite_an_objection_after_the_withdrawal_lifts_nothing,
+    postgres_an_objection_after_the_withdrawal_lifts_nothing,
+    objected_to_after_it_was_taken_back_body
+);
+on_both!(
+    sqlite_several_reports_of_one_item_are_one_question,
+    postgres_several_reports_of_one_item_are_one_question,
+    several_reports_body
+);
+on_both!(
+    sqlite_a_moderators_keep_outlives_the_seat,
+    postgres_a_moderators_keep_outlives_the_seat,
+    moderators_keep_body
+);
+on_both!(
+    sqlite_a_lifted_item_is_never_plain_again,
+    postgres_a_lifted_item_is_never_plain_again,
+    lifted_then_taken_back_body
 );
 
 /// v63.7.0 (CC 3.1.9.2; CIRISPersist#1369) - person 0 holds `slash`. While its

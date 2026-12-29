@@ -1368,10 +1368,25 @@ where
             }
         }
     }
+    // What of it could not be read: a voice whose key list waits on a row receives in no
+    // room until it is held, and the node goes on receiving in every other one.
+    let mut unread: BTreeSet<RowId> = BTreeSet::new();
     for g in &rooms {
         for (voice, _) in in_room_bindings(dir, peer, g).await? {
-            keys.extend(crate::ask::seats::person_keys(dir, &voice).await?);
-            keys.insert(voice);
+            match crate::ask::seats::person_keys(dir, &voice).await {
+                Ok(live) => {
+                    keys.extend(live);
+                    keys.insert(voice);
+                }
+                Err(crate::ask::seats::AskError::Waiting {
+                    lacks,
+                    not_presentable,
+                }) => {
+                    unread.extend(lacks);
+                    unread.extend(not_presentable.into_iter().map(|(i, _)| i));
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
     }
     let owner = match live_owner_read(dir, peer).await? {
@@ -1380,17 +1395,18 @@ where
             return Ok(PeerStanding {
                 keys,
                 self_nodes: BTreeSet::new(),
-                lacks: BTreeSet::new(),
+                lacks: unread,
                 off_its_own_list,
             })
         }
         OwnerRead::Waiting(lacks) => {
+            unread.extend(lacks);
             return Ok(PeerStanding {
                 keys,
                 self_nodes: BTreeSet::new(),
-                lacks: lacks.into_iter().collect(),
+                lacks: unread,
                 off_its_own_list,
-            })
+            });
         }
     };
     let person = person_of_owner(dir, &owner).await?;
@@ -1398,11 +1414,12 @@ where
     keys.insert(owner);
     keys.insert(person.clone());
     let (owned, lacks) = owned_nodes_waiting(dir, &person).await?;
+    unread.extend(lacks);
     let self_nodes = owned.into_iter().map(|n| n.node).collect();
     Ok(PeerStanding {
         keys,
         self_nodes,
-        lacks,
+        lacks: unread,
         off_its_own_list,
     })
 }

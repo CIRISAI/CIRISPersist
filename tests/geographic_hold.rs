@@ -219,13 +219,14 @@ async fn scenario(
             proofs.push(row_of(&st));
         }
     }
+    let holder = [a.pen.iss.as_str()];
     let room = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "geo",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: at,
             nonce: &nonce,

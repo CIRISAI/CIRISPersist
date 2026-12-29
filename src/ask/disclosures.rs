@@ -514,7 +514,9 @@ where
 /// own at-rest key. Nothing here leaves the node; what a PEER is given is
 /// [`fetch`] / [`statement_for_peer`], which ask the audience. v63.9.0: of the
 /// words, both go by the row's own ([`crate::ask::blobs::own_content`]), so a row
-/// that merely states the digest of somebody else's is not shown with them.
+/// that merely states the digest of somebody else's is not shown with them. Nor is a
+/// small file that is taken down here shown with its bytes (CC 4.5.3): they are in the
+/// row, and are left out of it.
 ///
 /// A member whose disclosure this node does not hold, or whose tombstone
 /// stands, stays blind (its digest only): the caller reads it as absent.
@@ -532,6 +534,18 @@ where
     };
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
+    };
+    let in_row = payload.get_text("body").and_then(|b| b.get_text("bytes"));
+    let bare;
+    let payload = if in_row.is_some()
+        && crate::ask::takedown::withheld_row(dir, row)
+            .await?
+            .is_some()
+    {
+        bare = crate::ask::takedown::without_bytes(payload);
+        &bare
+    } else {
+        payload
     };
     if !erasable::is_erasable(payload) {
         return Ok(Some(payload.clone()));

@@ -281,7 +281,8 @@ pub fn settles_at(e: &PurgeExecution) -> chrono::DateTime<chrono::Utc> {
 /// immediate-removal basis is then finalized now (the content destroyed on
 /// receipt); a counter-notice basis waits for [`finalize`] after its window;
 /// the age-gate basis records nothing. Idempotent on the notice: a held
-/// execution is resumed, never re-asked.
+/// execution is never re-asked, and one that was to destroy on receipt and was
+/// stopped before it did does so now.
 ///
 /// # Errors
 /// [`token::UNAUTHORISED`] (the crate does not read it in force, the basis is
@@ -328,6 +329,9 @@ where
     // A recorded execution resumes: the crate was asked when it was written.
     if let Some(e) = dir.purge_execution(&notice_id).await? {
         report.settles_at = Some(settles_at(&e));
+        if is_unfinished(&e) {
+            destroy_now(dir, notice, now, &mut report).await?;
+        }
         return Ok(report);
     }
     let reading = seats::takedown_reading(dir, notice)
@@ -397,17 +401,40 @@ where
     let held = dir.purge_execution(&notice_id).await?;
     report.settles_at = held.as_ref().map(settles_at);
     if disposition == TakedownDisposition::DestroyOnReceipt {
-        // The withhold stands at once; only the delete waits on a full reading.
-        match finalize(dir, notice, now).await {
-            Ok(done) => {
-                report.bytes_destroyed = done.destroyed();
-                report.kept_for = done.kept_for;
-            }
-            Err(Error::PurgeRefused { .. }) => {}
-            Err(e) => return Err(e),
-        }
+        destroy_now(dir, notice, now, &mut report).await?;
     }
     Ok(report)
+}
+
+/// The delete of a takedown that destroys on receipt, told in `report`. The withhold
+/// stands at once; only the delete waits on a full reading.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn destroy_now<D>(
+    dir: &D,
+    notice: &RowId,
+    now: chrono::DateTime<chrono::Utc>,
+    report: &mut TakedownReport,
+) -> Result<(), Error>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    match finalize(dir, notice, now).await {
+        Ok(done) => {
+            report.bytes_destroyed = done.destroyed();
+            report.kept_for = done.kept_for;
+            Ok(())
+        }
+        Err(Error::PurgeRefused { .. }) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// v63.9.0 — a recorded execution that was to destroy on receipt and has not: the node
+/// stopped between the mark and the delete, or the act could not be read whole then.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn is_unfinished(e: &PurgeExecution) -> bool {
+    e.finalized_at.is_none()
+        && basis_disposition(&e.legal_basis) == Some(TakedownDisposition::DestroyOnReceipt)
 }
 
 /// The held row `row` as presented, or the stub of one a takedown dropped.
@@ -594,7 +621,9 @@ where
     };
     let reach = room_of(r.payload.as_ref()).map_or(Reach::Everywhere, Reach::Room);
     // A members' action names its proposal: its own state decides whether
-    // the withhold stands. A report the members kept, or gated, is shown.
+    // the withhold stands. A report the members kept, or gated, is shown; so is one that
+    // reads as open: its window closed before this mark was written, so something answered
+    // it since (a moderator took a withhold back, its reporter took it back).
     let lifted = if r.family == family_id(P_TAKEDOWN) {
         matches!(
             seats::takedown_reading(dir, &id).await,
@@ -606,7 +635,7 @@ where
     } else {
         matches!(
             members_report_state(dir, &id, crate::host::clock::now()).await,
-            Ok(ReportState::Keep | ReportState::Gated)
+            Ok(ReportState::Keep | ReportState::Gated | ReportState::Open)
         )
     };
     Ok(mark(!lifted, reach))
@@ -959,8 +988,9 @@ where
 
 /// **`purge_withheld`**: the act that withholds the bytes `sha256` on this
 /// node now, or `None`. Bytes that a held row still gives (one of another room)
-/// are not withheld, and the cut of a withdrawal withholds none (it binds the row
-/// withdrawn, [`withheld_from`]). Read on every ask, never stored.
+/// are not withheld; one that was withdrawn gives none. The cut of a withdrawal
+/// withholds none (it binds the row withdrawn, [`withheld_from`]). Read on every ask,
+/// never stored.
 ///
 /// # Errors
 /// Directory reads.
@@ -980,7 +1010,10 @@ where
         .await
         .map_err(plane_err)?
     {
-        if covering(dir, &r.id, r.payload.as_ref()).await?.is_empty() {
+        let withdrawn = crate::ask::disclosures::admitted_withdrawal(dir, &r.id);
+        if covering(dir, &r.id, r.payload.as_ref()).await?.is_empty()
+            && withdrawn.await.map_err(words_err)?.is_none()
+        {
             return Ok(None);
         }
     }
@@ -1152,7 +1185,7 @@ pub struct TakedownFinalized {
     /// deleted, and the bytes serve again.
     pub voided: bool,
     /// v63.9.0 (CC 4.5.3) — the rows of OTHER rooms (row ids, hex) for which this
-    /// node still keeps the bytes the act names. Under an immediate-removal basis
+    /// node still keeps bytes the act takes down. Under an immediate-removal basis
     /// the host SHOULD tell the node's owner: those bytes go by that room's own duty
     /// holder, or by the root's purge.
     #[serde(default)]
@@ -1201,7 +1234,7 @@ where
             .map_err(plane_err)?;
         let stream = crate::ask::chunks::cut_stream(dir, &row.id, by)
             .await
-            .map_err(|e| Error::Backend(format!("takedown: a chunked file: {e}")))?;
+            .map_err(stream_err)?;
         out.blobs_evicted += u64::from(blob) + stream;
     }
     Ok(())
@@ -1244,7 +1277,8 @@ struct RowStub {
     payload: String,
 }
 
-fn without_bytes(v: &Value) -> Value {
+/// The payload `v` less the bytes a small file has in it.
+pub(crate) fn without_bytes(v: &Value) -> Value {
     let Value::Map(m) = v else { return v.clone() };
     Value::Map(
         m.iter()
@@ -1567,35 +1601,61 @@ where
     let through: BTreeSet<RowId> = marks.iter().filter_map(through_of).collect();
     first.retain(|r| through.contains(&r.id) || !seats::committed_digests(r).is_disjoint(&named));
     let room = act.as_ref().and_then(|r| room_of(r.payload.as_ref()));
-    let going = rows_that_go(dir, room.as_ref(), first, &named).await?;
+    let mut going = rows_that_go(dir, room.as_ref(), first, &named).await?;
+    // A row no takedown reaches keeps what it has, against the others' cut too.
+    going.retain(|r| reaches(r, notice, &e.executed_by));
     let ids: BTreeSet<RowId> = going.iter().map(|r| r.id).collect();
     let by = crate::ask::blobs::Cutting {
         node: &e.executed_by,
         going: &ids,
     };
+    // Where their content is kept, asked while they are held to say it.
+    let mut had = named.clone();
     for row in &going {
-        if !reaches(row, notice, &e.executed_by) {
-            continue;
-        }
+        had.extend(addresses_of(dir, row).await?);
+    }
+    for row in &going {
         // The words first, while the row is held to name them.
         cut_content(dir, row, &by, &mut out).await?;
-        if let Some(sha) = small_file_digest(dir, &row.id).await? {
-            if every.contains(&sha) {
-                out.rows_dropped += drop_small_file(dir, &row.id, &sha, &notice_id).await?;
+        if small_file_digest(dir, &row.id).await?.is_some() {
+            // It goes by whichever of its digests the act marked.
+            if let Some(sha) = seats::committed_digests(row).intersection(&every).next() {
+                out.rows_dropped += drop_small_file(dir, &row.id, sha, &notice_id).await?;
             }
         }
     }
-    for sha in &named {
-        if !dir.has_blob(sha).await.map_err(blob_err)? {
-            continue;
+    let mut kept: BTreeSet<RowId> = BTreeSet::new();
+    for sha in &had {
+        if dir.has_blob(sha).await.map_err(blob_err)? {
+            let left = crate::ask::blobs::keepers_of(dir, sha, &by).await;
+            kept.extend(left.map_err(plane_err)?);
         }
-        let left = crate::ask::blobs::keepers_of(dir, sha, &by)
-            .await
-            .map_err(plane_err)?;
-        out.kept_for.extend(left.iter().map(hex_id));
     }
+    out.kept_for = kept.iter().map(hex_id).collect();
     dir.purge_mark_finalized(&notice_id, now).await?;
     Ok(out)
+}
+
+/// Every address the content of the held row `row` is kept at on the bytes plane, held
+/// or not: what [`cut_content`] goes over.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn addresses_of<D>(dir: &D, row: &PRow) -> Result<BTreeSet<[u8; 32]>, Error>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let words = crate::ask::disclosures::addresses_of(dir, row).await;
+    let mut out = words.map_err(words_err)?;
+    if row.family == FILE_FAMILY {
+        out.extend(seats::file_digest_of(row));
+        let stream = crate::ask::chunks::blobs_of_stream(dir, &row.id).await;
+        out.extend(stream.map_err(stream_err)?);
+    }
+    Ok(out)
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn stream_err(e: crate::ask::chunks::ChunkError) -> Error {
+    Error::Backend(format!("takedown: a chunked file: {e}"))
 }
 
 /// The content row the notice `notice` takes down, read WHOLE; `None` where the
@@ -1633,8 +1693,9 @@ where
 }
 
 /// The rows the members' proposal `p` names, where its report is removed; `None`
-/// where the members kept or gated the item: such a decision can rest on one ballot
-/// its signer may withdraw, so nothing is deleted and the purge is not closed.
+/// where it is answered since (kept, gated, or shown again after a withhold or the
+/// report itself was taken back): such an answer can rest on one row its signer may
+/// withdraw, so nothing is deleted and the purge is not closed.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn reported<D>(
     dir: &D,
@@ -1647,11 +1708,11 @@ where
 {
     match members_report_state(dir, proposal, now).await? {
         ReportState::Removed => Ok(Some(p.names.clone())),
-        ReportState::Keep | ReportState::Gated => Ok(None),
-        ReportState::Open | ReportState::TakenDown => Err(waiting_on(
+        ReportState::Keep | ReportState::Gated | ReportState::Open => Ok(None),
+        ReportState::TakenDown => Err(waiting_on(
             &hex_id(proposal),
             &[*proposal],
-            "the report is not decided yet",
+            "a takedown notice stands on the item, and its own window governs the bytes",
         )),
     }
 }
@@ -1684,6 +1745,10 @@ where
                 .into_iter()
                 .collect();
         ids.extend(dir.blob_received_under(d).await?);
+        // A family's words are kept sealed, at an address of their own.
+        if let Some(sealed) = dir.disclosure_seal_of(d).await? {
+            ids.extend(dir.blob_received_under(&sealed).await?);
+        }
         ids.retain(|i| !out.contains_key(i));
         for id in ids {
             let row = content_row(dir, &id).await?;
@@ -1785,18 +1850,24 @@ pub struct SweepReport {
     /// The notices executed by this sweep.
     pub executed: Vec<TakedownReport>,
     /// The held notices not executed, with the refusal token: not in force
-    /// (`takedown_unauthorised`) or not yet readable here
-    /// (`takedown_content_unbound`, retried next sweep).
+    /// (`takedown_unauthorised`), not yet readable here
+    /// (`takedown_content_unbound`, retried next sweep), or stopped by a failure of the
+    /// store ([`SWEEP_FAILED`], retried too).
     pub skipped: Vec<(String, String)>,
 }
 
+/// v63.9.0 — the word for a notice whose execution failed in a sweep ([`SweepReport`]);
+/// why is in the log.
+pub const SWEEP_FAILED: &str = "takedown_failed";
+
 /// **The sweep**: every held `takedown_notice:{basis}` row this node has not
 /// executed is executed if the crate reads it in force, recorded with origin
-/// [`origin::REPLICATED`].
+/// [`origin::REPLICATED`]. One that was to destroy on receipt and was stopped before it
+/// did is carried on. No notice stops another.
 /// Every member's node runs it, so each holder executes the notice itself.
 ///
 /// # Errors
-/// Directory reads and writes (a notice's own refusal is a `skipped` entry).
+/// The list of notices does not read (what one notice meets is a `skipped` entry).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn sweep<D>(
     dir: &D,
@@ -1811,7 +1882,8 @@ where
         .await
         .map_err(rows_err)?
     {
-        if dir.purge_execution(&hex_id(&n)).await?.is_some() {
+        let done = dir.purge_execution(&hex_id(&n)).await?;
+        if done.is_some_and(|e| !is_unfinished(&e)) {
             continue;
         }
         // A steward purge is executed with its selection
@@ -1824,7 +1896,10 @@ where
             Err(Error::PurgeRefused { token, .. }) => {
                 out.skipped.push((hex_id(&n), token.to_owned()));
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                tracing::warn!(notice = %hex_id(&n), error = %e, "a takedown was not carried out; the next sweep tries again");
+                out.skipped.push((hex_id(&n), SWEEP_FAILED.to_owned()));
+            }
         }
     }
     Ok(out)
