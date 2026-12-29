@@ -1073,6 +1073,16 @@ async fn answers_for_a_large_file(dsn: String) {
             "file_manifest",
             manifest.map_or("None", |_| "Some").to_owned(),
         );
+        // CIRISEdge's serving path rests on the next two: they go on answering
+        // for a file that is taken down while its bytes are held, and so Edge comes to ask
+        // `may_offer_file_blob`, which stops it. If one of them answered
+        // nothing there, Edge would not ask. A change of either needs the word
+        // of whoever keeps CIRISEdge first.
+        let plan = e.file_plan(row).await.unwrap();
+        says("file_plan", plan.map_or("None", |_| "Some").to_owned());
+        let at = e.file_blobs_of(&chunk).await.unwrap();
+        let at = at.iter().filter(|a| a.row == *row).count();
+        says("file_blobs_of(chunk) names the row", at.to_string());
         let owed = e.owed_files(me, None, 9, None).await.unwrap();
         let owed = owed.iter().any(|o| o.row == *row);
         says("owed_files lists it", owed.to_string());
@@ -1101,7 +1111,9 @@ async fn answers_for_a_large_file(dsn: String) {
             "chunk: may_offer_file_blob",
             ["go", "wait_row", "wait_row", "no_file_row"],
         ),
+        ("file_blobs_of(chunk) names the row", ["1", "1", "1", "0"]),
         ("file_manifest", ["Some", "None", "None", "None"]),
+        ("file_plan", ["Some", "Some", "Some", "None"]),
         ("manifest: blob_range", ["None"; 4]),
         ("manifest: blobs::may_offer_blob", ["no_file_row"; 4]),
         ("manifest: blobs::may_serve", [undecided; 4]),
