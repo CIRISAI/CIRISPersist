@@ -3740,6 +3740,27 @@ not. **"Keys and fold":** 43 of its 80 functions are cut; the new keys in one wr
 and hold; an eviction on a store that lost facts freed nothing and wrote two statements at every
 pass (brought in by ce9293e8, with "blobs" to mend, and part S's last commit waits for it).
 
+### `v63.9.0` is tagged; the sum of the sums is in (2026-12-29, 06:46 UTC)
+
+**Persist `v63.9.0` is out**: commit 240124d0, and `main` stands on it. It is the merge of the
+branch at 82beaad3 into `main`, and its tree is that commit's to the letter (the lead looked: the
+diff is empty). So what the parts read and ran on 82beaad3 holds on the tag. The owner's word was
+"Once persist tags you can start your PRs". The repository has no template for a pull request and
+no branch for a next release, so the base is `main`, and the version is the maintainer's.
+**The order of the pull requests:** 1. the doors for files (part P, `ceg-store/doors-a-on-639`),
+when its whole suite has run on the tag with the reason `NotKept::TakenDown` in it; 2. the
+functions that nothing calls (`ceg-store/s5-uncalled`); 3. the new store behind its feature, when
+step 1's proof run and step 2's boxes are met. Each is opened by the lead, on the part's word and
+the lead's own look.
+
+**Merged: part C's 8322ba5c**, a sum of all the block sums in the head. An open compares them only
+where the volume says that it keeps few syncs; elsewhere nothing is read. The lead's whole check:
+461 passed, 0 failed, 23 ignored; the mistakes; clippy in four sets; the mac target; fmt; docs.
+**The store is 988,936 bytes; 59,640 are left.** By that part, not run by the lead: 410,427 disks
+that keep few syncs, with a damaged head: no wrong index. Some of them gave the error "damaged" in
+a later read, and the store makes the index again then; that is such a volume and a damaged head
+together, not a rate of a sound disk.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
