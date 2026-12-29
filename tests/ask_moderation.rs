@@ -10,6 +10,9 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/lose_a_purge.rs"]
+mod lose_a_purge;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
@@ -855,6 +858,42 @@ async fn members_action_cuts_a_small_file_body(dsn: &str) {
         ),
         "step 5: its in-row bytes are gone from the store"
     );
+
+    // Its records are lost (CIRISPersist#1389). A peer's copy is taken in again, and the takedown sweep passes over a
+    // members' removal. The same call that a host made for the closed window does all of it once more, unless the header
+    // is still there.
+    if dsn.starts_with("postgres") {
+        return;
+    }
+    let notice = hex::encode(proposal.0);
+    let after = later + chrono::Duration::days(40);
+    let tombstone = || members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, "x", after);
+    let held = || async { !dir.edition2_voices(&item).await.expect("voices").is_empty() };
+    assert!(a.engine.put_edition2_statement(&st, None).await.is_err());
+    for header in [false, true] {
+        lose_a_purge::lose_a_purge(&a.engine, &notice, header).await;
+        // without a header nothing that is held says that there was a purge
+        let said = match header {
+            true => "none",
+            false => {
+                "TombstonesMissing { said: 1, held: 0 }, AskForTheRemovalAgain, community_standards"
+            }
+        };
+        lose_a_purge::trouble_is(&a.engine, &notice, said).await;
+        put(&a.engine, &st).await;
+        let sweep = a.engine.takedown_sweep().await.expect("sweep");
+        assert!(sweep.executed.is_empty() && held().await);
+        // with the header there the tombstone is written all the same, but "done" stays, and the row stays held
+        assert!(tombstone().await.expect("removed").tombstoned);
+        assert!(a.engine.put_edition2_statement(&st, None).await.is_err());
+        let end = members_finalize(&a.engine, &proposal, after + chrono::Duration::days(31)).await;
+        let end = end.expect("finalize");
+        assert_eq!(
+            (end.already_finalized, end.rows_dropped),
+            (!header, u64::from(header))
+        );
+        assert_eq!(held().await, !header);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

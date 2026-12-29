@@ -10,12 +10,15 @@
 //! - Each write is one change of facts under the one writer's lock.
 //!
 //! It is no store trait, so `shell.py` does not know it: a new function is added here by hand.
+use std::collections::BTreeMap;
+
 use ceg_store::Error as StoreError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::blobs::facts::{encode, get, is_there, key, sha_at, under, Batch, Sha};
+use super::fold::before;
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::graph::records::DropEdge;
 use crate::graph::types::{
@@ -174,6 +177,108 @@ fn forget_edge(store: &CegStore, batch: &mut Batch, keyed: &Keyed, edge: &Sha) -
     Ok(())
 }
 
+/// **Every node and edge gets the name it has under `master`.** A name has the content master in it, so under a new one none would
+/// be found, and what is to be forgotten would stay. The values have the scope and the id, so the old master is not needed, and
+/// whatever name a fact has now, this makes the right one. How many were renamed.
+///
+/// Each fact goes in one change with its old name, some hundred together. The caller has the lock, and keeps the new master
+/// **after** this: a cut before that leaves the master missing, and the next order renames all of it again.
+///
+/// One that is damaged keeps its old name. No call finds it any more, and the news names it.
+pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
+    const AT_ONCE: usize = 256;
+    let (keyed, mut renamed) = (Keyed(*master), 0);
+    for some in under(store, spaces::GRAPH_NODES, &[])?.chunks(AT_ONCE) {
+        let (mut batch, before_it) = (Batch::default(), renamed);
+        for old in some {
+            let node = before(get::<Node>(store, spaces::GRAPH_NODES, old))?;
+            let Some(node) = node else { continue };
+            let new = keyed.node(&node.scope, &node.id);
+            if old[..] != new {
+                batch.delete(spaces::GRAPH_NODES, old.clone());
+                batch.put(spaces::GRAPH_NODES, new.to_vec(), encode(&node)?);
+                renamed += 1;
+            }
+        }
+        if renamed > before_it {
+            batch.write(store)?;
+        }
+    }
+    let mut ends: BTreeMap<Sha, Vec<Vec<u8>>> = BTreeMap::new();
+    for end in under(store, spaces::GRAPH_EDGES_AT, &[])? {
+        ends.entry(sha_at(&end, 32)?).or_default().push(end);
+    }
+    for some in under(store, spaces::GRAPH_EDGES, &[])?.chunks(AT_ONCE) {
+        let (mut batch, before_it) = (Batch::default(), renamed);
+        for old in some {
+            let edge = before(get::<Edge>(store, spaces::GRAPH_EDGES, old))?;
+            let Some(edge) = edge else { continue };
+            let new = keyed.edge(&edge.id);
+            if old[..] != new {
+                for end in ends.remove(&sha_at(old, 0)?).unwrap_or_default() {
+                    batch.delete(spaces::GRAPH_EDGES_AT, end);
+                }
+                for end in keyed.ends(&edge) {
+                    batch.put(spaces::GRAPH_EDGES_AT, end, vec![]);
+                }
+                batch.delete(spaces::GRAPH_EDGES, old.clone());
+                batch.put(spaces::GRAPH_EDGES, new.to_vec(), encode(&edge)?);
+                renamed += 1;
+            }
+        }
+        if renamed > before_it {
+            batch.write(store)?;
+        }
+    }
+    Ok(renamed)
+}
+
+/// For a measurement: `n` nodes with 300 bytes of words each, and an edge for every tenth.
+#[cfg(test)]
+pub(super) fn many_nodes(store: &CegStore, master: &[u8; 32], n: usize) -> Kept<()> {
+    let keyed = Keyed(*master);
+    let name = |i: usize| format!("user/{i}");
+    for from in (0..n).step_by(1_000) {
+        let mut batch = Batch::default();
+        for i in from..(from + 1_000).min(n) {
+            let node = Node {
+                id: name(i),
+                scope: "LOCAL".into(),
+                kind: "user".into(),
+                attributes: format!("{{\"words\":\"{}\"}}", "w".repeat(300)),
+                version: 1,
+                by: "test".into(),
+                updated: String::new(),
+                created: String::new(),
+                signature: None,
+                signer: None,
+                verified: false,
+            };
+            let at = keyed.node(&node.scope, &node.id);
+            batch.put(spaces::GRAPH_NODES, at.to_vec(), encode(&node)?);
+            if i % 10 == 0 {
+                let edge = Edge {
+                    id: format!("edge/{i}"),
+                    from: name(i),
+                    to: name(i + 1),
+                    scope: "LOCAL".into(),
+                    relationship: "KNOWS".into(),
+                    weight: None,
+                    attributes: "{}".into(),
+                    created: String::new(),
+                };
+                for end in keyed.ends(&edge) {
+                    batch.put(spaces::GRAPH_EDGES_AT, end, vec![]);
+                }
+                let at = keyed.edge(&edge.id).to_vec();
+                batch.put(spaces::GRAPH_EDGES, at, encode(&edge)?);
+            }
+        }
+        batch.write(store)?;
+    }
+    Ok(())
+}
+
 impl CegBackend {
     async fn keyed(&self) -> Result<Keyed, Error> {
         let master = self.load_or_init_content_master().await;
@@ -263,7 +368,8 @@ impl GraphService for CegBackend {
         self.statements("graph upsert_edge", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let at = keyed.edge(&new.id);
-            if is_there(store, spaces::GRAPH_EDGES, &at)? {
+            // a damaged one is written anew
+            if before(get::<Edge>(store, spaces::GRAPH_EDGES, &at))?.is_some() {
                 return Ok(());
             }
             let mut batch = Batch::default();
@@ -300,7 +406,7 @@ impl GraphService for CegBackend {
             }
             batch.write(store)?;
             if !there {
-                absence.is_sure::<Error>("graph delete_node")?;
+                absence.may_lack("graph delete_node");
             }
             Ok(there)
         })
@@ -313,7 +419,7 @@ impl GraphService for CegBackend {
         self.store("graph get_node", move |store| {
             let node = get::<Node>(store, spaces::GRAPH_NODES, &at)?;
             if node.is_none() {
-                absence.is_sure::<Error>("graph get_node")?;
+                absence.may_lack("graph get_node");
             }
             Ok(node.map(Node::read).transpose()?)
         })
@@ -333,11 +439,15 @@ impl GraphService for CegBackend {
         let only = only.map(<[String]>::to_vec);
         let absence = self.absence();
         self.store("graph get_edges_for_node", move |store| {
-            absence.is_sure::<Error>("graph get_edges_for_node")?;
+            absence.may_lack("graph get_edges_for_node");
             let mut edges = vec![];
             for k in under(store, spaces::GRAPH_EDGES_AT, &at)? {
-                // one that went since its key was read is left out
-                edges.extend(get::<Edge>(store, spaces::GRAPH_EDGES, &sha_at(&k, 32)?)?);
+                // one that went since its key was read is left out, and so is a damaged one
+                let edge = get::<Edge>(store, spaces::GRAPH_EDGES, &sha_at(&k, 32)?);
+                if matches!(edge, Err(ceg_store::Error::Damaged { .. })) {
+                    absence.left_out("graph get_edges_for_node");
+                }
+                edges.extend(before(edge)?);
             }
             edges.retain(|e| {
                 let that_way = match direction {

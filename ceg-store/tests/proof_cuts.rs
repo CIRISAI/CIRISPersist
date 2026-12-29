@@ -88,9 +88,9 @@ fn a_cut_in_each_kind_of_work_loses_nothing() {
             (cuts / 100).max(match *part {
                 // four for each operation, or the opening is never cut
                 "NewRule" => 700,
-                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 520,
+                "a put" | "a batch" | "a new segment" | "Erase" | "PieceGivenUp" | "NoIndex" => 760,
                 _ if cuts > 150 => 700,
-                _ => 170,
+                _ => 250,
             }),
         );
         println!(
@@ -114,4 +114,38 @@ fn a_disk_that_loses_new_files_loses_rows() {
     let r = power_cuts_in(&Work::new(1, STEPS), Plan::disks(300), "a new segment", &disk).unwrap();
     println!("{r}");
     assert!(r.confirmed_lost > 0, "{r}");
+}
+
+/// How much of the index is kept in memory changes no answer: the same work with none, with 64 KB and with what the
+/// index takes by itself, and the power goes in all of it.
+#[test]
+fn a_small_cache_changes_no_answer() {
+    let after_each_step = |index_cache| {
+        let files = SimFiles::new();
+        let set = ceg_store::store::Settings { index_cache, ..settings() };
+        let mut run = Run::new(&files, 5, set, None).unwrap();
+        let said = |_| {
+            run.step().unwrap();
+            (lists(run.store()).unwrap(), content(run.store()).unwrap(), proofs_are_right(run.store()).unwrap())
+        };
+        (0..STEPS).map(said).collect::<Vec<_>>()
+    };
+    let want = after_each_step(None);
+    for bytes in [0, 64 << 10] {
+        assert!(after_each_step(Some(bytes)) == want, "a cache of {bytes} bytes");
+        let mut work = Work::strict(5, STEPS);
+        work.settings.index_cache = Some(bytes);
+        let mut parts = 0;
+        for part in ["a new segment", "TidyFacts", "Close", "Proof", "EraseVoice", "Flush"] {
+            let r = match power_cuts_in(&work, Plan::disks(env("CUTS", 150)), part, &SimFiles::new) {
+                // this workload tidies no facts, or the like
+                Err(ceg_store::Error::Invalid("the work has no such part")) => continue,
+                r => r.unwrap(),
+            };
+            println!("a cache of {bytes} bytes, {part}: {r}");
+            assert!(r.clean(), "a cache of {bytes} bytes, {part}: {r}");
+            parts += 1;
+        }
+        assert!(parts >= 4);
+    }
 }

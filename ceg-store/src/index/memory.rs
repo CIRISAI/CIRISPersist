@@ -20,6 +20,7 @@ pub struct MemoryIndex {
     covers: Position,
     covers_facts: Position,
     rule_version: u64,
+    log: u64,
     rows: BTreeMap<Number, Held>,
     voices: BTreeMap<Id, Numbers>,
     statements: BTreeMap<Id, Number>,
@@ -97,6 +98,15 @@ impl Index for MemoryIndex {
     }
 
     fn flush(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn tied_to(&self) -> u64 {
+        self.log
+    }
+
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.log = log;
         Ok(())
     }
 
@@ -211,6 +221,11 @@ impl Index for MemoryIndex {
                 break;
             }
         }
+        Ok(())
+    }
+
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        let _ = self.facts.iter().find(|((space, key), at)| f(*space, key, **at) == Walk::Stop);
         Ok(())
     }
 

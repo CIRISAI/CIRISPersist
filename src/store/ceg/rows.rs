@@ -241,7 +241,7 @@ impl CegBackend {
             let mut from = sha.to_vec();
             // Whoever asks reads the row that is not in the list, also where another one is: the bytes a second row keeps
             // would be deleted with the first (ROWS.md, section 11). So it is asked for every list and not only for "none".
-            absence.is_sure::<crate::federation::Error>("blob_received_under")?;
+            absence.may_lack("blob_received_under");
             loop {
                 let page = store.facts(spaces::BLOBS_RECEIVED, &from, PART)?;
                 for key in &page {
@@ -342,12 +342,16 @@ impl CegBackend {
         ids: &[RowId],
     ) -> Result<std::collections::BTreeSet<RowId>, crate::federation::Error> {
         let ids = ids.to_vec();
+        let absence = self.absence();
         self.store("root_edges_carried", move |store| {
             let mut carried = BTreeSet::new();
-            for id in ids {
+            for id in &ids {
                 if store.fact(spaces::ROOT_EDGES, &id.0)?.is_some() {
-                    carried.insert(id);
+                    carried.insert(*id);
                 }
+            }
+            if ids.iter().any(|id| !carried.contains(id)) {
+                absence.may_lack("root_edges_carried");
             }
             Ok(carried)
         })
@@ -488,7 +492,7 @@ impl Statements<'_> {
         Ok(rows)
     }
 
-    fn list(&self, keys: &[Key]) -> Result<Vec<RowId>, StoreError> {
+    pub(super) fn list(&self, keys: &[Key]) -> Result<Vec<RowId>, StoreError> {
         Ok(self.rows(keys)?.into_iter().collect())
     }
 
@@ -520,7 +524,7 @@ impl Statements<'_> {
     }
 
     /// One voice of a row: what is the same in every voice can be read from it.
-    fn voice(&self, row: &RowId) -> Result<Option<Vec<u8>>, StoreError> {
+    pub(super) fn voice(&self, row: &RowId) -> Result<Option<Vec<u8>>, StoreError> {
         for held in live(self.store.voices(&row.0)?) {
             if let Some(bytes) = self.statement(&held.statement)? {
                 return Ok(Some(bytes));
@@ -606,8 +610,14 @@ impl Statements<'_> {
     /// (`discard_trace_blob`).
     #[allow(dead_code)] // the part "blobs" asks
     pub(super) fn states_digest(&self, sha256: &Id) -> Result<bool, StoreError> {
-        use ciris_verify_core::namespace_match::family_id;
         let address = format!("sha256:{}", hex::encode(sha256));
+        Ok(!self.stating(&address)?.is_empty())
+    }
+
+    /// The held rows other than custody reports that state this address of bytes. The index says it, so a row whose text is
+    /// damaged is among them.
+    pub(super) fn stating(&self, address: &str) -> Result<Rows, StoreError> {
+        use ciris_verify_core::namespace_match::family_id;
         // the families `address_of` reads a digest of, but the custody report's
         let families = [
             FILE_FAMILY.to_owned(),
@@ -615,11 +625,8 @@ impl Statements<'_> {
             family_id(crate::ask::builds::BUILD_MANIFEST_FAMILY),
             family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY),
         ];
-        let keys: Vec<Key> = families
-            .iter()
-            .map(|f| Keys::address(f, &address))
-            .collect();
-        Ok(!self.rows(&keys)?.is_empty())
+        let keys: Vec<Key> = families.iter().map(|f| Keys::address(f, address)).collect();
+        self.rows(&keys)
     }
 
     fn heads(&self, ids: &[RowId]) -> Result<BTreeMap<RowId, RowHead>, StoreError> {

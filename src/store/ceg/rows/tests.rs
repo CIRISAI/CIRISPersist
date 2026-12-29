@@ -1017,11 +1017,12 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
     assert_eq!(since, first, "this device did hold it then");
 }
 
-/// Where facts were lost and nobody knows which, no list of rows is given: one that is missing would let bytes go out, or
-/// be deleted. Out of that state the answer is the list, or that there is none.
+/// Where facts were lost and nobody knows which, the list of rows is what is left, and each such answer is counted: one that
+/// is missing lets bytes go out, or be deleted. Out of that state nothing is counted.
+#[cfg(feature = "ceg-under-test")]
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blobs_rows_are_not_said_where_facts_were_lost() {
+async fn a_blobs_rows_are_counted_where_facts_were_lost() {
     for index_is_kept in [false, true] {
         a_blobs_rows_with_lost_facts(index_is_kept).await;
     }
@@ -1069,7 +1070,7 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     }
     let ceg = CegBackend::open(folder.path()).await.expect("open");
     if index_is_kept {
-        assert_eq!(ceg.news().records_lost, None);
+        assert!(!ceg.news().records_lost);
         // the index knows every key, and these facts have nothing but a key
         for (sha, rows) in [
             (one, vec![row(1)]),
@@ -1080,13 +1081,242 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
         }
         return;
     }
-    // the one that was lost, one whose list is short now, one that is whole, and one that never was
-    for sha in [two, one, none] {
-        let said = ceg.blob_received_under(&sha).await.expect_err("not known");
-        let said = said.to_string();
-        assert!(
-            said.contains("records lost") && said.contains("blob_received_under"),
-            "{said}"
+    // the one that was lost, one that is whole, and one that never was: nobody can tell them apart
+    for (n, (sha, rows)) in [(two, vec![row(2)]), (one, vec![row(1)]), (none, vec![])]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(ceg.blob_received_under(&sha).await.expect("read"), rows);
+        let given = ceg.absence().given("blob_received_under");
+        assert_eq!(given, n as u64 + 1);
+    }
+}
+
+/// What is said of damaged statements: the family, first those whose loss lets something through, and whether the row can
+/// still be read. One that is mended or erased is not named any more.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_statement_is_named_by_its_family() {
+    let folder = tempfile::tempdir().expect("folder");
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    let me = format!("{REF}me");
+    let target = decoded(&row(1, "chat:general", &me, 1, vec![]));
+    let withdrawal = row(
+        1,
+        "chat:general",
+        &me,
+        2,
+        vec![refs(&[("target", target.row_id)])],
+    );
+    let object = HeldObject {
+        object_id: RowId([5; 32]),
+        statement_id: [6; 32],
+        typ: GENESIS_BUNDLE_TYP.into(),
+        kid: [1; 32],
+        iss: me.clone(),
+        bytes: object_bytes(GENESIS_BUNDLE_TYP),
+    };
+    let rows = [
+        target.clone(),
+        decoded(&row(2, "chat:general", &me, 1, vec![])),
+        decoded(&withdrawal),
+        decoded(&row(1, "key:revocation", &me, 3, vec![])),
+        decoded(&row(1, "a:family:nobody:knows", &me, 4, vec![])),
+        decoded(&row(
+            1,
+            "accord:invoke:constitutional:{halt_id}",
+            &me,
+            5,
+            vec![],
+        )),
+    ];
+    for r in &rows {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    ceg.put_edition2_object(&object).await.expect("put");
+    assert_eq!(ceg.damaged_statements().await.expect("read"), []);
+    for id in rows
+        .iter()
+        .skip(1)
+        .map(|r| r.statement_id)
+        .chain([object.statement_id])
+    {
+        ceg.for_tests().damage_statement(&id).await.expect("damage");
+        // a reader has to meet it
+        assert_eq!(ceg.edition2_statement(&id).await.expect("read"), None);
+    }
+    let said = |all: Vec<super::super::DamagedStatement>| {
+        let one = |d: super::super::DamagedStatement| {
+            (d.family, d.stopped, d.acts_on_another, d.row_can_be_read)
+        };
+        all.into_iter().map(one).collect::<Vec<_>>()
+    };
+    let is = |family: &str, stopped, acts, read| (Some(family_id(family)), stopped, acts, read);
+    let all = said(ceg.damaged_statements().await.expect("read"));
+    let (grave, rest) = all.split_at(3);
+    assert_eq!(
+        grave,
+        [
+            is(
+                "accord:invoke:constitutional:{halt_id}",
+                Some("a halt"),
+                false,
+                false
+            ),
+            is("key:revocation", Some("a key revoked"), false, false),
+            // it names a target, so it may withdraw that row. "chat:general" is a name under "chat:*"
+            (None, None, true, false),
+        ]
+    );
+    let mut rest = rest.to_vec();
+    rest.sort();
+    let typ = Some(GENESIS_BUNDLE_TYP.to_owned());
+    let mut others = vec![
+        (None, None, false, true),
+        (None, None, false, false),
+        (typ, None, false, false),
+    ];
+    others.sort();
+    assert_eq!(rest, others);
+
+    // mended, and erased
+    assert!(ceg.put_edition2_statement(&rows[3]).await.is_ok());
+    let halt = rows[5].row_id;
+    ceg.for_tests().erase_row(&halt.0).await.expect("erase");
+    assert_eq!(ceg.damaged_statements().await.expect("read").len(), 4);
+}
+
+/// Bytes that a damaged row may still need: by the digest it states, by its stream, by the manifest that lists them, and by
+/// this device's record of what they came under. A row with a voice that can be read is there for every reader.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_row_that_needs_bytes_is_found() {
+    let ceg = CegBackend::open_in_memory().await.expect("open");
+    let me = format!("{REF}me");
+    let sha = [0xAB; 32];
+    let other = [0xCD; 32];
+    let digest = |sha: [u8; 32]| t(&format!("sha256:{}", hex::encode(sha)));
+    let file = |seed, n, name, value| {
+        let body = Value::Map(vec![(t(name), value)]);
+        decoded(&row(
+            seed,
+            "file:{version}",
+            &me,
+            n,
+            vec![("author", t(&me)), ("body", body)],
+        ))
+    };
+    let by_digest = file(1, 1, "digest", digest(sha));
+    let second_voice = file(2, 1, "digest", digest(sha));
+    let by_stream = file(1, 2, "stream_id", t("a stream"));
+    let by_manifest = file(1, 3, "digest", digest(other));
+    let received = decoded(&row(1, "chat:general", &me, 4, vec![]));
+    let sealed = decoded(&row(1, "chat:general", &me, 5, vec![]));
+    let needs = || async {
+        let found = ceg.statements("needs", move |s| {
+            Ok::<_, super::super::Failed<crate::federation::Error>>(s.damaged_row_that_needs(&sha)?)
+        });
+        found.await.expect("read")
+    };
+    let fact = |space, key: Vec<u8>, value: &'static [u8]| {
+        let put = ceg.open.store.change(&[ceg_store::log::Change {
+            space,
+            key: &key,
+            value: Some(value),
+        }]);
+        put.expect("fact");
+    };
+    fact(
+        spaces::STREAM_OF_CHUNK,
+        [sha, [1; 32]].concat(),
+        b"a stream",
+    );
+    fact(
+        spaces::DAG_OF_CHUNK,
+        [&sha[..], &other, &[0; 8]].concat(),
+        b"",
+    );
+    fact(
+        spaces::BLOBS_RECEIVED,
+        [sha, received.row_id.0].concat(),
+        b"",
+    );
+    let digest_of_words = [9; 32];
+    ceg.put_disclosure_seal(
+        &digest_of_words,
+        &sha,
+        &sealed.row_id.hex(),
+        "wrapped",
+        "self",
+    )
+    .await
+    .expect("seal");
+    for one in [&by_digest, &by_stream, &by_manifest, &received, &sealed] {
+        ceg.put_edition2_statement(one).await.expect("put");
+        assert_eq!(needs().await, None);
+        ceg.for_tests()
+            .damage_statement(&one.statement_id)
+            .await
+            .expect("damage");
+        assert_eq!(needs().await, Some(one.row_id));
+        if one.row_id == second_voice.row_id {
+            ceg.put_edition2_statement(&second_voice)
+                .await
+                .expect("put");
+            assert_eq!(needs().await, None, "another voice can be read");
+        }
+        ceg.for_tests()
+            .erase_row(&one.row_id.0)
+            .await
+            .expect("erase");
+        assert_eq!(needs().await, None, "erased, it needs nothing");
+    }
+}
+
+/// An edge that was carried over an upgrade and lost: "none" is the answer, and it is counted, once for each question that
+/// found less than it asked for.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_edge_that_may_be_lost_is_counted() {
+    for lost in [false, true] {
+        let folder = tempfile::tempdir().expect("folder");
+        let (kept, gone) = (RowId([0xD1; 32]), RowId([0xE2; 32]));
+        {
+            let ceg = CegBackend::open(folder.path()).await.expect("open");
+            for edge in [gone, kept] {
+                let put = ceg.open.store.change(&[ceg_store::log::Change {
+                    space: spaces::ROOT_EDGES,
+                    key: &edge.0,
+                    value: Some(&[]),
+                }]);
+                put.expect("put");
+            }
+        }
+        if lost {
+            let places = super::super::for_tests::lose_fact(folder.path(), &gone.0);
+            assert!(places.expect("lose") > 0);
+        }
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        let given = || ceg.absence().given("root_edges_carried");
+        let ask = |ids: Vec<RowId>| {
+            let ceg = &ceg;
+            async move { ceg.root_edges_carried(&ids).await.expect("read").len() }
+        };
+        assert_eq!((ask(vec![kept]).await, given()), (1, 0));
+        let found = if lost { 1 } else { 2 };
+        assert_eq!(
+            (ask(vec![kept, gone]).await, given()),
+            (found, u64::from(lost))
+        );
+        let news = ceg.news();
+        let line = news
+            .answers
+            .iter()
+            .find(|a| a.read == "root_edges_carried")
+            .expect("a line");
+        assert_eq!(
+            (line.given, line.errs),
+            (u64::from(lost), super::super::Errs::HoldsBack)
         );
     }
 }

@@ -14,15 +14,21 @@
 //! | `rule.rs` | what a statement is found by, read from its bytes |
 //! | `held.rs` | every change of the held statements, the generation, merged receipts ([`CegBackend::statements`]) |
 //! | `rows.rs` | statements in and out, the `edition2_*` reads, heads, the generation |
+//! | `damaged.rs` | what can still be said of a damaged statement; the halts that are held and not applied |
 //! | `fold.rs` | fold records and their reads, roster proposals |
 //! | `erase.rs` | dropping, tombstones, purge |
 //! | `keys.rs` | keys and what is worked out about them, people, families and rooms, attestations, consent |
 //! | `sealed.rs` | the content master, the keys of rooms and streams, grants, the seals of private words |
 //! | `blobs.rs` | bytes, streams and chunks |
 //! | `rest.rs` | everything else |
+//! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
-//! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
+//! | `lost.rs` | what is lost or damaged, and how a host hears of it |
+//! | `noted.rs` | the store, where a damaged fact that is met is counted |
+//! | `cuts.rs` | tests: the power goes at every operation on the files |
+//! | `on_sim.rs` | tests: a store, and an engine, on the simulated disk |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `watched.rs` | the store as tests see it: which function writes what, with the lock or without (the same feature) |
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
@@ -35,27 +41,41 @@
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
 mod files;
+mod footprint;
 #[cfg(feature = "ceg-under-test")]
 pub mod for_tests;
 mod held;
 mod lost;
+mod noted;
 mod rule;
 mod settings;
 mod shared;
 mod spaces;
+/// The lock under threads. A test may have such a name only in a folder, and the types it needs are this crate's own.
+#[cfg(all(test, feature = "ceg-under-test", feature = "sqlite"))]
+#[path = "threads/tests.rs"]
+mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+#[cfg(feature = "ceg-under-test")]
+pub mod watched;
 
 mod agent_records;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
+#[cfg(test)]
+mod cuts;
+mod damaged;
 mod erase;
 mod fold;
 #[cfg(feature = "cirisgraph")]
 mod graph;
 mod keys;
+#[cfg(any(test, feature = "ceg-under-test"))]
+pub mod on_sim;
+mod own_keys;
 mod rest;
 mod rows;
 mod sealed;
@@ -66,11 +86,25 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use blobs::{BytesLeft, WhyLeft};
+pub use ceg_store::log::{Between, Harm, Neighbour, Which};
+pub use ceg_store::store::{Broke, IndexNews};
+pub use damaged::{DamagedStatement, HaltNotApplied};
+pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
+pub use lost::{
+    Again, Answers, DamagedKind, Errs, HaltInForceAnew, LogLost, Mended, NewKey, Place, Remedy,
+    Signal, Unfinished, Waiting,
+};
+pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
 
 /// The store as this crate uses it.
-pub(crate) type CegStore = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
+#[cfg(feature = "ceg-under-test")]
+pub(crate) use watched::CegStore;
+/// The store as this crate uses it.
+#[cfg(not(feature = "ceg-under-test"))]
+pub(crate) type CegStore = noted::Noted;
 
 /// Persist's backend on the CEG store. Open it with an address of [`crate::Engine`]: `ceg://<folder>` or
 /// `ceg::memory:`.
@@ -81,18 +115,93 @@ pub struct CegBackend {
     settings: settings::Settings,
 }
 
-/// What a host should know of a store that is open, and show. This backend mends none of it by itself.
+/// **What a host should know of a store that is open**, as data to judge by: what is lost, what is damaged, which answers
+/// may be wrong and which way. This backend goes on serving, and mends none of it by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct News {
-    /// `None`: all is well. A number: this store has lost facts, for good, and nobody knows which. Most reads that find
-    /// nothing give an error then, and so many since the open said "none" all the same. The store has to be restored.
-    pub records_lost: Option<u64>,
+    /// **This node opened without a root, and it may have had one.** Its statements are damaged, no genesis can be read, and
+    /// what is left does not say that it had the one that is built in. So none was put, and the node trusts nobody by a
+    /// root until it has its own again. It is said until the next open. An owner gives the node its root again with
+    /// [`Engine::put_genesis_bundle`](crate::Engine::put_genesis_bundle), from the bundle's own statements; or a peer of the
+    /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
+    pub opened_without_root: Option<WithoutRoot>,
+    /// The halts that were held at the open without a latch and are in force since. **Their time counts from then**, and what had
+    /// run before is not counted.
+    pub halts_in_force_anew: Vec<HaltInForceAnew>,
+    /// **A whole log was lost and is begun anew**, now or at an earlier open: which one, what it means, and which files are set aside.
+    /// It is named until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
+    pub logs_lost: Vec<LogLost>,
+    /// How often the store's index broke since the open, why, and whether it was made again from the log. Where it could not be
+    /// (`made_again: Some(false)`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
+    /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
+    /// `made_again: None`: it is being made just now.
+    pub index: Vec<IndexNews>,
+    /// This open could not use the index that was there, and made it again from the log: why.
+    pub index_broke_at_open: Option<Broke>,
+    /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
+    /// not hold.
+    pub records_lost: bool,
+    /// When the store first found that, by the time of the file in which it wrote it down.
+    pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **The keys this device made for itself that are missing.** What needs one gives an error until the host has decided
+    /// ([`KEY_REMEDY`]); everything else goes on. [`crate::Engine::evidence_of_missing_keys`] has what there is to judge by.
+    pub keys_missing: Vec<KeyMissing>,
+    /// The new keys that the host ordered in the place of missing ones. What was sealed under an old one stays shut.
+    pub new_keys: Vec<NewKey>,
+    /// Each read whose "none" can be wrong then: which way it errs, whether what was lost can be made again, and how many
+    /// such answers were given since the open. All are here, also those that gave none.
+    pub answers: Vec<Answers>,
+    /// What this open found damaged in the log. An open tells only of the part it read, so it may be empty at the next
+    /// one, though nothing was mended.
+    pub damage_at_open: Vec<Place>,
+    /// The records that were met since the open, are there, and cannot be read, by their kind. A damaged statement counts as
+    /// missing until a peer offers it again.
+    pub damaged: Vec<DamagedKind>,
+    /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
+    /// were to cut or to end is still there.
+    pub unfinished: Vec<Unfinished>,
+    /// Deletions for good that wait, because they rest on an answer that may be wrong.
+    pub waiting: Vec<Waiting>,
+    /// What the store mended by itself since the open. Nothing is to be done for it.
+    pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
     /// damaged. A peer that has them mends it.
     pub served_without_merged_receipts: usize,
     /// The files of bytes that nothing names, each with its hash and its length. There are none unless facts were lost.
     /// Such a file may be whole, and the only copy, or one that was never finished. `None`: it could not be found out.
     pub bytes_without_record: Option<Vec<([u8; 32], u64)>>,
+}
+
+impl News {
+    /// Nothing is lost, and nothing damaged was met.
+    #[must_use]
+    pub fn is_well(&self) -> bool {
+        self.opened_without_root.is_none()
+            && self.halts_in_force_anew.is_empty()
+            && self.logs_lost.is_empty()
+            && self.index.is_empty()
+            && !self.records_lost
+            && self.damage_at_open.is_empty()
+            && self.damaged.is_empty()
+            && self.keys_missing.is_empty()
+            && self.new_keys.is_empty()
+            && self.unfinished.is_empty()
+            && self.waiting.is_empty()
+            && self.served_without_merged_receipts == 0
+            && self
+                .bytes_without_record
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+    }
+}
+
+/// What is left of a genesis that cannot be read ([`News::opened_without_root`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WithoutRoot {
+    /// The bundles of which a voice is held and damaged, by their object ids. The index still names them.
+    pub damaged_bundles: Vec<[u8; 32]>,
+    /// Statements are damaged and nothing says what they were: a bundle may be among them.
+    pub damaged_without_name: bool,
 }
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
@@ -109,10 +218,14 @@ struct OpenStore {
     store: CegStore,
     /// What is kept in memory for the held statements.
     held: held::HeldState,
-    /// The files of bytes that no fact names, as the open found them.
-    unrecorded: ceg_store::store::Unrecorded,
-    /// Whether "there is no such fact" can be believed.
-    absence: lost::Absence,
+    /// The number of the newest statement at the open. What came later has a higher one.
+    newest_at_open: u64,
+    /// The words of a person about their own copies that may be lost.
+    words: erase::Words,
+    /// The bytes whose delete waits.
+    waits: blobs::Waits,
+    /// How long the files of the pieces are together, where the files are the system's.
+    pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
     _lock: Option<ceg_store::lock::Lock>,
     /// The folder of a store that is to leave nothing behind.
@@ -127,27 +240,43 @@ struct OpenStore {
 }
 
 impl OpenStore {
-    /// Open what is in these files; the store and its index each have a handle on them.
-    fn on(files: HostFiles, for_index: HostFiles) -> Result<Self, ceg_store::Error> {
+    /// Open what is in these files; the store and its index each have a handle on them. `folder`: where they are, if they
+    /// are on the machine's disk.
+    fn on(
+        files: HostFiles,
+        for_index: HostFiles,
+        folder: Option<&Path>,
+    ) -> Result<Self, ceg_store::Error> {
         let lock = files.lock()?;
+        let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
+            log: ceg_store::log::Settings {
+                // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
+                begin_lost_anew: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
-        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings)?;
-        for d in &found.damage {
-            tracing::warn!(damage = ?d, "ceg: a part of the log cannot be read");
-        }
+        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
         // before anybody has the store, and this before the others
-        let absence = lost::Absence::new(found.facts_lost);
-        blobs::at_open(&store, &absence)?;
+        // a new key is the first thing a host hears of
+        own_keys::at_open(&store, store.absence())?;
+        if found.index_made_again {
+            store.absence().mended("the index");
+        }
+        blobs::at_open(&store, store.absence())?;
+        erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
+        let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {
             store,
             held,
-            absence,
-            unrecorded: found.unrecorded,
+            newest_at_open,
+            words: erase::Words::default(),
+            waits: blobs::Waits::default(),
+            pieces,
             _lock: lock,
             folder: None,
             path: PathBuf::new(),
@@ -155,6 +284,13 @@ impl OpenStore {
             failing: std::sync::Mutex::default(),
             _place: None,
         })
+    }
+}
+
+impl OpenStore {
+    /// If the index broke during a piece of work, the host hears of it before the answer goes out.
+    fn index_met(&self) {
+        self.store.absence().index_met(&self.store.index_news());
     }
 }
 
@@ -167,6 +303,10 @@ impl CegBackend {
     /// The folder cannot be used, another process has it open, or its log is damaged beyond reading.
     pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
         let folder = folder.into();
+        #[cfg(any(test, feature = "ceg-under-test"))]
+        if let Some(opened) = Self::open_named(&folder) {
+            return opened;
+        }
         crate::host::rt::dispatch_blocking(move || {
             Self::open_now(&folder, Durability::Synced, None)
         })
@@ -198,7 +338,7 @@ impl CegBackend {
         let open = |place| {
             let files = HostFiles::new(path, durability)?;
             let index = HostFiles::new(path, durability)?;
-            let mut open = OpenStore::on(files, index)?;
+            let mut open = OpenStore::on(files, index, Some(path))?;
             open.folder = folder;
             open.path = path.canonicalize()?;
             open._place = Some(place);
@@ -207,17 +347,6 @@ impl CegBackend {
         Ok(Self {
             open: shared::store_of(path, open)
                 .map_err(|e| said::<crate::store::Error>("open", &e))?,
-            settings: settings::Settings::default(),
-        })
-    }
-
-    /// Open the store on a simulated disk, for the tests that cut its power (`cuts.rs`).
-    #[cfg(test)]
-    #[allow(dead_code)] // the tests come with the next commit
-    fn open_on(disk: &ceg_store::sim::SimFiles) -> Result<Self, ceg_store::Error> {
-        let files = || HostFiles::Sim(disk.clone());
-        Ok(Self {
-            open: Arc::new(OpenStore::on(files(), files())?),
             settings: settings::Settings::default(),
         })
     }
@@ -239,23 +368,75 @@ impl CegBackend {
 
     /// What the host should know of this store now.
     pub fn news(&self) -> News {
-        use ceg_store::store::Unrecorded;
-        let absence = &self.open.absence;
-        News {
-            records_lost: (!absence.sure()).then(|| absence.unsure()),
-            served_without_merged_receipts: self.open.held.without_merged_receipts(),
-            bytes_without_record: match &self.open.unrecorded {
-                Unrecorded::Nothing => Some(vec![]),
-                Unrecorded::Files(files) => Some(files.clone()),
-                Unrecorded::NotKnown => None,
-            },
-        }
+        let around = self.open.held.without_merged_receipts();
+        let store = &self.open.store;
+        store.absence().news(around, store.index_news())
     }
 
-    /// Whether a fact that is not found is really not there. **Ask it wherever "none" would do harm**, right after a look
-    /// that found nothing: `absence.is_sure("fold_held")?`. It can be taken along into the work on the store.
+    /// `work` has run over the store and could not do `left` things; `first` is the first error ([`News::unfinished`]).
+    pub(crate) fn unfinished(&self, work: &'static str, left: u64, first: Option<String>) {
+        self.open.store.absence().unfinished(work, left, first);
+    }
+
+    /// Remove the files of a lost log that the store has set aside, for good. False: there are none.
+    ///
+    /// # Errors
+    /// The store's; then some may be left, and the next open names them.
+    pub async fn remove_files_set_aside(&self, log: Which) -> Result<bool, crate::store::Error> {
+        let absence = self.absence();
+        self.store("remove_files_set_aside", move |store| {
+            if !absence.aside().iter().any(|l| l.log == log) {
+                return Ok(false);
+            }
+            store.remove_aside(log)?;
+            absence.aside().retain(|l| l.log != log);
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Something has changed, a disk or its room: an index that was given up is made again by the next call that needs it.
+    pub fn index_try_again(&self) {
+        self.open.store.index_try_again();
+    }
+
+    /// What this store knows of genesis bundles that it cannot read, for the engine's start. It says nothing of what is to be
+    /// done. **Of damage without a name it knows what this open found**, and an open reads only a part of the log: the next one
+    /// may not know of it.
+    pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
+        let damaged_without_name = self.absence().statements_damaged_at_open();
+        self.store("unreadable_bundles", move |store| {
+            let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
+            let mut damaged = std::collections::BTreeSet::new();
+            for held in store.under(&typ, usize::MAX)? {
+                let voice = store.statement(&held.statement)?;
+                if voice.is_some_and(|v| v.text == ceg_store::store::Text::Damaged) {
+                    damaged.insert(held.row);
+                }
+            }
+            Ok(WithoutRoot {
+                damaged_bundles: damaged.into_iter().collect(),
+                damaged_without_name,
+            })
+        })
+        .await
+    }
+
+    /// The engine's start put no genesis here. It is among the news from now on, and the host is told.
+    pub(crate) fn opened_without_root(&self, why: WithoutRoot) {
+        self.absence().without_root(why);
+    }
+
+    /// The messages to the host, from now on; those that were sent since the open are there at once ([`lost`]).
+    pub fn signals(&self) -> tokio::sync::mpsc::UnboundedReceiver<Signal> {
+        self.open.store.absence().signals()
+    }
+
+    /// Whether a fact that is not found is really not there. **Say it wherever "none" may do harm**, right after a look
+    /// that found nothing and before the answer: `absence.may_lack("fold_held")`. It can be taken along into the work on
+    /// the store.
     pub(crate) fn absence(&self) -> lost::Absence {
-        self.open.absence.clone()
+        self.open.store.absence().clone()
     }
 
     /// **The one way to the store.** Its calls block (a write waits for a sync), so `work` runs where the SQLite
@@ -274,8 +455,14 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
-            work(&open.store).map_err(|failed| failed.said(function))
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
+            let done = work(&open.store);
+            open.index_met();
+            done.map_err(|failed| failed.said(function))
         })
         .await
     }
@@ -291,12 +478,18 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
             let statements = held::Statements {
                 store: &open.store,
                 state: &open.held,
             };
-            work(statements).map_err(|failed| failed.said(function))
+            let done = work(statements);
+            open.index_met();
+            done.map_err(|failed| failed.said(function))
         })
         .await
     }
@@ -389,6 +582,16 @@ fn said<E: BackendError>(function: &str, e: &ceg_store::Error) -> E {
 pub(crate) fn not_yet<T, E: BackendError>(function: &'static str) -> Result<T, E> {
     note(function);
     Err(E::backend(format!("ceg: not yet: {function}")))
+}
+
+/// The answer of a function over a table that this store does not have and will not get: its rows are no statements of the
+/// CEG, and step 5 of CIRISPersist#1389 takes the tables out. It is an error that a host can read and not "none", which
+/// would say that somebody looked. `Engine::keeps_tables` says it beforehand. What only removes such rows answers 0,
+/// which is true. It is not noted: nobody will write it.
+pub(crate) fn not_kept<T, E: BackendError>(function: &str, what: &str) -> Result<T, E> {
+    Err(E::backend(format!(
+        "ceg: {function}: this store keeps no {what}: such rows are not statements of the CEG (CIRISPersist#1389)"
+    )))
 }
 
 /// Add a line to the file that `CIRIS_CEG_NOT_YET` names, if it names one: the function, the process, the test it

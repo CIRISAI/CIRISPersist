@@ -4,7 +4,7 @@ mod log_common;
 use ceg_store::{
     files::SystemFiles,
     index::RedbIndex,
-    log::{Change, Settings},
+    log::{Change, Settings, Which},
     store::{Opening, Settings as StoreSettings, Store, Unrecorded},
     types::Put,
     Error, Result,
@@ -85,9 +85,10 @@ fn full(dir: &Dir) {
     assert!((0..14).all(|i| has(dir, i).len() == 1 && has(dir, 50 + i).len() == 1));
 }
 
-/// Both logs are lost and begun anew: no file of them is left, and no text of theirs, at once and after another open.
+/// Both logs are lost and begun anew: every open names their files, which are as they were, and no text of theirs is
+/// anywhere else. Each log's are removed by a word of its own.
 #[test]
-fn a_log_begun_anew_leaves_nothing_of_the_old_one() {
+fn a_log_begun_anew_sets_the_old_one_aside() {
     let dir = Dir::new("anew");
     full(&dir);
     let old: Vec<_> =
@@ -100,19 +101,33 @@ fn a_log_begun_anew_leaves_nothing_of_the_old_one() {
         fs::write(dir.0.join(name), b).unwrap();
     }
     fs::remove_file(dir.0.join("index")).unwrap();
-    assert!(matches!(open(&dir, false).map(drop), Err(Error::Damaged { .. })));
+    assert!(matches!(open(&dir, false).map(drop), Err(Error::Lost { log: Which::Statements })));
     assert_eq!(has(&dir, 3).len(), 1, "a refusal removes nothing");
-    for time in 0..2 {
+    let mut before: Vec<_> = files(&dir).into_iter().filter(|f| old.contains(&f.0)).collect();
+    before.sort_unstable();
+    for time in 0..3 {
         let (s, opening) = open(&dir, time == 0).unwrap();
         assert!(opening.facts_lost && opening.damage.is_empty() == (time > 0), "{:?}", opening.damage);
         assert_eq!(s.row(&[3; 32]).unwrap().len(), 0);
-        s.close().unwrap();
-        let left: Vec<_> = files(&dir).into_iter().map(|f| f.0).filter(|n| old.contains(n)).collect();
-        assert_eq!(left, [""; 0], "open {time}");
+        let mut named: Vec<_> = opening.aside.iter().map(|a| (a.file.clone(), a.bytes)).collect();
+        named.sort_unstable();
+        assert_eq!(named, before.iter().map(|f| (f.0.clone(), f.1.len() as u64)).collect::<Vec<_>>());
+        assert!(before.iter().all(|f| files(&dir).contains(f)), "open {time}: as they were");
         for i in 0..14 {
-            assert_eq!((has(&dir, i), has(&dir, 50 + i)), (vec![], vec![]), "open {time}, row {i}");
+            assert_eq!((has(&dir, i).len(), has(&dir, 50 + i).len()), (1, 1), "open {time}, row {i}");
         }
+        s.close().unwrap();
     }
+    let (s, _) = open(&dir, false).unwrap();
+    s.remove_aside(Which::Statements).unwrap();
+    assert!((0..14).all(|i| has(&dir, i).is_empty() && has(&dir, 50 + i).len() == 1));
+    s.close().unwrap();
+    let (s, opening) = open(&dir, false).unwrap();
+    assert!(opening.aside.iter().all(|a| a.log == Which::Facts) && !opening.aside.is_empty());
+    s.remove_aside(Which::Facts).unwrap();
+    assert!((0..14).all(|i| has(&dir, 50 + i).is_empty()));
+    s.close().unwrap();
+    assert_eq!(open(&dir, false).unwrap().1.aside, []);
 }
 
 /// The facts are lost, so nothing names the files of the pieces: each open tells of them until they are removed. One is

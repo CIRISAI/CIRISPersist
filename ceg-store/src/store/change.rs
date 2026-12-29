@@ -25,7 +25,7 @@ const MOVES: usize = 256;
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// Where a fact is now. For the log, which asks while it is being changed.
     pub(super) fn at(&self, space: Space, key: &[u8]) -> Result<Option<At>> {
-        self.asked(self.index().fact(space, key))
+        self.ask(|index| index.fact(space, key))
     }
 
     /// Keep statements in one commit: all of them or none. They are safe when this returns.
@@ -35,7 +35,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// whether an erased one may be is the caller's to decide.
     /// The lists then have two copies of a damaged one: see [`Text::Damaged`].
     pub fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
-        let mut w = self.writer()?;
+        self.changing(|w| self.put_now(w, puts))
+    }
+
+    fn put_now(&self, w: &mut Writer<F>, puts: &[Put]) -> Result<Vec<Kept>> {
         let mut numbers: HashMap<Id, Number> = HashMap::with_capacity(puts.len());
         let (mut kept, mut new) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut next = w.log.next_number();
@@ -56,7 +59,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             kept.push(Kept { number, new: there.is_none() });
         }
         if !new.is_empty() {
-            self.keep(&mut w, &new)?;
+            self.keep(w, &new)?;
         }
         Ok(kept)
     }
@@ -78,14 +81,15 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// How many voices were erased; 0 if none was left to erase. Why it was erased is a fact the caller may
     /// keep, and a piece of bytes that a statement stood for is removed by itself.
     pub fn erase(&self, row: &Id) -> Result<usize> {
-        let mut w = self.writer()?;
-        let voices = self.voices(row)?;
-        let left = voices.iter().filter(|v| !v.erased).count();
-        if left > 0 {
-            let places: Vec<At> = voices.iter().map(|v| v.at).collect();
-            self.overwrite(&mut w, row, &places)?;
-        }
-        Ok(left)
+        self.changing(|w| {
+            let voices = self.of_row(row)?;
+            let left = voices.iter().filter(|v| !v.erased).count();
+            if left > 0 {
+                let places: Vec<At> = voices.iter().map(|v| v.at).collect();
+                self.overwrite(w, row, &places)?;
+            }
+            Ok(left)
+        })
     }
 
     /// Erase one statement by its id, with the promise of [`Store::erase`], and leave the other voices of its row as
@@ -99,15 +103,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// commit of its own. So a power cut before this returns can leave some of them. The oldest goes first: as long
     /// as the statement can be read it is not erased, and asking again does the rest.
     pub fn erase_voice(&self, statement: &Id) -> Result<bool> {
-        let mut w = self.writer()?;
-        let mut some = false;
-        for v in self.copies(statement)?.iter().filter(|v| !v.erased) {
-            let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);
-            let commit = self.done(&w, erased)?;
-            self.tell(&mut w, &commit)?;
-            some = true;
-        }
-        Ok(some)
+        self.changing(|w| {
+            let mut some = false;
+            for v in self.copies(statement)?.iter().filter(|v| !v.erased) {
+                let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);
+                let commit = self.done(w, erased)?;
+                some = true;
+                self.tell(w, &commit)?;
+            }
+            Ok(some)
+        })
     }
 
     fn overwrite(&self, w: &mut Writer<F>, row: &Id, places: &[At]) -> Result<()> {
@@ -132,10 +137,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if changes.is_empty() {
             return Ok(());
         }
-        let mut w = self.writer()?;
-        let changed = w.log.change(changes, &|space, key| self.at(space, key));
-        let commit = self.done(&w, changed)?;
-        self.tell(&mut w, &commit)
+        self.changing(|w| {
+            let changed = w.log.change(changes, &|space, key| self.at(space, key));
+            let commit = self.done(w, changed)?;
+            self.tell(w, &commit)
+        })
     }
 
     /// Keep the proof of a statement, made under this version of the rules. It is in the index alone: it may
@@ -155,31 +161,31 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if proofs.is_empty() {
             return Ok(());
         }
-        let mut w = self.writer()?;
-        let set = self.index.write().unwrap_or_else(PoisonError::into_inner).set_proofs(proofs);
-        self.asked(set)?;
-        self.count(&mut w)
+        self.changing(|w| {
+            self.alter(|index| index.set_proofs(proofs))?;
+            self.count(w)
+        })
     }
 
     /// Write a segment of statements anew without the room of erased texts. False: there is nothing to gain.
     ///
     /// The store goes on meanwhile, in reading and in changing: it is held only at the beginning (where the
     /// index may have to be flushed) and at the end. A segment with damage in it is left as it is
-    /// (`Error::Damaged`). After an error that did not stop the store nothing has changed.
+    /// (`Error::Damaged`: tell an operator). What the log wrote over because nobody could read it stays
+    /// in the new file as a mark, so that every open that makes the index again tells of it. After an error that did not stop the store nothing has changed.
     pub fn tidy(&self, segment: u32) -> Result<bool> {
         let _one = self.tidying.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut t = {
-            let mut w = self.writer()?;
+        let mut t = self.changing(|w| {
             if segment >= w.log.segments() {
                 return Err(Error::Invalid("tidying a segment that is still in use"));
             }
             if w.flushed.0.segment <= segment {
-                self.flush_index(&mut w)?;
+                self.flush_index(w)?;
             }
             let safe = w.flushed.0;
             let begun = w.log.begin_tidy(segment, safe);
-            self.done(&w, begun)?
-        };
+            self.done(w, begun)
+        })?;
         let steps = loop {
             match t.step() {
                 Ok(true) if self.is_stopped() => break Err(Error::Stopped),
@@ -199,7 +205,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // covers what it covered: should it be read again from there, it is told of all of them once more.
         let (covers, covers_facts, _) = self.index().covers();
         for moved in std::mem::take(&mut commit.moved).chunks(MOVES) {
-            self.add(&Commit { moved: moved.to_vec(), covers, covers_facts, ..Commit::default() })?;
+            if self.add(&Commit { moved: moved.to_vec(), covers, covers_facts, ..Commit::default() }).is_err() {
+                // the last part finds that too, and sees to it
+                break;
+            }
         }
         self.tell(&mut w, &commit)?;
         Ok(true)
@@ -212,17 +221,22 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// This is also what removes the keys of facts that were deleted from the log: a key goes with the segment it
     /// is in, once everything before and in it is needed no more. The index's file may have it still.
     ///
-    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
-    /// `give_up_damaged` it is deleted with its segment. The index still names its key, and reading it says "damaged";
-    /// should the index ever be made again nobody knows the key, and [`Opening::facts_lost`](super::Opening) is true.
+    /// What cannot be read stops this with `Error::Damaged`, for it may have been a fact that is needed: a damaged record, a
+    /// segment that is gone, zeros that the log did not write. **That means: stop and tell an operator.** No code goes on to
+    /// `give_up_damaged` by itself. What the log wrote over itself, for a fact that was damaged and written anew, does
+    /// not stop this.
     ///
-    /// The same holds for a segment that is gone: with `true` a host gives up the last trace in the log that its facts
-    /// were ever there, and gets back that the log can be tidied behind it. The store writes that down first.
+    /// With `give_up_damaged` it is deleted with its segment. The store writes that down first, for the log has no trace of it
+    /// afterwards. The index still names the keys, and reading one says "damaged"; should the index ever be lost nobody
+    /// knows them, and [`Opening::facts_lost`](super::Opening) is true.
     pub fn tidy_facts(&self, give_up_damaged: bool) -> Result<bool> {
-        let mut w = self.writer()?;
+        self.changing(|w| self.tidy_facts_now(w, give_up_damaged))
+    }
+
+    fn tidy_facts_now(&self, w: &mut Writer<F>, give_up_damaged: bool) -> Result<bool> {
         // what is needed no more goes only as far as the index is safe without it
         if w.flushed != w.log.covers() {
-            self.flush_index(&mut w)?;
+            self.flush_index(w)?;
         }
         let safe = w.flushed.1;
         let mut tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), false);
@@ -230,8 +244,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             super::lost::say(&*self.files, super::lost::INDEXED)?;
             tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), true);
         }
-        let Some(commit) = self.done(&w, tidied)? else { return Ok(false) };
-        self.tell(&mut w, &commit)?;
+        let Some(commit) = self.done(w, tidied)? else { return Ok(false) };
+        self.tell(w, &commit)?;
         Ok(true)
     }
 }
