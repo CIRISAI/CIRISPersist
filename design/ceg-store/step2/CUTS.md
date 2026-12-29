@@ -210,6 +210,7 @@ by the open of the first and kept by the second, on purpose, and the door asked 
 | a canonical seat is added | 1 | 0 | | |
 | a file list is kept | 4 | 3, and 4 with records lost | all | |
 | a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
+| the same with records lost (KNOWN, told to "blobs") | 2 | 1 | | 1: nothing goes, for the list waits for its own row; the node says "none" and then "here", at every pass, and a cut leaves "none" |
 | a device's own content keys | 2 | 1 | 1 | |
 | the members remove a reported row | 1 | 0 | | |
 | that removal is closed | 2 | 1 | 1 | |
@@ -342,7 +343,7 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 
   Cut behind each operation there is one write, whole or not there, and the read asked again says "in force" from every state.
 - **`fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement`**: hidden words that came before the record which proves who wrote them wait in memory. Where the proof has come and nobody looked again,
-  the read stores the words and notes their row, two writes. **After any start they are forgotten**, before the proof comes or after it, cut or not: the read says then that there are no words, and it is ended only by the row coming again. Run on SQLite and on the
+  the read stores the words and notes their row, two writes. **After any start they are forgotten**, before the proof comes or after it, cut or not: the read says then that there are no words. For a row of a room there are two ways back: the row comes again, or the host asks `disclosures_wanted_since`, which lists the row, and fetches the words from a peer that has them (`fetch_disclosures` there, `put_disclosures` here). Nothing in this crate calls that by itself. **A private row is not in that list**, so only the row coming again brings its words. If no other node has the words yet, they are gone. Run on SQLite and on the
   new store (`tests/words_that_wait.rs`). From the state between the
   two writes the words are given, and the note is made when the row comes again. For a private row these reads do not look at what waits (run: nothing is written).
 - **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: they write nothing and say `ContentKeyMissing`; the news has the key in `keys_missing`. (Until the owner's decision of 2026-12-29 the first
@@ -353,10 +354,10 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 `the_host_decides_about_a_lost_key` in `tests/ceg_read_cuts.rs`, with only the master lost and with the pair lost too.
 
 - `bring_back_content_master`: one write, whole or not there. Asked again it says that the old key counts, and the old words are read.
-- `make_new_content_keys`: **two writes, the master and then the pair.** The order asked again makes the pair, and then all is as after the whole order. But between the two (KNOWN, pinned by the test, told to part S):
-  - the new master counts already. A host that brings the old one back then hears `false`, and **the old words stay shut though the order never came to its end**;
-  - where the old pair is still there, **the next start says that nothing is missing**. The first need of the pair says it. Where the pair was lost too, the start says it.
-  One write with both records would leave neither.
+- `make_new_content_keys`: one write with both keys, whole or not there, and the next start says it. (It was two until ce9293e8. A cut between them shut the old key out, and a start could say that nothing was missing.)
+- `bring_back_content_master` behind ordered keys: the ordered one counts, and what the old one wrapped is wrapped anew, 512 keys in a write (`old_keys_are_wrapped_anew`: 601 keys, 7,278 disks). A cut leaves some, and the same call again does the rest,
+  from every state. **Nothing says that some are left**: the news says at the start that the old key is there, and words whose key is not wrapped yet are an error. A host that sees `old_is_there` has to call `wrap_anew_from_old_masters`,
+  which does no harm.
 
 So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
 
