@@ -177,7 +177,7 @@ same: the table said what a row is *about*, and a reading finds rows by other wa
 | the rows of the seat law over some rows | has a seat row over it (or is one), **and** has one of the asked rows behind it, over any number of steps and by any name |
 | anything else (`Signer`, `Over`, `Sub`, `Naming`, `Targeting`, a scan) | **is any row at all**: the reading is good for one state of the store, as in 63.9.0 |
 
-**Every reading ends** where a change cannot be told of: a row that is not held any more, a signed object, more than 256 rows at once, more behind the row than is worth walking (8,192 rows, or 32 reads of the store), a store that cannot say what changed. A reading that met an unproven
+**Every reading ends** where a change cannot be told of (counted by reason in `ask/counters.rs`: `seat_ends_gone`, `seat_ends_many`, `seat_ends_far`): a row that is not held any more, a signed object, more than 256 rows at once, more than 8,192 rows behind the changed ones, a store that cannot say what changed. A reading that met an unproven
 statement, or asked whether a row was erased, is not kept, as before.
 
 **What it spares** (three random worlds of 5 to 7 rooms that share people, the same questions, debug build): 63.9.0's rule gave 286, 410 and 307 readings out as they were kept, part A 620, 901 and 730. In `kept_seat_readings` another room is founded by two of three members, and no reading of the first room or
@@ -203,7 +203,9 @@ On hole 4: the door refuses a report in a stranger's voice (`iss_not_in_role`), 
 
 **The price of hole 1.** A reading with a landed removal by one key is made again after every row, as in 63.9.0. A line `Signer(key)` would end that: a row answers it when the key signed it. It needs `Over` as well, which the same reading asks. Not built; the counts of real rooms say whether there are such lists.
 
-**The price of the last line of 4.1.** A window or an objection on a report of a long talk has the talk behind it, message by message, by `prev`. Past the bound every reading ends, as in 63.9.0. One question to the store, "what is behind these, by any name", would do it in one read. The new store can walk that in memory.
+**The price of the last line of 4.1.** A row can have a whole talk behind it, message by message, by `prev`: a window or an objection on a report, and every row of a room after a removal that names the member's last message under `trusted_through`. The first form of part A read that step by step and gave up
+after 32 reads, so a room with one such removal and a talk of 40 ended every reading of the node at each later row of its own (found and RUN by the review). It is one question to the store now, `edition2_rows_behind`: SQLite and Postgres answer it in one query, any other store by the heads of each step.
+Past 8,192 rows every reading ends still. What the query costs in a large room is not measured. The new store should answer it from its index; until then its default reads step by step.
 
 #### What a reading uses and does not note
 
@@ -213,7 +215,7 @@ This is where the form can be silent, so each is named. READ in `ask/seats.rs`, 
 |---|---|
 | **the clock** | no kept reading asks it. Answers that depend on it are read from the kept rows each time |
 | **a tombstone** (`withdrawals::erased`) | changes with no statement. A reading that asks for one is not kept (`unsettled`) |
-| **a kept stub** (`takedown::stub_row`) | written in the transaction that drops the row, and the dropped row ends everything. Not noted by itself. If a stub were ever written alone, this line would be wrong |
+| **a kept stub** (`takedown::stub_row`) | written in the transaction that drops the row, and the dropped row ends everything. SQLite and Postgres also wrote one for a row that was **not held**: no count moved, and a room that had left out a row over it was out of date, in 63.9.0 too (found and RUN by the review; no ordinary way to it is known). They write none now where nothing goes. **The new store still does, and has to change with them** |
 | **whether a statement is proven** (`voice_gate::is_proven`), and what that asked the store | a proof holds for good and is kept for good, by the rule of 63.4.0. A reading that met a statement not proven yet is not kept |
 | **when a statement was first held** | written with the statement and never changed. After an erasure it may be another, and an erasure ends everything |
 | the bytes of a row read past the noted doors (`selected_over_room`, `unpresentable_founding_of`, `half_owner_bindings`) | what a row states is in its id. Which voices are held is read only of rows whose id was asked for before |
@@ -331,7 +333,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 
 | part | what | files | the test | the mistake that is planted |
 |---|---|---|---|---|
-| **A** (built, for review) | the notes, `Change`, and the seat readings ended by them (4.1) | new `ask/touches.rs`; `ask/rows.rs`, `ask/seats/kept_sets.rs`, `ask/seats.rs` | `tests/kept_readings_random.rs`: every room asked after every row, each kept reading made again and compared; and for each world **every held row that answers a question touches a reading that asked it**. The scenes of 4.2. `kept_seat_readings`: no gather when another room is founded | each line of 4.1 taken out in turn, and "every row ends everything" against the count of gathers |
+| **A** (built, for review) | the notes, `Change`, and the seat readings ended by them (4.1) | new `ask/touches.rs`; `ask/rows.rs`, `ask/seats/kept_sets.rs`, `ask/seats.rs` | `tests/kept_readings_random.rs`: every room asked after every row, each kept reading made again and compared; and for each world **every held row that answers a question touches a reading that asked it**. Three readers beside a writer. The scenes of 4.2, a long talk behind a removal, a stub of a row not held. `kept_seat_readings`: no gather when another room is founded | each line of 4.1 taken out in turn, and "every row ends everything" against the count of gathers |
 | **B** | one budget over all rooms | `ask/seats/kept_sets.rs` | with G. What B had beside it is in A | with G |
 | **C** | the newest rows of a member, carried on | `ask/party.rs`, `ask/seats/room_content.rs` | after each random row the kept list is the same as a full read: branches, two devices, a withdrawal, an erasure, a late row. Under 1 ms at 3,000 | `further_prev` is not taken away; an erasure does not drop it |
 | **D** | the audience context in three, `room_mark`, `still_good` | `ask/audience.rs`, `engine` | messages elsewhere build no new context (today 20 in 30 rounds). For every row and peer the kept answer is that of a fresh context. Then Edge's test with 8 receivers | a peer's revoked key does not move its standing |

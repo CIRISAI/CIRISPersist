@@ -13,11 +13,12 @@ mod big_stack;
 #[path = "common/unread_world.rs"]
 mod world;
 
+use ciris_persist::ask::counters::counters;
 use ciris_persist::ask::moderation::{content_class_flag, window_held, window_held_citing};
 use ciris_persist::ask::moderation::{window_landing, Flag, Landing, WindowAt};
 use ciris_persist::ask::produce::*;
 use ciris_persist::ask::rows::forget_kept_for_tests;
-use ciris_persist::ask::seats::{concluded_room, group_id32, group_text};
+use ciris_persist::ask::seats::{concluded_room, group_id32, group_text, person_keys};
 use ciris_persist::federation::edition2::emit::{Draft, DELEGATES_TO_FAMILY};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
@@ -317,6 +318,11 @@ fn a_row_held_already_gets_its_authors_voice() {
 
 /// Drop the row `gone` under a tombstone.
 async fn erase(w: &World, gone: &RowId, n: usize) {
+    assert!(erase_with(w, gone, n, None).await > 0);
+}
+
+/// The same with a stub, and how many statements went.
+async fn erase_with(w: &World, gone: &RowId, n: usize, stub: Option<&str>) -> u64 {
     let dir = w.engine().federation_directory();
     let now = chrono::Utc::now();
     let notice = hex::encode([n as u8 + 1; 32]);
@@ -344,8 +350,8 @@ async fn erase(w: &World, gone: &RowId, n: usize) {
     let put = dir.purge_put_execution(&done, &[stone]).await;
     put.expect("a tombstone");
     let of = gone.hex();
-    let dropped = dir.purge_drop_tombstoned_row(&gone.0, "attestation", &of, &notice, None);
-    assert!(dropped.await.expect("dropped") > 0);
+    let dropped = dir.purge_drop_tombstoned_row(&gone.0, "attestation", &of, &notice, stub);
+    dropped.await.expect("dropped")
 }
 
 /// A stranger's key record that names a member's record as its target joins that member's keys'
@@ -396,5 +402,84 @@ fn a_revocation_trusts_a_row_that_comes_later() {
         let end = sign(&s.w.rb, &end.expect("a revocation")).await;
         assert!(s.put(&end, "the end of a member's key").await);
         assert!(s.put(&m, "the row it trusts").await, "a row more");
+    });
+}
+
+/// Rows of a room that stand on a removal which names the removed member's last message: a
+/// long talk lies behind each, and they end no reading of somebody elsewhere.
+#[test]
+fn a_long_talk_behind_a_removal_spares_the_others() {
+    scene(|| async {
+        let mut s = Scene::new().await;
+        let mut last: Option<RowId> = None;
+        for i in 0..60 {
+            let body = Value::Map(vec![(t("text"), t(&hex::encode(fresh())))]);
+            let facts = ContentFacts {
+                kind: GroupKind::Community,
+                group: &s.w.group,
+                head: &s.w.head.0,
+                prev: last.as_ref().map(|p| &p.0),
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2_000 + i,
+            };
+            let d = content_row(&s.w.rb.pen, "chat:message:v1", &body, &facts).expect("a word");
+            last = Some(s.w.put(&sign(&s.w.rb, &d.draft).await, "a word").await);
+        }
+        let change = Change {
+            kind: GroupKind::Community,
+            group: &s.w.group,
+            member: &s.w.rb.pen.iss,
+            head: &s.w.head.0,
+            further_heads: &[],
+            effective_at_ms: 9_000,
+            asserted_at_ms: 9_000,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        };
+        let tip = [last.expect("a word").0];
+        let gone = counted_removal(&s.w.ra.pen, &change, 9_000, &tip, None).expect("a removal");
+        let one = sign(&s.w.ra, &gone).await;
+        let two = sign(&s.w.rc, &further_voice(&one, &s.w.rc.pen).expect("voice")).await;
+        s.put(&one, "a removal").await;
+        s.put(&two, "its second voice").await;
+        let elsewhere = s.w.p.a.pen.iss.clone();
+        let dir = s.w.engine().federation_directory();
+        person_keys(dir.as_ref(), &elsewhere).await.expect("keys");
+        let duty = sign(&s.w.ra, &s.duty(&s.w.ra, &s.w.group, &id(&one))).await;
+        let before = counters();
+        s.w.put(&duty, "a later duty").await;
+        person_keys(dir.as_ref(), &elsewhere).await.expect("keys");
+        let after = counters();
+        assert_eq!(after.seat_ends_far, before.seat_ends_far);
+        assert!(
+            after.seat_sets_shared > before.seat_sets_shared,
+            "the reading elsewhere is given out as it was"
+        );
+        s.changed("a later duty").await;
+    });
+}
+
+/// A stub is kept only of a row that goes. One that came alone would change a room that left
+/// out a row over it, and no change of a statement would say so.
+#[test]
+fn no_stub_is_kept_of_a_row_that_is_not_here() {
+    scene(|| async {
+        let mut s = Scene::new().await;
+        let m = s.message(&s.w.x, 1_900).await;
+        let gone = id(&m);
+        let (x, d) = (&s.w.x.pen, s.duty(&s.w.x, &s.w.group, &s.w.head));
+        let d = redraft(x, &d, &x.iss, "delegates_to", DELEGATES_TO_FAMILY, |v| {
+            with_also_cites(v, &[gone.0]);
+        });
+        let duty = sign(&s.w.x, &d).await;
+        s.put(&duty, "a stranger's duty over a row not here").await;
+        let dir = s.w.engine().federation_directory();
+        let dropped = erase_with(&s.w, &gone, 7, Some("{}")).await;
+        assert_eq!(dropped, 0, "it is not here");
+        let stub = dir.purge_row_stub(&gone.hex()).await.expect("a look");
+        assert!(stub.is_none(), "nothing is kept of it");
+        assert!(!s.changed("a stub that is not kept").await);
     });
 }

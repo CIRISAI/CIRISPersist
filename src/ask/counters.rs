@@ -25,6 +25,11 @@ pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
 /// v63.9.0 — seat readings answered from a kept one (`seats::kept_sets`), not gathered.
 pub(crate) static SEAT_SETS_SHARED: AtomicU64 = AtomicU64::new(0);
+/// Changes that ended every kept seat reading (`rows::change_of`): a row that is not held any
+/// more or is no row; too many rows at once; too much behind them.
+pub(crate) static SEAT_ENDS_GONE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SEAT_ENDS_MANY: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SEAT_ENDS_FAR: AtomicU64 = AtomicU64::new(0);
 /// v63.6.0 (CIRISServer#1121) — sets of rows concluded in full, and those
 /// answered from a conclusion kept for the same rows.
 pub(crate) static SETS_CONCLUDED: AtomicU64 = AtomicU64::new(0);
@@ -167,6 +172,13 @@ pub struct Counters {
     /// v63.9.0 — seat readings answered from one kept while no row came that could change
     /// it: no gather was made. With [`Self::seat_gathers`], how many were asked for.
     pub seat_sets_shared: u64,
+    /// Changes that ended every kept seat reading, for a row that was erased or is a signed
+    /// object.
+    pub seat_ends_gone: u64,
+    /// The same, for more rows at once than are looked at.
+    pub seat_ends_many: u64,
+    /// The same, for more rows behind the changed ones than are looked at.
+    pub seat_ends_far: u64,
     /// Sets of rows concluded in full (the Kernel's seven steps).
     pub sets_concluded: u64,
     /// Sets answered from a conclusion kept for exactly the same rows.
@@ -236,6 +248,9 @@ pub fn counters() -> Counters {
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
         seat_sets_shared: get(&SEAT_SETS_SHARED),
+        seat_ends_gone: get(&SEAT_ENDS_GONE),
+        seat_ends_many: get(&SEAT_ENDS_MANY),
+        seat_ends_far: get(&SEAT_ENDS_FAR),
         sets_concluded: get(&SETS_CONCLUDED),
         sets_concluded_shared: get(&SETS_CONCLUDED_SHARED),
         scan_rows_visited: get(&SCAN_ROWS_VISITED),

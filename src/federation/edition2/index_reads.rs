@@ -589,6 +589,68 @@ fn over_sqlite(
     Ok(out)
 }
 
+/// sqlite: `ids` and every row behind them, by any name through held rows; `None` where that is
+/// more than `most`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_behind_sqlite(
+    conn: &rusqlite::Connection,
+    ids: &[RowId],
+    most: usize,
+) -> Result<Option<BTreeSet<RowId>>, Error> {
+    let mut out: BTreeSet<RowId> = ids.iter().copied().collect();
+    for chunk in ids.chunks(CHUNK) {
+        let sql = format!(
+            "WITH RECURSIVE p(id) AS (SELECT n.named_row_id FROM ceg_row_names n \
+             WHERE n.row_id IN ({}) AND {HELD_N} UNION SELECT n.named_row_id FROM p \
+             JOIN ceg_row_names n ON n.row_id = p.id WHERE {HELD_N}) \
+             SELECT id FROM p LIMIT {}",
+            marks(chunk.len()),
+            most.saturating_add(1)
+        );
+        let blobs: Vec<&[u8]> = chunk.iter().map(|i| &i.0[..]).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            blobs.iter().map(|b| b as &dyn rusqlite::ToSql).collect();
+        out.extend(ids_where_sqlite(conn, &sql, &params)?);
+        if out.len() > most {
+            return Ok(None);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// postgres: [`rows_behind_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_behind_postgres<C>(
+    client: &C,
+    ids: &[RowId],
+    most: usize,
+) -> Result<Option<BTreeSet<RowId>>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let mut out: BTreeSet<RowId> = ids.iter().copied().collect();
+    for chunk in ids.chunks(CHUNK) {
+        let sql = format!(
+            "WITH RECURSIVE p(id) AS (SELECT n.named_row_id FROM cirislens.ceg_row_names n \
+             WHERE n.row_id = ANY($1) AND {HELD_N_PG} UNION SELECT n.named_row_id FROM p \
+             JOIN cirislens.ceg_row_names n ON n.row_id = p.id WHERE {HELD_N_PG}) \
+             SELECT id FROM p LIMIT {}",
+            most.saturating_add(1)
+        );
+        out.extend(ids_where_postgres(client, &sql, &[&byte_list(chunk)]).await?);
+        if out.len() > most {
+            return Ok(None);
+        }
+    }
+    Ok(Some(out))
+}
+
 /// sqlite: the rows a [`RowSelector`] finds, ascending.
 ///
 /// # Errors

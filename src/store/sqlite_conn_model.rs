@@ -513,6 +513,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // after the open (`self.write(backfill_sqlite)`), so each is a `Write` body
     // with a `self.read(..)` pre-check.
     ("edition2_row_heads", ConnClass::Write),
+    ("edition2_rows_behind", ConnClass::Write),
     ("edition2_rows_where", ConnClass::Write),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
