@@ -19,6 +19,9 @@ if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
     sys.exit(__doc__)
 TOP = os.path.abspath(sys.argv[1])
 FULL = os.environ.get("FULL_DIR", "")
+if FULL and not (os.path.ismount(FULL) and shutil.disk_usage(FULL).total <= 24 << 20):
+    # a volume in memory is gone after the machine was started again, and its folder is still there
+    sys.exit(f"{FULL} is no volume of 8 to 24 MB")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
