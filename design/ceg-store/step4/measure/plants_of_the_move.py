@@ -1,0 +1,138 @@
+"""Plants the mistakes of the move (`src/store/moving`, `src/store/ceg/copy.rs`), all in one build of a copy of the source, each switched on by the
+variable PLANT, and says which test sees it. What fails on the sound code, in the same run, counts for nothing. Ends with an error if one is not seen, or does
+not fit the source any more. To be run on every commit that is named for a merge.
+
+    CARGO_TARGET_DIR=<a folder with 10 GB> python3 plants_of_the_move.py [--places] [numbers ...]
+
+`--places` only asks whether each still fits. Linux: the last tests need a C compiler (`power_cuts.sh`)."""
+import os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.realpath(here + "/../../../..")
+OVER, OLD, LOOK, COPY = "src/store/moving/over.rs", "src/store/moving/old.rs", "src/store/moving/look.rs", "src/store/ceg/copy.rs"
+SWITCH = '#[allow(clippy::all)]\npub(crate) fn p(n: u8) -> bool { std::env::var("PLANT").is_ok_and(|v| v == n.to_string()) }\n\n'
+# file, what is there, what is there instead. `P(n)` is "plant n is on"
+EDITS = [
+    (OVER, "fn folder(folder: &Path)", SWITCH + "fn folder(folder: &Path)"),
+    (OVER, "    let seen = held_look(&held, &new, how, there == Folder::Copy)?;", "    let seen = held_look(&held, &new, how, there == Folder::Copy)?;\n    if P(1) && !how.rehearse { held.mark()?; }"),
+    (OVER, '            point("before the mark");\n', '            if P(2) { held.empty(&how.uses, &mut || point("emptying"))?; }\n            if P(21) { Copy::open_as_it_is(&new)?.use_it()?; }\n            point("before the mark");\n'),
+    (OVER, "        ));\n    }\n    wipe(&new)?;\n    Ok(())", "        ));\n    }\n    if !P(3) { wipe(&new)?; }\n    Ok(())"),
+    (OVER, "            wipe(&new)?;\n            Err(e)", "            if !P(4) { wipe(&new)?; }\n            Err(e)"),
+    (OVER, "    if statement_id_of(&m.bytes) != Some(k.statement) {", "    if !P(5) && !P(36) && statement_id_of(&m.bytes) != Some(k.statement) {"),
+    (OVER, "    if row_fits {", "    if P(5) || P(35) || row_fits {"),
+    (OVER, "    if (live, erased) != (whole, 0) {", "    if !P(6) && (live, erased) != (whole, 0) {"),
+    (OVER, "        Err(_) => {\n            wipe(new)?;", "        Err(_) if P(6) => {\n            let copy = Copy::open(new)?;\n            let missing: Vec<Moved> = all.iter().filter(|k| copy.held(&k.statement).unwrap().is_none()).map(|k| read_whole(held, k)).collect::<Result<_, _>>()?;\n            copy.put(&missing)?;\n            copy\n        }\n        Err(_) => {\n            wipe(new)?;"),
+    (OVER, "    compare(held, new, &all, &left, tell)?;\n", "    if !P(8) { compare(held, new, &all, &left, tell)?; }\n"),
+    (OVER, "Folder::Copy if says_in_use(&new) =>", "Folder::Copy if !P(9) && says_in_use(&new) =>"),
+    (OVER, '        Folder::Store => {\n            return Err(Refused::Unclear(\n                "the old store was not', '        Folder::Store if !P(10) => {\n            return Err(Refused::Unclear(\n                "the old store was not'),
+    (OVER, "        Ok((statements, without)) if how.rehearse => {", "        Ok((statements, without)) if how.rehearse => {\n            if P(14) { held.mark()?; }"),
+    (OVER, "if *class == Class::Facts && *rows > 0 {", "if !P(15) && *class == Class::Facts && *rows > 0 {"),
+    (OVER, "left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();", "if !P(22) { left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect(); }"),
+    (OVER, "if !held.is_emptied()? || held.left()?.iter().any(goes) {", "if !held.is_emptied()? || (!P(23) && held.left()?.iter().any(goes)) {"),
+    (OVER, "        if free < seen.need {", "        if !P(29) && free < seen.need {"),
+    (OVER, "            Err(b) if without.contains(&(b.table.to_owned(), b.key.clone())) => left_out.push(b),", "            Err(b) if P(31) || without.contains(&(b.table.to_owned(), b.key.clone())) => left_out.push(b),"),
+    (OVER, "            Ok(_) => all.push(k),", '            Ok(_) if P(32) && without.contains(&("ceg_statements".to_owned(), hex::encode(k.statement))) => {}\n            Ok(_) => all.push(k),'),
+    (OVER, "    copy.leave_out(&left)?;", "    if P(40) { copy.leave_out(&left[..left.len().min(1)])?; } else if !P(33) { copy.leave_out(&left)?; }"),
+    (OVER, "    if !copy.left_out(left, false)? {", "    if !P(34) && !copy.left_out(left, false)? {"),
+    (OVER, "    if !copy.left_out(left, true)? {", "    if !P(33) && !P(34) && !P(40) && !copy.left_out(left, true)? {"),
+    (OVER, "    if facts != expected.into_iter()", "    if !P(33) && !P(34) && !P(40) && facts != expected.into_iter()"),
+    (OVER, "            Err(b) => not_named.push(b),", "            Err(b) if P(37) => return Err(Refused::Damaged(vec![b])),\n            Err(b) => not_named.push(b),"),
+    (OVER, "if let Err(e) = held.wipe_beside() {", "if let Err(e) = if P(46) { Ok(()) } else { held.wipe_beside() } {"),
+    (OVER, "            held.wipe_beside()?;\n", "            if !P(38) { held.wipe_beside()?; }\n"),
+    (OLD, '"PRAGMA locking_mode = EXCLUSIVE; PRAGMA busy_timeout', '"PRAGMA busy_timeout'),
+    (OLD, "        let hold = || {\n", '        if !P(11) { c.execute_batch("PRAGMA locking_mode = EXCLUSIVE")?; }\n        let hold = || {\n'),
+    (OLD, "        hold().map_err(", '        let hold = || hold().and_then(|()| if P(42) { c.execute_batch("PRAGMA synchronous = OFF") } else { Ok(()) });\n        hold().map_err('),
+    (OLD, "while free()? > 0 {", "while !P(12) && free()? > 0 {"),
+    (OLD, "} else if !stays(class) || uses.deletes(class) {", "} else if P(16) || !stays(class) || (!P(26) && uses.deletes(class)) {"),
+    (OLD, 'if with_zeros(&beside(&self.path, "-wal"), WAL_HEAD)? > Some(0) {', 'if !P(44) && with_zeros(&beside(&self.path, "-wal"), if P(43) { 0 } else { WAL_HEAD })? > Some(0) {'),
+    (OLD, '        checkpoint("RESTART")?;', '        if !P(45) { checkpoint("RESTART")?; }'),
+    (OLD, "                file.sync_all()?;\n", "                if !P(48) { file.sync_all()?; }\n"),
+    (LOOK, "} else if rows > 0 && uses.left(group).is_none() {", "} else if !P(24) && rows > 0 && uses.left(group).is_none() {"),
+    (LOOK, "if earlier > 0 && uses.earlier.is_none() {", "if !P(25) && earlier > 0 && uses.earlier.is_none() {"),
+    (LOOK, "            _ => None,\n        }\n    }\n\n    /// Whether the rows", "            (true, true) if P(30) => Some(Left::Delete),\n            _ => None,\n        }\n    }\n\n    /// Whether the rows"),
+    (LOOK, "            beside_bytes,\n            ..seen", "            beside_bytes: if P(47) { seen.beside_bytes } else { beside_bytes },\n            ..seen"),
+    (COPY, "if files.open(mover::COPY, false)?.is_none()", "if P(13) || files.open(mover::COPY, false)?.is_none()"),
+    (COPY, ".filter(|m| m.place != m.first_held)", ".filter(|m| m.place != m.first_held && !P(7))"),
+    (COPY, "Err(Error::IndexBroken) if full() =>", "Err(Error::IndexBroken) if !P(27) && full() =>"),
+    (COPY, "        if !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n", "        if !P(28) && !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n"),
+    (COPY, "self.why(self.store.put(&puts)).map(drop)", "self.why(self.store.put(&puts)).map(drop)?;\n        if P(28) && !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n        Ok(())"),
+    (COPY, "Some(Ok(held)) => held.is_none(),", "Some(Ok(held)) => P(39) || held.is_none(),"),
+    (COPY, "            facts = true;", "            facts = !P(41);"),
+    (COPY, "name.to_str().is_some_and(mover::is_the_stores)", 'name.to_str().is_some_and(|n| mover::is_the_stores(n) || (P(17) && n == "notes.txt"))'),
+]
+NAMES = {
+    1: "the mark before the copy", 2: "emptied before the mark", 3: "the copy kept when the old store is used", 4: "the copy kept after an error",
+    5: "the ids not checked", 6: "more in the copy than there was", 7: "the place in the feed forgotten", 8: "no comparison",
+    9: "an old file put back is not seen", 10: "a store beside it is taken for a copy", 11: "the file not taken for itself", 12: "free pages left",
+    13: "a backend opens a copy", 14: "a rehearsal marks", 15: "facts are passed over", 16: "a table that stays goes", 17: "a host's file counts as a store",
+    21: "in use before the mark", 22: "what is left is not told", 23: "what the host lets go later stays", 24: "a group not said stops nothing",
+    25: "an earlier form not said stops nothing", 26: "delete does not delete", 27: "a full disk is called a broken index",
+    28: "a statement before what belongs to it", 29: "the room not looked at", 30: "two answers count as delete", 31: "left out without an order",
+    32: "a whole row is left out", 33: "what is left out is not written down", 34: "an old name of a stopped copy stays", 35: "a wrong row id not seen",
+    36: "wrong bytes not seen", 37: "only the first damaged row told", 38: "what stands beside stays after the mark", 39: "a row that came again is still told",
+    40: "only the first name written down", 41: "a lost fact does not count as records lost", 42: "the mark not synced",
+    43: "the head of the write-ahead file not first", 44: "the write-ahead file not written over", 45: "written over before it is in the database",
+    46: "a rehearsal leaves what stands beside", 47: "the look does not name what stands beside", 48: "the zeros not synced",
+}
+# the test program, and the tests of it, that see a plant. All others: the short tests of move_over, then the long ones
+LONG = ["a_power_cut", "a_kill_at_every_step"]
+WHERE = {30: "move_look", 41: "lib", 42: "cuts", 43: "cuts", 48: "cuts"}
+
+at = tempfile.mkdtemp(prefix="plants-")
+try:
+    tree = at + "/tree"
+    shutil.copytree(root, tree, symlinks=True, ignore=shutil.ignore_patterns("target", ".git"))
+    texts = {f: open(f"{tree}/{f}").read() for f in (OVER, OLD, LOOK, COPY)}
+    wrong = 0
+    for file, old, new in EDITS:
+        if texts[file].count(old) != 1:
+            wrong += 1
+            print(f"DOES NOT FIT: {file} has {texts[file].count(old)} times {old!r}")
+        switch = "p(" if file == OVER else "crate::store::moving::over::p("
+        texts[file] = texts[file].replace(old, re.sub(r"\bP\((?=\d)", switch, new))
+    used = {int(n) for _, _, new in EDITS for n in re.findall(r"\bP\((\d+)\)", new)}
+    assert used == set(NAMES), used ^ set(NAMES)
+    if wrong or "--places" in sys.argv:
+        print(f"{len(NAMES)} plants, {wrong} places wrong")
+        sys.exit(bool(wrong))
+    for f, text in texts.items():
+        open(f"{tree}/{f}", "w").write(text)
+    env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_DEV_OPT_LEVEL": "2", "CARGO_INCREMENTAL": "0"}
+    build = subprocess.run(["cargo", "--config", "profile.dev.package.ciris-persist.opt-level=0", "test", "--no-run", "--lib", "--test", "move_over", "--test",
+        "move_look", "--features", "sqlite host test-anchor ceg ceg-under-test"], cwd=tree, env=env, capture_output=True, text=True)
+    programs = {n: p for n, p in re.findall(r"Executable (?:unittests )?(?:tests/|src/)(\w+)\.rs \((\S+)\)", build.stderr)}
+    assert build.returncode == 0, build.stderr[-3000:]
+
+    def run(which, plant, tests=()):
+        e = {**env, "PLANT": str(plant)}
+        command = [f"{tree}/design/ceg-store/step4/measure/power_cuts.sh", programs["move_over"], "12", "20"] if which == "cuts" else \
+            [programs[which], *(tests or ["--skip", "a_power_cut", "--skip", "a_kill"])]
+        r = subprocess.run(command, cwd=tree, env=e, capture_output=True, text=True)
+        assert "test result:" in r.stdout, (command, r.stdout[-500:], r.stderr[-500:])
+        return set(re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M)) | ({"power_cuts.sh"} if which == "cuts" and r.returncode else set())
+
+    LOST = ["a_left_out_fact"]
+    kinds = [("move_over", ()), ("move_over", LONG), ("move_look", ("the_host",)), ("lib", LOST), ("cuts", ())]
+    # the sound code first, all of it
+    sound = {(w, tuple(t)): run(w, 0, t) for w, t in kinds}
+    print("on the sound code:", ", ".join(sorted(set().union(*sound.values()))) or "all pass", flush=True)
+
+    def one(n):
+        for which, tests in kinds:
+            wanted = WHERE.get(n, "move_over")
+            if which == wanted:
+                failed = run(which, n, tests) - sound[which, tuple(tests)]
+                if failed:
+                    return n, failed
+        return n, set()
+
+    asked = [int(a) for a in sys.argv[1:] if a.isdigit()] or sorted(NAMES)
+    with ThreadPoolExecutor(2) as pool:
+        for n, failed in pool.map(one, asked):
+            wrong += not failed
+            print(f"{'' if failed else 'NOT SEEN: '}{n} {NAMES[n]} | {', '.join(sorted(failed))}", flush=True)
+    print(f"{len(asked)} planted, {wrong} not seen")
+finally:
+    shutil.rmtree(at)
+sys.exit(bool(wrong))

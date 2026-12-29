@@ -6,6 +6,7 @@ All stores are made here, with random or numbered rows.
 |---|---|---|
 | `tables.py` | every table of the migrations is in one list of the move | `python3 tables.py` |
 | `writers.py` | which functions write a table that is left open, and which doors of Python lead there; by name only | `python3 writers.py [a group or a table ...]` |
+| `plants_of_the_move.py` | 45 mistakes in the move, the same way; one build of Persist | `python3 plants_of_the_move.py`, on Linux with a C compiler |
 | `plants_of_the_wipe.py` | 23 mistakes in the wipe of a copy, and which test sees each; to be run on every commit that is named for a merge | `python3 plants_of_the_wipe.py` |
 | `erased_text.py` | where SQLite keeps deleted text; what an exclusive lock keeps out | `python3 erased_text.py` |
 | `free_pages.py` | free pages from before `secure_delete`, and how they are written over | `python3 free_pages.py` |
