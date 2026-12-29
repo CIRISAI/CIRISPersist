@@ -687,6 +687,12 @@ async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
         drop_voices: vec![[42; 32]],
         ..GenesisWrite::default()
     };
+    // their proofs too: a waiting one, for nothing is written in between
+    for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+        let ids = [[42; 32], [43; 32]];
+        d.note_voice_proofs(&ids, "r").await.expect("note");
+        assert_eq!(d.voice_proofs("r").await.expect("proofs").len(), 2);
+    }
     both.sqlite
         .put_edition2_genesis(&write)
         .await
@@ -699,6 +705,9 @@ async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
         .facts(spaces::RECEIPTS, &[], ALL)
         .unwrap();
     assert_eq!(facts, [[43u8; 32]]);
+    for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+        assert_eq!(d.voice_proofs("r").await.expect("proofs"), [[43; 32]]);
+    }
     both.same().await;
 }
 
