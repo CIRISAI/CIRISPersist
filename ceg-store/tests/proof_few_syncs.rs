@@ -121,7 +121,10 @@ fn what_a_volume_that_lies_costs() {
 fn count(says: Durability) -> u64 {
     let full = std::env::var("FULL").is_ok();
     let mut counts = BTreeMap::<(u64, &str), Count>::new();
-    for seed in 1..=env("SEEDS", if full { 40 } else { 2 }) {
+    // With an index that is trusted without a close, on 04f8c975, the first wrong disk is in the fifth workload, and ten have
+    // three. Two, as it was, had none any more once the log wrote more words: the breakage was not found.
+    let plain = if says == Durability::BestEffort { 10 } else { 2 };
+    for seed in 1..=env("SEEDS", if full { 40 } else { plain }) {
         for one_of in [2, 3, 5, 9] {
             let (files, mut rng) = (SimFiles::new(), Rng(seed * 100 + one_of));
             let (mut closed, mut history) = (vec![], History::new());
