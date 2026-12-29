@@ -150,7 +150,8 @@ fn borders(file: &[u8]) -> Vec<usize> {
 #[test]
 fn nor_after_a_tidying_has_moved_it() {
     // deleted when the segment it was in is still there, and when it is gone
-    [false, true].map(moved_then_deleted);
+    moved_then_deleted(false);
+    moved_then_deleted(true);
 }
 
 fn moved_then_deleted(removed: bool) {
