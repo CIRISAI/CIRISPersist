@@ -77,6 +77,11 @@
 //! A making flushes the index: `flush_every` counts from there. If it fails twice in a row, what
 //! needs the index gives `Error::IndexBroken` until the host says [`Store::index_try_again`], and the rest goes on.
 //!
+//! **A full disk does not cost the index.** If it finds no room for a flush its file is opened again and told what the log has
+//! since; only proofs that were set since the flush before are gone. It is not made again for that, unless what it has to be told is more
+//! than its cache takes: then it is made anew and small, for reads go before proofs. The next change flushes when that is due, so
+//! with room again nobody has to do anything. What is stopped or broken, since when and why: [`Store::trouble`].
+//!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
 //! So a program built that way compares the sums of its index at every open and refuses one that is a mix of two
@@ -123,7 +128,7 @@ pub mod mistakes;
 mod pieces;
 mod read;
 
-pub use again::{Broke, IndexNews};
+pub use again::{Broke, Halt, IndexNews, Trouble};
 pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
@@ -422,7 +427,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 if tied != Some(salt) {
                     index.tie(salt)?;
                 }
-                let mut walked = follow(&log, &mut index, &rule, from)?;
+                let mut walked = follow(&log, &mut index, &rule, from, FLUSH_WALK)?;
                 name_again(&log, &mut index, &names, &mut walked)?;
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
@@ -448,7 +453,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     again::caught(|| {
                         index.reset(rule.version())?;
                         index.tie(salt)?;
-                        let mut walked = follow(&log, &mut index, &rule, from)?;
+                        let mut walked = follow(&log, &mut index, &rule, from, FLUSH_WALK)?;
                         name_again(&log, &mut index, &names, &mut walked)?;
                         flush_if_new(&index, true, &walked)?;
                         Ok(walked)
@@ -530,7 +535,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         Ok(loose.len())
     }
 
-    /// Whether an earlier error stopped the store: see "After an error" above.
+    /// Whether an earlier error stopped the store: see "After an error" above. [`Store::trouble`] says why.
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
@@ -590,8 +595,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// The log, to change it. `Error::Stopped` after an earlier error, or if a thread panicked in a change.
     fn writer(&self) -> Result<RwLockWriteGuard<'_, Writer<F>>> {
-        let w = self.log.write().map_err(|_| {
-            self.stopped.store(true, Ordering::Release);
+        let w = self.log.write().map_err(|broken| {
+            self.stop(Broke::Panicked, broken.into_inner().log.next_number());
             Error::Stopped
         })?;
         match self.is_stopped() {
@@ -607,8 +612,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// What the log did. If it stopped, so does the store.
     fn done<T>(&self, w: &Writer<F>, done: Result<T>) -> Result<T> {
-        if w.log.is_stopped() {
-            self.stopped.store(true, Ordering::Release);
+        if let (true, Err(e)) = (w.log.is_stopped(), &done) {
+            self.stop(again::why(e), w.log.next_number());
         }
         done
     }
@@ -853,12 +858,13 @@ fn follow<F: Files, I: Index, R: Rule>(
     index: &mut I,
     rule: &R,
     from: (Position, Position),
+    flush_every: u32,
 ) -> Result<Walked> {
     let (mut since, mut something) = (0, false);
     let mut add = |index: &mut I, commit: &Commit| {
         index.add(commit)?;
         since += 1;
-        if since >= FLUSH_WALK {
+        if since >= flush_every {
             index.flush()?;
             since = 0;
         }

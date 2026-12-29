@@ -16,7 +16,7 @@
 //! then, and the store goes on with the rest.
 //!
 //! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
-use super::{follow, lost, lost_names, name_again, write_down, Store, Writer};
+use super::{follow, lost, lost_names, name_again, write_down, Store, Writer, FLUSH_WALK};
 use crate::{
     files::Files,
     index::Index,
@@ -78,6 +78,29 @@ pub struct IndexNews {
     pub counts: lost::Counts,
 }
 
+/// Something that does not work any more, and since when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Halt {
+    /// Why. For a store that stopped `Damaged` and `Io` are the log's.
+    pub why: Broke,
+    /// The number that the next statement was to get then.
+    pub before: Number,
+}
+
+/// What a host can ask at any time, without trying a change: [`Store::trouble`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trouble {
+    /// The store takes no change any more, and reads go on. Open it anew: drop this one first, for as long as anybody
+    /// holds it the folder is locked.
+    pub stopped: Option<Halt>,
+    /// The index is broken, and what needs it gives `Error::IndexBroken`; the rest goes on. For `Broke::Full` the next call that
+    /// needs it tries once more when there is room; for any other reason after [`Store::index_try_again`].
+    pub no_index: Option<Halt>,
+    /// So often the index found no room for a flush since this store was opened, and went on from its file. Nothing was
+    /// lost but proofs that were set since the flush before.
+    pub no_room: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Broken {
     /// Nobody asks the index any more. Set only while it is held.
@@ -89,7 +112,13 @@ pub(super) struct Broken {
 struct State {
     why: Option<Broke>,
     times: u32,
+    /// How much room there was when a making found none.
+    room: Option<u64>,
     news: Vec<IndexNews>,
+    /// Since when, if it is broken. 0: it is not, or nobody has looked yet.
+    since: Number,
+    no_room: u32,
+    stopped: Option<Halt>,
 }
 
 pub(super) fn why(e: &Error) -> Broke {
@@ -117,6 +146,14 @@ pub(super) fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 fn caught_once(f: &mut dyn FnMut()) {
     // after a panic the answer is what it was before
     _ = catch_unwind(AssertUnwindSafe(f));
+}
+
+/// An index that finds no room is opened again as often as it takes, so what needs its flush would go on for ever.
+fn once_for_want_of_room(opened: bool, full: &mut bool) -> Result<()> {
+    match opened && std::mem::replace(full, true) {
+        true => Err(Error::Full),
+        false => Ok(()),
+    }
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -163,15 +200,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// A read from its beginning to its end, with no lock held: again, if the index broke in it.
     pub(super) fn asking<T>(&self, f: impl Fn() -> Result<T>) -> Result<T> {
+        let mut full = false;
         loop {
             match f() {
-                Err(Error::IndexBroken) => self.make_again_for_a_read()?,
+                Err(Error::IndexBroken) => once_for_want_of_room(self.make_again_for_a_read()?, &mut full)?,
                 done => return done,
             }
         }
     }
 
-    fn make_again_for_a_read(&self) -> Result<()> {
+    fn make_again_for_a_read(&self) -> Result<bool> {
         // not `writer`: a read does not care whether the store has stopped, but this does
         let mut w = self.log.write().unwrap_or_else(PoisonError::into_inner);
         self.make_again(&mut w)
@@ -180,17 +218,18 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// A change, with the log. `f` gives `Error::IndexBroken` only as long as it has written nothing, or nothing that it
     /// would write a second time.
     pub(super) fn changing<T>(&self, mut f: impl FnMut(&mut Writer<F>) -> Result<T>) -> Result<T> {
-        let mut w = self.writer()?;
+        let (mut w, mut full) = (self.writer()?, false);
         loop {
             match f(&mut w) {
-                Err(Error::IndexBroken) => self.make_again(&mut w)?,
+                Err(Error::IndexBroken) => once_for_want_of_room(self.make_again(&mut w)?, &mut full)?,
                 done => return done,
             }
         }
     }
 
-    /// Make the index again if it is broken. When this returns it is mended, or `Error::IndexBroken`.
-    pub(super) fn make_again(&self, w: &mut Writer<F>) -> Result<()> {
+    /// Make the index again if it is broken. When this returns it is mended, or `Error::IndexBroken`. True: it only had no room,
+    /// and was opened again.
+    pub(super) fn make_again(&self, w: &mut Writer<F>) -> Result<bool> {
         let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
         while self.broken.is.load(Ordering::Acquire) {
             if self.is_stopped() {
@@ -198,9 +237,27 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
             {
                 let mut state = self.broken();
-                if state.times >= TIMES {
-                    return Err(Error::IndexBroken);
+                state.since = if state.since == 0 { w.log.next_number() } else { state.since };
+            }
+            {
+                if self.broken().why == Some(Broke::Full) {
+                    match self.open_again(w, &mut index) {
+                        // the file is sound, so it is not deleted for this
+                        Err(Error::Full) => return Err(Error::IndexBroken),
+                        Err(_) => {}
+                        Ok(()) => return Ok(true),
+                    }
                 }
+                let room = self.files.free_space().ok().flatten();
+                let mut state = self.broken();
+                if state.times >= TIMES {
+                    // somebody has made room since
+                    if state.why != Some(Broke::Full) || room <= state.room {
+                        return Err(Error::IndexBroken);
+                    }
+                    state.times = 0;
+                }
+                state.room = room;
                 state.times += 1;
                 // told before it begins, for it can take long
                 let why = state.why.clone().unwrap_or(Broke::Stopped);
@@ -223,13 +280,34 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
             match made? {
                 Ok(()) => {
-                    state.why = None;
+                    (state.why, state.since) = (None, 0);
                     (w.since, w.flushed) = (0, w.log.covers());
                     self.broken.is.store(false, Ordering::Release);
                 }
                 Err(e) => state.why = Some(why(&e)),
             }
         }
+        Ok(false)
+    }
+
+    /// The disk was full, and the index took nothing more after that. Its file is as sound as it was at the last flush. So it
+    /// is opened again, and told what the log has behind that; no flush is tried before the next one is due. For that it
+    /// needs no room, as long as this fits into its cache. `Error::Full`: there was no room to open it. Any other: it is to be made again.
+    fn open_again(&self, w: &mut Writer<F>, index: &mut I) -> Result<()> {
+        #[cfg(feature = "check")]
+        index.leave_file(false);
+        caught(|| index.open_again())?;
+        let (a, b, version) = index.covers();
+        if version != self.rule.version() || index.tied_to() != w.log.salts().0 {
+            return Err(Error::Stopped);
+        }
+        caught(|| follow(&w.log, index, &self.rule, (a, b), u32::MAX)).map_err(|_| Error::Stopped)?;
+        // what is safe is safe as before, `w.flushed`
+        w.since = 0;
+        let mut state = self.broken();
+        (state.why, state.since, state.no_room) = (None, 0, state.no_room.saturating_add(1));
+        drop(state);
+        self.broken.is.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -246,7 +324,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             index.reset(self.rule.version())?;
             index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
-            let mut walked = follow(&w.log, index, &self.rule, Default::default())?;
+            let mut walked = follow(&w.log, index, &self.rule, Default::default(), FLUSH_WALK)?;
             name_again(&w.log, index, &news.named, &mut walked)?;
             index.flush()
         }))
@@ -265,6 +343,20 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// [`super::Opening`], when it is done: until then there is no store to ask.
     pub fn index_news(&self) -> Vec<IndexNews> {
         self.broken().news.clone()
+    }
+
+    /// What does not work now, and why. It never waits for a change or a making.
+    pub fn trouble(&self) -> Trouble {
+        let state = self.broken();
+        let is_broken = self.broken.is.load(Ordering::Acquire);
+        let index = state.why.clone().filter(|_| is_broken).map(|why| Halt { why, before: state.since });
+        Trouble { stopped: state.stopped.clone(), no_index: index, no_room: state.no_room }
+    }
+
+    /// The store takes no change from here on. The first reason counts.
+    pub(super) fn stop(&self, why: Broke, before: Number) {
+        self.broken().stopped.get_or_insert(Halt { why, before });
+        self.stopped.store(true, Ordering::Release);
     }
 
     /// Something has changed, a disk or its room: an index that was given up (`Error::IndexBroken`) is made again by the

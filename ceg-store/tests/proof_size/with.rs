@@ -50,6 +50,7 @@ fn all(folder: &str) -> Result<usize> {
         n += (s.read(&held)?.text == Text::Damaged) as usize;
     }
     s.index_try_again();
+    n += s.trouble().no_room as usize;
     n += s.index_news().len() + s.losses()?.damage.len();
     s.remove_aside(ceg_store::log::Which::Facts)?;
     s.note_the_end()?;
