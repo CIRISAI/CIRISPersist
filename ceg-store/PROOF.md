@@ -135,6 +135,9 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 
 ## Each check was seen to fail
 
+"Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
+
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
 
