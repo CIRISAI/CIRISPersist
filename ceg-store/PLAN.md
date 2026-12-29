@@ -5065,6 +5065,43 @@ itself), 115 plants all found.
   circle. **To mend, part D:** the open always names more than is free at that moment, and a host's loop
   that frees what was named ends in an open within a stated number of rounds. The texts say "at the least".
 
+## The open on a full disk: no second round, nine steps, and the bytes an open names (21:40 UTC)
+
+- **Part B, shown red first and mended (no hash named yet; it names one when part D's change is in, so that
+  every part runs once):** with the open that began over, 21 of the 39 opens that took from the reserve told
+  something else than the same open with room (40 bytes cut off and nothing told; or told twice). Now there
+  is no second round: each step of the open that needs room gets it from the reserve and is tried again by
+  itself. Compared field by field with an open with room: 78,764, 85,538 and 81,398 disks (`SHIFT` 0, 1,
+  2), of them 6,129 opens that took from the reserve, 6,089 with something to tell: 0 differences.
+  - One open cuts the reserve once at the most, by 8 KB, and gives back what it did not need; at the most
+    1,748 bytes were gone for good. The next open takes nothing. `Opening::used_reserve` says it happened.
+  - **A ninth step:** the first test saw only one of eight steps when each was taken out. A wider net (every
+    file of the log lost, empty or short, on a full disk, about 190,000 disks) found a ninth that was missed:
+    where the end of a log is damaged the open begins a segment behind it, and on a full disk that store did
+    not open. Mended. Each of the nine is now seen when it is taken out; they go into the plants as nine.
+- **Part D, built, not pushed:**
+  - `NoRoomForIndex { at_least }` always names more than was free. A host that frees exactly what is named
+    and opens again gets there after 3 times at the most (960 stores without an index, `SHIFT` 0 to 5), and
+    is asked for at the most 4.9 times what it takes. The step is 2.5 times what was free, 5 times if that
+    was not enough. Limit, measured: rows naming up to 8 others; one naming 16 takes a fourth time.
+  - Two faults of its own, found by reading and then by a test, mended: an open on a full disk deleted a
+    sound index when what the log had more did not fit the index's cache; and an open that had to write down
+    a loss for the first time was refused with `Full`. Now the note of a loss takes its room from the
+    reserve. 4,560 opens after cuts, 3,420 on hurt disks: all open, the damage told, the content as with room.
+  - What still does not open, for PROOF.md: an index never flushed or to be made, without room. By reading
+    only, to be made tests: a loss to write down with nothing left of the reserve; a fact whose last word is
+    lost while the rest does not fit the cache.
+- **The whole suite on all parts together, part C's 82a1c2c1** (B 2c3262c3, D 0af2bd66, E 505f9c66, G
+  407242b0): 584 passed, 0 failed, 29 ignored. Not in it: what parts B and D changed after.
+- **Size:** part D before its last change 1,023,336, 25,240 left of 1,048,576. Under 20,000 left nothing
+  more goes in before something goes out.
+- **Step 2, the wait beside the upkeep** (part S, 2ce3d5532; one run, release build, 1,000,000 rows of 3 KB,
+  a put each millisecond): the longest wait of a put 0.29 s at the first `maintain()`, 0.12 s and 0.08 s at
+  the next two; 0.23 s once with nothing beside; SQLite's `maintain()` with its VACUUM on as many rows
+  30.2 s, all of the call. The one part over 100 ms is a step of `Store::tidy_facts` (0.26 s), which holds
+  the log for the whole step: step 1's, after the hash. Not measured: a read's wait, files not in memory, a
+  phone.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
