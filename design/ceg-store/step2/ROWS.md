@@ -752,9 +752,9 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 - **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
   says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
 
-**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 92 mistakes into a checkout, builds once and runs the tests
-with each: 56 of the reads, the rule, a genesis and the threads, and a write without the lock for each of the 36 functions, `drop_held_row` among
-them. It takes some 20 minutes on four cores. On `c38d7e5b` none was missed (that commit is taken back since). A mistake whose text is gone stops it, by name. Not in it: the
+**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 115 mistakes into a checkout, builds once and runs the tests
+with each: 56 of the reads, the rule, a genesis and the threads, a write without the lock for each of the 36 functions, `drop_held_row` among
+them, and 23 of the list of changed facts (section 18). It takes some 20 minutes on four cores. On `35674644`, with the 92 there were, none was missed. A mistake whose text is gone stops it, by name. Not in it: the
 comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
 
 **Mistakes planted, each alone:**
@@ -832,3 +832,23 @@ first question. The two cases with "the node goes on" are not applied by it, on 
 door takes no roster any more. Up to 63.8.0 `halt::put_invocation` with the roster of the held bundle that seats the signer did.
 
 A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).
+
+## 18. Which of this device's own facts changed
+
+`changed.rs`. An answer of a gate is to say how long it holds (step 3, `ROOMS.md`, 4.4). Where it rests on rows, `edition2_changed_since` tells. Where it rests on a
+fact of this device (a blob is here, an erasure is finished), nothing did. So the store keeps a list in memory: a kind and 32 bytes for each fact that changed.
+**Nobody reads it yet**; step 3's answers will. It changes no answer of today.
+
+- **One place makes it**, `Noted::change` and `Noted::later`, by the space that is written. No caller has to say anything.
+- **A table has every space**: what a change there tells, or why it tells nothing. A new space without a line **stops the build of the tests**.
+- **It says too much and never too little.** It answers "I cannot say" for a mark of another open, after 65,536 entries, after an index that was made again or a damaged
+  record that was met for the first time, after a change in a space without a line, and always while records are lost.
+- The moment between a commit and its entry is not covered here. Step 3 puts two counters round each write.
+
+**Is the table right?** `tests/ceg_gate_facts.rs` asks eight gates about files and words, before and after each step (the row, the bytes, receipts, a withdrawal, a takedown, its
+execution), and the store tells which kinds of facts were read. All of them have a line that says so. Two were not in step 3's table and need no entry: `BLOB_GOING` and
+`VOICE_PROOF`; the table has the reasons (read). **Not shown:** that a gate reads `SEAL`, `STREAM`, `STREAM_OF_CHUNK`, `DAG_OF_CHUNK` or `CHILD_ROOT`, for no scene made one do it.
+They are told all the same. A gate that reads one more kind in a scene that is not here is not seen by this test.
+
+**Planted, each found:** each of the 14 lines left out; a change that is not told, at once and later; and seven more in `plants_rows.py`. By hand: a space without a line, where the
+build stops; and each line that the gates need set to "no gate reads it", 12 of 12 found by the test of the gates.
