@@ -397,7 +397,7 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it or from another node (`list_purge_bundles_since`). The notice's hash proves it |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
-| | a takedown, a steward's purge, a members' removal | no door today. Reads of what it names answer "damaged", so nobody is given it |
+| | a takedown, a steward's purge, a members' removal | **no door today, a limit.** Reads of what it names answer "damaged" and go on doing so: nobody is given it. In about 20 worlds of the side-by-side test two such headers were met |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -418,9 +418,14 @@ So while the index is kept nothing is lost this way: each key is known, and a da
 log, the worst case is the usual one, since a purge is mostly tombstones. The header says how many there were, so it is never unseen: the
 store said "records lost" each time, and this read names the purge.
 
-**Carrying out a purge twice is harmless.** The second time does what the first did, and deletes only what came back. Three things are new: the
+**Carrying out a purge twice is harmless, but for one case.** The second time does what the first did, and deletes only what came back. Three things are new: the
 waiting time begins again, and until it is over the text that came back is withheld and still in a file; the instants and `finalized_at` are
 new; and whether the act stands is asked again, so one that was lifted meanwhile deletes nothing.
+
+**The case where it is not:** a takedown was carried out to its end. It lapsed, for its signer left the room. The row was offered again and taken in, as
+it may be. Then a receipt by another holder of the duty arrived late, and the takedown is in force again. The row is withheld from then on, and
+it stays held, for the header says "done". Without that word the next finalize deletes it. Run on SQLite in a trial that is not in the tree: the
+row was held after the receipt, and gone once `finalized_at` was taken out of the header. So a lost header can end in this too: the sweep carries the takedown out again.
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
