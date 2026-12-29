@@ -5,6 +5,7 @@ use super::{not_yet, CegBackend};
 // inside: the facts and their keys; writing, deleting and what an open does
 pub(super) mod facts;
 mod from_manifests;
+mod left;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -12,6 +13,8 @@ mod work;
 use std::collections::{BTreeSet, HashMap};
 
 use facts::{encode, first_under, get, hash, is_there, key, number, sha_at, under, Batch, Sha};
+pub(super) use left::Waits;
+pub use left::{BytesLeft, WhyLeft};
 pub(super) use work::{at_open, is_held};
 use work::{NewBlob, Write};
 
@@ -466,10 +469,14 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
-        let (absence, pieces) = (self.absence(), self.open.pieces.clone());
+        let (absence, open) = (self.absence(), self.open.clone());
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
+            let said = has_bytes_without_a_row(s, &absence, open.pieces.as_deref(), &sha)?;
+            // The answer is that nothing was deleted, and [`CegBackend::bytes_left`] says why.
+            if (said || is_held(s.store, &sha)?) && open.waits.has_to(&s, &absence, &sha)? {
+                return Ok(false);
+            }
             Ok(work::delete(s.store, &alone, &sha)? || said)
         })
         .await

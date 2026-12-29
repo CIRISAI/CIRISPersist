@@ -5,7 +5,7 @@ use ceg_store::log::Change;
 use sha2::{Digest as _, Sha256};
 
 use super::facts::*;
-use super::{spaces, CegBackend};
+use super::{spaces, CegBackend, WhyLeft};
 use crate::ask::tree_cache::TreeCacheStore;
 use crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2;
 use crate::federation::blob_admit::{
@@ -25,15 +25,20 @@ fn sha(b: &[u8]) -> Sha {
 
 /// A takedown of this blob, as the part "erase" keeps it.
 async fn take_down(ceg: &CegBackend, sha: &Sha) {
+    tombstone_of(ceg, sha, 0xAB, "court_order").await;
+}
+
+/// A tombstone that names this blob, of a notice of its own, on this basis.
+async fn tombstone_of(ceg: &CegBackend, sha: &Sha, notice: u8, basis: &str) {
     use crate::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
     let now = crate::host::clock::now();
-    let notice_id = hex::encode([0xAB; 32]);
+    let notice_id = hex::encode([notice; 32]);
     let record = hex::encode(sha);
     let execution = PurgeExecution {
         notice_id: notice_id.clone(),
         selection_digest: "ab".repeat(32),
         claimant_key_id: "c".into(),
-        legal_basis: "court_order".into(),
+        legal_basis: basis.into(),
         record_count: 1,
         notice_jcs: "{}".into(),
         cosignatures_json: "[]".into(),
@@ -1568,6 +1573,165 @@ async fn after_a_loss(folder: &Path, ceg: CegBackend) -> CegBackend {
     CegBackend::open(folder).await.unwrap()
 }
 
+/// The deletes that waited since the open: for what, and how often.
+#[cfg(feature = "ceg-under-test")]
+fn waits(ceg: &CegBackend) -> Vec<(&'static str, u64)> {
+    let waiting = ceg.news().waiting;
+    waiting.iter().map(|w| (w.read, w.times)).collect()
+}
+
+/// A signed file row that names these bytes.
+#[cfg(feature = "ceg-under-test")]
+fn file_row(n: u64, of: &Sha) -> crate::federation::edition2::door::AdmittedRow {
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::namespace_match::family_id;
+    let t = |s: &str| Value::Text(s.to_owned());
+    let seeds = (&[0x54; 32], &[1; 32]);
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(seeds.0, seeds.1);
+    let me = "urn:ietf:params:oauth:ckt:sha-256:me";
+    let digest = t(&format!("sha256:{}", hex::encode(of)));
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(1_000 + n)),
+        (t("author"), t(me)),
+        (t("body"), Value::Map(vec![(t("digest"), digest)])),
+    ]);
+    let family = family_id("file:{version}");
+    let bytes = ciris_verify_core::edition2::sign_row_statement(
+        &key,
+        me,
+        me,
+        "scores",
+        &family,
+        &payload,
+        vec![],
+    );
+    crate::ask::rows::decode_statement(&bytes.unwrap()).unwrap()
+}
+
+/// A row is held that names these bytes, and it cannot be read. Whoever deletes them "for nothing names them" has not seen it.
+/// So the delete waits, with no record lost, and also behind a withdrawal's tombstone. A takedown takes the bytes, and
+/// so does whoever has judged the row, but nothing that is not in the list. When the row can be read again nothing waits.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_delete_waits_for_a_damaged_row() {
+    use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+    let folder = tempfile::tempdir().unwrap();
+    let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+    let (bytes, words) = (
+        "bytes left: a damaged row may still need them",
+        "withdrawn words left: a damaged row may still need them",
+    );
+    for (n, end) in ["judged", "read again", "a takedown", "read again too"]
+        .into_iter()
+        .enumerate()
+    {
+        let n = n as u64;
+        let blob = sha(&body(n));
+        let row = file_row(n, &blob);
+        ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        ceg.put_edition2_statement(&row).await.unwrap();
+        assert!(!ceg.delete_bytes_left(&blob).await.unwrap(), "{end}");
+        assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
+        let id = row.statement_id;
+        ceg.for_tests().damage_statement(&id).await.unwrap();
+        // nobody asked for them to go
+        assert!(!ceg.delete_bytes_left(&blob).await.unwrap(), "{end}");
+        assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
+
+        // the first two without a tombstone
+        let tombstone = n >= 2;
+        let name = match tombstone {
+            true => words,
+            false => bytes,
+        };
+        if tombstone {
+            tombstone_of(&ceg, &blob, n as u8, WITHDRAWAL_DESCENT_BASIS).await;
+        }
+        let of = |all: Vec<(&'static str, u64)>| {
+            all.into_iter().find(|w| w.0 == name).map_or(0, |w| w.1)
+        };
+        let before = of(waits(&ceg));
+        assert!(!ceg.delete_blob(&blob).await.unwrap(), "{end}: it waits");
+        assert_eq!(of(waits(&ceg)), before + 1, "{end}");
+        assert!(ceg.has_blob(&blob).await.unwrap(), "{end}");
+        let left = ceg.bytes_left().await.unwrap();
+        assert_eq!(left.len(), 1, "{end}");
+        let row_id = row.row_id.0;
+        assert_eq!(left[0].why, WhyLeft::ADamagedRowMayNeedThem { row: row_id });
+        assert_eq!((left[0].sha256, left[0].len), (blob, body(n).len() as u64));
+        assert_eq!(left[0].notices.len(), usize::from(tombstone), "{end}");
+
+        // What a tombstone names is in the list at the next open too, and the rest when somebody asks again.
+        drop(ceg);
+        ceg = CegBackend::open(folder.path()).await.unwrap();
+        // a reader meets the damage
+        assert_eq!(ceg.edition2_statement(&id).await.unwrap(), None);
+        let still = ceg.bytes_left().await.unwrap();
+        assert_eq!(still.len(), usize::from(tombstone), "{end}");
+        assert!(!ceg.delete_blob(&blob).await.unwrap(), "{end}");
+        assert_eq!(ceg.bytes_left().await.unwrap(), left, "{end}");
+        assert_eq!(files_with(folder.path(), &body(n)), 1, "{end}");
+
+        match end {
+            "judged" => assert!(ceg.delete_bytes_left(&blob).await.unwrap()),
+            "a takedown" => {
+                tombstone_of(&ceg, &blob, 0xAB, "court_order").await;
+                assert!(ceg.delete_blob(&blob).await.unwrap());
+            }
+            _ => {
+                ceg.put_edition2_statement(&row).await.unwrap();
+                assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
+                assert!(!ceg.delete_bytes_left(&blob).await.unwrap(), "{end}");
+                // whether that row needs them the asker sees now
+                assert!(ceg.delete_blob(&blob).await.unwrap(), "{end}");
+            }
+        }
+        assert_eq!(files_with(folder.path(), &body(n)), 0, "{end}");
+        assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
+    }
+}
+
+/// A header that cannot be read does not say that this is a takedown, so the bytes stay. A child of a root waits with its root.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_delete_waits_where_the_header_is_damaged_and_for_a_child() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let (root, child) = (sha(&body(1)), sha(&body(2)));
+    for n in [1, 2] {
+        ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+    }
+    let at = |a: &Sha, b: &Sha| key(&[a, b]);
+    let [down, up] = [at(&root, &child), at(&child, &root)];
+    put_fact(&ceg, spaces::ROOT_CHILD, down, child.to_vec()).await;
+    put_fact(&ceg, spaces::CHILD_ROOT, up, vec![]).await;
+    let row = file_row(1, &child);
+    ceg.put_edition2_statement(&row).await.unwrap();
+    let damaged = ceg.for_tests().damage_statement(&row.statement_id).await;
+    damaged.unwrap();
+    assert!(!ceg.delete_blob(&root).await.unwrap());
+    assert_eq!(files_with(folder.path(), &body(2)), 1);
+
+    take_down(&ceg, &root).await;
+    assert_eq!(ceg.bytes_left().await.unwrap(), [], "a takedown");
+    let notice = [0xAB; 32];
+    let good = ceg.for_tests().fact("PURGE_NOTICES", &notice).await;
+    put_fact(&ceg, spaces::PURGE_NOTICES, notice.to_vec(), vec![]).await;
+    assert!(ceg.delete_blob(&root).await.is_err(), "a header of no form");
+    ceg.for_tests()
+        .delete_fact("PURGE_NOTICES", &notice)
+        .await
+        .unwrap();
+    assert!(!ceg.delete_blob(&root).await.unwrap(), "no header");
+    assert_eq!(ceg.bytes_left().await.unwrap().len(), 1);
+    let good = good.unwrap().unwrap();
+    put_fact(&ceg, spaces::PURGE_NOTICES, notice.to_vec(), good).await;
+    assert!(ceg.delete_blob(&root).await.unwrap());
+    for n in [1, 2] {
+        assert_eq!(files_with(folder.path(), &body(n)), 0);
+    }
+}
+
 /// How many answers since the open may have been wrong.
 #[cfg(feature = "ceg-under-test")]
 fn unsure(ceg: &CegBackend) -> u64 {
@@ -1622,6 +1786,27 @@ async fn a_lost_link_is_read_from_the_manifest() {
     assert_eq!(manifests(&ceg).await, both);
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1)]);
+    // A delete now leaves a chunk that this file may need, and says so. Not so where every manifest that lists the chunk is
+    // known by its stream: then whoever deletes was told.
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    assert!(ceg.delete_blob(&sha(&body(1))).await.unwrap());
+    assert_eq!(waits(&ceg), [], "only s-0 has it");
+    for n in 1..=2 {
+        assert!(!ceg.delete_blob(&chunk).await.unwrap(), "it waits");
+        let name = "a chunk left that a held file may still need";
+        assert_eq!(waits(&ceg), [(name, n)]);
+        assert!(ceg.get_blob(&chunk).await.unwrap().is_some());
+    }
+    let [left] = &ceg.bytes_left().await.unwrap()[..] else {
+        panic!("one")
+    };
+    assert_eq!((left.sha256, &left.notices[..]), (chunk, &[][..]));
+    assert_eq!(left.why, WhyLeft::AFileMayNeedThem { manifest: m1 });
+    // a takedown that names the chunk itself takes it all the same
+    take_down(&ceg, &chunk).await;
+    assert_eq!(ceg.bytes_left().await.unwrap(), []);
+    assert!(as_a_purge_does(&ceg, &chunk).await);
+    assert_eq!(files_with(folder.path(), &body(2)), 0);
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());

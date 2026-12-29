@@ -508,13 +508,18 @@ impl Absence {
         if !self.0.lost {
             return Ok(());
         }
+        self.deletion_waits(read);
+        Err(E::backend(format!(
+            "ceg: records lost: {read} finds nothing, which may be wrong, so nothing is deleted for good on it"
+        )))
+    }
+
+    /// A deletion for good was held up for this reason, whether facts were lost or not. It is counted, and the host is told.
+    pub(super) fn deletion_waits(&self, read: &'static str) {
         let now = crate::host::clock::now();
         let mut met = self.met();
         met.waiting.entry(read).or_insert((0, now)).0 += 1;
         met.send(Signal::DeletionWaits { read });
-        Err(E::backend(format!(
-            "ceg: records lost: {read} finds nothing, which may be wrong, so nothing is deleted for good on it"
-        )))
     }
 
     /// The engine's start put no genesis.
