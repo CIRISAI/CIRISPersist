@@ -136,6 +136,11 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 ## Each check was seen to fail
 
 "Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.
+On 698274ab 53 of the 60 were seen to fail in all their tests. No store code was at fault for the others, but this list was: two asked a test
+that cannot see them (a small store for a large cache, a cut in a note before anything is copied), two asked besides the right test one whose work never has a
+statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
+gone. So `proof_breakages.py` runs each test on the sound code first now.
+What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
@@ -162,7 +167,7 @@ otherwise:
 | `open_folder` keeps no lock; a batch is several commits | the real folder; the killed process |
 | a full disk has no error of its own | the full volume |
 | a panic in a change is passed over; an index being made says that it covers all; what an erased row was read as is lost (on 0550b2ae) | the three tests of `proof_rest` |
-| a cache of 64 MB (older code, 300,000 rows: 50 MB used; the small test does not see it); an index always made again (0.5 s) | a million rows; the small one |
+| a cache of 64 MB (300,000 rows: 51 MB used, 14 with the right one; the small test does not see it); an index always made again (0.5 s) | a million rows; the small one |
 | built for speed (1.4 MB) | the size |
 
 **Two gaps of these tests were found this way.** The sync of a new segment's header could be taken out and nothing failed:
@@ -467,6 +472,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   which could as well hide a value that was lost.
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
+  **But a fact that was deleted can read "damaged"** (since 1aadf085): the record that said "deleted" is itself destroyed, no index is left, and
+  an older record of that fact is still there. Nobody can know then whether the last word was a value or that it is gone, and "damaged"
+  says so; its value is not shown. 31,818 hurts in 20 workloads: 712 times it reads "damaged", 1,052 times "not there", and no other
+  deleted fact ever does (`a_hurt_takes_nothing_but_what_it_is_in`, which counts it and allows it for that one fact only).
 
 **No sound head of the index at all** (`proof_faults::with_no_sound_head_the_index_is_made_again`): both damaged, both zeros or noise, or
 all of the file: 11,685 opens on ebdfd613, the index made again each time at the first open, told, and right.
