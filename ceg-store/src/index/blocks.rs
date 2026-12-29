@@ -275,9 +275,8 @@ impl<F: File> Blocks<F> {
                 let mut sums = Box::new([0; BLOCK]);
                 self.file.read_at(&mut sums[..], sums_at(group))?;
                 let part = part(group, &sums);
-                // not by `part`, which can be 0 by chance: then zeros would be written over sums that count
-                let has_room = sums.iter().any(|b| *b != 0);
-                e.insert(Group { sums, changed: false, part, has_room })
+                // if that is 0 by chance the same bytes are written there once more
+                e.insert(Group { sums, changed: false, part, has_room: part != 0 })
             }
         })
     }

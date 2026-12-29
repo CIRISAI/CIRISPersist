@@ -284,9 +284,6 @@ M = [
     ('the sums of a new group take no room before its blocks',
      [('src/index/blocks.rs', 'if !g.has_room {', 'if false {')],
      [('index_full', {}, 'the_sums')]),
-    ('zeros are written over sums that count',
-     [('src/index/blocks.rs', 'let has_room = sums.iter().any(|b| *b != 0);', 'let has_room = false;')],
-     [('index_full', {}, 'a_write_without')]),
 ]
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
