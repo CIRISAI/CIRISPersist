@@ -4,6 +4,7 @@ use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{row_ref, sign_row_statement};
 use sha2::{Digest as _, Sha256};
 
+use super::super::spaces;
 use super::*;
 use crate::ask::rows::decode_statement;
 use crate::ask::tree_cache::TreeCacheStore as _;
