@@ -442,3 +442,107 @@ async fn a_stewards_purge_of_lost_bytes() {
     assert!(again.already_finalized, "{again:?}");
     hours(0);
 }
+
+/// The new store alone: two files have a chunk in common, and the facts that say so for the second one are lost. The first
+/// is withdrawn. As long as the second one's manifest is held, the chunk stays; where that is lost too, it goes.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
+    use ciris_persist::store::ceg::{for_tests, CegBackend};
+    use sha2::{Digest as _, Sha256};
+    let _alone = SERIAL.lock().await;
+    for its_manifest_too in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let node = person(0x61, &dsn(&folder)).await.engine;
+        let sc = scene(folder, node, false).await;
+        // the second file begins with the first chunk of the first one
+        let bytes = [&sc.plan.chunks[0][..], &[7; 20_000]].concat();
+        let stream = format!("file-{}", hex::encode([8; 32]));
+        let plan = plan_file(&stream, &bytes, 20_000, None).unwrap();
+        let shared = sc.blobs[1];
+        let leaves = plan.leaves();
+        assert_eq!(leaves[0], shared);
+        let sth = sc.author.engine.sign_stream_sth(&stream, &leaves, 2);
+        let sth = sth.await.unwrap();
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &sc.group,
+            head: &sc.head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2500,
+        };
+        let body = FileBody::Public {
+            format: "application/octet-stream",
+            name: "g.bin",
+            codec: None,
+        };
+        let address = FileAddress::Stream(&stream);
+        let second = file_row(&sc.author.pen, address, plan.size, None, &body, &facts).unwrap();
+        let second = sc.author.engine.sign_draft(&second.draft).await.unwrap();
+        let row = RowId::of_statement(&second).unwrap();
+        sc.node.put_edition2_statement(&second, None).await.unwrap();
+        let kept = sc.node.put_file_manifest(&row, &plan.manifest, &sth).await;
+        assert_eq!(kept.unwrap(), ManifestOutcome::Stored(plan.manifest_sha256));
+        for (seq, bytes) in plan.chunks.iter().enumerate() {
+            let put = sc.node.put_file_chunk(&row, seq as u64, bytes).await;
+            put.unwrap();
+        }
+        let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
+        let Scene {
+            folder,
+            node,
+            blobs,
+            ..
+        } = sc;
+        drop(node);
+
+        let store = folder.path().join("node.db.ceg");
+        let place = [&shared[..], &Sha256::digest(&stream)].concat();
+        assert!(for_tests::lose_fact(&store, &place).unwrap() > 0);
+        if its_manifest_too {
+            // that took the index, and an open makes it again
+            drop(CegBackend::open(&store).await.unwrap());
+            assert!(for_tests::lose_fact(&store, &plan.manifest_sha256).unwrap() > 0);
+        }
+        let below = CegBackend::open(&store).await.unwrap();
+        assert!(!below.for_tests().absence_is_sure());
+        for read in LOST_READS {
+            below.for_tests().let_go_on(read);
+        }
+        let node = person(0x61, &dsn(&folder)).await.engine;
+        node.set_local_device_keys(Default::default())
+            .await
+            .unwrap();
+        node.put_edition2_statement(&withdrawal, None)
+            .await
+            .unwrap();
+        // the rest of the first file is gone either way
+        let held = node.has_blobs(&blobs[1..]).await.unwrap();
+        assert_eq!(held, [!its_manifest_too, false, false]);
+        let mark = plan.chunks[0][9_000..9_040].to_vec();
+        let there = !found_on_disk(folder.path(), &[mark]).is_empty();
+        assert_eq!(there, !its_manifest_too);
+    }
+}
+
+/// The reads that a node asks on its way to a withdrawal.
+#[cfg(feature = "ceg-under-test")]
+const LOST_READS: &[&str] = &[
+    "fold_held",
+    "fold_state",
+    "has_blob",
+    "stream_positions_of_chunk",
+    "dag_manifests_of_chunk",
+    "blob_received_under",
+    "purge_tombstoned",
+    "purge_tombstone_notices",
+    "purge_execution",
+    "lookup_public_key",
+    "revocations_for_subject",
+    "the content master",
+    "the content KEM identity",
+    "the takedowns of a blob",
+];
