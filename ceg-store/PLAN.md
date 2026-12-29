@@ -4530,6 +4530,49 @@ Measured by "rows" on step 2's backend (a release build without link-time optimi
 - "Rows" has built the note of changed facts on its own branch (23 plants found); nobody reads
   it yet.
 
+## A full disk stopped the store for good: step1's hash moves (18:30 UTC)
+
+**Run by "erase", an engine on the new store, the disk full from before the start:** the engine
+starts, answers reads and tells its loss. The first write gets "the disk is full". Every write
+after it gets "the store was stopped by an earlier error", also when there is room again, until
+the store is opened anew. Reads go on. Read, not run: on a full disk a mere read may bring the
+stop about, since proofs made by a read are written 2 seconds later.
+
+That is against the owner's rule (a disk error does not take down the whole system): a phone's
+disk is full now and then.
+
+**Where it comes from** (found by part S, read by the lead at 7fd41462): `Chain::append` takes
+back a write that did not fit and sets `intact`; `or_stop` in `log/mod.rs` stops at any error
+and never looks at it.
+
+**Decided:**
+
+1. Step1, part B: where the error is `Full` and the chain is `intact`, the log does not stop;
+   each of the three places judged by itself. Part D: the store above the log, and a way to
+   ask the store whether it is stopped and why. Part E: the test on a volume that is really
+   full gets "room again, the next write is taken by the same store". Part C: what the index
+   does when its own write finds no room.
+2. Step1's hash moves. The plants on 7fd41462 (G 77 of 77, C 90 of 90 runs, D 56 of 56; B and
+   E running) stand for 7fd41462; all run again on the new hash. The fork does not run
+   7fd41462.
+3. Step 2's second commit takes the new step1, "stopped for writes, since when, why" in the
+   news, and the shell's test with a write that is taken without a new start.
+4. The third commit: the log opened anew in place after an error that is not `Full`.
+
+**Also found by "erase" in its own code, in the candidate 35674644:** a node that had lost
+records and then started for the first time with a full disk did not start. Mended (the note of
+the loss is held in memory and written with the next change), with a test, in the second commit.
+And a second loss is told apart from the first: a row whose word "keep" may be lost waits for
+its person's word.
+
+**The candidate 35674644 so far:** the new store 3,415 of 3,441 with the 26 listed; SQLite
+3,152 of 3,152; Postgres `test-anchor-pg` 412 of 412; 20 of 20 runs of `ceg_last_cuts`; clippy
+in three sets. The arm for the ten tests (dfefeefe) and the 23 lines in `src/engine.rs` are
+read by the lead and accepted.
+
+**The fork on 7bec04fa:** the Intel Mac and Windows whole green; the counts of `log_opens` the
+same on Linux, Windows and the Intel Mac; the arm64 Mac got no runner again, its repeat queued.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
