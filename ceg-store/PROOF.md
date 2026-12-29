@@ -309,15 +309,16 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 
 ## What is not shown
 
-- **On a volume that does not keep syncs, with damage to a head of the index, a program can end.** The index's file rests on
-  syncs (`src/index/blocks.rs`). Counted for the index alone, without the store's rule to use one there only after a close
-  (`tests/index_no_syncs.rs`): 823,899 disks with a damaged head and as many without, where one sync of 2, 3, 5 or 9 was
-  done. One panic of redb in closing, with a damaged head; no wrong index and no end of the process there. A
-  shorter count before had one wrong index in 16,806 disks, with a damaged head too. So a panic can come there; a second
-  one during the first, or a program built with `panic = "abort"`, ends the process. One panic in the open or in
-  closing is caught (`tests/index_heads.rs`). Over bytes forged under right sums two at once ended the process about once in 750
-  closes; no disk that keeps syncs has made such bytes in any run. What the store's rule adds is not counted yet: it uses an index
-  there only if the file `closed` says that the last close ended just where the log ends now.
+- **A drive that lies and still says `Synced`: there the index can be wrong, or a program can end.** The index's file rests on syncs
+  (`src/index/blocks.rs`). Where the volume itself says that it promises nothing (`Durability::BestEffort`) an open
+  compares a sum of all the sums of the file, and a mix of two times is thrown away: of 410,427 disks that kept one sync of 2, 3, 5
+  or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone).
+  Some 1 to 2 in 100 of them still gave `Damaged` in a later read. **That is no rate of a sound disk**: it takes a volume that keeps few
+  syncs AND a damaged head together. It is an error and not a wrong answer, and the store then makes the index again. Without the
+  comparison, which is what a lying drive has: one panic of redb in closing on 823,899 such disks, and in a run before one
+  wrong index on 16,806; that disk is kept as a test. One panic in the open or in closing is caught
+  (`tests/index_heads.rs`); a second one during the first, or a program built with `panic = "abort"`, ends the process. Over
+  bytes forged under right sums two at once came about once in 750 closes; no disk that keeps syncs has made such bytes in any run.
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).
