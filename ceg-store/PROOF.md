@@ -371,6 +371,20 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Only read.** That no file of a piece is open at its removal within one open store. Why about 0.9 ms of a put was
   unexplained in one run with 4 readers that never pause.
 
+## A proof is checked for what it can no longer see
+
+A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
+the store on purpose in 51 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+
+- `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
+  nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
+- The same test looked at one workload in a plain run. A fault called settled after 0 of 5,359 disks was there on 23 of 27,004 in
+  five workloads.
+- `a_hurt_takes_nothing_but_what_it_is_in` met an old erasure that is done again in few workloads only. After deletions were added to
+  its work neither 3 nor 8 workloads met it (12,760 hurts in 8); of 40 some did (63,809). A plain run takes workload 16 now, which does.
+
+And one never saw what it was for: the table of hurts took "damaged" as a right answer for any statement, also one that was not hurt.
+
 ## Three questions that were open
 
 - **What a flipped bit takes lay in what it hit** (`proof_faults`, same name), at any moment of the work, on the disk or in one read:
