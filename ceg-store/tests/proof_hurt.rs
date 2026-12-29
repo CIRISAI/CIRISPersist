@@ -1137,7 +1137,6 @@ fn a_wrong_bit_takes_nothing_but_what_it_is_in() {
         s.flush().unwrap();
         // where each thing is, by its file and the place in it
         let whole = files.disk();
-        let own = |at: ceg_store::types::At| format!("own-{:08}", at.segment);
         let log = |at: ceg_store::types::At| {
             let name = format!("log-{:08}", at.segment);
             if whole.0.contains_key(&name) {
