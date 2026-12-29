@@ -251,14 +251,17 @@ fn a_process_that_is_killed_in_a_large_commit() {
 
 /// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture really_full`
 ///
-/// The store fills it up: `Error::Full`, everything confirmed is there, and with room again it goes on.
+/// The store fills it up: `Error::Full`, as often as it is tried, everything confirmed is there and nothing of what was
+/// refused. With room again **the same store** goes on, and nobody opens it again. And a store that was dropped on the full disk
+/// opens there, or says that it is full, and loses nothing.
 #[test]
-#[ignore = "needs a small volume in FULL_DIR"]
+#[ignore = "needs a small volume in FULL_DIR; and fails on 7fd41462, where a full disk stops the store"]
 fn a_volume_that_is_really_full() {
     let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));
     let (ballast, folder) = (dir.join("ballast"), dir.join("store"));
     let _ = fs::remove_dir_all(&folder);
-    for (round, size) in [300usize, 4500, 60_000].into_iter().enumerate() {
+    let rounds = [300usize, 4500, 60_000].into_iter().flat_map(|size| [false, true].map(|again| (size, again)));
+    for (round, (size, again)) in rounds.enumerate() {
         fs::write(&ballast, vec![1; 2 << 20]).unwrap();
         let settings = Settings { flush_every: 5, ..Settings::default() };
         let bytes = |n: u64| statement(&[1], &[2], 1, 1, &text(&mut Rng(n), size as u64));
@@ -274,31 +277,60 @@ fn a_volume_that_is_really_full() {
             assert!(n < 1_000_000, "this volume does not get full");
         };
         assert!(matches!(error, Error::Full), "{error}");
-        assert!(s.is_stopped());
-        drop(s);
-        let all_there = |s: &On<Folder>| {
+        let all_there = |s: &On<Folder>, n: u64| {
             for i in 0..n {
                 let voice = s.statement(&id(base + i)).unwrap().unwrap();
                 assert_eq!(voice.text, Text::Whole(bytes(i)), "{i}");
             }
+            assert!(s.statement(&id(base + n)).unwrap().is_none(), "what was refused is there");
         };
+        let put = |s: &On<Folder>, i: u64| {
+            let b = bytes(i);
+            s.put(&[Put { statement: id(base + i), row: id(base + i), first_held: 1, bytes: &b }]).map(drop)
+        };
+        all_there(&s, n);
+        for _ in 0..3 {
+            let more = put(&s, n);
+            assert!(matches!(more, Err(Error::Full)), "{more:?}");
+        }
+        assert!(!s.is_stopped());
         // still full: it opens or says that it is full, and loses nothing
-        let still = match Store::open_folder(&folder, ByBytes(1), settings) {
-            Ok((s, _)) => {
-                all_there(&s);
-                "it opens"
+        let opened_there = |s: On<Folder>| {
+            drop(s);
+            match Store::open_folder(&folder, ByBytes(1), settings) {
+                Ok((s, _)) => {
+                    all_there(&s, n);
+                    "opened on the full disk: it opens"
+                }
+                Err(Error::Full) => "opened on the full disk: Error::Full",
+                Err(e) => panic!("{e}"),
             }
-            Err(Error::Full) => "Error::Full",
-            Err(e) => panic!("{e}"),
         };
-        fs::remove_file(&ballast).unwrap();
-        let (s, _) = open_folder(folder.as_ref(), 1, settings).unwrap();
-        all_there(&s);
-        println!("rows of {size} bytes: {n} were kept, then Error::Full; opened on the full disk: {still}");
-        let b = bytes(n);
-        s.put(&[Put { statement: id(base + n), row: id(base + n), first_held: 1, bytes: &b }]).unwrap();
+        // once the same store, once one that is opened on the full disk
+        let (s, still) = match again {
+            true => {
+                let still = opened_there(s);
+                fs::remove_file(&ballast).unwrap();
+                (open_folder(folder.as_ref(), 1, settings).unwrap().0, still)
+            }
+            false => {
+                fs::remove_file(&ballast).unwrap();
+                (s, "the same store goes on")
+            }
+        };
+        all_there(&s, n);
+        put(&s, n).unwrap();
         // an erasure needs a little room for its record, and there is some now
         assert_eq!(s.erase(&id(base)).unwrap(), 1);
+        s.change(&[ceg_store::log::Change { space: 1, key: b"after", value: Some(b"it") }]).unwrap();
+        // and it is all there for the next one
+        s.close().unwrap();
+        let (s, opening) = open_folder(folder.as_ref(), 1, settings).unwrap();
+        assert!(opening.damage.is_empty() && opening.cut == 0, "{opening:?}");
+        (1..=n).for_each(|i| assert_eq!(s.statement(&id(base + i)).unwrap().unwrap().text, Text::Whole(bytes(i))));
+        assert_eq!(s.statement(&id(base)).unwrap().unwrap().text, Text::Erased);
+        assert_eq!(s.fact(1, b"after").unwrap().as_deref(), Some(&b"it"[..]));
+        println!("rows of {size} bytes: {n} were kept, then Error::Full; {still}");
         s.close().unwrap();
         fs::remove_dir_all(&folder).unwrap();
     }
