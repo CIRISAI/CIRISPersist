@@ -304,11 +304,11 @@ fn a_wrong_bit_while_opening() {
     assert_eq!(refused, 0);
 }
 
-/// After an error of the disk the store stops, says so, still answers what it is sure of, and has everything
-/// confirmed when it is opened again.
+/// After an error of the disk in the log the store stops, says so, still answers what it is sure of, and has everything
+/// confirmed when it is opened again. An error in the index does not stop it: see `store_again.rs`.
 #[test]
 fn it_stops_after_an_error() {
-    let mut seen = 0;
+    let (mut seen, mut in_index) = (0, 0);
     for fault in [Fault::Full, Fault::ShortWrite, Fault::Sync] {
         for at in 0..30 {
             let files = SimFiles::new();
@@ -318,11 +318,16 @@ fn it_stops_after_an_error() {
             files.fail_at(files.operations() + at, fault);
             let mut n = 2;
             let mut failed = None;
-            while failed.is_none() {
+            while failed.is_none() && s.index_news().is_empty() {
                 n += 1;
                 failed = s.put(&[put(n, 1, &b)]).err();
             }
-            assert!(matches!((fault, failed.unwrap()), (Fault::Full, Error::Full) | (_, Error::Io(_))));
+            let Some(failed) = failed else {
+                assert!(!s.is_stopped());
+                in_index += 1;
+                continue;
+            };
+            assert!(matches!((fault, failed), (Fault::Full, Error::Full) | (_, Error::Io(_))));
             assert!(s.is_stopped());
             files.heal();
             let before = files.operations();
@@ -348,7 +353,7 @@ fn it_stops_after_an_error() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 90);
+    assert!(seen + in_index == 90 && seen > 60, "{seen}, {in_index} in the index");
 }
 
 /// A piece that fills the disk gives its room back, and the store goes on.

@@ -1,0 +1,229 @@
+//! An index that breaks while the store runs is made again from the log, in place.
+//!
+//! The index is only a cache, so one bad block of it must not stop a store. Its engine answers nothing after one failed read,
+//! and it may panic. So every question to it and every change of it goes through [`Store::ask`] or [`Store::alter`]: an
+//! error or a panic there marks the index as broken, and from then on nobody asks it. The answer is
+//! `Error::IndexBroken`, and it goes up to whoever has the right to mend:
+//!
+//! - a read, once it has let go of every lock ([`Store::asking`]);
+//! - a change, which has the log already ([`Store::changing`]). If its commit is in the log, reading the log into the new
+//!   index brings it, and it is not written again.
+//!
+//! Then the call is made again. Whoever comes second finds the index mended.
+//!
+//! **Twice, then no more**, until something was flushed in the ordinary way or the host says [`Store::index_try_again`]:
+//! else a disk that is going would keep the store busy with nothing else. What needs the index gives `Error::IndexBroken`
+//! then, and the store goes on with the rest.
+//!
+//! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
+use super::{follow, lost, lost_names, write_down, Store, Writer};
+use crate::{
+    files::Files,
+    index::Index,
+    types::{Number, Rule},
+    Error, Result,
+};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard, PoisonError,
+    },
+};
+
+/// So often in a row.
+const TIMES: u32 = 2;
+
+/// Why an index had to be made again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Broke {
+    /// A block of it did not match its checksum.
+    Damaged {
+        /// The file.
+        file: String,
+        /// The block's first byte.
+        at: u64,
+    },
+    /// There was no room for it.
+    Full,
+    /// The file layer gave an error.
+    Io,
+    /// Its engine panicked.
+    Panicked,
+    /// It gave another error, or answered nothing any more.
+    Stopped,
+}
+
+/// The index broke while the store ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexNews {
+    /// Why.
+    pub why: Broke,
+    /// It was made again. False: that failed.
+    pub made_again: bool,
+    /// The number that the next statement was to get then. The store has no clock.
+    pub before: Number,
+    /// The log of facts has lost records, and the names of those went with this index: see [`super::Opening::facts_lost`],
+    /// which every later open says.
+    pub facts_lost: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Broken {
+    /// Nobody asks the index any more. Set only while it is held.
+    is: AtomicBool,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    why: Option<Broke>,
+    times: u32,
+    news: Vec<IndexNews>,
+}
+
+fn why(e: &Error) -> Broke {
+    match e {
+        Error::Damaged { file, at } => Broke::Damaged { file: file.clone(), at: *at },
+        Error::Full => Broke::Full,
+        Error::Io(_) => Broke::Io,
+        Error::IndexBroken => Broke::Panicked,
+        _ => Broke::Stopped,
+    }
+}
+
+/// A panic of the index's engine is an error.
+pub(super) fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(Error::IndexBroken))
+}
+
+impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
+    fn broken(&self) -> MutexGuard<'_, State> {
+        self.broken.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "check")]
+    pub(super) fn is_broken(&self) -> bool {
+        self.broken.is.load(Ordering::Acquire)
+    }
+
+    /// Call this only while the index is held: then it is not the next one that is marked.
+    pub(super) fn mark_broken(&self, e: &Error) {
+        self.broken().why.get_or_insert_with(|| why(e));
+        self.broken.is.store(true, Ordering::Release);
+    }
+
+    fn judged<T>(&self, answer: Result<T>) -> Result<T> {
+        match answer {
+            Ok(_) | Err(Error::Invalid(_)) => answer,
+            Err(e) => {
+                self.mark_broken(&e);
+                Err(Error::IndexBroken)
+            }
+        }
+    }
+
+    /// Ask the index. `Error::IndexBroken`: it has to be made again first.
+    pub(super) fn ask<T>(&self, f: impl FnOnce(&I) -> Result<T>) -> Result<T> {
+        let index = self.index();
+        if self.broken.is.load(Ordering::Acquire) {
+            return Err(Error::IndexBroken);
+        }
+        self.judged(caught(|| f(&index)))
+    }
+
+    /// Change the index. The same.
+    pub(super) fn alter<T>(&self, f: impl FnOnce(&mut I) -> Result<T>) -> Result<T> {
+        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
+        if self.broken.is.load(Ordering::Acquire) {
+            return Err(Error::IndexBroken);
+        }
+        self.judged(caught(|| f(&mut index)))
+    }
+
+    /// A read from its beginning to its end, with no lock held: again, if the index broke in it.
+    pub(super) fn asking<T>(&self, f: impl Fn() -> Result<T>) -> Result<T> {
+        loop {
+            match f() {
+                Err(Error::IndexBroken) => {
+                    // not `writer`: a read does not care whether the store has stopped, but this does
+                    let mut w = self.log.write().unwrap_or_else(PoisonError::into_inner);
+                    self.make_again(&mut w)?;
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// A change, with the log. `f` gives `Error::IndexBroken` only as long as it has written nothing, or nothing that it
+    /// would write a second time.
+    pub(super) fn changing<T>(&self, mut f: impl FnMut(&mut Writer<F>) -> Result<T>) -> Result<T> {
+        let mut w = self.writer()?;
+        loop {
+            match f(&mut w) {
+                Err(Error::IndexBroken) => self.make_again(&mut w)?,
+                done => return done,
+            }
+        }
+    }
+
+    /// Make the index again if it is broken. When this returns it is mended, or `Error::IndexBroken`.
+    pub(super) fn make_again(&self, w: &mut Writer<F>) -> Result<()> {
+        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
+        while self.broken.is.load(Ordering::Acquire) {
+            if self.is_stopped() {
+                return Err(Error::Stopped);
+            }
+            {
+                let mut state = self.broken();
+                if state.times >= TIMES {
+                    return Err(Error::IndexBroken);
+                }
+                state.times += 1;
+            }
+            // what it alone could name is gone with it
+            let mut news = lost::news(&w.log, &self.rule, None, true)?;
+            lost_names(&*self.files, &*index, None, &mut news)?;
+            write_down(&*self.files, &news)?;
+            lost::mend(&w.log, &self.rule, &news)?;
+            let made = caught(|| {
+                #[cfg(feature = "check")]
+                index.leave_file(false);
+                index.reset(self.rule.version())?;
+                // The files of pieces that are being written are among the loose ones: none is removed.
+                follow(&w.log, &mut *index, &self.rule, Default::default())?;
+                index.flush()
+            });
+            let mut state = self.broken();
+            let why_now = state.why.take().unwrap_or(Broke::Stopped);
+            let before = w.log.next_number();
+            state.news.push(IndexNews { why: why_now, made_again: made.is_ok(), before, facts_lost: news.lost });
+            match made {
+                Ok(()) => {
+                    (w.since, w.flushed) = (0, w.log.covers());
+                    self.broken.is.store(false, Ordering::Release);
+                }
+                Err(e) => state.why = Some(why(&e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The index was flushed in the ordinary way: it works.
+    pub(super) fn index_works(&self) {
+        self.broken().times = 0;
+    }
+
+    /// How often the index broke since this store was opened, why, and whether it was made again. The oldest first. It is kept
+    /// in memory only.
+    pub fn index_news(&self) -> Vec<IndexNews> {
+        self.broken().news.clone()
+    }
+
+    /// Something has changed, a disk or its room: an index that was given up (`Error::IndexBroken`) is made again by the
+    /// next call that needs it, if it can be.
+    pub fn index_try_again(&self) {
+        self.broken().times = 0;
+    }
+}
