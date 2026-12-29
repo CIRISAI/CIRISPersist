@@ -92,6 +92,7 @@ M=[
 ('C2 the word of what is confirmed is synced half as often',[(C,"const SURE_EVERY: u32 = 32;","const SURE_EVERY: u32 = 64;")],[('proof_all_is_well',{},'the_word_is_never')]),
 ('C3 a word that is lost is not told of',[('src/store/lost.rs',"    (hides || is_the_word(d)) && !is_of_facts(d)","    hides && !is_of_facts(d)")],[('proof_all_is_well',{},'is_hurt_too')]),
 ('C4 a close writes two of the three words',[(C,"let places = if last { 2..3 } else { 0..2 };","let places = if last { 2..2 } else { 0..2 };")],[('proof_all_is_well',{},'is_hurt_too'),('proof_all_is_well',{},'the_word_is_never')]),
+('L1 the index does not mark what is erased',[(I,"held.erased = true;","")],[('proof_copied',{},'a_folder')]),
 ('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
 ]
 

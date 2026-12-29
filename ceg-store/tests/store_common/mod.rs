@@ -115,7 +115,7 @@ impl Place for Folder {
 /// Rows, and what they may name.
 pub const IDS: u64 = 16;
 pub const FAMILIES: [u16; 4] = [0, 1, 256, 65535];
-const SPACES: [Space; 3] = [0, 1, 255];
+pub const SPACES: [Space; 3] = [0, 1, 255];
 
 pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).map_or(or, |v| v.parse().unwrap())

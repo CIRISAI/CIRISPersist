@@ -141,7 +141,7 @@ that cannot see them (a small store for a large cache, a cut in a note before an
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
 What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
-(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b.)
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -503,13 +503,15 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
 
   Without that sync the word arrived every 30.8 s: `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of the log do not take it along. Not
   measured: other file systems, macOS, a real loss of power.
-- **Open: a copy made file by file while the store works** (4cb0068f; 24 workloads of 60 steps).
-  *An index of another moment beside the log*, 14,400 mixes: a newer one is never wrong without a word. Of 7,200 older ones 26 are wrong and told of
-  only when asked (whole statements read "damaged"), and with 4 a statement that the log has is not found, without a word. A segment that was
-  tidied twice has its old name again. To be closed.
-  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word; on 134 the open
-  told of nothing and something read "damaged" when asked for, or `Store::check` found the index wrong. Many do not open, with an error.
-  These are not a backup: what was copied while it changed can be lost, and is told as lost.
+- **A copy made file by file while the store works** (`proof_copied`, 24 workloads of 60 steps).
+  *An index of another moment beside the log*, 14,400 mixes: on 4cb0068f 26 older ones were wrong and told of only when asked, and with 4 a statement that the
+  log has was not found, without a word. Repaired by part C, in step1 since 84743ea8 at the latest: 0 and 0.
+  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word, before and after.
+  On 134, and 64 since that repair, the open told of nothing and it shows only when asked. On 31 of the 64 the index is right and something reads
+  "damaged": it was moved or erased after its file was copied, and is really lost. On 33 `Store::check` finds the index wrong; on 32 of them something
+  reads "damaged" too, and on the last only the places of two erased rows are old, which changes no answer. (Part C splits the 33 by cause; that was
+  not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
+  lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
 ## Repaired: a wrong bit in a head of the index's file
 
