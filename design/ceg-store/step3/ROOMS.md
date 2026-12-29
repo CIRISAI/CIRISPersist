@@ -204,7 +204,7 @@ On hole 4: the door refuses a report in a stranger's voice (`iss_not_in_role`), 
 **The price of hole 1.** A reading with a landed removal by one key is made again after every row, as in 63.9.0. A line `Signer(key)` would end that: a row answers it when the key signed it. It needs `Over` as well, which the same reading asks. Not built; the counts of real rooms say whether there are such lists.
 
 **The price of the last line of 4.1.** A row can have a whole talk behind it, message by message, by `prev`: a window or an objection on a report, and every row of a room after a removal that names the member's last message under `trusted_through`. The first form of part A read that step by step and gave up
-after 32 reads, so a room with one such removal and a talk of 40 ended every reading of the node at each later row of its own (found and RUN by the review). It is one question to the store now, `edition2_rows_behind`: SQLite and Postgres answer it in one query, any other store by the heads of each step.
+after 32 reads, so a room with one such removal and a talk of 40 messages ended every reading of the node at each later row of its own, as every such row did in 63.9.0; with 20 messages it did not (found and RUN by the review). It is one question to the store now, `edition2_rows_behind`: SQLite and Postgres answer it in one query, any other store by the heads of each step.
 Past 8,192 rows every reading ends still. What the query costs in a large room is not measured. The new store should answer it from its index; until then its default reads step by step.
 
 #### What a reading uses and does not note

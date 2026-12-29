@@ -44,6 +44,8 @@ With `--copy-in` it is the same. There is no way to tell the program to write in
 
 Tested on a made store (`tests/count_rooms.rs`): the numbers; both lines of the table, with `--copy-in` beside a store in use; that the copy is deleted, also after an error; that a folder which is there is refused; and that no id, no key, no word of a message is printed.
 
+**Not tested:** a node that writes at the very moment of the copy, a disk that fills up while it is made, macOS, Windows, and a real store.
+
 ## What must never be pasted anywhere
 
 - **The store, the copy, or any part of them**, also not as a file in a message.
