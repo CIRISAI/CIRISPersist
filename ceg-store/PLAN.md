@@ -2213,6 +2213,26 @@ of a segment; a wipe that the walk made on purpose neither blocks tidying for ev
 new; how a host hears which statements are lost. Four tests are in the tree, ignored with the
 reason, until the repair (run by the lead: each fails); then part E takes the ignores off and starts the full run.
 
+**Decided (2026-12-29, 00:10 UTC), on the proposal of parts B and D, tried by D in a throwaway copy
+where part E's four tests pass:**
+- **Facts, the simple form:** zeros stop `tidy_facts(false)` with "damaged", as any damage does; with
+  leave, `facts-indexed` is written first and the run is then given up, as for a segment that is gone.
+- **Statements, a hole stays a hole:** the tidied file gets 8 zero bytes where the unreadable run was.
+  Nothing is dropped, tidying is not blocked for ever, and every open that makes the index again tells
+  of it. Nothing durable is written for statements: a missing one can be asked for again from others.
+- "Damaged" from `tidy_facts(false)` means stop and tell an operator; no code goes on to "with leave" by
+  itself.
+- **The price of the simple form, to be a tested known case:** a fact with a damaged head is written
+  anew and the log wipes the old record on purpose; from then on a tidying stops there though every key
+  is right, and after leave was given and the index made again the store says "facts are lost" with all
+  keys there. The exact form (zeros are a loss only where the index still names a fact in that place)
+  needs one new question to the index and is not built now.
+- **Nobody tidies a node today** (part D searched step 2's backend and its parts' branches: no call).
+  So the simple form can do no harm yet, and so a node on the new store gives no space back after
+  erasures: the bytes are zeroed, the files do not shrink. **Rule: no code of a node calls a tidying of
+  facts until the exact form is there and the state "records lost" can be ended.** Who tidies a node,
+  and when, is not designed; it belongs to the small disk of step 4 at the latest.
+
 ### Edge's suite on the new store, a first time (the Edge session; 2026-12-28, 23:42 UTC)
 
 Run once by the Edge session, on `ceg-store/step2` at 4ff2008d with `ceg-under-test`, debug build, its
@@ -2279,6 +2299,7 @@ owner's to ask for.
   out (not begun)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
   above); a power cut and the
   writer's lock on the new backend (never tried); the functions that still answer "not yet".
+- Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
 - The owner's word: what a node does after it lost records (today every read stops, and a node whose
   genesis is seeded does not open); whether one process for each store is enough.
 - Before B goes to `main`: `design/ceg-store/step2/ci-before-main.patch`, so that the organisation's CI
