@@ -2,8 +2,8 @@
 use super::{
     look::{Change, Look},
     raw::{
-        first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER, SMALL,
-        TIDYING,
+        first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER, RESERVE,
+        SMALL, TIDYING,
     },
     say::{line, Stop},
 };
@@ -284,8 +284,11 @@ impl View {
         }
         let unlocked = lock.is_none();
         let mut changes = look.changes()?;
-        // every open that follows no close notes how far the logs go: that mends nothing
-        changes.retain(|(name, change)| name != "confirmed" || !matches!(change, Change::Written { .. }));
+        // every open that follows no close notes how far the logs go, and fills what is kept for a full disk: that mends
+        // nothing
+        changes.retain(|(name, change)| {
+            name != RESERVE.0 && (name != CONFIRMED || !matches!(change, Change::Written { .. }))
+        });
         let mut view = View { look, index, covers, log, changes, trouble, lost: vec![], unlocked, _lock: lock };
         if refused {
             for kind in [Kind::Statements, Kind::Own] {

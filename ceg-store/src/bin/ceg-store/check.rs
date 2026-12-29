@@ -12,7 +12,7 @@ use super::{
     look::Change,
     raw::{
         confirmed, first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, CONFIRMED, HEADER,
-        LOG_FIRST, NEWEST, OWN_FIRST, TIDYING,
+        LOG_FIRST, NEWEST, OWN_FIRST, RESERVE, TIDYING,
     },
     say::{hex, line, Stop},
     view::{guarded, Found, NoRule, View, FACTS_INDEXED},
@@ -144,6 +144,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     small(view, &mut faults, out)?;
     ends(view, &mut faults, out)?;
     words(view, &mut faults, out)?;
+    reserve(view, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -433,6 +434,16 @@ fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), St
             }
         }
     }
+    Ok(())
+}
+
+/// How much is left of what is kept for erasing on a full disk. Any length of it is right, and so is none.
+fn reserve(view: &View, out: &mut dyn Write) -> Result<(), Stop> {
+    let (name, whole) = RESERVE;
+    let left = view.look.on_disk(name)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?.map_or(0, |m| m.len());
+    let left = left.min(whole);
+    let less = if left < whole { ". The next open fills it, if the disk has room" } else { "" };
+    writeln!(out, "kept for erasures on a full disk: {left} of {whole} bytes{less}")?;
     Ok(())
 }
 
