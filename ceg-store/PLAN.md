@@ -5104,6 +5104,29 @@ itself), 115 plants all found.
   the log for the whole step: step 1's, after the hash. Not measured: a read's wait, files not in memory, a
   phone.
 
+## Part A read by the lead; one finding holds its pull request (22:20 UTC)
+
+- **Read:** the diff from 61d3b543 to 9bbd4f39e: `ask/touches.rs` whole, all of the changes to `ask/rows.rs`,
+  `ask/seats.rs`, `ask/seats/kept_sets.rs`, both stores, the index reads and the check of SQLite's doors; of
+  the tests the names and what each says, not each line. Each selector was held against what a change says
+  of itself; no question was found whose answer a change does not tell.
+- **Finding 1, holds the pull request:** `Reads.facts` (a fact beside the rows was read: a blob, a
+  tombstone, a seal, a stream's list) is set at 23 functions of the SQLite store and nothing reads it. A
+  kept seat reading that read such a fact stands until a ROW touches it. The stub and "was it erased" are
+  covered (a stub comes only with a row that goes; the other is not kept). For the other 21 nothing shows
+  that a kept reading never reads one. Before part A the same was so, but any seat row ended every reading
+  within moments; now such a reading can stand for good. Asked of step 3: count first which facts the kept
+  readings read; if the stub alone, a reading that read a fact is not kept (as with `unsettled`), with a
+  plant; if more, the list before any change.
+- **Finding 2, small:** `first_row_stating` asks rows by their bytes and is noted as a fact; it is a
+  question about rows that no change tells of, so it is good for one state. Only `ask/blobs.rs` calls it.
+- **A change of behaviour inside part A, to be said in its text and held by the new store too:**
+  `purge_drop_tombstoned_row` writes a stub only of a row that goes. Told to part S for step 2.
+- **Plants on tree 7415e232:** 15 of 16 in the run of all; `put` not found there, because the script did
+  not run the library's own tests, where its test that does not depend on timing lives. Script mended; the
+  run of all 16 is repeated. With finding 1 the tree moves by a few lines: suite and plants run on the new
+  tree, and the pull request opens on that, stacked on #1407's branch.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
