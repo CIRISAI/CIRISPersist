@@ -7,8 +7,10 @@ It works in a git worktree of HEAD that it makes in that folder, and never in th
 it. First the same tests have to pass on the code as it is: else a test that fails anyway would look as if it had found
 something. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile). A breakage that no longer fits the code is
 told of before any is run, and has to be written anew. That a breakage was found once says nothing of later code: run it
-on whatever is to be merged. Remove the folder with `git worktree remove --force <folder>`.
+on whatever is to be merged. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
+shared one can be taken for this code; and it removes the folder when it ends.
 """
+import atexit
 import os
 import re
 import subprocess
@@ -20,7 +22,9 @@ if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
 TOP = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
+atexit.register(subprocess.run, ["git", "worktree", "remove", "--force", TOP], cwd=HERE)
 W = TOP + "/ceg-store"
+ENV = {**os.environ, "CARGO_TARGET_DIR": TOP + "/target"}
 RAW, VIEW, CHECK, LIST, LOOK, SHOW = (f"src/bin/ceg-store/{f}.rs" for f in ["raw", "view", "check", "list", "look", "show"])
 CHAIN, SCAN, COMPARE, STORE = "src/log/chain.rs", "src/log/scan.rs", "src/check/mod.rs", "src/store/check.rs"
 CMD, SIM, READS, INDEX = "tool_commands", "tool_sim", "tool_reads_only", "tool_check"
@@ -107,7 +111,7 @@ M = [
     # files set aside, and what lies beside a damage
     ("set aside is said before it is so", [(VIEW, "if n > 0 && !self.is_lost(kind) {", "if n > 0 {")], [CMD]),
     ("list does not say that it is yet to come", [(LIST, 'if view.is_lost(kind) { "the next open would set aside" }', 'if false { "the next open would set aside" }')], [CMD]),
-    ("a lost log is not in the last line", [(CHECK, "0 if !view.aside().is_empty() =>", "0 if false =>")], [CMD]),
+    ("a lost log is not in the last line", [(CHECK, "0 if view.was_lost().next().is_some() =>", "0 if false =>")], [CMD]),
     ("any name shows the first file set aside", [(VIEW, "aside.iter().find(|a| a.1 == name) else", "aside.iter().find(|_| true) else")], [CMD]),
     ("the key of a fact is read at the wrong place", [(RAW, "Some((space, head.get(16..16 + usize::from(len))?))", "Some((space, head.get(4..4 + usize::from(len))?))")], [CMD]),
     ("no salt from another file set aside", [(VIEW, "                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);", "")], [CMD]),
@@ -122,7 +126,14 @@ M = [
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
+    ("in how many places a word stands is not looked at", [(CHECK, "is_its_own(w) && (w.1, w.2) == (n, at)", "is_its_own(w)")], [SIM]),
+    ("that a log goes on behind its word is not told", [(CHECK, "match (end.segment, end.offset) == (n, at) {", "match true {")], [SIM]),
+    ("a lost log without files is not told", [(VIEW, "} else if self.was_lost().any(|lost| lost == kind) {", "} else if false {")], [CMD]),
+    ("a log begun anew is damage", [(CHECK, "        if d.kind == Harm::BegunAnew {\n            return;\n        }\n", "")], [CMD]),
     # the store, where the tool's tests are the ones to see it
+    ("store: a word waits one commit longer for its sync", [(CHAIN, "const SURE_EVERY: u32 = 32;", "const SURE_EVERY: u32 = 33;")], [SIM]),
+    ("store: note_the_end leaves one place", [(CHAIN, "let places = if last { 2..3 } else { 0..2 };", "let places = if last { 2..2 } else { 0..2 };")], [SIM]),
+    ("store: note_the_end syncs nothing", [(CHAIN, "        self.sure.as_ref().map_or(Ok(()), |f| f.sync())", "        Ok(())")], [SIM]),
     ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        let floor", "            None => HEADER,\n        };\n        let floor")], [SIM]),
     ("store: what is read behind the word counts for nothing", [(CHAIN, "if t.sure > t.end && t.sure <= s.size {", "if false {")], [SIM]),
     ("store: the word counts for nothing", [(CHAIN, "            Some(p) if p.segment == last && s.header.is_none_or(|h| h.end == 0) => p.offset,\n", "")], [SIM]),
@@ -134,7 +145,8 @@ M = [
 def test(tests):
     """Which tests failed, or why it did not come to that."""
     names = [w for t in tests for w in ("--test", t)]
-    o = subprocess.run(["cargo", "test", "--no-fail-fast", *names], cwd=W, capture_output=True, text=True, errors="replace")
+    o = subprocess.run(["cargo", "test", "--no-fail-fast", *names], cwd=W, env=ENV, capture_output=True, text=True,
+                       errors="replace")
     out = o.stdout + o.stderr
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
     if failed:
@@ -164,5 +176,4 @@ for name, eds, tests in chosen:
     bad += said != "SEEN TO FAIL"
     print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
           f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
 sys.exit(f"{bad} not seen to fail" if bad else 0)

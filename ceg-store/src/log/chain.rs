@@ -683,6 +683,18 @@ impl<F: Files> Chain<F> {
         }))
     }
 
+    /// Whether this place is inside a segment that was tidied. It is another file since an index covered a place in it, and no
+    /// index that was here all the time is so old.
+    pub fn is_inside_a_tidied(&self, p: Position) -> Result<bool> {
+        if self.kind == Kind::Own || p.offset <= HEADER || p.segment < self.first || p.segment > self.last {
+            return Ok(false);
+        }
+        match self.segment(p.segment) {
+            Err(Error::Damaged { .. }) => Ok(false),
+            s => Ok(s?.header.is_some_and(|h| h.generation > 0)),
+        }
+    }
+
     /// Whether whole commits end here, as far as it can be seen.
     fn is_place(&self, p: Position) -> Result<bool> {
         if p.segment < self.first
@@ -697,6 +709,7 @@ impl<F: Files> Chain<F> {
             s => s?,
         };
         Ok(p.offset <= s.size
+            && !self.is_inside_a_tidied(p)?
             && (p.offset == HEADER
                 || p.offset == s.size
                 || self.end_before(&s, p.offset)?.is_some()

@@ -168,7 +168,7 @@ fn a_second_flush_waits_for_the_first() {
 /// A reader finds damage and empties the file while the flush waits for its sync: that flush made nothing safe.
 #[test]
 fn damage_found_during_a_sync_fails_the_flush() {
-    for which in 1..=2 {
+    for which in 1..=3 {
         let Held { files, index, begun, go_on, armed, .. } = held();
         std::thread::scope(|s| {
             let flush = s.spawn(|| index.flush());

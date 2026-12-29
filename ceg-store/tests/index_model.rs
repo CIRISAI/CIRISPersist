@@ -107,6 +107,22 @@ fn does_what_it_promises() {
     promises(&mut RedbIndex::open(MemFiles::default()).unwrap());
 }
 
+/// A flush with nothing new behind it writes nothing and syncs nothing: a store that is idle leaves the disk alone.
+#[test]
+fn a_flush_with_nothing_new_is_none() {
+    let files = ceg_store::sim::SimFiles::new();
+    let mut i = RedbIndex::open(files.clone()).unwrap();
+    let mut m = Maker::new(6, 50);
+    for _ in 0..3 {
+        i.add(&m.commit()).unwrap();
+        i.flush().unwrap();
+        let before = files.operations();
+        i.flush().unwrap();
+        i.flush().unwrap();
+        assert_eq!(files.operations(), before);
+    }
+}
+
 fn promises(i: &mut dyn Index) {
     use ceg_store::{
         index::Walk,
