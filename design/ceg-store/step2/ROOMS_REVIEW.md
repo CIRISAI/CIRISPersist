@@ -21,14 +21,14 @@ The table does not hold yet. Six holes change an answer or what it waits on. Fiv
 - Mend: one mark more, `Signed(key)`, moved by **every** row that key signed. Only a reading with a landed removal
   by one key notes it. If `Key(signer)` moved instead, each message would end every room of its author.
 
-**2. A row of another room can stop this room.** RUN, `two_rooms`. The table looks at the rows a row names, one step, and only where it does not say its room itself.
+**2. A row of another room changes this room's reading.** RUN, `two_rooms`. The table looks at the rows a row names, one step, and only where it does not say its room itself.
 - Rows: room 2 is founded by A, a member of room 1, and its founding cites the head of room 1 (`refs.also.cites`).
 - Then a removal in room 2 that states room 2 and names only the head of room 2: room 1's set has a row more.
 - Then a duty seat in room 2 by A that names a row not held: **room 1 answers `Waiting`** on that row.
 - Why: `selected_over_room` takes every seat row that has the founding row anywhere in its past, whatever room it states.
 - Mend: a seat row touches the room it states **and** each room whose founding row is in its past, over any number of steps.
   Then "another room" and "names a row" are one rule. What a walk of the past costs for each seat row is to be measured.
-- Beside step 3: a member can stop room 1 from room 2 in 63.9.0 too. That is for the owner of the seat reading to judge.
+- 63.9.0's `selected_over_room` takes such a row too; the scene `two_rooms` shows the answer.
 
 **3. A room has two names.** RUN, `other_name`. `Room(group id)` takes one.
 - `concluded_room` answers for the id in the founding row's `group` and for the digest of the founding row. The texts are different.
