@@ -1551,7 +1551,8 @@ impl Engine {
     }
 
     /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
-    /// among them. [`Self::own_copy_answer`] ends it. [`Self::own_copies_waiting`] is an error as a whole while one waits.
+    /// among them. It has them once this device's keys are told ([`Self::set_local_device_keys`]), and is empty before. Such a row is
+    /// given to nobody meanwhile. [`Self::own_copy_answer`] ends it.
     /// Empty for SQLite and Postgres.
     ///
     /// # Errors
