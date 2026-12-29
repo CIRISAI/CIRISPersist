@@ -434,7 +434,23 @@ fn no_index() {
     files.insert("index".into(), vec![9; 40_000]);
     let wrong = Folder::of(&files);
     let check = wrong.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index: it does not open"), "{check:?}");
+    assert!(
+        check.code == 1 && check.out.contains("DAMAGED index: it does not open (it has no sound head): "),
+        "{check:?}"
+    );
+    let list = wrong.run("list", &[]);
+    assert!(
+        list.out.contains("the index does not open: it has no sound head. The next open makes a new one"),
+        "{list:?}"
+    );
+    // a block that is read when it opens
+    let mut index = sound.read("index");
+    let len = index.len();
+    index[3 * 4096..len].chunks_mut(4096).for_each(|block| block[100] ^= 1);
+    files.insert("index".into(), index);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = check.out.lines().find(|l| l.starts_with("DAMAGED index: it does not open (the block at ")).unwrap();
+    assert!(told.contains(" does not match its checksum): damaged, or the power went"), "{check:?}");
     // every block, old or new, that knows this statement
     let mut index = sound.read("index");
     let places: Vec<_> = (0..index.len() - 32).filter(|i| index[*i..*i + 32] == id(103)).collect();
@@ -442,7 +458,11 @@ fn no_index() {
     files.insert("index".into(), index);
     let block = Folder::of(&files);
     let check = block.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("DAMAGED index at "), "{check:?}");
+    assert!(
+        check.out.contains("  a store that meets this makes its index again from the log, and the proofs"),
+        "{check:?}"
+    );
     for folder in [gone, wrong, block] {
         assert_eq!(folder.run("export", &[]).out, export);
         assert_eq!(folder.run("list", &[]).code, 0);

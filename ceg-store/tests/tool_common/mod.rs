@@ -138,7 +138,8 @@ pub struct Said {
 pub fn said(o: Output) -> Said {
     let text = |b| String::from_utf8(b).unwrap();
     let said = Said { code: o.status.code().expect("it was killed"), out: text(o.stdout), err: text(o.stderr) };
-    assert!(!said.err.contains("panicked"), "{said:?}");
+    // as Rust says it; that the engine of an index did, where nothing of it came out, the tool may tell
+    assert!(!said.err.contains("panicked at"), "{said:?}");
     assert!([0, 1, 2].contains(&said.code), "{said:?}");
     said
 }
