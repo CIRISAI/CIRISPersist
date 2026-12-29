@@ -437,23 +437,10 @@ async fn without_the_content_master_the_agent_waits_for_the_host() {
         assert!(said.contains("the content master is missing"), "{said}");
     }
     assert_eq!(facts().await, before, "nothing is written");
-
-    store.make_new_content_keys().await.expect("ordered");
-    assert_eq!(failed(&two, true).await, 0);
-    assert_eq!(says(&two, "user/1").await, None);
-    let forgot = two.agent_graph_forget_node("user/1", here).await;
-    assert!(!forgot.expect("an answer"), "there was none, it says");
-    let mut there = false;
-    for key in store.for_tests().fact_keys("GRAPH_NODES").await.unwrap() {
-        let value = store.for_tests().fact("GRAPH_NODES", &key).await.unwrap();
-        there |= String::from_utf8_lossy(&value.unwrap()).contains("Quagga");
-    }
-    assert!(there, "its words are there");
 }
 
-/// As it is to be once `make_new_content_keys` calls `rename_all` of the graph and of the agent's records: the nodes are found, they can
+/// `make_new_content_keys` renames the graph and the agent's records: the nodes are found, they can
 /// be changed and forgotten, and a word that was forgotten is in no fact.
-#[ignore = "make_new_content_keys does not call rename_all yet"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_new_content_keys_the_agent_has_its_graph() {
     let home = tempfile::tempdir().unwrap();

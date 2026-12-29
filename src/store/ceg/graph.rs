@@ -185,7 +185,6 @@ fn forget_edge(store: &CegStore, batch: &mut Batch, keyed: &Keyed, edge: &Sha) -
 /// **after** this: a cut before that leaves the master missing, and the next order renames all of it again.
 ///
 /// One that is damaged keeps its old name. No call finds it any more, and the news names it.
-#[allow(dead_code)] // until `make_new_content_keys` calls it
 pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<usize> {
     const AT_ONCE: usize = 256;
     let (keyed, mut renamed) = (Keyed(*master), 0);

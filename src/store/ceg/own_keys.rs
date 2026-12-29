@@ -270,6 +270,24 @@ pub(super) fn at_open(store: &CegStore, absence: &Absence) -> ceg_store::Result<
     Ok(())
 }
 
+/// **The graph and the agent's records are found by names with the master in them**, so each gets the name it has under the one that
+/// is to count. The caller has the lock, and keeps the master after this.
+fn names_under(store: &CegStore, absence: &Absence, master: &[u8; 32]) -> ceg_store::Result<()> {
+    #[cfg(feature = "cirisgraph")]
+    super::graph::rename_all(store, master)?;
+    let records = super::agent_records::rename_all(store, master)?;
+    if records.nameless > 0 {
+        let why = "what an agent forgot is not known by its name any more until the row that says so opens again";
+        let left = records.nameless as u64;
+        absence.unfinished(FORGETTINGS, left, Some(why.into()));
+    }
+    Ok(())
+}
+
+/// The name in [`super::News::unfinished`] for the forgettings that new keys left without a name.
+const FORGETTINGS: &str =
+    "Engine::agent_graph_sync(true), when another place of the agent has given its keys anew";
+
 async fn resolved(row: &ContentMasterRow) -> Result<Zeroizing<[u8; 32]>, String> {
     let key = row.master_key_b64.as_ref().map(|b64| b64.as_str());
     let key = resolve_persisted_content_master_cached(&row.key_kind, key).await;
@@ -485,6 +503,10 @@ impl CegBackend {
                     Found::Here(_)
                 );
             }
+            if is_missing {
+                // Before the master is kept: a cut leaves it missing, and whichever comes, this is done again for it.
+                names_under(store, &absence, &master)?;
+            }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;
             let master = fresh.as_ref().map(encode).transpose()?.map(Zeroizing::new);
@@ -556,6 +578,10 @@ impl CegBackend {
             }
             if held && !opens {
                 return Err(refused("the key pair was not sealed under this key").into());
+            }
+            if counts {
+                // an order for new keys that was cut may have given other names already
+                names_under(store, &absence, &key)?;
             }
             put(store, spaces::CONTENT_MASTER, &place, &back)?;
             match counts {

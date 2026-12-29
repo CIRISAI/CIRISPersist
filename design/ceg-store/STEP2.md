@@ -191,8 +191,9 @@ the content master, which seals private words and files here, and the pair that 
 - **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open, and
   `Engine::wrap_anew_from_old_masters()` does the same for it.
 - **What does not come back with it:** what peers wrapped for the old pair and send now (the readers take one pair, in `src/ask`).
-  **And the names:** the graph and the agent's records are found by names made with the master. After new keys
-  they are not found by the old ones. The part "agent" is on it.
+- **The graph and the agent's records are found by names with the master in them.** So when a master is ordered or put back, each gets its name under that one,
+  before the master is kept, and a cut is mended by the next call of either door (AGENT.md, section 15). What an agent forgot is not known by its name until the
+  row that says so opens again: `News::unfinished` says how many, until the next open.
 - **The hardware's master:** its record says only that it is the hardware's, and the same key is derived again. Where the pair opens under it the record is
   written anew and told as mended; nobody has to decide that, for no key changes. No seed is made for it. Run with a stand-in for the hardware's
   key, not with hardware. Where the pair is missing too, nothing proves that it is the same key, and the host is asked.
