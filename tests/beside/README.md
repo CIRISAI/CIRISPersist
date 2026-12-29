@@ -180,10 +180,15 @@ Side B carries it out at a takedown sweep, so two of them run at the end: one at
 
 `the_disk_is_full_for_a_while` (it needs the right to mount): one world of each kind, `BESIDE_WORLDS=10`. Each side's folder is a
 small disk of its own. In the middle of the world both are full for 30 steps (`BESIDE_FULL`). SQLite's log file is emptied first, or
-SQLite would go on for a while in it. It prints how often both sides took a step, only one, or neither. What a side refused it is
-given again when there is room, in the order and at the time of the world; the rest of the world has to be equal. Side B must not
-refuse for want of room then. Not tried: a start, a kill and the reads while the disk is full.
-With SQLite on both sides ten worlds are equal: that proves the way the test does it, and nothing about the new store.
+SQLite would go on for a while in it. The reads of each step, and at the end every read, are compared while it is full. Then both
+sides are killed and started on the full disk, and every read is compared again. Then come the steps of the stretch that erase
+something. In half of the worlds both are killed once more, and start when there is room.
+
+What a side refused it is given again when there is room, in the order and at the time of the world; the rest of the world has to be
+equal. Side B must not refuse for want of room then. It prints how often both sides took a step, only one, or neither, and by name each
+read that a side could not answer for want of room. SQLite has such reads: reading a blob writes down when it was read.
+Once a side alone has done something, reads are counted as "not compared" until both have done all.
+With SQLite on both sides the worlds are equal: that proves the way the test does it, and nothing about the new store.
 
 ## The planted differences
 

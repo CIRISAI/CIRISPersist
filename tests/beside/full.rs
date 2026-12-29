@@ -10,7 +10,9 @@
 //! goes on as if there had been no stretch.
 
 use super::pair::Pair;
-use super::reads::Ans;
+use super::reads::{Ans, Read};
+use super::rules::{compare, Verdict};
+use super::run::Stats;
 use super::world::{Op, Step};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -94,13 +96,42 @@ fn no_room(a: &Ans) -> bool {
 #[derive(Default)]
 pub struct Stretch {
     refused: [Vec<Step>; 2],
+    /// The steps that erase something: they come last in the stretch.
+    erase: Vec<Step>,
+    /// One side has done something that the other has not: no read is compared
+    /// until both did all.
+    apart: bool,
     /// By kind of step: how often both took it, only A, only B, neither.
     took: BTreeMap<String, [u64; 4]>,
+    /// The reads: when, and what came of them; by name those that a side could
+    /// not answer for want of room.
+    reads: BTreeMap<(&'static str, String), u64>,
+}
+
+fn erases(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Cut(_)
+            | Op::WithdrawalSweep
+            | Op::Takedown(_)
+            | Op::TakedownSweep
+            | Op::Purge(..)
+            | Op::Finalize(_)
+            | Op::Forget(..)
+    )
 }
 
 impl Stretch {
     pub fn give(&mut self, pair: &mut Pair, s: &Step) {
-        // A side is not started on a full disk here.
+        if erases(&s.op) {
+            self.erase.push(s.clone());
+        } else {
+            self.now(pair, s);
+        }
+    }
+
+    fn now(&mut self, pair: &mut Pair, s: &Step) {
+        // The world's own opens and kills wait: `at_the_end` has its own.
         let wait = matches!(s.op, Op::Mark | Op::Reopen | Op::Kill);
         let said = if wait {
             [None, None]
@@ -123,13 +154,14 @@ impl Stretch {
         let owes = [0, 1].map(|i| !self.refused[i].is_empty());
         let differ = said[0] != said[1];
         let nothing_done = matches!(&said[0], Some(Ans::Text(s)) if !s.starts_with("Ok("));
+        self.apart |= took[0] != took[1] || (differ && took[0]);
         for i in [0, 1] {
             let rests = owes[i] && (differ || (owes[1 - i] && nothing_done));
             if !took[i] || rests {
                 self.refused[i].push(s.clone());
             }
         }
-        if std::env::var("BESIDE_TELL").is_ok() {
+        if std::env::var("BESIDE_TELL").is_ok() || at == 1 {
             let say = |a: &Option<Ans>| {
                 let s = a.as_ref().map_or("not given".into(), |a| format!("{a:?}"));
                 s.chars().take(230).collect::<String>()
@@ -144,7 +176,69 @@ impl Stretch {
         }
     }
 
-    pub fn after(&mut self, pair: &mut Pair) {
+    /// Compare these reads. One that a side cannot answer for want of room is
+    /// counted by name and ends nothing.
+    pub fn read(
+        &mut self,
+        pair: &mut Pair,
+        reads: &[Read],
+        stats: &mut Stats,
+        when: &'static str,
+    ) -> Option<(Read, Ans, Ans)> {
+        if self.apart {
+            *self.reads.entry((when, "not compared".into())).or_default() += reads.len() as u64;
+            return None;
+        }
+        for q in reads {
+            let (a, b) = pair.one(q, stats);
+            stats.reads += 1;
+            let what = match (no_room(&a), no_room(&b)) {
+                (true, true) => format!("{}: no room on both", q.name),
+                (true, false) => format!("{}: no room on A alone", q.name),
+                (false, true) => format!("{}: NO ROOM ON B ALONE", q.name),
+                (false, false) if compare(Some(q), &a, &b) == Verdict::Differ => {
+                    return Some((q.clone(), a, b));
+                }
+                (false, false) => "equal".into(),
+            };
+            *self.reads.entry((when, what)).or_default() += 1;
+        }
+        None
+    }
+
+    /// The end of the stretch: a start on the full disk and every read, then
+    /// what erases, then room. In half of the worlds both are killed on the full
+    /// disk and there is room when they start again. At last each side is given
+    /// what it refused.
+    pub fn at_the_end(
+        &mut self,
+        pair: &mut Pair,
+        all: &[Read],
+        stats: &mut Stats,
+        kill: bool,
+    ) -> Option<(Read, Ans, Ans)> {
+        let there = pair.kill_both(|_| ());
+        println!("  a start on a full disk: A {}, B {}", there[0], there[1]);
+        if there == [true, true] {
+            let found = self.read(pair, all, stats, "after a start on a full disk");
+            if found.is_some() {
+                return found;
+            }
+        } else {
+            // Room for the start, and full again.
+            pair.disks_are_full(false);
+            pair.start_again(there);
+            pair.disks_are_full(true);
+        }
+        for s in std::mem::take(&mut self.erase) {
+            self.now(pair, &s);
+        }
+        if kill {
+            let there = pair.kill_both(|p| p.disks_are_full(false));
+            assert_eq!(there, [true, true], "both open when there is room");
+        } else {
+            pair.disks_are_full(false);
+        }
         for (i, steps) in std::mem::take(&mut self.refused).into_iter().enumerate() {
             println!(
                 "  side {} is given {} steps again",
@@ -156,11 +250,14 @@ impl Stretch {
                 let said = said[i].take().expect("an answer");
                 assert!(
                     !no_room(&said),
-                    "no room after there is room: {} {said:?}",
+                    "side {i}: no room after there is room: {} {said:?}",
                     s.what
                 );
             }
         }
+        self.apart = false;
         println!("  took: both, only A, only B, neither: {:?}", self.took);
+        println!("  reads: {:?}", self.reads);
+        self.read(pair, all, stats, "after it")
     }
 }

@@ -195,6 +195,8 @@ pub struct Pair {
     lost: Vec<RowId>,
     /// The last kill lost a proof, and all is to be read at once.
     pub read_all: bool,
+    /// What the test itself remembered of each side at the last kill.
+    memory: [Json; 2],
 }
 
 impl Pair {
@@ -210,6 +212,7 @@ impl Pair {
             at_once: false,
             lost: Vec::new(),
             read_all: false,
+            memory: Default::default(),
         };
         for h in [&mut p.a, &mut p.b] {
             if s.full.is_some() {
@@ -223,9 +226,49 @@ impl Pair {
     }
 
     /// Both disks are full from now on, or have room again.
-    pub fn disks_are_full(&mut self, full: bool) {
+    pub fn disks_are_full(&self, full: bool) {
         for h in [&self.a, &self.b] {
             h.disk.as_ref().expect("a small disk").is_full(full);
+        }
+    }
+
+    /// Kill both sides and open them again; `between` runs while neither is there.
+    /// Which of them is there after it.
+    pub fn kill_both(&mut self, between: impl FnOnce(&Pair)) -> [bool; 2] {
+        let mut memory = [Json::Null, Json::Null];
+        for (h, m) in [&mut self.a, &mut self.b].into_iter().zip(&mut memory) {
+            h.tell(&json!({ "memory_please": true, "now_ms": self.now_ms }));
+            if let Some((_, Ans::Text(t))) = h.hear(1).pop() {
+                *m = serde_json::from_str(&t).unwrap_or(Json::Null);
+            }
+            h.proc.kill();
+        }
+        between(self);
+        self.start(&memory, [true, true]);
+        let there = [!self.a.gone, !self.b.gone];
+        self.memory = memory;
+        there
+    }
+
+    /// Start the sides that did not open at [`Self::kill_both`].
+    pub fn start_again(&mut self, there: [bool; 2]) {
+        let memory = std::mem::take(&mut self.memory);
+        self.start(&memory, there.map(|t| !t));
+        assert!(!self.a.gone && !self.b.gone, "a side does not open");
+    }
+
+    fn start(&mut self, memory: &[Json; 2], which: [bool; 2]) {
+        for (i, h) in [&mut self.a, &mut self.b].into_iter().enumerate() {
+            if which[i] {
+                h.proc = Proc::start();
+                h.gone = false;
+                h.open(
+                    self.now_ms,
+                    self.genesis,
+                    self.tell_keys.as_ref(),
+                    &memory[i],
+                );
+            }
         }
     }
 
@@ -360,7 +403,7 @@ impl Pair {
         None
     }
 
-    fn one(&mut self, q: &Read, stats: &mut Stats) -> (Ans, Ans) {
+    pub fn one(&mut self, q: &Read, stats: &mut Stats) -> (Ans, Ans) {
         let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
         let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
         (a, b)

@@ -217,9 +217,29 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             if (from..from + long).contains(&n) {
                 full.give(&mut pair, &step);
                 stats.steps += 1;
-                if n + 1 == from + long {
-                    pair.disks_are_full(false);
-                    full.after(&mut pair);
+                let last = n + 1 == from + long;
+                let mut reads = if last {
+                    seen.everything()
+                } else {
+                    let mut reads = seen.touched(&mut rng, &step.op, touch.as_ref());
+                    reads.extend((0..20).map(|_| seen.any_of_store(&mut rng)).flatten());
+                    reads.extend(seen.any_above(&mut rng));
+                    reads
+                };
+                leave_out(s, &mut reads, &mut stats);
+                let mut found = full.read(&mut pair, &reads, &mut stats, "while it is full");
+                if last && found.is_none() {
+                    let kill = Step {
+                        op: Op::Kill,
+                        ..step.clone()
+                    };
+                    seen.note(&kill, None);
+                    found = full.at_the_end(&mut pair, &reads, &mut stats, s.seed % 2 == 1);
+                }
+                if let Some((read, a, b)) = found {
+                    let place = Where::Read(read);
+                    let at = step;
+                    return (stats, Err(Box::new((Found { at, place, a, b }, given))));
                 }
                 continue;
             }
