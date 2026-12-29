@@ -433,6 +433,7 @@ impl CegBackend {
     pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
         let mut damaged_without_name = self.absence().statements_damaged_at_open();
         let logs = self.absence().aside().clone();
+        let absence = self.absence();
         let mut log_lost = logs.iter().any(|l| l.log == Which::Statements);
         self.store("unreadable_bundles", move |store| {
             let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
@@ -445,7 +446,7 @@ impl CegBackend {
             }
             let mut since = None;
             match store.fact(spaces::DEVICE, ROOT_LOST) {
-                Ok(None) => {}
+                Ok(None) => absence.may_lack("unreadable_bundles"),
                 Ok(Some(note)) => {
                     let note: RootLost = fold::decode(&note)?;
                     since = Some(note.since);

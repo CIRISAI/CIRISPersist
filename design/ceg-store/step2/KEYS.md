@@ -551,7 +551,8 @@ nothing is written down; what is written down is not read; a root in force does 
 
 **What is left:**
 
-1. *The note is a fact.* If the facts are lost too, after the start that wrote it, a later start does not know it, and puts the built-in genesis. The news has `records_lost` then. (Read, not run.)
+1. *The note is a fact.* If the facts are lost too, after the start that wrote it, a later start does not know it, and puts the built-in genesis. The news has `records_lost` then, and counts
+   the answer under `unreadable_bundles`. (Run, with the note taken away by hand.)
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
    has something behind its genesis.
    **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls

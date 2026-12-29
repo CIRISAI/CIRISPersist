@@ -464,6 +464,38 @@ async fn a_look_that_fails_once_is_no_lost_root() {
     assert_eq!(told(&engine), None);
 }
 
+/// KNOWN: what a start wrote down of a lost root is a fact, and it is lost too. The next start knows nothing of it and puts the genesis that is
+/// built in. It says that its answer may be wrong.
+#[tokio::test]
+async fn what_was_written_down_of_a_lost_root_is_lost_too() {
+    let _alone = SERIAL.lock().await;
+    let (offer, other) = another();
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    put_genesis_bundle(&ceg, &offer, Some(&other))
+        .await
+        .expect("placed");
+    drop(ceg);
+    let engine = start(folder.path()).await;
+    let key = engine.register_self_federation_key("node", None, None);
+    key.await.expect("something comes after it");
+    drop(engine);
+    damage_the_genesis(folder.path(), true).await;
+    let engine = start(folder.path()).await;
+    assert_eq!(told(&engine), Some((vec![], true)));
+    let tests = ceg_of(&engine).for_tests();
+    tests.delete_fact("DEVICE", b"root lost").await.unwrap();
+    drop(engine);
+    for_tests::say_facts_were_lost(folder.path()).unwrap();
+    let engine = start(folder.path()).await;
+    assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
+    assert_eq!(told(&engine), None);
+    let news = engine.store_news().unwrap();
+    let mut answers = news.answers.iter();
+    let answer = answers.find(|a| a.read == "unreadable_bundles").unwrap();
+    assert!(news.records_lost && answer.given > 0);
+}
+
 /// Damage elsewhere, without a name, and the genesis of another root can be read: nobody is told that there is no root.
 #[tokio::test]
 async fn damage_beside_a_genesis_that_can_be_read() {
