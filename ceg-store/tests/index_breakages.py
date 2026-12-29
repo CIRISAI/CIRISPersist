@@ -236,7 +236,7 @@ M = [
      [('src/log/tidy.rs', '            (What::TidyDone { .. }, _) => {\n                record::encode(b, seal, at.to, &h.what, &[], 0);\n                at.records += 1;\n            }\n', '')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('an index goes on inside a tidied segment',
-     [('src/log/chain.rs', '            && !self.is_inside_a_tidied(p)?\n', '')],
+     [('src/log/chain.rs', 's => Ok(s?.header.is_some_and(|h| h.generation > 0)),', 's => Ok(s?.header.is_some_and(|_| false)),')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('that an index is older is not told',
      [('src/store/mod.rs', 'opening.index_broke = Some(Broke::Older);', '')],
