@@ -160,6 +160,12 @@ pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.
     /// A fresh index covers `Position::default()`.
     fn covers(&self) -> (Position, Position, u64);
+    /// Which log it was made from: what [`Index::tie`] was last told, 0 if nothing or after a `reset`. An index of another
+    /// log says nothing about this one, not even which facts were lost, though its position may fit.
+    fn tied_to(&self) -> u64;
+    /// Say which log it is made from, by the salt of its checksums, before anything of that log is added. Safe after the
+    /// next `flush` as `add` is, and never later than what is added after it.
+    fn tie(&mut self, log: u64) -> Result<()>;
     /// Why the file that was there was not used when this index was opened, and a new one was begun. `None`: it was used,
     /// or there was none. A panic of the engine is `Error::Invalid`.
     fn thrown_away(&self) -> Option<&Error> {

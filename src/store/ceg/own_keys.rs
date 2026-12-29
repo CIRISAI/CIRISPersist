@@ -13,13 +13,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::blobs::facts::{decode, encode, get, key, or_passed_over, under, Batch, ONLY};
+use super::blobs::facts::{decode, encode, get, is_there, key, or_passed_over, under, Batch, ONLY};
 use super::lost::{Absence, KEM, MASTER};
 use super::sealed::Grant;
 use super::{spaces, CegBackend, CegStore, Failed};
 use crate::federation::at_rest_cascade::{
-    content_master_key, resolve_persisted_content_master_cached, unwrap_dek_for_persist,
-    wrap_dek_for_persist, ContentMasterRow, ContentMasterSource, WRAP_ALGORITHM_CONTENT_MASTER,
+    content_master_key, resolve_persisted_content_master, resolve_persisted_content_master_cached,
+    unwrap_dek_for_persist, wrap_dek_for_persist, ContentMasterRow, ContentMasterSource,
+    WRAP_ALGORITHM_CONTENT_MASTER,
 };
 use crate::federation::identity_aggregate::{
     mint_content_kem_keypair, seal_content_kem_private, unseal_content_kem_private,
@@ -267,7 +268,148 @@ pub(super) fn at_open(store: &CegStore, absence: &Absence) -> ceg_store::Result<
             }
         }
     }
+    let shut = wrapped_under_older(store)?;
+    absence.unfinished(WRAP_ANEW, shut, None);
+    if half_named(store)? {
+        absence.unfinished(NAMES, 1, Some(NAMES_ENDED_BY.to_owned()));
+    }
     Ok(())
+}
+
+/// The name in [`super::News::unfinished`] for the keys of words and files that are still wrapped under an older master. It is the door
+/// that ends it.
+const WRAP_ANEW: &str = "Engine::wrap_anew_from_old_masters";
+
+/// The older masters that are there and can be read, by their places, the newest first.
+fn older(store: &CegStore) -> ceg_store::Result<Vec<(Vec<u8>, ContentMasterRow)>> {
+    let mut all = places(store, spaces::CONTENT_MASTER)?;
+    all.pop();
+    let mut older = vec![];
+    for place in all.into_iter().rev() {
+        if let Found::Here(old) = read::<Master>(store, spaces::CONTENT_MASTER, &place)? {
+            older.push((place, old.row()));
+        }
+    }
+    Ok(older)
+}
+
+/// Where it is noted that nothing is wrapped under these older masters any more. No place of a master begins so.
+fn all_wrapped_under(newest: &[u8]) -> Vec<u8> {
+    [&[1], newest].concat()
+}
+
+/// How many keys of words and files are wrapped under an older master that is there. It reads every wrapped key, and not once it was
+/// noted that none is left.
+fn wrapped_under_older(store: &CegStore) -> ceg_store::Result<u64> {
+    let older = older(store)?;
+    let Some(newest) = places(store, spaces::CONTENT_MASTER)?.pop() else {
+        return Ok(0);
+    };
+    let noted = or_passed_over(store.fact(spaces::CONTENT_MASTER, &all_wrapped_under(&newest)))?;
+    let noted = noted.unwrap_or_default();
+    let new: Vec<_> = older
+        .iter()
+        .filter(|(place, _)| !has(&noted, place))
+        .collect();
+    if new.is_empty() {
+        return Ok(0);
+    }
+    let resolve = |row: &ContentMasterRow| {
+        let key = row.master_key_b64.as_ref().map(|b64| b64.as_str());
+        let key = resolve_persisted_content_master(&row.key_kind, key);
+        key.map(Zeroizing::new).ok()
+    };
+    let keys: Vec<_> = new.iter().filter_map(|(_, row)| resolve(row)).collect();
+    let mut n = 0;
+    for at in under(store, spaces::BLOB_GRANT, &[])? {
+        let grant = or_passed_over(get::<Grant>(store, spaces::BLOB_GRANT, &at))?;
+        let opens = |g: &Grant| {
+            let mut keys = keys.iter();
+            keys.any(|k| unwrap_dek_for_persist(k, &g.wrapped).is_ok())
+        };
+        let own = grant.filter(|g| g.algorithm == WRAP_ALGORITHM_CONTENT_MASTER);
+        n += u64::from(own.is_some_and(|g| opens(&g)));
+    }
+    Ok(n)
+}
+
+/// The places in the note, each behind its length.
+fn has(noted: &[u8], place: &[u8]) -> bool {
+    let mut rest = noted;
+    while let Some((len, more)) = rest.split_first() {
+        let Some((one, more)) = more.split_at_checked((*len).into()) else {
+            return false;
+        };
+        if one == place {
+            return true;
+        }
+        rest = more;
+    }
+    false
+}
+
+/// The name in [`super::News::unfinished`] for a making of all names that was cut.
+pub(super) const NAMES: &str = "the names under a content key";
+const NAMES_ENDED_BY: &str =
+    "Engine::make_new_content_keys, or Engine::bring_back_content_master with a copy of the old one";
+
+/// Is a making of all names under way, or was one cut? Then some names are made with a key that does not count, and none can be told.
+pub(super) fn half_named(store: &CegStore) -> ceg_store::Result<bool> {
+    is_there(store, spaces::NAMES_UNDER_WAY, ONLY)
+}
+
+/// What a read by such a name says then.
+pub(super) fn all_named(store: &CegStore) -> ceg_store::Result<Result<(), String>> {
+    Ok(match half_named(store)? {
+        true => Err(format!(
+            "ceg: {NAMES} are half made, and none can be told: {NAMES_ENDED_BY}"
+        )),
+        false => Ok(()),
+    })
+}
+
+/// **The graph and the agent's records are found by names with the master in them**, so each gets the name it has under the one that
+/// is to count. The caller has the lock, and keeps the master after this.
+///
+/// Before the first name is made it is noted that this is under way. The caller takes the note away with [`NAMED`] **in the write that
+/// keeps the master**, and says [`all_are_named`] then. So where it was cut the note stands, whatever comes of the master.
+fn names_under(store: &CegStore, absence: &Absence, master: &[u8; 32]) -> ceg_store::Result<()> {
+    let mut some = false;
+    for space in [
+        spaces::GRAPH_NODES,
+        spaces::GRAPH_EDGES,
+        spaces::AGENT_NOTES,
+    ] {
+        some |= !store.facts(space, &[], 1)?.is_empty();
+    }
+    if some {
+        store.change(&[ceg_store::log::Change {
+            space: spaces::NAMES_UNDER_WAY,
+            key: ONLY,
+            value: Some(&[]),
+        }])?;
+        absence.unfinished(NAMES, 1, Some(NAMES_ENDED_BY.to_owned()));
+    }
+    #[cfg(feature = "cirisgraph")]
+    super::graph::rename_all(store, master)?;
+    let records = super::agent_records::rename_all(store, master)?;
+    if records.nameless > 0 {
+        // what it means and what mends it is in the table
+        absence.left_out("agent_record_versions");
+    }
+    Ok(())
+}
+
+/// The note goes.
+const NAMED: ceg_store::log::Change<'static> = ceg_store::log::Change {
+    space: spaces::NAMES_UNDER_WAY,
+    key: ONLY,
+    value: None,
+};
+
+/// The write with [`NAMED`] in it is done.
+fn all_are_named(absence: &Absence) {
+    absence.unfinished(NAMES, 0, None);
 }
 
 async fn resolved(row: &ContentMasterRow) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -288,24 +430,6 @@ fn put<T: Serialize>(
         key: place,
         value: Some(&value),
     }])
-}
-
-/// The names of the graph and of the agents' records have the master in them: all are made anew under the one that is to count,
-/// **before it is kept**. Where this is cut that one is still missing, nothing is read, and whichever is given next makes all names
-/// again, from whatever state. Where they are right already nothing is written.
-fn make_names(store: &CegStore, master: &[u8; 32], absence: &Absence) -> ceg_store::Result<()> {
-    #[cfg(feature = "cirisgraph")]
-    super::graph::rename_all(store, master)?;
-    let done = super::agent_records::rename_all(store, master)?;
-    if done.nameless > 0 {
-        // what it means and what mends it is in the table
-        absence.left_out("agent_record_versions");
-        tracing::warn!(
-            forgettings = done.nameless,
-            "ceg: whose record's name nobody knows here under the new key"
-        );
-    }
-    Ok(())
 }
 
 impl CegBackend {
@@ -464,7 +588,8 @@ impl CegBackend {
     /// words and files, and what others wrapped for the old pair. They wrap for it until this node's identity occurrence names the
     /// new one. The new records are beside the old ones, and nothing is written over. Which were made is the answer.
     ///
-    /// A key that is there is left as it is.
+    /// A key that is there is left as it is. Where an order was cut and the old master reads whole again by itself, this makes the names
+    /// under the old one, and the answer is empty: no key was made.
     ///
     /// # Errors
     /// [`BlobError::InvalidArgument`]: none is missing. Else the store's.
@@ -483,8 +608,6 @@ impl CegBackend {
         };
         let pair = Pair::new(&master, now)?;
         let absence = self.absence();
-        // the names of the graph and of the agents' records have the master in them
-        let names = Zeroizing::new(*master);
         self.statements(NAME, move |s| {
             let (store, _alone) = (s.store, s.lock());
             let is_missing = matches!(master_of(store, &absence)?, Found::Missing(_));
@@ -492,9 +615,20 @@ impl CegBackend {
                 let why = format!("{NAME}: another call changed the keys meanwhile");
                 return Err(BlobError::InvalidArgument(why).into());
             }
+            let half_named = half_named(store)?;
+            if is_missing || half_named {
+                // Before the master is kept: a cut leaves it missing, and whichever comes, this is done again for it.
+                names_under(store, &absence, &master)?;
+            }
             // no pair that is held opens under a new master
             if !is_missing && !matches!(pair_of(store, &absence, Some(&master))?, Found::Missing(_))
             {
+                if half_named {
+                    // an order was cut, and the old master reads whole again by itself: it counts, and its names are made
+                    store.change(&[NAMED])?;
+                    all_are_named(&absence);
+                    return Ok(vec![]);
+                }
                 let why = format!("{NAME}: no key is missing");
                 return Err(BlobError::InvalidArgument(why).into());
             }
@@ -504,10 +638,6 @@ impl CegBackend {
                     read::<Pair>(store, spaces::CONTENT_KEM, &place)?,
                     Found::Here(_)
                 );
-            }
-            // Before the new master is kept: where this is cut the old one is still missing, and the next order makes all names again.
-            if is_missing {
-                make_names(store, &names, &absence)?;
             }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;
@@ -520,7 +650,9 @@ impl CegBackend {
             };
             let mut changes = vec![put(spaces::CONTENT_KEM, &pair[..])];
             changes.extend(master.as_ref().map(|m| put(spaces::CONTENT_MASTER, &m[..])));
+            changes.push(NAMED);
             store.change(&changes)?;
+            all_are_named(&absence);
             let mut made = vec![];
             if master.is_some() {
                 absence.new_key(MASTER, now, false);
@@ -556,8 +688,12 @@ impl CegBackend {
             let (place, counts) = match master_of(store, &absence)? {
                 Found::None => return Err(refused("no key was lost here").into()),
                 Found::Here(held) if is_it(&held) => {
-                    // it reads whole again by itself, and an order for a new one may have been cut meanwhile
-                    make_names(store, &key, &absence)?;
+                    if half_named(store)? {
+                        // it reads whole again by itself, and an order for a new one was cut meanwhile
+                        names_under(store, &absence, &key)?;
+                        store.change(&[NAMED])?;
+                        all_are_named(&absence);
+                    }
                     return Ok(true);
                 }
                 // new ones were ordered: the old place is asked for
@@ -586,10 +722,22 @@ impl CegBackend {
                 return Err(refused("the key pair was not sealed under this key").into());
             }
             if counts {
-                // an order for a new one may have been cut in the middle of its names
-                make_names(store, &key, &absence)?;
+                // an order for new keys that was cut may have given other names already
+                names_under(store, &absence, &key)?;
             }
-            put(store, spaces::CONTENT_MASTER, &place, &back)?;
+            let value = Zeroizing::new(encode(&back)?);
+            let kept = ceg_store::log::Change {
+                space: spaces::CONTENT_MASTER,
+                key: &place,
+                value: Some(&value),
+            };
+            match counts {
+                true => {
+                    store.change(&[kept, NAMED])?;
+                    all_are_named(&absence);
+                }
+                false => store.change(&[kept])?,
+            }
             match counts {
                 true => absence.key_is_there(MASTER),
                 false => absence.old_key_is_back(MASTER),
@@ -606,15 +754,7 @@ impl CegBackend {
     /// The masters that are there and can be read beside the one in use, the newest first.
     pub(crate) async fn older_masters(&self) -> Result<Vec<ContentMasterRow>, BlobError> {
         self.store("older_masters", |store| {
-            let mut older = vec![];
-            let mut all = places(store, spaces::CONTENT_MASTER)?;
-            all.pop();
-            for place in all.iter().rev() {
-                if let Found::Here(old) = read::<Master>(store, spaces::CONTENT_MASTER, place)? {
-                    older.push(old.row());
-                }
-            }
-            Ok(older)
+            Ok(older(store)?.into_iter().map(|(_, row)| row).collect())
         })
         .await
     }
@@ -679,11 +819,32 @@ impl CegBackend {
                 .await?;
             wrapped += n;
             // the next key there can be
-            let Some(last) = last else {
-                return Ok(wrapped);
-            };
+            let Some(last) = last else { break };
             from = [&last[..], &[0]].concat();
         }
+        let absence = self.absence();
+        self.statements(NAME, move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut note = vec![];
+            for (place, _) in older(store)? {
+                note.push(u8::try_from(place.len()).map_err(|_| StoreError::Invalid("a place"))?);
+                note.extend(place);
+            }
+            if let Some(newest) = places(store, spaces::CONTENT_MASTER)?.pop() {
+                let at = all_wrapped_under(&newest);
+                let noted = or_passed_over(store.fact(spaces::CONTENT_MASTER, &at))?;
+                if noted.as_ref() != Some(&note) {
+                    store.change(&[ceg_store::log::Change {
+                        space: spaces::CONTENT_MASTER,
+                        key: &at,
+                        value: Some(&note),
+                    }])?;
+                }
+            }
+            absence.unfinished(WRAP_ANEW, 0, None);
+            Ok(wrapped)
+        })
+        .await
     }
 
     /// Somebody sent sealed content and it did not open. **Where a new pair was ordered** that may be because it was sealed for the
@@ -746,6 +907,11 @@ impl CegBackend {
             })
             .collect();
         let records_lost = !self.absence().sure();
+        let mut places = self.news().damage_at_open;
+        places.retain(|p| {
+            let of = p.fact.as_ref().map(|(kind, _)| *kind);
+            of.is_some_and(|kind| ["CONTENT_MASTER", "CONTENT_KEM"].contains(&kind))
+        });
         self.store("evidence_of_missing_keys", move |store| {
             let mut found = KeyEvidence {
                 missing,
@@ -753,6 +919,7 @@ impl CegBackend {
                 whole: 0,
                 damaged: vec![],
                 damaged_in_the_same_file: 0,
+                places,
             };
             for (name, space) in spaces::ALL {
                 for key in store.facts(*space, &[], usize::MAX)? {
@@ -788,6 +955,9 @@ pub struct KeyEvidence {
     pub damaged: Vec<(&'static str, String, u64)>,
     /// How many of them are in the same file as a missing key's record.
     pub damaged_in_the_same_file: u64,
+    /// The damage at the missing keys' records as this open met it: of which kind it is, and what stands sound next to it. Empty where the
+    /// open did not read that part of the log, as it does not with an index that was kept.
+    pub places: Vec<super::Place>,
 }
 
 /// For the tests of the root that follows the content key.
@@ -874,12 +1044,45 @@ mod tests {
         let at = sha(5);
         let theirs = ceg.put_at_rest_grant(&at, "a peer", V2, "{}", "self");
         theirs.await.unwrap();
-        let ceg = lose_the_master(ceg, folder.path()).await;
+        let mut ceg = lose_the_master(ceg, folder.path()).await;
         ceg.make_new_content_keys().await.unwrap();
         let new = ceg.load_or_init_content_master().await.unwrap();
         assert!(new != old, "no hardware here");
         assert_eq!(ceg.wrap_anew_from_old_masters().await.unwrap(), 0);
         assert!(!ceg.bring_back_content_master(&row).await.unwrap());
+        assert!(ceg.news().unfinished.is_empty());
+        // as a cut leaves it: two of them were not reached, and the note was not written
+        let kind = WRAP_ALGORITHM_CONTENT_MASTER;
+        for n in [3, 900] {
+            let (at, wrap) = (sha(n), wrap_dek_for_persist(&old, &dek(n)).unwrap());
+            let put = ceg.replace_at_rest_grant(&at, ME, kind, &wrap, "self", None);
+            put.await.unwrap();
+        }
+        let forget = ceg.store("test", |store| {
+            let note = under(store, spaces::CONTENT_MASTER, &[1])?;
+            assert_eq!(note.len(), 1);
+            let (key, value) = (&note[0][..], None);
+            let space = spaces::CONTENT_MASTER;
+            Ok(store.change(&[ceg_store::log::Change { space, key, value }])?)
+        });
+        let forget: Result<(), crate::store::Error> = forget.await;
+        forget.unwrap();
+        for left in [2, 0] {
+            drop(ceg);
+            ceg = CegBackend::open(folder.path()).await.unwrap();
+            let unfinished = ceg.news().unfinished;
+            let said: Vec<_> = unfinished.iter().map(|u| (u.work, u.left)).collect();
+            assert_eq!(
+                said,
+                if left > 0 {
+                    vec![(WRAP_ANEW, left)]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(ceg.wrap_anew_from_old_masters().await.unwrap(), left);
+            assert!(ceg.news().unfinished.is_empty());
+        }
         for n in 0..1100 {
             let grant = ceg.get_at_rest_grant(&sha(n), ME).await.unwrap();
             let opened = unwrap_dek_for_persist(&new, &grant.unwrap().1).ok();

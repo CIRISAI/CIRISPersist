@@ -165,6 +165,11 @@ spaces! {
     BLACKHOLE = 52;
     /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
     KEEP_EPOCHS = 53;
+
+    // ---- the content keys, for the part "agent" (AGENT.md, section 15)
+    /// All names of the graph and of the agents' records are being made anew under another content master. Key: one zero byte. No
+    /// value. It is written before the first name, and goes in the write that keeps the master.
+    NAMES_UNDER_WAY = 54;
 }
 
 #[cfg(test)]

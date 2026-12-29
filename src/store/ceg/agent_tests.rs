@@ -972,6 +972,35 @@ async fn under_another_master_the_records_are_found() {
     assert_eq!(new.news().damaged[0].kind, "AGENT_NOTES");
 }
 
+/// While the names are half made no door that finds by a name answers, each asked alone. What is found by its row is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn while_the_names_are_half_made_no_name_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let new = CegBackend::open(folder.path()).await.unwrap();
+    let (a, key) = ("agent/a", id(7));
+    assert_eq!(new.agent_record_versions(a, &key).await.unwrap(), []);
+    let half = new.statements::<_, crate::graph::Error, _>("a test", |s| {
+        let _alone = s.lock();
+        s.store.change(&[ceg_store::log::Change {
+            space: spaces::NAMES_UNDER_WAY,
+            key: &[0],
+            value: Some(&[]),
+        }])?;
+        Ok(())
+    });
+    half.await.unwrap();
+    let said = [
+        new.agent_record_versions(a, &key).await.err(),
+        new.agent_record_view(a, &key).await.err(),
+        new.agent_records_forgotten_beside(a).await.err(),
+    ];
+    for (n, e) in said.into_iter().enumerate() {
+        let why = e.unwrap_or_else(|| panic!("door {n} answers")).to_string();
+        assert!(why.contains("Engine::make_new_content_keys"), "{why}");
+    }
+    assert_eq!(new.agent_records_noted(a).await.unwrap(), []);
+}
+
 /// How long the renaming takes, and how much is written. Run by hand: `--run-ignored only`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "a measurement"]

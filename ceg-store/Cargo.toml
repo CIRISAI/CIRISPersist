@@ -21,7 +21,9 @@ check = []
 
 [dependencies]
 crc32fast = "1"
-# exactly this one: `src/index/blocks.rs` reads a bit of redb's own head, and `tests/index_heads.rs` fails if it moves
+# Exactly this one, and not to be loosened: how the two heads of the index's file are kept rests on how this version
+# writes. `src/index/blocks.rs` reads one bit of redb's own head, and what redb does after a panic was tried with this one
+# alone. For another version run `tests/index_heads.rs`, `tests/index_cuts.rs`, and part E's head test with FULL=1 first.
 redb = { version = "=4.6.0", optional = true }
 
 # the store's lock on Android, where std has none, and the free space of a volume, which std has nowhere.
