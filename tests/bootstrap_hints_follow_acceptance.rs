@@ -250,22 +250,40 @@ async fn sqlite_a_directory_with_no_node_identity_and_two_bundles() {
     let v1 = bundle_v2();
     let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
     import(&node, &v2).await;
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(_) = node.backend() {
+        let folder = format!("{}.ceg", path.display());
+        let b = ciris_persist::store::ceg::CegBackend::open(&folder);
+        let b = b.await.expect("a second handle");
+        without_a_node_identity(&b, |k| b.set_node_key_id(k)).await;
+        drop((b, node));
+        let _ = std::fs::remove_dir_all(&folder);
+        return;
+    }
     let b = ciris_persist::store::SqliteBackend::open(path.display().to_string())
         .await
         .expect("a second handle");
+    without_a_node_identity(&b, |k| b.set_node_key_id(k)).await;
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "sqlite")]
+async fn without_a_node_identity<D>(b: &D, tell: impl Fn(&str))
+where
+    D: ciris_persist::federation::FederationDirectory,
+{
     assert!(b.node_key_id().is_none());
-    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(&b).await;
+    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(b).await;
     eprintln!("NO-NODE-IDENTITY door result: {r:?}");
     let e = r.expect_err("several bundles and no node identity: no hints");
     assert!(
         e.to_string().contains("node_identity_unknown"),
         "the error names the cause: {e}"
     );
-    b.set_node_key_id("earlier-form-key-id");
-    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(&b).await;
+    tell("earlier-form-key-id");
+    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(b).await;
     eprintln!(
         "EARLIER-FORM door result: {:?}",
         r.map(|h| h.into_iter().map(|(i, _)| i).collect::<Vec<_>>())
     );
-    let _ = std::fs::remove_file(&path);
 }
