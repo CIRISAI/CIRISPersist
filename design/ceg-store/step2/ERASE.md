@@ -354,6 +354,12 @@ statement's id, at one place (read by the Edge session). After the answer "keep"
 any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
 (`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
+**With Persist 63.9.0** the gate's question, whether a mark withholds the row, is also asked where the device reads its own copy (`is_down` in
+`src/ask/disclosures.rs` and `chunks.rs`). There the mark hides a waiting row from its own person: run in a trial merge, and
+`a_row_that_waits_is_read_on_its_own_device` fails. With the move onto 63.9.0 the engine's doors for the device's own reading tell the backend so, and it leaves the
+mark out for them. **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in `src/ask/audience.rs`, where it asks
+`withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in `purge_tombstone_notices` goes.
+
 **A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
 keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
 SQLite. How long that lasts is the host's doing. CIRISServer on its branch `next/0.7.10` tells them at `src/rooms.rs:2097`, by its comment at every start, so on
