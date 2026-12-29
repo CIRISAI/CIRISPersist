@@ -741,7 +741,10 @@ impl CegBackend {
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::IdentityOccurrence>, crate::federation::Error> {
-        not_yet("list_identity_occurrences_by_occurrence_key")
+        // Nobody can write an occurrence here: `store_edition2_occurrence` and the two `store_planned_` functions beside it
+        // are not written, and no door of Persist comes to one of them. Who writes one of them writes this read with
+        // it, and so does the mover of step 4, for an older store can have occurrences (`ROOM-TRACES.md`).
+        Ok(vec![])
     }
 
     pub(crate) async fn list_identity_occurrence_history_by_occurrence(
