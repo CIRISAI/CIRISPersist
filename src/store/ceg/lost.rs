@@ -129,6 +129,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("revocations_for_subject", LetsThrough, Partly, "a host does not see that a key is revoked; the doors read the held statements", Some("the revocation offered again")),
     ("root_edges_carried", HoldsBack, No, "the node trusts fewer people by its root than it did", None),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
+    ("streams_of_manifest", LetsThrough, Partly, "the manifest of another file of the same bytes is deleted", None),
     ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),

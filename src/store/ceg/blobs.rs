@@ -122,11 +122,10 @@ fn places_that_were_lost(
     };
     let tier = tier_of("stream_positions_of_chunk", &row.tier)?;
     for listed in from_manifests::that_list(store, sha)? {
-        let Some(stream) = listed.stream else {
-            continue;
-        };
-        for (seq, chunk) in listed.places {
-            if places.iter().any(|(s, at)| *s == stream && at.seq == seq) {
+        let each = listed.streams.iter();
+        for (stream, (seq, chunk)) in each.flat_map(|s| listed.places.iter().map(move |p| (s, p))) {
+            let seq = *seq;
+            if places.iter().any(|(s, at)| s == stream && at.seq == seq) {
                 continue;
             }
             let at = StreamChunkRef {
@@ -184,9 +183,8 @@ fn declared(b: crate::federation::EpochBinding) -> (String, String, i64) {
     (b.community_key_id, b.minter_key_id, epoch)
 }
 
-/// Relate a manifest to its chunks. **A number that has a link keeps it**, also where it is of another stream. So two
-/// public files of the same bytes, which have the same manifest, have it for the first stream only: a fault of SQLite's
-/// that `here_already` in `tests/piece_doors.rs` holds, and that is kept here.
+/// Relate a manifest to its chunks, for one stream. **A number that has a link of this stream keeps it.** Two public files of
+/// the same bytes have the same manifest, and each of their streams has links of its own (v63.9.0, SQLite's V320).
 fn link(
     store: &CegStore,
     batch: &mut Batch,
@@ -194,12 +192,16 @@ fn link(
     links: &[(i64, Vec<u8>)],
     stream: &str,
 ) -> ceg_store::Result<()> {
-    let held = facts::links_of(store, manifest)?;
-    let mut there: BTreeSet<i64> = held.into_iter().map(|l| l.0).collect();
+    let of_stream = key(&[manifest, &hash(stream)]);
+    let held = under(store, spaces::DAG_CHUNK, &of_stream)?;
+    let mut there: BTreeSet<i64> = held
+        .iter()
+        .map(|k| facts::number_of(k))
+        .collect::<ceg_store::Result<_>>()?;
     let before = there.len();
     for (seq, chunk) in links {
         if there.insert(*seq) {
-            let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
+            let (chunk, at) = (sha_at(chunk, 0)?, key(&[&of_stream, &number(*seq)]));
             let back = key(&[&chunk, &at]);
             batch.put(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
             batch.put(spaces::DAG_OF_CHUNK, back, vec![]);
@@ -644,10 +646,12 @@ impl CegBackend {
     ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
         let sha = *manifest_sha;
         self.store("dag_chunks_of_manifest", move |store| {
+            // once, though each stream of the manifest has a link of its own
             let links = facts::links_of(store, &sha)?.into_iter();
-            Ok(links
+            let links: BTreeSet<_> = links
                 .map(|(seq, chunk, _)| (u64::try_from(seq).unwrap_or(0), chunk))
-                .collect())
+                .collect();
+            Ok(links.into_iter().collect())
         })
         .await
     }
@@ -1045,6 +1049,24 @@ impl CegBackend {
         .await
     }
 
+    pub(crate) async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        let sha = *sha256;
+        let absence = self.absence();
+        self.store("streams_of_manifest", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.may_lack("streams_of_manifest");
+            let mut streams = facts::streams_of(store, &sha)?;
+            if !absence.sure() {
+                streams.extend(from_manifests::streams_that_are_left(store, &sha)?);
+            }
+            Ok(streams.into_iter().collect())
+        })
+        .await
+    }
+
     pub(crate) async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,
@@ -1358,15 +1380,4 @@ pub(super) async fn is_a_disclosure(
         Ok(bytes.map(|b| crate::federation::erasable::is_a_disclosure(&b)))
     })
     .await
-}
-
-impl CegBackend {
-    // BlobFloorStore
-
-    pub(crate) async fn streams_of_manifest(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Vec<String>, crate::federation::BlobError> {
-        not_yet("streams_of_manifest")
-    }
 }

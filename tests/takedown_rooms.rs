@@ -16,6 +16,10 @@
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[path = "common/lose_a_purge.rs"]
+mod lose_a_purge;
+#[path = "common/on_disk.rs"]
+mod on_disk;
 #[allow(unused_macros)]
 #[path = "common/unread_world.rs"]
 mod world;
@@ -231,13 +235,8 @@ impl Scene {
     /// Postgres.
     fn on_disk(&self, mark: &str) -> Option<bool> {
         let home = self.home.as_ref()?;
-        let m = mark.as_bytes();
-        Some(
-            std::fs::read_dir(home.path())
-                .expect("the store's directory")
-                .flatten()
-                .any(|e| std::fs::read(e.path()).is_ok_and(|b| b.windows(m.len()).any(|w| w == m))),
-        )
+        let found = on_disk::found_on_disk(home.path(), &[mark.as_bytes().to_vec()]);
+        Some(!found.is_empty())
     }
 
     /// `by`'s message in `r`, held with its words: its bare statement and the
@@ -416,6 +415,11 @@ impl Scene {
     async fn holds(&self, digest: &[u8; 32]) -> bool {
         let e = &self.b.engine;
         if let Some(b) = e.sqlite_backend() {
+            let has = ciris_persist::ask::blobs::has(b.as_ref(), &[*digest]).await;
+            return has.expect("read")[0];
+        }
+        #[cfg(feature = "ceg")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
             let has = ciris_persist::ask::blobs::has(b.as_ref(), &[*digest]).await;
             return has.expect("read")[0];
         }
@@ -1352,6 +1356,78 @@ async fn a_small_file_on_the_own_screen(dsn: &str) {
     assert_eq!(shown().await, (false, false));
     s.reverses(&s.r, &s.first, &n, 2200).await;
     assert_eq!(shown().await, (true, true));
+}
+
+/// The records of a members' removal are lost (CIRISPersist#1389). A peer's copy is taken in again, and the takedown
+/// sweep passes over such a removal. The same call that a host made for the closed window does all of it once more,
+/// unless the header is still there. The records are taken away below every door, so this is for the stores of a device.
+#[test]
+fn a_removal_whose_records_are_lost() {
+    big(|| async { Box::pin(a_removal_that_was_lost("sqlite::memory:")).await });
+}
+
+async fn a_removal_that_was_lost(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = b"A SMALL FILE THE MEMBERS REMOVED";
+    let public = FileBody::Public {
+        format: "text/plain",
+        name: "REMOVED NAME",
+        codec: None,
+    };
+    let d = file_row(
+        &s.c.pen,
+        FileAddress::Digest(&format!("sha256:{}", hex::encode(sha(bytes)))),
+        bytes.len() as u64,
+        Some(bytes),
+        &public,
+        &s.first.facts(2000),
+    )
+    .expect("file row");
+    let st = sign(&s.c, &d.draft).await;
+    s.hold(&st, &d).await;
+    let n = reported(&s, &s.c, &st, 2100).await;
+    let e = &s.b.engine;
+    let dir = e.federation_directory();
+    let gid = group_id32(&s.first.group).expect("room");
+    let held = async || {
+        let voices = dir.edition2_voices(&id(&st)).await;
+        !voices.expect("voices").is_empty()
+    };
+    let refused = async || {
+        let again = e.put_edition2_statement(&st, None).await;
+        again.is_err_and(|e| e.to_string().contains("purge_tombstoned"))
+    };
+    day(34);
+    assert_eq!(s.finalizes(&n).await.rows_dropped, 1);
+    assert!(!held().await && refused().await);
+    let notice = hex::encode(n.0);
+    for header in [false, true] {
+        lose_a_purge::lose_a_purge(e, &notice, header).await;
+        // without a header nothing that is held says that there was a purge
+        let said = match header {
+            true => "none",
+            false => {
+                "TombstonesMissing { said: 2, held: 0 }, AskForTheRemovalAgain, community_standards"
+            }
+        };
+        lose_a_purge::trouble_is(e, &notice, said).await;
+        put(e, &st, "a peer's copy").await;
+        let sweep = e.takedown_sweep().await.expect("sweep");
+        assert!(sweep.executed.is_empty() && held().await);
+        let now = ciris_persist::host::clock::now();
+        let marked = members_action_tombstone(dir.as_ref(), &gid, &n, "x", now).await;
+        // with the header there the tombstones are written all the same, but "done" stays, and the row stays held
+        assert_eq!(marked.expect("removed").records.len(), 2);
+        assert!(refused().await, "{header}");
+        day(if header { 68 } else { 34 });
+        let end = s.finalizes(&n).await;
+        assert_eq!(
+            (end.already_finalized, end.rows_dropped),
+            (!header, u64::from(header))
+        );
+        assert_eq!(held().await, !header);
+    }
+    day(0);
 }
 
 /// `r`'s row states `c`'s file: a file row of `r`'s own, or a message with the digest in
