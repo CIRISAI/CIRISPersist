@@ -102,8 +102,10 @@ pub fn list(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
             let unrecorded = view.unrecorded(&facts)?;
             if !unrecorded.is_empty() {
                 writeln!(out, "files of bytes that no record names: {}", unrecorded.len())?;
-                for (hash, n) in unrecorded {
-                    writeln!(out, "  {n:>12} bytes  {}", hex(&hash))?;
+                let named = view.named_by_index(&unrecorded);
+                for ((hash, n), named) in unrecorded.iter().zip(named) {
+                    let named = if named { "  a piece whose record is lost: the index still names it" } else { "" };
+                    writeln!(out, "  {n:>12} bytes  {}{named}", hex(hash))?;
                 }
                 writeln!(
                     out,

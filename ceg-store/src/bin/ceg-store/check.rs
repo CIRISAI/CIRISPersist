@@ -407,6 +407,10 @@ fn pieces(view: &View, model: &MemoryIndex, faults: &mut Faults, out: &mut dyn W
         let bytes = unrecorded.iter().fold(0u64, |n, f| n.saturating_add(f.1));
         let n = unrecorded.len();
         writeln!(out, "note: {n} files of bytes, together {bytes} bytes, that no record names. See list --pieces")?;
+        let named = view.named_by_index(&unrecorded).iter().filter(|named| **named).count();
+        if named > 0 {
+            writeln!(out, "  {named} of them the index still names: they are pieces whose record is lost")?;
+        }
     }
     let strays = strays(&view.look).map_err(Error::Io)?;
     if strays > 0 {
@@ -495,16 +499,19 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
     let given_up = view.has_said(FACTS_INDEXED)?;
     let before = answer.differences.len();
     // That index is right: the log gave the segment up in which these were damaged. If its file is gone and the log misses
-    // it, that is damage, and the comparison has left these out
+    // it, that is damage, and the comparison has left these out. Or an index that was made again took the name along from
+    // the one before it: then its place has no length
     answer.differences.retain(|d| match (&d.entry, &d.wrong) {
-        (Some(Line::Fact(space, key, at)), Wrong::TooMany) if given_up && !files.contains(&at.segment) => {
+        (Some(Line::Fact(space, key, at)), Wrong::TooMany)
+            if given_up && (at.len == 0 || !files.contains(&at.segment)) =>
+        {
             !matches!(anew.index.fact(*space, key), Ok(None))
         }
         _ => true,
     });
     if before > answer.differences.len() {
         let n = before - answer.differences.len();
-        writeln!(out, "  {n} facts were damaged and given up by the log, and only this index still has their keys")?;
+        writeln!(out, "  {n} facts are lost in the log, and only this index still has their keys")?;
     }
     answer.differences.iter().take(TOLD).for_each(|d| faults.add("index", None, d.to_string()));
     if answer.differences.len() > TOLD {

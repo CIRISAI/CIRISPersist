@@ -1332,20 +1332,17 @@ fn the_store_has_said_that_facts_were_lost() {
     };
     says(
         &indexed,
-        "only its index still names. They are known as long as that index is kept, so do not remove it, nor",
+        "only its index still names. They are known as long as that index is kept, so do not remove it. This",
     );
     // also without the note that says where the facts begin
     let mut files = indexed.files();
     assert!(files.remove("own-first").is_some());
     let check = Folder::of(&files).run("check", &[]);
-    assert!(
-        check.out.contains("  1 facts were damaged and given up") && !check.out.contains("DAMAGED index"),
-        "{check:?}"
-    );
+    assert!(check.out.contains("  1 facts are lost in the log") && !check.out.contains("DAMAGED index"), "{check:?}");
     let last = "what was checked is sound. But facts were lost before, see above\n";
     let check = indexed.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "the index is right: {check:?}");
-    assert!(check.out.contains("  1 facts were damaged and given up by the log, and only this index"), "{check:?}");
+    assert!(check.out.contains("  1 facts are lost in the log, and only this index"), "{check:?}");
     // if the store has not said it, nobody knows why the index has it, and it is told as before
     let mut files = indexed.files();
     files.remove("facts-indexed");
@@ -1367,7 +1364,7 @@ fn the_store_has_said_that_facts_were_lost() {
         let told =
             format!("DAMAGED index: own facts: a fact in space {space} at 1024 of segment {segment}, and the log");
         assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
-        assert!(check.out.contains("  1 facts were damaged and given up"), "{check:?}");
+        assert!(check.out.contains("  1 facts are lost in the log"), "{check:?}");
     }
 
     let mut files = indexed.files();
@@ -1546,4 +1543,53 @@ fn seal(b: &mut [u8], segment: u32, at: usize) {
     crc.update(&b[at..at + 20]);
     crc.update(&b[at + 40..at + head]);
     b[at + 20..at + 24].copy_from_slice(&crc.finalize().to_le_bytes());
+}
+
+/// An index that was made again after the log of facts was lost has taken the names along from the one before. That is no
+/// damage, and the files of bytes that it still names are told apart from those that nothing names.
+#[test]
+fn names_that_were_taken_along() {
+    let folder = closed();
+    let stray = format!("bytes/09/{}", hex(&[9; 32]));
+    folder.write(&stray, &[3; 11]);
+    let piece = hex(&id(200));
+    let mut files = folder.files();
+    files.retain(|name, _| !name.contains("own"));
+    // before the open: the index does not fit, and has the names
+    let lost = Folder::of(&files);
+    let list = lost.run("list", &["--pieces"]);
+    assert!(list.out.contains("Keep it: if facts are lost the next open takes their names from it"), "{list:?}");
+    files.insert("facts-indexed".into(), vec![]);
+    let list = Folder::of(&files).run("list", &[]);
+    assert!(list.out.contains("do not remove it, for the next open takes the names from it if it can"), "{list:?}");
+    let (store, opening) = open_saying(&lost, true);
+    assert!(opening.index_made_again, "{opening:?}");
+    let after = close(&lost, store);
+
+    let check = after.run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("DAMAGED"), "{check:?}");
+    // two facts of its own and the piece
+    assert!(
+        check.out.contains("  3 facts are lost in the log, and only this index still has their keys\n"),
+        "{check:?}"
+    );
+    assert!(check.out.contains("note: 2 files of bytes, together 100011 bytes, that no record names"), "{check:?}");
+    assert!(
+        check.out.contains("\n  1 of them the index still names: they are pieces whose record is lost\n"),
+        "{check:?}"
+    );
+    let list = after.run("list", &["--pieces"]);
+    let line = |hash: &str| list.out.lines().find(|l| l.contains(hash)).unwrap();
+    assert!(line(&piece).ends_with("a piece whose record is lost: the index still names it"), "{list:?}");
+    assert!(line(&hex(&[9; 32])).ends_with(&hex(&[9; 32])), "{list:?}");
+
+    // an open that was cut on the way; an empty file is one that came back after it was deleted
+    for (bytes, told) in [(&[1, 0, 0, 0, 77][..], true), (&[], false)] {
+        after.write("facts-moving", bytes);
+        for (command, words) in [("check", &[][..]), ("list", &[])] {
+            let said = after.run(command, words);
+            let note = "note: an open of this store was cut while it took the names of lost facts";
+            assert_eq!(said.out.contains(note), told, "{command}: {said:?}");
+        }
+    }
 }
