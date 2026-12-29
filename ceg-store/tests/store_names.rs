@@ -68,6 +68,11 @@ fn look(s: &Sim, truth: &Truth, lost: &[Vec<u8>], what: &str) -> Vec<Vec<u8>> {
         }
     }
     assert!(listed.iter().all(|k| truth.contains_key(k)), "{what}: a name that is none: {listed:?}");
+    let mut damaged = listed;
+    damaged.retain(|k| s.fact(1, k).is_err());
+    let mut named: Vec<_> = s.losses().unwrap().facts.into_iter().filter(|f| f.0 == 1).map(|f| f.1).collect();
+    named.sort();
+    assert_eq!(damaged, named, "{what}: what the door for losses names");
     not_there
 }
 
