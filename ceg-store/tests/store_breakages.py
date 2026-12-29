@@ -4,8 +4,9 @@
     python3 tests/store_breakages.py <a folder that does not exist> [part of a name ..]
 
 As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not
-committed is not in it. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage
-that no longer fits the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
+committed is not in it. First each test runs on the sound code, and has to pass.
+Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
+the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
 """
 import os
 import re
@@ -72,6 +73,29 @@ chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, edits, *_ in chosen for f, a, _ in edits if open(f"{W}/{f}").read().count(a) != 1]
 if unfit or not chosen:
     sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+
+
+def run(test, which):
+    """Which tests failed; what did not compile or did not run."""
+    try:
+        o = subprocess.run(["cargo", "test", "--release", "--test", test, *which.split()], cwd=W, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return ["it goes on for ever"], ""
+    out = o.stdout + o.stderr
+    failed = re.findall(r"^test (.*) \.\.\. FAILED", out, re.M)
+    ran = failed or not o.returncode and re.search(r"test result: ok\. [1-9]", out)
+    return failed, "" if ran else str(re.findall(r"^error.*", out, re.M)[:2])
+
+
+# a test that fails without a breakage says nothing about one
+sound = {}
+for _, _, test, which in chosen:
+    if (test, which) not in sound:
+        sound[test, which] = run(test, which)
+wrong = {t: said for t, said in sound.items() if said != ([], "")}
+if wrong:
+    sys.exit(f"these fail on the sound code: {wrong}")
+print(f"{len(sound)} calls of the tests pass on the sound code", flush=True)
 bad = 0
 for name, edits, test, which in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
@@ -79,18 +103,8 @@ for name, edits, test, which in chosen:
         s = open(f"{W}/{f}").read()
         open(f"{W}/{f}", "w").write(s.replace(a, b))
     started = time.time()
-    try:
-        o = subprocess.run(["cargo", "test", "--release", "--test", test, *which.split()], cwd=W, capture_output=True, text=True, timeout=300)
-        out, code = o.stdout + o.stderr, o.returncode
-    except subprocess.TimeoutExpired:
-        out, code = "test it goes on for ever ... FAILED", 1
-    failed = re.findall(r"^test (.*) \.\.\. FAILED", out, re.M)
-    if code and failed:
-        said = "SEEN TO FAIL"
-    elif not code and re.search(r"test result: ok\. [1-9]", out):
-        said = "NOT FOUND"
-    else:
-        said = "BROKEN " + str(re.findall(r"^error.*", out, re.M)[:2])
+    failed, broken = run(test, which)
+    said = "BROKEN " + broken if broken else "SEEN TO FAIL" if failed else "NOT FOUND"
     bad += said != "SEEN TO FAIL"
     print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
 sys.exit(1 if bad else 0)
