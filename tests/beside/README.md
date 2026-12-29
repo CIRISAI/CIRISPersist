@@ -162,6 +162,11 @@ one for answers that are wrong in silence.
 The words of withdrawn rows may be given to nobody. The control beside that: rows nobody withdrew, whose words SQLite gives. After one more sweep it prints what is still unequal.
 With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer from what is left.
 
+**Bytes that SQLite deleted and side B still has** must be offered to nobody, at any gate for bytes. The control beside that: how
+often the same gates say yes for bytes both sides hold. One case is told apart and counted (`another_file`): a file with the same
+piece stands, and SQLite refuses for the bytes alone. Not proven: that the standing file's own audience is the right one. The gate
+decides that by the rows, the same on both sides.
+
 **A difference that stays**, decided by the lead (`taken_down_again` in `loss.rs`): side B has lost the record that a takedown was
 carried out, the takedown ended, the row was taken in again, and the takedown came into force again. Then side B carries it out a
 second time and the row goes; SQLite keeps the row, withheld. Nobody is given it on either side. It is counted as
