@@ -4,8 +4,8 @@
     python3 tests/index_breakages.py <a folder that does not exist> [part of a name ..]
 
 Made after `proof_breakages.py`, whose words it uses: it works in a git worktree of HEAD that it makes in that folder. Each
-line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and what fails there
-counts for nothing. A breakage that no longer fits the code is told
+line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and if one fails
+there nothing is broken at all. A breakage that no longer fits the code is told
 of before any is run, and has to be written anew. All of them take about half an hour.
 It builds in that folder too, whatever CARGO_TARGET_DIR says, and removes the folder at its end, also after an error or Ctrl-C.
 """
@@ -291,6 +291,8 @@ for test, env, which in [t for _, _, tests in chosen for t in tests]:
             print("FAILS ON THE SOUND CODE", *key, sep=" | ", flush=True)
             bad += 1
 print(sum(sound.values()), "of", len(sound), "tests pass on the sound code", flush=True)
+if bad:
+    sys.exit("nothing was broken: first the sound code has to pass")
 for name, eds, tests in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in eds:
@@ -300,9 +302,7 @@ for name, eds, tests in chosen:
         started = time.time()
         code, out = run(test, env, which)
         why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
-        if not sound[(test, *env.items(), which)]:
-            said = "COUNTS FOR NOTHING, fails on the sound code"
-        elif code and (why or "test result: FAILED" in out):
+        if code and (why or "test result: FAILED" in out):
             said = "SEEN TO FAIL"
         elif code:
             said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
