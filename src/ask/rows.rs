@@ -1,5 +1,6 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
+use crate::ask::touches::{Change, Reads};
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::index_reads::{is_past_name, RowHead, RowSelector};
 use crate::federation::edition2::liveness::statement_parts;
@@ -317,38 +318,6 @@ where
 
 // ---- WHAT A READING READ ----------------------------------------------------
 
-/// v63.9.0 — **what a reading asked the store for** ([`noting`]), as far as it says how long
-/// the reading may be kept ([`crate::ask::seats::KeptSets`]). Every function here that reads
-/// rows notes what it was asked.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Reads {
-    /// The rows asked for by id, held or not, but for held ones of a seat family.
-    pub(crate) ids: BTreeSet<RowId>,
-    /// A selector was asked that gives rows of other families than the seat law's.
-    pub(crate) wide: bool,
-    /// Something was read that can change while no row does: whether a statement is proven
-    /// (a genesis bundle counts from a word beside it), or whether a row was erased.
-    pub(crate) unsettled: bool,
-}
-
-impl Reads {
-    /// What a kept reading had read.
-    pub(crate) fn kept(ids: &BTreeSet<RowId>, wide: bool) -> Self {
-        Reads {
-            ids: ids.clone(),
-            wide,
-            unsettled: false,
-        }
-    }
-
-    /// And what another read.
-    pub(crate) fn add(&mut self, other: &Reads) {
-        self.ids.extend(&other.ids);
-        self.wide |= other.wide;
-        self.unsettled |= other.unsettled;
-    }
-}
-
 tokio::task_local! {
     /// What the reading this task is in the middle of has read.
     static NOTED: Arc<std::sync::Mutex<Reads>>;
@@ -383,32 +352,41 @@ pub(crate) fn note(f: impl FnOnce(&mut Reads)) {
 fn note_loaded(id: &RowId, row: &Loaded, whole: bool) {
     note(|n| {
         n.unsettled |= !whole || matches!(row, Loaded::Unproven { .. });
-        if !matches!(row, Loaded::Row(p) if crate::ask::seats::is_seat_family(&p.family)) {
-            n.ids.insert(*id);
-        }
+        n.ids.insert(*id);
     });
 }
 
 /// The rows of one family were asked for.
 fn note_family(family: &str) {
-    note(|n| n.wide |= !crate::ask::seats::is_seat_family(family));
+    note(|n| {
+        n.families.insert(family.to_owned());
+    });
 }
 
 /// The rows a selector finds were asked for.
 fn note_selected(selector: &RowSelector, found: &BTreeSet<RowId>) {
     note(|n| match selector {
-        RowSelector::LaneRows(_)
-        | RowSelector::OccurrenceKey(_)
-        | RowSelector::TargetedByRecord(_)
-        | RowSelector::RoomRoster(_) => {}
-        RowSelector::OverIn(_, families) => {
-            n.wide |= !families
+        RowSelector::LaneRows(k) | RowSelector::OccurrenceKey(k) => {
+            n.keys.insert(k.clone());
+        }
+        RowSelector::TargetedByRecord(id) => {
+            n.records_of.insert(*id);
+        }
+        RowSelector::RoomRoster(group) => {
+            n.rooms.insert(*group);
+        }
+        // What a change is over is told of the seat law's families only ([`change_of`]).
+        RowSelector::OverIn(seeds, families)
+            if families
                 .iter()
-                .all(|f| crate::ask::seats::is_seat_family(f));
+                .all(|f| crate::ask::seats::is_seat_family(f)) =>
+        {
+            n.over_in(families, seeds.iter().copied());
         }
         // Held or not: a row that comes later goes on from there.
         RowSelector::Past(_) => n.ids.extend(found),
-        RowSelector::Sub(_)
+        RowSelector::OverIn(..)
+        | RowSelector::Sub(_)
         | RowSelector::Signer(_)
         | RowSelector::Naming(_)
         | RowSelector::Targeting
@@ -422,29 +400,244 @@ pub(crate) fn kept_sets_here() -> Option<(Arc<crate::ask::seats::KeptSets>, u64)
     HELD.try_with(|k| (k.sets.clone(), k.generation.seq)).ok()
 }
 
-/// Whether the change of the rows `changed`, whose heads are `heads`, may change any seat
-/// reading: one of them is not held any more, is of a seat family, or lies in the past of a
-/// held row of one ([`crate::ask::seats::KeptSets`]).
-async fn may_change_every_seat<D>(
+/// What the rows `changed`, whose heads are `heads`, say of themselves, as far as it tells
+/// which kept readings they touch ([`crate::ask::touches`]). `None` where that cannot be told,
+/// or costs more than the readings are worth: one of them is not held any more or is no row,
+/// they are many, or too much lies behind them.
+async fn change_of<D>(
     dir: &D,
+    base: &Kept,
+    at: u64,
     changed: &[RowId],
     heads: &BTreeMap<RowId, RowHead>,
-) -> Result<bool, Error>
+) -> Result<Option<Change>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
     /// Past this many the readings are made again.
     const MANY: usize = 256;
-    let apart = |id: &RowId| {
-        let head = heads.get(id);
-        head.is_some_and(|h| !crate::ask::seats::is_seat_family(&h.family))
-    };
-    if changed.len() > MANY || !changed.iter().all(apart) {
-        return Ok(true);
+    if changed.len() > MANY {
+        return Ok(None);
     }
-    let families = crate::ask::seats::seat_families().iter().cloned();
-    let over = RowSelector::OverIn(changed.to_vec(), families.collect());
-    Ok(!dir.edition2_rows_where(&over).await?.is_empty())
+    let (record, revocation) = (family_id("key:record"), family_id("key:revocation"));
+    let mut c = Change {
+        ids: changed.iter().copied().collect(),
+        ..Change::default()
+    };
+    for id in changed {
+        let Some(h) = heads.get(id) else {
+            return Ok(None);
+        };
+        c.about.insert((h.family.clone(), h.sub.clone()));
+        if h.family == record || h.family == revocation || is_occurrence_family(&h.family) {
+            c.keys.insert(h.sub.clone());
+            c.keys.extend(
+                h.identity_key_id
+                    .iter()
+                    .chain(&h.occurrence_key_id)
+                    .cloned(),
+            );
+        }
+        if h.family == record {
+            c.targets.extend(&h.targets);
+        }
+        if !crate::ask::seats::names_groups(&h.family) {
+            continue;
+        }
+        // Every statement of a row states the same payload.
+        let held = dir.edition2_voices(id).await?;
+        let Some((_, payload)) = held.first().and_then(|st| statement_parts(st)) else {
+            return Ok(None);
+        };
+        c.groups
+            .extend(crate::ask::seats::groups_named_by(&payload));
+        c.rooms
+            .extend(crate::federation::edition2::index_reads::room_of(
+                &h.family, &payload,
+            ));
+    }
+    let families: Vec<String> = crate::ask::seats::seat_families().iter().cloned().collect();
+    let over = dir
+        .edition2_rows_where(&RowSelector::OverIn(changed.to_vec(), families.clone()))
+        .await?;
+    if over.is_empty() {
+        return Ok(Some(c));
+    }
+    if over.len() > MANY {
+        c.over.extend(families);
+    } else {
+        let known = |id: &RowId| base.heads.get(id);
+        let unknown: Vec<RowId> = over
+            .iter()
+            .filter(|i| known(i).is_none())
+            .copied()
+            .collect();
+        c.over
+            .extend(over.iter().filter_map(known).map(|h| h.family.clone()));
+        if !unknown.is_empty() {
+            let read = dir.edition2_row_heads(&unknown).await?;
+            c.over.extend(read.into_values().map(|h| h.family));
+        }
+    }
+    let Some(behind) = all_behind(dir, base, at, changed).await? else {
+        return Ok(None);
+    };
+    c.behind = behind;
+    Ok(Some(c))
+}
+
+/// `ids` and every row they name, by any name and through every held row: what
+/// [`RowSelector::Over`] walks, the other way. `None` where that is much: a row that stands on
+/// a long talk names its messages, and each names the one before.
+async fn all_behind<D>(
+    dir: &D,
+    base: &Kept,
+    at: u64,
+    ids: &[RowId],
+) -> Result<Option<BTreeSet<RowId>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    /// The most rows walked, and the most reads of the store for heads not kept.
+    const ROWS: usize = 8_192;
+    const HEAD_READS: usize = 32;
+    let mut out: BTreeSet<RowId> = ids.iter().copied().collect();
+    let mut queue: Vec<RowId> = ids.to_vec();
+    let mut reads = 0;
+    while !queue.is_empty() {
+        let mut miss: Vec<RowId> = Vec::new();
+        while let Some(id) = queue.pop() {
+            match base.heads.get(&id) {
+                Some(h) => queue.extend(h.names.iter().filter(|n| out.insert(**n))),
+                None => miss.push(id),
+            }
+        }
+        if out.len() > ROWS {
+            return Ok(None);
+        }
+        if miss.is_empty() {
+            break;
+        }
+        reads += 1;
+        if reads > HEAD_READS {
+            return Ok(None);
+        }
+        for (id, h) in dir.edition2_row_heads(&miss).await? {
+            queue.extend(h.names.iter().filter(|n| out.insert(**n)));
+            base.heads.put(id, at, Arc::new(h));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Test support: every row held now that answers a question touches a reading that asked it,
+/// were that row the change; and so does each row between the rows over one and that one.
+/// `Err` names the first that does not. Returns how many were looked at.
+///
+/// # Errors
+/// The question and the row.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-anchor"))]
+pub async fn answers_touch_their_questions<D>(dir: &D) -> Result<usize, String>
+where
+    D: FederationDirectory + ?Sized,
+{
+    async fn asked<F, T>(f: F) -> Result<(T, Reads), String>
+    where
+        F: std::future::Future<Output = Result<T, Error>>,
+    {
+        let (out, reads) = noting(f).await;
+        Ok((out.map_err(|e| format!("{e:?}"))?, reads))
+    }
+    let say = |e: &dyn std::fmt::Debug| format!("{e:?}");
+    let base = Scan::kept(dir).await.map_err(|e| say(&e))?;
+    let base = base.ok_or("no generation")?;
+    let scan = Scan::of(dir).await.map_err(|e| say(&e))?;
+    let ids: Vec<RowId> = scan.rows.keys().copied().collect();
+    let heads = dir.edition2_row_heads(&ids).await.map_err(|e| say(&e))?;
+    let mut changes: BTreeMap<RowId, Change> = BTreeMap::new();
+    for id in &ids {
+        let c = change_of(dir, &base, base.generation.seq, &[*id], &heads).await;
+        let c = c.map_err(|e| say(&e))?;
+        changes.insert(*id, c.ok_or(format!("nothing is told of {id:?}"))?);
+    }
+    let seat: Vec<String> = crate::ask::seats::seat_families().iter().cloned().collect();
+    let mut found: Vec<(String, Reads, BTreeSet<RowId>)> = Vec::new();
+    let mut selectors: Vec<RowSelector> = Vec::new();
+    let mut about: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut groups: BTreeMap<String, BTreeSet<RowId>> = BTreeMap::new();
+    for (id, r) in &scan.rows {
+        about.insert((r.family.clone(), r.sub.clone()));
+        selectors.push(RowSelector::TargetedByRecord(*id));
+        selectors.push(RowSelector::OverIn(vec![*id], seat.clone()));
+        selectors.extend(r.room.map(RowSelector::RoomRoster));
+        for k in [
+            Some(&r.sub),
+            r.identity_key_id.as_ref(),
+            r.occurrence_key_id.as_ref(),
+        ] {
+            for k in k.into_iter().cloned() {
+                selectors.push(RowSelector::LaneRows(k.clone()));
+                selectors.push(RowSelector::OccurrenceKey(k));
+            }
+        }
+        if crate::ask::seats::names_groups(&r.family) {
+            let held = dir.edition2_voices(id).await.map_err(|e| say(&e))?;
+            let (_, payload) = statement_parts(&held[0]).ok_or("a payload")?;
+            for g in crate::ask::seats::groups_named_by(&payload) {
+                groups.entry(g).or_default().insert(*id);
+            }
+        }
+    }
+    for s in selectors {
+        let (rows, reads) = asked(select(dir, &s)).await?;
+        found.push((say(&s), reads, rows));
+    }
+    for (f, k) in &about {
+        let (rows, reads) = asked(rows_about_in_family(dir, f, k)).await?;
+        found.push((format!("{f} about {k}"), reads, rows.into_iter().collect()));
+        let (rows, reads) = asked(rows_by_family(dir, f)).await?;
+        found.push((
+            format!("the rows of {f}"),
+            reads,
+            rows.into_iter().collect(),
+        ));
+    }
+    for (g, rows) in groups {
+        let one = BTreeSet::from([g.clone()]);
+        let family = seat.iter().find(|f| crate::ask::seats::names_groups(f));
+        let family = family.ok_or("a family that names groups")?;
+        let (_, reads) = asked(rows_of_groups(dir, family, &one)).await?;
+        found.push((format!("the rows that name {g}"), reads, rows));
+    }
+    let mut looked = 0;
+    let mut touch = |what: &str, reads: &Reads, id: &RowId| {
+        looked += 1;
+        if reads.wide || changes[id].touches(reads) {
+            return Ok(());
+        }
+        Err(format!("{id:?} answers and does not touch: {what}"))
+    };
+    for (what, reads, rows) in &found {
+        for id in rows {
+            touch(what, reads, id)?;
+        }
+    }
+    // A row over one of the seat law's, and between it and a row it stands on.
+    for s in &ids {
+        let q = RowSelector::OverIn(vec![*s], seat.clone());
+        let (_, reads) = asked(select(dir, &q)).await?;
+        for c in scan.descendants(&BTreeSet::from([*s])) {
+            if !changes[&c].over.is_empty() {
+                touch(
+                    "the rows of the seat law over one, by a row between",
+                    &reads,
+                    &c,
+                )?;
+            }
+        }
+    }
+    Ok(looked)
 }
 
 /// [`load_row`], read from the directory.
@@ -1835,11 +2028,14 @@ impl Scan {
                 dir.edition2_row_heads(&changed).await?
             };
             // v63.9.0 — a seat reading stands until a row that can change it comes.
-            let ends_all =
-                base.sets.is_empty() || may_change_every_seat(dir, &changed, &heads).await?;
+            let change = if base.sets.is_empty() {
+                None
+            } else {
+                change_of(dir, &base, head.seq, &changed, &heads).await?
+            };
             let sets = base.sets.carried(base.generation, head);
             if let Some(sets) = &sets {
-                sets.changed(head.seq, &changed, ends_all);
+                sets.changed(head.seq, change);
             }
             if !base.verdicts.is_empty() {
                 let (record, occurrence, ownership) = (
@@ -2206,13 +2402,7 @@ where
         }
     }
     visited(out.len());
-    note(|n| {
-        let seat = |i: &RowId| {
-            let head = out.get(i);
-            head.is_some_and(|h| crate::ask::seats::is_seat_family(&h.family))
-        };
-        n.ids.extend(ids.iter().filter(|i| !seat(i)));
-    });
+    note(|n| n.ids.extend(ids));
     Ok(out)
 }
 
@@ -2651,7 +2841,9 @@ pub async fn rows_about_in_family<D>(dir: &D, family: &str, sub: &str) -> Result
 where
     D: FederationDirectory + ?Sized,
 {
-    note_family(family);
+    note(|n| {
+        n.about.insert((family.to_owned(), sub.to_owned()));
+    });
     let mut out = BTreeSet::new();
     for b in dir.edition2_statements_about(family, sub).await? {
         let id = RowId::of_statement(&b).ok_or(Error::NotARowStatement)?;
@@ -2719,6 +2911,26 @@ where
     D: FederationDirectory + ?Sized,
 {
     note_family(family);
+    dir.edition2_rows_of_family(family)
+        .await
+        .map_err(|e| Error::Directory(Box::new(e)))
+}
+
+/// The rows of `family`, for a reader that wants of them those that name one of `groups` in
+/// their payload and passes over the others: only such a row touches the reading.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub(crate) async fn rows_of_groups<D>(
+    dir: &D,
+    family: &str,
+    groups: &BTreeSet<String>,
+) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    debug_assert!(crate::ask::seats::names_groups(family));
+    note(|n| n.groups.extend(groups.iter().cloned()));
     dir.edition2_rows_of_family(family)
         .await
         .map_err(|e| Error::Directory(Box::new(e)))
