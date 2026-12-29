@@ -271,19 +271,129 @@ async fn withdrawn_words(the_other_row: &str) {
     assert_eq!(store.bytes_left().await.expect("list"), []);
 }
 
+/// A large file of `a`'s, and a file row of `m`'s that names its stream. What says whose the stream is, is lost; then `m` withdraws.
+/// Nobody can know then that the file is not `m`'s, so its bytes wait. With the head there again they are `a`'s.
+/// It is taken in only where the manifest is not held.
+async fn withdrawn_file(lost: bool) {
+    use ciris_persist::ask::chunks::{plan_file, ManifestOutcome};
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use ciris_persist::store::ceg::for_tests;
+    let folder = tempfile::tempdir().expect("folder");
+    let dsn = format!("ceg://{}", folder.path().join("store").display());
+    let (a, mut b, m) = (
+        person(&dsn_of_none()).await,
+        person(&dsn).await,
+        person(&dsn_of_none()).await,
+    );
+    for p in [&a, &b, &m] {
+        put(&b.engine, &p.record, "a key record").await;
+    }
+    let (of_a, of_m) = (room(&b, &a, &b).await, room(&b, &m, &b).await);
+    let sid = format!("file-{}", hex::encode(world::fresh()));
+    let bytes: Vec<u8> = (0..45_000_u32).flat_map(u32::to_le_bytes).collect();
+    let plan = plan_file(&sid, &bytes, 50_000, None).expect("plan");
+    let chunks = plan.chunks.len() as u64;
+    let head = a.engine.sign_stream_sth(&sid, &plan.leaves(), chunks).await;
+    let head = head.expect("a's head");
+    let public = FileBody::Public {
+        format: "application/octet-stream",
+        name: "big.bin",
+        codec: None,
+    };
+    let file = |by: &Person, r: &Room, at: u64| {
+        let address = FileAddress::Stream(&sid);
+        let row = file_row(&by.pen, address, plan.size, None, &public, &r.facts(at));
+        row.expect("file row").draft
+    };
+    let row_of_a = sign(&a, &file(&a, &of_a, 2000)).await;
+    put(&b.engine, &row_of_a, "a's file").await;
+    let its = id(&row_of_a);
+    let kept = b
+        .engine
+        .put_file_manifest(&its, &plan.manifest, &head)
+        .await;
+    assert!(matches!(kept, Ok(ManifestOutcome::Stored(_))));
+    for (n, c) in plan.chunks.iter().enumerate() {
+        let put = b.engine.put_file_chunk(&its, n as u64, c).await;
+        put.expect("chunk");
+    }
+    let row_of_m = sign(&m, &file(&m, &of_m, 2100)).await;
+    put(&b.engine, &row_of_m, "m's file row").await;
+
+    if lost {
+        let below = below(&b).for_tests();
+        let [key] = &below.fact_keys("STREAM_HEAD").await.expect("keys")[..] else {
+            panic!("one head")
+        };
+        below.delete_fact("STREAM_HEAD", key).await.expect("lost");
+    }
+    b.engine = person(&dsn_of_none()).await.engine;
+    let store = folder.path().join("store");
+    for_tests::say_facts_were_lost(&store).expect("said");
+    b.engine = person(&dsn).await.engine;
+    let keys = b.engine.set_local_device_keys(Default::default()).await;
+    keys.expect("device keys");
+
+    let target = Retraction {
+        target_statement: &row_of_m,
+        head: &of_m.head,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2200,
+    };
+    let w = content_withdraw(&m.pen, &target).expect("withdrawal");
+    put(&b.engine, &sign(&m, &w).await, "m's withdrawal").await;
+    b.engine.withdrawal_sweep().await.expect("sweep");
+    let whole = async || {
+        let held = b.engine.file_holdings(&its).await.expect("holdings");
+        held.is_some_and(|h| h.whole())
+    };
+    let left = below(&b).bytes_left().await.expect("list");
+    let news = b.engine.store_news().expect("news");
+    if lost {
+        assert_eq!(left.len(), plan.chunks.len() + 1, "and its manifest");
+        for one in &left {
+            let stream = sid.clone();
+            assert_eq!(one.why, WhyLeft::NobodyKnowsWhoseStream { stream });
+        }
+        let waits: Vec<_> = news.waiting.iter().map(|w| w.read).collect();
+        assert_eq!(waits, ["bytes of a stream left: whose it is may be lost"]);
+        assert!(!whole().await, "without its head it is not shown");
+        let again = b
+            .engine
+            .put_file_manifest(&its, &plan.manifest, &head)
+            .await;
+        let again = again.expect("the manifest again");
+        assert!(matches!(again, ManifestOutcome::AlreadyHeld(_)));
+        assert!(!whole().await, "the head is not taken in with it");
+        let manifest = plan.manifest_sha256;
+        let gone = below(&b).delete_bytes_left(&manifest).await;
+        assert!(gone.expect("delete"));
+        let again = b
+            .engine
+            .put_file_manifest(&its, &plan.manifest, &head)
+            .await;
+        assert!(matches!(again, Ok(ManifestOutcome::Stored(_))));
+        b.engine.withdrawal_sweep().await.expect("sweep");
+    } else {
+        assert_eq!((left, news.waiting), (vec![], vec![]));
+    }
+    let held = b.engine.file_holdings(&its).await.expect("holdings");
+    assert!(whole().await, "it is a's: {held:?}");
+    assert_eq!(below(&b).bytes_left().await.expect("list"), []);
+}
+
 fn dsn_of_none() -> String {
     "sqlite::memory:".to_owned()
 }
 
 /// Run on a big stack: a debug build's scene does not fit a test thread's.
-fn big(the_other_row: &'static str) {
+fn big(test: impl std::future::Future<Output = ()> + Send + 'static) {
     let run = move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_stack_size(64 << 20)
             .build();
-        let work = Box::pin(withdrawn_words(the_other_row));
-        runtime.expect("runtime").block_on(work);
+        runtime.expect("runtime").block_on(Box::pin(test));
     };
     let thread = std::thread::Builder::new().stack_size(256 << 20).spawn(run);
     thread.expect("thread").join().expect("the test body");
@@ -291,25 +401,35 @@ fn big(the_other_row: &'static str) {
 
 #[test]
 fn where_no_other_row_names_them_they_go() {
-    big("none");
+    big(withdrawn_words("none"));
 }
 
 #[test]
 fn where_the_other_row_is_whole_they_are_its() {
-    big("whole");
+    big(withdrawn_words("whole"));
 }
 
 #[test]
 fn where_the_other_row_is_damaged_they_wait_until_it_is_judged() {
-    big("damaged, and judged");
+    big(withdrawn_words("damaged, and judged"));
 }
 
 #[test]
 fn where_the_damaged_row_comes_again_they_are_its() {
-    big("damaged, and offered again");
+    big(withdrawn_words("damaged, and offered again"));
 }
 
 #[test]
 fn where_the_row_that_came_again_is_withdrawn_too_they_go() {
-    big("damaged, offered again, and withdrawn");
+    big(withdrawn_words("damaged, offered again, and withdrawn"));
+}
+
+#[test]
+fn a_file_waits_where_nobody_knows_whose_stream_it_is() {
+    big(withdrawn_file(true));
+}
+
+#[test]
+fn a_file_stays_its_producers_where_other_records_are_lost() {
+    big(withdrawn_file(false));
 }

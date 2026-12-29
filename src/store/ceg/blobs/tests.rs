@@ -896,6 +896,72 @@ async fn what_records_lost_counts() {
     }
 }
 
+/// Each read of this part that finds nothing where facts were lost is counted, under its own name and no other. One that finds
+/// what it was asked for is not, unless it is a list, which does not show what it lacks.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn each_read_that_finds_none_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    let (here, none) = (sha(&body(1)), sha(b"nobody has this"));
+    let count = |ceg: &CegBackend| -> Vec<(&'static str, u64)> {
+        let answers = ceg.news().answers.into_iter().filter(|a| a.given > 0);
+        answers.map(|a| (a.read, a.given)).collect()
+    };
+    let mut lost = false;
+    let mut ceg = ceg;
+    loop {
+        macro_rules! asks {
+            ($($read:ident($($with:expr),*) $times:literal;)*) => {$({
+                let before = count(&ceg);
+                _ = say(ceg.$read($($with),*).await);
+                let mut after = count(&ceg);
+                after.retain(|a| !before.contains(a));
+                let name = stringify!($read);
+                let already = before.iter().find(|b| b.0 == name).map_or(0, |b| b.1);
+                let expected = match lost && $times > 0 {
+                    true => vec![(name, already + $times)],
+                    false => vec![],
+                };
+                assert_eq!(after, expected, "{name}, lost: {lost}");
+            })*};
+        }
+        asks! {
+            has_blob(&none) 1; has_blob(&here) 0;
+            blob_head(&none) 1; blob_head(&here) 0;
+            blob_provenance(&none) 1; blob_provenance(&here) 0;
+            blob_first_seen_ms(&none) 1; blob_first_seen_ms(&here) 0;
+            get_blob(&none) 1; get_blob(&here) 0;
+            get_blob_range(&none, 0, 1) 1; get_blob_range(&here, 0, 1) 0;
+            held_blob_is_a_disclosure(&none) 1; held_blob_is_a_disclosure(&here) 0;
+            blob_associations(&none) 1; blob_associations(&here) 1;
+            dag_chunks_of_manifest(&none) 1;
+            dag_manifests_of_chunk(&none) 1;
+            dag_streams_naming(&none) 1;
+            stream_positions_of_chunk(&none) 1;
+            stream_chunks("s") 1;
+            stream_chunk_at("s", 0) 1;
+            stream_manifests("s") 1;
+            stream_producer("s") 1;
+            latest_stream_sth("s") 1;
+            tree_cache_entries() 1;
+            get_scope_blob(none, 0) 1;
+            disclosure_seal_of(&none) 1;
+            disclosure_seal_rows_at(&none) 1;
+            list_disclosure_seals() 1;
+            list_at_rest_grant_recipients(&none) 1;
+            get_at_rest_grant(&none, "x") 1;
+            get_at_rest_grant_row(&none, "x") 1;
+        }
+        if lost {
+            break;
+        }
+        lost = true;
+        ceg = after_a_loss(folder.path(), ceg).await;
+    }
+}
+
 /// What `ask::takedown` and a steward's purge do with the bytes once the window has closed.
 async fn as_a_purge_does(ceg: &CegBackend, sha: &Sha) -> bool {
     ceg.has_blob(sha).await.unwrap() && ceg.delete_blob(sha).await.unwrap()
@@ -1352,10 +1418,14 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// One damaged value in the log of facts, with the index as it was. Whatever has to read it is an error, never "none" and
-/// never another answer; everything else answers as before; and an open neither refuses the store nor deletes a byte.
+/// never another answer, but for the lists that serve the rest; everything else answers as before; and an open neither refuses the store nor deletes a byte.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_fact_is_never_none() {
     const STEPS: u64 = 150;
+    const LISTS: [&str; 6] = [
+        "cached ", "chunks ", "granted ", "rooms ", "seals ", "stream ",
+    ];
+    let mut served = std::collections::BTreeSet::new();
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
     let mut steps = Rng(3);
@@ -1426,7 +1496,16 @@ async fn a_damaged_fact_is_never_none() {
         let after = all(&ceg).await;
         let differ: Vec<_> = before.iter().zip(&after).filter(|(b, a)| a != b).collect();
         for (b, a) in &differ {
-            assert!(a.ends_with("Err(Backend)"), "{name}: {b} became {a}");
+            // where a missing entry only holds back, a list serves the rest
+            let list = LISTS.iter().any(|l| b.starts_with(l));
+            let rest = list && a.contains(" Ok(") && a.len() < b.len();
+            assert!(
+                rest || a.ends_with("Err(Backend)"),
+                "{name}: {b} became {a}"
+            );
+            if rest {
+                served.insert(b.split(' ').next().unwrap().to_owned());
+            }
         }
         // what no read of `all` needs
         let told_here = match name {
@@ -1442,6 +1521,8 @@ async fn a_damaged_fact_is_never_none() {
         let ceg = CegBackend::open(damaged.path()).await.unwrap();
         assert_eq!(all(&ceg).await, before, "{name}");
     }
+    let served: Vec<_> = served.iter().map(|s| &s[..]).collect();
+    assert_eq!(served, LISTS.map(str::trim));
     // read by a write of chunks only
     let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
     assert_eq!(silent, ["STREAM_COUNT"]);
@@ -1780,6 +1861,8 @@ async fn a_lost_link_is_read_from_the_manifest() {
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1), ("s-1".to_owned(), 0)]);
     assert_eq!(unsure(&ceg), counted + 2, "each may still lack one");
+    let naming = ceg.dag_streams_naming(&chunk).await.unwrap().unwrap();
+    assert_eq!(naming, ["s-0", "s-1"]);
 
     // no link at all of the second one, and no stream: its manifest is known, and not whose it is
     forget(&ceg, spaces::DAG_CHUNK, &m1).await;

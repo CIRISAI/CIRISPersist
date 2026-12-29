@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use super::facts::{sha_at, under, Sha};
+use super::facts::{first_under, hash, links_of, or_passed_over, sha_at, under, Sha};
 use super::{from_manifests, has_bytes_without_a_row, is_held, notices_of, work, Done};
 use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
 use crate::federation::BlobError;
@@ -13,7 +13,7 @@ use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{erase, spaces, CegBackend, Failed};
 
 /// Why bytes that were to go are still in a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WhyLeft {
     /// The record that said under which row they came is lost, so what carried out the erasure passed them over.
     NoRecord,
@@ -21,6 +21,11 @@ pub enum WhyLeft {
     AFileMayNeedThem {
         /// The manifest's hash.
         manifest: [u8; 32],
+    },
+    /// They are of this stream, and the head that says whose it is may be lost.
+    NobodyKnowsWhoseStream {
+        /// The stream.
+        stream: String,
     },
     /// This row is held, cannot be read, and may need them.
     ADamagedRowMayNeedThem {
@@ -66,6 +71,9 @@ impl Waits {
             WhyLeft::ADamagedRowMayNeedThem { .. } => {
                 "withdrawn words left: a damaged row may still need them"
             }
+            WhyLeft::NobodyKnowsWhoseStream { .. } => {
+                "bytes of a stream left: whose it is may be lost"
+            }
             _ => "a chunk left that a held file may still need",
         });
         self.all().insert(*sha);
@@ -98,10 +106,22 @@ fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
     }
     if !absence.sure() && is_held(s.store, sha)? {
         let listed = from_manifests::that_list(s.store, sha)?;
-        let of_nothing = listed.into_iter().find(|l| l.stream.is_none());
-        return Ok(of_nothing.map(|l| WhyLeft::AFileMayNeedThem {
-            manifest: l.manifest,
-        }));
+        if let Some(l) = listed.into_iter().find(|l| l.stream.is_none()) {
+            let manifest = l.manifest;
+            return Ok(Some(WhyLeft::AFileMayNeedThem { manifest }));
+        }
+        // of a stream as its chunk, or as the manifest of it
+        let mut streams = vec![];
+        for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
+            let stream = or_passed_over(s.store.fact(spaces::STREAM_OF_CHUNK, &k))?;
+            streams.extend(stream.map(|s| String::from_utf8_lossy(&s).into_owned()));
+        }
+        streams.extend(links_of(s.store, sha)?.into_iter().map(|l| l.2));
+        for stream in streams {
+            if first_under(s.store, spaces::STREAM_HEAD, &hash(&stream))?.is_none() {
+                return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
+            }
+        }
     }
     Ok(None)
 }
@@ -185,6 +205,9 @@ impl BytesLeft {
             }
             WhyLeft::AFileMayNeedThem { .. } => {
                 "judge whether the file of this manifest is still wanted, then CegBackend::delete_bytes_left with this hash"
+            }
+            WhyLeft::NobodyKnowsWhoseStream { .. } => {
+                "judge whose file it is. If it is to stay: CegBackend::delete_bytes_left with the hash of its manifest alone, and the manifest offered again with its head, which is not taken in while that is held. If not: with each hash"
             }
             WhyLeft::ADamagedRowMayNeedThem { .. } => {
                 "the damaged row offered again, then Engine::withdrawal_sweep; or judge that row, then CegBackend::delete_bytes_left with this hash"
