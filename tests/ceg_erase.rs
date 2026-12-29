@@ -419,6 +419,15 @@ async fn a_purged_row(d: &dyn FederationDirectory) {
         0
     );
     assert_eq!(stub(d, &row).await, Some("first".into()));
+    // A row that is not held gets a stub all the same.
+    let never = RowId([0x77; 32]);
+    assert_eq!(
+        drop(never, "b", hx(1), Some("never held"))
+            .await
+            .expect("drop"),
+        0
+    );
+    assert_eq!(stub(d, &never).await, Some("never held".into()));
     // And none where none is given.
     assert_eq!(drop(beside, "b", hx(1), None).await.expect("drop"), 1);
     assert_eq!(
@@ -778,7 +787,7 @@ mod ceg {
             0
         );
 
-        // by a tombstone; no stub comes for a row that has gone, and the one there is stays
+        // by a tombstone; the stub of a row that has gone or was never here
         let t = [tomb(1, 0, PurgePlane::Blob, "b")];
         let purge = |row: RowId, stub| async move {
             d.purge_drop_tombstoned_row(&row.0, "blob", "b", &hx(9), stub)
@@ -798,7 +807,7 @@ mod ceg {
         assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (0, None));
         assert_eq!(purge(namer, Some("late")).await.expect("purge"), 0);
         assert_eq!(purge(row, Some("second")).await.expect("purge"), 0);
-        assert_eq!(stub(d, &namer).await, None);
+        assert_eq!(stub(d, &namer).await, Some("late".into()));
         assert_eq!(stub(d, &row).await, Some("first".into()));
 
         // the namer has gone, so it names nothing any more. Put again the row is held, and its stub stays
@@ -808,32 +817,6 @@ mod ceg {
             (voices(d, &row).await, stub(d, &row).await),
             (1, Some("first".into()))
         );
-    }
-
-    /// A stub is kept only of a row that goes. One that came alone would change what a kept reading of a room had left out,
-    /// and no change is counted by which it would hear of it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn no_stub_is_kept_of_a_row_that_is_not_held() {
-        use super::*;
-        let d = &CegBackend::open_in_memory().await.expect("open");
-        let one = [tomb(1, 0, PurgePlane::Blob, "b")];
-        d.put_erasure_execution(&header(1, 1), &one)
-            .await
-            .expect("put");
-        let never = RowId([0x77; 32]);
-        let namer = put(d, &statement(1, 1, &[("target", never)])).await;
-        let (from, notice) = (moves(d).await, hx(1));
-        // the stub is not even looked at, so an empty one is no error
-        for given in ["a stub", ""] {
-            let drop = d.purge_drop_tombstoned_row(&never.0, "blob", "b", &notice, Some(given));
-            assert_eq!(drop.await.expect("drop"), 0);
-            assert_eq!(stub(d, &never).await, None);
-        }
-        assert_eq!(moves(d).await, from, "nothing changed");
-        // of one that is held it is
-        let drop = d.purge_drop_tombstoned_row(&namer.0, "blob", "b", &notice, Some("a stub"));
-        assert_eq!(drop.await.expect("drop"), 1);
-        assert_eq!(stub(d, &namer).await, Some("a stub".into()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1148,7 +1131,7 @@ mod ceg {
         d.put_erasure_execution(&header(2, 2), &one(2, "c"))
             .await
             .expect("put");
-        let (dropped, notice) = (put(&d, &statement(1, 2, &[])).await, hx(1));
+        let (dropped, notice) = (RowId([0x55; 32]), hx(1));
         let drop = d.purge_drop_tombstoned_row(&dropped.0, "blob", "b", &notice, Some("s"));
         drop.await.expect("the stub is kept");
 

@@ -1032,12 +1032,9 @@ impl CegBackend {
                 return Ok(0);
             }
             let mut changes = Changes::default();
-            // Only of a row that goes. Where nothing goes no change is counted, so a kept reading would not hear that a stub
-            // came. SQLite and Postgres do so from step 3 on; up to 63.9.0 they write it of a row that is not held too.
             if let Some((notice, stub)) = stub {
-                if !numbers_left(s.store, &row)?.is_empty() {
-                    stub_for(s.store, &mut changes, &row, notice, stub)?;
-                }
+                // also for a row that is not held, as SQLite does
+                stub_for(s.store, &mut changes, &row, notice, stub)?;
             }
             changes.done(s.store)?;
             #[cfg(feature = "ceg-under-test")]
