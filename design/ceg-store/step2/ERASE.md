@@ -427,6 +427,12 @@ it may be. Then a receipt by another holder of the duty arrived late, and the ta
 it stays held, for the header says "done". Without that word the next finalize deletes it. Run on SQLite in a trial that is not in the tree: the
 row was held after the receipt, and gone once `finalized_at` was taken out of the header. So a lost header can end in this too: the sweep carries the takedown out again.
 
+**A difference to SQLite that stays, as decided for step 2:** after a takedown's record was lost, a row that came back while the takedown was not in force,
+and that the takedown covers again, is deleted here. SQLite keeps it, withheld. If the takedown ends once more, SQLite has the row, and the new
+store has it when it is offered again. The deletion does not wait for the host: whether the act is in force is not in doubt, only whether it was
+carried out before. For a header that is damaged and not lost the same is decided and **not built yet**: it is made again from the held notice as "not
+finished", the act is carried out once more, and `purges_to_look_at()` tells of it and names the rows that it deleted.
+
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
 not know that something is missing, it is cut; a lost "delete" makes the rule ask again, and
