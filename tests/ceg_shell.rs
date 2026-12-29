@@ -94,8 +94,8 @@ async fn a_statement_is_there_after_a_close_and_an_open() {
 #[tokio::test]
 async fn a_function_that_is_not_written_says_so_by_its_name() {
     let engine = open("ceg::memory:").await.unwrap();
-    let said = engine.store_space().await.unwrap_err().to_string();
-    assert!(said.contains("ceg: not yet: store_space"), "{said}");
+    let said = engine.blackhole_list().await.unwrap_err().to_string();
+    assert!(said.contains("ceg: not yet: blackhole_list"), "{said}");
 }
 
 /// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
@@ -247,6 +247,7 @@ mod below_every_door {
                 records_lost: None,
                 served_without_merged_receipts: 0,
                 bytes_without_record: Some(vec![]),
+                damage_at_open: vec![],
             };
             assert_eq!(engine.store_news(), Some(well), "and the host is told so");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
@@ -264,6 +265,11 @@ mod below_every_door {
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
             let news = engine.store_news().expect("this backend has news");
             assert_eq!(news.records_lost, Some(0), "{again}: no read went on");
+            let told = news
+                .damage_at_open
+                .iter()
+                .any(|(f, ..)| f.starts_with("own-"));
+            assert_eq!(told, again == "the first open", "{again}: {news:?}");
             let files = news.bytes_without_record.expect("this host can list");
             assert_eq!(
                 files,
