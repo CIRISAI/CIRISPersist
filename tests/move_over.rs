@@ -94,7 +94,7 @@ async fn old_store_of(home: &Path, rows: u64) -> PathBuf {
         for table in ["ceg_statements", "ceg_row_names"] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE row_id = ?1"),
-                [&ids[77].0[..]],
+                [&ids[77.min(rows as usize / 2)].0[..]],
             )
             .expect("drop");
         }
@@ -103,7 +103,7 @@ async fn old_store_of(home: &Path, rows: u64) -> PathBuf {
     let b = SqliteBackend::open(path.display().to_string())
         .await
         .expect("open");
-    for n in [3usize, 200, rows as usize - 1] {
+    for n in [3, 200.min(rows as usize - 2), rows as usize - 1] {
         let held = b.edition2_voices(&ids[n]).await.expect("voices").remove(0);
         let more = with_receipts(&held, &[receipt(n as u8)]).expect("receipts");
         let row = decode_statement(&more).expect("decode");
@@ -563,9 +563,15 @@ async fn what_is_left_over_goes_or_is_named_each_time() {
 /// it is as it was before the mark or behind it. After each cut exactly one store is in use, and the next call ends the move.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_power_cut_under_the_new_store() {
+    // every operation on a store of a few statements, then two batches: every third operation, or every one with `CIRIS_MOVE_CUTS=all`
+    cuts_under(12, 1).await;
+    let all = std::env::var("CIRIS_MOVE_CUTS").is_ok();
+    cuts_under(300, if all { 1 } else { 3 }).await;
+}
+
+async fn cuts_under(rows: u64, every: usize) {
     let home = tempfile::tempdir().expect("tempdir");
-    // two batches
-    let path = old_store_of(home.path(), 300).await;
+    let path = old_store_of(home.path(), rows).await;
     let before = of_old(&path).await;
     // all of it in the one file, so that a copy of the file is the store
     Connection::open(&path)
@@ -602,12 +608,7 @@ async fn a_power_cut_under_the_new_store() {
     assert!(*at > 30 && record.len() > *at, "{at} of {}", record.len());
     let (at, unmarked, marked) = (*at, unmarked.clone(), marked.clone());
 
-    // every third operation and all around the mark, or every one with `CIRIS_MOVE_CUTS=all`
-    let every = if std::env::var("CIRIS_MOVE_CUTS").is_ok() {
-        1
-    } else {
-        3
-    };
+    // and every kind of disk around the mark
     let cuts: Vec<(usize, u64)> = (0..=record.len())
         .filter(|n| n % every == 0 || n.abs_diff(at) <= 3)
         .flat_map(|n| {
@@ -618,7 +619,7 @@ async fn a_power_cut_under_the_new_store() {
         })
         .collect();
     println!(
-        "{} cuts, the mark is at {at} of {}",
+        "{rows} statements: {} cuts, the mark is at {at} of {}",
         cuts.len(),
         record.len()
     );

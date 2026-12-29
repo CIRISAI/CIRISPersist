@@ -89,6 +89,19 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 
 ### (e) Left open: they stay in the old file
 
+**A home that runs an agent uses nearly all of these groups, today and after the two pull requests that are open.** So by the rule below such a home does not move until these tables have another home. That is a fact for the order of step 4 and step 5; nothing here is built around it.
+
+- [CIRISAgent#1513](https://github.com/CIRISAI/CIRISAgent/pull/1513) with [CIRISServer#1148](https://github.com/CIRISAI/CIRISServer/pull/1148) makes identity, consent, settings and memory signed records. Measurements, audit, summaries, adapters and models stay in the agent's own tables, in each place.
+- What a host calls was read by step 5a in the Server (`next/0.7.10`, 1c4d8b28) and the Agent (`main`, f8699a22), by names of doors. Who writes a table was read here with `measure/writers.py`, by names of functions. Nothing was run, and "none found" is weaker than "called".
+
+| | groups |
+|---|---|
+| **called by a host** | traces and the lens (Server and Agent), audit, secrets, tickets, certificates, token revocations, telemetry, and of the agent's work: tasks, thoughts, correlations, deferrals, incidents, creation ceremonies |
+| **written inside a called door** | `merkle_leaves` and `merkle_sth_log` by `audit_record_entry`; `cirislens_secrets_access_log` by the doors of the secrets; the row counts of `trace_events_factor_rollup_1h` by the doors of the traces |
+| **no caller found, but Python has a door** | `accord_public_keys` (`register_public_key`); `content_symbols`, to delete only (`evict_fountain_content_hard_delete`) |
+| **no caller found, only a trait of Rust writes it** | `cirislens_maintenance_locks` (`try_acquire_lock`), `retention_policies` (`set_retention`), `storage_budget_installed` (`put_installed_storage_budget`), the fountain content (`put_fountain_content`, `put_aggregated_tier`), `cirislens_audit_archives` (`archive_audit_range`), `cirislens_derived_calibration_bundles` (`put_calibration_bundle`), `edge_detection_events` (`put_edge_detection_event`). The Server is written in Rust and can call these: to be looked for there by these names |
+| **no writer found in this crate at all** | the four `cirislens_ledger_`; `cirislens_key_escrows`, `cirislens_pseudonyms`; of the agent's work `_scheduled_tasks`, `_feedback_mappings`, `_continuity_awareness`, `_identity_sequences`, `_occurrence_registry` |
+
 - **Traces and the lens, 8:** `trace_events`, `trace_llm_calls`, `trace_thought_signatures`, the two `trace_events_factor_rollup_`, `cirislens_derived_calibration_bundles`, `cirislens_derived_detection_events`, `edge_detection_events`.
 - **The audit, 4:** `cirislens_audit_log`, `cirislens_audit_archives`, `merkle_leaves`, `merkle_sth_log`.
 - **Secrets, 6:** the four `cirislens_secrets_`, `cirislens_key_escrows`, `cirislens_pseudonyms`.
@@ -189,7 +202,8 @@ that are there must be a beginning of the list. If not, or if the copy has anyth
 | in 7 | the mark is there or not: one commit of SQLite | goes on from 6 or from 8 |
 | in 8 to 10 | the mark | goes on; the emptying does what is left. The call that met the error says that the new store is in use and that it has to be called again |
 
-**A second start** while the first runs does not get the old file and answers "in use by another process". It changes nothing. So it is with any other process that has the old file open (ran, for the lock). The old file's lock is the one that counts, since the new folder must not be made before the room is
+**A second start** while the first runs does not get the old file and answers "in use by another process". It changes nothing. So it is with any other process that has the old file open (ran, for the lock).
+**Such a process exists today:** the Server's commands `config set` and `config get` open an engine on the home's store and do not ask whether a node runs ([CIRISServer#1163](https://github.com/CIRISAI/CIRISServer/issues/1163)). What it wrote between the look and the hold is seen, for the move looks and counts again once it holds the file. While the move holds the file the command waits up to 30 seconds (`busy_timeout`) and is then refused (read in `src/store/sqlite.rs`; ran with SQLite's own lock, not with that command), and after the mark a program of 63.9.0 is refused by the version. The old file's lock is the one that counts, since the new folder must not be made before the room is
 measured. While the move holds the file, others can neither write nor read it (ran). They wait up to the 30 s of their `busy_timeout` and get an error. **No erasure is confirmed that the move does not see.**
 
 **If the host cannot wait** it stops the call between two batches and opens the old store. That open wipes the copy first, and the next move begins anew. This is dear, and it is right: with the old store in use an erasure
@@ -393,7 +407,7 @@ Then the app decides: a door "go on without these", with their names. **Nothing 
 Decided by the lead on 2026-12-29:
 
 1. The host says which groups of (e) it uses. No engine with two files.
-2. No way back after the mark, and a rehearsal beside it.
+2. No way back after the mark, and a rehearsal beside it. The hosts live with such a step since 63.8.0: a store that the new version has opened does not open in the one before.
 3. The host waits and serves nothing. It is told after each batch and can stop between two.
 4. Of the 58 tables the 7 that something really reads stop the move.
 5. A damaged row stops the move by itself. The app decides, by name.
@@ -402,7 +416,7 @@ Decided by the lead on 2026-12-29:
 8. Layer 3 is in the product and on.
 9. The number is 9000.
 
-Open: which groups the Server and the Agent in use still call, and how many processes open the file (the part "step 5a" asks); and who deletes the traces that are left over when a purge names them (section 1, (e)).
+Open: which groups the Server and the Agent in use still call, and what the Server's command shall do with a store that one process holds; and who deletes the traces that are left over when a purge names them (section 1, (e)).
 
 ## 8a. The look that writes nothing
 
@@ -422,9 +436,10 @@ Open: which groups the Server and the Agent in use still call, and how many proc
 - `tests/move_over.rs`: every line of "which store is in use"; the answers of the old and the new store with their cursors; going on; a copy of another state; damage in the old store and in the copy; another process on the file; the rehearsal; what is left over; and **a kill at every step**. The process ends itself at each of its steps in turn. After each kill exactly one
   store was in use with every answer, and the next call ended the move.
 - 16 mistakes were planted, all in one build of Persist and switched by a variable. The first tests saw 14 of them. No comparison at all, and free pages left as they were, passed. For the second the tests now look at the file just before it is made small: later the pages have left the file, and what was in them stays on the disk unseen.
+- 10 more were planted with the later parts (left-over rows, the full disk, the power cut). Nine were seen at once. The tenth, a statement written before what belongs to it, passed the short run and was seen only with every cut; so the short run now also cuts a small store at every operation.
 - **What now catches the three mistakes that the first tests let through:** the old file emptied before the mark, by the kill test, which asks the old store for its answers after each kill before the mark; no comparison, by `a_copy_that_is_not_the_same_changes_nothing`, which changes one bit of the copy behind its last batch; free pages left, by the kill test, which looks for the word in the file
   at the one step where no page is free.
-- **A power cut under the new store** (simulated disk): `a_power_cut_under_the_new_store`. The ordinary run takes every third operation, and all kinds of disk around the mark. `CIRIS_MOVE_CUTS=all` takes every one. The old file is a real one, as it was before the mark or behind it.
+- **A power cut under the new store** (simulated disk): `a_power_cut_under_the_new_store`. The ordinary run takes every operation on a store of 12 statements, then every third one on 300, and all kinds of disk around the mark. `CIRIS_MOVE_CUTS=all` takes every one of both. The old file is a real one, as it was before the mark or behind it.
 - **A full disk** (simulated): too little room at the start, where nothing is written; and a disk that becomes full at nine points, after which the old store is in use and nothing of the copy is left. It found that a disk which is full while the index is written was told to the host as "the index is broken". It is told as "full" now. And a disk that became full just behind the mark was answered with "the old store is in use", which was wrong: that error has a name of its own now (`AfterTheChange`), and the old file is emptied first, which makes room.
 - **Not tried yet:** a power cut under SQLite's own files (the mark and the emptying), a kill from outside at a random time, a host that keeps the engine open on the old store in the same process.
 
@@ -439,6 +454,10 @@ Open: which groups the Server and the Agent in use still call, and how many proc
 | memory of the process at most | 49 MB | 57 MB |
 
 Layer 2 and 3 are not in it, nor facts and pieces.
+
+**Why all empty tables go in one commit:** one for each would be some 450 commits, each with its sync. A kill inside it leaves the file as it was or without them; the 90 kills after the mark show it.
+
+**For the text to a host about copies:** old files are brought back only into a copy of the store, never into the store in use. The store cannot tell a file of its log that somebody put back from a deletion that a power cut undid, so it deletes the file again. So a host that keeps a copy from before the update keeps and restores the whole folder, never single files.
 
 ## 9. What was run and what was only read
 

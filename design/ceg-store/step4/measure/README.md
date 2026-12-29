@@ -5,6 +5,7 @@ All stores are made here, with random or numbered rows.
 | file | what it shows | how to run it |
 |---|---|---|
 | `tables.py` | every table of the migrations is in one list of the move | `python3 tables.py` |
+| `writers.py` | which functions write a table that is left open, and which doors of Python lead there; by name only | `python3 writers.py [a group or a table ...]` |
 | `erased_text.py` | where SQLite keeps deleted text; what an exclusive lock keeps out | `python3 erased_text.py` |
 | `free_pages.py` | free pages from before `secure_delete`, and how they are written over | `python3 free_pages.py` |
 | `move_measure.rs` | statements moved, and every read of the store compared; a mark that shuts 63.9.0 out | below |
