@@ -14,6 +14,7 @@ use ciris_persist::ask::scoring::{
     CapacityMeasure, CapacityScore, ConsentBasisEntry, EQUIVOCATION_KIND,
 };
 use ciris_persist::engine::BackendDispatch;
+#[cfg(not(feature = "ceg-under-test"))]
 use ciris_persist::federation::attestation_query::{AttestationQuery, QueryTier};
 use ciris_persist::federation::blobs::BlobStorage;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -23,8 +24,9 @@ use ciris_persist::federation::edition2::produce::{composite_public_key, signer_
 use ciris_persist::federation::edition2::projection::refuse_edition2_signer;
 use ciris_persist::federation::edition2::receipts::statement_id_of;
 use ciris_persist::federation::edition2::store::{lookup_by_id, ROW_KIND, STATEMENT_KIND};
+#[cfg(not(feature = "ceg-under-test"))]
 use ciris_persist::federation::hard_case::hard_case_attestation_id;
-use ciris_persist::federation::hard_case::{ConsentState, HardCaseFilter};
+use ciris_persist::federation::hard_case::{ConsentState, HardCaseEvent, HardCaseFilter};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -196,7 +198,6 @@ fn score<'a>(
 
 /// The rules by which an operator denies a transport identity: all five calls work on them.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(feature = "ceg-under-test", ignore = "not yet: blackhole_*")]
 async fn the_rules_of_a_blackhole() {
     let (node, _) = scorer_and(0x41, &["agent"]).await;
     let e = &node.engine;
@@ -249,10 +250,6 @@ async fn the_rules_of_a_blackhole() {
 
 /// Two scores of one key about one thing at one instant are kept as a hard case, once.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    feature = "ceg-under-test",
-    ignore = "not yet: record_hard_case, list_hard_case_events"
-)]
 async fn a_contradiction_is_recorded_once() {
     let (node, agent) = scorer_and(0x61, &["agent"]).await;
     let e = &node.engine;
@@ -277,8 +274,14 @@ async fn a_contradiction_is_recorded_once() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].emitter_key_id, node.pen.iss);
 
-    // and here is what the general reads of rows can give: the row of the hard case
-    let dir = e.federation_directory();
+    #[cfg(not(feature = "ceg-under-test"))]
+    the_rows_of_a_hard_case(&node, &kept[0].event_id).await;
+}
+
+/// What SQLite's general reads of rows can give: the row of a hard case. The new store does not have them.
+#[cfg(not(feature = "ceg-under-test"))]
+async fn the_rows_of_a_hard_case(node: &Party, event: &str) {
+    let dir = node.engine.federation_directory();
     let by_node = || AttestationQuery::by(&node.pen.iss, std::num::NonZeroU32::MIN);
     let shared = dir.execute_attestation_query(&by_node()).await.unwrap();
     assert!(shared.rows.is_empty(), "it is kept for this node alone");
@@ -287,14 +290,40 @@ async fn a_contradiction_is_recorded_once() {
     let [row] = &local[..] else {
         panic!("{local:?}")
     };
-    assert_eq!(
-        row.attestation_id,
-        hard_case_attestation_id(&kept[0].event_id)
-    );
+    assert_eq!(row.attestation_id, hard_case_attestation_id(event));
     let again = dir.get_attestation(&row.attestation_id).await.unwrap();
     assert_eq!(again.as_ref(), Some(row));
     let naming = dir.list_attestations_referencing(&row.attestation_id).await;
     assert!(naming.unwrap().is_empty());
+}
+
+/// The node has another key now, and sees the same: the event is told once, as its new key's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hard_case_seen_again_under_another_key() {
+    let (node, agent) = scorer_and(0x62, &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    let event = HardCaseEvent {
+        event_id: "seen".into(),
+        kind: EQUIVOCATION_KIND.into(),
+        target_key_id: None,
+        subject_key_id: None,
+        detail: serde_json::json!({"n": 1}),
+        emitted_at: chrono::Utc::now(),
+        emitter_key_id: String::new(),
+    };
+    for key in [&node.pen.iss, &agent.pen.iss, &agent.pen.iss] {
+        match node.engine.backend() {
+            BackendDispatch::Sqlite(b) => b.set_node_key_id(key),
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.set_node_key_id(key),
+        }
+        dir.record_hard_case(event.clone()).await.unwrap();
+        let there = dir.list_hard_case_events(HardCaseFilter::default()).await;
+        let there = there.unwrap();
+        assert_eq!(there.len(), 1);
+        assert_eq!(&there[0].emitter_key_id, key);
+        assert_eq!(there[0].detail, event.detail);
+    }
 }
 
 /// A node that holds its owner's binding, a `delegates_to` row, by the door for what a peer sends.
@@ -330,10 +359,6 @@ async fn bound() -> (Party, RowId) {
 /// **The delegations to a key are not found, though one is held**: the door reads a table of the time before v62, which no
 /// statement is written to any more.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    feature = "ceg-under-test",
-    ignore = "not yet: execute_attestation_query"
-)]
 async fn a_held_delegation_is_not_found() {
     let (node, _) = bound().await;
     let found = node.engine.delegations_to(&node.pen.iss).await.unwrap();
@@ -363,10 +388,6 @@ async fn nothing_is_served_by_its_id() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    feature = "ceg-under-test",
-    ignore = "not yet: list_canonical_withdrawals"
-)]
 async fn nobody_is_withdrawn_from_the_canonical_role() {
     let (node, _) = scorer_and(0x43, &["agent"]).await;
     assert!(node
@@ -379,10 +400,6 @@ async fn nobody_is_withdrawn_from_the_canonical_role() {
 
 /// The number is taken. Nothing in Persist reads it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    feature = "ceg-under-test",
-    ignore = "not yet: community_dek_set_retain_past_epochs"
-)]
 async fn how_many_past_epochs_to_keep_is_taken() {
     let (node, _) = scorer_and(0x44, &["agent"]).await;
     for keep in [Some(3), None] {

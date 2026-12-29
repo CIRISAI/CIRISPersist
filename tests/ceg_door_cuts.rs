@@ -304,7 +304,7 @@ async fn a_node_names_its_own_key() {
     .await
     .is(
         &["put_edition2_statement", "upsert_edition2_key_projection"],
-        &[("+1 key:record", "-2 KEYS")],
+        &[],
     );
     let door: Door = Box::new(|e| {
         Box::pin(async move {

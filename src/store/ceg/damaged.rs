@@ -220,7 +220,6 @@ impl Statements<'_> {
     /// index or by this device's records it states their digest, or the stream or a manifest that they are a part of, or
     /// they came under it, or are sealed for it. For every reader such a row is gone, so whoever deletes bytes "that nothing names" has not seen
     /// it. `None`: there is none.
-    #[allow(dead_code)] // the part "blobs" asks
     pub(super) fn damaged_row_that_needs(&self, sha256: &Id) -> Result<Option<RowId>, StoreError> {
         let address = |sha: &[u8]| format!("sha256:{}", hex::encode(sha));
         let under = |space, sha: &Id| -> Result<Vec<Vec<u8>>, StoreError> {

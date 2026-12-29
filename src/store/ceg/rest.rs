@@ -1,5 +1,6 @@
 //! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
+mod doors;
 mod peers;
 
 use ceg_store::log::Change;
@@ -490,7 +491,9 @@ impl CegBackend {
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
         let key_id = occurrence_key_id.to_owned();
+        let absence = self.absence();
         self.store("list_transport_destinations_for_unfolded", move |store| {
+            absence.may_lack("list_transport_destinations_for_unfolded");
             let routes = peers::routes(store, Some(&key_id))?.into_iter();
             routes.map(peers::Route::destination).collect()
         })
@@ -508,7 +511,9 @@ impl CegBackend {
     pub(crate) async fn list_all_transport_destinations_unfolded(
         &self,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        self.store("list_all_transport_destinations_unfolded", |store| {
+        let absence = self.absence();
+        self.store("list_all_transport_destinations_unfolded", move |store| {
+            absence.may_lack("list_all_transport_destinations_unfolded");
             let routes = peers::routes(store, None)?.into_iter();
             routes.map(peers::Route::destination).collect()
         })
@@ -520,9 +525,11 @@ impl CegBackend {
         destination: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
         let destination = destination.to_owned();
+        let absence = self.absence();
         self.store(
             "list_transport_destinations_by_destination_unfolded",
             move |store| {
+                absence.may_lack("list_transport_destinations_by_destination_unfolded");
                 let routes = peers::routes(store, None)?.into_iter();
                 let there = routes.filter(|r| r.destination == destination);
                 there.map(peers::Route::destination).collect()
@@ -577,20 +584,6 @@ impl CegBackend {
         target_kind: &str,
     ) -> Result<Option<crate::federation::types::FreshnessFloor>, crate::federation::Error> {
         not_yet("freshness_floor")
-    }
-
-    pub(crate) async fn record_hard_case(
-        &self,
-        event: crate::federation::HardCaseEvent,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("record_hard_case")
-    }
-
-    pub(crate) async fn list_hard_case_events(
-        &self,
-        filter: crate::federation::HardCaseFilter,
-    ) -> Result<Vec<crate::federation::HardCaseEvent>, crate::federation::Error> {
-        not_yet("list_hard_case_events")
     }
 
     pub(crate) async fn put_wholeness_witness(
@@ -667,7 +660,9 @@ impl CegBackend {
     pub(crate) async fn list_announced_peers(
         &self,
     ) -> Result<Vec<crate::federation::types::AnnouncedPeer>, crate::federation::Error> {
-        self.store("list_announced_peers", |store| {
+        let absence = self.absence();
+        self.store("list_announced_peers", move |store| {
+            absence.may_lack("list_announced_peers");
             let peers = peers::peers(store)?.into_iter();
             Ok(peers
                 .map(peers::Peer::announced)
@@ -758,42 +753,6 @@ impl CegBackend {
     }
 
     // BlackholeRules
-
-    pub(crate) async fn blackhole_list(
-        &self,
-    ) -> Result<Vec<crate::federation::BlackholeRecord>, crate::federation::Error> {
-        not_yet("blackhole_list")
-    }
-
-    pub(crate) async fn blackhole_upsert(
-        &self,
-        identity_hash: &[u8],
-        until: Option<chrono::DateTime<chrono::Utc>>,
-        reason: Option<&str>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_upsert")
-    }
-
-    pub(crate) async fn blackhole_remove(
-        &self,
-        identity_hash: &[u8],
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_remove")
-    }
-
-    pub(crate) async fn blackhole_record_hit(
-        &self,
-        identity_hash: &[u8],
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("blackhole_record_hit")
-    }
-
-    pub(crate) async fn blackhole_prune_expired(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, crate::federation::Error> {
-        not_yet("blackhole_prune_expired")
-    }
 
     // OutboundQueue
 
@@ -1391,7 +1350,11 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<bool>, crate::federation::Error> {
-        super::blobs::is_a_disclosure(self, *sha256).await
+        let said = super::blobs::is_a_disclosure(self, *sha256).await?;
+        if said.is_none() {
+            self.absence().may_lack("held_blob_is_a_disclosure");
+        }
+        Ok(said)
     }
 
     pub(crate) async fn get_halt_latch(

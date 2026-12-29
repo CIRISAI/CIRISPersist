@@ -2,6 +2,7 @@
 //! section 11). The start asks one question, `import_baked_genesis`: is the bundle that is built in to be put here?
 #![cfg(all(feature = "ceg-under-test", feature = "test-anchor"))]
 
+use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, mock_attestation_root_der};
 use ciris_persist::federation::edition2::genesis::{
     add_test_attestation_root, genesis_in_force, import_baked_genesis, put_genesis_bundle, Anchor,
@@ -9,8 +10,12 @@ use ciris_persist::federation::edition2::genesis::{
 };
 use ciris_persist::federation::edition2::receipts::statement_id_of;
 use ciris_persist::federation::FederationDirectory as _;
+use ciris_persist::signing::LocalSigner;
 use ciris_persist::store::ceg::{for_tests, CegBackend};
+use ciris_persist::{BackendDispatch, Engine};
+use ed25519_dalek::SigningKey;
 use std::path::Path;
+use std::sync::Arc;
 
 const BUNDLE: &str = "ceg-genesis-bundle/2";
 const BUILT_IN: &str = "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
@@ -89,6 +94,7 @@ async fn a_whole_genesis_is_found_though_facts_were_lost() {
 /// asked again of its voices.
 #[tokio::test]
 async fn a_short_genesis_whose_hold_was_lost_is_not_in_force() {
+    let _alone = SERIAL.lock().await;
     let (offer, other) = another();
     for (offer, id) in [
         (built_in(2), anchor()),
@@ -119,11 +125,172 @@ async fn a_short_genesis_whose_hold_was_lost_is_not_in_force() {
     }
 }
 
-/// **This holds what is, and it is a danger.** A node with another root than the one that is built in, and the voices of its
-/// genesis are damaged. The facts are whole, so the state "records lost" is not told. The start finds no genesis and puts the
-/// one that is built in; and when a peer brings the right one again, both are in force.
+/// The whole start of an engine, as a host does it. The mode in which another root can be placed is off meanwhile, for in it
+/// the start puts nothing at all.
+async fn start(folder: &Path) -> Engine {
+    std::env::remove_var("CIRIS_TESTING_MODE");
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "ceg-lost-start").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x64; 32]),
+        "ceg-lost-start".into(),
+        Some(Arc::new(mldsa)),
+        Some("ceg-lost-start".into()),
+    ));
+    let address = format!("ceg://{}", folder.display());
+    Engine::with_signer(signer, &address)
+        .await
+        .expect("it opens, whatever is lost")
+}
+
+fn ceg_of(engine: &Engine) -> &CegBackend {
+    let BackendDispatch::Ceg(ceg) = engine.backend() else {
+        panic!("not the CEG store");
+    };
+    ceg
+}
+
+/// Damage every voice of every bundle. With `nameless` the index is gone too, so nothing says what the damaged ones were.
+async fn damage_the_genesis(folder: &Path, nameless: bool) {
+    let ceg = CegBackend::open(folder).await.unwrap();
+    let voices = ceg.edition2_objects(BUNDLE).await.unwrap();
+    assert!(!voices.is_empty());
+    for voice in voices {
+        let id = statement_id_of(&voice).unwrap();
+        ceg.for_tests().damage_statement(&id).await.unwrap();
+    }
+    drop(ceg);
+    if nameless {
+        std::fs::remove_file(folder.join("index")).unwrap();
+    }
+}
+
+/// What a host is told: the damaged bundles, by the beginning of their ids, and whether there is damage without a name.
+fn told(engine: &Engine) -> Option<(Vec<String>, bool)> {
+    let news = engine.store_news().expect("this backend has news");
+    let mut signals = engine.store_signals().expect("and signals");
+    let signals: Vec<_> = std::iter::from_fn(|| signals.try_recv().ok()).collect();
+    assert_eq!(
+        signals.contains(&ciris_persist::store::ceg::Signal::OpenedWithoutRoot),
+        news.opened_without_root.is_some(),
+        "a host that listens is told: {signals:?}"
+    );
+    let left = news.opened_without_root?;
+    let named = left.damaged_bundles.iter().map(|b| hex::encode(&b[..4]));
+    Some((named.collect(), left.damaged_without_name))
+}
+
+/// The tests of a start set the process to the mode of a test and back.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// **A node with another root, and its genesis is damaged. The start puts nothing over it**, says so, and goes on. When a
+/// peer brings the right one again, that one alone is in force. Without the rule the built-in one was put, and then both were.
 #[tokio::test]
-async fn the_start_puts_a_second_genesis_where_the_first_is_damaged() {
+async fn the_start_puts_no_genesis_over_a_damaged_one() {
+    let _alone = SERIAL.lock().await;
+    for nameless in [false, true] {
+        let (offer, other) = another();
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        put_genesis_bundle(&ceg, &offer, Some(&other))
+            .await
+            .expect("placed");
+        let mine = in_force(&ceg).await;
+        drop(ceg);
+        let engine = start(folder.path()).await;
+        assert_eq!(
+            (in_force(ceg_of(&engine)).await, told(&engine)),
+            (mine.clone(), None),
+            "whole"
+        );
+        // as on every node that ran: something comes after the genesis. The very last commit is another thing: with the index
+        // gone, damage in it looks like a write that a power cut stopped, and is cut off without a word
+        let key = engine
+            .register_self_federation_key("node", None, None)
+            .await;
+        key.expect("a key");
+        drop(engine);
+        damage_the_genesis(folder.path(), nameless).await;
+        for again in 0..2 {
+            let engine = start(folder.path()).await;
+            if nameless && again == 1 {
+                // KNOWN: only the open that reads that part of the log tells of damage without a name. The next one knows
+                // nothing of it, until the store writes it down
+                assert_eq!(told(&engine), None);
+                assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
+                continue;
+            }
+            assert!(
+                in_force(ceg_of(&engine)).await.is_empty(),
+                "nothing was put"
+            );
+            let named = if nameless { vec![] } else { mine.clone() };
+            assert_eq!(told(&engine), Some((named, nameless)));
+            // it goes on: a statement is taken
+            let key = engine
+                .register_self_federation_key("node", None, None)
+                .await;
+            key.expect("the node goes on");
+        }
+        if !nameless {
+            let (offer, other) = another();
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            put_genesis_bundle(&ceg, &offer, Some(&other))
+                .await
+                .expect("it comes again");
+            assert_eq!(in_force(&ceg).await, mine);
+            drop(ceg);
+            let engine = start(folder.path()).await;
+            assert_eq!(
+                (in_force(ceg_of(&engine)).await, told(&engine)),
+                (mine, None)
+            );
+        }
+    }
+}
+
+/// The other side: a node on the built-in root gets its damaged genesis again, where the index still names the damaged voices,
+/// or where they have no name and the node's own acceptance names the bundle.
+#[tokio::test]
+async fn the_start_mends_the_genesis_that_is_built_in() {
+    let _alone = SERIAL.lock().await;
+    for (nameless, accepted) in [(false, false), (true, true), (true, false)] {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = start(folder.path()).await;
+        assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
+        engine
+            .register_self_federation_key("node", None, None)
+            .await
+            .expect("a key");
+        if accepted {
+            engine
+                .accept_root("humanity-accord")
+                .await
+                .expect("accepted");
+        }
+        drop(engine);
+        damage_the_genesis(folder.path(), nameless).await;
+        let engine = start(folder.path()).await;
+        if nameless && !accepted {
+            assert!(
+                in_force(ceg_of(&engine)).await.is_empty(),
+                "nobody knows which it was"
+            );
+            assert_eq!(told(&engine), Some((vec![], true)));
+            // and the way back that the news names
+            import_baked_genesis(ceg_of(&engine))
+                .await
+                .expect("put by the host");
+        } else {
+            assert_eq!(told(&engine), None);
+        }
+        assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
+    }
+}
+
+/// Damage elsewhere, without a name, and the genesis of another root can be read: nobody is told that there is no root.
+#[tokio::test]
+async fn damage_beside_a_genesis_that_can_be_read() {
+    let _alone = SERIAL.lock().await;
     let (offer, other) = another();
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
@@ -131,25 +298,33 @@ async fn the_start_puts_a_second_genesis_where_the_first_is_damaged() {
         .await
         .expect("placed");
     let mine = in_force(&ceg).await;
-    let start = import_baked_genesis(&ceg).await.expect("asked");
-    assert!(
-        matches!(start, BakedImport::ForeignRoot(_)),
-        "whole, it is left alone: {start:?}"
-    );
-    for voice in ceg.edition2_objects(BUNDLE).await.unwrap() {
-        let id = statement_id_of(&voice).unwrap();
-        ceg.for_tests().damage_statement(&id).await.unwrap();
-    }
     drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    assert!(ceg.for_tests().absence_is_sure());
-    assert!(in_force(&ceg).await.is_empty());
-    let start = import_baked_genesis(&ceg).await.expect("asked");
-    assert_eq!(start, BakedImport::Imported(vec![BUILT_IN.into()]));
-    assert_eq!(in_force(&ceg).await, [&BUILT_IN[..8]]);
-    put_genesis_bundle(&ceg, &offer, Some(&other))
+    let engine = start(folder.path()).await;
+    let key = engine
+        .register_self_federation_key("node", None, None)
         .await
-        .expect("it comes again");
-    let both = in_force(&ceg).await;
-    assert!(both.len() == 2 && both.contains(&mine[0]), "{both:?}");
+        .expect("a key");
+    let records = engine
+        .federation_directory()
+        .edition2_statements_about("key:record", &key)
+        .await
+        .unwrap();
+    let id = statement_id_of(&records[0]).unwrap();
+    engine
+        .accept_root("humanity-accord")
+        .await
+        .expect("something comes after it");
+    ceg_of(&engine)
+        .for_tests()
+        .damage_statement(&id)
+        .await
+        .unwrap();
+    drop(engine);
+    std::fs::remove_file(folder.path().join("index")).unwrap();
+    let engine = start(folder.path()).await;
+    assert!(!engine.store_news().unwrap().damage_at_open.is_empty());
+    assert_eq!(
+        (in_force(ceg_of(&engine)).await, told(&engine)),
+        (mine, None)
+    );
 }

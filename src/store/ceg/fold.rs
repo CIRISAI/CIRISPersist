@@ -266,9 +266,10 @@ impl CegBackend {
         slot: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         let slot = slot.to_owned();
-        // It does not stop where facts were lost. **That rests on its one caller**, `fold::bytes_servable`: there "none"
-        // leads to `fold_slot_held`, which stops. Another caller has to be looked at anew.
+        // its one caller, `fold::bytes_servable`, asks `fold_slot_held` next
+        let absence = self.absence();
         self.store("fold_slot_rows", move |store| {
+            absence.may_lack("fold_slot_rows");
             Ok(in_slot(store, &slot, false)?)
         })
         .await
