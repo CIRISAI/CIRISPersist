@@ -1416,6 +1416,26 @@ mod ceg {
             ]
         );
 
+        // Who has the damaged header's purge to carry out again can: it is written anew where it was in the order, once. A
+        // tombstone that is there is not a new one, and one that is not is.
+        let places = |all: Vec<PurgeExecution>| -> Vec<String> {
+            all.into_iter().map(|h| h.notice_id).collect()
+        };
+        let h = PurgeExecution {
+            notice_jcs: notice.into(),
+            ..header(1, 2)
+        };
+        let sound = |n| tomb(1, n, PurgePlane::Trace, ["sound", "more"][n as usize]);
+        let again = d.purge_put_execution(&h, &[sound(0), sound(1)]).await;
+        let again = again.expect("put again");
+        assert_eq!(
+            (again.header_inserted, again.tombstones_inserted),
+            (false, vec![false, true])
+        );
+        assert_eq!(header_of(&d, 1).await.expect("held").notice_jcs, notice);
+        let order = d.list_purge_executions_since(None, 9).await.expect("list");
+        assert_eq!(places(order), [hx(1), hx(2), hx(8), hx(3)]);
+
         // A damaged stub does not keep its row alive: the row is held again and dropped again, with a stub made anew.
         assert_eq!(put(&d, &statement(1, 1, &[])).await, row);
         assert_eq!(drop("anew").await.expect("drop"), 1);

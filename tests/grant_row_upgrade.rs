@@ -72,7 +72,9 @@ async fn v310_applies_over_held_slots_sqlite() {
         sql.execute_batch("DELETE FROM refinery_schema_history WHERE version = 313;")
             .expect("undo V313");
         sql.execute_batch(
-            "DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
+            "DROP INDEX federation_dag_chunks_by_stream; \
+             DELETE FROM refinery_schema_history WHERE version = 320; \
+             DROP TABLE local_agent_records; DROP TABLE local_agent_record_views; \
              DROP TABLE local_agent_record_origins; DROP TABLE local_agent_record_feed; \
              DELETE FROM refinery_schema_history WHERE version = 319; \
              DROP TABLE ceg_room_rows; \
@@ -176,7 +178,9 @@ async fn v310_applies_over_held_slots_postgres() {
         .expect("undo V313");
     client
         .batch_execute(
-            "DROP TABLE cirislens.local_agent_records; \
+            "DROP INDEX cirislens.federation_dag_chunks_by_stream; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 320; \
+             DROP TABLE cirislens.local_agent_records; \
              DROP TABLE cirislens.local_agent_record_views; \
              DROP TABLE cirislens.local_agent_record_origins; \
              DROP TABLE cirislens.local_agent_record_feed; \

@@ -522,8 +522,13 @@ async fn with_a_torn_or_lost_record() {
         } else {
             ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).unwrap();
         }
+        // below the start, which writes a missing copy anew
+        let below = CegBackend::open(&path).await.unwrap();
+        let lost = below.everything_lost().await.unwrap();
+        drop(below);
         let e = open(&path).await;
-        let lost = e.everything_lost().await.unwrap().unwrap();
+        let after = e.everything_lost().await.unwrap().unwrap().facts;
+        assert_eq!(after, [], "{torn:?}: the start has written both anew");
         let kinds: Vec<_> = lost.facts.iter().map(|f| f.0).collect();
         assert_eq!(kinds, vec!["HALTS"; copies_lost], "{torn:?}: {lost:?}");
         assert_eq!(lost.places.is_empty(), torn.is_none(), "{torn:?}: {lost:?}");

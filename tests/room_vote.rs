@@ -311,7 +311,7 @@ async fn vote(dsns: [&str; 3], choice: &str, want: Vote, answers: Option<[u8; 32
         assert_eq!((one.report, one.ballots), (report, 2), "store {i}");
         assert_eq!(
             members_vote(dir.as_ref(), &gid, &report).await.unwrap(),
-            Vote::None,
+            Vote::Uncarried,
             "store {i}: nobody has counted yet"
         );
         assert_eq!(sees(m).await, PageItem::Shown, "store {i}");

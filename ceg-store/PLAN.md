@@ -4077,6 +4077,109 @@ how the door says, or checks, the statement id of what it kept.
 **The same bytes posted as two files:** the end of one posting leaves the other whole, on both
 stores, whichever ends first ("blobs", `tests/same_file_two_rooms.rs`, for the branch on the tag).
 
+### Step1 with the tool, the proof's new tests and the door for losses; a rule for planted mistakes (2026-12-29, 10:43 UTC)
+
+**`ceg-store/step1` is at 752b963b.** Three merges since 6a94a791, each with the lead's whole check:
+- part G's 2b98fd4d (c23e7a87): the tool tells of an index of another store. 485 passed.
+- part E's bbdc84b4 (479c2e25): the index of another store at every cut; copies of a store at
+  other moments; the end of a log with its witness. 491 passed.
+- part D's 1aadf085 (752b963b): `Store::losses()` says all that was lost and writes nothing; a
+  fact whose last word is lost keeps its name and reads "damaged". 493 passed, 0 failed, 28
+  ignored. **Size 1,001,712 bytes, 46,864 left.**
+  Judged by the lead: where the record that said "deleted" is itself destroyed and no index is
+  left, a deleted fact reads "damaged". No value comes back by this.
+It rests there for part B's mends of the witness. Part C's change and the mover follow.
+
+**A rule for every part, from part E:** one of its planted mistakes had been seen to fail and was
+no longer found, because the same workloads no longer drew such a disk. So:
+- all planted mistakes run again on each commit that is named for a merge or a tag, and each that
+  is not found is reported by name;
+- each plant's test runs on the sound code first, in the same run: a test that fails for another
+  reason must not read as "seen";
+- a plant that no longer fits the source is named, not skipped.
+Parts E, G, step 3 and step 4 have made theirs one script each. Part E's 60: 53 seen, 7 not, none
+a fault of the store. Part G's 69, part P's 42 and the mover's 23: all seen.
+
+**The host's duty for the witness costs too much as a full flush.** Part S built it (a flush 2
+seconds after the last write) and measured: with 17,000 statements held, 113 KB are written for
+a burst of one statement of 3 KB. Part B is asked for a smaller call that brings up only the word.
+**Edge names a row by its bytes before the door**, with `statement_id_of`, not `ids_of`: a voice
+of a genesis bundle has no row id (run by "erase" on SQLite at the tag). Persist adds a test and a
+sentence in the docs; no door and no field changes.
+**One test of 63.9.0 cannot run twice on one Postgres database** (it posts a file of fixed bytes).
+Two sessions lost a set to it; each set gets an empty database now, as in CI.
+**Pull requests still wait for:** the doors' last sets (`rest` 4,020 and `core` 3,485 passed
+with a server); step 3's last sets on `ceg-store/s3-tips`; step 5a's size and planted failures.
+
+## Step1 with the wipe, the count of losses and the witness's mends; proofs kept as facts (12:36 UTC)
+
+**Step1, each merge after the lead's whole check on Linux:**
+
+- 804b58d3: the mover's files from step 4's 192bfcef (`src/files/mover.rs`: `wipe`, `wipe_folder`,
+  `free_space_for`). 504 passed. The list `is_the_stores` names every file a store makes; a new
+  file name of the store goes into it, and a test fails if one is forgotten. An earlier form
+  (621e46b2) was staged by the lead and taken out again before any commit: part B's reading found
+  that it wiped a host's own files in the store's folder.
+- 5481388b: part E's d3222fe1 and part G's d2186a3a, tests only. 504 passed.
+- cb547586: part D's 8e977b33 (losses are counted: `Counts { facts, statements }`; a number higher
+  than the one seen before means that something more was lost) and part G's dcb661cf (after a wipe,
+  files that a power cut brings back empty are no sign of a store). 507 passed. 1,005,760 bytes,
+  42,816 left.
+- 0ae321b9: part B's dbaf382b (the witness's mends, below). 518 passed, 0 failed, 27 ignored.
+  1,010,592 bytes, 37,984 left. Merged knowing that part B's long runs on it still run.
+
+**Two more rules for every part,** beside the one on planted mistakes:
+
+- An exception in a test or a comparison is as narrow as its case, and it is counted.
+- Every set of Postgres tests gets an empty database of its own, as CI gives it.
+  (`postgres_a_quarantine_keeps_the_members_rows_from_every_peer` cannot run twice on one
+  database: CIRISAI/CIRISPersist#1405.)
+
+**The witness, part B's dbaf382b:** a close, `Store::flush` and the end of an open write the word
+into all three places. Between them the word is written every 32 commits. `Store::note_the_end()`
+is the small call for a host: two syncs and 192 bytes, the index left alone, nothing if all is
+noted already. A log that was lost with all its files is told at every open until it is put
+aside. All readers together pass a waiting writer 8 times at most; the test counts at the lock
+and no longer asks for 1,000 changes in 5 s, which depended on the machine's load.
+
+**Still to come into step1, in this order:** part C's change for an older copy of the index
+(d4c40d5d, on top of part B's hash); part D's cef52097 and its three additions (`words_missed`,
+the log begun anew, part C's member of `Broke`); part G's f1ff5004 (a wipe that was cut short);
+then all planted mistakes of parts B, C, D, E and G on that one hash; then the fork.
+
+**Step 2, corrections and decisions:**
+
+- "No stub is kept of a row that is not held" is NOT in the first commit on the tag. 63.9.0's
+  SQLite keeps the stub, and step 2 answers as SQLite does. It goes with step 3's part A
+  (4e10680b, on `ceg-store/s3-kernel` as 02936b449). The lead's earlier order was wrong.
+- The head of "on 63.9" is 6a0833f8 on `ceg-store/s2-on-639`. Run at 7ce3e853: SQLite 2,671 of
+  2,671; the new store 2,856 of 2,881, with 24 known and one that "erase" mends; Postgres 4,144
+  of 4,145, the one being #1405.
+- **A statement's proof is kept as a fact.** "Beside" removed the file `index` alone and three
+  answers changed with nothing told: the new store had the proofs in the index only, and a proof
+  made again can come out otherwise than when it was first made. SQLite keeps them in a table.
+  The form: one fact for each proven statement, key = rules + statement id, about 96 bytes,
+  written with the next commit of facts, or 2 s after the last write, or at the close; no sync
+  more. The limit: a proof made in the last 2 s before the process is killed is made again.
+  The test: 40 worlds with only the index gone, every read equal, the news empty.
+- "Beside", second 40 worlds with lost facts: 246,791 reads; every unequal answer was told. Two
+  findings are with "blobs": bytes that SQLite has deleted are still there after a lost fact, and
+  a blob whose bytes are not found where SQLite has them, not told at that moment.
+- "Erase" 3ae9969a: a damaged header of a withdrawal's cut is made again from its key and the
+  held withdrawal. The same for a steward's purge and a takedown comes after the first commit on
+  the tag; the header then says "not finished".
+- "Keys and fold" 8d9507a7: on a start without a root in force the store looks through its whole
+  log, so the start's rule rests on `losses()` and not on an earlier start's note.
+
+**Step 3:** a gate's answer that rests on files may promise only `rows_unchanged()`, for an
+answer that is not a go; a go is never kept. On Postgres every value says "ask again".
+
+**Edge:** names every row by `federation::edition2::receipts::statement_id_of` before the door
+(fork main c215d18e, store-doors 48d33c0b). No door and no field of Persist changes for it.
+
+**Step 4:** all 45 planted mistakes of the move seen on a4440a21. Persist's part waits for
+part S's first commit on the tag.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask

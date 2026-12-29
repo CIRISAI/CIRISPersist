@@ -190,6 +190,7 @@ fn offline_with(fx: &TestCeremonyV2, hints: &dyn Fn(u8) -> Vec<c::Hint>) -> Offl
     let terms = BundleTerms {
         version: 1,
         prev: None,
+        further_prev: Vec::new(),
         asserted_at_ms: t0 + DAY_MS / 2,
         family_key_id: FAMILY_KEY_ID.to_owned(),
         holders: holders

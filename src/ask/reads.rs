@@ -1133,7 +1133,8 @@ pub enum FeedClass {
     Identity = 0,
     /// The accord's own rows: lifecycle, invocations, the dignity row.
     Accord = 1,
-    /// Group rosters, membership, key grants, consent.
+    /// Group rosters, membership, key grants, consent, and the rows of a room's
+    /// encrypted group.
     Membership = 2,
     /// A room's chat rows.
     Chat = 3,
@@ -1175,6 +1176,12 @@ pub const FEED_CLASSES: &[(&str, FeedClass)] = &[
     ("consent:state:.stance", FeedClass::Membership),
     ("consent:stream:.kind", FeedClass::Membership),
     ("consent:.kind", FeedClass::Membership),
+    // v63.9.0 (CIRISEdge#1287) — an encrypted group's own rows: last of all, a call's
+    // commit stood behind every message a device had missed.
+    ("mls:commit", FeedClass::Membership),
+    ("mls:key_package", FeedClass::Membership),
+    ("mls:leaf_vouch", FeedClass::Membership),
+    ("mls:welcome", FeedClass::Membership),
     // Accord
     ("accord:.", FeedClass::Accord),
     ("accord:human_dignity", FeedClass::Accord),

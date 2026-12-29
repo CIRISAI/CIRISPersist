@@ -10,11 +10,10 @@
 //! unchanged in `tests/vectors/kernel_expected/`:
 //!
 //! - `seats.json`: `crates/ciris-kernel/tests/vectors/seats.json` at
-//!   CIRISKernel `bc59fff12c29e8b0e0ef2cf09381bac677851be2` (the 0.5.2
-//!   candidate pinned in `Cargo.toml`), sha256 `f59a3896...a11611`. Matched by
+//!   the tag pinned in `Cargo.toml` (sha256 in the first test). Matched by
 //!   case `id` and by question (`fn`, `subject`).
 //! - `key_person.json`: `crates/ciris-kernel/tests/fixtures/key_person.json`
-//!   at the same commit, sha256 `9705d5a9...ce38`. Its `cases` (`key`,
+//!   at the same tag. Its `cases` (`key`,
 //!   `person`: `seat::person_at`) and `person_keys` (`person`, `keys`) match a
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
@@ -50,6 +49,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kernel_cases::{ask, cases_of, load_in, norm, root, Case, Outcome};
+
+#[path = "common/big_stack.rs"]
+mod big_stack;
+#[allow(unused_macros)]
+#[path = "common/unread_world.rs"]
+mod world;
 
 fn sha256_of(dir: &str, name: &str) -> String {
     let p = root().join(dir).join(name);
@@ -145,7 +150,13 @@ const NOT_ANSWERED: [(&str, &str); 3] = [
 /// asked row for its past alone and now reads that receipt as a row of no
 /// kind naming both acts, as the Kernel's vectors present it (the Kernel,
 /// 2026-12-18).
-const OPEN_DISAGREEMENTS: [&str; 0] = [];
+///
+/// v63.9.0: four people found the room of `persons.device_speaks_for_person` and name no
+/// moderator. Such a community is locked from its founding (CC 4.5.13), so `az` takes
+/// nobody in. The Kernel's vector states no fact of the lock.
+const OPEN_DISAGREEMENTS: [&str; 1] = [
+    r#"persons.device_speaks_for_person: "seat::conclude" {"id":"row","label":"az"}: expected true, got false"#,
+];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
 /// `self:delegates_to`: that row is presented as a seat offer only with
@@ -221,11 +232,11 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "831ea3cb0ab83c9175e07700fdb14870b7d1c5724c65c6dd75beee00531cb8e3"
+        "324e534f4aa76ef08fc40182898abd5e396f9c18c4d8062523e397e07c7a7533"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "4c1ec454e87d1ad85ee284124f05e5e49390557c41d5eee450e67b65c678f5c6"
+        "cbfef94ffa2dc445ad2fb060cd16b7fed88eeb5a2576925ce2e4bca3d9cb7448"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),
@@ -353,6 +364,9 @@ async fn every_unanswered_case_is_refused_and_never_answered_over_fewer_rows() {
 // B: room_member, wrap_set, roster_change, room_removals, occurrence_concluded
 // ---------------------------------------------------------------------------
 
+/// Four founders, one of them with two devices, and `az`, which would take `z` in. They
+/// name no moderator, so the room is locked and `az` counts for nothing (CC 4.5.13). A room
+/// that has one is [`a_room_takes_somebody_in`]'s.
 const SPEAKS: &str = "persons.device_speaks_for_person";
 
 fn key_bytes(c: &Case, record_label: &str) -> Vec<u8> {
@@ -398,19 +412,17 @@ async fn a_seated_persons_device_is_a_member_and_a_key_of_no_roster_is_not() {
             }
             other => panic!("p1b: {other:?}"),
         }
-        // z was admitted by az (3 of the 4 persons, one through a device).
-        assert!(
-            matches!(
-                room_member(
-                    d.as_ref(),
-                    &gid,
-                    c.thumbprint("z"),
-                    ciris_persist::ask::seats::Reader::Everyone
-                )
-                .await,
-                Ok(Member::Member { .. })
-            ),
-            "z"
+        assert_eq!(
+            room_member(
+                d.as_ref(),
+                &gid,
+                c.thumbprint("z"),
+                ciris_persist::ask::seats::Reader::Everyone
+            )
+            .await
+            .expect("answered"),
+            Member::NotMember,
+            "a locked room takes nobody in"
         );
         assert_eq!(
             room_member(
@@ -427,23 +439,88 @@ async fn a_seated_persons_device_is_a_member_and_a_key_of_no_roster_is_not() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_key_is_not_a_member_before_its_admission_concludes() {
-    // az carries three voices; two of four persons do not meet either word.
-    let (eng, c) = stored(SPEAKS, &["az/p3"]).await;
-    let d = eng.federation_directory();
-    let gid = c.row("gc").0;
-    assert_eq!(
-        room_member(
-            d.as_ref(),
-            &gid,
-            c.thumbprint("z"),
-            ciris_persist::ask::seats::Reader::Everyone
-        )
-        .await
-        .expect("answered"),
-        Member::NotMember
-    );
+/// A room of three with a moderator takes a fourth person in, voice by voice: the change is
+/// listed as pending and seats nobody while it is short of the majority, and then the
+/// person is a member to every question.
+#[test]
+fn a_room_takes_somebody_in() {
+    big_stack::big(takes_somebody_in);
+}
+
+async fn takes_somebody_in() {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, further_voice, propose_member, Change, GroupKind,
+        Proposal, RoomVoice, VoiceEntries,
+    };
+    let w = world::world("sqlite::memory:").await;
+    let d = w.engine().federation_directory();
+    let gid = ciris_persist::ask::seats::group_id32(&w.group).expect("a group id");
+    let (x, kind, voice) = (&w.x.pen, GroupKind::Community, RoomVoice::Public);
+    let ask = Proposal {
+        kind,
+        group: &w.group,
+        head: &w.head.0,
+        role: None,
+        asserted_at_ms: 2_000,
+        expires_at_ms: 2_000 + world::DAY_MS,
+        voice,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let ask = propose_member(&w.ra.pen, &x.iss, &ask).expect("proposal");
+    let ask = w.put(&world::sign(&w.ra, &ask).await, "a proposal").await;
+    let yes = accept_invitation(x, kind, &w.group, &ask.0, None, &voice, 2_100);
+    let yes = world::sign(&w.x, &yes.expect("acceptance")).await;
+    let yes = w.put(&yes, "an acceptance").await;
+    let change = Change {
+        kind,
+        group: &w.group,
+        member: &x.iss,
+        head: &w.head.0,
+        further_heads: &[],
+        effective_at_ms: 2_200,
+        asserted_at_ms: 2_200,
+        voice,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let change = counted_widening(&w.ra.pen, &change, &yes.0, None, 2_200).expect("widening");
+    let one = world::sign(&w.ra, &change).await;
+    let two = further_voice(&one, &w.rb.pen).expect("voice");
+    let id = w.put(&one, "a widening in one voice").await;
+    let thumb = identity_ref_thumbprint(&x.iss).expect("an identity reference");
+    let reader = ciris_persist::ask::seats::Reader::Everyone;
+    let founders = [&w.ra, &w.rb, &w.rc].map(|p| p.pen.iss.clone());
+    let mut roster = BTreeSet::from(founders);
+
+    let member = room_member(d.as_ref(), &gid, thumb, reader).await;
+    assert_eq!(member.expect("answered"), Member::NotMember, "one of three");
+    let p = pending_of(d.as_ref(), &gid).await.expect("pending");
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].row, p[0].leaf.as_str()), (id, "widening"));
+    assert_eq!(p[0].voices, std::slice::from_ref(&w.ra.pen.iss));
+    assert!(p[0].waiting_on.is_empty(), "its past is all held");
+    let change = roster_change(d.as_ref(), &gid, &id).await;
+    assert_eq!(change.expect("answered"), None);
+    let v = group_view(d.as_ref(), &gid).await.expect("view");
+    assert_eq!(v.roster, roster);
+
+    let two = world::sign(&w.rb, &two).await;
+    w.put(&two, "its second voice").await;
+    let member = room_member(d.as_ref(), &gid, thumb, reader).await;
+    assert!(matches!(member, Ok(Member::Member { .. })), "{member:?}");
+    let p = pending_of(d.as_ref(), &gid).await.expect("pending");
+    assert!(p.is_empty(), "{p:?}");
+    let change = roster_change(d.as_ref(), &gid, &id).await;
+    let new = BTreeSet::from([x.iss.clone()]);
+    let admits = Some(RosterChange::Admission(new));
+    assert_eq!(change.expect("answered"), admits);
+    roster.insert(x.iss.clone());
+    let v = group_view(d.as_ref(), &gid).await.expect("view");
+    assert_eq!(v.roster, roster);
+    let keys = wrap_set(d.as_ref(), &gid).await.expect("wrap set");
+    assert_eq!(keys.into_iter().collect::<BTreeSet<_>>(), roster);
+    let h = roster_heads(d.as_ref(), &gid).await.expect("heads");
+    assert_eq!(h.heads, vec![id], "the newest counted change");
+    assert_eq!(h.latest_change, Some((id, 2_200)), "its stated instant");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -509,7 +586,7 @@ async fn a_withheld_row_is_waiting_never_an_answer_over_fewer_rows() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wrap_set_is_every_live_key_of_every_seated_key() {
     // Expected: each person's `person_keys` answer (the case's own questions:
-    // p1 {p1, p1b}, p2 {p2}, p3 {p3}, p4 {p4}) and z, whom az seats.
+    // p1 {p1, p1b}, p2 {p2}, p3 {p3}, p4 {p4}); z is in no locked room.
     let (eng, c) = stored(SPEAKS, &[]).await;
     let d = eng.federation_directory();
     let got: BTreeSet<String> = wrap_set(d.as_ref(), &c.row("gc").0)
@@ -517,7 +594,7 @@ async fn the_wrap_set_is_every_live_key_of_every_seated_key() {
         .expect("wrap set")
         .into_iter()
         .collect();
-    let want: BTreeSet<String> = ["p1", "p1b", "p2", "p3", "p4", "z"]
+    let want: BTreeSet<String> = ["p1", "p1b", "p2", "p3", "p4"]
         .iter()
         .map(|n| c.key(n))
         .collect();
@@ -527,16 +604,15 @@ async fn the_wrap_set_is_every_live_key_of_every_seated_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn roster_change_and_removals_are_the_crates_answers_as_they_are() {
     // seat::roster_change (seat.rs, "a founding row seats its signing founders;
-    // a counted admission ... "): az seats z; gc seats its four founders.
+    // a counted admission ... "): gc seats its four founders; az, in a locked room, nobody.
     let (eng, c) = stored(SPEAKS, &[]).await;
     let d = eng.federation_directory();
     let gid = c.row("gc").0;
-    let z: BTreeSet<String> = [c.key("z")].into();
     assert_eq!(
         roster_change(d.as_ref(), &gid, &c.row("az"))
             .await
             .expect("answered"),
-        Some(RosterChange::Admission(z))
+        None
     );
     let founders: BTreeSet<String> = ["p1", "p2", "p3", "p4"].iter().map(|n| c.key(n)).collect();
     assert_eq!(
@@ -783,8 +859,8 @@ async fn group_view_is_the_record_as_held_and_the_active_roster() {
     assert_eq!(v.name.as_deref(), Some("gc"));
     assert_eq!(v.group_kind.as_deref(), Some("community"));
     assert_eq!(v.consensus_protocol.as_deref(), Some("majority"));
-    // the roster after az: p1..p4 and z (the case's person_keys / stands answers)
-    assert_eq!(v.roster, keyset(&c, &["p1", "p2", "p3", "p4", "z"]));
+    // the founders: az counts for nothing in a locked room
+    assert_eq!(v.roster, keyset(&c, &["p1", "p2", "p3", "p4"]));
     assert!(matches!(
         v.is_member(d.as_ref(), c.thumbprint("p1b")).await,
         Ok(Member::Member { .. })
@@ -805,43 +881,6 @@ async fn group_view_is_the_record_as_held_and_the_active_roster() {
         "the crate's stands(D, member) is false"
     );
     assert!(v.roster.contains(&c.key("A")));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn roster_heads_and_the_stated_instant_of_the_latest_change() {
-    let (eng, c) = stored(SPEAKS, &[]).await;
-    let h = roster_heads(eng.federation_directory().as_ref(), &c.row("gc").0)
-        .await
-        .expect("heads");
-    assert_eq!(
-        h.heads,
-        vec![c.row("az")],
-        "az is the newest counted change over gc"
-    );
-    let (row, at) = h.latest_change.expect("a change");
-    assert_eq!(row, c.row("az"), "az is the latest change");
-    // The re-timed case (kernel-v0.6.2) states each row's own instant: az's
-    // asserted_at is 10_000.
-    assert_eq!(at, 10_000, "az's stated instant");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn pending_of_lists_a_widening_that_has_not_concluded() {
-    let (eng, c) = stored(SPEAKS, &[]).await;
-    let none = pending_of(eng.federation_directory().as_ref(), &c.row("gc").0)
-        .await
-        .expect("pending");
-    assert!(none.is_empty());
-    // az short of its third voice does not conclude (two of four persons).
-    let (eng, c) = stored(SPEAKS, &["az/p3"]).await;
-    let p = pending_of(eng.federation_directory().as_ref(), &c.row("gc").0)
-        .await
-        .expect("pending");
-    assert_eq!(p.len(), 1);
-    assert_eq!(p[0].row, c.row("az"));
-    assert_eq!(p[0].leaf, "widening");
-    assert_eq!(p[0].voices.len(), 2);
-    assert!(p[0].waiting_on.is_empty(), "its past is all held");
 }
 
 /// v62.0.3 (Kernel's ruling on Server's three-node room) — a member that does

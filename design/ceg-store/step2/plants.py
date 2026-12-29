@@ -3,6 +3,9 @@
 
     plants.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those plants.
 
+It builds in a folder of its own, `target/plants`, and removes it: a library with a plant in it, left where others build, makes a sound suite
+red, and a sound one left there makes a plant read as NOT FOUND.
+
 All are put in at once, each behind the variable PLANT, so there is one build. The files are put back at the end, and the
 script does not start if one of them has changes. A plant ends as one of these:
 
@@ -12,6 +15,7 @@ script does not start if one of them has changes. A plant ends as one of these:
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -24,6 +28,7 @@ SHELL = "binary(ceg_shell) or binary(scan_advance) or test(ceg::lost) or test(ml
 KEYS = "binary(ceg_lost_keys) or binary(ceg_lost_key) or binary(ceg_agent_damage) or binary(ceg_shell) or test(ceg::own_keys) or test(ceg::lost) or test(ceg::blobs::tests)"
 START = "binary(ceg_lost_start) or binary(ceg_shell) or test(ceg::lost)"
 QUIET = "test(ceg::quiet)"
+LATER = "test(ceg::later)"
 
 PLANTS = [
     # name, tests, [(file, text, what stands there instead)]
@@ -54,11 +59,21 @@ PLANTS = [
     ("what was removed is still told as set aside", KEYS, [("mod.rs", "            absence.aside().retain(|l| l.log != log);", "            if !IF { absence.aside().retain(|l| l.log != log); }")]),
     ("lost statements are not in the news", SHELL, [("lost.rs", "statements_lost: self.0.statements_lost", "statements_lost: self.0.statements_lost && !IF")]),
     ("the news does not learn from who asks for everything", SHELL, [("lost.rs", "            self.damaged_statement(held.statement);", "            if !IF { self.damaged_statement(held.statement); }")]),
-    ("the flush does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
-    ("the flush comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
-    ("the flush comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),
-    ("a change of facts does not ask for a flush", QUIET, [("noted.rs", "        let done = self.store.change(changes);\n        self.quiet.wrote();", "        let done = self.store.change(changes);\n        if !IF { self.quiet.wrote(); }")]),
-    ("the flush is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.flush();", "                let done = if IF { Ok(()) } else { open.store.flush() };")]),
+    ("the note does not wait for quiet", QUIET, [("quiet.rs", "let left = (written + QUIET).saturating_sub(now);", "let left = if IF { Duration::ZERO } else { (written + QUIET).saturating_sub(now) };")]),
+    ("the note comes again and again", QUIET, [("quiet.rs", "            self.written = None;", "            self.written = IF.then_some(now);")]),
+    ("the note comes only once", QUIET, [("quiet.rs", "            self.waits = false;\n            return", "            self.waits = IF;\n            return")]),
+    ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.store.change(changes);\n        self.quiet.wrote();", "        let done = self.store.change(changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("the note is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.note_the_end();", "                let done = if IF { Ok(()) } else { open.store.note_the_end() };")]),
+    ("what waits goes with nobody's change", LATER, [("noted.rs", "let done = self.later.with(&self.store, changes);", "let done = if IF { self.store.change(changes) } else { self.later.with(&self.store, changes) };")]),
+    ("what waits is not written at the end", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.flush()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.flush()?;")]),
+    ("what waits is not written when the store is left alone", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.note_the_end()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.note_the_end()?;")]),
+    ("nobody hears that something waits", LATER, [("noted.rs", "let done = self.later.add(&self.store, changes);\n        self.quiet.wrote();", "let done = self.later.add(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
+    ("many go on waiting", LATER, [("later.rs", "if waiting.len() < MANY {", "if waiting.len() < MANY || IF {")]),
+    ("an older word that waits comes after a newer one", LATER, [("later.rs", "    over(waiting, with);\n", "    if !IF { over(waiting, with); }\n")]),
+    ("an older word that waits comes after a newer one, where the first try was refused", LATER, [("later.rs", "                over(&mut waiting, changes);\n", "                if !IF { over(&mut waiting, changes); }\n")]),
+    ("what waits refuses somebody's change", LATER, [("later.rs", "Err(Error::Invalid(_)) => {", "Err(Error::Invalid(_)) if !IF => {")]),
+    ("what waits is let go before it is written", LATER, [("later.rs", "    store.change(&all)?;\n", "    let done = store.change(&all);\n    if IF && done.is_err() { drop(all); waiting.clear(); return done; }\n    done?;\n")]),
+    ("the lock is let go before a write", LATER, [("later.rs", "        match write_some(store, &mut waiting, changes) {", "        if IF {\n            let mut mine = std::mem::take(&mut *waiting);\n            drop(waiting);\n            return write_some(store, &mut mine, changes);\n        }\n        match write_some(store, &mut waiting, changes) {")]),
     ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
     ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
 ]
@@ -78,6 +93,10 @@ def main():
         sys.exit("one of the files has changes; commit them first")
     print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
     kept = {f: open(f).read() for f in files}
+    folder = os.path.join(ROOT, "target", "plants")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.environ["CARGO_TARGET_DIR"] = folder
+    os.environ["CARGO_INCREMENTAL"] = "0"
     ends = {}
     try:
         planted = []
@@ -109,6 +128,7 @@ def main():
     finally:
         for f, text in kept.items():
             open(f, "w").write(text)
+        shutil.rmtree(folder, ignore_errors=True)
     bad = {n: e for n, e in ends.items() if not e.startswith("found")}
     print(f"{len(chosen)} plants, {len(ends) - len(bad)} found")
     for name, end in bad.items():

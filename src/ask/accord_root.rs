@@ -275,8 +275,9 @@ where
 /// keys). The crate answers.
 ///
 /// # Errors
-/// [`RootError::Waiting`] for an incomplete set; [`RootError::Present`] for a
-/// failed read.
+/// [`RootError::Waiting`] for an incomplete set; [`RootError::Directory`] and
+/// [`RootError::Gather`] for a failed read; [`RootError::Present`] for a row that
+/// does not read.
 pub async fn owner_of<D>(
     dir: &D,
     node: &str,
@@ -313,30 +314,8 @@ where
     if let Some(a) = allowed {
         ids.retain(|i| a.contains(i));
     }
-    let ids = crate::ask::audience::not_by_room_keys(dir, &ids)
-        .await
-        .map_err(|e| RootError::Present {
-            id: None,
-            why: e.to_string(),
-        })?;
-    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed, reader)
-        .await
-        .map_err(|e| match e {
-            crate::ask::seats::AskError::Waiting {
-                lacks,
-                not_presentable,
-            } => RootError::Waiting {
-                lacks,
-                not_presentable: not_presentable
-                    .into_iter()
-                    .map(|(id, why)| (id, why.to_string()))
-                    .collect(),
-            },
-            other => RootError::Present {
-                id: None,
-                why: other.to_string(),
-            },
-        })
+    let ids = crate::ask::audience::not_by_room_keys(dir, &ids).await?;
+    Ok(crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed, reader).await?)
 }
 
 /// The node's reader (CC 3.2, the Constitution's C4): its OWNER's
@@ -363,11 +342,7 @@ where
     // ([`crate::ask::party::bound_identity`]), an unbound key as itself. The
     // ownership read stays on the node's key.
     let signs_as = crate::ask::party::bound_identity(dir, &node.to_owned())
-        .await
-        .map_err(|e| RootError::Present {
-            id: None,
-            why: format!("the identity the node signs as: {e}"),
-        })?
+        .await?
         .unwrap_or_else(|| node.to_owned());
     let acks = match owner {
         Some(o) => {

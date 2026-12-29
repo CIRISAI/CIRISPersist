@@ -34,7 +34,6 @@
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::family::{
     select::Act, verify_row_in_family_with, FamilyFault, FamilyVerdict, SelectContext,
-    VendoredFamilyModel,
 };
 use ciris_verify_core::edition2::keys::{KeyRecordDirectory, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
@@ -699,7 +698,7 @@ where
         verify_row_in_family_with(
             statement,
             &gathered.directory(include),
-            &VendoredFamilyModel,
+            &door::DoorModel::of(statement),
             &ctx,
         )
     };
@@ -733,7 +732,7 @@ where
                     kid,
                     iss,
                 },
-                &VendoredFamilyModel,
+                &door::DoorModel::of(statement),
                 &ctx,
             );
         }
@@ -896,7 +895,19 @@ where
         super::refusal_door::refuse_refused_peer(dir, &admitted).await?;
     }
     let new = if store {
-        dir.put_edition2_statement(&admitted).await?
+        use crate::federation::edition2::halt::{halts_it_is_about, settle_halts};
+        // What is held is written down before a row about a halt is kept, at the time it had,
+        // and what the row itself does as soon as it is: its signer may revoke their key in the
+        // next one, and a halt fires on receipt (CC 4.2.1.1).
+        let accord = halts_it_is_about(statement);
+        if let Some(accord) = &accord {
+            settle_halts(dir, accord).await?;
+        }
+        let new = dir.put_edition2_statement(&admitted).await?;
+        if let Some(accord) = accord.filter(|_| new) {
+            settle_halts(dir, &accord).await?;
+        }
+        new
     } else {
         false
     };
@@ -1120,7 +1131,7 @@ where
     // (or would have run) at arrival: one that fails them is no voice.
     let ctx = family_context(dir, statement).await?;
     if let FamilyVerdict::FamilyInvalid(f) =
-        verify_row_in_family_with(statement, keys, &VendoredFamilyModel, &ctx)
+        verify_row_in_family_with(statement, keys, &door::DoorModel::of(statement), &ctx)
     {
         // An undetermined authorship is not a refusal here, and the door
         // does not count it as one: it holds the row. The read proof

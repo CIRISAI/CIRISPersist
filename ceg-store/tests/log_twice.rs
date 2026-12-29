@@ -114,7 +114,7 @@ fn has(told: &[Damage], d: &Damage) -> bool {
 
 /// These are mended by the open that tells of them: the next one has nothing to tell.
 fn is_mended(d: &Damage) -> bool {
-    d.file == "tidying" || d.file == "own-first"
+    ["tidying", "own-first", "confirmed"].contains(&&*d.file)
 }
 
 /// What is not there any more, and that nothing on the disk says, is told once, by the open that sees it: a chain

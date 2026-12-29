@@ -390,7 +390,8 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | | a takedown, a steward's purge | **no door does it today**: both stop at the header (`src/ask/takedown.rs:286`, `src/ask/steward.rs:324`). That is step 3's |
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it or from another node (`list_purge_bundles_since`). The notice's hash proves it |
-| the header cannot be read | any | no door today |
+| the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
+| | a takedown, a steward's purge, a members' removal | no door today. Reads of what it names answer "damaged", so nobody is given it |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -449,6 +450,14 @@ purge sent to the sweep, a members' removal not told apart.
 the drop. `purge_tombstones_of` needs the value, since the key holds a hash of the record and not its name: there a damaged one is an error, and
 not left out of the list. Left out, the finalize would close the purge with that text still held. Its row stays withheld by the key.
 
+**The header of a withdrawal's cut that cannot be read is made again**, as a person's word is. Its id is the hash of
+`{"target": <row>, "withdraws": <withdrawal>}`, and the withdrawal is held. Without that the gate answered "damaged" to every key at each read about
+the row, where SQLite says no, and there was no end to it: the cut that would have written the header anew failed on it too. What is not known
+any more: when it was written, by which key, and whose withdrawal it was called. Each read of such a header looks at all held withdrawals.
+
+A header that cannot be read is also **written anew** when the same act is noted again: at its old place in the order, and its tombstones are counted
+with those that are there.
+
 ## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
@@ -501,6 +510,11 @@ writes go on over a damaged value, on purpose:
 - A drop writes the stub anew if the one that is there is damaged. Else the damage would keep the text of a withdrawn row in the store for ever.
 - A header is written also if the word of the newest place (`last`) is damaged: the place is then read from `PURGE_ORDER`. Else no takedown could be
   carried out any more.
+- A header that is damaged is written anew by whoever has it to write. Else the cut or the word that it notes could never be done again.
+
+`a_cut_whose_header_cannot_be_read_comes_to_an_end` (`tests/own_copy.rs`) has a row that went whole and one whose words went. It failed on the code
+before, with the error that the side-by-side test had met. Six mistakes were planted, each found: a cut is not made again, a damaged header
+stops the write, it gets a second place, its tombstones are refused, those that are there count as new, the host is told of no door.
 
 **A panic between the two calls of a drop** (`a_drop_that_panicked_is_finished_by_the_same_call`): the process goes on and no open comes. The same
 call from another task finishes the drop, for both drops, and other writes go on.

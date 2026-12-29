@@ -1185,6 +1185,89 @@ async fn a_word_that_cannot_be_read_still_counts() {
     }
 }
 
+/// One byte of each value that holds this text goes bad. How many did?
+#[cfg(feature = "ceg-under-test")]
+fn spoil(folder: &std::path::Path, text: &[u8]) -> usize {
+    let mut hurt = 0;
+    for entry in std::fs::read_dir(folder).expect("the store") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("own-0") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).expect("read");
+        let places = bytes.windows(text.len()).enumerate();
+        let places: Vec<usize> = places
+            .filter(|(_, w)| *w == text)
+            .map(|(at, _)| at)
+            .collect();
+        for at in &places {
+            bytes[*at] ^= 1;
+        }
+        std::fs::write(&path, bytes).expect("write");
+        hurt += places.len();
+    }
+    hurt
+}
+
+/// The header of a withdrawal's cut goes bad, and records are lost as well. All that it says is in its key and in the withdrawal, so
+/// it stops nobody: a row that went whole is given to nobody, as before the damage. Of a row whose words alone went, the
+/// statement stays and waits for a word if this device is its person's; "delete" ends that, and makes the header anew.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_whose_header_cannot_be_read_comes_to_an_end() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    for whole in [true, false] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = match whole {
+            true => {
+                let (row, _, w) = put_whole(&sc, Whole::Place).await;
+                (row, w)
+            }
+            false => put_row(&sc, "CUT-ONCE", 150).await,
+        };
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        // the device is not told as the author's, so the cut goes on
+        let stranger = keys_of(&sc, &[K::O]);
+        let swept = sc.n.engine.set_local_device_keys(stranger).await;
+        assert_eq!(swept.expect("the sweep").failed, 0);
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        assert_eq!(spoil(&ceg, b"withdrawal_descent"), 1, "the cut's header");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+        sc.n = person(204, &dsn).await;
+        let own = keys_of(&sc, &[K::D]);
+        let told = sc.n.engine.set_local_device_keys(own).await;
+        told.expect("the sweep");
+        let waits = vec![row; usize::from(!whole)];
+        assert_eq!(to_ask(&sc.n.engine).await, waits);
+
+        for word in [false, true] {
+            if word {
+                let said = sc.n.engine.own_copy_answer(&[row], Answer::Delete).await;
+                assert_eq!(said.expect("the answer").answered, 1);
+                assert!(to_ask(&sc.n.engine).await.is_empty());
+            }
+            let dir = sc.n.engine.federation_directory();
+            for peer in [&sc.a, &sc.d, &sc.o].map(|p| &p.pen.iss) {
+                let said = may_receive(dir.as_ref(), &row, peer).await;
+                assert!(said.is_ok(), "{whole} {word}: {said:?}");
+                if whole {
+                    assert!(matches!(said, Ok(MayReceive::No)), "{word}: {said:?}");
+                }
+            }
+        }
+        // what went whole is not cut again, so there the header stays damaged, and nothing need be done
+        let look = sc.n.engine.purges_to_look_at().await.expect("the list");
+        let look: Vec<_> = look.iter().map(|p| (p.trouble, p.remedy)).collect();
+        use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
+        let still = (PurgeTrouble::HeaderDamaged, PurgeRemedy::TheWithdrawalHolds);
+        assert_eq!(look, vec![still; usize::from(whole)]);
+    }
+}
+
 /// Most of the log of facts is spoilt, and the index is gone.
 #[cfg(feature = "ceg-under-test")]
 fn lose_facts(folder: &std::path::Path) {

@@ -11270,7 +11270,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
             .read(
                 move |conn| -> Result<Vec<(i64, Vec<u8>)>, rusqlite::Error> {
                     let mut stmt = conn.prepare(
-                        "SELECT seq, chunk_sha256 FROM federation_dag_chunks \
+                        "SELECT DISTINCT seq, chunk_sha256 FROM federation_dag_chunks \
                       WHERE manifest_sha256 = ?1 ORDER BY seq",
                     )?;
                     let it =
@@ -12991,7 +12991,7 @@ fn sqlite_link_dag_chunks(
     tx.execute(
         "INSERT INTO federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
          SELECT ?1, seq, chunk_sha, stream_id FROM federation_stream_chunks WHERE stream_id = ?2 \
-         ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+         ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
         rusqlite::params![manifest_sha, stream_id],
     )
 }
@@ -22648,8 +22648,6 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
         &self,
         stream_id: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        // SLOW(lead): no index on `federation_dag_chunks.stream_id`; a scan
-        // of the relation until one lands (a V303 index).
         let sid = stream_id.to_owned();
         let raw: Vec<Vec<u8>> = self
             .read(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
@@ -22671,6 +22669,23 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
                 })
             })
             .collect()
+    }
+
+    async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        let sha = sha256.to_vec();
+        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+            let mut stmt = conn.prepare_cached(
+                "SELECT DISTINCT stream_id FROM federation_dag_chunks \
+                  WHERE manifest_sha256 = ?1 ORDER BY stream_id",
+            )?;
+            let it = stmt.query_map([sha], |r| r.get(0))?;
+            it.collect()
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("streams_of_manifest: {e}")))
     }
 
     async fn stream_producer(
@@ -23291,7 +23306,7 @@ fn sqlite_insert_dag_links(
         for (seq, chunk) in &planned.links {
             tx.execute(
                 "INSERT INTO federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
                 rusqlite::params![m.to_vec(), seq, chunk, planned.link_stream],
             )?;
         }

@@ -10,16 +10,18 @@ use ceg_store::store::{Kept, Opening, Settings};
 use ceg_store::types::{Id, Number, Put, Space};
 use ceg_store::{Error, Result};
 
+use super::later::Later;
 use super::lost::Absence;
 use super::quiet::Quiet;
 use super::{CegRule, HostFiles};
 
-type Inner = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
+pub(super) type Inner = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
 
 pub(crate) struct Noted {
     store: Inner,
     absence: Absence,
     quiet: Quiet,
+    later: Later,
 }
 
 impl Noted {
@@ -38,6 +40,7 @@ impl Noted {
             store,
             absence,
             quiet,
+            later: Later::default(),
         };
         Ok((this, found))
     }
@@ -52,9 +55,40 @@ impl Noted {
         &self.quiet
     }
 
+    /// These changes of facts wait for the next one, or until the store is left alone ([`super::later`]): no sync of their own. A crash
+    /// loses them, and **no read of the store sees them before they are written**: ask [`Self::waiting`] too.
+    ///
+    /// # Errors
+    /// Many waited and could not be written. They go on waiting.
+    pub(crate) fn later(&self, changes: &[Change]) -> Result<()> {
+        let done = self.later.add(&self.store, changes);
+        self.quiet.wrote();
+        done
+    }
+
+    /// The keys of this space that wait, and whether each is to be there. **Ask this first and [`Self::facts`] after it**: one that is
+    /// written in between is in both then, and never in neither.
+    pub(crate) fn waiting(&self, space: Space) -> Vec<(Vec<u8>, bool)> {
+        self.later.of(space)
+    }
+
+    /// The store's own, behind what waits: how far its logs go is noted, and the index is left alone.
+    pub(crate) fn note_the_end(&self) -> Result<()> {
+        let written = self.later.write(&self.store);
+        self.store.note_the_end()?;
+        written
+    }
+
+    /// The store's own, behind what waits.
+    pub(crate) fn flush(&self) -> Result<()> {
+        let written = self.later.write(&self.store);
+        self.store.flush()?;
+        written
+    }
+
     /// The store's own. What it writes or deletes is not named as damaged any more.
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
-        let done = self.store.change(changes);
+        let done = self.later.with(&self.store, changes);
         self.quiet.wrote();
         done?;
         self.absence.written(changes);

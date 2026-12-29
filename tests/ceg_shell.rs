@@ -400,17 +400,12 @@ mod below_every_door {
                     let engine = open(&address).await.expect(&case);
                     let news = engine.store_news().unwrap();
                     let lost: Vec<_> = news.logs_lost.iter().map(|l| l.log).collect();
-                    if gone && again {
-                        // KNOWN: nothing is set aside, so the store says it at that one open only
-                        assert_eq!(lost, [], "{case}");
-                    } else {
-                        assert_eq!(lost, [log], "{case}: {news:?}");
-                        assert_eq!(news.logs_lost[0].files.is_empty(), gone, "{case}");
-                        assert!(!news.is_well());
-                        let mut signals = engine.store_signals().unwrap();
-                        let mut told = std::iter::from_fn(|| signals.try_recv().ok());
-                        assert!(told.any(|s| s == Signal::LogLost { log }), "{case}");
-                    }
+                    assert_eq!(lost, [log], "{case}: {news:?}");
+                    assert_eq!(news.logs_lost[0].files.is_empty(), gone, "{case}");
+                    assert!(!news.is_well());
+                    let mut signals = engine.store_signals().unwrap();
+                    let mut told = std::iter::from_fn(|| signals.try_recv().ok());
+                    assert!(told.any(|s| s == Signal::LogLost { log }), "{case}");
                     assert_eq!(news.records_lost, log == Which::Facts, "{case}");
                     let of_statements = log == Which::Statements;
                     assert_eq!(news.statements_lost, of_statements, "{case}: at every open");
@@ -425,7 +420,8 @@ mod below_every_door {
                     assert_eq!(new, log == Which::Statements && !again, "{case}");
                 }
                 let engine = open(&address).await.expect(&case);
-                assert_eq!(engine.remove_files_set_aside(log).await.unwrap(), !gone);
+                // also where no file was left: the loss is judged
+                assert!(engine.remove_files_set_aside(log).await.unwrap(), "{case}");
                 assert!(!engine.remove_files_set_aside(log).await.unwrap(), "once");
                 assert_eq!(engine.store_news().unwrap().logs_lost, []);
                 drop(engine);

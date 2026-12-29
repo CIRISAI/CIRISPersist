@@ -413,6 +413,44 @@ async fn the_owner_binding_set_is_the_records_then_the_binding() {
     }
 }
 
+/// The owner has ended the binding: the set has the binding and, after it, the row that ends
+/// it, whichever of the two ids is the lesser.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_binding_set_has_an_ended_binding_before_its_end() {
+    use ciris_persist::ask::hello::owner_binding_set;
+    use ciris_persist::ask::produce::{claim_withdraw, Pen};
+    for binding_first in [true, false] {
+        let (owner, node, ..) = owned().await;
+        let nd = node.eng.federation_directory();
+        let set = async || {
+            let ob = owner_binding_set(nd.as_ref(), &node.iref, &none()).await;
+            ob.unwrap_or_else(|e| panic!("binding first: {binding_first}: {e}"))
+        };
+        let binding = set().await.bindings[0];
+        let voices = nd.edition2_voices(&binding).await.unwrap();
+        let by_owner = |st: &&Vec<u8>| decode_statement(st).unwrap().iss == owner.iref;
+        let by_owner = voices.iter().find(by_owner).expect("the owner's statement");
+        let pen = Pen {
+            kid: identity_ref_thumbprint(&owner.iref).expect("an identity-ref"),
+            iss: owner.iref.clone(),
+        };
+        let mut at = now_ms();
+        let end = loop {
+            let d = claim_withdraw(&pen, by_owner, Some(&binding.0), at).expect("draft");
+            let st = owner.eng.sign_draft(&d).await.expect("owner signs");
+            if (binding < RowId::of_statement(&st).unwrap()) == binding_first {
+                break st;
+            }
+            at += 1;
+        };
+        let e = &node.eng;
+        e.put_edition2_statement(&end, None).await.expect("kept");
+        let rows: Vec<RowId> = set().await.statements.iter().map(|i| i.row).collect();
+        let end = RowId::of_statement(&end).unwrap();
+        assert_eq!(&rows[2..], &[binding, binding, end], "{binding_first}");
+    }
+}
+
 /// A node with no owner binding has an empty owner set.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unowned_node_has_no_owner_binding_set() {

@@ -71,6 +71,8 @@ pub struct IndexNews {
     pub facts_lost: bool,
     /// The same of the statements: [`super::Opening::statements_lost`].
     pub statements_lost: bool,
+    /// How many losses are written down since then: [`super::Opening::counts`].
+    pub counts: lost::Counts,
 }
 
 #[derive(Default)]
@@ -205,14 +207,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     before: w.log.next_number(),
                     facts_lost: false,
                     statements_lost: false,
+                    counts: lost::Counts::default(),
                 });
             }
             let mut lost = (false, false);
             let made = self.make_once(w, &mut index, &mut lost);
+            let counts = lost::counts(&*self.files).unwrap_or_default();
             let mut state = self.broken();
             if let Some(news) = state.news.last_mut() {
                 news.made_again = Some(matches!(made, Ok(Ok(()))));
-                (news.facts_lost, news.statements_lost) = lost;
+                (news.facts_lost, news.statements_lost, news.counts) = (lost.0, lost.1, counts);
             }
             match made? {
                 Ok(()) => {
@@ -231,7 +235,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // what it alone could name is gone with it
         let mut news = lost::news(&w.log, Position::default(), None, true)?;
         lost_names(&*self.files, &*index, None, &mut news)?;
-        *lost = (news.lost, news.statements);
+        *lost = (!news.lost.is_empty(), !news.statements.is_empty());
         write_down(&*self.files, &news)?;
         Ok(caught(|| {
             #[cfg(feature = "check")]

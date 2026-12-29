@@ -6055,11 +6055,11 @@ pub trait FederationDirectory: Send + Sync {
     // with the earlier accord quorum; the halt rows stay.
 
     /// #302 (H2) — set the active CONSTITUTIONAL halt for a family (upsert;
-    /// at most one active halt per family). v62.0.0 (HALT-235) — with the
-    /// node's halt latch as JSON (`latch_json`, CIRISVerify 23.5.0's
-    /// `HaltLatch`); `None` writes a row the halt door re-derives. An empty
-    /// `active_halt_id` stores the latch while no halt is active. A re-store
-    /// of the same halt keeps its `set_at`.
+    /// at most one active halt per family). v62.0.0 (HALT-235) — with what the
+    /// node has written down of its halts as JSON (`latch_json`,
+    /// [`types::ActiveHalt::latch_json`]); `None` writes a row the halt door
+    /// re-derives. An empty `active_halt_id` stores it while no halt is active.
+    /// A re-store of the same halt keeps its `set_at`.
     async fn set_active_halt(
         &self,
         family_key_id: &str,
