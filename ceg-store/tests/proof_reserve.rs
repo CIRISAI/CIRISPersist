@@ -6,16 +6,21 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
+    files::{Durability, File, Files},
     log::Change,
     sim::{
         harness::{power_cuts_in, Ledger, Plan, Seen, Subject},
-        Fault, SimFiles,
+        Fault, SimFile, SimFiles,
     },
-    store::Text,
+    store::{Store, Text},
     types::{Id, Put},
     Error, Result,
 };
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
 use store_common::*;
 
 const RESERVE: &str = "reserve";
@@ -404,4 +409,145 @@ fn what_adds_makes_the_reserve_whole_first() {
         let own = [of("log-"), of("own-"), of("bytes/")].into_iter().flatten().min();
         assert!(of(RESERVE).is_some() && of(RESERVE) < own, "{what}: the reserve comes first: {touched:?}");
     }
+}
+
+type Tell = Box<dyn Fn() + Send>;
+
+/// Tells whoever listens just when the reserve was cut, before anything is written into that room, and waits for them a moment.
+#[derive(Clone)]
+struct Told {
+    files: SimFiles,
+    cut: Arc<Mutex<Option<Tell>>>,
+}
+struct ToldFile(SimFile, Option<Told>);
+
+impl Files for Told {
+    type File = ToldFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<ToldFile>> {
+        let told = (name == RESERVE).then(|| self.clone());
+        Ok(self.files.open(name, create)?.map(|f| ToldFile(f, told)))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.files.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.files.durability()
+    }
+}
+impl File for ToldFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        let is_cut = len < self.0.size()?;
+        self.0.truncate(len)?;
+        if let (true, Some(told)) = (is_cut, &self.1) {
+            if let Some(tell) = &*told.cut.lock().unwrap() {
+                tell();
+            }
+        }
+        Ok(())
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+/// Pieces that were begun before the disk was full. Each time an erasure has cut the reserve, one of them is written to, by
+/// another thread and at that very moment: before the record of the erasure is. The room is the erasure's all the same.
+#[test]
+#[ignore = "ea49cda8: a piece that was begun writes without asking the log, and takes what an erasure has freed: 47 erasures and not 168"]
+fn a_piece_that_was_begun_takes_nothing_from_erasures() {
+    let count = |writes: bool| {
+        let sim = SimFiles::new();
+        let texts = filled(&sim).0;
+        texts.close().unwrap();
+        let files = Told { files: sim.clone(), cut: Default::default() };
+        let (s, _) =
+            Store::open(Arc::new(files.clone()), || settings().open_index(files.clone()), ByBytes(1), settings())
+                .unwrap();
+        let mut pieces: Vec<_> = (0..400u64).map(|n| s.begin_piece(&id(1 << 52 | n), 1 << 20).unwrap()).collect();
+        s.note_the_end().unwrap();
+        assert_eq!(reserve(&sim), 64 << 10);
+        sim.set_free(Some(0));
+        let (now, when) = mpsc::channel::<()>();
+        let (done, is_done) = mpsc::channel::<bool>();
+        if writes {
+            *files.cut.lock().unwrap() = Some(Box::new(move || {
+                if now.send(()).is_err() {
+                    return;
+                }
+                // if it waits for the lock that the erasure has, it writes after it
+                _ = is_done.recv_timeout(Duration::from_millis(50));
+            }));
+        } else {
+            // the writer ends at once
+            drop(now);
+        }
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                let mut taken = 0;
+                while when.recv().is_ok() {
+                    let Some(mut p) = pieces.pop() else { break };
+                    let is = p.write(&[7; 1000]).is_ok();
+                    taken += u64::from(is);
+                    _ = done.send(is);
+                }
+                (taken, pieces)
+            });
+            let mut n = 0;
+            while s.erase(&id(1 << 40 | n)).is_ok() {
+                n += 1;
+            }
+            assert!(!s.is_stopped());
+            *files.cut.lock().unwrap() = None;
+            (n, writer.join().unwrap().0)
+        })
+    };
+    let ((alone, _), (n, taken)) = (count(false), count(true));
+    println!("{alone} erasures; {n} with pieces that are written to, which took room {taken} times");
+    assert!(n == alone && taken == 0);
+}
+
+/// A store that never tidied its facts, on a disk without a free byte: facts are deleted until whole segments are needed no more.
+/// Tidying gives their room back, and then something new is taken again.
+#[test]
+#[ignore = "ea49cda8: the first tidying needs room for its note, and is refused"]
+fn the_first_tidying_of_facts_gives_room_back_on_a_full_disk() {
+    let files = SimFiles::new();
+    let (s, _) = filled(&files);
+    s.note_the_end().unwrap();
+    s.flush().unwrap();
+    assert!(!files.disk().0.contains_key("own-first"), "it was tidied before");
+    files.set_free(Some(0));
+    for n in 0..300u32 {
+        s.change(&[Change { space: 1, key: &n.to_be_bytes(), value: None }]).unwrap();
+    }
+    let size = || files.disk().0.iter().filter(|f| f.0.starts_with("own-")).map(|f| f.1.len()).sum::<usize>();
+    let (before, mut steps) = (size(), vec![]);
+    for _ in 0..40 {
+        let r = s.tidy_facts(false);
+        let end = !matches!(r, Ok(true));
+        steps.push(r.map_err(|e| e.to_string()));
+        if end {
+            break;
+        }
+    }
+    println!("the facts' files had {before} bytes, now {}; {steps:?}", size());
+    assert!(!s.is_stopped());
+    assert!(size() + (8 << 10) < before, "no room came back");
+    assert!((0..300u32).all(|n| s.fact(1, &n.to_be_bytes()).unwrap().is_none()));
+    assert!((300..600u32).all(|n| s.fact(1, &n.to_be_bytes()).unwrap().is_some()));
 }
