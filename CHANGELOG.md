@@ -5,6 +5,198 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.9.0] - 2026-12-29
+
+**Back the store up before the first open: the upgrade is one-way.** Migration V320
+runs at the first open.
+
+**Summary.** The members of a community choose their moderator, and can take the duty
+back. A community that has none is locked until they have chosen. What a report, a
+moderator and a vote do to an item is one reading now, the same on every node. Two
+devices are enough to go on when a person's first one is lost, and a room's next key is
+due exactly when somebody who may no longer read got the last one. The pins are
+CIRISVerify 27.4.0 and CIRISKernel 0.16.2; the rules are CIRISConstitution
+`v1.0-rc24`.
+
+What a host acts on:
+- **A community with no moderator is locked** (CC 4.5.4, CC 4.5.13): nobody is taken in
+  or removed, and nothing else is counted, until somebody holds `moderate` again.
+  Everything held stays readable. A room its founder founded alone has a moderator, its
+  founder. One founded by several that names nobody is locked from its founding, whenever
+  that was, **so name a holder of `moderate` when you found one, a chat of two included**.
+  `ask::elections::room_election` says whether a room is locked, since which rows, and
+  which election its members can hold. Families are never locked.
+- **A post into a locked room is still taken**, though CC 4.5.13 has a holder's door refuse
+  it: the chats of two that exist without a moderator would fall silent until both people
+  have an app that can elect. That comes with a later release. Offer no post there yourself.
+- **Offer the election while the room is locked** (`ask::elections`): each member ranks
+  up to three (`ballot`) or declines (`decline`), and the winner accepts (`acceptance`).
+  `election_now` says who has voted, who has won so far and what the acceptance names.
+  Offer the acceptance to nobody whose own band is minor. **For now an election ends when
+  every member has voted.** The rows that close it after a day, and that pass over a
+  winner who does not answer (`window_held`, `window_landed`), are written here, but
+  CIRISVerify 27.4.0 refuses them at the door.
+- **A moderator leaves the duty and stays a member with `lay_down`; the members take it
+  from one with `duty_seat_end`** (more than two thirds of them, or the majority of the
+  other duty holders).
+  Both rows name in `stands` what the moderator kept and withheld and what of it is to go
+  on (`acts_of_holder`). What the row does not name falls with the duty (CC 4.5.13), and
+  so with a resignation from the room, or a removal. A reported item they had kept or
+  withheld then goes behind the consent gate until another moderator decides on it, and is
+  not removed. One that nobody reported is shown again.
+- **A moderator keeps a reported item with `ask::moderation::moderator_keep`.** Any other
+  ballot of theirs is a member's vote.
+- **`withholds_ended` is `new_report_names`.** A new report of an item names all it
+  answers, so that it is a new matter: the withholds that ended, where the ballots of
+  the earlier reports landed, and a moderator's keep.
+- **Mint a room key under `RoomGrants::mint_as`**, not under the voice's name. It is the
+  voice's name while that key is live in the room, and else this device's own. A room
+  can so hold several keys of one name and epoch: keep each, and try each to open.
+  **Grant a new mint to every key `grantable_all` names, the minter's own among them**:
+  that row shows who made it.
+- **`put_accord_row`, `halt_in_force` and `checkpoint_fuse` are called as before.** What
+  `HaltInForce::latch` holds is persist's own record now (`HaltNotes`); one that an
+  earlier release stored carries over with its times. A host that called
+  `halt::put_invocation` itself passes no roster any more. A host need not call
+  `checkpoint_fuse`: `halt_in_force` counts the fuse and writes it down every ten seconds.
+- **A takedown counts for the rows of its own room** (CC 4.5.3). A notice takes down
+  a message as well as a file: it names the row and any digest the row commits to
+  (the digest of a file, or of a message's words; for a large file the digest of its
+  name). From the moment the notice is held and in force, the row gives nobody
+  anything it commits to, the node's own screen included, and nothing is taken in for
+  it (`purge_tombstoned`). `TakedownReport::kept_for` and
+  `TakedownFinalized::kept_for` name the rows of other rooms this node still keeps the
+  same bytes for: tell the owner of the node.
+- **`ask::moderation::members_action_tombstone` takes no digest any more**: what an
+  undefended report takes down is read off the reported row, and is that row's alone.
+  The same file in another row of the room stays there; a notice takes down both. The
+  answer names the `item` and the `records` marked.
+- **`takedown_sweep` finishes what was stopped**: a takedown that destroys on receipt and
+  was marked, but not carried out, goes on with the next sweep. One notice that fails
+  stops no other; it is in `skipped` with the word `takedown_failed`.
+- **The gates for a file's bytes have two more answers**: `taken_down`, and `wait_row`
+  while the takedown can still be reversed.
+- **End an owner binding kept at `self` with `claim_withdraw`.**
+  `revoke_owner_binding` refuses `GrantPlacement::SelfScope`: a key revocation goes to
+  everybody who holds the key's record, so it told them whose node it was.
+- `ask::takedown::execute`, `finalize` and `sweep` are called through `Engine`
+  (`takedown_tombstone`, `purge_finalize`, `takedown_sweep`).
+
+### Added
+
+- **The election of a moderator, the recall and the lay-down** (CC 4.5.13, CC 3.1.4):
+  `ask::elections`. An election is named by what every node holds, the room and its
+  latest seating rows; nothing opens or closes one.
+- **`BundleTerms::further_prev`**: a trust-root bundle that joins two others.
+
+### Changed
+
+- **What becomes of a reported item** (CC 4.5.4, CC 8.3.4; Kernel 0.15) is one reading
+  over all its reports: a keep, a count or a withhold that answers one answers the others
+  too, except one made after it was seen. An item leaves for good only on a report nobody
+  answered and nobody voted on. Votes that were cast and carried nothing hide it, and
+  never remove it. What the members lifted stays behind the consent gate, whatever
+  becomes of the withhold later. A report its reporter took back asks nobody any more; a
+  keep or a vote given on it stands. And a withhold over a change of the room this node
+  does not hold yet makes the item wait: it is neither shown nor removed meanwhile.
+- **`FlagReading::by_member`** is new: whether the signer held a member's seat at the head
+  the flag names.
+- **A room's next key is due where somebody got the last one who may not have it now**
+  (CC 4.4.3.10, CC 4.4.3.22), read from who got it, and from nothing else.
+- **The trust root and its halts are the Kernel's to read** (CC 2.6.1.11, CC 4.2.1.1;
+  #1398). At a join that names a void bundle the holders are those the join states. While
+  two bundles stand side by side, a holder only one of them seats stops the agents too,
+  and a row that confirms or ends a halt counts where a majority at each signed it.
+  A holder whose key a later bundle moves is the same holder. Gone are
+  `halt::roster_in_force`, `GenesisInForce::halt_roster` and
+  `ask::root::in_force_with_halts`, which nobody called.
+- **An agent's or a node's key can become no owner, founder or voter** by a later record
+  of its own (Kernel 0.15).
+- **A device that was taken off a list and comes back under its old key** may not count in a
+  room's encrypted group where another device had to agree to its return (Kernel 0.16). It
+  counted at the nodes that held that agreement, and felled the group's change at the
+  others. What such a device has to name is not settled yet; under a new key it is a new
+  device.
+- **A peer is offered the rows of a room's encrypted group before the chat**
+  (`FEED_CLASSES`: `mls:*` in the class of membership; #1400). They came last, so a call
+  waited behind every message a device had missed.
+
+### Fixed
+
+- **What is done to an item of a room is done in that room, by its members** (CC 4.5.13,
+  CC 2.7.5). Anybody can found a room and moderate it. A withhold signed there on another
+  room's message hid the message from everybody, and nobody could lift it. And a report
+  by somebody who was never a member opened a window: two days later the message read as
+  removed, unless a member had voted. The first is in every release since 63.4.0, the
+  second since 62.0.3.
+- **What stops the agents waits for no row of the node's own owner** (CC 4.2.1.1). While
+  two trust-root bundles were held and a row about the node's owner was not there yet, a
+  halt was not taken in. A confirmation of a halt counts on the time it came at, also
+  where nobody had asked since the halt: one that came after its fuse had run could make
+  a lapsed halt stand again. And a halt has latched before a later bundle replaces its
+  holder, or the holder revokes their key, asked for or not.
+- **One holder's halt ends with its fuse on every host** (CC 4.2.1.1). After a restart the
+  time was counted only once a host asked `checkpoint_fuse`, and two processes that share
+  one store and took turns never counted any. Each counts on its own clock now, and the
+  longer count stands. Neither loses what the other wrote.
+- **A vote, a report or a keep signed on a device counts after the device is gone** (CC
+  2.7.5). The only vote on a reported item could so be passed over, and the item was removed.
+- **A room's key ends with the device that made it** (CC 4.4.3.22). A device makes one in
+  the name of its voice, and no row says that it has the key itself. Once it was off, a
+  grant of that key to somebody's new device made it read as good again. And what such a
+  device writes afterwards uses up no numbers: `RoomGrants::newest_by_rows` passes over one
+  that is a million above the others.
+- **A room can be read after somebody who was given a duty has left it** (CC 3.3.4). Once a
+  member whom a moderator had named, or the members had elected, resigned from the room, no
+  node could read it any more. No released app names a second moderator.
+- **A message costs a node no new reading of who is who.** For every row that arrived,
+  the room, each peer's person, that person's keys and devices and the owner of each of
+  their nodes were gathered from the store again: some sixty times for one message in a
+  chat of two, and more in a store with many strangers' rows. A phone that came back
+  after a few days was busy with that for minutes, and a call did not come up meanwhile.
+  Such a reading is kept now until a row comes that can change it. A message, a key grant
+  or a report cannot. `Counters::seat_sets_shared` counts the readings answered so, beside
+  `seat_gathers`.
+- **A trust-root bundle that joins several is taken in** (CC 2.6.1.11; #1398). A node
+  waited for ever for the further ones it names, held or not. No such bundle exists yet.
+- **A key list goes on after a one-day change** (CC 3.3.6.4). No change that names the
+  landing of an earlier one was read, so after one device had been taken off alone no
+  further one came off and none could join.
+- **A takedown misses nothing of its row and reaches no other room** (CC 4.5.3, CC
+  4.5.13; #1393). A notice on a chat message did not count at all. A file's name
+  stayed on disk after its bytes were destroyed. And the mark was kept by the file's
+  digest alone, so somebody could post another room's file in a room of their own,
+  take it down there, and have it destroyed in both. All of this holds for an
+  undefended report and for the root's purge of a row as well. The bytes go once no
+  row this node keeps has them. The node's own screen no longer
+  shows the bytes of a small file that is taken down. No released app offered takedowns.
+- **A person goes on when their first device is taken off** (CC 3.3.6.4, CC 5.2;
+  #1396). A person is named by their first key, and a private room's voice by its
+  first room key, also when that key is off the list. Until now a node in a private
+  room received for that name alone: once the first key was off, the nodes of the
+  person's other devices were given nothing more that others wrote there. A vote or an
+  objection of theirs reached nobody, in any room. And a node that presented the
+  removed key as its own was still given the rows that name the person; it could open
+  none of them.
+- **An owner binding that only its author signed, and that the author then ended,
+  makes no reading wait** (CC 3.2; #1303). The node has no owner by it, and the
+  author's other nodes are theirs.
+- **A device that was started over can be handed to another one again**
+  (`Engine::owner_binding_set`): where its earlier owner binding had been ended, the rows
+  to hand over were found in no order for about every second device, and none were given.
+- **The same large public file can be posted twice** (#1394): its list of pieces is
+  kept for each posting.
+- **A node's own screen shows a row with that row's own words**
+  (`Engine::row_payload_opened`), as a peer is given them since 63.8.0. A row that
+  states the digest of somebody else's was shown with theirs.
+
+### Corrected
+
+- 63.8.0's notes say that the others in a private room are not told when a device takes
+  back its request to remove a key. They are. Only once that key was taken off by a
+  later request is the old withdrawal no longer passed on to somebody who did not have
+  it.
+
 ## [63.8.0] - 2026-12-28
 
 **Back the store up before the first open: the upgrade is one-way.** Migrations

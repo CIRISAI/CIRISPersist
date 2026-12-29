@@ -698,7 +698,31 @@ fn bundle_payload(
     extra_rows: &[NamedRow],
     suites: Option<&CharterSuites>,
 ) -> Value {
-    bundle_payload_scoped(
+    super::genesis::bundle_payload(&bundle_terms(
+        spec,
+        version,
+        prev,
+        asserted_at_ms,
+        holders,
+        seats,
+        extra_rows,
+        suites,
+    ))
+}
+
+/// What [`bundle_payload`] states, with the usual charter scope.
+#[allow(clippy::too_many_arguments)]
+fn bundle_terms(
+    spec: &CeremonySpec,
+    version: u64,
+    prev: Option<&Digest32>,
+    asserted_at_ms: u64,
+    holders: &[HolderV2],
+    seats: &[SeatV2],
+    extra_rows: &[NamedRow],
+    suites: Option<&CharterSuites>,
+) -> super::genesis::BundleTerms {
+    bundle_terms_scoped(
         spec,
         version,
         prev,
@@ -711,9 +735,9 @@ fn bundle_payload(
     )
 }
 
-/// [`bundle_payload`] with the charter's `scope` stated by the caller.
+/// [`bundle_terms`] with the charter's `scope` stated by the caller.
 #[allow(clippy::too_many_arguments)]
-fn bundle_payload_scoped(
+fn bundle_terms_scoped(
     spec: &CeremonySpec,
     version: u64,
     prev: Option<&Digest32>,
@@ -723,10 +747,11 @@ fn bundle_payload_scoped(
     extra_rows: &[NamedRow],
     scope: &[String],
     suites: Option<&CharterSuites>,
-) -> Value {
-    super::genesis::bundle_payload(&super::genesis::BundleTerms {
+) -> super::genesis::BundleTerms {
+    super::genesis::BundleTerms {
         version,
         prev: prev.copied(),
+        further_prev: Vec::new(),
         asserted_at_ms,
         family_key_id: spec.family_key_id.clone(),
         holders: holders.iter().map(|h| h.identity_ref.clone()).collect(),
@@ -745,7 +770,7 @@ fn bundle_payload_scoped(
         scope: scope.to_vec(),
         halt_fuse_secs: Some(86_400),
         suites: suites.cloned(),
-    })
+    }
 }
 
 /// One signer's `ceg-genesis-bundle/2` statement over `payload`: the
@@ -853,7 +878,7 @@ pub fn ceremony_v2(spec: &CeremonySpec) -> TestCeremonyV2 {
 #[must_use]
 pub fn ceremony_v2_with_scope(spec: &CeremonySpec, scope: &[String]) -> TestCeremonyV2 {
     let c = ceremony_v2(spec);
-    let payload = bundle_payload_scoped(
+    let payload = super::genesis::bundle_payload(&bundle_terms_scoped(
         spec,
         c.version,
         c.prev.as_ref(),
@@ -863,7 +888,7 @@ pub fn ceremony_v2_with_scope(spec: &CeremonySpec, scope: &[String]) -> TestCere
         &c.extra_rows,
         scope,
         c.suites.as_ref(),
-    );
+    ));
     let object_id = RowId::of_object(GENESIS_BUNDLE_TYP, None, &cde::encode(&payload)).0;
     let voices = c
         .holders
@@ -1242,6 +1267,121 @@ fn recover_with_suites(
         Some(iref),
         suites,
     )
+}
+
+/// v63.9.0 (CC 2.6.1.11) — **a later bundle that moves a holder's key**, with no
+/// recovery: over `prev`, the holder `holder_seed` is seated at
+/// `holder_seed + RECOVERED_SEED_OFFSET`, by a new key record of their identity.
+/// Their commitment, every other holder, every seat and the charter are as
+/// `prev` has them. `signers` are holder seeds, signing with the keys `prev`
+/// seats them at: the reader places the new key only where the holder's own
+/// voice under the old one counts. The record is asserted one second before the
+/// bundle, which is asserted [`LATER_STEP_MS`] after prev.
+///
+/// # Panics
+/// `holder_seed` is not a holder of `prev`, or is at that key already.
+#[must_use]
+pub fn rotate_v2(prev: &TestCeremonyV2, holder_seed: u8, signers: &[u8]) -> TestCeremonyV2 {
+    let old = holder_of(prev, holder_seed);
+    let seed = holder_seed + RECOVERED_SEED_OFFSET;
+    assert_ne!(old.seed, seed, "rotate_v2: {holder_seed} is at that key");
+    let at = prev.asserted_at_ms + LATER_STEP_MS;
+    let chain = chain_for_key(holder_seed, seed);
+    let record = holder_record_later(&old.identity_ref, &test_key(seed), chain, at - 1000);
+    let moved = HolderV2 {
+        seed,
+        kid: kid_of(seed),
+        record,
+        ..old.clone()
+    };
+    let holders = prev.holders.iter().map(|h| {
+        let h = if h.holder_seed == holder_seed {
+            &moved
+        } else {
+            h
+        };
+        h.clone()
+    });
+    let voices: Vec<(CompositeSigningKey, String)> = signers
+        .iter()
+        .map(|s| {
+            let h = holder_of(prev, *s);
+            (test_key(h.seed), h.identity_ref.clone())
+        })
+        .collect();
+    assemble_bundle(
+        &prev.spec,
+        prev.version + 1,
+        Some(prev.object_id),
+        at,
+        holders.collect(),
+        prev.seats.clone(),
+        Vec::new(),
+        &voices,
+        None,
+        prev.suites.clone(),
+    )
+}
+
+/// v63.9.0 (CC 2.6.1.11) — **a bundle that joins several**: `refs.prev` is the
+/// first of `over` and `refs.further_prev` the others. `holders` and `signers`
+/// are holder seeds; each party is as the first of `over` that seats it has it,
+/// and signs with that key. The charter and the seats are the first's. The
+/// bundle is asserted [`LATER_STEP_MS`] after the newest it joins.
+///
+/// # Panics
+/// Fewer than two in `over`, or a holder or a signer none of them seats.
+#[must_use]
+pub fn join_v2(over: &[&TestCeremonyV2], holders: &[u8], signers: &[u8]) -> TestCeremonyV2 {
+    // `prev` names the newest of them, and among equals the one of the least id.
+    let mut over = over.to_vec();
+    over.sort_by_key(|b| (std::cmp::Reverse(b.version), b.object_id));
+    let [first, others @ ..] = over.as_slice() else {
+        panic!("join_v2: nothing to join")
+    };
+    assert!(!others.is_empty(), "join_v2: one bundle is no join");
+    let seated = |s: &u8| {
+        let mut all = over.iter().flat_map(|b| &b.holders);
+        all.find(|h| h.holder_seed == *s)
+            .unwrap_or_else(|| panic!("join_v2: no bundle seats {s}"))
+            .clone()
+    };
+    let version = over.iter().map(|b| b.version).max().unwrap_or(1) + 1;
+    let newest = over.iter().map(|b| b.asserted_at_ms).max().unwrap_or(0);
+    let spec = CeremonySpec {
+        holders: holders.to_vec(),
+        ..first.spec.clone()
+    };
+    let at = newest + LATER_STEP_MS;
+    let placed: Vec<HolderV2> = holders.iter().map(seated).collect();
+    let mut terms = bundle_terms(
+        &spec,
+        version,
+        Some(&first.object_id),
+        at,
+        &placed,
+        &first.seats,
+        &[],
+        first.suites.as_ref(),
+    );
+    terms.further_prev = others.iter().map(|b| b.object_id).collect();
+    let payload = super::genesis::bundle_payload(&terms);
+    let voices = signers.iter().map(seated);
+    let voices = voices.map(|h| voice(&test_key(h.seed), &h.identity_ref, &payload, at));
+    TestCeremonyV2 {
+        spec,
+        version,
+        prev: Some(first.object_id),
+        asserted_at_ms: at,
+        holders: placed,
+        seats: first.seats.clone(),
+        extra_rows: Vec::new(),
+        recovered: None,
+        suites: first.suites.clone(),
+        voices: voices.collect(),
+        object_id: super::genesis::bundle_object_id(&payload),
+        payload,
+    }
 }
 
 /// v62.0.0 (wave W1; CC 3.3.6.2, CC 5.3.4) — **a later bundle that

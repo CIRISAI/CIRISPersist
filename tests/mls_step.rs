@@ -195,13 +195,14 @@ async fn world(dsn: &str) -> World {
         })
         .collect();
     let nonce: [u8; 32] = sha2::Sha256::digest(b"mls-step").into();
+    let holder = [p.pen.iss.as_str()];
     let founded = found_room(
         &p.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "mls step room",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: 1_000,
             nonce: &nonce,

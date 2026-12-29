@@ -29,6 +29,7 @@ use crate::federation::FederationDirectory;
 use crate::present::root::{DELEGATES_TO, GRANT_DIMENSION, GRANT_FAMILY};
 use crate::present::{Key, PresentError};
 use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::identity_ref;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a pending row is.
@@ -128,14 +129,17 @@ where
             break;
         }
     }
-    let holders: Vec<Key> = accord_root::holders_in_force(dir, reader)
+    let placed = accord_root::holders_in_force(dir, reader)
         .await
         .map_err(|_| AskError::Undecided {
             what: "the accord holders in force cannot be read",
-        })?
-        .into_iter()
-        .map(|h| h.identity_ref)
+        })?;
+    // A holder is named by their identity here, whichever key signs for them (CC 2.6.1.11).
+    let name_of: BTreeMap<Key, Key> = placed
+        .iter()
+        .map(|h| (identity_ref(&h.kid), h.identity_ref.clone()))
         .collect();
+    let holders: Vec<Key> = placed.into_iter().map(|h| h.identity_ref).collect();
     let successors: BTreeMap<RowId, genesis::HeldSuccessor> = genesis::held_successors(dir)
         .await?
         .into_iter()
@@ -148,7 +152,7 @@ where
     let seen: BTreeSet<RowId> = short.iter().map(|h| h.row_id).collect();
     for id in rows::rows_by_family(dir, GRANT_FAMILY).await? {
         if !seen.contains(&id) {
-            if let Some(p) = of_grant(dir, reader, &id, &holders, seats).await? {
+            if let Some(p) = of_grant(dir, reader, &id, &holders, &name_of, seats).await? {
                 if p.who_may_voice.iter().any(|k| keys.contains(k)) {
                     out.push(p);
                 }
@@ -157,7 +161,7 @@ where
     }
     for h in short {
         let pending = if h.reason == reason::COUNT_SHORT {
-            of_short_row(dir, reader, &h, &holders, seats).await?
+            of_short_row(dir, reader, &h, &holders, &name_of, seats).await?
         } else {
             successors.get(&h.row_id).map(|s| {
                 let held: BTreeSet<&Key> = s.voices_held.iter().collect();
@@ -339,6 +343,7 @@ async fn of_grant<D>(
     reader: Option<&ReaderAcks>,
     row: &RowId,
     holders: &[Key],
+    name_of: &BTreeMap<Key, Key>,
     seats: usize,
 ) -> Result<Option<PendingVoice>, AskError>
 where
@@ -350,7 +355,8 @@ where
     if g.in_force != Err(GRANT_COUNT_SHORT) {
         return Ok(None);
     }
-    let held: BTreeSet<Key> = g.voices;
+    let named = |k: Key| name_of.get(&k).cloned().unwrap_or(k);
+    let held: BTreeSet<Key> = g.voices.into_iter().map(named).collect();
     Ok(Some(PendingVoice {
         row: *row,
         family: GRANT_FAMILY.to_owned(),
@@ -370,6 +376,7 @@ async fn of_short_row<D>(
     reader: Option<&ReaderAcks>,
     h: &fold::HeldReason,
     holders: &[Key],
+    name_of: &BTreeMap<Key, Key>,
     seats: usize,
 ) -> Result<Option<PendingVoice>, AskError>
 where
@@ -393,7 +400,7 @@ where
         .unwrap_or_default();
     let dimension = text(&payload, "dimension").unwrap_or_default();
     if family == GRANT_FAMILY && dimension == GRANT_DIMENSION && row_type == DELEGATES_TO {
-        return of_grant(dir, reader, &h.row_id, holders, seats).await;
+        return of_grant(dir, reader, &h.row_id, holders, name_of, seats).await;
     }
     if family == FAMILY_LIFECYCLE {
         let Some(kind) = dimension

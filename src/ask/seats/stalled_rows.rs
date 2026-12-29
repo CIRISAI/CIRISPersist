@@ -20,9 +20,10 @@
 //! over itself alone, never in a roster of the reading.
 
 use super::{
-    class_of, defects, fam, is_moderation_window, names_of, present_rows_with, prune_stalled,
-    AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled, P_KEY_RECORD,
-    P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
+    class_of, defects, fam, is_election_window, is_list_window, is_moderation_window, names_of,
+    present_rows_with, prune_stalled, AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw,
+    Seats, Seed, Stalled, P_KEY_RECORD, P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
+    P_WINDOW, ROLE_TARGET,
 };
 use crate::federation::edition2::emit::is_of_target_family;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,7 +68,13 @@ impl Reading {
 }
 
 /// The reading's rosters and live seats, over the rows of `set` whose past is
-/// complete (window rows seat nothing and are not presented here).
+/// complete. Of the window rows, those of a moderation report, of an election
+/// and of a key list are read here; any other seats nothing.
+///
+/// v63.9.0 -- a landing takes a key off its list or puts one on, and it is the
+/// head of every change made after it. Read without the list's windows, each of
+/// those changes had no head here, was taken for a row that cannot be
+/// presented, and stayed a row of no kind in the reading itself.
 pub(super) fn reading(
     set: &RowSet,
     seed: &Seed,
@@ -78,7 +85,12 @@ pub(super) fn reading(
     let complete: BTreeMap<RowId, PRow> = probe
         .rows
         .iter()
-        .filter(|(_, r)| !fam(r, P_WINDOW) || is_moderation_window(&probe.rows, r))
+        .filter(|(_, r)| {
+            !fam(r, P_WINDOW)
+                || is_moderation_window(&probe.rows, r)
+                || is_election_window(&probe.rows, r)
+                || is_list_window(&probe.rows, r)
+        })
         .map(|(i, r)| (*i, r.clone()))
         .collect();
     let defs = defects(&complete, law);

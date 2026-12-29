@@ -5,6 +5,8 @@
 use super::kind::{dimension, registry_pattern};
 use super::seat::{group_id_bytes, SeatFacts};
 use super::{k5, Id, Key, PRow};
+use crate::federation::edition2::names::Name;
+use crate::federation::edition2::room_content::is_content_family;
 use ciris_verify_core::cde::Value;
 use k5::contact_end::ContactRow;
 use k5::refused_peer::{RefusedPeerRow, RowKinds, ADMISSION, REFUSED_PEER};
@@ -28,6 +30,11 @@ pub struct RefusedFacts {
     /// The room the row is in, as its founding row; where that is not held,
     /// the bytes of the group id, a row nobody holds: the reading waits on it.
     room: Option<Obj<Id, Key>>,
+    /// Whether the row is a room's content: a message, a post, a file.
+    content: bool,
+    /// What the row names as its series alone (`refs.prev`, `refs.further_prev`;
+    /// CC 3.1.3.2): its author's rows before it, which content does not wait for.
+    series: Vec<Id>,
 }
 
 /// [`RefusedFacts`] of `row`, whose seat facts are `seat`. `founding` gives a
@@ -83,6 +90,10 @@ pub(super) fn facts(
         Some(Obj::Row(g)) => Some(Obj::Row(founding(g).unwrap_or(*g))),
         _ => None,
     };
+    let is_series = |n: &Name| matches!(n.role.as_str(), "prev" | "further_prev");
+    let (series, others): (Vec<&Name>, Vec<&Name>) = row.refs.iter().partition(|n| is_series(n));
+    let mut series: Vec<Id> = series.iter().map(|n| n.row).collect();
+    series.retain(|id| others.iter().all(|n| n.row != *id));
     RefusedFacts {
         room,
         for_key: text("for_key_id"),
@@ -90,6 +101,8 @@ pub(super) fn facts(
         peers,
         commits,
         roster,
+        content: is_content_family(&row.family, dimension(p)),
+        series,
     }
 }
 
@@ -129,6 +142,12 @@ impl RefusedPeerRow for PRow {
     }
     fn row_room(&self) -> Option<Obj<Id, Key>> {
         self.seat.refused.room.clone()
+    }
+    fn is_content(&self) -> bool {
+        self.seat.refused.content
+    }
+    fn prev_names(&self) -> &[Id] {
+        &self.seat.refused.series
     }
     fn roster_name(&self) -> Option<Obj<Id, Key>> {
         self.seat.refused.roster.clone()

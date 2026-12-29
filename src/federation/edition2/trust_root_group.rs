@@ -26,8 +26,6 @@
 //! A version no held statement maps to (an earlier-form record) answers
 //! `None`, and the door keeps its earlier reading.
 
-use std::collections::BTreeSet;
-
 use ciris_verify_core::namespace_match;
 
 use super::genesis::genesis_in_force;
@@ -35,8 +33,7 @@ use super::group::GROUP_ROSTER_PREFIX;
 use super::liveness::statement_parts;
 use crate::federation::{Error, FederationDirectory};
 
-/// Is `key_id` (an identity-ref) a holder of the genesis bundle in force,
-/// seated alike by every tip?
+/// Is `key_id` (an identity-ref) a holder of the genesis bundle in force?
 ///
 /// # Errors
 /// Directory read failures.
@@ -89,10 +86,8 @@ pub fn voices_before_successor<V>(
 /// is not a Valid placement of the lineage this node holds (not held, or
 /// held and not Valid).
 ///
-/// Every reader of "who holds the root" goes through this function: a row
-/// counted over the bundle it NAMES ([`holders_count_at`],
-/// `admission::root_grant_voice_parties`) reads it directly; "the holders in
-/// force" ([`holders_in_force`]) reads it once per tip.
+/// What a row counted over the bundle it NAMES is read against. The holders in
+/// force are [`holders_in_force`].
 #[must_use]
 pub fn bundle_holders(
     state: &super::genesis::GenesisInForce,
@@ -105,42 +100,22 @@ pub fn bundle_holders(
         .map(|p| p.holders.iter().map(|h| h.identity_ref.clone()).collect())
 }
 
-/// v62.0.0 (KR-fix2 rev 5) — **the holders in force**: [`bundle_holders`] of
-/// each tip of the held lineage, keeping the holders COMMON to every tip.
-/// With one head that is the head's holders; with no bundle held, empty.
-///
-/// On a fork of successors this is the reading the halt path already uses
-/// (`GenesisInForce::holders`, `GenesisInForce::halt_roster`): a holder
-/// counts while EVERY tip seats it, under the same key. A holder two tips
-/// seat under different keys is not common (the retain below), so this is
-/// never wider than the halt path's roster.
+/// v62.0.0 (KR-fix2 rev 5) — **the holders in force**, as identity-refs: what
+/// the kernel says of the held lineage ([`super::genesis::TipsInCommon`]). With
+/// one head that is the head's holders; at several, those their fold gives (CC
+/// 2.6.1.11); with no bundle held, none.
 ///
 /// It sits beside the fork rule of a row that NAMES a bundle (ruled,
 /// Constitution, CC rc22 7b4a55e: the EARLIEST successor's instant is the
 /// cutoff, [`voices_before_successor`]) without meeting it: a row that names
 /// a bundle is counted over [`bundle_holders`] of THAT bundle, whatever the
 /// tips are, and the fork only decides which of its voices are in time; a
-/// reader with no named bundle (a halt, the birth's count, standing) has only
-/// "in force" to read, and on a fork that is what every tip agrees on.
+/// reader with no named bundle (the birth's count, standing) has only "in
+/// force" to read.
 #[must_use]
 pub fn holders_in_force(state: &super::genesis::GenesisInForce) -> Vec<String> {
-    let mut tips = state.tips().into_iter();
-    let Some(first) = tips.next() else {
-        return Vec::new();
-    };
-    let mut common = bundle_holders(state, &first.object_id).unwrap_or_default();
-    for tip in tips {
-        let theirs = bundle_holders(state, &tip.object_id).unwrap_or_default();
-        common.retain(|h| theirs.contains(h));
-    }
-    // "Under the same key" (the halt path's `TipsInCommon.holders`).
-    let same_key: BTreeSet<&str> = state
-        .holders()
-        .iter()
-        .map(|h| h.identity_ref.as_str())
-        .collect();
-    common.retain(|h| same_key.contains(h.as_str()));
-    common
+    let holders = state.holders().iter();
+    holders.map(|h| h.identity_ref.clone()).collect()
 }
 
 /// A held statement's `iss`.

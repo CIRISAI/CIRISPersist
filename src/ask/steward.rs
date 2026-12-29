@@ -509,11 +509,14 @@ where
 /// [`crate::ask::takedown::finalize`], which calls this): a reversed purge
 /// deletes nothing (`voided`); otherwise every tombstoned record goes: a
 /// row is dropped whole and its kept set stays beside the tombstone (the
-/// stub, CC 2.7.10), its disclosures cut first; bytes are deleted; a
-/// trace's rows are erased. The tombstones outlive the records.
+/// stub, CC 2.7.10), its content on the bytes plane destroyed first
+/// ([`takedown::cut_content`]: less what a row outside the selection has too);
+/// bytes the selection names are deleted, whatever names them; a trace's rows are
+/// erased. The tombstones outlive the records.
 ///
 /// # Errors
 /// Directory and byte-store writes.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn finalize_settled<D>(
     dir: &D,
     notice: &RowId,
@@ -521,7 +524,7 @@ pub(crate) async fn finalize_settled<D>(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<TakedownFinalized, Error>
 where
-    D: FederationDirectory + BlobStorage + ?Sized,
+    D: crate::federation::blob_admit::BlobFloorStore,
 {
     let notice_id = hex_id(notice);
     match reversal(dir, notice).await? {
@@ -547,7 +550,26 @@ where
     let blob_err = |e: crate::federation::BlobError| {
         Error::Backend(format!("steward purge: bytes plane: {e}"))
     };
-    for t in dir.purge_tombstones_of(&notice_id).await? {
+    let marks = dir.purge_tombstones_of(&notice_id).await?;
+    let going: std::collections::BTreeSet<RowId> = marks
+        .iter()
+        .filter(|t| t.plane == PurgePlane::Attestation)
+        .filter_map(|t| {
+            let mut id = [0u8; 32];
+            hex::decode_to_slice(&t.record_ref, &mut id).ok()?;
+            Some(RowId(id))
+        })
+        .collect();
+    let node = dir
+        .purge_execution(&notice_id)
+        .await?
+        .map(|e| e.executed_by)
+        .unwrap_or_default();
+    let by = crate::ask::blobs::Cutting {
+        node: &node,
+        going: &going,
+    };
+    for t in marks {
         match t.plane {
             PurgePlane::Blob => {
                 let mut sha = [0u8; 32];
@@ -566,7 +588,9 @@ where
                     continue;
                 }
                 let row = RowId(id);
-                out.disclosures_cut += takedown::cut_row_disclosures(dir, &row).await?;
+                if let Loaded::Row(r) = rows::load_row(dir, &row).await.map_err(rows_err)? {
+                    takedown::cut_content(dir, &r, &by, &mut out).await?;
+                }
                 out.rows_dropped += u64::from(
                     takedown::stub_and_drop_row(
                         dir,
