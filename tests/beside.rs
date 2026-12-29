@@ -33,6 +33,9 @@
 
 #[path = "beside/bytes.rs"]
 mod bytes;
+#[cfg(feature = "ceg")]
+#[path = "beside/loss.rs"]
+mod loss;
 #[path = "beside/pair.rs"]
 mod pair;
 #[path = "beside/planted.rs"]
@@ -510,6 +513,49 @@ fn the_list_of_changes_reaches_as_far() {
             );
             assert_eq!(reach[0], reach[1]);
         });
+    });
+}
+
+// ------------------------------------------------------------- lost facts
+
+/// Side B loses facts at the end of each world; then every read is asked. An
+/// answer that is not SQLite's must have been told
+/// (`beside/loss.rs`). `BESIDE_WORLD` steps for each of `BESIDE_WORLDS` worlds.
+#[cfg(feature = "ceg")]
+#[test]
+#[ignore = "the store does not go on after a loss yet"]
+fn no_answer_is_wrong_in_silence_after_a_loss() {
+    deep(|| {
+        let first = number("BESIDE_SEED", 1);
+        let (mut told, mut silent) = (loss::Told::new(), Vec::new());
+        for seed in first..first + number("BESIDE_WORLDS", 4) {
+            let s = Setup {
+                seed,
+                steps: number("BESIDE_WORLD", 400),
+                b: address("BESIDE_B", "ceg://{}/store"),
+                ..setup()
+            };
+            let (_, end) = run::run_then(&s, |pair, seen| loss::lose_and_ask(pair, seen, seed));
+            match end {
+                Err(e) => panic!("before the loss: {}", report(&s, &e.0, &e.1)),
+                Ok(None) => println!("seed {seed}: ended early"),
+                Ok(Some(Err(why))) => silent.push(format!("seed {seed}: {why}")),
+                Ok(Some(Ok(o))) => {
+                    println!("seed {seed}: {} unequal and not told", o.silent.len());
+                    silent.extend(o.silent.iter().map(|t| format!("seed {seed}: {t}")));
+                    for (name, n) in o.told {
+                        let e = told.entry(name).or_default();
+                        *e = (e.0 + n.0, e.1 + n.1, e.2 + n.2, e.3 + n.3);
+                    }
+                }
+            }
+        }
+        println!("| read | asked | SQLite's answer | another, told | another, NOT told |");
+        println!("|---|---|---|---|---|");
+        for (name, (n, same, said, not)) in told {
+            println!("| {name} | {n} | {same} | {said} | {not} |");
+        }
+        assert!(silent.is_empty(), "{}", silent.join("\n\n"));
     });
 }
 

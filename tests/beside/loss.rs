@@ -1,0 +1,87 @@
+//! What the new store does after it lost facts, beside a store that lost none.
+//!
+//! The facts of a store in a folder are in `own-*`, its statements in `log-*`,
+//! and `index` is a cache. A few bytes in the middle of the facts are spoilt and
+//! the index is gone: the store cannot know any more which facts it had. It has
+//! to say so ([`ciris_persist::Engine::store_news`]) with every answer that may
+//! be wrong for it.
+
+use super::pair::Pair;
+use super::reads::Ans;
+use super::rng::Rng;
+use super::rules::{compare, Verdict};
+use super::seen::Seen;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Spoil the facts of the store at `url` in some places.
+fn spoil(url: &str, rng: &mut Rng) {
+    let folder = Path::new(url.strip_prefix("ceg://").expect("a store in a folder"));
+    let mut facts: Vec<_> = std::fs::read_dir(folder)
+        .expect("the store's folder")
+        .map(|f| f.expect("a file").path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with("own-0")
+        })
+        .collect();
+    facts.sort();
+    let file = &facts[0];
+    let mut bytes = std::fs::read(file).expect("the facts");
+    // The file is longer than what is in it; the end is not touched, for damage
+    // there reads as a write that was cut.
+    let used = bytes
+        .iter()
+        .rposition(|b| *b != 0)
+        .expect("facts are there");
+    for _ in 0..1 + rng.below(3) {
+        let at = used / 10 + rng.usize(used * 7 / 10);
+        for b in &mut bytes[at..at + 40] {
+            *b ^= 0xA7;
+        }
+    }
+    std::fs::write(file, bytes).expect("the facts are written");
+    std::fs::remove_file(folder.join("index")).expect("the index goes");
+}
+
+/// By read: asked; the same as SQLite's; another one and told; another one and
+/// NOT told.
+pub type Told = BTreeMap<&'static str, (u64, u64, u64, u64)>;
+
+pub struct Outcome {
+    pub told: Told,
+    /// The first unequal answers that were not told.
+    pub silent: Vec<String>,
+}
+
+/// Lose facts on side B and ask everything. An error if the store does not open.
+pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, String> {
+    let mut rng = Rng::new(seed);
+    pair.kill_and(|url| spoil(url, &mut rng))?;
+    let mut out = Outcome {
+        told: Told::new(),
+        silent: Vec::new(),
+    };
+    for q in seen.everything() {
+        let (a, b, moved) = pair.ask_with_news(&q);
+        let e = out.told.entry(q.name).or_default();
+        e.0 += 1;
+        // An answer that names the loss or the damage tells it too.
+        let names = ["records lost", "a damaged record in"];
+        let told = moved || matches!(&b, Ans::Text(s) if names.iter().any(|n| s.contains(n)));
+        match (compare(Some(&q), &a, &b), told) {
+            (Verdict::Same | Verdict::Allowed(_), _) => e.1 += 1,
+            (Verdict::Differ, true) => e.2 += 1,
+            (Verdict::Differ, false) => {
+                e.3 += 1;
+                // One for each read.
+                if e.3 == 1 {
+                    let (a, b) = Ans::show(&a, &b);
+                    out.silent
+                        .push(format!("{}\n  A {a}\n  B {b}", q.to_json()));
+                }
+            }
+        }
+    }
+    Ok(out)
+}

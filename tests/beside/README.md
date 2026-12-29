@@ -42,7 +42,11 @@ Commits, Welcomes), whose secrets are random bytes.
 Files over 16 KiB keep their bytes apart: one blob, or chunks with a manifest and a signed head. The bytes come
 whole or in steps, some with a fault (a wrong byte, too long, too short, a wrong length or address), some
 are given up. They come again after a withdrawal, a takedown or a purge that names them. Nodes and people
-sign receipts of custody. In one world of 16 the clock stands most of the time. One statement in ten is kept
+sign receipts of custody. In one world of 16 the clock stands most of the time.
+
+In every second world the test's genesis stands. There two holders let a pipeline attest; it states builds and
+file trees, whose manifests come through the engine's doors, and the cache of trees is made smaller. Holders invoke
+the accord (a drill, a notice, a halt), confirm a halt and end it. One statement in ten is kept
 back, so a row that names it comes first. A step is given to both stores at the same instant, through one of three doors:
 `ask::admit::admit`, `ingest::put_statement`, `Engine::put_edition2_statement`. The steps about bytes go
 through the engine's doors (`put_file_bytes`, `put_file_manifest`, `put_file_chunk`, `begin_blob`, and the two cuts). Now and then a store is
@@ -72,6 +76,8 @@ Not compared as values, by right (`reads::HIDDEN`):
    envelope is of, and that the digest is the one its tombstones give.
 3. When a blob was first held: SQLite asks the system's clock, the new store the host's. Compared: whether there
    is such a time.
+4. The order of a graph node's edges of one instant: SQLite leaves it open. Compared: the edges, and the order of the
+   instants.
 
 Allowed, and counted (`rules::compare`): after an open the new store cannot say what changed before it, where
 SQLite gives the rows. The other way round is a failure, and so is "cannot say" within one open where the
@@ -100,14 +106,22 @@ does not exist is an error, and every run prints what was left out and how often
 
 ## What the test does not reach
 
-- The accord and its halt, traces, builds and file trees (so nothing of the tree cache), the agent's notes and graph.
-- Bytes and keys no door of a node reaches here: streams that are written live, the content master, blobs kept
-  elsewhere, forwarded grants.
+- Traces; streams that are written live; the content master; blobs kept elsewhere; an agent's records (they are sealed
+  under random keys, so two stores have different rows from there on). The graph is compared where the device is no
+  agent, and only in a build with the feature `cirisgraph`.
 - MLS messages: no tree is read. The test says of every Commit that it gives the group the keys the room is
   wrapped for now.
 - `fold_held_page` was empty in every run on SQLite, so the read `held_rows` compared two empty lists.
 - A power cut. A kill of the process leaves what the system has already taken.
 - The engine's own doors hold their backend themselves, so a planted difference does not touch them.
+
+## After a loss of facts
+
+`no_answer_is_wrong_in_silence_after_a_loss` (feature `ceg`, ignored) is a group of worlds of its own. At a world's end
+side B is killed, some bytes in the middle of its facts are spoilt, its index is gone, and it is opened again. SQLite
+loses nothing. Then every read is asked once. An answer that is not SQLite's must have been told: the store's news
+(`Engine::store_news`) moved with it, or the answer itself names the loss or the damage. Otherwise the test fails, and
+prints one example for each read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400). It does not pass yet.
 
 ## The planted differences
 
@@ -230,6 +244,19 @@ that the run makes the read, and that it then has something to say.
 | `answer:stored_range` | 645 | stored_range | not run |
 | `answer:stream_chunks` | 32 | stream_chunks | not run |
 | `answer:stream_head` | 316 | stream_head | not run |
+| `lose:BuildBytes` (side B: the new store) | 124 | blob_provenance | not run |
+| `lose:TreeBytes` (side B: the new store) | 52 | blob_provenance | not run |
+| `answer:mls_welcome_counts` (side B: the new store) | 2,121 | mls_welcome_counts | not run |
+| `answer:halt_in_force` (side B: the new store) | 314 | halt_in_force | not run |
+| `answer:halt_latch` (side B: the new store) | 314 | halt_latch | not run |
+| `answer:accord_history` (side B: the new store) | 113 | accord_history | not run |
+| `answer:build_standing` (side B: the new store) | 124 | build_standing | not run |
+| `answer:builds_of` (side B: the new store) | 124 | builds_of | not run |
+| `answer:tree_standing` (side B: the new store) | 52 | tree_standing | not run |
+| `answer:trees_of` (side B: the new store) | 196 | trees_of | not run |
+| `answer:tree_cache_bytes` (side B: the new store) | 52 | tree_cache_bytes | not run |
+| `answer:graph_node` (side B: the new store) | 143 | graph_node | not run |
+| `answer:graph_edges` (side B: the new store) | 724 | graph_edges | not run |
 
 `begins-anew` is no fault: it makes side B do after an open what the new store does by right, and
 `a_store_that_begins_anew_at_an_open_is_allowed` asks that the test takes it and counts it.

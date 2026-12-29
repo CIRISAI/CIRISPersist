@@ -124,10 +124,17 @@ fn outcome_of_bytes(a: &Ans) -> String {
 
 /// How a world ends: without a difference, or with the first one and the steps
 /// given until then, for [`shorten`].
-pub type End = Result<(), Box<(Found, Vec<Step>)>>;
+pub type End<T = ()> = Result<T, Box<(Found, Vec<Step>)>>;
 
 /// Run one world.
 pub fn run(s: &Setup) -> (Stats, End) {
+    let (stats, end) = run_then(s, |_, _| ());
+    (stats, end.map(|_| ()))
+}
+
+/// Run one world, and at its end do `then` with the two sides and what was
+/// seen; `None` if the world ended early.
+pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stats, End<Option<T>>) {
     let mut stats = Stats::default();
     let mut world = World::new(s.seed);
     let mut rng = Rng::new(s.seed ^ 0x5EED_0F4E_AD50_0000);
@@ -195,7 +202,7 @@ pub fn run(s: &Setup) -> (Stats, End) {
         }
         if pair.ended {
             stats.fired = pair.fired();
-            return (stats, Ok(()));
+            return (stats, Ok(None));
         }
     }
     // The end: read everything.
@@ -215,7 +222,8 @@ pub fn run(s: &Setup) -> (Stats, End) {
         }
     }
     stats.fired = pair.fired();
-    (stats, Ok(()))
+    let done = then(&mut pair, &seen);
+    (stats, Ok(Some(done)))
 }
 
 /// Take the reads out that this run does not make, and count them.

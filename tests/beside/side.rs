@@ -263,6 +263,18 @@ impl Side {
         }
     }
 
+    /// What the store tells its host of itself, as text; nothing for SQLite.
+    #[cfg(feature = "ceg")]
+    fn news(&self) -> String {
+        let news = self.engine().store_news();
+        news.map(|n| format!("{n:?}")).unwrap_or_default()
+    }
+
+    #[cfg(not(feature = "ceg"))]
+    fn news(&self) -> String {
+        String::new()
+    }
+
     /// What outlives the process of a side: it is the test's, not the store's.
     fn memory(&self) -> Json {
         let t = self.tokens.lock().expect("no panic");
@@ -443,6 +455,9 @@ pub async fn serve(line: &mut TcpStream) {
             let side = side.as_mut().expect("the store is open");
             if v["memory_please"].as_bool() == Some(true) {
                 Ans::Text(side.memory().to_string()).put(Duration::ZERO, &mut out);
+            } else if v["opened"].as_bool() == Some(true) {
+                side.opens += 1;
+                side.tokens.get_mut().expect("no panic").last = None;
             } else if let Some(step) = Step::from_json(&v["step"]) {
                 let t = Instant::now();
                 let a = side.act(&step).await;
@@ -450,6 +465,14 @@ pub async fn serve(line: &mut TcpStream) {
             } else {
                 for q in v["ask"].as_array().expect("reads") {
                     let q = Read::from_json(q).expect("a read");
+                    let news = v["news"].as_bool() == Some(true);
+                    let before = if news {
+                        // What is kept in memory was asked by an earlier read.
+                        forget_kept_for_tests();
+                        side.news()
+                    } else {
+                        String::new()
+                    };
                     let t = Instant::now();
                     let mut a = ask(side, &q, now_ms).await;
                     if side.plant.as_ref().is_some_and(|p| p.spoils(&q, &a)) {
@@ -457,6 +480,15 @@ pub async fn serve(line: &mut TcpStream) {
                         a = Ans::Text("another answer".into());
                     }
                     a.put(t.elapsed(), &mut out);
+                    if news {
+                        let after = side.news();
+                        let moved = if after == before {
+                            String::new()
+                        } else {
+                            after
+                        };
+                        Ans::Text(moved).put(Duration::ZERO, &mut out);
+                    }
                 }
             }
         }

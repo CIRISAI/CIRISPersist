@@ -252,6 +252,48 @@ impl Pair {
         (a, b, differ)
     }
 
+    /// Kill both sides, spoil the files of side B with `spoil`, and open both
+    /// again. An error if B does not open.
+    #[cfg(feature = "ceg")]
+    pub fn kill_and(&mut self, spoil: impl FnOnce(&str)) -> Result<(), String> {
+        let mut spoil = Some(spoil);
+        for (is_b, h) in [(false, &mut self.a), (true, &mut self.b)] {
+            h.tell(&json!({ "memory_please": true, "now_ms": self.now_ms }));
+            let memory = match h.hear(1).pop() {
+                Some((_, Ans::Text(t))) => serde_json::from_str(&t).unwrap_or(Json::Null),
+                _ => Json::Null,
+            };
+            h.proc.kill();
+            if let Some(spoil) = spoil.take_if(|_| is_b) {
+                spoil(&h.url);
+            }
+            h.proc = Proc::start();
+            h.open(self.now_ms, self.genesis, self.tell_keys, &memory);
+            if h.gone {
+                return Err(format!("{} does not open", h.url));
+            }
+        }
+        // A step, so that both count the open.
+        let m = json!({ "opened": true, "now_ms": self.now_ms });
+        self.a.tell(&m);
+        self.b.tell(&m);
+        self.a.hear(0);
+        self.b.hear(0);
+        Ok(())
+    }
+
+    /// Ask both `q`; the answers, and whether B's news of its store moved with
+    /// it.
+    #[cfg(feature = "ceg")]
+    pub fn ask_with_news(&mut self, q: &Read) -> (Ans, Ans, bool) {
+        let m = json!({ "ask": [q.to_json()], "news": true, "now_ms": self.now_ms });
+        self.a.tell(&m);
+        self.b.tell(&m);
+        let (a, b) = (self.a.hear(2), self.b.hear(2));
+        let moved = b[1].1 != Ans::Text(String::new());
+        (a[0].1.clone(), b[0].1.clone(), moved)
+    }
+
     /// Ask both every read; the first one they answer differently.
     pub fn ask(&mut self, q: &[Read], stats: &mut Stats) -> Option<(usize, Ans, Ans)> {
         // Not more at once than a message holds well.
