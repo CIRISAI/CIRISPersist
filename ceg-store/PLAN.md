@@ -3373,6 +3373,17 @@ this record not among them, and with no loss said, it deletes as today. The cost
 state that cannot name its losses, a stranger who quotes a digest holds a deletion up; the words go
 to nobody meanwhile, are listed, and are counted under a name of their own.
 
+**A damaged content master is treated like a lost one** (decided by the lead 2026-12-29, 04:25 UTC;
+the owner's word on new keys is still asked for, and one switch turns both). With the names of lost
+facts taken along, a lost master is now most often a record that is known and reads "damaged", not
+one that is missing; for that case the code gave an error, so the node could seal nothing: no
+private words, no pair, no agent records. That is a node taken down by one bad record, which the
+owner's rule forbids. So: a new master and pair at a place of their own, nothing written over, the
+signal first, the news telling "not found" from "there and cannot be read", the same way back.
+Conditions: the record is read a second time from the file before "damaged" is believed; if an
+older master reads whole again at a later open, the news says so at every open until somebody
+acts; tests through the engine for the master and the pair.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
