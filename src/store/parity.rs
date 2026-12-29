@@ -363,7 +363,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // selections (which decide membership and never refuse) SHARED_SELECTIONS.
     ("set_consent_role_planned", Class::Plan),
     ("list_consent_peers_planned", Class::Plan),
-    ("list_consent_peers_for_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
     ("list_expired_attestation_ids_planned", Class::Plan),
@@ -1784,14 +1783,10 @@ mod tests {
     /// a selection runs NO gate (a selection that starts refusing is a door
     /// in disguise, and belongs in [`SHARED_PLANS`]), and every selection is
     /// named by at least one door (a selection no door runs is dead code).
-    const SHARED_SELECTIONS: [(&str, &str); 7] = [
+    const SHARED_SELECTIONS: [(&str, &str); 6] = [
         (
             "src/federation/consent_admit.rs",
             "list_consent_peers_planned",
-        ),
-        (
-            "src/federation/consent_admit.rs",
-            "list_consent_peers_for_planned",
         ),
         (
             "src/federation/consent_admit.rs",
@@ -1819,7 +1814,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 47] = [
+    const SHARED_DOORS: [(&str, &str, &str); 45] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1980,17 +1975,7 @@ mod tests {
         ),
         (
             "FederationDirectory",
-            "list_consent_peers_for",
-            "list_consent_peers_for_planned",
-        ),
-        (
-            "FederationDirectory",
             "list_live_consent_grants_by",
-            "live_consent_grants_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_live_consent_grants_for",
             "live_consent_grants_planned",
         ),
         (

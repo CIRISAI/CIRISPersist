@@ -1091,7 +1091,7 @@ pub fn validate_subject_key_ids(subject_key_ids: &[String]) -> Result<(), Error>
 /// `window`. Extracted so
 /// [`FederationDirectory::list_consent_revocation_promotion_overdue`] and its
 /// non-emitting twin
-/// [`FederationDirectory::list_consent_revocation_promotion_overdue_readonly`]
+/// `FederationDirectory::list_consent_revocation_promotion_overdue_readonly`
 /// ask the identical question — a read-only variant that re-derived the
 /// predicate would be a second definition of overdue, and this repo has a
 /// recorded defect class for exactly that (one predicate, one impl).
@@ -2536,23 +2536,6 @@ pub trait FederationDirectory: Send + Sync {
             method: "list_consent_peers",
         })
     }
-    /// v44.6.0 (CIRISPersist#857, V147) — the `consent_peer_set_for`
-    /// projection: every `(author_key_id, peer_key_id)` from a LIVE
-    /// `consent:replication:v1` grant whose `payload.for_key_id` names
-    /// `for_key_id`, sorted + deduped. Revocation-folded like
-    /// [`Self::list_consent_peers`]. Whether the author stands behind the
-    /// named machine is the caller's question (`consent_peers_by_principals`
-    /// filters to live stewards). Default `Unsupported`; sqlite/postgres/
-    /// memory override.
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        let _ = for_key_id;
-        Err(Error::Unsupported {
-            method: "list_consent_peers_for",
-        })
-    }
 
     /// v21.2.0 (CIRISPersist#509 FLOOR) — `node_key_id`'s LIVE
     /// `consent:replication:v1` grants it authored about ITSELF
@@ -2572,22 +2555,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = node_key_id;
         Err(Error::Unsupported {
             method: "list_live_consent_grants_by",
-        })
-    }
-    /// v48.0.0 (CIRISPersist#905) — the LIVE `consent:replication:v1` grants
-    /// that name `for_key_id` as the machine they are FOR (the V147
-    /// projection): rows that still have a `consent_peer_set_for` row sourced
-    /// from them. Who authored them is not this read's question —
-    /// [`consent_by_humans::live_egress_grants_by_principals`] keeps only the
-    /// authors bound to the machine. Default `Unsupported`; sqlite / postgres
-    /// / memory override.
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        let _ = for_key_id;
-        Err(Error::Unsupported {
-            method: "list_live_consent_grants_for",
         })
     }
 
@@ -5367,53 +5334,6 @@ pub trait FederationDirectory: Send + Sync {
             overdue.push(overdue_row(rev, now));
         }
         Ok(overdue)
-    }
-
-    /// CIRISServer#356 — **the same question, answered without writing
-    /// anything.**
-    ///
-    /// Byte-for-byte the same `Vec<ConsentPromotionOverdueRow>` that
-    /// [`list_consent_revocation_promotion_overdue`](Self::list_consent_revocation_promotion_overdue)
-    /// returns for the same `(now, sla)`, computed by the same
-    /// [`is_promotion_overdue`] predicate over the same rows — and with the
-    /// `record_hard_case` call removed. Nothing else differs, and the two share
-    /// their predicate rather than copying it so they cannot drift into
-    /// disagreeing about what "overdue" means.
-    ///
-    /// # Why "idempotent" was not good enough
-    ///
-    /// The emitting reader is idempotent, which means *no duplicate rows*. It
-    /// does not mean *no writes*: every call re-executes `record_hard_case` for
-    /// every currently-overdue row, so an operator dashboard polling the
-    /// condition every few seconds drives a write to the audit plane on every
-    /// refresh — forever, at whatever rate someone left the page open at. The
-    /// row count stays flat and the write volume does not, and a substrate that
-    /// makes *looking* a mutation has made observation expensive in exactly the
-    /// place #356 wants it cheap.
-    ///
-    /// So: **poll this one.** Use the emitting sibling (or
-    /// [`run_consent_sla_watch`](Self::run_consent_sla_watch)) when the point
-    /// is to put the breach on the record — a scheduled watcher tick, an
-    /// operator acknowledging the condition. Reading and attesting are two
-    /// different acts and they now have two different methods.
-    ///
-    /// Backend-agnostic default over
-    /// [`list_consent_revocations`](Self::list_consent_revocations); mutates
-    /// nothing on any backend.
-    async fn list_consent_revocation_promotion_overdue_readonly(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        sla: std::time::Duration,
-    ) -> Result<Vec<hard_case::ConsentPromotionOverdueRow>, Error> {
-        let window =
-            chrono::Duration::from_std(sla).unwrap_or_else(|_| chrono::Duration::hours(24));
-        Ok(self
-            .list_consent_revocations(None)
-            .await?
-            .iter()
-            .filter(|rev| is_promotion_overdue(rev, now, window))
-            .map(|rev| overdue_row(rev, now))
-            .collect())
     }
 
     // ─── v10.0.0 — fountain holdings/eviction surface (CIRISPersist#270) ──

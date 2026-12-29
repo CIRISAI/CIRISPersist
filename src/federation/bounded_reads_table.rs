@@ -90,16 +90,8 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the V109 projection: one node's LIVE replication peers, revocations folded, deduped"),
     ),
     (
-        "list_consent_peers_for",
-        Bound::Schema("the V147 projection: LIVE (author, peer) pairs for one machine, deduped"),
-    ),
-    (
         "list_consent_revocation_promotion_overdue",
         Bound::Open("every unpromoted local-tier revocation past the SLA; promotion drains it, nothing caps it"),
-    ),
-    (
-        "list_consent_revocation_promotion_overdue_readonly",
-        Bound::Open("the same set as list_consent_revocation_promotion_overdue, read only"),
     ),
     (
         "list_consent_revocations",
@@ -218,10 +210,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_live_consent_grants_by",
         Bound::Schema("one node's LIVE replication grants about itself (rows with a V109 projection row)"),
-    ),
-    (
-        "list_live_consent_grants_for",
-        Bound::Schema("the LIVE replication grants FOR one machine (rows with a V147 projection row)"),
     ),
     ("list_local_tier_attestations", Bound::Paged),
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of

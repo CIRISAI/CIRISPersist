@@ -2583,10 +2583,6 @@ impl crate::federation::consent_admit::ConsentStore for PostgresBackend {
                 "SELECT node_key_id AS author_key_id, peer_key_id FROM cirislens.consent_peer_set \
                  WHERE node_key_id = $1"
             }
-            ConsentRead::For(_) => {
-                "SELECT author_key_id, peer_key_id FROM cirislens.consent_peer_set_for \
-                 WHERE for_key_id = $1"
-            }
         };
         let client = self
             .get_client()
@@ -2617,12 +2613,6 @@ impl crate::federation::consent_admit::ConsentStore for PostgresBackend {
                  WHERE fa.attesting_key_id = $1 \
                    AND EXISTS (SELECT 1 FROM cirislens.consent_peer_set cps \
                                WHERE cps.source_attestation_id = fa.attestation_id::text)"
-            ),
-            ConsentRead::For(_) => format!(
-                "SELECT {PG_ATTESTATION_COLUMNS} FROM cirislens.federation_attestations fa \
-                 WHERE EXISTS (SELECT 1 FROM cirislens.consent_peer_set_for cps \
-                               WHERE cps.source_attestation_id = fa.attestation_id::text \
-                                 AND cps.for_key_id = $1)"
             ),
         };
         let client = self
@@ -9118,23 +9108,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             })
     }
 
-    /// v21.0.0 (CIRISPersist#502 E7) — the revocation-folded
-    /// `consent_peer_set` read: `node_key_id`'s live peers, sorted +
-    /// deduped. The fold already happened at write time (see
-    /// `pg_project_consent_peer_set`), so this is a plain SELECT.
-    /// v44.6.0 (CIRISPersist#857, V147) — the `consent_peer_set_for`
-    /// projection read. Structural mirror of the sqlite impl.
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — one fold over the typed read.
-        let pairs =
-            crate::federation::consent_admit::list_consent_peers_for_planned(self, for_key_id)
-                .await?;
-        Ok(pairs)
-    }
-
     async fn list_consent_peers(
         &self,
         node_key_id: &str,
@@ -9159,21 +9132,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         let rows = crate::federation::consent_admit::live_consent_grants_planned(
             self,
             crate::federation::consent_admit::ConsentRead::Node(node_key_id),
-        )
-        .await?;
-        Ok(rows)
-    }
-
-    // v48.0.0 (CIRISPersist#905) — the V147 projection's live sources for this
-    // machine; the mirror of `list_live_consent_grants_by` keyed by `for_key_id`.
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — one fold over the typed read.
-        let rows = crate::federation::consent_admit::live_consent_grants_planned(
-            self,
-            crate::federation::consent_admit::ConsentRead::For(for_key_id),
         )
         .await?;
         Ok(rows)

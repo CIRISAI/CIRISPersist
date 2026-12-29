@@ -329,7 +329,7 @@ pub struct ConsentSlaSignal {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sample_attestation_ids: Vec<String>,
     /// Always `true`. This fold uses
-    /// [`list_consent_revocation_promotion_overdue_readonly`](FederationDirectory::list_consent_revocation_promotion_overdue_readonly)
+    /// `list_consent_revocation_promotion_overdue_readonly`
     /// and therefore writes NOTHING — a dashboard may poll a
     /// [`NodeState`] at any rate without driving `hard_case` writes. The
     /// emitting sibling exists for the watcher tick that is supposed to put the
@@ -488,7 +488,7 @@ impl NodeStateOptions<'_> {
 
 /// CIRISServer#356 — **the read-time answer.** Persist mutates nothing here,
 /// on any arm, including the consent-SLA one (that is the whole reason
-/// [`FederationDirectory::list_consent_revocation_promotion_overdue_readonly`]
+/// `FederationDirectory::list_consent_revocation_promotion_overdue_readonly`
 /// exists).
 ///
 /// Every leg degrades to [`StateBand::Unknown`] independently: an unreadable

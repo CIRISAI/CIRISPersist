@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 180 delegations, generated. Every one: fault first, then delegate.
+// 178 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -883,15 +883,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_consent_peers(node_key_id).await
     }
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        if let Some(e) = self.faulted("list_consent_peers_for") {
-            return Err(e);
-        }
-        self.inner.list_consent_peers_for(for_key_id).await
-    }
     async fn list_consent_revocations(
         &self,
         since: Option<chrono::DateTime<chrono::Utc>>,
@@ -1110,15 +1101,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_live_consent_grants_by(node_key_id).await
-    }
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        if let Some(e) = self.faulted("list_live_consent_grants_for") {
-            return Err(e);
-        }
-        self.inner.list_live_consent_grants_for(for_key_id).await
     }
     async fn list_local_tier_attestations(
         &self,

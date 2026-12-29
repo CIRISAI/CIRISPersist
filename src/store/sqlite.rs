@@ -4705,25 +4705,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    /// v21.0.0 (CIRISPersist#502 E7) — the revocation-folded
-    /// `consent_peer_set` read: `node_key_id`'s live peers, sorted +
-    /// deduped. The fold already happened at write time (see
-    /// `sqlite_project_consent_peer_set`), so this is a plain SELECT.
-    /// v44.6.0 (CIRISPersist#857, V147) — the `consent_peer_set_for`
-    /// projection read: every `(author, peer)` from a live grant whose
-    /// `payload.for_key_id` names `for_key_id`. Folded at write time like
-    /// `consent_peer_set`; a plain SELECT.
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — one fold over the typed read.
-        let pairs =
-            crate::federation::consent_admit::list_consent_peers_for_planned(self, for_key_id)
-                .await?;
-        Ok(pairs)
-    }
-
     async fn list_consent_peers(
         &self,
         node_key_id: &str,
@@ -4749,21 +4730,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let rows = crate::federation::consent_admit::live_consent_grants_planned(
             self,
             crate::federation::consent_admit::ConsentRead::Node(node_key_id),
-        )
-        .await?;
-        Ok(rows)
-    }
-
-    // v48.0.0 (CIRISPersist#905) — the V147 projection's live sources for this
-    // machine; the mirror of `list_live_consent_grants_by` keyed by `for_key_id`.
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — one fold over the typed read.
-        let rows = crate::federation::consent_admit::live_consent_grants_planned(
-            self,
-            crate::federation::consent_admit::ConsentRead::For(for_key_id),
         )
         .await?;
         Ok(rows)
@@ -23200,9 +23166,6 @@ impl crate::federation::consent_admit::ConsentStore for SqliteBackend {
             ConsentRead::Node(_) => {
                 "SELECT node_key_id, peer_key_id FROM consent_peer_set WHERE node_key_id = ?1"
             }
-            ConsentRead::For(_) => {
-                "SELECT author_key_id, peer_key_id FROM consent_peer_set_for WHERE for_key_id = ?1"
-            }
         };
         let key = read.key().to_owned();
         self.read(
@@ -23233,13 +23196,6 @@ impl crate::federation::consent_admit::ConsentStore for SqliteBackend {
                    AND EXISTS (SELECT 1 FROM consent_peer_set \
                                WHERE source_attestation_id = \
                                      federation_attestations.attestation_id)"
-            ),
-            ConsentRead::For(_) => format!(
-                "SELECT {SQLITE_ATTESTATION_COLUMNS} FROM federation_attestations \
-                 WHERE EXISTS (SELECT 1 FROM consent_peer_set_for \
-                               WHERE source_attestation_id = \
-                                     federation_attestations.attestation_id \
-                                 AND for_key_id = ?1)"
             ),
         };
         let key = read.key().to_owned();
