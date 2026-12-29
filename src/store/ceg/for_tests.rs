@@ -420,6 +420,11 @@ impl ForTests<'_> {
         self.0.absence().sure()
     }
 
+    /// From now on one more loss of facts is counted, as when the index breaks while the store runs. None is lost by this.
+    pub fn count_one_more_loss(&self) {
+        self.0.absence().count_one_more_loss();
+    }
+
     /// How many answers of this read may have been wrong since the open.
     pub fn may_have_lacked(&self, read: &str) -> u64 {
         self.0.absence().given(read)

@@ -1,6 +1,6 @@
-//! When a store first finds that it lost facts, it notes how many statements there were then (CIRISPersist#1389,
-//! `design/ceg-store/step2/ERASE.md`, section 8). The note is written once. The power goes behind every operation of the
-//! open that writes it.
+//! When a store finds that it lost facts, it notes how many statements there were then (CIRISPersist#1389,
+//! `design/ceg-store/step2/ERASE.md`, section 8). The note is written once for a loss, and again when more was lost. The power
+//! goes behind every operation of the open that writes it.
 #![cfg(feature = "ceg-under-test")]
 
 #[path = "common/door_cuts.rs"]
@@ -19,13 +19,24 @@ use std::sync::Arc;
 const ME: &str = "urn:ietf:params:oauth:ckt:sha-256:me";
 
 async fn put(ceg: &CegBackend, n: u64) -> RowId {
+    put_naming(ceg, n, None).await
+}
+
+/// A row, or the withdrawal of one.
+async fn put_naming(ceg: &CegBackend, n: u64, withdraws: Option<RowId>) -> RowId {
     let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[2; 32], &[3; 32]);
     let text = |s: &str| Value::Text(s.to_owned());
-    let payload = Value::Map(vec![
+    let mut payload = vec![
         (text("asserted_at"), Value::Uint(1_000 + n)),
         (text("author"), text(ME)),
-    ]);
-    let bytes = sign_row_statement(&key, ME, ME, "scores", "chat:general", &payload, vec![]);
+    ];
+    if let Some(row) = withdraws {
+        let target = ciris_verify_core::edition2::row_ref(&row.0);
+        payload.push((text("refs"), Value::Map(vec![(text("target"), target)])));
+    }
+    let typ = withdraws.map_or("scores", |_| "withdraws");
+    let payload = Value::Map(payload);
+    let bytes = sign_row_statement(&key, ME, ME, typ, "chat:general", &payload, vec![]);
     let bytes = bytes.expect("signed");
     let row = decode_statement(&bytes).expect("decode");
     ceg.put_edition2_statement(&row).await.expect("put");
@@ -36,7 +47,10 @@ async fn put(ceg: &CegBackend, n: u64) -> RowId {
 async fn note(ceg: &CegBackend) -> Option<u64> {
     let said = ceg.for_tests().fact("PURGE_NOTICES", b"lost").await;
     let said = said.expect("read")?;
-    Some(u64::from_be_bytes(said.try_into().expect("eight bytes")))
+    assert_eq!(said.len(), 16, "the statement and the number of losses");
+    Some(u64::from_be_bytes(
+        said[..8].try_into().expect("eight bytes"),
+    ))
 }
 
 async fn open(files: &SimFiles) -> CegBackend {
@@ -57,19 +71,21 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
     disk.0.insert("facts-lost".into(), Arc::new(vec![]));
 
     let files = SimFiles::from_disk(disk, true).deletes_are_safe();
+    // it goes to the disk at the end at the latest
+    drop(open(&files).await);
+    let operations = files.record().len();
     let ceg = open(&files).await;
     let newest = note(&ceg).await.expect("noted");
     let numbers = ceg.everything().expect("a look");
     let numbers = numbers.iter().filter(|l| l.starts_with("statement "));
     let numbers = numbers.map(|l| l.split(' ').nth(2).unwrap().parse::<u64>().unwrap());
     assert_eq!(numbers.max(), Some(newest));
-    // as many as the open made
-    let operations = files.record().len();
     drop(ceg);
     let mut cuts = 0;
     for state in states(&files, 0..=operations).await {
         cuts += state.disks;
         let files = SimFiles::from_disk(state.disk, false);
+        drop(open(&files).await);
         let ceg = open(&files).await;
         assert_eq!(note(&ceg).await, Some(newest), "first at {}", state.first);
         put(&ceg, 9).await;
@@ -78,4 +94,82 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
         assert_eq!(note(&ceg).await, Some(newest), "a later open leaves it");
     }
     assert!(cuts > 12, "{cuts} disks");
+}
+
+/// A second loss moves the note, and an open that finds no more loss leaves it.
+#[tokio::test]
+async fn a_second_loss_moves_the_note() {
+    use ciris_persist::store::ceg::for_tests::lose_fact;
+    let home = tempfile::tempdir().expect("tempdir");
+    let folder = home.path().join("store");
+    let mut notes = Vec::new();
+    for round in 0..3u8 {
+        let key = [round + 1; 32];
+        let ceg = CegBackend::open(&folder).await.expect("open");
+        put(&ceg, u64::from(round)).await;
+        let fact = ceg.for_tests().put_fact("ROW_STUBS", &key, b"x").await;
+        fact.expect("a fact to lose");
+        drop(ceg);
+        assert_eq!(lose_fact(&folder, &key).expect("lost"), 1);
+        for _ in 0..2 {
+            // the first writes it at its end
+            drop(CegBackend::open(&folder).await.expect("open"));
+            let ceg = CegBackend::open(&folder).await.expect("open");
+            assert!(!ceg.for_tests().absence_is_sure());
+            notes.push(note(&ceg).await.expect("noted"));
+            put(&ceg, 100 * u64::from(round) + notes.len() as u64).await;
+        }
+    }
+    println!("{notes:?}");
+    let [a, again_a, b, again_b, c, again_c] = notes[..] else {
+        panic!("{notes:?}")
+    };
+    assert_eq!((a, b, c), (again_a, again_b, again_c), "{notes:?}");
+    assert!(a < b && b < c, "{notes:?}");
+}
+
+/// The rows that wait for a word. No keys are told here, so every row is taken for this device's.
+async fn waiting(ceg: &CegBackend) -> Vec<RowId> {
+    let all = ceg.words_to_ask().await.expect("the list");
+    let mut rows: Vec<_> = all.iter().map(|w| RowId(w.row)).collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// Of a withdrawal that came after the loss no word can be lost, unless more was lost since. A node that finds the loss with a full
+/// disk starts, and what may be lost waits there as anywhere.
+#[tokio::test]
+async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
+    let files = SimFiles::new().deletes_are_safe();
+    let ceg = open(&files).await;
+    let old = put(&ceg, 1).await;
+    put_naming(&ceg, 2, Some(old)).await;
+    assert!(waiting(&ceg).await.is_empty(), "nothing is lost");
+    drop(ceg);
+    let mut disk = files.disk();
+    // as a loss is written down on a full disk: that there is one, and not where
+    disk.0.insert("facts-lost".into(), Arc::new(vec![]));
+
+    for (full, more) in [(false, false), (true, false), (false, true)] {
+        let files = SimFiles::from_disk(disk.clone(), false).deletes_are_safe();
+        if full {
+            files.set_free(Some(0));
+        }
+        let ceg = open(&files).await;
+        assert_eq!(waiting(&ceg).await, [old], "{full} {more}");
+        files.set_free(None);
+        let new = put(&ceg, 3).await;
+        put_naming(&ceg, 4, Some(new)).await;
+        if more {
+            ceg.for_tests().count_one_more_loss();
+        }
+        let mut expected = vec![old];
+        expected.extend(more.then_some(new));
+        expected.sort_unstable();
+        assert_eq!(waiting(&ceg).await, expected, "{full} {more}");
+        assert_eq!(note(&ceg).await, None, "no change of facts came yet");
+        drop(ceg);
+        let ceg = open(&files).await;
+        assert!(note(&ceg).await.is_some());
+    }
 }

@@ -33,7 +33,7 @@ type Answer<T> = Result<T, Failed<Error>>;
 
 /// In [`PURGE_NOTICES`], beside the headers: the newest place in their order. No notice has a key of this length.
 const LAST: &[u8] = b"last";
-/// In [`PURGE_NOTICES`] too: the number of the newest statement when this store first found that it lost facts.
+/// In [`PURGE_NOTICES`] too: up to where a person's word may be lost ([`LostAfter`]).
 const LOST_AFTER: &[u8] = b"lost";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: its header was damaged and is made again as "not finished", so the
 /// purge is carried out once more. The value: the rows that went then ([`Again`]).
@@ -307,17 +307,11 @@ fn dropped(store: &CegStore, row: &RowId) -> Answer<()> {
 /// a fold record without its row stays for ever. So the row is noted first, with the numbers of the voices that are to
 /// go. The note is no order that lasts: if the row has other voices now, or waits no more, it is an old one, left by a
 /// read that failed and did not stop the store, and only the note goes.
-pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
-    if !store.absence().sure() && lost_after(store)?.is_none() {
-        // Written once. A later open must not move it: the words that a withdrawal got since are not among the lost ones. Only
-        // one that cannot be read is written anew.
-        let newest = store.newest()?.map_or(0, |held| held.number);
-        store.change(&[Change {
-            space: PURGE_NOTICES,
-            key: LOST_AFTER,
-            value: Some(&newest.to_be_bytes()),
-        }])?;
-    }
+pub(super) fn at_open(store: &CegStore) -> Result<Words, StoreError> {
+    let words = Words {
+        noted: note_of_the_loss(store)?,
+        ..Words::default()
+    };
     let finish = |key: &[u8]| -> Answer<()> {
         let mut note = Changes::default();
         note.delete(ROWS_DROPPING, key);
@@ -360,16 +354,60 @@ pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
     store
         .absence()
         .unfinished("drop_held_row, at the open", left, first);
-    Ok(())
+    Ok(words)
+}
+
+/// What is noted under [`LOST_AFTER`]: up to which statement a word about a withdrawal may be lost.
+#[derive(Clone, Copy)]
+struct LostAfter {
+    /// The number of the newest statement when the loss was found. A word about a later one is not among the lost.
+    newest: u64,
+    /// How many losses were counted by then. More than that: something was lost since, and it may be a word that was said since.
+    counted: u64,
 }
 
 /// What the fact under [`LOST_AFTER`] says, if it can be read.
-fn lost_after(store: &CegStore) -> Result<Option<u64>, StoreError> {
+fn lost_after(store: &CegStore) -> Result<Option<LostAfter>, StoreError> {
     let said = match store.fact(PURGE_NOTICES, LOST_AFTER) {
         Err(StoreError::Damaged { .. }) => None,
         other => other?,
     };
-    Ok(said.and_then(|b| b.try_into().ok()).map(u64::from_be_bytes))
+    let said: Option<[[u8; 8]; 2]> = said.and_then(|b| {
+        let (newest, counted) = b.split_first_chunk()?;
+        Some([*newest, counted.try_into().ok()?])
+    });
+    Ok(said
+        .map(|two| two.map(u64::from_be_bytes))
+        .map(|[newest, counted]| LostAfter { newest, counted }))
+}
+
+/// How many losses of facts there are now.
+fn counted(store: &CegStore) -> u64 {
+    store.absence().facts_counted() as u64
+}
+
+/// Up to where a word may be lost, as this open finds it. `None`: nothing is lost that has no name.
+///
+/// An open that finds nothing more keeps the note of the one before: the words that a withdrawal got since are not among the lost
+/// ones. A new one goes to the disk with the next change ([`super::noted::Noted::later`]), so that a node with a full disk starts
+/// all the same. If a crash takes it, the next open notes the loss again and has more withdrawals in it, which is the safe side.
+fn note_of_the_loss(store: &CegStore) -> Result<Option<LostAfter>, StoreError> {
+    let (absence, counted) = (store.absence(), counted(store));
+    if absence.sure() {
+        return Ok(None);
+    }
+    let noted = lost_after(store)?.filter(|n| n.counted >= counted);
+    // on a full disk the number misses a loss, and the open tells of it all the same
+    if noted.is_some() && !absence.may_have_lost_more() {
+        return Ok(noted);
+    }
+    let newest = store.newest()?.map_or(0, |held| held.number);
+    store.later(&[Change {
+        space: PURGE_NOTICES,
+        key: LOST_AFTER,
+        value: Some(&[newest.to_be_bytes(), counted.to_be_bytes()].concat()),
+    }])?;
+    Ok(Some(LostAfter { newest, counted }))
 }
 
 /// How the error begins with which `purge_execution` answers instead of a "none" that would cut a person's own copy for good.
@@ -383,8 +421,9 @@ pub const WORD_MAY_BE_LOST: &str =
 /// **Only the deletion waits.** To give the row to nobody deletes nothing, so that is done at once ([`Words::waits`]).
 #[derive(Default)]
 pub(super) struct Words {
-    /// What a lost word can have been about. Made at the first question, and it does not change: only withdrawals that were
-    /// held when the loss was first seen are in it.
+    /// The loss that the open found.
+    noted: Option<LostAfter>,
+    /// What a lost word can have been about by that: the withdrawals that were held then. Made at the first question.
     before_the_loss: OnceLock<Withdrawn>,
     /// The rows for which the rule asked since the open and heard that the word may be lost.
     asked: Mutex<BTreeSet<Id>>,
@@ -499,15 +538,15 @@ impl Words {
         if s.store.absence().sure() {
             return Ok(None);
         }
-        if let Some(made) = self.before_the_loss.get() {
-            return look(made);
-        }
-        match lost_after(s.store)? {
-            Some(newest) => {
-                let made = withdrawn_up_to(s, newest)?;
-                look(self.before_the_loss.get_or_init(|| made))
-            }
-            // damaged since the open, and the next one writes it anew
+        match self.noted.filter(|n| n.counted >= counted(s.store)) {
+            Some(n) => match self.before_the_loss.get() {
+                Some(made) => look(made),
+                None => {
+                    let made = withdrawn_up_to(s, n.newest)?;
+                    look(self.before_the_loss.get_or_init(|| made))
+                }
+            },
+            // something was lost since the open, and it may be any word up to now. The next open notes it
             None => look(&withdrawn_up_to(s, u64::MAX)?),
         }
     }

@@ -96,8 +96,9 @@ fn word_kept(row: &RowId) -> String {
     hex::encode(sha2::Sha256::digest(said.as_bytes()))
 }
 
-/// `lost`: the word "keep" is lost, once while the device is on the list and once after it was removed.
-async fn body(dsn_n: &str, scan: Scan, lost: bool) {
+/// `lost`: the word "keep" is lost, once while the device is on the list and once after it was removed. `twice`: something else
+/// was lost before the word was said, so that the word goes with a second loss.
+async fn body(dsn_n: &str, scan: Scan, lost: bool, twice: bool) {
     let m = "sqlite::memory:";
     #[allow(unused_mut, unused_assignments)] // a loss starts the node again
     let (a, b, d2, mut n) = (
@@ -106,6 +107,15 @@ async fn body(dsn_n: &str, scan: Scan, lost: bool) {
         person(0xB3, m).await,
         person(0xB4, dsn_n).await,
     );
+    #[cfg(feature = "ceg-under-test")]
+    let folder = std::path::Path::new(dsn_n.strip_prefix("sqlite:///").expect("a file"))
+        .with_file_name("other.db.ceg");
+    #[cfg(feature = "ceg-under-test")]
+    if twice {
+        _ = std::mem::replace(&mut n, person(0xB4, m).await);
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder).expect("said");
+        n = person(0xB4, dsn_n).await;
+    }
     let both = [&a.engine, &n.engine];
     put_all(&both, &a.record).await;
     let head = RowId::of_statement(&a.record).unwrap();
@@ -198,16 +208,23 @@ async fn body(dsn_n: &str, scan: Scan, lost: bool) {
     );
     if lost {
         // Now nothing says any more that this copy was kept, and the device is no more on the list.
-        lose_a_purge::lose_a_purge(&n.engine, &word_kept(&row1), true).await;
+        if !twice {
+            lose_a_purge::lose_a_purge(&n.engine, &word_kept(&row1), true).await;
+        }
         let kept = || async { scan.count(mark1.as_bytes()).await.1 };
         #[cfg(feature = "ceg-under-test")]
         {
             // The store knows that it lost something. So it does not cut the person's own words: it waits for their answer.
-            let lost = std::path::Path::new(dsn_n.strip_prefix("sqlite:///").expect("a file"));
             n = person(0xB4, m).await; // the node goes down
             assert!(n.engine.own_copies_waiting().await.is_ok());
-            let folder = lost.with_file_name("other.db.ceg");
-            ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder).expect("said");
+            use ciris_persist::store::ceg::for_tests::{lose_fact, say_facts_were_lost};
+            if twice {
+                // the word itself goes, and nobody knows its name
+                let word = hex::decode(word_kept(&row1)).expect("hex");
+                assert!(lose_fact(&folder, &word).expect("lost") > 0);
+            } else {
+                say_facts_were_lost(&folder).expect("said");
+            }
             n = person(0xB4, dsn_n).await;
             let keys = [d2.pen.iss.clone()].into_iter().collect();
             let swept = n.engine.set_local_device_keys(keys).await;
@@ -306,6 +323,7 @@ async fn a_removed_device_keeps_what_it_kept_until_the_person_decides_on_sqlite(
         &format!("sqlite:///{}", home.path().join("other.db").display()),
         Scan::Disk(home.path().to_path_buf()),
         false,
+        false,
     )
     .await;
 }
@@ -313,11 +331,14 @@ async fn a_removed_device_keeps_what_it_kept_until_the_person_decides_on_sqlite(
 /// CIRISPersist#1389: what a lost record can cost a person. The word "keep" is in no statement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removed_device_that_lost_the_word_keep() {
-    let home = tempfile::tempdir().expect("home");
-    body(
-        &format!("sqlite:///{}", home.path().join("other.db").display()),
-        Scan::Disk(home.path().to_path_buf()),
-        true,
-    )
-    .await;
+    // the second is for a store that knows that it lost something
+    for twice in [false, true] {
+        if twice && !cfg!(feature = "ceg-under-test") {
+            continue;
+        }
+        let home = tempfile::tempdir().expect("home");
+        let dsn = format!("sqlite:///{}", home.path().join("other.db").display());
+        let scan = Scan::Disk(home.path().to_path_buf());
+        body(&dsn, scan, true, twice).await;
+    }
 }
