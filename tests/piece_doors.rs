@@ -1134,6 +1134,113 @@ async fn answers_for_a_large_file(dsn: String) {
     }
 }
 
+/// **A chunk that a file of another room has too**, asked for by a member of
+/// the first room who is not in the other: what each function answers before
+/// the first file is taken down, inside the window, and destroyed. The two
+/// files share the first chunk and not the list.
+async fn answers_for_a_shared_chunk(dsn: String) {
+    let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    for state in ["before", "in the window", "destroyed"] {
+        let mut sc = scene(&dsn.replace("node.db", &format!("{}.db", state.len()))).await;
+        let bytes = Rng(36).bytes(50_000);
+        let mut others = bytes[..20_000].to_vec();
+        others.extend(Rng(37).bytes(30_000));
+        // The other file is in the author's own room, the first one here.
+        let other = sc.chunked(2, &others, 20_000, false).await;
+        sc.hold_manifest(&other).await;
+        sc.found_with_duties(true).await;
+        let first = sc.chunked(1, &bytes, 20_000, false).await;
+        sc.hold_manifest(&first).await;
+        assert_ne!(first.plan.manifest, other.plan.manifest);
+        let e = &sc.node.engine;
+        for c in [&other, &first] {
+            for (seq, b) in c.plan.chunks.iter().enumerate() {
+                e.put_file_chunk(&c.file.row, seq as u64, b).await.unwrap();
+            }
+        }
+        let (row, two) = (&first.file.row, &other.file.row);
+        let shared = sha(&first.plan.chunks[0]);
+        let (me, peer) = (&sc.node.pen.iss, &sc.whole.pen.iss);
+        for (at, of) in [(5000, row), (5001, two)] {
+            let here = CustodyState::Here;
+            let d = e.own_file_blob_receipt(&sc.node.pen, of, &shared, here, RoomVoice::Public, at);
+            let st = e
+                .sign_draft(&d.await.expect("receipt"))
+                .await
+                .expect("sign");
+            sc.hold(&st).await;
+        }
+        if state != "before" {
+            let basis = ["community_standards", "ncmec_csam"][usize::from(state == "destroyed")];
+            let notice = sc
+                .notice(&first.file, &first.file.name.unwrap(), basis)
+                .await;
+            e.takedown_tombstone(&notice).await.expect("carried out");
+        }
+        let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
+        let b = store(e);
+        for (names, of) in [
+            (["first: file_plan", "first: audience::may_receive"], row),
+            (["other: file_plan", "other: audience::may_receive"], two),
+        ] {
+            let plan = e.file_plan(of).await.unwrap();
+            says(names[0], plan.map_or("None", |_| "Some").to_owned());
+            let got = ciris_persist::ask::audience::may_receive(b, of, peer).await;
+            says(names[1], format!("{:?}", got.unwrap()));
+        }
+        let named: std::collections::BTreeSet<&str> = e
+            .file_blobs_of(&shared)
+            .await
+            .unwrap()
+            .iter()
+            .map(|a| if a.row == *row { "first" } else { "other" })
+            .collect();
+        says("file_blobs_of(chunk)", format!("{named:?}"));
+        for (what, sid, size) in [
+            ("first: may_offer_file_blob", stream(1), first.plan.size),
+            ("other: may_offer_file_blob", stream(2), other.plan.size),
+        ] {
+            let link = LinkFacts {
+                attributed: Some(peer.clone()),
+                key_matches_row: true,
+                announced: false,
+                shaping: LinkShaping::None,
+                wants: Want::Bytes,
+                whole_size: size,
+            };
+            let offer = e.may_offer_file_blob(me, peer, &sid, &shared, &link, true);
+            says(what, offer.await.unwrap().word().to_string());
+        }
+        let part = e.blob_range(&shared, 0, 9).await.unwrap();
+        says(
+            "blob_range(chunk)",
+            part.map_or("None", |_| "the bytes").to_owned(),
+        );
+        let own = e.has_blobs(&[sha(&first.plan.chunks[1])]).await.unwrap()[0];
+        says("first: its own chunk is held", own.to_string());
+    }
+    let both = r#"{"first", "other"}"#;
+    // before, in the window, destroyed
+    let want = [
+        ("blob_range(chunk)", ["the bytes"; 3]),
+        ("file_blobs_of(chunk)", [both, both, r#"{"other"}"#]),
+        ("first: audience::may_receive", ["Yes"; 3]),
+        ("first: file_plan", ["Some", "Some", "None"]),
+        ("first: its own chunk is held", ["true", "true", "false"]),
+        (
+            "first: may_offer_file_blob",
+            ["go", "wait_row", "no_file_row"],
+        ),
+        ("other: audience::may_receive", ["No"; 3]),
+        ("other: file_plan", ["Some"; 3]),
+        ("other: may_offer_file_blob", ["not_audience"; 3]),
+    ];
+    assert_eq!(table.len(), want.len());
+    for (what, answers) in want {
+        assert_eq!(table[what], answers, "{what}");
+    }
+}
+
 /// **A takedown that is reversed.** `owed_files` leaves the file out while it
 /// stands and lists it again after, on a node that carried it out and on one
 /// that did not; and `begin_blob` takes its chunks again.
@@ -1860,6 +1967,7 @@ both!(
     one_manifest_two_streams,
     taken_down,
     answers_for_a_large_file,
+    answers_for_a_shared_chunk,
     a_reversed_takedown,
     a_mark_of_another_room,
     two_lengths,
