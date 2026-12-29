@@ -173,7 +173,8 @@ counted as `PieceWaits`: only `read_file`, only where side B alone gives the fil
 **A difference that stays**, decided by the lead (`taken_down_again` in `loss.rs`): side B has lost the record that a takedown was
 carried out, the takedown ended, the row was taken in again, and the takedown came into force again. Then side B carries it out a
 second time and the row goes; SQLite keeps the row, withheld. Nobody is given it on either side. It is counted as
-`TakenDownAgain`; it was not met yet.
+`TakenDownAgain`. An answer that is SQLite's without such a row (a list, or one that names it) is counted as `WithoutThatRow`.
+Side B carries it out at a takedown sweep, so two of them run at the end: one at once, one 60 days later, when the windows are over.
 
 ## The planted differences
 

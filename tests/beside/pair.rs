@@ -7,8 +7,8 @@ use super::seen::Seen;
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts::statement_id_of;
 use serde_json::{json, Value as Json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -310,7 +310,7 @@ impl Pair {
             for row in seen.rows() {
                 let q = super::reads::read("voices", &[*row], &[], &[]);
                 let (a, _) = self.one(&q, stats);
-                let is_it = |b: &Vec<u8>| Sha256::digest(b)[..] == p.0;
+                let is_it = |b: &Vec<u8>| statement_id_of(b) == Some(p.0);
                 if matches!(&a, Ans::Bytes(v) if v.iter().any(is_it)) {
                     of = Some(*row);
                 }

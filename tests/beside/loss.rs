@@ -243,6 +243,8 @@ pub enum How {
     PieceWaits,
     /// [`taken_down_again`]: a difference that stays, by the lead's decision.
     TakenDownAgain,
+    /// A list, or an answer that names such a row: SQLite's without it ([`Gone`]).
+    WithoutThatRow,
     Silent,
 }
 
@@ -269,13 +271,91 @@ fn a_piece_waits(pair: &mut Pair, q: &Read, (a, b): (&Ans, &Ans), waits: &BTreeS
 /// says "done", so there the row stays, and nobody is given it. For a read about
 /// one row, and only where SQLite holds that row and withholds it, and side B has
 /// none of its statements and a tombstone for it.
-fn taken_down_again(pair: &mut Pair, q: &Read) -> bool {
-    let [row] = q.r[..] else { return false };
+fn taken_down_again(pair: &mut Pair, row: &RowId) -> bool {
     let mut ask = |name| {
-        let (a, b, _) = pair.ask_with_news(&read(name, &[row], &[], &[]));
+        let (a, b, _) = pair.ask_with_news(&read(name, &[*row], &[], &[]));
         (a.says(), b.says())
     };
     ask("voices") == (true, false) && ask("withheld_row").0 && ask("tombstoned").1
+}
+
+/// The rows that [`taken_down_again`] is true of, and the ids of their statements.
+#[derive(Default)]
+struct Gone {
+    rows: BTreeSet<RowId>,
+    statements: BTreeSet<RowId>,
+}
+
+impl Gone {
+    fn find(pair: &mut Pair, seen: &Seen) -> Gone {
+        let mut gone = Gone::default();
+        for row in seen.rows() {
+            if !taken_down_again(pair, row) {
+                continue;
+            }
+            gone.rows.insert(*row);
+            let (a, _, _) = pair.ask_with_news(&read("voices", &[*row], &[], &[]));
+            if let Ans::Bytes(v) = a {
+                let ids = v.iter().filter_map(|b| statement_id_of(b).map(RowId));
+                gone.statements.extend(ids);
+            }
+        }
+        gone
+    }
+
+    /// Is the answer of side B that of SQLite without those rows, and otherwise
+    /// the same?
+    fn explains(&self, q: &Read, a: &Ans, b: &Ans) -> bool {
+        let (rows, statements) = (&self.rows, &self.statements);
+        if rows.is_empty() {
+            return false;
+        }
+        let is_one = |hex: &str| {
+            let is = |r: &RowId| r.hex() == hex || format!("{r:?}") == format!("RowId({hex})");
+            rows.iter().chain(statements).any(is)
+        };
+        match (a, b) {
+            // What a row waits for is more when that row is gone.
+            (Ans::Ids(a), Ans::Ids(b)) if q.name == "lacks" => {
+                let more: Vec<_> = b.iter().filter(|r| !a.contains(r)).collect();
+                more.iter().all(|r| rows.contains(r)) && b.len() == a.len() + more.len()
+            }
+            (Ans::Ids(a), Ans::Ids(b)) => {
+                let rest: Vec<_> = a.iter().filter(|r| !rows.contains(r)).collect();
+                rest.into_iter().eq(b)
+            }
+            (Ans::Bytes(a), Ans::Bytes(b)) => {
+                let gone = |s: &Vec<u8>| {
+                    let id = statement_id_of(s).map(RowId);
+                    id.is_some_and(|id| statements.contains(&id))
+                };
+                a.iter().filter(|s| !gone(s)).eq(b)
+            }
+            (Ans::Text(_), Ans::Text(b)) if q.name == "statement" => {
+                b == "Ok(None)" && statements.contains(&q.r[0])
+            }
+            (Ans::Text(a), Ans::Text(b)) => {
+                let words = |s: &str| -> Vec<String> {
+                    let end = |c: char| !c.is_ascii_alphanumeric();
+                    s.split(end).map(str::to_owned).collect()
+                };
+                let names_one = words(a).iter().any(|w| is_one(w));
+                match q.name {
+                    "first_row_stating" => names_one && b == "Ok(None)",
+                    "recheck" => names_one && b.contains("statement not held"),
+                    _ => {
+                        let without = |s| {
+                            let v = words(s).into_iter();
+                            v.filter(|w| !w.is_empty() && !is_one(w))
+                                .collect::<Vec<_>>()
+                        };
+                        names_one && without(a) == without(b)
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
 }
 
 fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
@@ -483,6 +563,9 @@ pub struct Word {
     pub rows: usize,
     pub asked: u64,
     pub damaged: u64,
+    /// SQLite says no, side B gives nothing either, and its news name the read:
+    /// another record is lost, that the gate needs to say why.
+    pub held_back: u64,
     pub unequal: Vec<String>,
 }
 
@@ -493,7 +576,7 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
     let Ans::Ids(rows) = pair.ask_b_itself("words") else {
         panic!("side B does not say what waits")
     };
-    let (mut asked, mut damaged, mut out) = (0, 0, Vec::new());
+    let (mut asked, mut damaged, mut held_back, mut out) = (0, 0, 0, Vec::new());
     let (a, b) = pair.say_the_word(&rows, keep);
     if a != b && !rows.is_empty() {
         out.push(format!("the word itself: A {a:?} B {b:?}"));
@@ -512,6 +595,11 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
                     damaged += 1;
                     continue;
                 }
+                let gives = matches!(&b, Ans::Text(s) if s == "Ok(Yes)");
+                if told == How::ByName && q.name == "may_receive" && !gives {
+                    held_back += 1;
+                    continue;
+                }
                 let (a, b) = Ans::show(&a, &b);
                 out.push(format!("{told:?} {}\n  A {a}\n  B {b}", q.to_json()));
             }
@@ -526,6 +614,7 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
         rows: rows.len(),
         asked,
         damaged,
+        held_back,
         unequal: out,
     }
 }
@@ -648,6 +737,10 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
             waits.extend(v);
         }
     }
+    let gone = Gone::find(pair, seen);
+    if !gone.rows.is_empty() {
+        println!("  {} rows gone that SQLite withholds", gone.rows.len());
+    }
     let mut out = Answered::default();
     for q in seen.everything() {
         let (a, b, heard) = pair.ask_with_news(&q);
@@ -658,8 +751,11 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
             continue;
         }
         let mut told = how(&q, &a, &b, &heard, &waits);
-        if told > How::Once && taken_down_again(pair, &q) {
+        if told > How::Once && matches!(q.r[..], [row] if gone.rows.contains(&row)) {
             told = How::TakenDownAgain;
+        }
+        if told > How::Once && gone.explains(&q, &a, &b) {
+            told = How::WithoutThatRow;
         }
         if told > How::Once && a_piece_waits(pair, &q, (&a, &b), &waits) {
             told = How::PieceWaits;
@@ -735,8 +831,9 @@ pub struct Outcome {
     pub rows_with_words: (u64, u64),
     /// Before side B is told its device's keys, and after it.
     pub waiting: [Waiting; 2],
-    /// Everything asked: after the open, and after one more withdrawal sweep.
-    pub answered: [Answered; 2],
+    /// Everything asked: after the open, after one more withdrawal sweep, and
+    /// after two takedown sweeps, now and 60 days later, when the windows are over.
+    pub answered: [Answered; 3],
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
     pub gate: [Gate; 2],
@@ -820,8 +917,8 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
         trace(pair, seen, &row);
     }
     // SQLite dropped at its open what the next sweep drops here.
-    sweep(pair);
-    let answered = [answered, ask_everything(pair, seen)];
+    sweep(pair, Op::WithdrawalSweep, 0);
+    let swept = ask_everything(pair, seen);
     // A device has a person in the worlds of `keys_of_this_device`; half of
     // those keep.
     let keep = seed % 8 == 2;
@@ -830,6 +927,11 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     };
     let kept = ask_for_kept_bytes(pair, seen);
     let word = after_the_word(pair, seen, keep);
+    for days in [0, 60] {
+        let (a, b) = sweep(pair, Op::TakedownSweep, days);
+        println!("  the takedown sweep, {days} days later: A {a:?}\n  B {b:?}");
+    }
+    let answered = [answered, swept, ask_everything(pair, seen)];
     Ok(Outcome {
         words_before: (a, b, c, asked),
         rows_with_words: (rows_with, withdrawn_with),
@@ -842,12 +944,12 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     })
 }
 
-fn sweep(pair: &mut Pair) -> (Ans, Ans) {
+fn sweep(pair: &mut Pair, op: Op, days: i64) -> (Ans, Ans) {
     let step = Step {
         n: u64::MAX,
-        now_ms: pair.now_ms(),
-        what: "the withdrawal sweep".into(),
-        op: Op::WithdrawalSweep,
+        now_ms: pair.now_ms() + days * 86_400_000,
+        what: "a sweep".into(),
+        op,
     };
     let (a, b, _) = pair.act(&step, &mut Stats::default());
     (a, b)
@@ -920,7 +1022,7 @@ fn trace(pair: &mut Pair, seen: &Seen, row: &str) {
         }
     };
     say(pair, "after the open");
-    let (a, b) = sweep(pair);
+    let (a, b) = sweep(pair, Op::WithdrawalSweep, 0);
     println!("one more sweep\n  A {a:?}\n  B {b:?}");
     say(pair, "after one more sweep");
 }

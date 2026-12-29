@@ -542,7 +542,8 @@ fn the_list_of_changes_reaches_as_far() {
 fn no_answer_is_wrong_in_silence_after_a_loss() {
     deep(|| {
         let first = number("BESIDE_SEED", 1);
-        let mut all = [loss::Answered::default(), loss::Answered::default()];
+        let whens = ["open", "sweep", "takedown sweeps"];
+        let mut all = whens.map(|_| loss::Answered::default());
         let mut silent = Vec::new();
         let (mut waited, mut rows_answered) = ([0, 0], 0);
         for seed in first..first + number("BESIDE_WORLDS", 4) {
@@ -630,23 +631,25 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                     silent.extend(given.map(|t| format!("seed {seed}: BYTES OFFERED {t}")));
                     let w = o.word;
                     println!(
-                        "  the word {} for {} rows: {} reads, {} say that a record is damaged, {} unequal",
+                        "  the word {} for {} rows: {} reads, {} say that a record is damaged, {} held back and told, {} unequal",
                         if w.keep { "keep" } else { "delete" },
                         w.rows,
                         w.asked,
                         w.damaged,
+                        w.held_back,
                         w.unequal.len()
                     );
                     rows_answered += w.rows;
+                    for t in w.unequal.iter().take(3) {
+                        println!("  AFTER THE WORD {t}");
+                    }
                     silent.extend(
                         w.unequal
                             .iter()
                             .take(3)
                             .map(|t| format!("seed {seed}: AFTER THE WORD {t}")),
                     );
-                    for ((one, sum), when) in
-                        o.answered.into_iter().zip(&mut all).zip(["open", "sweep"])
-                    {
+                    for ((one, sum), when) in o.answered.into_iter().zip(&mut all).zip(whens) {
                         for t in &one.first {
                             println!("  after the {when}: {t}");
                             // Told by something else, or long before, is not told.
@@ -666,7 +669,7 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 }
             }
         }
-        for (sum, when) in all.iter().zip(["open", "sweep"]) {
+        for (sum, when) in all.iter().zip(whens) {
             println!("after the {when}:");
             sum.print();
         }
