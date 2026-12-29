@@ -40,7 +40,7 @@
 //!   2.2 s for 200,000 and 13.1 s for 1,000,000 rows of 600 bytes, as part D measured. The store makes it again there
 //!   anyway, unless the last close wrote down, in the file `closed`, that it ended just where the log ends now. That
 //!   word alone is no proof, for such a disk may have kept it and lost blocks from before it.
-//!   Where syncs are kept nobody compares, so that a cut there costs no index. After one the sum may be wrong for good
+//!   Where syncs are kept nobody compares, but in a program that a panic ends, so that a cut there costs no index. After one the sum may be wrong for good
 //!   there, which no one sees unless the volume changes its word: then the index is made again once.
 //!   **What stays: a drive that lies and still says `Synced`.**
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
