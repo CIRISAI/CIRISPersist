@@ -247,6 +247,7 @@ async fn a_record_is_read_for_the_first_time() {
             .await
             .is(writes, &[]);
     }
+}
 
 /// A disk with an agent's records and a graph that takes more than one change to rename, whose content master was lost; and the copy
 /// that the host had of the master, with its record.
