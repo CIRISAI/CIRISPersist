@@ -169,6 +169,8 @@ fn a_wrong_place_is_refused() {
         At { offset: at.offset + 1, ..at },
     ];
     drop(log);
+    // an open notes how far the log is confirmed
+    drop(open(&files, SETTINGS, m.clone()).unwrap());
     let whole = files.image();
     for w in wrong {
         let (mut log, _) = open(&files, SETTINGS, m.clone()).unwrap().0;
