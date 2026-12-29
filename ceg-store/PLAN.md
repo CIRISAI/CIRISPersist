@@ -2256,9 +2256,23 @@ SQLite too), 259 s.
   step 3's work (rooms kept ready) and, in part, the Kernel's. Edge tries next whether its debug builds
   leave the rule crate and Persist unoptimised.
 
-**358 functions of the new backend still answer "not yet".** The rule so far was "written when a test
-reaches it"; Edge's run shows what that misses. Part S sorts the 358: no caller at all; called only by
-what step 5 takes out; behind a door of `Engine` that a host can call. The last group is step 2's.
+**349 of the 482 functions of the store's traits still answer "not yet"** (part S's list,
+`design/ceg-store/step2/NOT-YET.md`, made by a script; three more say it on one way through them). The
+rule so far was "written when a test reaches it"; Edge's run shows what that misses. The issue's words
+are "the functions `ask`, `present`, `edition2` and `engine` use", and that can be read from the code:
+a rough text search by the lead finds a direct call to **about 50 of the 349** from product files of
+those four (29 from `engine`, 21 from `edition2`, 3 from `ask`), among them the rules for blackholes,
+fountain content, the roster proposals and the dial hints. It misses what is reached through another
+module and counts calls on paths that nobody reaches. Part S makes it exact: no caller at all; reached
+only from what step 5 takes out; **reachable from a door of `Engine` or from the three modules: these
+are step 2's, to be written or refused by name with a reason, never left as "not yet".** Until that
+list is there, "1,069 of 1,095" says less than it seems.
+
+**Today's build is unharmed** (part S): the whole suite on plain SQLite, without the feature, 3,016 of
+3,016 at e34a822c; the first such run since the tag. `ceg-store/step2` is at 3338e4e5: 08360190 had test
+files that did not build with `ceg` alone and one that broke clippy without it (the library was not
+affected); the lead had built only the library in two sets. Now all targets are built in three sets
+(`sqlite`, with `ceg`, with `ceg ceg-under-test`) before a merge is pushed.
 
 For the tags, from Edge's build on `v63.8.0`:
 - Edge pins CIRISVerify v27.0.0 and Persist v27.4.0; with both there are two copies of two crates. Edge
