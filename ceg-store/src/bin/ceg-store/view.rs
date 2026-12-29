@@ -9,7 +9,7 @@ use super::{
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, Which, LOOSE, PIECES},
+    log::{salts, Log, Settings, Which, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -55,7 +55,9 @@ pub enum Found {
     /// There is one, and it does not open. Why, if the index says it. Whoever opens it begins a new one in its place: here
     /// that was in memory only, and it is not used, for it is empty.
     Unusable(Option<String>),
-    /// It opens, and is not of this log, or the log has lost its end.
+    /// It opens, and says that it was made from a log that neither of these two is.
+    OfAnotherStore,
+    /// It opens, and covers more than there is of this log: the log has lost its end.
     OfAnotherLog,
     /// Never dropped: its engine would write once more, and on a file that was written wrong, under a right checksum, it
     /// may panic there twice, which ends the process.
@@ -241,6 +243,15 @@ impl View {
 
         if signs == Signs::OnlyIndex && covers == Default::default() {
             return Err(no_store());
+        }
+
+        // As a store does it: an index of another one says nothing here. Where nothing of either log can be read nobody can
+        // tell. Two zeros: it was never said
+        if let Found::There(there) = &index {
+            let (salts, tied) = (salts(&Look::new(folder))?, Some(there.borrow().tied_to()));
+            if salts != (None, None) && tied != salts.0 && tied != salts.1 && covers != Default::default() {
+                (index, covers) = (Found::OfAnotherStore, Default::default());
+            }
         }
 
         let open = |covers, begin_lost_anew| {
@@ -536,6 +547,13 @@ impl View {
             Found::Unusable(why) => {
                 let why = why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
                 writeln!(out, "note: the index does not open{why}. The next open makes a new one")?;
+            }
+            Found::OfAnotherStore => {
+                let what = "a store takes nothing from it, and makes a new one";
+                writeln!(
+                    out,
+                    "note: the index was made from the log of another store, or of logs that were lost since: {what}"
+                )?;
             }
             Found::OfAnotherLog => {
                 writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;

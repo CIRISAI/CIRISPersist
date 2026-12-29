@@ -542,12 +542,16 @@ fn index(view: &View, anew: &Anew, faults: &mut Faults, out: &mut dyn Write) -> 
             faults.add("index", None, format!("it does not open{why}: damaged, or the power went when it was begun"));
             return Ok(writeln!(out, "index: it does not open, so nothing was compared")?);
         }
+        Found::OfAnotherStore => {
+            faults.add("index", None, "it was made from the log of another store, or of logs that were lost since");
+            return Ok(writeln!(out, "index: it is of another log, so nothing was compared")?);
+        }
         // it is not the index's fault, and the log tells of what is lost
         Found::OfAnotherLog if !anew.damage.is_empty() || !view.lost.is_empty() => {
             return Ok(writeln!(out, "index: it covers more than is left of the log, so nothing was compared")?);
         }
         Found::OfAnotherLog => {
-            faults.add("index", None, "it covers more than this log has: the log lost its end, or it is another's");
+            faults.add("index", None, "it covers more than this log has: the log lost its end");
             return Ok(writeln!(out, "index: it does not fit the log, so nothing was compared")?);
         }
         Found::There(index) => index,
