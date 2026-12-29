@@ -340,6 +340,12 @@ async fn a_rehearsal_leaves_everything_as_it_was() {
         .collect();
     assert_eq!(left, ["lock"]);
     assert_eq!(of_old(&path).await, before);
+    // a file of the host's in that folder is no store, and stops nothing
+    let note = folder_of(&path).join("notes.txt");
+    std::fs::write(&note, "mine").expect("write");
+    let again = move_store(&path, &how, &mut go);
+    assert!(matches!(again, Ok(Outcome::Rehearsed { .. })), "{again:?}");
+    assert_eq!(std::fs::read(&note).expect("it is there"), b"mine");
     assert_eq!(moves(&path).expect("moved"), moved(&path));
     assert_eq!(of_new(&path).await, before);
 }

@@ -1,7 +1,7 @@
 //! Wiping a store that nobody has open: no text is left, a cut in the middle included (`files/mover.rs`).
 use ceg_store::{
     files::{
-        mover::{free_space_for, wipe, wipe_folder, Wiped, COPY},
+        mover::{free_space_for, is_the_stores, wipe, wipe_folder, Wiped, COPY},
         Durability, File, Files, SystemFiles,
     },
     index::RedbIndex,
@@ -32,6 +32,7 @@ impl Rule for NoRule {
 fn fill<F: Files>(files: F, index: F) {
     let mut settings = Settings::default();
     settings.log.statements = 64 << 10;
+    settings.log.begin_lost_anew = true;
     let (store, _) = Store::open(Arc::new(files), || RedbIndex::open(index), NoRule, settings).unwrap();
     for n in 0..60u8 {
         let bytes = TEXT.repeat(200 + usize::from(n));
@@ -40,7 +41,7 @@ fn fill<F: Files>(files: F, index: F) {
     store.change(&[Change { space: 9, key: b"k", value: Some(TEXT) }]).unwrap();
     for (n, times) in [(1u8, 10), (2, 100_000)] {
         let bytes = TEXT.repeat(times);
-        assert!(store.put_piece(&[n; 32], bytes.len() as u64, &mut &bytes[..]).unwrap());
+        store.put_piece(&[n; 32], bytes.len() as u64, &mut &bytes[..]).unwrap();
     }
     store.close().unwrap();
 }
@@ -70,12 +71,41 @@ fn is_wiped(disk: &Disk) {
     assert!(left.is_empty(), "{left:?} have something in them");
 }
 
+fn wiped(files: usize, safe: bool) -> Wiped {
+    Wiped { files, safe, not_written_over: 0, others: vec![] }
+}
+
+/// A store that lost both its logs and began them anew: the files of the lost ones are set aside, with texts in them, and the notes about it are there.
+fn with_lost_files() -> Disk {
+    let files = SimFiles::from_disk(filled(), false);
+    let logs: Vec<_> =
+        files.disk().0.into_keys().filter(|n| n.starts_with("log-0") || n.starts_with("own-0")).collect();
+    for name in &logs {
+        files.open(name, false).unwrap().unwrap().write_at(&[0; 1024], 0).unwrap();
+    }
+    fill(files.clone(), files.clone());
+    files.open("confirmed", true).unwrap().unwrap().write_at(&[1; 3072], 0).unwrap();
+    let disk = files.disk();
+    let texts = with_text(&disk);
+    assert!(logs.len() > 3 && logs.iter().filter(|n| texts.contains(n)).count() > 3, "{logs:?} {texts:?}");
+    assert!(disk.0.contains_key("facts-lost"), "{:?}", disk.0.keys());
+    disk
+}
+
 #[test]
 fn a_cut_anywhere_and_a_second_call_leave_nothing() {
-    let disk = filled();
+    cuts(filled());
+}
+
+#[test]
+fn nor_of_a_store_that_lost_files() {
+    cuts(with_lost_files());
+}
+
+fn cuts(disk: Disk) {
     let files = SimFiles::from_disk(disk.clone(), true);
     let there = disk.0.len() - 1;
-    assert_eq!(wipe(&files).unwrap(), Wiped { files: there, safe: true });
+    assert_eq!(wipe(&files).unwrap(), wiped(there, true));
     assert_eq!(files.disk().0.keys().collect::<Vec<_>>(), ["lock"]);
     // what says that it is a copy is there as long as anything is
     for after in 0..files.record().len() {
@@ -170,7 +200,7 @@ fn a_poor_host_is_told_so() {
     let files = SimFiles::from_disk(disk.clone(), false);
     assert!(matches!(wipe(&Poor(files.clone(), false)), Err(Error::Invalid(_))));
     assert_eq!(files.disk(), disk, "files that cannot be listed were touched");
-    assert_eq!(wipe(&Poor(files.clone(), true)).unwrap(), Wiped { files: disk.0.len() - 1, safe: false });
+    assert_eq!(wipe(&Poor(files.clone(), true)).unwrap(), wiped(disk.0.len() - 1, false));
     is_wiped(&files.disk());
 }
 
@@ -278,4 +308,130 @@ fn a_real_folder_with_its_lock() {
     fill(files(), files());
     assert!(!bytes().is_empty());
     std::fs::remove_dir_all(&above).unwrap();
+}
+
+/// A host's own files in the folder, and folders where the store has files, stay as they are, and are told.
+#[test]
+fn what_is_not_the_stores_stays() {
+    let folder = std::env::temp_dir().join(format!("ceg-mover-others-{}", std::process::id()));
+    let files = || SystemFiles::new(&folder).unwrap();
+    fill(files(), files());
+    let long = "ab".repeat(32);
+    let others = [
+        "notes.txt",
+        "persist.db",
+        "persist.db-wal",
+        "log-1",
+        "log-00000001-c",
+        "own-first-b",
+        "a-folder/index",
+        "a-folder/log-00000001",
+        "bytes/readme",
+        "bytes/other/x",
+        "bytes/01/short",
+        &format!("bytes/01/{long}"),
+    ];
+    for name in others {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, name).unwrap();
+    }
+    for call in 0..2 {
+        let mut done = wipe_folder(&folder).unwrap();
+        done.others.sort();
+        let mut told = others
+            .map(|n| {
+                if n.starts_with("a-folder") {
+                    "a-folder"
+                } else if n.starts_with("bytes/other") {
+                    "bytes/other"
+                } else {
+                    n
+                }
+            })
+            .to_vec();
+        told.sort_unstable();
+        told.dedup();
+        assert_eq!(done.others, told);
+        assert_eq!(done.files > 6, call == 0);
+        for name in others {
+            assert_eq!(std::fs::read(folder.join(name)).unwrap(), name.as_bytes());
+        }
+        assert!(!folder.join("index").exists() && !folder.join("log-00000001").exists());
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    // a file where the folder should be is no wiped store
+    std::fs::write(&folder, "x").unwrap();
+    assert!(wipe_folder(&folder).is_err());
+    std::fs::remove_file(&folder).unwrap();
+}
+
+#[test]
+fn the_names_of_a_store() {
+    for name in [
+        "log-00000001",
+        "log-00000002-b",
+        "own-12345678",
+        "log-4294967295",
+        "confirmed",
+        "tidying",
+        "facts-moving",
+        "log-first",
+        COPY,
+    ] {
+        assert!(is_the_stores(name), "{name}");
+    }
+    for name in ["log-0000001", "log-0123456789", "log-+0000001", "log-", "index-", "lock", "bytes", "facts", "logs"] {
+        assert!(!is_the_stores(name), "{name}");
+    }
+}
+
+/// A volume that writes anew elsewhere, and is full: nothing can be written over. The files go all the same, and it is told.
+struct NoRoom(SimFiles);
+struct NoRoomFile(<SimFiles as Files>::File);
+impl Files for NoRoom {
+    type File = NoRoomFile;
+    fn open(&self, name: &str, create: bool) -> ceg_store::Result<Option<NoRoomFile>> {
+        Ok(self.0.open(name, create)?.map(NoRoomFile))
+    }
+    fn delete(&self, name: &str) -> ceg_store::Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> ceg_store::Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> ceg_store::Result<Option<u64>> {
+        Ok(Some(0))
+    }
+    fn durability(&self) -> Durability {
+        self.0.durability()
+    }
+}
+impl File for NoRoomFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> ceg_store::Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, _: &[u8], _: u64) -> ceg_store::Result<()> {
+        Err(Error::Full)
+    }
+    fn sync(&self) -> ceg_store::Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> ceg_store::Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> ceg_store::Result<u64> {
+        self.0.size()
+    }
+}
+
+#[test]
+fn where_nothing_can_be_written_over_the_files_go_all_the_same() {
+    let disk = filled();
+    let files = SimFiles::from_disk(disk.clone(), false);
+    let done = wipe(&NoRoom(files.clone())).unwrap();
+    // `copy` is empty
+    let empty = disk.0.iter().filter(|(n, b)| *n != "lock" && b.is_empty()).count();
+    assert_eq!((done.files, done.not_written_over), (disk.0.len() - 1, disk.0.len() - 1 - empty));
+    is_wiped(&files.disk());
 }

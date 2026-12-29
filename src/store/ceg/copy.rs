@@ -122,11 +122,11 @@ pub(crate) fn is_marked(folder: &Path) -> bool {
     folder.join(mover::COPY).exists()
 }
 
-/// Whether there is something in the folder. A wiped store leaves its lock, and the empty folders of its pieces.
+/// Whether there is a store in the folder, or a part of one. A wiped store leaves its lock and the empty folders of its pieces; and files of the host can lie there.
 pub(crate) fn has_something(folder: &Path) -> Result<bool> {
     #[cfg(feature = "ceg-under-test")]
     if let Some(disk) = super::on_sim::disk_of(folder) {
-        return Ok(!disk.disk().0.is_empty());
+        return Ok(disk.disk().0.keys().any(|n| mover::is_the_stores(n)));
     }
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -135,20 +135,27 @@ pub(crate) fn has_something(folder: &Path) -> Result<bool> {
     };
     for entry in entries {
         let name = entry?.file_name();
-        if name != "lock" && name != "bytes" {
+        if name.to_str().is_some_and(mover::is_the_stores) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Wipe what is in the folder. Whether that is for good.
+/// Wipe the store in the folder. Whether that is for good, and all of it was written over.
 pub(crate) fn wipe(folder: &Path) -> Result<bool> {
     #[cfg(feature = "ceg-under-test")]
     if let Some(disk) = super::on_sim::disk_of(folder) {
-        return mover::wipe(&disk).map(|w| w.safe);
+        return mover::wipe(&disk).map(for_good);
     }
-    mover::wipe_folder(folder).map(|w| w.safe)
+    mover::wipe_folder(folder).map(for_good)
+}
+
+fn for_good(wiped: mover::Wiped) -> bool {
+    if !wiped.others.is_empty() {
+        tracing::warn!(others = ?wiped.others, "ceg: files that are not the store's lie in its folder, and stay");
+    }
+    wiped.safe && wiped.not_written_over == 0
 }
 
 /// What a test says is free on its disk.

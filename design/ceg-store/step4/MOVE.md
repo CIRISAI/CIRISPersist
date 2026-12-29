@@ -465,6 +465,10 @@ Open: which groups the Server and the Agent in use still call, and what the Serv
 
 Layer 2 and 3 are not in it, nor facts and pieces.
 
+**The limit of writing over:** it is true of files as the system shows them, and says nothing of the medium. On flash, and on a file system that writes anew elsewhere (copy-on-write or log-structured), zeros need not reach the blocks that a file had. Only an encrypted volume answers that. It holds for the old SQLite file, what stands beside it, and a copy that is wiped.
+
+**A host's own files in the new store's folder** stay as they are when a copy is wiped, and are named in the log. The store's files are taken by a list of their names (`mover::is_the_stores`).
+
 **Why all empty tables go in one commit:** one for each would be some 450 commits, each with its sync. A kill inside it leaves the file as it was or without them; the 90 kills after the mark show it.
 
 **For the text to a host about copies:** old files are brought back only into a copy of the store, never into the store in use. The store cannot tell a file of its log that somebody put back from a deletion that a power cut undid, so it deletes the file again. So a host that keeps a copy from before the update keeps and restores the whole folder, never single files.
