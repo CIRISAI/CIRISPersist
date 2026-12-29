@@ -112,8 +112,9 @@ agent["PLANTS"] = [
     ("word: a later open moves the note", WORD, [(E, "    if noted.is_some() && !absence", "    if noted.is_some() && !IF && !absence")]),
     ("word: a second loss does not move the note", WORD, [(E, "n.counted >= counted);", "IF || n.counted >= counted);")]),
     ("word: a loss while the store runs is not seen", WORD, [(E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))")]),
-    ("word: a second loss is taken for the first", [("own_copy_removal", "")], [(E, "n.counted >= counted);", "IF || n.counted >= counted);"), (E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))")]),
-    ("word: a loss on a full disk stops the start", WORD, [(E, "    store.later(&[Change {", "    let write = if IF { CegStore::change } else { CegStore::later };\n    write(store, &[Change {")]),
+    # two signals say it: the count, and that the open found damage itself
+    ("word: a second loss is taken for the first", [("own_copy_removal", "")], [(E, "n.counted >= counted);", "IF || n.counted >= counted);"), (E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))"), (E, "&& !absence.may_have_lost_more() {", "&& (IF || !absence.may_have_lost_more()) {")]),
+    ("word: a loss on a full disk stops the start", WORD, [(E, "    store.later(&[Change {", "    let write = |c: &[Change]| if IF { store.change(c) } else { store.later(c) };\n    write(&[Change {")]),
     ("word: an answer ends nothing", WORD, [(E, "        if has_a_word(s.store, row)? {", "        if !IF && has_a_word(s.store, row)? {")]),
     ("word: another form of the text", WORD, [(E, "\"own_copy\": word,", "(if IF { \"owncopy\" } else { \"own_copy\" }): word,")]),
     ("word: a device's person is not found", WORD, [(E, "said(\"occurrence_key_id\") == Some(key)", "said(\"occurrence_key_id\") == Some(key) && !IF")]),
