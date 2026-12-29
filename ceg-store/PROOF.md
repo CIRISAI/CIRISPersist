@@ -141,7 +141,7 @@ that cannot see them (a small store for a large cache, a cut in a note before an
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
 What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
-(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -405,10 +405,13 @@ limit ("One limit" above). It is not one commit: it is as many as the damage rea
 Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in three places. 1,776 disks of a closed store, damaged as above:
 0 silent. No false alarm: 339,288 disks of power cuts with the index gone, 2,184 of them with something torn, 0 alarms.
 **What is left of it**, with the index gone each time:
-- That file is hurt too (`the_word_of_what_is_confirmed_is_hurt_too`, ignored until it is repaired). With one place hurt the last commit can go without a word;
-  with both newer places hurt and the old first one left, all 14 can. If the file is gone, empty, or another store's, it is told of.
-- The store was not closed and the last words did not arrive: as many commits as they are behind can go without a word. How many that is, is under
-  "How late the word of what is confirmed arrives".
+- **That file is hurt too**: repaired in dbaf382b, where a close writes all three places. `the_word_of_what_is_confirmed_is_hurt_too`: every choice
+  of its places, or it is gone, empty or another store's, with up to 14 commits damaged: 5,360 disks, 0 silent. If no word of a log is left and no index,
+  the open says of that log that it may have lost something, also where nothing is missing (1,056 times here), for nobody can know; and
+  never of the other log. The test asks that log by log: that anything at all was told is not enough.
+- **The limit that stays: commits that are damaged before their word arrived are lost without a word, at most 31 of them.** The word waits for a sync at each 32nd commit only. `the_word_is_never_far_behind`, where nothing arrives that waited
+  for no sync: at most 31 commits can go without a word, 31 with the best place hurt, 63 with the two best hurt, for each log. After
+  `Store::note_the_end` none, in all three. The store has no clock: to call that a short while after the last change is the host's duty.
 
 ## A proof is checked for what it can no longer see
 
@@ -443,6 +446,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. On ebdfd613 it was, on 16 of 27,004
   disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
   value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
+  On dbaf382b, twenty workloads (`CUTS=40000`, 126,670 disks): 3,681,119 statements that were wholly on the disk, all shown, no older value; and one disk on
+  which a later open does not repeat what the first told: that all words of how far a log is confirmed are lost. They are written again, so this is told
+  once, and that something may be lost is written down for good. `same_again` allows it only where that is so, and counts it: once in the twenty.
+  Twenty, for the disk that showed a fault before was in the seventh workload. How many are enough nobody knows.
   `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
   **What a reader of half a commit gets there** (d44c7a14; three workloads, 1,466 such disks, looked at by a
   change to the harness that is not kept): the open told of damage on all 1,466. What did arrive is shown. What did not arrive reads
@@ -482,10 +489,20 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
 
 - **Errors of the disk while the index breaks** (`proof_broken::a_fault_...`, the long form, 75546726): 46,536 disks from 8,111 operations of one
   workload, 739 of them different, nothing wrong; the index was made again 154,843 times. With cuts instead: 40,560 disks, 26,352 different.
-- **How late the word of what is confirmed arrives** (d44c7a14; the real store, ext4 on a loop volume in this Linux machine, the kernel's
-  own settings, 150 s each, the block of the file read under the mount): every 30.8 s, whatever the rate. So it was behind by up to 36 commits at
-  one a second, 308 at 10, 3,075 at 100 and 30,946 at 1,000. That is `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of
-  the log do not take it along. Not measured: other file systems, macOS, a real loss of power. In the simulator it may never arrive.
+- **How late the word of what is confirmed arrives** (the real store, ext4 on a loop volume in this Linux machine, the kernel's own settings, 130 to
+  150 s each, the block of the file read under the mount; `proof_lag`):
+
+  | commits a second | behind at most, d44c7a14 | dbaf382b, a sync at each 32nd commit |
+  |---|---|---|
+  | 1 | 36 | 31 |
+  | 10 | 308 | 31 |
+  | 100 | 3,075 | 31 |
+  | 1,000 (735 in the second one) | 30,946 | 31 |
+  | 10 commits, then 12 s of nothing | not asked | 28, also in the quiet |
+  | the same, and the host calls `note_the_end` 2 s after the last | – | 10, and 0 in the quiet |
+
+  Without that sync the word arrived every 30.8 s: `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of the log do not take it along. Not
+  measured: other file systems, macOS, a real loss of power.
 - **Open: a copy made file by file while the store works** (4cb0068f; 24 workloads of 60 steps).
   *An index of another moment beside the log*, 14,400 mixes: a newer one is never wrong without a word. Of 7,200 older ones 26 are wrong and told of
   only when asked (whole statements read "damaged"), and with 4 a statement that the log has is not found, without a word. A segment that was
@@ -538,3 +555,20 @@ python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 w
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
 `proof_mistakes` needs its feature, and what is ignored needs the lines above.
+
+## What a new store, an open, a flush and a close cost (2026-12-29)
+
+A small store, medians of 15, one machine, a build folder of its own for each commit. The store has to find out before an
+open whether an index is of this store. From the commit that brought this (between b6b34a43 and 752b963b) to `df7b9cdc` that look tried 65,536 file names in a new store.
+
+| | d533e941 | b6b34a43 | 752b963b | df7b9cdc | the look mended |
+|---|---|---|---|---|---|
+| new, optimised, on a disk | 5.1 ms | 4.5 ms | 235 ms | 233 ms | 6.2 ms |
+| new, optimised, in memory | 0.43 ms | 0.43 ms | 8.3 ms | 8.0 ms | 0.47 ms |
+| new, not optimised, in memory | 4.4 ms | 4.5 ms | 58 ms | 58 ms | 4.7 ms |
+| open again, optimised, on a disk | 0.40 ms | 0.33 ms | 0.52 ms | 0.70 ms | 0.59 ms |
+| flush, optimised, on a disk | 0.78 ms | 0.74 ms | 0.74 ms | 1.1 ms | 1.0 ms |
+| close, optimised, on a disk | 1.3 ms | 1.0 ms | 1.2 ms | 1.5 ms | 1.5 ms |
+
+Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
+its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
