@@ -3054,7 +3054,11 @@ as gone, so the words or the file it still names could be deleted when another r
 same bytes is withdrawn. The lead's rule covers it: such a deletion waits and is told; the index
 knows the row, so the backend asks before it deletes.
 
-### The names of lost facts are taken along (part D, in the lead's check; 2026-12-29, 03:00 UTC)
+### The names of lost facts are taken along (part D; merged 2026-12-29, 03:15 UTC)
+
+**The lead's whole check on the merge of part D's 310b6b1f (7aefef22): 418 passed, 0 failed, 21
+ignored (one more ignored: part E's test of the index's two heads, until part C's repair is in); the
+planted mistakes; clippy in four sets; the build for the Mac; fmt; docs; the size 957,312 bytes.**
 
 An index that is made again takes the names of the lost facts along. Each lost fact stays in every
 list and reads "damaged", at every later open; it can be written anew and deleted. So after damage
