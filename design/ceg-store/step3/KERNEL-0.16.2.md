@@ -397,3 +397,59 @@ Their asks are sums of the ones above.
 | `refused_peer::Reader` | every row held; `refused_peer_gather` takes its place for a store |
 | `head::{purge, drops, may_drop}`, `head::View` | "the whole store as `head::Entry` rows (stubs included)" (`WIRE_MAP.md`, 8.3) |
 | `held::Held`, `held_view::HeldView` | a set that lives between calls and is told of one row at a time (`HELD.md`); it can be kept as a checkpoint and resumed |
+
+## 3. What changed in the asks from 0.12.3 to 0.16.2
+
+Only the asks, not the rules. The functions and methods that came and went are RUN 3; what they mean for the rows is READ, from the Kernel's
+`CHANGELOG.md`, `ADOPTING.md` and the difference of the source.
+
+**In one sentence:** hardly any ask of today got smaller, several got wider, and the new asks are about a room (is it locked, who won, what is a
+report now), about who got a room's key, and about the halt.
+
+### 3.1 New asks
+
+| ask | since | what a store has to find for it that no ask of 0.12.3 needed |
+|---|---|---|
+| is the room locked, and since when: `seat::room_answer`, `room_locked_in`; asked back by the seat rule itself through `CutSpec::room_locked` | 0.13.0 | the rows of ROOM as before. But now **every counted act, every proposal of an admission and every acceptance of one in a community asks it over its own past** |
+| the moderator election: `election_counts`, `election_stands` (asked back through `CutSpec`), `election_now` (0.16.2) | 0.13.0, 0.16.2 | every ballot, **decline**, withdrawal of these, acceptance and election window of the room, also those no head names. New family `ballot:moderator_decline` |
+| a family's lone admission: `window::lone_admission`, `family_lone_stands` | 0.13.0 | the objections and window rows over a proposal. And **the rows offered and not held, with what each lacks** |
+| does a `membership:keeps` row count: `seat::keeps_counts` | 0.14.0 | the row and its past, among them the end it cites |
+| what a report is after a withhold: `moderation::report_word`, `keep_counts`, `item_answer` (0.16.2) | 0.15.0, 0.16.2 | the reports of an item **together**, with the landing and the keep row of each; the ends of the flagger's seat; the reader's own rows, of all their devices |
+| is this a machine's key: `seat::is_machine_key`, `is_machine_person` | 0.15.0 | every held record of the key and the owner bindings it signed, **concluded or not** |
+| who got the room's key: `epoch::seal_under_entitled`, `rotation_due` | 0.16.1 | every grant row of (room, minter), **whoever signed it, concluded or not** |
+| the life of a halt: `accord_halt::Halts` | 0.16.0 | every constitutional halt and every lifecycle row held, and three facts this node wrote down when they came |
+| the count of a poll: `poll::{tally, count}` | 0.13.0 | nothing yet: no poll opens |
+
+### 3.2 Asks that are gone
+
+| gone | in its place |
+|---|---|
+| `seat::election_closed` (0.12.3, `seat/election.rs`), `SeatKind::ElectionOpen` and with it the family `ballot:moderator_opening`; receipts of a seating (`act:ack`) are no longer read for an election | 3.1, the election. Persist never called it |
+| `ModerationRow::view_withdraws` for an item's withholds, and `same_author` and `vote` as arguments of `item_state` | the reports themselves are handed over |
+| "every removal of the room" as the test for a new key: `epoch::seal_under` stays, but `ADOPTING.md` says "Do not use it for" that any more (`ADOPTING.md:575`) | `seal_under_entitled` |
+
+### 3.3 Asks whose rows, bound or members changed
+
+| ask | what changed | rows, bound or members |
+|---|---|---|
+| all that read a seat | `SeatRow` got `election_id`, `set`, `election_grace_secs`, `window_cand`, `window_held`, `lone_admit_window`, `target_kind`, `regime_entrenched`, `regime_policy`, `regime_membership` | members. Six of them can be read by every seat function (RUN 2). All have a default |
+| all that read a room | the end of one duty seat is a row of its own, the new family `duty_seat:end` (0.13.0). It names no row that seated the holder | **rows: one more family of ROOM.** Persist's `seat_families` has neither it nor `ballot:moderator_decline` (`src/ask/seats.rs:391`) |
+| the spec that Persist gives (`CutSpec`) | six new questions: `room_locked`, `election_counts`, `election_stands`, `family_lone_stands`, `landing_stands_in`, and in `LineSpec` `draws_none` | asked back while a seat is read. The first four **close** when they are not answered: "The defaults fail closed" (`ADOPTING.md:396`). **Persist's `PersistCut` answers none of them today, and it compiles without** (`src/present/seat.rs:1399`): then every community reads as locked |
+| `moderation::item_state` | takes every report of the item, the window's table and the present time | rows: wider. A bound by time came in |
+| `moderation::report_state` | `Readings::keep` comes from `keep_counts`, not from `act_in_force`; `Vote::read` wants to know whether any vote was counted | rows: the keep row with its signer's seat and the ends of it |
+| `epoch::{mints, current, next_epoch}` | a row by another key than the minter counts only if it concluded | members: `signer`, `concluded` |
+| `key_grant::concludes` | a device may mint under its own key | rows: KEYS of the minter, where it is not on the roster itself |
+| `seat::room_removals` | also the list of a member whose first key is off it, and the answer that completes a removal | rows: the same set; the objections over a device list matter for it now |
+| `mls` readings | the end of a device's key counts only for a Commit that has it in its past | bound: the past of the Commit |
+| `Root::halt_in_force` | a holder of any bundle in force, not only of all | none |
+| `route::in_force` | does not ask any more for a row older than two that are held | bound: **fewer rows are waited for** |
+| `refused_peer_gather::step`, `known` | a gap behind `prev` of a content row makes nobody wait (`is_content`, `prev_names`); a refusal that names nobody must be given beside every `Refusals(node)` answer | rows: one more kind, which an index by subject does not find |
+| `standing::answers`, `manifest::stands_held` | the code is the same. The Kernel's words are new: a room key's owner binding must not be handed over (`ADOPTING.md:1074`) | rows: fewer |
+| `names()` of a content row | `refs.prev`, `further_prev` and `answers` stay out, and `trusted_through` of an end (0.14.0, `ADOPTING.md`) | bound: the past of a content row is short now. Persist's `Past` has this since v63.7.0 |
+
+### 3.4 What did not change
+
+The rows, the bound and the members of these are the same at both tags (RUN 2 for the members, READ for the rest): `audience::place` and
+`audiences`, `content::answers`, `copy::withdrawn_by`, `withdraws::admits`, `erasure`, all of `blob`, `consent`, `consent_state`, `derived`, `config`,
+`amendment`, `location`, `quarantine`, and of `root` all but the halt and its fuse. The files of these modules are the same byte for byte, but
+for `audience.rs` and `content.rs`, where only comments differ, and `root.rs`.
