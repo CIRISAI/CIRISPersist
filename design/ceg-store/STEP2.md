@@ -928,8 +928,18 @@ has no clock. So the backend calls `Store::flush` when nothing was written for 2
 write after a rest starts a thread, which ends with the flush, so a node at rest has none. While a node writes without a pause no flush comes from here. If
 it fails, `News::unfinished` says so until one goes through.
 
-**What one costs**, counted with `strace` on a store with one fact: 4 syncs and some 67 KB written, once after each burst of work. On this cloud machine that
-took 4 ms. On a phone a sync is slower, and it was not measured there. A larger index writes more pages; that was not measured either.
+**What one costs.** 4 syncs, counted with `strace` on a store with one fact. The bytes, by `how_much_a_flush_writes` (`blobs/tests.rs`, by hand):
+
+| statements since the last flush | their own put | the flush, 100 held | the flush, 17,000 held (index 17 MB) |
+|---|---|---|---|
+| 1 | 3 KB | 73 KB | 113 KB |
+| 5 | 18 KB | 85 to 93 KB | 177 to 185 KB |
+| 30 | 112 KB | 101 to 105 KB | 469 to 477 KB |
+| 60 | 224 KB | 121 KB | 781 KB |
+
+1 to 5 ms each on this cloud machine, whose syncs are fast; not measured on a phone. The worst is a node that takes in one statement every two or three
+seconds, for each is a burst of its own: with 17,000 held some 4 GB a day would go to the disk, by calculation. Asked of the store: a call
+that brings up its own word alone, without the index.
 
 Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
 

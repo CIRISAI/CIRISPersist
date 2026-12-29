@@ -1826,6 +1826,63 @@ async fn how_long_a_delete_takes_after_a_loss() {
     }
 }
 
+/// What the flush of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// the numbers are in `STEP2.md`. By hand, on Linux.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_much_a_flush_writes() {
+    let written = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.unwrap().parse().unwrap()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let put = async |from: u64, many: u64| {
+        let rows: Vec<_> = (from..from + many)
+            .map(|n| quote(n, &sha(&n.to_be_bytes())))
+            .collect();
+        let put = ceg.statements("test", move |s| {
+            let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                statement: r.statement_id,
+                row: r.row_id.0,
+                bytes: &r.bytes,
+            });
+            let new: Vec<_> = new.collect();
+            Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+        });
+        put.await.unwrap();
+    };
+    let mut held = 0;
+    for many in [100, 17_000] {
+        while held < many {
+            let part = (many - held).min(500);
+            put(held, part).await;
+            held += part;
+        }
+        for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
+            // the backend's own flush of what came before
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let before = written();
+            put(held, burst).await;
+            held += burst;
+            let (put, start) = (written(), std::time::Instant::now());
+            below(&ceg, |s| s.flush()).await;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let index = std::fs::metadata(folder.path().join("index"))
+                .unwrap()
+                .len();
+            println!(
+                "FLUSH {held} statements, index {} KB: burst of {burst}: put {} KB, flush {} KB in {ms:.1} ms",
+                index / 1024,
+                (put - before) / 1024,
+                (written() - put) / 1024
+            );
+        }
+    }
+}
+
 /// Words that are kept as a sealed copy, at an address that is not their digest. Where facts were lost and nobody knows which, the
 /// delete of the copy waits for a held row that has the digest in it, until the record says that the row had them.
 #[cfg(feature = "ceg-under-test")]
