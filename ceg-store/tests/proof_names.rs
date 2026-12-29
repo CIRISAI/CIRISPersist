@@ -1,0 +1,203 @@
+//! Facts that the log has lost and an index still names. The names are taken along when the index is made again
+//! (`store/lost.rs`, the file `facts-moving`): here the power goes in that, and again in the open after it. And what
+//! `Store::check` says of an index that names something wrong in a store that has lost facts.
+#![cfg(feature = "redb")]
+mod store_common;
+use ceg_store::{
+    index::{Commit, Fact as Line, Index, MemoryIndex},
+    log::{Change, Log},
+    sim::{Disk, Rng, SimFiles},
+    store::Store,
+    types::At,
+    Error,
+};
+use std::{collections::BTreeMap, sync::Arc};
+use store_common::*;
+
+type Facts = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// Facts in several segments, some replaced, one deleted; closed.
+fn filled(seed: u64) -> (Disk, Facts) {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let (mut truth, mut rng) = (Facts::new(), Rng(seed));
+    for n in 0..18u8 {
+        let (key, value) = (vec![b'k', n % 13], text(&mut rng, 700));
+        s.change(&[Change { space: 1, key: &key, value: Some(&value) }]).unwrap();
+        truth.insert(key, value);
+    }
+    s.change(&[Change { space: 1, key: &[b'k', 9], value: None }]).unwrap();
+    truth.remove(&[b'k', 9][..]);
+    s.change(&[Change { space: 1, key: b"last", value: Some(b"one") }]).unwrap();
+    truth.insert(b"last".to_vec(), b"one".to_vec());
+    s.close().unwrap();
+    (files.disk(), truth)
+}
+
+/// How many facts are not there. A sound one is always right; a lost one reads "damaged" or is not there.
+fn look(s: &Sim, truth: &Facts, lost: &dyn Fn(&[u8]) -> bool, place: &str) -> usize {
+    let mut missing = 0;
+    for (key, value) in truth {
+        match s.fact(1, key) {
+            Ok(Some(v)) if v == *value => {}
+            Err(Error::Damaged { .. }) if lost(key) => {}
+            Ok(None) if lost(key) => missing += 1,
+            other => panic!("{place}: {key:?}, lost {}: {:?}", lost(key), other.map(|v| v.map(|v| v.len()))),
+        }
+    }
+    assert!(matches!(s.fact(1, &[b'k', 9]), Ok(None)), "{place}: what was deleted is back");
+    missing
+}
+
+#[test]
+fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
+    let full = std::env::var("FULL").is_ok();
+    let (mut rng, mut disks, mut moving, mut named, mut said) = (Rng(1), 0, 0, 0, 0);
+    for seed in 0..if full { 6 } else { 1 } {
+        let (whole, truth) = filled(seed);
+        let own: Vec<&String> = whole.0.keys().filter(|n| n.starts_with("own-0")).collect();
+        assert!(own.len() > 4, "{own:?}");
+        // one segment gone, zeros, or with a wrong bit in the head of one record; and two of them gone
+        let mut cases = vec![];
+        for n in 0..own.len() - 1 {
+            cases.push((n, 1, "gone"));
+            cases.push((n, 1, "zeros"));
+            cases.push((n, 1, "a bit"));
+            cases.push((n, 1, "given up"));
+        }
+        cases.push((1, 2, "gone"));
+        for (n, many, how) in cases.into_iter().step_by(if full { 1 } else { 5 }).chain([(0, own.len(), "gone")]) {
+            // the whole log is begun anew: then only the index, and `facts-moving` while it is made again, know of the facts
+            let mut set = settings();
+            set.log.begin_lost_anew = many == own.len();
+            let mut disk = whole.clone();
+            let hurt = &own[n..n + many];
+            for name in hurt {
+                match how {
+                    "gone" | "given up" => _ = disk.0.remove(*name),
+                    "zeros" => Arc::make_mut(disk.0.get_mut(*name).unwrap())[1024..].fill(0),
+                    _ => Arc::make_mut(disk.0.get_mut(*name).unwrap())[1024 + 9] ^= 1,
+                }
+            }
+            let was_in = |v: &[u8]| hurt.iter().any(|n| whole.0[*n].windows(v.len()).any(|w| w == v));
+            let lost = |key: &[u8]| was_in(&truth[key]);
+            if how == "given up" {
+                // the log has no trace of it any more, and only the index and a file of the store say that it was
+                let files = SimFiles::from_disk(disk, false);
+                let (s, _) = open(&files).unwrap();
+                while files.disk().0.keys().find(|n| n.starts_with("own-0")).unwrap() <= hurt[0] {
+                    if !s.tidy_facts(true).unwrap() {
+                        s.flush().unwrap();
+                    }
+                }
+                s.close().unwrap();
+                disk = files.disk();
+            }
+            // a new rule, so the index is made again
+            let files = SimFiles::from_disk(disk, true);
+            let (s, _) = open_as(&files, 2, set).unwrap();
+            assert_eq!(look(&s, &truth, &lost, "uncut"), 0, "the names are taken along");
+            drop(s);
+            let record = files.record();
+            for after in (0..=record.len()).step_by(if full { 1 } else { 2 }) {
+                for variant in 0..if full { 4 } else { 3 } {
+                    let cut = record.disk(after, variant, &mut rng);
+                    moving += u64::from(cut.0.get("facts-moving").is_some_and(|f| !f.is_empty()));
+                    for rule in [1, 2, 3] {
+                        // the next open is cut too
+                        let files = SimFiles::from_disk(cut.clone(), true);
+                        drop(open_as(&files, rule, set).unwrap_or_else(|e| panic!("after {after}: {e}")));
+                        let second = files.record();
+                        for _ in 0..if full { 4 } else { 1 } {
+                            let then = rng.below(second.len() as u64 + 1) as usize;
+                            let kind = rng.below(4);
+                            let mut disk = second.disk(then, kind, &mut rng);
+                            for last in [rule, 1] {
+                                let files = SimFiles::from_disk(disk.clone(), false);
+                                let place = format!(
+                                    "seed {seed}, {how} {hurt:?}, cut after {after} ({variant}), rule {rule}, cut after {then} ({kind}), rule {last}"
+                                );
+                                let (s, opening) =
+                                    open_as(&files, last, set).unwrap_or_else(|e| panic!("{place}: {e}"));
+                                let missing = look(&s, &truth, &lost, &place);
+                                assert!(missing == 0 || opening.facts_lost, "{place}: {missing} without a word");
+                                assert!(!files.disk().0.contains_key("facts-moving"), "{place}: it stays");
+                                (named, said) = (named + u64::from(missing == 0), said + u64::from(missing > 0));
+                                disks += 1;
+                                drop(s);
+                                disk = files.disk();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{disks} opens after two cuts; {moving} first cuts while the names were on their way; {named} have all names, {said} say that some are lost");
+    assert!(moving > 20 && named > 500 && said > 20);
+}
+
+/// A store that has lost facts and says so. Its index names one thing too many, which is no lost fact: a key that the log
+/// says was deleted, or a key that never was, at a place where the log has a sound record of another. The check has to
+/// tell that from the lost facts, for it is the index that is wrong.
+#[test]
+fn check_tells_a_wrong_index_from_a_lost_fact() {
+    let (mut disk, truth) = filled(0);
+    let own: Vec<String> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    let gap = disk.0.remove(&own[1]).unwrap();
+    let lost: Vec<_> = truth.iter().filter(|f| gap.windows(f.1.len()).any(|w| w == f.1)).map(|f| f.0.clone()).collect();
+    assert!(!lost.is_empty());
+    // the segment that is gone is given up, so that the store has said what the check looks for
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    for _ in 0..20 {
+        if files.disk().0.keys().find(|n| n.starts_with("own-0")).unwrap() > &own[1] {
+            break;
+        }
+        if !s.tidy_facts(true).unwrap() {
+            s.flush().unwrap();
+        }
+    }
+    let right = s.check().unwrap();
+    assert!(right.found_nothing() && right.given_up == lost.len(), "{right:?}");
+    s.close().unwrap();
+    let disk = files.disk();
+    assert!(disk.0.contains_key("facts-indexed"));
+
+    // a sound record of a fact, and the place inside it
+    let name = disk.0.keys().rfind(|n| n.starts_with("own-0")).unwrap();
+    let segment = name[4..].parse().unwrap();
+    let sound = raw_records(name, &disk.0[name]).into_iter().find(|r| r.kind == 2 && r.body.is_some()).unwrap();
+    let there = At { segment, offset: sound.from as u32, len: (sound.to - sound.from) as u32 };
+    let inside = At { offset: there.offset + 8, len: 64, ..there };
+    let mut wrong = vec![];
+    for (what, planted) in [
+        ("nothing", None),
+        ("a key that was deleted, at the place of another record", Some((vec![b'k', 9], there))),
+        ("a key that never was, at the place of another record", Some((b"never".to_vec(), there))),
+        ("a key that never was, inside another record", Some((b"never".to_vec(), inside))),
+    ] {
+        let files = Arc::new(SimFiles::from_disk(disk.clone(), false));
+        // the index of this log, the names of the lost facts, and one line more
+        let mut index = MemoryIndex::new();
+        index.reset(1).unwrap();
+        let (log, _) = Log::open(files.clone(), settings().log, Default::default()).unwrap();
+        index.tie(log.salts().0).unwrap();
+        log.walk(Default::default(), &ByBytes(1), &mut |c| index.add(&c)).unwrap();
+        let (covers, covers_facts, _) = index.covers();
+        let mut facts: Vec<_> =
+            lost.iter().map(|k| Line::Put(1, k.clone(), At { segment: 2, offset: 1024, len: 0 })).collect();
+        facts.extend(planted.iter().map(|(key, at)| Line::Put(1, key.clone(), *at)));
+        index.add(&Commit { facts, covers, covers_facts, ..Commit::default() }).unwrap();
+        drop(log);
+        let (s, opening) = Store::open(files, || Ok(index), ByBytes(1), settings()).unwrap();
+        assert!(!opening.index_made_again);
+        let checked = s.check().unwrap();
+        let told = !checked.found_nothing();
+        println!("{what}: told {told}, given up {} of {} lost", checked.given_up, lost.len());
+        if told != planted.is_some() || checked.given_up != lost.len() {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "taken for a lost fact: {wrong:?}");
+}
