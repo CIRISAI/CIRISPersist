@@ -17,7 +17,8 @@ for the chunks of files that go from node to node.
 Whether a peer may have a file is asked at the gate first, as today; these calls do not ask it.
 
 **Nothing changes for a host that calls none of this.** No migration, and no call that exists is changed. Two lines of
-a file that existed are touched, in `src/engine.rs`, to name the module.
+a file that existed are touched, in `src/engine.rs`, to name the module. The version and the changelog are left to the
+maintainer; lines for the changelog are at the end.
 
 **What it does not do yet.** A receiver still gathers its one blob in memory, at most the cap for one blob (1 MiB
 unless set). No side holds a whole large file. Writing straight to the disk comes with the new store, behind the same
@@ -62,3 +63,34 @@ In a paired debug test with twelve nodes in one process the new path was level w
 time; from one part to the next it took about 4 to 8% longer, and it has no step more.
 
 What Edge calls and does on each answer: `design/ceg-store/EDGE_DOORS.md`.
+
+## Lines for the changelog
+
+**Summary.** A host can take a file's bytes as they arrive and serve them in parts.
+Nothing changes for a host that calls none of this. There is no migration.
+
+What a host acts on:
+- **Offer the bytes of a file in steps**: `Engine::begin_blob` with the file row, the
+  SHA-256 of the blob and its length, then `write`, then `finish`. It takes a file kept
+  as one blob, and each chunk of a large one; a large file's manifest stays with
+  `put_file_manifest`. What it answers, and what to do then, is in
+  `design/ceg-store/EDGE_DOORS.md`.
+- **Bound the receivers yourself**: how many are open, and for how long. Each keeps in
+  memory what has come of its blob, at most the store's cap for one blob
+  (`inline_bytes_cap`, 1 MiB unless set). Drop them all before the store is to close.
+- **Ask the gate before you serve by `blob_range`** (`may_offer_file_blob` for a large
+  file, as for a whole blob). It reads by the blob's id alone and does not know whom it
+  is for, nor that a file is taken down.
+- **Ask no more for a file that is `TakenDown` or `Withdrawn`** (`NotKept`): both are
+  final. `owed_files` lists the row again where a takedown is reversed.
+
+**Added**
+
+- **A blob in steps** (`engine::piece_doors`; #1389): `Engine::begin_blob` and
+  `BlobReceiver`. It says before a byte is sent what is sure: that the blob is here
+  already, that the file does not name it, that it has another length, that the file is
+  withdrawn or taken down, or that its manifest is not here yet. Nothing is kept before every check has
+  passed, and those are the checks of `put_file_bytes` and `put_file_chunk`.
+- **A part of a blob**: `Engine::blob_range`, by the blob's id.
+- **Three reads and a cut that a host had to ask of the backend itself**:
+  `Engine::inline_bytes_cap`, `blob`, `has_blobs` and `cut_withdrawn_file_blob`.
