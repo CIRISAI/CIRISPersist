@@ -919,9 +919,21 @@ async fn bytes_that_no_record_names() {
             "a look alone takes nothing"
         );
         take_down(&ceg, &id).await;
-        assert!(!as_a_purge_does(&ceg, &id).await, "it was not held");
+        assert_eq!(files_with(folder.path(), MARK), 1);
+        if state {
+            // the row may only be lost, and the window may be open: no question takes the bytes
+            for _ in 0..2 {
+                assert!(ceg.has_blob(&id).await.unwrap());
+                assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
+                assert_eq!(files_with(folder.path(), MARK), 1, "a look takes nothing");
+            }
+        }
+        assert_eq!(as_a_purge_does(&ceg, &id).await, state);
         assert_eq!(files_with(folder.path(), MARK), 0, "in the state: {state}");
-        assert!(!as_a_purge_does(&ceg, &id).await, "and again");
+        assert!(!as_a_purge_does(&ceg, &id).await, "and it has an end");
+        if !state {
+            assert!(!ceg.has_blob(&id).await.unwrap());
+        }
     }
 }
 
@@ -999,7 +1011,7 @@ async fn damage_does_not_delete_bytes() {
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
-/// The row is lost and a takedown names the blob: the first step of `ask::takedown` takes its bytes away. Nobody is served it.
+/// The row is lost and a takedown names the blob: a purge finds it at its end and deletes it. Nobody is served it.
 #[tokio::test]
 async fn a_lost_row_under_a_takedown() {
     let folder = tempfile::tempdir().unwrap();
@@ -1012,7 +1024,13 @@ async fn a_lost_row_under_a_takedown() {
     let again = ceg.store_planned_blob(plain(MARK)).await;
     assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
     assert_eq!(files_with(folder.path(), MARK), 1);
-    assert!(!as_a_purge_does(&ceg, &id).await);
+    assert!(ceg.has_blob(&id).await.unwrap(), "there are bytes of it");
+    assert_eq!(
+        files_with(folder.path(), MARK),
+        1,
+        "and a look takes nothing"
+    );
+    assert!(as_a_purge_does(&ceg, &id).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
