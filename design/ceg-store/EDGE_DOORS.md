@@ -186,6 +186,9 @@ door does not ask.
   were destroyed. `audience::may_receive` of the row says `Yes` all the while, and `ask::blobs::may_offer_blob`, which
   is not told the stream, says `no_file_row` for a chunk always (`answers_for_a_large_file` in `tests/piece_doors.rs`).
 - The bytes are not hashed on the way out, as `blob` does not hash them.
+- **Ask `may_offer_file_blob` also where `file_plan` is `None`.** After a takedown that destroyed a file its plan is gone,
+  the audience of its row still says `Yes`, and a chunk that a file of another room has too is still held
+  (`answers_for_a_shared_chunk`). Ask for the row the peer named, and not for the first row that has the chunk.
 - On SQLite each call writes a counter. Edge may read larger parts and cut them into records itself.
 
 ## The four small doors

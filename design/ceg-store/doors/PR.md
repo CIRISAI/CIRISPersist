@@ -49,11 +49,35 @@ calls.
 
 ## Tested
 
-DRAFT: the numbers of the whole suite follow when it has run.
+On `v63.9.0`, on one Linux machine, with `CIRIS_PERSIST_CHECK_KEPT_SETS=1` as in the CI, in a build folder no other tree
+used. None failed.
+
+| set | with Postgres | passed | skipped |
+|---|---|---|---|
+| `sqlite` | | 2533 | 18 |
+| `test-anchor` | | 2624 | 18 |
+| `test-anchor`, its files on Postgres | yes | 412 | 0 |
+| `rest` | yes | 4020 | 22 |
+| `core` | yes | 3485 | 22 |
+| `secrets` | yes | 3535 | 22 |
+| `cirisaudit` | yes | 3522 | 22 |
+| `cirisgraph` | yes | 3582 | 22 |
+| `telemetry` | yes | 3616 | 22 |
+| `sqlite`, on `v63.9.0` itself without this change | | 2494 | 18 |
+
+- The 39 tests more than on `v63.9.0` are in `tests/piece_doors.rs`. They run on SQLite, in memory and in a file, and
+  compare each answer with the way a whole blob is taken or read without these calls.
+- 42 faults were planted in the new code, one at a time. The tests found each of them.
+- Also clean: `cargo fmt`; clippy with `-D warnings` on all targets for `sqlite`, the CI's lint set and all features;
+  the two checks of `pyo3-sqlite`; the fixture suite; the doc test of the storage floor.
+- The first two sets ran whole on a commit that differs from the others only in `tests/piece_doors.rs`; that file ran
+  again after it.
+- Not run here: macOS, Windows, iOS and Android, the wheels, the benches, the release-mode tests of the macOS job.
 
 ## Only read
 
-- PostgreSQL: the calls compile for it and go through the same functions, but no test of them ran on it.
+- PostgreSQL: the calls compile for it and go through the same functions, but `tests/piece_doors.rs` runs on SQLite
+  alone.
 - Manifests of builds and of file trees, which also go through `begin_blob`.
 - A failure of the store in the middle of `finish`.
 
