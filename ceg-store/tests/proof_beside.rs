@@ -143,7 +143,11 @@ impl Beside {
                 }
                 // an erasure that failed half way stops the store, and nothing else can do this to a statement
                 Text::Damaged => {
-                    assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
+                    // Or the index is given up on a full disk, and the place that this reader holds is from before a tidying:
+                    // see `a_whole_statement_is_not_called_damaged_because_the_index_is_gone` in proof_broken.rs.
+                    let given_up = s.index_news().last().is_some_and(|n| n.made_again == Some(false));
+                    let reason = given_up || s.is_stopped() && v.erased.is_some();
+                    assert!(reason, "a statement is damaged that nobody erases: {:?}, {:?}", held.at, s.index_news());
                     return Err(Error::Stopped);
                 }
             };
