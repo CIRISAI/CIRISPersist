@@ -174,6 +174,8 @@ pub struct Seen {
     streams: Once<String>,
     /// The roots of their signed heads, as hex, and whose file it is.
     heads: Vec<(RowId, String)>,
+    /// The stream each chunked file's row names.
+    stream_of: BTreeMap<RowId, String>,
     /// Who wrote each file row.
     wrote: BTreeMap<RowId, String>,
     /// Who signed a receipt of custody.
@@ -296,6 +298,8 @@ impl Seen {
         if a.family.starts_with("file") {
             let by = a.author.clone().unwrap_or_else(|| a.iss.clone());
             self.wrote.insert(a.row_id, by);
+            let stream = t.address.clone().filter(|at| !at.starts_with("sha256:"));
+            self.stream_of.extend(stream.map(|s| (a.row_id, s)));
         }
         if a.family.starts_with("custody") {
             if let Some(sha) = t.address.as_deref().and_then(rows_of_sha) {
@@ -787,6 +791,10 @@ impl Seen {
         let holder = self.custodians.some(rng).filter(|_| rng.chance(50));
         let sha = holder.map_or(sha, |h| h.0);
         let peer = author(&sha).filter(|_| one).unwrap_or(anybody).clone();
+        // Three times of four the stream that the file's own row names.
+        let files = self.files.all.iter().filter(|f| f.1 == sha);
+        let of_it = files.filter_map(|f| self.stream_of.get(&f.0)).next();
+        let of_it = of_it.filter(|_| rng.chance(75));
         let with = |mut q: Read| {
             q.k.extend(holder.map(|h| h.1.clone()));
             q
@@ -804,11 +812,11 @@ impl Seen {
             // who signed is the peer.
             1 => from(read("may_receive_blob", &[sha], &[&peer], &[])),
             2 => {
-                let s = self.streams.some(rng)?;
+                let s = of_it.or(self.streams.some(rng))?;
                 with(read("may_offer_file_blob", &[sha], &[&peer, s], &[]))
             }
             3 => {
-                let s = self.streams.some(rng)?;
+                let s = of_it.or(self.streams.some(rng))?;
                 from(read("may_receive_file_blob", &[sha], &[&peer, s], &[]))
             }
             4 => read("may_serve", &[row, sha], &[&peer], &[]),

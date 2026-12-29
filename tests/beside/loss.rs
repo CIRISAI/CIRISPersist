@@ -290,7 +290,7 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
 }
 
 /// Is this run one where the index goes and no fact is spoilt?
-fn index_alone() -> bool {
+pub fn index_alone() -> bool {
     std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "index")
 }
 
@@ -692,7 +692,8 @@ pub struct Outcome {
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
     pub gate: [Gate; 2],
-    /// What the store told where the index alone was lost: it has to be nothing.
+    /// What the store tells of itself at the end; where the index alone was lost
+    /// ([`index_alone`]) it has to be nothing.
     pub news: String,
     pub kept: Kept,
     pub word: Word,
@@ -776,11 +777,9 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     // A device has a person in the worlds of `keys_of_this_device`; half of
     // those keep.
     let keep = seed % 8 == 2;
-    // Without the index alone nothing is lost, so the store has nothing to tell.
-    let mut news = String::new();
-    if let (true, Ans::Text(n)) = (index_alone(), pair.ask_b_itself("news")) {
-        news = n;
-    }
+    let Ans::Text(news) = pair.ask_b_itself("news") else {
+        panic!("the news are text")
+    };
     let kept = ask_for_kept_bytes(pair, seen);
     let word = after_the_word(pair, seen, keep);
     Ok(Outcome {
