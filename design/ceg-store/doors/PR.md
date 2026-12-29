@@ -23,11 +23,20 @@ a file that existed are touched, in `src/engine.rs`, to name the module.
 unless set). No side holds a whole large file. Writing straight to the disk comes with the new store, behind the same
 calls.
 
+## What a caller must know
+
+- **A file that is taken down is refused** (`purge_tombstoned`, as an error), by `begin_blob` too. 63.9.0 taught
+  `put_file_chunk` that refusal, and `begin_blob` gives the same one: never "here already" while the bytes are still
+  held, and never a wait for a manifest that the takedown destroyed.
+- **Ask the gate before you serve.** `blob` and `blob_range` read by the id alone. While the bytes of a taken-down file
+  are held they still give them, as `ask::blobs::get` does. The gate answers `taken_down`.
+
 ## Please look at
 
-- **A file that is taken down** (new in 63.9.0). `begin_blob` gives the refusal of `put_file_chunk`, and never "here"
-  or "wait". `blob_range` and `blob` read by the id alone and still give bytes that are held, as `ask::blobs::get`
-  does; the host's gate has to say no, and does.
+- **A known cost, not changed here.** `finish` asks the store again for everything about the part's place, and not the
+  rows kept in memory, because it writes: the file's row is loaded several times for one part (about eight, by reading
+  the code on 63.8.0) and the manifest is bound to its head twice, once at `begin_blob` and once at `finish`. No
+  signature of a statement that was proven is checked again. It can be made once, later.
 - **Two receivers for one blob are allowed.** A refusal would let one stalled sender keep a file from everybody. The
   host limits how many are open, and for how long.
 - **`cut_withdrawn_file_blob` sets no key scope**, so that it answers as the call it stands for. The one for chunks,
