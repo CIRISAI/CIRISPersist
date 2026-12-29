@@ -87,7 +87,7 @@ agent["PLANTS"] = [
     ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
     ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
     ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            if IF { left.clear(); }\n            Ok(left)\n")]),
-    ("again: a header that nobody read is not looked for", AGAIN, [(E, "            if !open.words.looked.load(Relaxed) {", "            if !open.words.looked.load(Relaxed) && !IF {")]),
+    ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
     ("again: nobody is told", AGAIN, [(E, "        if let Some(note) = again(store, &notice)? {", "        if let Some(note) = again(store, &notice)?.filter(|_| !IF) {")]),
     ("again: the rows that went are not told", AGAIN, [(E, "note.rows.insert(row.hex());", "if !IF { note.rows.insert(row.hex()); }")]),
     ("again: the rows of the time before are forgotten", AGAIN, [(E, "        if before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {", "        if IF || before(s.store.fact(PURGE_NOTICES, &note))?.is_none() {")]),
@@ -116,6 +116,7 @@ agent["PLANTS"] = [
     # two signals say it: the count, and that the open found damage itself
     ("word: a second loss is taken for the first", [("own_copy_removal", "")], [(E, "n.counted >= counted);", "IF || n.counted >= counted);"), (E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))"), (E, "&& !absence.may_have_lost_more() {", "&& (IF || !absence.may_have_lost_more()) {")]),
     ("word: the note of a loss is read from the disk only", WORD, [(E, "        noted: note_of_the_loss(store)?,", "        noted: note_of_the_loss(store)?.filter(|_| !IF),"), (E, "            None => look(&withdrawn_up_to(s, u64::MAX)?),", "            None if IF => Ok(None),\n            None => look(&withdrawn_up_to(s, u64::MAX)?),")]),
+    ("word: a lost log moves the note at every start", WORD, [("lost.rs", "hides && d.kind != Harm::BegunAnew", "hides && (IF || d.kind != Harm::BegunAnew)")]),
     ("word: a loss on a full disk stops the start", WORD, [(E, "    store.later(&[Change {", "    let write = |c: &[Change]| if IF { store.change(c) } else { store.later(c) };\n    write(&[Change {")]),
     ("word: an answer ends nothing", WORD, [(E, "        if has_a_word(s.store, row)? {", "        if !IF && has_a_word(s.store, row)? {")]),
     ("word: another form of the text", WORD, [(E, "\"own_copy\": word,", "(if IF { \"owncopy\" } else { \"own_copy\" }): word,")]),

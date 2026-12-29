@@ -409,6 +409,7 @@ first read after the open, after a sweep, over a second start, and after both an
 that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. And the same where
 something else was lost before the word was said. In `tests/ceg_lost_after.rs`: the note, with the power gone behind each operation of the first open and its end; a second and a
 third loss, each of which moves it; a loss while the store runs; a start with a full disk, of the store and of an engine.
+A log of facts that was lost as a whole is told at each open until the host has judged it, and moves the note once.
 `a_row_waits_already_in_the_open_that_finds_the_loss` asks through the engine's doors in the first open, with nothing of the loss on the disk yet, and after a kill at that point. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
 nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
@@ -472,12 +473,25 @@ carried out before. For a header that is damaged and not lost it is the same:
 - when it was carried out here: the instant is its place in the order;
 - whether it came from a peer: it says so. A removal is each node's own.
 
-The first read that meets the damage, or the first sweep after an open, which looks at every header once, writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
+The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
 tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
 Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
 
-The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So a removal's header that goes bad after the first sweep of an open, and that nobody
-reads, is met at the next start.
+**A header that nobody asks for.** The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So the first sweep after an open looks at those once, by
+the reports that are held. A removal's header that goes bad after it, and that nobody reads, is met at the next start. **The first code did not look at all:** the removal was not carried out once
+more unless somebody asked a door about it, and its content could stay in a file, withheld. `a_removal_whose_header_is_damaged_is_carried_out_again` hid that, since it asks the doors first.
+`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open` asks no door before the sweep and sees it; the plant is "again: a header that nobody read is not looked for".
+
+What the look costs, on top of the sweep (`how_long_the_first_sweep_looks`, optimised, headers of 9 KB, the middle of seven starts):
+
+| headers | the first sweep of a start | the ones after it |
+|---|---|---|
+| 1,000, none of a removal | 0.65 ms | 0.4 ms |
+| 10,000, none of a removal | 2.0 ms | 1.4 ms |
+| 1,000 removals | 12 ms | 0.6 ms |
+| 10,000 removals | 115 ms | 1.8 ms |
+
+The index says which reports have a header. Whether a record is damaged only its bytes say, so each of these is read, once a start. No writer waits for it: the lock is taken only where one is damaged.
 
 **Where it stays damaged.** Nothing is given away, but **the doors do not say "no": they answer with the damage**, at each read, and go on doing so:
 
@@ -545,7 +559,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 92 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 93 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

@@ -568,7 +568,7 @@ struct State {
     counts: Counts,
     /// Those of facts by now.
     facts_counted: AtomicUsize,
-    /// This open itself found damage in the log of facts, or in a note of it.
+    /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
     index_broke: Option<Broke>,
@@ -668,7 +668,9 @@ impl Absence {
             facts_counted: AtomicUsize::new(found.counts.facts),
             facts_damaged: found.damage.iter().any(|d| {
                 let of_facts = d.file.starts_with("own-") || d.file == "newest-own";
-                of_facts || d.may_hide() == Some(Which::Facts)
+                let hides = of_facts || d.may_hide() == Some(Which::Facts);
+                // told at every open until the host has judged it, and lost once
+                hides && d.kind != Harm::BegunAnew
             }),
             aside: Mutex::new(logs_lost(found)),
             index_broke: found.index_broke.clone(),
@@ -988,7 +990,8 @@ impl Absence {
     }
 
     /// Facts are lost and this open found damage among them itself. On a full disk the count can miss a new loss, and this tells of it.
-    /// It says yes too often: also for damage that hides nothing.
+    /// It says yes too often: also for damage that hides nothing. A log of facts that was lost as a whole is not told here: whoever goes
+    /// by this has kept what it saw before in a fact, and that is lost with it.
     pub(super) fn may_have_lost_more(&self) -> bool {
         !self.sure() && self.0.facts_damaged
     }
