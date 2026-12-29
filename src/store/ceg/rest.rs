@@ -27,6 +27,11 @@ fn halt_of(store: &CegStore, accord: &str) -> Result<Option<Halt>, StoreError> {
     fact.map(|f| decode(&f)).transpose()
 }
 
+/// The latch of this accord as its door stored it, for the news.
+pub(super) fn latch_of(store: &CegStore, accord: &str) -> Result<Option<String>, StoreError> {
+    Ok(halt_of(store, accord)?.and_then(|h| h.latch))
+}
+
 /// Trace rows go to tables of their own in SQLite, which are not CEG statements. This backend has none.
 const NO_TRACES: &str =
     "this store keeps no traces: they are not statements of the CEG (CIRISPersist#1389)";
@@ -371,8 +376,10 @@ impl CegBackend {
                 "set_active_halt: CHECK constraint failed: the latch is no JSON".into(),
             ));
         }
+        let (absence, at_open) = (self.absence(), self.open.newest_at_open);
         self.statements("set_active_halt", move |s| {
             let _lock = s.lock();
+            let had = s.halts_of_the_latch(&accord)?;
             // the same halt again keeps the time of its receipt
             let old = before(halt_of(s.store, &accord))?.filter(|old| old.halt == halt);
             let now = Halt {
@@ -381,11 +388,28 @@ impl CegBackend {
                 halt,
                 latch,
             };
-            Ok(s.store.change(&[Change {
+            s.store.change(&[Change {
                 space: spaces::HALTS,
                 key: &hash(&now.accord),
                 value: Some(&encode(&now)?),
-            }])?)
+            }])?;
+            // It is told of what is new in the latch and was held before this open. A halt that comes in now is no news here.
+            for row in s.halts_of_the_latch(&now.accord)?.difference(&had) {
+                let voices = s.store.voices(row)?;
+                if voices.iter().any(|v| !v.erased && v.number <= at_open) {
+                    absence.halt_in_force_anew(super::HaltInForceAnew {
+                        accord: now.accord.clone(),
+                        row: *row,
+                        // one that cannot be read is there
+                        judged_before: match s.store.fact(spaces::FOLD, row) {
+                            Err(StoreError::Damaged { .. }) => true,
+                            fact => fact?.is_some(),
+                        },
+                        since: crate::host::clock::now(),
+                    });
+                }
+            }
+            Ok(())
         })
         .await
     }
@@ -1345,7 +1369,11 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<bool>, crate::federation::Error> {
-        super::blobs::is_a_disclosure(self, *sha256).await
+        let said = super::blobs::is_a_disclosure(self, *sha256).await?;
+        if said.is_none() {
+            self.absence().may_lack("held_blob_is_a_disclosure");
+        }
+        Ok(said)
     }
 
     pub(crate) async fn get_halt_latch(

@@ -2,7 +2,7 @@
 //! device's own facts.
 use super::{
     record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
-    scan::{self, Item, Scanner},
+    scan::{self, Hole, Item, Scanner},
     shared::{find, name, Ends, Segment, Shared},
 };
 use crate::{
@@ -438,6 +438,9 @@ impl<F: Files> Chain<F> {
                 }
             }
         }
+        if t.last.is_none() && kind == Kind::Statements {
+            found.extend(c.last_erasure(if covers_ok { covers } else { Position::default() })?);
+        }
         c.publish();
         if ruin {
             c.begin(last.checked_add(1).ok_or(Error::Full)?, s.size)?;
@@ -453,6 +456,29 @@ impl<F: Files> Chain<F> {
             }
         }
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found }))
+    }
+
+    /// The last sound record of all behind `covers`, if it is an erasure. The end of its commit is damaged, or it would be
+    /// the last commit; and nothing says that it was done.
+    fn last_erasure(&self, covers: Position) -> Result<Option<(Head, Body)>> {
+        for n in (self.first.max(covers.segment)..=self.last).rev() {
+            let s = match self.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let from = if n == covers.segment { covers.offset } else { HEADER };
+            let mut scan = Scanner::new(&s.file, self.seal(n), from, if n == self.last { self.len } else { s.size });
+            let mut last = None;
+            while let Some(item) = scan.next()? {
+                if let Item::Record(h, b) = item {
+                    last = Some((h, b));
+                }
+            }
+            if last.is_some() {
+                return Ok(last.filter(|(h, _)| h.what.is_erasure()));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
@@ -677,12 +703,21 @@ impl<F: Files> Chain<F> {
             // its end is gone with the end of the file
             Some(h) if h.at.offset.saturating_add(h.at.len) > last && is(&h.what) => Found::Unsound,
             Some(h) if h.at == at && is(&h.what) => Found::It(h),
+            // written over already, unless a cut left only the head of that
+            Some(h) if h.what == What::Blank && h.at.offset.saturating_add(h.at.len) <= last => {
+                let end = h.at.offset + h.at.len;
+                match Scanner::new(&s.file, self.seal(at.segment), at.offset, end).next()? {
+                    Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Gone,
+                    _ => Found::Unsound,
+                }
+            }
             Some(_) => Found::Other,
             None => {
-                // If a record or the end follows it is surely a record's place. If not, more is damaged here: it
-                // may be overwritten if nothing sound lies in it.
+                // If a record or the end follows it is surely a record's place, but in a segment that was tidied it may be
+                // that of another record by now. And if none follows, more is damaged here. So it may be overwritten if
+                // nothing sound lies in it.
                 let sure = end == last || end < last && self.head_at(&s, end, FIXED + 16 + record::MAX_KEY)?.is_some();
-                if sure || !moved && self.is_hole(&s, at.offset, end)? {
+                if (sure || !moved) && (sure && !moved || self.is_hole(&s, at.offset, end)?) {
                     Found::Unsound
                 } else {
                     Found::Other
@@ -702,18 +737,28 @@ impl<F: Files> Chain<F> {
         Ok(true)
     }
 
-    /// Write zeros over what is no record, and over what is left of a text that was overwritten only half, and sync: no
-    /// index has the place of the one, and none has the other as something to erase. So no erasure would reach it. What comes
-    /// from another log, by its own header, is left alone: then this one's salt may be the wrong one.
-    pub fn fill(&self, s: &Segment<F::File>, holes: &[(u32, u32)]) -> Result<()> {
-        if holes.is_empty() || s.header.is_some_and(|h| h.salt != self.salt) {
+    /// Write over what is no record (`holes`), and zeros over what is `left` of a text that was overwritten only half, and
+    /// sync: no index has the place of the one, and none has the other as something to erase. So no erasure would reach
+    /// it. What comes from another log, by its own header, is left alone: then this one's salt may be the wrong one.
+    pub fn fill(&self, s: &Segment<F::File>, holes: &[(u32, u32)], left: &[(u32, u32)]) -> Result<()> {
+        if holes.is_empty() && left.is_empty() || s.header.is_some_and(|h| h.salt != self.salt) {
             return Ok(());
         }
-        for (from, to) in holes {
+        for (from, to) in left {
             let _alone = self.alone();
             s.file.write_at(&vec![0; (to - from) as usize], (*from).into())?;
         }
+        for (from, to) in holes {
+            self.blank(s, *from, to - from)?;
+        }
         s.file.sync()
+    }
+
+    /// Write over bytes in which nothing can be read, and say that it was done.
+    fn blank(&self, s: &Segment<F::File>, from: u32, len: u32) -> Result<()> {
+        let b = record::encode_blank(self.seal(s.number), from, len).unwrap_or_else(|| vec![0; len as usize]);
+        let _alone = self.alone();
+        s.file.write_at(&b, from.into())
     }
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
@@ -741,8 +786,7 @@ impl<F: Files> Chain<F> {
                 s.file.write_at(&mark, u64::from(at.offset) + u64::from(MARK_AT))?;
             } else {
                 let len = at.len.min(self.end_of(&s)?.saturating_sub(at.offset));
-                let _alone = self.alone();
-                s.file.write_at(&vec![0; len as usize], at.offset.into())?;
+                self.blank(&s, at.offset, len)?;
             }
             if !touched.iter().any(|t| t.name == s.name) {
                 touched.push(s);

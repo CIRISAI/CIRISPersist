@@ -99,7 +99,8 @@ fn word_kept(row: &RowId) -> String {
 /// `lost`: the word "keep" is lost, once while the device is on the list and once after it was removed.
 async fn body(dsn_n: &str, scan: Scan, lost: bool) {
     let m = "sqlite::memory:";
-    let (a, b, d2, n) = (
+    #[allow(unused_mut, unused_assignments)] // a loss starts the node again
+    let (a, b, d2, mut n) = (
         person(0xB1, m).await,
         person(0xB2, m).await,
         person(0xB3, m).await,
@@ -196,11 +197,75 @@ async fn body(dsn_n: &str, scan: Scan, lost: bool) {
         "the copy kept earlier stays after the removal"
     );
     if lost {
-        // Now nothing says any more that this copy was kept: the next sweep cuts the person's own words, for good.
+        // Now nothing says any more that this copy was kept, and the device is no more on the list.
         lose_a_purge::lose_a_purge(&n.engine, &word_kept(&row1), true).await;
-        assert!(scan.count(mark1.as_bytes()).await.1 > 0);
-        n.engine.withdrawal_sweep().await.expect("sweep");
-        assert_eq!(scan.count(mark1.as_bytes()).await.1, 0, "cut");
+        let kept = || async { scan.count(mark1.as_bytes()).await.1 };
+        #[cfg(feature = "ceg-under-test")]
+        {
+            // The store knows that it lost something. So it does not cut the person's own words: it waits for their answer.
+            let lost = std::path::Path::new(dsn_n.strip_prefix("sqlite:///").expect("a file"));
+            n = person(0xB4, m).await; // the node goes down
+            assert!(n.engine.own_copies_waiting().await.is_ok());
+            let folder = lost.with_file_name("other.db.ceg");
+            ciris_persist::store::ceg::for_tests::say_facts_were_lost(&folder).expect("said");
+            n = person(0xB4, dsn_n).await;
+            let keys = [d2.pen.iss.clone()].into_iter().collect();
+            let swept = n.engine.set_local_device_keys(keys).await;
+            assert!(swept.expect("the sweep").failed > 0);
+            assert!(kept().await > 0, "not cut on a word that may be lost");
+            let ciris_persist::BackendDispatch::Ceg(ceg) = n.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let ask = || async { ceg.words_to_ask().await.expect("the list") };
+            assert_eq!(
+                ask().await.iter().map(|w| w.row).collect::<Vec<_>>(),
+                [row1.0]
+            );
+            // What is withdrawn after the loss is cut as ever, for no word about it can be lost: at once, and over a start.
+            let later = "WITHDRAWN-AFTER-THE-LOSS";
+            for over_a_start in [false, true] {
+                if over_a_start {
+                    // the keys are not told yet, so the withdrawal waits
+                    _ = std::mem::replace(&mut n, person(0xB4, m).await);
+                    n = person(0xB4, dsn_n).await;
+                }
+                let (fa, chat, head, _) =
+                    chat_in_room(&a, &a, later, 30 + u8::from(over_a_start)).await;
+                let w = withdraw_chat(&a, &chat, &head).await;
+                for st in [&fa, &chat, &w] {
+                    put_all(&[&n.engine], st).await;
+                }
+                if over_a_start {
+                    assert_eq!(scan.count(later.as_bytes()).await.1, 1);
+                    _ = std::mem::replace(&mut n, person(0xB4, m).await);
+                    n = person(0xB4, dsn_n).await;
+                    let keys = [d2.pen.iss.clone()].into_iter().collect();
+                    let swept = n.engine.set_local_device_keys(keys).await;
+                    assert!(swept.expect("the sweep").failed > 0, "the first one waits");
+                }
+                assert_eq!(scan.count(later.as_bytes()).await.1, 0, "{over_a_start}");
+                assert!(kept().await > 0);
+            }
+            let ciris_persist::BackendDispatch::Ceg(ceg) = n.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let ask = || async { ceg.words_to_ask().await.expect("the list") };
+            assert_eq!(ask().await.len(), 1);
+            // The person says it again, and that ends it.
+            let said = n.engine.own_copy_answer(&[row1], Answer::Keep).await;
+            assert_eq!(said.expect("the answer").answered, 1);
+            assert!(ask().await.is_empty());
+            let swept = n.engine.withdrawal_sweep().await.expect("sweep");
+            assert_eq!(swept.failed, 0, "{swept:?}");
+            assert!(kept().await > 0, "the person said keep");
+        }
+        #[cfg(not(feature = "ceg-under-test"))]
+        {
+            // SQLite does not know that something is missing: it cuts the person's own words, for good.
+            assert!(kept().await > 0);
+            n.engine.withdrawal_sweep().await.expect("sweep");
+            assert_eq!(kept().await, 0, "cut");
+        }
         return;
     }
     // A row withdrawn after the removal: d2 is an ordinary holder, so it is cut.
@@ -247,7 +312,7 @@ async fn a_removed_device_keeps_what_it_kept_until_the_person_decides_on_sqlite(
 
 /// CIRISPersist#1389: what a lost record can cost a person. The word "keep" is in no statement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_removed_device_that_lost_the_word_keep_cuts_the_copy() {
+async fn a_removed_device_that_lost_the_word_keep() {
     let home = tempfile::tempdir().expect("home");
     body(
         &format!("sqlite:///{}", home.path().join("other.db").display()),

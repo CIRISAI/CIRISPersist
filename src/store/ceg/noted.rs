@@ -38,6 +38,13 @@ impl Noted {
         &self.absence
     }
 
+    /// The store's own. What it writes or deletes is not named as damaged any more.
+    pub(crate) fn change(&self, changes: &[ceg_store::log::Change]) -> Result<()> {
+        self.store.change(changes)?;
+        self.absence.written(changes);
+        Ok(())
+    }
+
     /// The store's own.
     pub(crate) fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let read = self.store.fact(space, key);

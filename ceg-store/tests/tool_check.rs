@@ -2,14 +2,16 @@
 //! after hurts in the log. An index that was kept says what one made again says, and where it is wrong it is found.
 #![cfg(all(feature = "redb", feature = "check"))]
 mod store_common;
+#[cfg(any(unix, windows))]
+mod tool_common;
 use ceg_store::{
     check::{Anew, Answer, How},
     files::{Durability, File, Files},
-    index::{Index, Line, RedbIndex, Table, Walk},
+    index::{Commit, Fact, Index, Line, RedbIndex, Table, Walk},
     log::{Change, Log},
     sim::{Disk, Rng, SimFiles},
     store::Store,
-    types::{Put, Reading, Rule},
+    types::{At, Put, Reading, Rule},
     Error, Result,
 };
 use std::{
@@ -532,4 +534,93 @@ fn a_block_with_a_wrong_sum() {
     });
     println!("{n} indexes with wrong sums: {refused:?} begun anew at the open, {broke:?} gave an error later");
     assert!(refused.into_inner() > n / 20 && broke.into_inner() > n / 20);
+}
+
+/// On a store that has said that only its index still names some facts, a wrong place of a key that never was is told all the
+/// same, by the tool and by `Store::check`: wherever it is, but for a place of no length and for a segment that is gone. Those
+/// two are what such a name looks like, and nobody can tell it apart.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_wrong_place_where_facts_were_given_up() {
+    let files = worked(31);
+    let all_places = |files: &SimFiles| {
+        let mut all = vec![];
+        let index = RedbIndex::open(files.clone()).unwrap();
+        let facts = &mut |line: &Line| {
+            if let Line::Fact(space, key, at) = line {
+                all.push((*at, *space, key.clone()));
+            }
+            Walk::On
+        };
+        index.lines(Table::Facts, &mut |line| facts(&line)).unwrap();
+        all.sort();
+        all
+    };
+    // the head of the first record that is needed is damaged, and the store gives it up
+    let (at, space, key) = all_places(&files)[0].clone();
+    let name = format!("own-{:08}", at.segment);
+    assert!(files.damage(&name, u64::from(at.offset) + 9, 0));
+    let store = open(&files).unwrap();
+    while files.disk().0.contains_key(&name) {
+        assert!(store.tidy_facts(true).unwrap());
+    }
+    store.close().unwrap();
+    let disk = files.disk();
+    assert!(disk.0.contains_key("facts-indexed") && !disk.0.contains_key("facts-lost"));
+    assert!(all_places(&files).contains(&(at, space, key)), "the index still names it");
+
+    let segments: Vec<(u32, u32)> = disk
+        .0
+        .iter()
+        .filter(|f| f.0.starts_with("own-0"))
+        .map(|(name, b)| (name[4..].parse().unwrap(), b.len() as u32))
+        .collect();
+    let real: Vec<At> = all_places(&files).into_iter().map(|f| f.0).filter(|p| p.segment > at.segment).collect();
+    let n = env("CHECK_PLACES", 200) as usize;
+    let [told, taken] = [(); 2].map(|()| AtomicUsize::new(0));
+    each(n, |i| {
+        let mut rng = Rng(i as u64 + 3);
+        let (segment, size) = segments[rng.below(segments.len() as u64) as usize];
+        let offset = rng.below(u64::from(size) / 8) as u32 * 8;
+        let place = match i % 5 {
+            // where a record of another key is, or a part of one
+            0 => real[rng.below(real.len() as u64) as usize],
+            1 | 2 => At { segment, offset, len: 8 * (1 + rng.below(40) as u32) },
+            // behind the end of the file
+            3 => At { segment, offset: size + offset, len: 48 },
+            _ if rng.below(2) == 0 => At { segment, offset, len: 0 },
+            _ => At { segment: at.segment, offset, len: 48 },
+        };
+        let is_like_a_lost_one = i % 5 == 4;
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let mut index = RedbIndex::open(files.clone()).unwrap();
+        let (covers, covers_facts, _) = index.covers();
+        let facts = vec![Fact::Put(1, b"never was".to_vec(), place)];
+        index.add(&Commit { facts, covers, covers_facts, ..Commit::default() }).unwrap();
+        index.flush().unwrap();
+        drop(index);
+
+        let folder = tool_common::Folder::new();
+        files.disk().0.iter().for_each(|(name, bytes)| folder.write(name, bytes));
+        let tool = folder.run("check", &[]);
+        let line =
+            format!("DAMAGED index: own facts: a fact in space 1 at {} of segment {}", place.offset, place.segment);
+        let checked = open(&files).unwrap().check().unwrap();
+        let known = if is_like_a_lost_one { 2 } else { 1 };
+        assert!(
+            tool.out.contains(&format!("  {known} facts are lost in the log, and only this index")),
+            "{place:?}: {tool:?}"
+        );
+        assert_eq!(checked.given_up, known, "{place:?}: {checked:?}");
+        assert_eq!(
+            (tool.code == 1, tool.out.contains(&line)),
+            (!is_like_a_lost_one, !is_like_a_lost_one),
+            "{place:?}: {tool:?}"
+        );
+        assert_eq!(checked.found_nothing(), is_like_a_lost_one, "{place:?}: {checked:?}");
+        if is_like_a_lost_one { &taken } else { &told }.fetch_add(1, Ordering::Relaxed);
+    });
+    println!(
+        "{n} places of a key that never was: {told:?} told by the tool and the store, {taken:?} look like a lost fact"
+    );
 }

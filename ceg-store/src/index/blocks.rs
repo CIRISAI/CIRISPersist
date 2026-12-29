@@ -69,6 +69,24 @@ fn le(b: &[u8]) -> u64 {
     b.iter().rev().fold(0, |n, x| n << 8 | u64::from(*x))
 }
 
+/// While it is set, `Blocks` leaves the file as it is. Without the feature `check` there is nothing here.
+#[derive(Clone, Default)]
+pub(super) struct Leave(#[cfg(feature = "check")] std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Leave {
+    #[cfg(feature = "check")]
+    pub(super) fn set(&self, leave: bool) {
+        self.0.store(leave, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub(super) fn is_set(&self) -> bool {
+        #[cfg(feature = "check")]
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        false
+    }
+}
+
 struct Group {
     sums: Box<[u8; BLOCK]>,
     changed: bool,
@@ -102,6 +120,7 @@ pub(super) struct Blocks<F: File> {
     state: Mutex<State>,
     /// Held for a whole sync, before `state`. Blocks are read while the disk syncs, so `state` is free then.
     syncing: Mutex<()>,
+    leave: Leave,
 }
 
 impl<F: File> fmt::Debug for Blocks<F> {
@@ -112,7 +131,7 @@ impl<F: File> fmt::Debug for Blocks<F> {
 
 impl<F: File> Blocks<F> {
     /// Take the newest whole head. An empty file is a new one; a file with no whole head is damaged.
-    pub(super) fn open(file: F, name: &'static str) -> Result<Self> {
+    pub(super) fn open(file: F, name: &'static str, leave: Leave) -> Result<Self> {
         let mut state =
             State { len: 0, sequence: 0, head: [0; THEIRS], groups: BTreeMap::new(), changed: false, spoiled: false };
         if file.size()? > 0 {
@@ -132,7 +151,7 @@ impl<F: File> Blocks<F> {
                 return Err(Error::Damaged { file: name.into(), at: 0 });
             }
         }
-        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()) })
+        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()), leave })
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>> {
@@ -143,9 +162,26 @@ impl<F: File> Blocks<F> {
         Ok(s)
     }
 
-    /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one.
+    /// The same for a change. redb takes this error well where it only wants room for what it reads: it keeps
+    /// the page that it could not write, and the read goes on.
+    ///
+    /// No test fails if `set_len` and `sync` do not ask this, for each time a refused `write` came before them. They ask
+    /// so that the file stays as it is in whatever order a later redb calls them: do not take it out as dead.
+    fn to_change(&self) -> Result<MutexGuard<'_, State>> {
+        let s = self.state()?;
+        if self.leave.is_set() {
+            return Err(Error::Invalid("the index's file is to be left as it is"));
+        }
+        Ok(s)
+    }
+
+    /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one. Where it is to
+    /// be left, the next open finds it as it is, and whoever reads the damage then empties it.
     fn spoil(&self, s: &mut State) {
         s.spoiled = true;
+        if self.leave.is_set() {
+            return;
+        }
         let _ = self.file.truncate(0);
         let _ = self.file.sync();
     }
@@ -201,7 +237,7 @@ impl<F: File> Blocks<F> {
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
-        let s = &mut *self.state()?;
+        let s = &mut *self.to_change()?;
         if offset.checked_add(data.len() as u64).is_none_or(|end| end > s.len) {
             return Err(Error::Invalid("the index's engine wrote past its file"));
         }
@@ -229,7 +265,7 @@ impl<F: File> Blocks<F> {
 
     /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
     fn set_len(&self, len: u64) -> Result<()> {
-        let s = &mut *self.state()?;
+        let s = &mut *self.to_change()?;
         if !len.is_multiple_of(BLOCK as u64) {
             return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
         }
@@ -252,7 +288,7 @@ impl<F: File> Blocks<F> {
     fn sync(&self) -> Result<()> {
         // one at a time: the next head goes where the last safe one is
         let _syncing = self.syncing.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.state()?;
+        let mut state = self.to_change()?;
         let s = &mut *state;
         if !s.changed {
             return Ok(());

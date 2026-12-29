@@ -23,7 +23,7 @@ fn build(dir: &Path, features: &str) -> [u64; 3] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
-    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let ours = fs::read_to_string(root.join("Cargo.toml")).unwrap().replace("\r\n", "\n");
     let bin =
         |name| format!("[[bin]]\nname = {name:?}\npath = {:?}\n", root.join(format!("tests/proof_size/{name}.rs")));
     let toml = format!(
@@ -70,8 +70,11 @@ fn under_one_megabyte() {
 fn every_function_is_measured() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let with = fs::read_to_string(root.join("tests/proof_size/with.rs")).unwrap();
-    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap();
+    // a checkout on Windows may have other line ends
+    let read = |name: &str| fs::read_to_string(root.join("src/store").join(name)).unwrap().replace("\r\n", "\n");
     let main = read("mod.rs");
+    // what `open_folder` calls itself is in the program too
+    let opens = main.split_once("pub fn open_folder").and_then(|(_, rest)| rest.split_once("\n    }\n")).unwrap().0;
     // a module or a function that is behind a feature is not in the program that is measured
     let gated = |lines: &[&str], n: usize| {
         lines[..n]
@@ -95,9 +98,9 @@ fn every_function_is_measured() {
             }
             let name = line.split(['(', '<']).next().unwrap();
             functions += 1;
-            // `open_folder` calls it
-            let called = [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c));
-            if !called && name != "open" {
+            let called =
+                [format!(".{name}("), format!("::{name}(")].iter().any(|c| with.contains(c) || opens.contains(c));
+            if !called {
                 missing.push(name.to_owned());
             }
         }

@@ -275,7 +275,7 @@ fn a_kept_index_names_what_a_lost_segment_had() {
     assert!(segments.len() > 1 && all > 5, "{segments:?} {all}");
 }
 
-/// The same hole, and the index is made again: its file is damaged, or the rule is new.
+/// The same hole, and the index is made again since its file is damaged.
 #[test]
 fn an_index_made_again_does_not_know_what_a_hole_had() {
     let (disk, _, last, _) = filled(settings(), true);
@@ -285,10 +285,11 @@ fn an_index_made_again_does_not_know_what_a_hole_had() {
     is_lost_for_good(&files);
 
     let files = SimFiles::from_disk(hole, false);
+    // a new rule makes it again too, and takes the names along: see `store_names.rs`
     let (s, opening) = open_as(&files, 2, settings()).unwrap();
-    assert!(opening.index_made_again && opening.facts_lost);
+    assert!(opening.index_made_again && !opening.facts_lost);
     drop(s);
-    is_lost_for_good(&files);
+    is_lost_for_good(&without(&files, "index"));
     // and the rule alone loses nothing
     let (s, opening) = open_as(&SimFiles::from_disk(disk, false), 2, settings()).unwrap();
     assert!(opening.index_made_again && !opening.facts_lost && facts(&s).len() == 13);
@@ -531,4 +532,91 @@ fn on_a_full_disk() {
         files.heal();
         assert!(look(&files, &truth).unwrap().0.facts_lost);
     }
+}
+
+/// A fact whose head is damaged is written anew, and the log writes over the old record. That is no loss: a tidying
+/// without leave goes past it, and nobody says that facts are lost, also when the index is made again.
+#[test]
+fn a_fact_written_anew_is_no_loss() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    let keys = s.facts(1, &[], 99).unwrap();
+    let ((file, at), key) = keys.iter().map(|k| (head_of(&s, k, &files.disk()), k.clone())).min().unwrap();
+    s.close().unwrap();
+    assert!(files.damage(&file, at, 1));
+
+    let (s, _) = open(&files).unwrap();
+    assert!(matches!(s.fact(1, &key), Err(Error::Damaged { .. })));
+    s.change(&[change(&key, Some(b"new"))]).unwrap();
+    let right = |s: &Sim| {
+        let found = facts(s);
+        found.len() == keys.len() && found.values().all(|v| v.is_some()) && found[&key].as_deref() == Some(b"new")
+    };
+    for _ in 0..20 {
+        s.tidy_facts(false).unwrap();
+    }
+    assert!(right(&s) && !files.disk().0.contains_key(&file));
+    s.close().unwrap();
+    for files in [without(&files, "index"), files] {
+        let (s, opening) = open(&files).unwrap();
+        assert!(!opening.facts_lost && right(&s) && s.check().unwrap().given_up == 0, "{opening:?}");
+        assert_eq!(said(&files), [false; 2]);
+    }
+}
+
+/// The comparison leaves a damaged record as it is. If it wrote over it as an open does that tells of it, a tidying
+/// would take it afterwards for something that is needed no more, and drop a fact without a word.
+#[test]
+fn a_comparison_leaves_the_damage_as_it_is() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    let keys = s.facts(1, &[], 99).unwrap();
+    let (file, at) = keys.iter().map(|k| head_of(&s, k, &files.disk())).min().unwrap();
+    s.close().unwrap();
+    assert!(files.damage(&file, at, 1));
+    let (s, _) = open(&files).unwrap();
+    let (before, operations) = (files.disk(), files.operations());
+    for _ in 0..2 {
+        let c = s.check().unwrap();
+        assert!(c.found_nothing() && !c.damage.is_empty(), "{c:?}");
+    }
+    let same = files.disk() == before && files.operations() == operations;
+    let stopped = (0..20).any(|_| s.tidy_facts(false).is_err());
+    drop(s);
+    let (_, opening) = open(&without(&files, "index")).unwrap();
+    assert!(same && stopped && opening.facts_lost, "the same: {same}, stopped: {stopped}, {opening:?}");
+}
+
+/// The log writes over what it cannot read, and a tidying goes past that without a word. So wherever the power goes in an
+/// open, what was written over is written down as lost already.
+#[test]
+fn a_loss_is_written_down_before_the_log_writes_over_it() {
+    let (whole, ..) = filled(settings(), true);
+    let (s, _) = open(&SimFiles::from_disk(whole.clone(), false)).unwrap();
+    let (file, at) = head_of(&s, &[9; 5], &whole);
+    drop(s);
+    let mut disk = hurt(&whole, &file, &Hurt::Bit(at, 1));
+    disk.0.remove("index");
+    let hurt_file = disk.0[&file].clone();
+    let files = SimFiles::from_disk(disk, true);
+    let (s, _) = open(&files).unwrap();
+    std::mem::forget(s);
+    let (record, mut rng) = (files.record(), Rng(2));
+    let (mut over, mut before) = (0, 0);
+    for after in 0..=record.len() {
+        for variant in 0..20 {
+            let disk = record.disk(after, variant, &mut rng);
+            let is_said = disk.0.contains_key("facts-lost");
+            if disk.0[&file] == hurt_file {
+                before += usize::from(is_said);
+                continue;
+            }
+            assert!(is_said, "cut after {after}, {variant}: written over, and nobody has said so");
+            over += 1;
+        }
+    }
+    println!("written over on {over} disks; said and not yet written over on {before}");
+    assert!(over > 20 && before > 20);
 }

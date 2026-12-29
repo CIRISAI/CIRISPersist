@@ -1,5 +1,6 @@
 //! What a host tells a backend and the backend keeps in memory: the same for every backend, and nothing of it is
 //! in the store. These are written, not "not yet": most of them can give no error.
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -13,6 +14,8 @@ pub(super) struct Settings {
     withdraws_delegation_depth: AtomicUsize,
     admission_gate: RwLock<Option<crate::federation::AdmissionGate>>,
     self_key_id: RwLock<Option<String>>,
+    /// The keys this device holds, its node's own among them. `None`: the host has not told them since the start.
+    device_keys: RwLock<Option<Arc<BTreeSet<String>>>>,
     peer_write_quota: crate::federation::replication::admission::PeerWriteQuota,
     perceptual_hash_matcher: RwLock<Option<crate::federation::SharedMatcher>>,
     repo_stats_cache: Arc<crate::ceg::aggregates::repository::RepositoryStatsCache>,
@@ -32,6 +35,7 @@ impl Default for Settings {
             ),
             admission_gate: RwLock::default(),
             self_key_id: RwLock::default(),
+            device_keys: RwLock::default(),
             peer_write_quota: crate::federation::replication::admission::PeerWriteQuota::new(),
             perceptual_hash_matcher: RwLock::default(),
             repo_stats_cache: Arc::new(crate::cache::Cache::new()),
@@ -70,6 +74,15 @@ impl CegBackend {
     /// The key that was declared, if one was.
     pub fn self_key_id(&self) -> Option<String> {
         get(&self.settings.self_key_id)
+    }
+
+    /// The keys this device holds, as `Engine::set_local_device_keys` was told, and the node's own.
+    pub(crate) fn set_device_keys(&self, keys: BTreeSet<String>) {
+        set(&self.settings.device_keys, Some(Arc::new(keys)));
+    }
+
+    pub(super) fn device_keys(&self) -> Option<Arc<BTreeSet<String>>> {
+        get(&self.settings.device_keys)
     }
 
     /// Which federation key is this node.
