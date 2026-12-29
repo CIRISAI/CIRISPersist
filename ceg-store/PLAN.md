@@ -3242,6 +3242,33 @@ gap is written down (two losses with no statement between, the clock set back, t
 **The comparison:** 302,682 steps in 292 worlds, no difference (03:40 UTC); the end between 10:30
 and 11:45 UTC.
 
+### The backend with "keep serving and say so" is named; more doors cut (2026-12-29, 04:00 UTC)
+
+**Part S names 1dc11798 for `ceg-store/step2`.** In it: the new `lost.rs`, the news and the signals;
+no read stops; each answer that may be wrong is counted in the store's own read and signalled
+before it goes out; new keys are named first by a signal of their own; a deletion for good waits
+(the function is there, nobody calls it yet). By part S, alone on its machine: 1,100 of the 1,126
+tests that take an address pass, 3,178 of 3,204 of all; the 26 that fail are the names known (12
+SQLite's own, 10 in `src/ask`, 4 tables of step 5); 18 planted mistakes, each caught; clippy in
+three sets. The table's completeness is a test now; it knew eight of the nine silent reads the
+comparison found, as "not sorted yet", and missed one for a named reason. The lead merged it (the
+tree is that commit's tree exactly) and runs the whole suite on the new store itself before the
+push.
+
+**The part "keys and fold": 34 of the 80 functions are cut now** (96392089; the 7 with writes of
+their own and the 3 sweeps; 6,036 disks; 4 planted mistakes caught). `begin_blob` ends the same on
+both stores. Run:
+- The sweep of withdrawals cuts nothing after a start until the host has said its device's keys;
+  then all bytes are gone, from every state. A host that never says them ends none of these.
+- A person's own words are sealed under a drawn key that is written down last. After a cut before
+  that, the first sealed bytes stay for good and nobody can open them; asked again the door seals
+  anew and the words are read. On both stores. They take room and tell nobody anything.
+By following the source, not run: 20 reads write on their way (a content key where there is none;
+under which row old bytes came; marks on grants); three hand-out reads carry all that follows an
+admission, for statements that waited for a proof; **and the read of an accord's history sets the
+halt's latch where a halt is held and was never applied.** That last one meets what the part "rows"
+ran (a held halt has no door); the two parts settle it by a run. These reads are being cut.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
