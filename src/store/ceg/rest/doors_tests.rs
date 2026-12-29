@@ -290,7 +290,7 @@ async fn a_damaged_fact_is_never_none() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_records_lost_stops() {
+async fn records_lost_stop_nothing_and_each_answer_is_counted() {
     let folder = tempfile::tempdir().unwrap();
     let new = CegBackend::open(folder.path()).await.unwrap();
     new.blackhole_upsert(&[1; 16], None, None).await.unwrap();
@@ -300,24 +300,23 @@ async fn what_records_lost_stops() {
     drop(new);
     crate::store::ceg::lost::say(folder.path()).unwrap();
     let new = CegBackend::open(folder.path()).await.unwrap();
-    let why = [
-        new.blackhole_list().await.unwrap_err().to_string(),
-        new.list_hard_case_events(HardCaseFilter::default())
-            .await
-            .unwrap_err()
-            .to_string(),
-        new.community_dek_retain_past_epochs("b", "me")
-            .await
-            .unwrap_err()
-            .to_string(),
-        new.attesting_identity_type("nobody")
-            .await
-            .unwrap_err()
-            .to_string(),
-    ];
-    for why in why {
-        assert!(why.contains("records lost"), "{why}");
+    let given = |read| new.absence().given(read);
+    assert_eq!(new.blackhole_list().await.unwrap().len(), 1);
+    let cases = new.list_hard_case_events(HardCaseFilter::default()).await;
+    assert!(cases.unwrap().is_empty());
+    let other = new.community_dek_retain_past_epochs("b", "me").await;
+    assert_eq!(other.unwrap(), None);
+    assert_eq!(new.attesting_identity_type("nobody").await.unwrap(), None);
+    for read in [
+        "blackhole_list",
+        "list_hard_case_events",
+        "community_dek_retain_past_epochs",
+        "lookup_public_key",
+    ] {
+        assert_eq!(given(read), 1, "{read}");
     }
     let known = new.community_dek_retain_past_epochs("a", "me").await;
     assert_eq!(known.unwrap(), Some(3));
+    // it was found, so nothing is wrong with it
+    assert_eq!(given("community_dek_retain_past_epochs"), 1);
 }

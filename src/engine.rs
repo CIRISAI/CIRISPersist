@@ -1010,10 +1010,100 @@ impl Engine {
     pub(crate) async fn import_baked_genesis_at_boot(
         &self,
     ) -> crate::federation::edition2::genesis::BootImport {
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(ceg) = &self.backend {
+            if self.may_have_had_another_root(ceg).await {
+                return crate::federation::edition2::genesis::BootImport::Refused(
+                    "genesis_damaged_here".to_owned(),
+                );
+            }
+        }
         crate::federation::edition2::genesis::import_baked_genesis_at_boot(
             self.federation_directory().as_ref(),
         )
         .await
+    }
+
+    /// CIRISPersist#1389 — **is the genesis that is built in to be kept out of this store?** Only where statements are damaged
+    /// and no bundle can be read that is in force. A node without a root trusts nobody by one and goes on; a node with a wrong
+    /// root trusts the wrong people. So the built-in one is put over damage only if
+    /// - every damaged voice that the index still names is of that very bundle, and there is one: it is mended by this; or
+    /// - an acceptance that names it is held, live, and signed by this node or its owner.
+    ///
+    /// Else nothing is put, and the host is told ([`News::opened_without_root`](crate::store::ceg::News)). What cannot be read
+    /// counts as "keep it out".
+    #[cfg(feature = "ceg")]
+    async fn may_have_had_another_root(&self, ceg: &crate::store::ceg::CegBackend) -> bool {
+        use crate::federation::edition2::genesis;
+        let left = match ceg.unreadable_bundles().await {
+            Ok(left) => left,
+            Err(e) => {
+                tracing::error!(error = %e, "the held genesis bundles could not be looked at");
+                crate::store::ceg::WithoutRoot {
+                    damaged_without_name: true,
+                    ..Default::default()
+                }
+            }
+        };
+        if left == crate::store::ceg::WithoutRoot::default() {
+            return false;
+        }
+        if matches!(genesis::genesis_in_force(ceg).await, Ok(g) if g.is_held()) {
+            return false;
+        }
+        let genesis::Anchor::ObjectId(built_in) = genesis::baked_genesis_anchor() else {
+            return false;
+        };
+        let named = &left.damaged_bundles;
+        if !named.is_empty() && named.iter().all(|b| *b == built_in) {
+            return false;
+        }
+        if matches!(self.accepts_bundle(&built_in).await, Ok(true)) {
+            return false;
+        }
+        tracing::error!(
+            posture = "opened_without_root",
+            damaged_bundles = ?named.iter().map(hex::encode).collect::<Vec<_>>(),
+            damaged_without_name = left.damaged_without_name,
+            "THIS NODE OPENED WITHOUT A ROOT: its statements are damaged and no genesis can be read. It may have had another \
+             root than the one this build has, so none was put. Give it its own bundle again (`put_genesis_bundle`)"
+        );
+        ceg.opened_without_root(left);
+        true
+    }
+
+    /// Is a live acceptance held that names this bundle, signed by this node or by its owner?
+    #[cfg(feature = "ceg")]
+    async fn accepts_bundle(&self, bundle: &[u8; 32]) -> Result<bool, crate::ask::root::RootError> {
+        use crate::ask::accord_root::{live_acceptances, owner_of};
+        use crate::federation::edition2::{index_reads::ATTACHED_ROLE, names::RowId};
+        let dir = self.federation_directory();
+        let dir = dir.as_ref();
+        let failed = |e| crate::ask::root::RootError::Directory(Box::new(e));
+        let naming = dir
+            .edition2_rows_naming(&RowId(*bundle), ATTACHED_ROLE)
+            .await
+            .map_err(failed)?;
+        if naming.is_empty() {
+            return Ok(false);
+        }
+        let Some(pen) = self
+            .own_pen_if_composite("the start")
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        let node = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        let owner = owner_of(dir, &node, crate::ask::seats::Reader::Everyone).await?;
+        for author in std::iter::once(pen.iss).chain(owner.owner) {
+            for edge in live_acceptances(dir, &author).await? {
+                if naming.contains(&edge.row_id) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// No backend: nothing to import into.
@@ -1348,13 +1438,45 @@ impl Engine {
         Ok(engine)
     }
 
-    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
-    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
-    /// one server, and what is lost or damaged there is told as an error.
+    /// **What a host should know of its store**, as data to judge by: lost records and which answers may be wrong for
+    /// them, damage, files that nothing names. `None` for SQLite and Postgres, where a store is one file or one server,
+    /// and what is lost or damaged there is told as an error.
+    ///
+    /// A node goes on serving after a disk error. So a host takes [`Self::store_signals`] when it starts, reads this
+    /// once, and again at each signal.
     #[cfg(feature = "ceg")]
     pub fn store_news(&self) -> Option<crate::store::ceg::News> {
         match &self.backend {
             BackendDispatch::Ceg(b) => Some(b.news()),
+            _ => None,
+        }
+    }
+
+    /// **The purges a host should look at after records were lost**: which notice, what is wrong with it, and what can be
+    /// done. It reads every header, so ask when [`Self::store_news`] says that records were lost. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn purges_to_look_at(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::PurgeToLookAt>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.purges_to_look_at().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
+    /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
+    /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
+    /// and Postgres.
+    #[cfg(feature = "ceg")]
+    pub fn store_signals(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<crate::store::ceg::Signal>> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => Some(b.signals()),
             _ => None,
         }
     }
@@ -2841,6 +2963,15 @@ impl Engine {
                 (None, Some(u)) => u > now_ms.saturating_add(RENEW_BEFORE_MS),
             };
             if same("identity_type") && same("attestation_evidence") && window {
+                // CIRISPersist#1389 — the record and the key's read model are two writes. Where the power went between them
+                // the record is held and nobody can look the key up. So it is finished here (`tests/own_key_cut.rs`).
+                if dir.lookup_public_key(&iref).await?.is_none() {
+                    crate::federation::edition2::projection::project_recorded_key(
+                        dir.as_ref(),
+                        &kid,
+                    )
+                    .await?;
+                }
                 return Ok(iref);
             }
         }
@@ -4998,7 +5129,13 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            BackendDispatch::Ceg(b) => {
+                let swept = crate::ask::takedown::sweep(b.as_ref(), &node, now).await;
+                // it stops at the first notice that gives an error
+                let first = swept.as_ref().err().map(ToString::to_string);
+                b.unfinished("takedown_sweep", u64::from(first.is_some()), first);
+                swept
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::takedown::sweep(b.as_ref(), &node, now).await
@@ -8280,11 +8417,13 @@ impl Engine {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
         let mut out = WithdrawalSweep::default();
+        let mut first: Option<String> = None;
         let mut settled = std::collections::BTreeSet::new();
         for id in ids {
             let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
                 Ok(l) => l,
                 Err(e) => {
+                    first.get_or_insert_with(|| e.to_string());
                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a row could not be read");
                     out.failed += 1;
                     continue;
@@ -8311,6 +8450,7 @@ impl Engine {
                             }
                             Ok(false) => {}
                             Err(e) => {
+                                first.get_or_insert_with(|| e.to_string());
                                 tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's signature could not be read");
                                 out.failed += 1;
                                 continue;
@@ -8365,6 +8505,7 @@ impl Engine {
                                     out.waiting += 1;
                                 }
                                 Err(e) => {
+                                    first.get_or_insert_with(|| e.to_string());
                                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawn row could not be looked up");
                                     out.failed += 1;
                                 }
@@ -8373,6 +8514,7 @@ impl Engine {
                     }
                 }
                 Err(e) => {
+                    first.get_or_insert_with(|| e.to_string());
                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's statement could not be read");
                     out.failed += 1;
                 }
@@ -8396,11 +8538,16 @@ impl Engine {
                 }
             }
             Err(e) => {
+                first.get_or_insert_with(|| e.to_string());
                 tracing::warn!(error = %e, "withdrawal sweep: the own-copy reading failed");
                 out.failed += 1;
             }
         }
         out.settled = settled.len() as u64;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.unfinished("withdrawal_sweep", out.failed, first);
+        }
         Ok(out)
     }
 

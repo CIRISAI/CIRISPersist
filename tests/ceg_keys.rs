@@ -670,10 +670,10 @@ async fn each_place_in_the_order_of_serving_is_later_than_all_before() {
     assert!(changed.unwrap() > two);
 }
 
-/// Facts were lost, and nobody knows which. No answer may rest on "there is none", and what is there is still given.
+/// Facts were lost, and nobody knows which. "None" is said and counted by the name of its read, and what is there is given.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
-async fn where_records_were_lost_nothing_is_said_to_be_absent() {
+async fn where_records_were_lost_each_none_is_counted() {
     let folder = tempfile::tempdir().unwrap();
     let address = format!("ceg://{}/store", folder.path().display());
     {
@@ -729,8 +729,9 @@ async fn where_records_were_lost_nothing_is_said_to_be_absent() {
             d.get_halt_latch("accord b").await.map(|_| ()),
         ),
     ] {
-        let why = refused(said);
-        assert!(why.contains(&format!("{function}: records lost")), "{why}");
+        said.expect(function);
+        let given = backend.for_tests().may_have_lacked(function);
+        assert_eq!(given, 1, "{function}");
     }
     assert!(d.fold_held(&RowId([1; 32])).await.unwrap().is_some());
     assert!(d.fold_state(&RowId([1; 32])).await.unwrap().is_some());

@@ -66,7 +66,7 @@ impl CegBackend {
     pub(crate) async fn blackhole_list(&self) -> Result<Vec<BlackholeRecord>, Error> {
         let absence = self.absence();
         self.store("blackhole_list", move |store| {
-            absence.is_sure::<Error>("blackhole_list")?;
+            absence.may_lack("blackhole_list");
             let (mut all, mut damaged) = (vec![], vec![]);
             for at in under(store, spaces::BLACKHOLE, &[])? {
                 match rule(store, &at) {
@@ -226,7 +226,7 @@ impl CegBackend {
     ) -> Result<Vec<HardCaseEvent>, Error> {
         let absence = self.absence();
         self.store("list_hard_case_events", move |store| {
-            absence.is_sure::<Error>("list_hard_case_events")?;
+            absence.may_lack("list_hard_case_events");
             let mut events: BTreeMap<String, (String, HardCaseEvent)> = BTreeMap::new();
             for at in under(store, spaces::ATTESTATIONS, &[])? {
                 let Some(row) = get::<Attestation>(store, spaces::ATTESTATIONS, &at)? else {
@@ -264,7 +264,7 @@ impl CegBackend {
         self.store("community_dek_retain_past_epochs", move |store| {
             let keep: Option<Keep> = get(store, spaces::KEEP_EPOCHS, &at)?;
             if keep.is_none() {
-                absence.is_sure::<BlobError>("community_dek_retain_past_epochs")?;
+                absence.may_lack("community_dek_retain_past_epochs");
             }
             Ok(keep.map(|k| k.past_epochs))
         })

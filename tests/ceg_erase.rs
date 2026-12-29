@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use ciris_persist::ask::rows::decode_statement;
-use ciris_persist::federation::edition2::fold::FoldRecord;
+use ciris_persist::federation::edition2::fold::{lapse_short_counted_rows, FoldRecord};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
 use ciris_persist::federation::{Error, FederationDirectory};
@@ -342,16 +342,23 @@ async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
     row.row_id
 }
 
-async fn record(d: &dyn FederationDirectory, row_id: RowId, held: bool) {
-    let record = FoldRecord {
+fn fold_record(row_id: RowId) -> FoldRecord {
+    FoldRecord {
         row_id,
         family: CHAT.into(),
         tier: "local".into(),
         replicated: false,
         plane: "p".into(),
         slot: "s".into(),
-        held: held.then(|| ("why".into(), "detail".into())),
+        held: None,
         reads: [row_id.hex()].into(),
+    }
+}
+
+async fn record(d: &dyn FederationDirectory, row_id: RowId, held: bool) {
+    let record = FoldRecord {
+        held: held.then(|| ("why".into(), "detail".into())),
+        ..fold_record(row_id)
     };
     d.put_fold_record(&record).await.expect("fold record");
 }
@@ -496,8 +503,8 @@ async fn an_erased_row(d: &dyn FederationDirectory) {
     );
 }
 
-/// `drop_held_row` and `purge_delete_tombstoned_statements`, which nobody calls.
-async fn the_two_nobody_calls(d: &dyn FederationDirectory) {
+/// `drop_held_row`.
+async fn a_held_row(d: &dyn FederationDirectory) {
     let row = put(d, &statement(1, 1, &[])).await;
     assert_eq!(d.drop_held_row(&row).await.expect("no record"), 0);
     record(d, row, false).await;
@@ -513,6 +520,53 @@ async fn the_two_nobody_calls(d: &dyn FederationDirectory) {
     assert_eq!(d.drop_held_row(&row).await.expect("a record alone"), 0);
     assert!(!has_record(d, &row).await);
 
+    // Two voices, and the generation moves for each. Offered again it is a new row, held with its new record.
+    let row = put(d, &statement(1, 5, &[])).await;
+    assert_eq!(put(d, &statement(2, 5, &[])).await, row);
+    record(d, row, true).await;
+    let from = moves(d).await;
+    assert_eq!(d.drop_held_row(&row).await.expect("held"), 2);
+    assert_eq!(moves(d).await, from + 2);
+    assert_eq!(stub(d, &row).await, None);
+    assert_eq!(put(d, &statement(2, 5, &[])).await, row);
+    assert_eq!(d.drop_held_row(&row).await.expect("no record"), 0);
+    record(d, row, true).await;
+    assert_eq!(
+        (voices(d, &row).await, has_record(d, &row).await),
+        (1, true)
+    );
+}
+
+/// The one door that leads to `drop_held_row`, `lapse_short_counted_rows`: what waits for its count longer than its
+/// window is dropped, and what waits for something else, or not so long, stays.
+async fn a_short_count_lapses(d: &dyn FederationDirectory) {
+    let mut rows = Vec::new();
+    for (n, reason) in [(1, Some("count_short")), (2, Some("why")), (3, None)] {
+        let row = put(d, &statement(1, n, &[])).await;
+        put(d, &statement(2, n, &[])).await;
+        let record = FoldRecord {
+            held: reason.map(|r| (r.into(), "detail".into())),
+            ..fold_record(row)
+        };
+        d.put_fold_record(&record).await.expect("fold record");
+        rows.push(row);
+    }
+    // 72 hours, for a row that names no group
+    let at = |hours| Utc::now() + chrono::Duration::hours(hours);
+    let early = lapse_short_counted_rows(d, at(71)).await.expect("lapse");
+    assert_eq!((early.examined, early.lapsed.len()), (1, 0));
+    let late = lapse_short_counted_rows(d, at(73)).await.expect("lapse");
+    assert_eq!((late.lapsed, late.statements), (vec![rows[0]], 2));
+    for (row, left) in rows.iter().zip([0, 2, 2]) {
+        assert_eq!(voices(d, row).await, left);
+        assert_eq!(has_record(d, row).await, left > 0);
+    }
+    let again = lapse_short_counted_rows(d, at(99)).await.expect("lapse");
+    assert_eq!(again.examined, 0);
+}
+
+/// `purge_delete_tombstoned_statements`, which nobody calls.
+async fn the_one_nobody_calls(d: &dyn FederationDirectory) {
     let row = put(d, &statement(1, 2, &[])).await;
     let purge = |id: String| async move {
         d.purge_delete_tombstoned_statements(&id)
@@ -671,7 +725,9 @@ on_sqlite!(
     a_refused_header_leaves_nothing,
     a_purged_row,
     an_erased_row,
-    the_two_nobody_calls,
+    a_held_row,
+    a_short_count_lapses,
+    the_one_nobody_calls,
     headers_in_order,
 );
 
@@ -690,6 +746,8 @@ mod ceg {
         )*};
     }
     on_ceg!(
+        a_held_row,
+        a_short_count_lapses,
         headers_in_order,
         a_purged_row,
         an_erased_row,
@@ -822,6 +880,83 @@ mod ceg {
         }
     }
 
+    /// The machine dies inside `drop_held_row`: after the note, or after the text. The next open does the rest. No call
+    /// could: the first half reads as before, but the second has a record and no row, which no sweep finds again.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_row_that_was_cut_is_dropped_at_the_next_open() {
+        use super::on_disk::found_on_disk;
+        use super::*;
+        let words = "words that lapse";
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| home.path().join(name);
+        let hits = |name| found_on_disk(&path(name), &[words.as_bytes().to_vec()]).len();
+        let d = CegBackend::open(path("store")).await.expect("open");
+        let row = put(&d, &saying(1, 1, &[], words)).await;
+        put(&d, &saying(2, 1, &[], words)).await;
+        record(&d, row, true).await;
+        for name in ["noted", "erased"] {
+            let (from, to) = (path("store"), path(name));
+            d.between_the_calls_of_a_drop(&row, move || copy(&from, &to));
+        }
+        assert_eq!(d.drop_held_row(&row).await.expect("drop"), 2);
+        assert_eq!(
+            (hits("store"), hits("erased"), hits("noted") > 0),
+            (0, 0, true)
+        );
+        std::mem::drop(d);
+        for name in ["noted", "erased", "store"] {
+            let d = CegBackend::open(path(name)).await.expect("open the copy");
+            assert_eq!(
+                (voices(&d, &row).await, has_record(&d, &row).await),
+                (0, false),
+                "{name}"
+            );
+            assert_eq!(hits(name), 0, "{name}");
+            assert_eq!(notes_kept(&d).await, None, "{name}");
+        }
+    }
+
+    /// A note that a failed read left behind, in a store that went on: the row was concluded since, or came again with
+    /// another voice. The next open takes the note away and leaves the row.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_note_drops_no_row() {
+        use super::*;
+        let home = tempfile::tempdir().expect("tempdir");
+        for (case, concluded, new_voice) in
+            [("concluded", true, false), ("came again", false, true)]
+        {
+            let store = home.path().join(case);
+            let d = CegBackend::open(&store).await.expect("open");
+            // its first voice has the number 1
+            let row = put(&d, &statement(1, 1, &[])).await;
+            record(&d, row, !concluded).await;
+            if new_voice {
+                put(&d, &statement(2, 1, &[])).await;
+            }
+            d.for_tests()
+                .put_fact("ROWS_DROPPING", &row.0, b"[1]")
+                .await
+                .expect("fact");
+            std::mem::drop(d);
+            let d = CegBackend::open(&store).await.expect("open again");
+            let left = 1 + usize::from(new_voice);
+            assert_eq!(
+                (voices(&d, &row).await, has_record(&d, &row).await),
+                (left, true),
+                "{case}"
+            );
+            assert_eq!(notes_kept(&d).await, None, "{case}");
+        }
+    }
+
+    #[cfg(feature = "ceg-under-test")]
+    async fn notes_kept(d: &CegBackend) -> Option<usize> {
+        let counts = d.for_tests().counts().await.expect("counts");
+        counts.facts.get("ROWS_DROPPING").copied()
+    }
+
     /// The machine dies between the two calls of a drop, or after them and before the caller hears of it. What its
     /// disk has then is the folder as it is at that moment. The next open and the same call again do the rest.
     #[cfg(feature = "ceg-under-test")]
@@ -922,9 +1057,9 @@ mod ceg {
         assert_eq!(facts.fact("FOLD", &never.0).await.expect("fact"), None);
     }
 
-    /// Each read that finds nothing: its name, and whether it says "none" (true) or that records were lost (false).
+    /// Each read that finds nothing says "none"; how many answers of each may have been wrong until now.
     #[cfg(feature = "ceg-under-test")]
-    async fn says_none(d: &CegBackend, held: &super::RowId) -> Vec<(&'static str, bool)> {
+    async fn says_none(d: &CegBackend, held: &super::RowId) -> Vec<(&'static str, u64)> {
         use super::*;
         fn said<T>(answer: Result<T, Error>, none: impl Fn(&T) -> bool) -> bool {
             match answer {
@@ -932,36 +1067,35 @@ mod ceg {
                     assert!(none(&v), "it found something");
                     true
                 }
-                Err(Error::Backend(e)) if e.contains("records lost") => false,
                 Err(e) => panic!("another error: {e:?}"),
             }
         }
         let notice = hx(1);
         let drop = d.purge_drop_tombstoned_row(&held.0, "blob", "x", &notice, Some("s"));
-        vec![
+        let all = vec![
             (
-                "tombstoned",
+                "purge_tombstoned",
                 said(d.purge_tombstoned("blob", "x").await, Option::is_none),
             ),
             (
-                "notices",
+                "purge_tombstone_notices",
                 said(d.purge_tombstone_notices("blob", "x").await, Vec::is_empty),
             ),
             (
-                "tombstones of",
+                "purge_tombstones_of",
                 said(d.purge_tombstones_of(&hx(8)).await, Vec::is_empty),
             ),
             (
-                "execution",
+                "purge_execution",
                 said(d.purge_execution(&hx(8)).await, Option::is_none),
             ),
             (
-                "stub",
+                "purge_row_stub",
                 said(d.purge_row_stub(&hx(8)).await, Option::is_none),
             ),
-            ("drop", said(drop.await, |n| *n == 0)),
+            ("purge_drop_tombstoned_row", said(drop.await, |n| *n == 0)),
             (
-                "list",
+                "list_purge_executions_since",
                 said(
                     d.list_purge_executions_since(
                         Some((at("2100-01-01T00:00:00Z"), String::new())),
@@ -971,13 +1105,19 @@ mod ceg {
                     Vec::is_empty,
                 ),
             ),
-        ]
+        ];
+        all.into_iter()
+            .map(|(read, none)| {
+                assert!(none, "{read}");
+                (read, d.for_tests().may_have_lacked(read))
+            })
+            .collect()
     }
 
-    /// A store that has lost facts and does not know which: "there is none" is an error, and what is there is found.
+    /// A store that has lost facts and does not know which: "there is none" is said and counted, and what is there is found.
     #[cfg(feature = "ceg-under-test")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn when_records_were_lost_none_is_an_error() {
+    async fn when_records_were_lost_none_is_counted() {
         use super::*;
         let home = tempfile::tempdir().expect("tempdir");
         let path = home.path().join("store");
@@ -997,8 +1137,8 @@ mod ceg {
 
         for lost in [false, true] {
             assert_eq!(d.for_tests().absence_is_sure(), !lost);
-            for (read, none) in says_none(&d, &row).await {
-                assert_eq!(none, !lost, "{read}");
+            for (read, given) in says_none(&d, &row).await {
+                assert_eq!(given, u64::from(lost), "{read}");
             }
             assert_eq!((voices(&d, &row).await, voices(&d, &dropped).await), (1, 0));
             // what is there is found
@@ -1007,48 +1147,28 @@ mod ceg {
             assert!(header_of(&d, 1).await.is_some());
             assert_eq!(records_of(&d, 1).await.len(), 1);
             assert_eq!(stub(&d, &dropped).await, Some("s".into()));
-            // but a list that may lack something is not given
-            assert_eq!(d.purge_tombstone_notices("blob", "b").await.is_ok(), !lost);
-            assert_eq!(d.purge_tombstones_of(&hx(2)).await.is_ok(), !lost);
+            // and a list that may lack something is given and counted too
+            for (read, found) in [
+                (
+                    "purge_tombstone_notices",
+                    d.purge_tombstone_notices("blob", "b")
+                        .await
+                        .map(|l| l.len()),
+                ),
+                (
+                    "purge_tombstones_of",
+                    d.purge_tombstones_of(&hx(2)).await.map(|l| l.len()),
+                ),
+            ] {
+                assert_eq!(found.expect(read), 1);
+                let given = d.for_tests().may_have_lacked(read);
+                assert_eq!(given, 2 * u64::from(lost), "{read}");
+            }
             // the state is entered at an open, and lasts
             std::mem::drop(d);
             ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
             d = CegBackend::open(&path).await.expect("open again");
         }
-    }
-
-    /// Where a read may go on although facts were lost it says "none". The others still stop.
-    /// That it is counted is tested in `lost.rs`: nobody outside can read the count yet.
-    #[cfg(feature = "ceg-under-test")]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_read_that_may_go_on_says_none() {
-        use super::*;
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = home.path().join("store");
-        let d = CegBackend::open(&path).await.expect("open");
-        let row = put(&d, &statement(1, 1, &[])).await;
-        std::mem::drop(d);
-        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
-        let d = CegBackend::open(&path).await.expect("open again");
-        // as in `says_none`
-        let reads = [
-            "purge_tombstoned",
-            "purge_tombstone_notices",
-            "purge_tombstones_of",
-            "purge_execution",
-            "purge_row_stub",
-            "purge_drop_tombstoned_row",
-            "list_purge_executions_since",
-        ];
-        for on in 0..=reads.len() {
-            for (at, (read, none)) in says_none(&d, &row).await.into_iter().enumerate() {
-                assert_eq!(none, at < on, "{read}, with {on} that go on");
-            }
-            if let Some(next) = reads.get(on) {
-                d.for_tests().let_go_on(next);
-            }
-        }
-        assert_eq!(voices(&d, &row).await, 1);
     }
 
     #[cfg(feature = "ceg-under-test")]
@@ -1124,6 +1244,102 @@ mod ceg {
         places
     }
 
+    /// One commit writes a header and its tombstones. **Can one be lost without the other?** Each block of 512 bytes of that
+    /// commit is zeroed in turn, and the store opened: with its index, which still knows each key, and without, where it is
+    /// made again from the log. How often each came is printed, since it tells how real the case is.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_header_and_its_tombstones_can_be_lost_apart() {
+        use super::*;
+        use sha2::{Digest as _, Sha256};
+        use std::collections::BTreeMap;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let d = CegBackend::open(&path).await.expect("open");
+        let segment = || {
+            let names = std::fs::read_dir(&path).expect("folder");
+            let names = names.map(|e| e.expect("entry").path());
+            let last = names.filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("own-0")
+            });
+            last.max().expect("a segment of facts")
+        };
+        let long = || std::fs::metadata(segment()).expect("length").len();
+        let file = segment();
+        let named = |i: u64| format!("a record {i}");
+        // as a steward's purge: a header with the notice's text, and twenty records
+        let mut bounds = Vec::new();
+        for n in [1, 2, 3] {
+            bounds.push(long());
+            let h = PurgeExecution {
+                notice_jcs: "x".repeat(8000),
+                ..header(n, 20)
+            };
+            let all: Vec<_> = (0..20)
+                .map(|i| tomb(n, i, PurgePlane::Blob, &named(i)))
+                .collect();
+            d.purge_put_execution(&h, &all).await.expect("put");
+        }
+        assert_eq!(segment(), file, "all in one file");
+        std::mem::drop(d);
+        // under which key it stands that this record is taken down by notice 2
+        let key = |i: u64| {
+            let mut h = Sha256::new();
+            for part in ["blob", &named(i)] {
+                h.update((part.len() as u64).to_be_bytes());
+                h.update(part);
+            }
+            [&h.finalize()[..], &[2; 32]].concat()
+        };
+        let mut seen: BTreeMap<(bool, &str), usize> = BTreeMap::new();
+        for index in [true, false] {
+            for at in (bounds[1] / 512 * 512..bounds[2]).step_by(512) {
+                let hurt = home.path().join(format!("{index}-{at}"));
+                copy(&path, &hurt);
+                let of_facts = hurt.join(file.file_name().expect("name"));
+                let mut all = std::fs::read(&of_facts).expect("read");
+                all.iter_mut()
+                    .skip(at as usize)
+                    .take(512)
+                    .for_each(|b| *b = 0);
+                std::fs::write(&of_facts, all).expect("write");
+                if !index {
+                    std::fs::remove_file(hurt.join("index")).expect("the index");
+                }
+                let d = CegBackend::open(&hurt).await.expect("open");
+                let below = d.for_tests();
+                // a fact that says "damaged" is there
+                let header = !matches!(below.fact("PURGE_NOTICES", &[2; 32]).await, Ok(None));
+                let mut tombstones = 0;
+                for i in 0..20 {
+                    let there = below.fact("TOMBSTONED", &key(i)).await;
+                    tombstones += u64::from(!matches!(there, Ok(None)));
+                }
+                let what = match (header, tombstones) {
+                    (true, 20) => "all there",
+                    (true, _) => "the header alone is left, or with some",
+                    (false, 0) => "all lost",
+                    (false, _) => "tombstones without their header",
+                };
+                *seen.entry((index, what)).or_default() += 1;
+                // the news has the worst case, and the store itself says that it lost something
+                if header && tombstones < 20 {
+                    assert!(!below.absence_is_sure(), "{index} {at}");
+                }
+                std::mem::drop(d);
+                std::fs::remove_dir_all(&hurt).expect("remove");
+            }
+        }
+        println!("{seen:#?}");
+        assert!(seen
+            .keys()
+            .all(|(index, what)| !index || *what == "all there"));
+        assert!(seen.contains_key(&(false, "the header alone is left, or with some")));
+    }
+
     /// A fact that is damaged is not "none": who reads it hears of the damage.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_damaged_fact_is_never_none() {
@@ -1150,6 +1366,14 @@ mod ceg {
             )];
             d.purge_put_execution(&h, &t).await.expect("put");
         }
+        // of a withdrawal's cut one tombstone of two is there
+        let cut = PurgeExecution {
+            legal_basis: "withdrawal_descent".into(),
+            ..header(8, 2)
+        };
+        d.put_erasure_execution(&cut, &[tomb(8, 0, PurgePlane::Blob, "c")])
+            .await
+            .expect("put");
         d.put_erasure_execution(&header(3, 1), &[tomb(3, 0, PurgePlane::Blob, "b")])
             .await
             .expect("put");
@@ -1175,6 +1399,22 @@ mod ceg {
         assert!(header_of(&d, 2).await.is_some());
         assert_eq!(records_of(&d, 3).await.len(), 1);
         assert_eq!(notices(&d, "trace", record).await, [hx(2)]);
+
+        // What a host should look at: the damaged header, and the cut that lacks one. A damaged tombstone is there.
+        use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
+        let look = d.purges_to_look_at().await.expect("read");
+        let look: Vec<_> = look
+            .iter()
+            .map(|p| (hex::encode(p.notice), p.trouble, p.remedy))
+            .collect();
+        let lacks = PurgeTrouble::TombstonesMissing { said: 2, held: 1 };
+        assert_eq!(
+            look,
+            [
+                (hx(1), PurgeTrouble::HeaderDamaged, PurgeRemedy::NoDoorToday),
+                (hx(8), lacks, PurgeRemedy::TheWithdrawalHolds)
+            ]
+        );
 
         // A damaged stub does not keep its row alive: the row is held again and dropped again, with a stub made anew.
         assert_eq!(put(&d, &statement(1, 1, &[])).await, row);

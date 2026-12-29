@@ -8,6 +8,9 @@
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
+#[path = "common/lose_a_purge.rs"]
+mod lose_a_purge;
+
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::produce::{
@@ -86,7 +89,15 @@ async fn vote(a: &Person, who: &Person, proposal: RowId) -> Vec<u8> {
     who.engine.sign_draft(&d).await.expect("sign vote")
 }
 
-async fn body(dsn_n: &str, scan: Scan) {
+/// The id under which the word "keep" for this row is noted (`src/ask/own_copy.rs`).
+fn word_kept(row: &RowId) -> String {
+    use sha2::Digest as _;
+    let said = serde_json::json!({ "own_copy": "kept", "target": row.hex() }).to_string();
+    hex::encode(sha2::Sha256::digest(said.as_bytes()))
+}
+
+/// `lost`: the word "keep" is lost, once while the device is on the list and once after it was removed.
+async fn body(dsn_n: &str, scan: Scan, lost: bool) {
     let m = "sqlite::memory:";
     let (a, b, d2, n) = (
         person(0xB1, m).await,
@@ -138,6 +149,15 @@ async fn body(dsn_n: &str, scan: Scan) {
         scan.count(mark1.as_bytes()).await.1 > 0,
         "kept while on the list"
     );
+    if lost {
+        // While the device is on the list nothing is lost by it: the rule says "keep" again and notes it again.
+        lose_a_purge::lose_a_purge(&n.engine, &word_kept(&row1), true).await;
+        n.engine.withdrawal_sweep().await.expect("sweep");
+        assert!(scan.count(mark1.as_bytes()).await.1 > 0, "kept again");
+        let dir = n.engine.federation_directory();
+        let word = dir.purge_execution(&word_kept(&row1)).await.expect("read");
+        assert!(word.is_some(), "and noted again");
+    }
     // d2 is removed from the list by a landed eviction.
     let at = now_ms() + 5_000;
     let evict = sign(
@@ -175,6 +195,14 @@ async fn body(dsn_n: &str, scan: Scan) {
         scan.count(mark1.as_bytes()).await.1 > 0,
         "the copy kept earlier stays after the removal"
     );
+    if lost {
+        // Now nothing says any more that this copy was kept: the next sweep cuts the person's own words, for good.
+        lose_a_purge::lose_a_purge(&n.engine, &word_kept(&row1), true).await;
+        assert!(scan.count(mark1.as_bytes()).await.1 > 0);
+        n.engine.withdrawal_sweep().await.expect("sweep");
+        assert_eq!(scan.count(mark1.as_bytes()).await.1, 0, "cut");
+        return;
+    }
     // A row withdrawn after the removal: d2 is an ordinary holder, so it is cut.
     let mark2 = "REMOVAL-CUT-MARK";
     let (fa2, chat2, head2, _) = chat_in_room(&a, &a, mark2, 22).await;
@@ -212,6 +240,19 @@ async fn a_removed_device_keeps_what_it_kept_until_the_person_decides_on_sqlite(
     body(
         &format!("sqlite:///{}", home.path().join("other.db").display()),
         Scan::Disk(home.path().to_path_buf()),
+        false,
+    )
+    .await;
+}
+
+/// CIRISPersist#1389: what a lost record can cost a person. The word "keep" is in no statement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_device_that_lost_the_word_keep_cuts_the_copy() {
+    let home = tempfile::tempdir().expect("home");
+    body(
+        &format!("sqlite:///{}", home.path().join("other.db").display()),
+        Scan::Disk(home.path().to_path_buf()),
+        true,
     )
     .await;
 }

@@ -71,19 +71,19 @@ impl CegBackend {
     pub(crate) async fn storage_summary(
         &self,
     ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary")
+        self.summary("storage_summary").await
     }
 
     pub(crate) async fn storage_summary_with_table_bytes(
         &self,
     ) -> Result<crate::retention::StorageSummary, crate::retention::RetentionError> {
-        not_yet("storage_summary_with_table_bytes")
+        self.summary("storage_summary_with_table_bytes").await
     }
 
     pub(crate) async fn store_space(
         &self,
     ) -> Result<crate::maintenance::StoreFootprint, crate::maintenance::Error> {
-        self.footprint().await
+        self.footprint("store_space").await
     }
 
     pub(crate) async fn prune_announced_peers_not_seen_since(
@@ -276,7 +276,7 @@ impl CegBackend {
         let (at, absence) = (hash(node), self.absence());
         self.store("dial_hints_for", move |store| {
             let Some(hints) = store.fact(spaces::DIAL_HINTS, &at)? else {
-                absence.is_sure::<crate::federation::Error>("dial_hints_for")?;
+                absence.may_lack("dial_hints_for");
                 return Ok(None);
             };
             Ok(Some(decode(&hints)?))
@@ -290,7 +290,7 @@ impl CegBackend {
     {
         let absence = self.absence();
         self.store("list_dial_hints", move |store| {
-            absence.is_sure::<crate::federation::Error>("list_dial_hints")?;
+            absence.may_lack("list_dial_hints");
             let mut all: Vec<crate::federation::edition2::contact::DialHints> = vec![];
             for at in store.facts(spaces::DIAL_HINTS, &[], usize::MAX)? {
                 // one that went since its key was read is left out: reads take no lock
@@ -314,7 +314,7 @@ impl CegBackend {
             // a damaged one is there too, and goes
             let there = s.store.facts(spaces::DIAL_HINTS, &at, 1)?;
             if there.first().is_none_or(|k| k[..] != at) {
-                absence.is_sure::<crate::federation::Error>("remove_dial_hints")?;
+                absence.may_lack("remove_dial_hints");
                 return Ok(false);
             }
             s.store.change(&[Change {
@@ -398,7 +398,7 @@ impl CegBackend {
         self.store("get_active_halt", move |store| {
             let halt = halt_of(store, &accord)?;
             if halt.is_none() {
-                absence.is_sure::<crate::federation::Error>("get_active_halt")?;
+                absence.may_lack("get_active_halt");
             }
             // without a halt's id it is the latch alone: no halt stands (`get_halt_latch` gives it)
             Ok(halt.filter(|h| !h.halt.is_empty()).map(|h| ActiveHalt {
@@ -486,7 +486,9 @@ impl CegBackend {
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
         let key_id = occurrence_key_id.to_owned();
+        let absence = self.absence();
         self.store("list_transport_destinations_for_unfolded", move |store| {
+            absence.may_lack("list_transport_destinations_for_unfolded");
             let routes = peers::routes(store, Some(&key_id))?.into_iter();
             routes.map(peers::Route::destination).collect()
         })
@@ -504,7 +506,9 @@ impl CegBackend {
     pub(crate) async fn list_all_transport_destinations_unfolded(
         &self,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        self.store("list_all_transport_destinations_unfolded", |store| {
+        let absence = self.absence();
+        self.store("list_all_transport_destinations_unfolded", move |store| {
+            absence.may_lack("list_all_transport_destinations_unfolded");
             let routes = peers::routes(store, None)?.into_iter();
             routes.map(peers::Route::destination).collect()
         })
@@ -516,9 +520,11 @@ impl CegBackend {
         destination: &str,
     ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
         let destination = destination.to_owned();
+        let absence = self.absence();
         self.store(
             "list_transport_destinations_by_destination_unfolded",
             move |store| {
+                absence.may_lack("list_transport_destinations_by_destination_unfolded");
                 let routes = peers::routes(store, None)?.into_iter();
                 let there = routes.filter(|r| r.destination == destination);
                 there.map(peers::Route::destination).collect()
@@ -649,7 +655,9 @@ impl CegBackend {
     pub(crate) async fn list_announced_peers(
         &self,
     ) -> Result<Vec<crate::federation::types::AnnouncedPeer>, crate::federation::Error> {
-        self.store("list_announced_peers", |store| {
+        let absence = self.absence();
+        self.store("list_announced_peers", move |store| {
+            absence.may_lack("list_announced_peers");
             let peers = peers::peers(store)?.into_iter();
             Ok(peers
                 .map(peers::Peer::announced)
@@ -1260,9 +1268,11 @@ impl CegBackend {
             let mut answered = std::collections::BTreeSet::new();
             for request in requests {
                 // that there is one is the answer, as in SQLite; the time is not looked at
-                match store.fact(spaces::REMOVAL_ACKS, &request.0)? {
-                    Some(_) => _ = answered.insert(request),
-                    None => absence.is_sure::<crate::federation::Error>("removal_acks_among")?,
+                // and for an error the caller would take all of them as answered
+                if super::blobs::facts::is_there(store, spaces::REMOVAL_ACKS, &request.0)? {
+                    answered.insert(request);
+                } else {
+                    absence.may_lack("removal_acks_among");
                 }
             }
             Ok(answered)
@@ -1346,7 +1356,7 @@ impl CegBackend {
         self.store("get_halt_latch", move |store| {
             let halt = halt_of(store, &accord)?;
             if halt.is_none() {
-                absence.is_sure::<crate::federation::Error>("get_halt_latch")?;
+                absence.may_lack("get_halt_latch");
             }
             Ok(halt.and_then(|h| h.latch))
         })
@@ -1399,8 +1409,9 @@ mod tests {
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let there = ceg.removal_acks_among(&[ROWS[0], ROWS[2]]).await.unwrap();
         assert_eq!(there.len(), 2, "these are there, whatever was lost");
-        let why = ceg.removal_acks_among(&ROWS).await.unwrap_err().to_string();
-        assert!(why.contains("removal_acks_among: records lost"), "{why}");
+        assert_eq!(ceg.absence().given("removal_acks_among"), 0);
+        assert_eq!(ceg.removal_acks_among(&ROWS).await.unwrap().len(), 2);
+        assert_eq!(ceg.absence().given("removal_acks_among"), 1);
     }
 
     #[tokio::test]
@@ -1426,15 +1437,15 @@ mod tests {
         }
         assert_eq!(found, 1);
         let ceg = CegBackend::open(folder.path()).await.unwrap();
-        let why = ceg.removal_acks_among(&[row]).await.unwrap_err();
-        assert!(why.to_string().contains("damaged"), "{why}");
+        // its key says that the person answered, and the others are answered for truly
+        let answered = ceg.removal_acks_among(&ROWS).await.unwrap();
+        assert_eq!(answered.into_iter().collect::<Vec<_>>(), [row]);
         // the person can answer again
         ceg.removal_ack_put(&row, at).await.unwrap();
         assert_eq!(ceg.removal_acks_among(&[row]).await.unwrap().len(), 1);
     }
 
     /// The reads of `fold.rs`, `keys.rs` and this file that must not say "none" lightly.
-    #[cfg(feature = "ceg-under-test")]
     const READS: [&str; 8] = [
         "fold_held",
         "fold_state",
@@ -1447,7 +1458,6 @@ mod tests {
     ];
 
     /// Whether this read, on a store that has none of it, says "none".
-    #[cfg(feature = "ceg-under-test")]
     async fn says_none(ceg: &CegBackend, read: &str) -> Result<bool, crate::federation::Error> {
         let row = &ROWS[0];
         Ok(match read {
@@ -1466,32 +1476,24 @@ mod tests {
         })
     }
 
-    /// `Stop` is an error, `GoOn` is "none" and is counted, for the one read that is let go on; and where nothing was
-    /// lost nothing is counted.
-    #[cfg(feature = "ceg-under-test")]
+    /// Each says "none" where records were lost, and is counted by its own name; and where nothing was lost nothing is
+    /// counted.
     #[tokio::test]
-    async fn each_read_stops_or_goes_on_where_records_were_lost() {
+    async fn each_read_goes_on_and_is_counted_where_records_were_lost() {
         let folder = tempfile::tempdir().unwrap();
-        let ceg = CegBackend::open(folder.path()).await.unwrap();
-        for read in READS {
-            assert!(says_none(&ceg, read).await.unwrap(), "{read}");
-        }
-        assert_eq!(ceg.absence().unsure(), 0);
-        drop(ceg);
-        super::super::lost::say(folder.path()).unwrap();
-        for read in READS {
+        for lost in [0, 1] {
             let ceg = CegBackend::open(folder.path()).await.unwrap();
-            let why = says_none(&ceg, read).await.unwrap_err().to_string();
-            assert!(why.contains(&format!("{read}: records lost")), "{why}");
-            assert_eq!(ceg.absence().unsure(), 0, "{read}");
-            ceg.absence().let_go_on(read);
-            for n in 1..=2 {
-                assert!(says_none(&ceg, read).await.unwrap(), "{read}");
-                assert_eq!(ceg.absence().unsure(), n, "{read}");
+            for read in READS {
+                for n in 1..=2 {
+                    assert!(says_none(&ceg, read).await.unwrap(), "{read}");
+                    assert_eq!(ceg.absence().given(read), n * lost, "{read}");
+                }
             }
-            for other in READS.into_iter().filter(|other| *other != read) {
-                assert!(says_none(&ceg, other).await.is_err(), "{read}, {other}");
-            }
+            let news = ceg.news();
+            let all: u64 = news.answers.iter().map(|a| a.given).sum();
+            assert_eq!(all, 2 * lost * READS.len() as u64, "under no other name");
+            drop(ceg);
+            super::super::lost::say(folder.path()).unwrap();
         }
     }
 }

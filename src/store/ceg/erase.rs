@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::fold::before;
-use super::spaces::{ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
+use super::spaces::{
+    ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROWS_DROPPING, ROW_STUBS, TOMBSTONED, TOMBSTONES,
+};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
@@ -124,7 +126,7 @@ fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec
 }
 
 /// The notices whose tombstone names this record, sorted, at most `limit`. Whoever takes an empty answer for "not taken
-/// down" asks [`super::lost::Absence::is_sure`] first: that is not asked here.
+/// down" says so to [`super::lost::Absence::may_lack`] first: that is not done here.
 pub(super) fn notices_of(
     store: &CegStore,
     plane: &str,
@@ -229,6 +231,80 @@ fn stub_for(
     if before(store.fact(ROW_STUBS, &row.0))?.is_none() {
         changes.put(ROW_STUBS, &[&row.0], written(&Stub { notice_id, stub })?);
     }
+    Ok(())
+}
+
+/// The numbers of the voices of a row that are not erased.
+fn numbers_left(store: &CegStore, row: &RowId) -> Answer<Vec<u64>> {
+    let voices = store.voices(&row.0)?;
+    Ok(voices
+        .iter()
+        .filter(|v| !v.erased)
+        .map(|v| v.number)
+        .collect())
+}
+
+/// The last step of `drop_held_row`, once the row has no text any more: its fold record goes, and the note with it.
+fn dropped(store: &CegStore, row: &RowId) -> Answer<()> {
+    let mut changes = Changes::default();
+    let record = super::fold::forget(row);
+    for (space, key) in [(record.space, record.key), (ROWS_DROPPING, &row.0[..])] {
+        if has(store, space, key)? {
+            changes.delete(space, key);
+        }
+    }
+    changes.done(store)
+}
+
+/// Finish what a cut left of `drop_held_row`, before anybody has the store and before the merged receipts are looked at.
+///
+/// No order of its two calls is mended by calling it again: without its fold record a held row reads as concluded, and
+/// a fold record without its row stays for ever. So the row is noted first, with the numbers of the voices that are to
+/// go. The note is no order that lasts: if the row has other voices now, or waits no more, it is an old one, left by a
+/// read that failed and did not stop the store, and only the note goes.
+pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
+    let finish = |key: &[u8]| -> Answer<()> {
+        let mut note = Changes::default();
+        note.delete(ROWS_DROPPING, key);
+        let Ok(row) = Id::try_from(key).map(RowId) else {
+            return note.done(store);
+        };
+        let left = numbers_left(store, &row)?;
+        if left.is_empty() {
+            return dropped(store, &row);
+        }
+        let noted: Option<Vec<u64>> = before(store.fact(ROWS_DROPPING, key))?
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let still = noted == Some(left)
+            && super::fold::waits(store, &row)?
+            && !has(store, ATTESTATIONS, row.hex().as_bytes())?;
+        if !still {
+            return note.done(store);
+        }
+        store.erase(&row.0)?;
+        dropped(store, &row)
+    };
+    let (mut left, mut first) = (0, None);
+    for key in store.facts(ROWS_DROPPING, &[], usize::MAX)? {
+        match finish(&key) {
+            Ok(()) => {}
+            Err(Failed::Store(e)) if store.is_stopped() => return Err(e),
+            // a damaged fold record, say: the row stays as it is, and the note for the next open
+            Err(Failed::Store(e)) => {
+                left += 1;
+                first.get_or_insert(e.to_string());
+                tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
+            }
+            Err(Failed::Own(e)) => {
+                left += 1;
+                first.get_or_insert(e.to_string());
+                tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
+            }
+        }
+    }
+    store
+        .absence()
+        .unfinished("drop_held_row, at the open", left, first);
     Ok(())
 }
 
@@ -350,7 +426,142 @@ fn keep(
     })
 }
 
+/// What is wrong with a purge that a host should look at ([`CegBackend::purges_to_look_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurgeTrouble {
+    /// Its header is held and says `said` tombstones; `held` are there. A row or bytes that a missing one names are taken in
+    /// again if a peer offers them, and nothing mends it by itself: the header means "done".
+    TombstonesMissing {
+        /// What the header says.
+        said: u64,
+        /// How many there are.
+        held: u64,
+    },
+    /// Its header is held and cannot be read. What it says is not known.
+    HeaderDamaged,
+    /// The notice is held as a statement and has no header here. Either it was never carried out here (it may not be in
+    /// force), or the header is lost.
+    NoHeader,
+}
+
+/// What can be done about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurgeRemedy {
+    /// `Engine::takedown_sweep` carries out what is in force, and passes over what is not.
+    RunTheTakedownSweep,
+    /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge or from another
+    /// node. The notice has the list's hash as its `content_sha256`, which proves it.
+    GetTheListAgain,
+    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done.
+    TheWithdrawalHolds,
+    /// The host asks for the members' removal of the report again (`members_action_tombstone`), and what it names is
+    /// withheld again. If the purge was closed already, text that came back stays in a file: its header says "done".
+    AskForTheRemovalAgain,
+    /// No door does it today.
+    NoDoorToday,
+}
+
+/// One purge that a host should look at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurgeToLookAt {
+    /// The notice's id: that of its row for a takedown and a steward's purge.
+    pub notice: [u8; 32],
+    /// What ordered it, as the header or the notice says. `None` if neither can be read.
+    pub legal_basis: Option<String>,
+    /// What is wrong.
+    pub trouble: PurgeTrouble,
+    /// What can be done.
+    pub remedy: PurgeRemedy,
+}
+
+/// The headers that do not fit their tombstones, and the notices that have a header. The tombstones are counted by their
+/// keys, so a damaged one counts as there.
+fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
+    use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+    let (mut found, mut have) = (Vec::new(), HashSet::new());
+    for key in store.facts(PURGE_NOTICES, &[], usize::MAX)? {
+        // one key there is no notice's
+        let Ok(notice) = Id::try_from(&key[..]) else {
+            continue;
+        };
+        have.insert(notice);
+        let look = |legal_basis, trouble, remedy| PurgeToLookAt {
+            notice,
+            legal_basis,
+            trouble,
+            remedy,
+        };
+        let header = match store.fact(PURGE_NOTICES, &key) {
+            Err(StoreError::Damaged { .. }) => None,
+            other => other?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok()),
+        };
+        let Some(header) = header else {
+            found.push(look(
+                None,
+                PurgeTrouble::HeaderDamaged,
+                PurgeRemedy::NoDoorToday,
+            ));
+            continue;
+        };
+        let said = header.record_count;
+        let held = after_id(store, TOMBSTONES, &notice, usize::MAX)?.len() as u64;
+        if held < said {
+            let remedy = if header.legal_basis == WITHDRAWAL_DESCENT_BASIS {
+                PurgeRemedy::TheWithdrawalHolds
+            } else if header.notice_jcs.is_empty() {
+                // only a members' removal has a header without a notice's text
+                PurgeRemedy::AskForTheRemovalAgain
+            } else {
+                PurgeRemedy::NoDoorToday
+            };
+            let trouble = PurgeTrouble::TombstonesMissing { said, held };
+            found.push(look(Some(header.legal_basis), trouble, remedy));
+        }
+    }
+    Ok((found, have))
+}
+
 impl CegBackend {
+    /// **The purges a host should look at after records were lost**: those whose header does not fit their tombstones, and
+    /// the held notices of a takedown or a steward's purge that have no header here. It reads every header, so ask it when
+    /// the store has news, not at each turn.
+    ///
+    /// It cannot tell of the members' removal of a report whose header is lost, nor of a person's word about their own
+    /// copy: no held statement says that there was one.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn purges_to_look_at(&self) -> Result<Vec<PurgeToLookAt>, crate::federation::Error> {
+        use crate::federation::edition2::typed::TAKEDOWN_PREFIX;
+        use crate::federation::steward_purge::STEWARD_PURGE_BASIS;
+        // a takedown's and a steward's purge's alike
+        let notices = ciris_verify_core::namespace_match::family_id(TAKEDOWN_PREFIX);
+        let (mut found, have) = self.store("purges_to_look_at", headers_in_trouble).await?;
+        for row in self.edition2_rows_of_family(&notices).await? {
+            if have.contains(&row.0) {
+                continue;
+            }
+            // each voice of a row says the same
+            let voices = self.edition2_voices(&row).await?;
+            let legal_basis = voices.first().and_then(|bytes| {
+                let said = crate::ask::rows::decode_statement(bytes).ok()?;
+                let basis = said.payload.get_text("legal_basis")?.as_text()?;
+                Some(basis.to_owned())
+            });
+            let remedy = match legal_basis.as_deref() == Some(STEWARD_PURGE_BASIS) {
+                true => PurgeRemedy::GetTheListAgain,
+                false => PurgeRemedy::RunTheTakedownSweep,
+            };
+            found.push(PurgeToLookAt {
+                notice: row.0,
+                legal_basis,
+                trouble: PurgeTrouble::NoHeader,
+                remedy,
+            });
+        }
+        Ok(found)
+    }
+
     // Backend
 
     pub(crate) async fn delete_traces_for_agent_id_hash(
@@ -405,7 +616,30 @@ impl CegBackend {
         &self,
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("drop_held_row")
+        let row = *row_id;
+        self.statements("drop_held_row", move |s| {
+            let mut lock = s.lock();
+            // the door's own gate: the row is held and waits, and no attestation has its id
+            if !super::fold::waits(s.store, &row)?
+                || has(s.store, ATTESTATIONS, row.hex().as_bytes())?
+            {
+                return Ok(0);
+            }
+            let left = numbers_left(s.store, &row)?;
+            if !left.is_empty() {
+                let mut note = Changes::default();
+                note.put(ROWS_DROPPING, &[&row.0], written(&left)?);
+                note.done(s.store)?;
+            }
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
+            let erased = s.erase(&mut lock, &row)? as u64;
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
+            dropped(s.store, &row)?;
+            Ok(erased)
+        })
+        .await
     }
 
     pub(crate) async fn purge_scan_attestations(
@@ -463,7 +697,7 @@ impl CegBackend {
             // the door's own gate
             if notices_of(s.store, &plane, &record, 1)?.is_empty() {
                 // with a 0 a finalize would go on and close the purge, with the row still held
-                absence.is_sure::<Error>("purge_drop_tombstoned_row")?;
+                absence.may_lack("purge_drop_tombstoned_row");
                 return Ok(0);
             }
             let mut changes = Changes::default();
@@ -490,7 +724,7 @@ impl CegBackend {
         self.store("purge_row_stub", move |store| {
             let kept = read::<Stub>(store, ROW_STUBS, &id)?;
             if kept.is_none() {
-                absence.is_sure::<Error>("purge_row_stub")?;
+                absence.may_lack("purge_row_stub");
             }
             Ok(kept.map(|kept| kept.stub))
         })
@@ -509,7 +743,7 @@ impl CegBackend {
         self.store("purge_execution", move |store| {
             let header = read(store, PURGE_NOTICES, &id)?;
             if header.is_none() {
-                absence.is_sure::<Error>("purge_execution")?;
+                absence.may_lack("purge_execution");
             }
             Ok(header)
         })
@@ -533,7 +767,7 @@ impl CegBackend {
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
             let header = read::<PurgeExecution>(store, PURGE_NOTICES, &id)?;
             if header.is_none_or(|h| h.record_count != all.len() as u64) {
-                absence.is_sure::<Error>("purge_tombstones_of")?;
+                absence.may_lack("purge_tombstones_of");
             }
             all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
             Ok(all.into_iter().map(|kept| kept.tombstone).collect())
@@ -566,7 +800,7 @@ impl CegBackend {
         self.store("purge_tombstoned", move |store| {
             let first = notices_of(store, &plane, &record, 1)?.pop();
             if first.is_none() {
-                absence.is_sure::<Error>("purge_tombstoned")?;
+                absence.may_lack("purge_tombstoned");
             }
             Ok(first)
         })
@@ -582,7 +816,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("purge_tombstone_notices", move |store| {
             // also where there are some: whoever asks looks at each of them, whether it still stands
-            absence.is_sure::<Error>("purge_tombstone_notices")?;
+            absence.may_lack("purge_tombstone_notices");
             notices_of(store, &plane, &record, usize::MAX)
         })
         .await
@@ -597,7 +831,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("list_purge_executions_since", move |store| {
             // a peer that is given a page with a gap goes on behind it, and never hears of the one that is missing
-            absence.is_sure::<Error>("list_purge_executions_since")?;
+            absence.may_lack("list_purge_executions_since");
             headers_since(store, since.as_ref(), limit as usize)
         })
         .await
@@ -629,7 +863,9 @@ impl CegBackend {
         &self,
         trace_id: &str,
     ) -> Result<(u64, u64), crate::federation::Error> {
-        not_yet("purge_delete_tombstoned_trace")
+        // it keeps none (`insert_trace_events_batch`), so there is none to delete. No error: that would stop a purge's
+        // finalize, which deletes its other records too and does not look at the numbers
+        Ok((0, 0))
     }
 
     pub(crate) async fn purge_mark_finalized(
@@ -706,7 +942,8 @@ mod between_calls {
     }
 
     impl CegBackend {
-        /// Do this once, in the next drop of this row, after its facts are changed and before its text is erased. It
+        /// Do this once, in the next drop of this row, after its facts are changed and before its text is erased.
+        /// Given twice, `drop_held_row` does the second after the text is erased and before the last change. It
         /// must not ask this backend anything: the lock is held.
         pub fn between_the_calls_of_a_drop(
             &self,
@@ -727,6 +964,40 @@ mod between_calls {
             self.store("for_tests", move |store| Ok(store.erase(&row)?))
                 .await
         }
+
+        /// The tombstones of this notice go, and its header with them if `header`: what a store that lost these records
+        /// no longer knows.
+        ///
+        /// # Errors
+        /// The store's; no notice has such an id.
+        pub async fn lose_a_purge(
+            &self,
+            notice: &str,
+            header: bool,
+        ) -> Result<(), crate::federation::Error> {
+            let Some(id) = super::id_of(notice) else {
+                return Err(crate::federation::Error::Backend(
+                    "no id of a notice".into(),
+                ));
+            };
+            self.store("for_tests", move |store| {
+                let mut changes = super::Changes::default();
+                for record in super::after_id(store, super::TOMBSTONES, &id, usize::MAX)? {
+                    changes.delete(super::TOMBSTONES, &[id, record].concat());
+                    changes.delete(super::TOMBSTONED, &[record, id].concat());
+                }
+                if header {
+                    changes.delete(super::PURGE_NOTICES, &id);
+                    for key in store.facts(super::PURGE_ORDER, &[], usize::MAX)? {
+                        if key.ends_with(&id) {
+                            changes.delete(super::PURGE_ORDER, &key);
+                        }
+                    }
+                }
+                changes.done(store)
+            })
+            .await
+        }
     }
 
     pub(super) fn now(store: &CegStore, row: &RowId) {
@@ -735,7 +1006,7 @@ mod between_calls {
             let at = all
                 .iter()
                 .position(|(s, r, _)| (*s, *r) == (place(store), row.0));
-            at.map(|at| all.swap_remove(at).2)
+            at.map(|at| all.remove(at).2)
         };
         if let Some(todo) = found {
             todo();
