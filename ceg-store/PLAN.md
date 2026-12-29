@@ -2083,9 +2083,9 @@ What came in with it:
 - **What a host is told of its store, by one door** (part S): `Engine::store_news()` gives whether facts
   were lost and which answers were given under `GoOn`, how many statements are served around damaged
   receipts, and the files of bytes that nothing names. A folder of a newer Persist is refused with words
-  for a person. **With every read on `Stop`, a node whose genesis is seeded does not open at all in the
-  state "records lost"**, for the engine reads the genesis at its start; the open's error names the loss,
-  and a host can open the folder by itself and ask.
+  for a person. With every read on `Stop`, a node whose genesis is seeded did not open at all in the
+  state "records lost". **Withdrawn on the owner's word of 29 December: the node opens and serves, and
+  says so loudly** (below).
 - **Traces and the audit, as decided** (part "keys and fold"): the batch door takes a trace with "0
   inserted" and no error; `Engine::keep_trace_local` refuses by name before anything is done;
   `Engine::keeps_tables()` lets a host ask. Announced peers, routes and their prunes are written.
@@ -2120,8 +2120,15 @@ feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.
   is not known. The test in c1e4f9e5 starts the changes when each reader has finished a round. A new
   test prints for each reader when it ran and when its first reads came back, so the next Windows run
   shows it directly.
-- **Whether a writer that never stops keeps readers out on Windows is still not measured**; the new test
-  below gives the number in the fork's run of c1e4f9e5. By the code: the first waiting reader holds the
+- **A writer that never stops does not keep readers out, on Windows either: measured** (the fork's
+  run of c1e4f9e5, 2026-12-29). With one writer that makes changes without a pause for a second, each
+  of four readers got 42,000 to 55,000 reads through the index and 460,000 to 1,120,000 through the
+  log on Windows; the longest wait of one read was **93 ms on Windows and 267 ms on the Intel Mac**,
+  against 6 ms on Linux. On the Mac the four readers' longest waits are nearly equal, which looks like
+  one stop for all of them while other tests ran beside it. So the hand-over below is not needed for
+  now. The failure of the old test was the test's fault, as part D argued: the rewritten one passes on
+  both, and on Windows one reader had done 13 rounds before the slowest had done its third, so threads
+  do begin very unevenly there. By the code: the first waiting reader holds the
   gate's turn, so the writer's next change comes after it, on every system; a reader that still waits
   for the turn itself has no order. **Handing over to every waiting reader was tried and is not built:**
   it costs 10 % of the puts a second with one reader, 36 % with four, and 68 % with four readers on a
@@ -2154,6 +2161,11 @@ for Unix only). `tests/log_folder.rs` passes in a real folder on both: a log beg
 the old one, and with a removed file still open elsewhere the open named the right files without a
 record and did not say "not known".
 
+**The fork, c1e4f9e5 (2026-12-29):** green on Windows (355 passed) and on the Intel Mac (358 passed);
+the planted mistakes 13 of 13; clippy clean; 41 and 53 minutes. `store_gap` and `log_folder` pass on
+both in a real folder. The kills: 12 kills with about 570 confirmed commits all there and no half
+commit on either system. The arm64 Mac got no runner again. Next: 012df3ba (tests only).
+
 **The fork, 731774b2:** green on Windows (337 passed) and on the Intel Mac (340 passed; the planted
 mistakes 13 of 13; clippy clean). The arm64 Mac got no runner again; its last result is f127b14d. On the
 Intel Mac, with nothing beside it no put waits more than 9.3 ms; beside the file's other tests up to 238
@@ -2177,6 +2189,27 @@ the store's locks.
   hash; if a notice reaches the whole file it has to name the manifest and every chunk. Part 1 alone
   would do harm: the manifest deleted and every chunk left on the disk (read, not run). We found no
   text for the rule in the Kernel's wire map or in Persist's code; the Constitution was not searched.
+
+- **Two functions of `edition2` that nothing calls** (found by part S from the compiler's list of
+  calls; the lead searched the tag's `src` and found the same; only read, nothing run). In v63.8.0
+  `occurrence::withdraw_proposal` and `typed::put_revocation_statement` are private and have no
+  caller. The compiler does not say so, because the crate has allowed dead code since v62.0.0 ("the
+  old model's deletion left helpers nothing reaches; they are removed in v62.1"). A comment in
+  `ingest.rs` still names the first as the door that judges the withdrawal of an eviction. **Not
+  established:** whether the withdrawal of an open proposal to evict is judged somewhere else today.
+  Three functions of the store are reached only through these two, so the new backend does not write
+  them. This is `edition2`'s and the owner's; nothing here changes it.
+
+- **More functions of today's code that nothing calls** (found by part "blobs"; the lead searched the
+  tag for each name and found the same; only read, nothing run). In v63.8.0:
+  `Engine::check_bytes_concluded` is private and its name stands once; `edition2::fold::hold_bytes` and
+  `release_bytes` stand only in their definitions and in docs; no door leads to `evict_scope_blobs`;
+  two docs of `src/fountain` name `Engine::sweep_consent_decay_once`, and there is no such function.
+  What that means for what a node does today is the owner's question, and the lead told the owner
+  directly; it is not written here. For the refactor: the two reads behind the first are written on
+  the new store all the same and tested through the two writers, since no door leads to them; fountain
+  content is refused by name; and "reachable from a public function" in the sorting above still counts
+  public functions that nobody calls, so part S adds that column.
 
 ### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
 
@@ -2361,9 +2394,92 @@ text keeps its room until a tidying and nothing tidies a node. The first call af
 s for 100,000 pieces, every later one under 0.1 ms, with no lock. Six planted mistakes caught, two of
 them only after a new test of a race.
 
+**Edge's test needs another door** (the Edge session, 2026-12-29, measured on SQLite). Its test of
+the limit for strangers holds what the limit counted against how much the store grew, within a factor
+of two. `store_space` counts the files with SQLite's log, which holds a page once for every commit:
+it grew 5.2 MB where the rows' pages grew 1.6 MB, and the test fails. The right door is
+`Engine::storage_summary()`, field `total_disk_bytes`, which answers "not yet" on the new store; part
+"blobs" writes it. Decided: on the new store it is the lengths of the store's files, since the log
+there is the content and nothing is held twice; fields that speak of SQL tables are empty. **Not
+known:** whether the growth on the new store stays inside Edge's band every time, since rows take less
+there than SQLite's pages and the index grows in steps; the part runs Edge's shape ten times first.
+
 The dial hints are written (part "agent", 1e53c403; three tests through the engine's doors on both
 stores, 600 random calls beside SQLite, 11 planted mistakes caught); part S runs the whole suite before
 they are merged, then Edge runs its five again.
+
+### A power cut under the new backend, a first time (part "keys and fold"; 474dd19f, not merged yet)
+
+Run by that part, not by the lead. The backend runs on the store's simulated disk; a cut is made after
+every operation on a file, the disk is opened again, and every fact, statement and piece is compared
+with "before the call" and "after the call".
+- 17 sequences, 87 calls of the backend, 1,885 operations on files, 8 disks after each: 15,216 disks
+  opened and compared. The opening itself was cut 104,667 times. 1,888 calls that were cut were made
+  again, and each came to its end.
+- **No call that had returned was lost, and no state was found that the same call or the next open does
+  not mend.**
+- 29 planted mistakes (a write left out, two swapped, one split): 28 caught. The one not caught is a
+  delete that writes no note; the open removes such a piece anyway.
+- One state the maps did not name: a genesis with a held row that brings a new receipt is a put and
+  then a change; a cut between them leaves the new statements without the receipt until the same offer
+  comes again, and the held statement then stands later in the feed. SQLite does this in one
+  transaction. **Open:** whether a follower that has passed that place can miss it, and what finds the
+  state if the offer never comes again.
+- **Not tested:** a cut between two calls of the backend that each take the lock (a door that puts a
+  row and then its fold record), which is where a door can be left half done; the engine's own start;
+  a full disk or a failed sync; a real machine without power. The first two are that part's next work.
+
+### After lost records a node keeps serving, and says so loudly: the owner's word (2026-12-29, 00:50 UTC)
+
+The lead had asked whether a node that lost records should refuse to start or keep serving what is
+left, and had recommended to refuse. **The owner decided otherwise:**
+
+> Can you keep serving but note the issue loudly? The agent is designed to take that signal, needs to
+> be registered in server. A disk error should not take down the whole system, the agent is meant to be
+> able to judge the evidence and severity but the store needs to expose the data to make that happen.
+
+It fits the issue's own rule: the store keeps and finds, and decides nothing. Until now every read in
+the state "records lost" stopped, and a node whose genesis is seeded did not open at all. That is the
+lead's choice and it is withdrawn. What follows:
+
+1. **The node opens and serves.** In the state "records lost" no read stops and no write stops. A read
+   answers from what is left.
+2. **No answer that may be wrong is given unseen.** Each one is counted by the name of the read, and
+   the signal has gone out before the first of them returns.
+3. **The store exposes what an agent needs to judge, as data and not as a sentence in a log:**
+   - what the store knows of the loss: which file, which place, how many bytes; the records that stand
+     sound before and behind it and their times, which give the time in which the lost records were
+     written; where an index from before the damage still names keys in that place, which kinds of
+     fact they were and how many;
+   - **for each read, which way a wrong "none" errs:** it lets through what a lost record forbade (a
+     takedown, a tombstone, a revocation, a hold, a halt), or it holds back what a lost record allowed
+     (a key, a grant), or it is only a hint (a dial hint). This is the severity;
+   - whether the lost kind can be made again from the statements the store still holds, or was only in
+     this device's facts;
+   - how many answers of each read were given since, and when the first was.
+4. **A door for the signal that a host registers**, beside `Engine::store_news()` which a host asks:
+   it is called at the open if the open found a loss or damage, and again when a read meets new
+   damage; whoever registers late is told at once what was told before. The server registers it and
+   hands it to the agent. Its exact form is settled with the Edge session, which knows the host's side.
+5. **A record whose value is damaged while its key is known** is not this state. A read of that key
+   says "damaged", for it knows; a list serves the rest and the damaged ones are counted in the news
+   with their kind. Where the key alone carries the meaning (a tombstone, a hold), a damaged record
+   still counts as there.
+6. **What can be made again is made again.** A fact that follows from statements (a fold record, a
+   latch) should not be answered "none, perhaps wrongly" when the statements that made it are still in
+   the store. Which kinds those are is asked of every part; making them again at the open is work
+   after the signal, not before it.
+7. **The state does not end by itself.** The note in the store is durable and the news goes on saying
+   it. How it ends after the agent or the owner has judged (a judgement kept beside the evidence, not
+   in place of it) is not designed.
+
+**The risk this accepts, said once plainly:** while a node serves in that state, a lost record that
+forbade something forbids it no longer, and the node cannot know which. The signal names that class
+apart from the others so that an agent can act on it first.
+
+What changes in the tests: "no read says none where a fact may be lost" becomes "no such answer
+without the count and the signal"; a node whose genesis is seeded opens in the state; part E's proof of
+"nothing is lost without a word" is unchanged, since the word is what the signal carries.
 
 ## The way to a tag
 
@@ -2390,17 +2506,21 @@ owner's to ask for.
 - Step 1: the store's code is merged and checked on Linux. Left: **three repairs in one branch (a
   tidying that drops zeros without a word, an open that can write over a live statement, a check that
   writes)** (above); then part E's full proof run, about 9 hours, on the commit
-  that is named as final; whether a writer keeps readers out on Windows; the fork's run of that commit on three systems
-  (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
-- Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
-  `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
+  that is named as final; the fork's run of that commit on three systems
+  (Windows and the Intel Mac are green at c1e4f9e5, 355 and 358 tests; the arm64 Mac has had no runner
+  since f127b14d, five commits in a row).
+- Step 2 (`ceg-store/step2` at 2bf8ca38, with the dial hints and the door for what a store takes on
+  disk): 1,074 of the 1,100 tests that take an address pass (part S's whole run), and the 26 others
+  are SQLite's own, in `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
   out (begun 00:09 UTC on 29 December, about 8 hours)**; **the 49 functions reachable from a door that
   still answer "not yet" (about 28 to write, 16 to refuse by name, the dial hints done)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
-  above); a power cut and the
-  writer's lock on the new backend (never tried).
+  above); a power cut between two calls of a door, and the engine's start (not tried; a cut inside
+  each call is tried, above); the writer's lock on the new backend under threads (being written).
 - Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
-- The owner's word: what a node does after it lost records (today every read stops, and a node whose
-  genesis is seeded does not open); whether one process for each store is enough.
+- **Decided by the owner: after lost records a node keeps serving and says so loudly** (above). To
+  build before tag B: no read stops; every answer that may be wrong is counted by read; the data an
+  agent needs to judge; the door for the signal. Not designed: how the state ends.
+- The owner's word is still open on: whether one process for each store is enough.
 - Before B goes to `main`: `design/ceg-store/step2/ci-before-main.patch`, so that the organisation's CI
   builds and tests the feature.
 
