@@ -256,6 +256,9 @@ The backend has a state "records lost" (`src/store/ceg/lost.rs`, `STEP2.md`): th
 where "none" would harm asks `absence.is_sure("<its name>")` before it says "none". **What happens then is one table of part S**, `Stop`
 (an error) or `GoOn` ("none", and a count). `Stop` stands for all of them until the owner has answered.
 
+**The owner has answered (2026-12-29): no read stops, and each answer that may be wrong is counted and told.** Part S builds that. What each
+read's wrong "none" does is in section 8; the column "what `Stop` costs" is why it was asked.
+
 | read | asked | what `Stop` costs | what `GoOn` risks |
 |---|---|---|---|
 | `purge_tombstoned` | for every offered row, for its own id (`src/ask/admit.rs:499`); for private words; for a content grant | **no row is taken in any more** | a row or bytes that were taken down come back when a peer offers them |
@@ -311,6 +314,63 @@ bytes). The stubs were worked out for the Kernel's 442 minted statements, which 
 100 that is dropped whole: 10,000 stubs, about 25 MB; with a header and two or three tombstones each, about 40 MB. A person's words:
 0.7 MB for each 1,000 rows that the person withdrew or was asked about. A steward's list: 3 MB for 10,000 records. **So the stubs
 are nearly all of it.** The lists and the words are small enough to be kept twice.
+
+### What a lost tombstone undoes
+
+The owner decided that a node which lost records keeps serving and says so. So this has to be said exactly.
+
+**What it does not undo:** erased text is in no file of this node, and no lost record brings it back.
+
+**What it can undo: the same statement, or the same bytes, can be taken in again from a peer, and then they are served.** It hangs on what
+ordered the erasure.
+
+| ordered by | after the loss, a peer's copy | how it ends |
+|---|---|---|
+| **a steward's purge** | **is taken in and served as any other** | **not by itself.** The notice is held but names its records by a hash only, and no sweep has the list |
+| a takedown notice, or the members' removal | is taken in and served | the header lost too: the next `takedown_sweep` carries out a notice again. A members' removal is not in that sweep. **The header still there: nobody does it**, since a header means "done" |
+| a withdrawal | is not served | the withdrawal is a statement and is still held. It is asked at the door for a small file and for private words, and right after the row is taken in for the rest |
+
+So the news must name the first two apart: **"erasures may not hold against a peer's copy"**.
+
+What an agent can do about it, all with what the store still holds:
+
+- run `takedown_sweep` at once: that mends the takedowns whose header went too;
+- look for held notices of a steward's purge for which `purge_execution` says "none": those are the ones to carry out again. The list has to
+  come from who ordered the purge or from another node (`list_purge_bundles_since`). The hash in the notice shows that it is the right one;
+- look for headers whose `record_count` is not the number of their tombstones. **No door mends those today**: `steward_purge_execute` and the
+  sweep both stop at a header that is there. `purge_put_execution` would write what is missing, and it leaves the header as it is.
+
+**Carrying out a purge twice is harmless.** The second time does what the first did, and deletes only what came back. Three things are new: the
+waiting time begins again, and until it is over the text that came back is withheld and still in a file; the instants and `finalized_at` are
+new; and whether the act stands is asked again, so one that was lifted meanwhile deletes nothing.
+
+**What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: a
+lost "keep" can end in a cut of the person's own file, if this device's key has left the list since; a lost "delete" makes the rule ask again, and
+where the key is on the list a "keep" is written in its place.
+
+Run on both stores: the steward's purge, with and without its header (`a_purge_whose_records_are_lost_does_not_hold` in
+`tests/purge_key_record.rs`), and the takedown of a file, with and without (`tests/takedown_v62.rs`, step 8). That a withdrawn small file is not
+kept by a node that never had a tombstone is case 24 in `tests/withdrawal_key_speaks.rs`. The rest, the members' removal and the
+person's word among it, is read and not run.
+
+### Which way each read errs
+
+`LetsThrough`: a wrong "none" lets through what the lost record forbade. `HoldsBack`: it holds back what the record allowed.
+
+| read | errs | made again from statements | why |
+|---|---|---|---|
+| `purge_tombstoned` | `LetsThrough` | partly: not a steward's list | a peer's copy of a purged row is taken in |
+| `purge_tombstone_notices` | `LetsThrough` | partly: not a steward's list | bytes taken down are served |
+| `purge_tombstones_of` | `LetsThrough` | partly: not a steward's list | a finalize closes with text still held |
+| `purge_drop_tombstoned_row` | `LetsThrough` | partly: not a steward's list | it drops nothing, and the finalize closes |
+| `purge_execution` | `LetsThrough` | partly: not a person's word | a kept copy may be cut; for an act it is done again |
+| `list_purge_executions_since` | `LetsThrough` | partly: as the headers | a peer is not told of a purge |
+| `purge_row_stub` | `HoldsBack` | no: the row's text is erased | what names the row waits for a row that is gone |
+| `removal_acks_among` | `HoldsBack` | no: a person's answer | a device that was answered for falls silent again, and the person is asked again |
+
+**A damaged record counts as there** where its key says all: `purge_tombstoned` and `purge_tombstone_notices` read keys only, and so does the gate of
+the drop. `purge_tombstones_of` needs the value, since the key holds a hash of the record and not its name: there a damaged one is an error, and
+not left out of the list. Left out, the finalize would close the purge with that text still held. Its row stays withheld by the key.
 
 ## 9. The tests
 

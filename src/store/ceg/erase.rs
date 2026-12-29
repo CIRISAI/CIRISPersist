@@ -816,6 +816,40 @@ mod between_calls {
             self.store("for_tests", move |store| Ok(store.erase(&row)?))
                 .await
         }
+
+        /// The tombstones of this notice go, and its header with them if `header`: what a store that lost these records
+        /// no longer knows.
+        ///
+        /// # Errors
+        /// The store's; no notice has such an id.
+        pub async fn lose_a_purge(
+            &self,
+            notice: &str,
+            header: bool,
+        ) -> Result<(), crate::federation::Error> {
+            let Some(id) = super::id_of(notice) else {
+                return Err(crate::federation::Error::Backend(
+                    "no id of a notice".into(),
+                ));
+            };
+            self.store("for_tests", move |store| {
+                let mut changes = super::Changes::default();
+                for record in super::after_id(store, super::TOMBSTONES, &id, usize::MAX)? {
+                    changes.delete(super::TOMBSTONES, &[id, record].concat());
+                    changes.delete(super::TOMBSTONED, &[record, id].concat());
+                }
+                if header {
+                    changes.delete(super::PURGE_NOTICES, &id);
+                    for key in store.facts(super::PURGE_ORDER, &[], usize::MAX)? {
+                        if key.ends_with(&id) {
+                            changes.delete(super::PURGE_ORDER, &key);
+                        }
+                    }
+                }
+                changes.done(store)
+            })
+            .await
+        }
     }
 
     pub(super) fn now(store: &CegStore, row: &RowId) {
