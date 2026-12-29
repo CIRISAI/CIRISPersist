@@ -76,6 +76,10 @@ impl Faults {
 
     /// Add what the log's own reader says, unless it is said already.
     fn add_new(&mut self, d: &Damage) {
+        // that a log is lost is said already, and that it was is in the notes
+        if d.kind == Harm::BegunAnew {
+            return;
+        }
         let known = self.0.iter_mut().find(|f| f.file == d.file && f.at.is_some_and(|(at, _)| at == d.at));
         if let Some(known) = known {
             known.between = known.between.take().or_else(|| between(d));
@@ -197,7 +201,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         0 if view.facts_lost()?.is_some() => {
             writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
         }
-        0 if !view.aside().is_empty() => {
+        0 if view.was_lost().next().is_some() => {
             writeln!(out, "what was checked is sound. But a log was lost before, see above")?;
         }
         0 => writeln!(out, "what was checked is sound")?,

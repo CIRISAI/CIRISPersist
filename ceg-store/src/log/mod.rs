@@ -170,38 +170,46 @@
 //!
 //! What is before the first segment is no part of the log. A segment of facts that was given up is removed, and again at
 //! each open if it comes back: after a power cut, and if somebody puts it there, for nothing tells the two apart. **So old
-//! files are brought back only into a copy of the store.** The files of a lost log are set aside: they stay, and nothing reads them. As long as there
-//! are any the note begins with "cegaside" in place of "cegfirst". A segment given up later is told apart from them by
+//! files are brought back only into a copy of the store.** The files of a lost log are set aside: they stay, and nothing reads them. Until
+//! somebody says that the loss is judged the note begins with "cegaside" in place of "cegfirst", also if no file was left,
+//! and every open tells that the log was begun anew. A segment given up later is told apart from them by
 //! its header, for a log is lost only if none of its headers is sound. If that note is lost, the
 //! first segment of a log begun anew still says that it is one (its "where the segment before it ended" is 0xffffffff),
 //! and the note is written again.
 //!
 //! # Up to where it is confirmed
 //!
-//! A commit that is damaged at the end of the log looks like one that was never finished. The index knows better, if it is
-//! there. So after each commit's sync the log notes in the file `confirmed` how far it goes now:
+//! A commit that is damaged at the end of the log looks like one that was never finished. The index knows better, if it
+//! is there. So after each commit's sync the log notes in the file `confirmed` how far it goes now:
 //!
 //! ```text
 //! "cegsures" · kind u32 (0 statements, 1 own facts) · segment u32 · offset u32 · salt u64 · crc u32 of the 28 bytes before
 //! ```
 //!
-//! Three times for each log, 512 bytes apart. The commits write the last two in turn, **without a sync**, as
-//! that would cost as much as the commit. The first is there from the beginning, and an open writes it anew, with a sync of
-//! its own, if none of the three says where the log ends. If a commit cannot write its word nobody is told: the
-//! commit is safe, and the next one writes a word again. So a power cut leaves one of them, also if it tears two.
-//! At the end of an open and after [`Log::note_the_end`], which a close calls, the last word is right and safe. So it is never ahead of what was
-//! confirmed, and may be behind if the power goes. At open:
+//! Three times for each log, 512 bytes apart. A sync after each would cost as much as the commit. So one place is
+//! written anew by each commit **without a sync**, and the other two are left alone. **After 32 commits** that word is
+//! written to one of the two as well, both are synced, and the one that was left is the next to be written. That is one
+//! sync more for 32 commits of a log, and the best of the three is behind by 32 commits at most, the oldest by 64. If a
+//! commit cannot write its word that is counted ([`Log::words_missed`]) and no error: the commit is safe, and the next
+//! one writes a word again. At the end of
+//! an open and after [`Log::note_the_end`], which a close calls, all three say where the log ends, and are safe: then
+//! one place that is left whole is enough. So it is never ahead of what was confirmed, and may be behind if the power
+//! goes. At open:
 //!
 //! - nothing before that place, or before the one that the index covers, is cut off: it stays, and each walk tells of
-//!   what is damaged there. If the file ends before it, the log goes on in a new segment, whose header says so for ever;
-//! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut leaves
-//!   a part of one commit at most. So if the end of a commit can be read there, all before that commit stays; and if a
-//!   fact names the place of its older value there, so does all up to that value;
+//!   what is damaged there. If the file ends before it, the log goes on in a new segment, whose header says so for
+//!   ever;
+//! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut
+//!   leaves a part of one commit at most. So if the end of a commit can be read there, all before that commit stays;
+//!   and if a fact names the place of its older value there, so does all up to that value;
 //! - if no such word is sound, nobody knows, and nothing is cut off.
 //!
-//! **What is left:** a commit that was confirmed in the last seconds before the power went, so that its word did not
-//! arrive, and that is then damaged too, without an index that has it. It is cut off in silence. Where syncs are not kept the
-//! word may arrive and the commit not: then something that was confirmed is lost, and the walk says so.
+//! **What is left:** commits that were confirmed so shortly before the power went that their words did not arrive, and
+//! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
+//! nothing in them can be read that says that there were several. **They are 32 of each log at the most**, and fewer
+//! after a flush ([`Log::note_the_end`]); and only a power cut, damage to just those and no index, all three together,
+//! do it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
+//! and the walk says so.
 //!
 //! # What no erasure would reach
 //!
@@ -296,7 +304,8 @@ pub struct Settings {
     ///
     /// **The files of the lost log are set aside and not removed.** They stay in the folder under their names, and no
     /// number is used twice. Nothing reads them, writes to them or makes an index from them. Every open names them
-    /// ([`Log::aside`]), until somebody has judged them and calls [`Log::remove_aside`]. Two things follow, and
+    /// ([`Log::aside`]), until somebody has judged them and calls [`Log::remove_aside`]. **Every open tells that the log was
+    /// begun anew** ([`Harm::BegunAnew`]) until then, also if no file was left of the lost one. Two things follow, and
     /// whoever says this has to know them:
     ///
     /// - **Files set aside may hold text that no erasure reaches**, also of what is erased later.
@@ -369,15 +378,18 @@ pub enum Harm {
     Header,
     /// A note beside the segments, which was written again.
     Note,
-    /// The log was lost whole and is begun anew: see [`Settings::begin_lost_anew`].
+    /// The log was lost whole and is begun anew: see [`Settings::begin_lost_anew`]. Every open says so until
+    /// [`Log::remove_aside`] is called for that log.
     BegunAnew,
     /// The last word on a fact is gone. This record of it was overwritten because something newer came for its key, a value
     /// or a deletion, and nothing newer is in the log. It says so also where nothing else does: without an index, and
     /// if the end of the log is lost. Of a key in [`LOOSE`] it may be that a large piece was finished, or that it was removed.
     /// It is not said any more once [`Log::tidy_facts`] has given up the segment that this record is in.
     ///
-    /// To find it a walk holds each key that was overwritten until something newer comes for it: some 360 MB at the worst for
-    /// 1,000,000 facts with keys of 32 bytes, all of them written and then all written anew.
+    /// To find it a walk holds each key that was overwritten until something newer comes for it, so its memory is bounded by
+    /// the facts that wait for something newer at one moment. Measured, all that a walk of the whole log takes at most, for
+    /// 1,000,000 facts with keys of 32 bytes: none written anew 1 MB, one in 100 3 MB, one in 10 17 MB, all of them 380 MB. For
+    /// 17,000 facts, as on a phone, all of them written anew: 8 MB.
     LastWord,
     /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
     Unknown,
@@ -547,15 +559,15 @@ impl<F: Files> Log<F> {
         let (other, new_b) = (b.is_there, new && !b.is_there);
         for (new, log, place) in [(new_a, Which::Statements, &mut a), (new_b, Which::Facts, &mut b)] {
             if place.salt.is_some() {
+                // told at every open, until somebody says that it is judged
+                last.damage.extend(place.anew.then(|| place.lost()));
                 continue;
             }
             let lost = place.lost();
             if !new && !settings.begin_lost_anew {
                 return Err(Error::Lost { log });
             }
-            if !place.is_there {
-                place.is_new();
-            }
+            place.begin_behind(new);
             if !new || other {
                 last.damage.push(lost);
             }
@@ -638,11 +650,20 @@ impl<F: Files> Log<F> {
         &self.aside
     }
 
-    /// Remove the files of a lost log that are set aside, after somebody has judged them. They are in no file when this
+    /// Whether this log was begun anew behind one that was lost, and [`Log::remove_aside`] was not called for it since.
+    pub fn is_begun_anew(&self, log: Which) -> bool {
+        match log {
+            Which::Statements => self.statements.is_anew(),
+            Which::Facts => self.own.is_anew(),
+        }
+    }
+
+    /// The loss of this log is judged: remove the files that are set aside, if there are any, and tell no more that it was
+    /// begun anew. They are in no file when this
     /// returns. Nothing else removes them. After an error or a power cut some may be left: call it again.
     pub fn remove_aside(&mut self, log: Which) -> Result<()> {
         self.ready()?;
-        if self.aside.iter().any(|a| a.log == log) {
+        if self.is_begun_anew(log) {
             match log {
                 Which::Statements => self.statements.remove_aside(&self.aside)?,
                 Which::Facts => self.own.remove_aside(&self.aside)?,
@@ -659,9 +680,21 @@ impl<F: Files> Log<F> {
 
     /// Make the note safe that says how far each log is confirmed: see "Up to where it is confirmed". For a store that is
     /// closed: after this, damage up to the end of a log is told of whatever else is lost. Nothing is lost without it.
-    pub fn note_the_end(&self) -> Result<()> {
-        // they are in one file
-        self.statements.vouch_is_safe()
+    pub fn note_the_end(&mut self) -> Result<()> {
+        self.ready()?;
+        for first in [false, true] {
+            self.statements.vouch_everywhere(first)?;
+            self.own.vouch_everywhere(first)?;
+            // they are in one file
+            self.statements.vouch_is_safe()?;
+        }
+        Ok(())
+    }
+
+    /// How many commits in a row could not write their word of how far the log is confirmed, as on a full disk. They are
+    /// safe all the same, but until a word is written, or an index is flushed, damage to them may be cut off in silence.
+    pub fn words_missed(&self) -> u32 {
+        self.statements.missed.max(self.own.missed)
     }
 
     /// The number each log was given when it was begun, never 0 where it was drawn: the statements' and the facts'.

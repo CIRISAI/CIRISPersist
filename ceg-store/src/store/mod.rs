@@ -432,7 +432,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         Ok((store, opening))
     }
 
-    /// Remove the files of a lost log that are set aside ([`Opening::aside`]), after somebody has judged them. The store
+    /// The loss of this log is judged: remove the files that are set aside ([`Opening::aside`]), if there are any. Until then
+    /// every open tells of [`log::Harm::BegunAnew`]. The store
     /// itself never calls this. After an error or a power cut some may be left: the next open names them.
     pub fn remove_aside(&self, log: Which) -> Result<()> {
         let mut w = self.writer()?;
@@ -481,10 +482,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         self.files.free_space()
     }
 
-    /// Make the index safe as it is now. Nothing is lost without it: opening reads the log again from the
-    /// index's last flush.
+    /// Make the index safe as it is now, and the note of how far the log is confirmed. Nothing is lost without it: opening
+    /// reads the log again from the index's last flush. After this, damage to anything confirmed so far is told of whatever
+    /// else is lost: a host that has a clock may call it when nothing was written for a while.
     pub fn flush(&self) -> Result<()> {
-        self.changing(|w| self.flush_index(w))
+        self.changing(|w| {
+            self.flush_index(w)?;
+            w.log.note_the_end()
+        })
     }
 
     /// Close the store: flush the index and let the lock go. Dropping the store without this loses nothing,
@@ -706,7 +711,8 @@ fn distrust<F: Files>(
         }
     }
     // after damage it is not sure either that the index has the places of the files that were kept
-    if !same || !mended.is_empty() {
+    // (that a log was begun anew is told at every open, and it is no news)
+    if !same || mended.iter().any(|d| d.kind != log::Harm::BegunAnew) {
         files.delete(INDEX)?;
     }
     Ok(mended)

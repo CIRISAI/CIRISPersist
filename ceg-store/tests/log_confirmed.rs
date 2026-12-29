@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Settings, Which},
-    sim::{Rng as SimRng, SimFiles},
+    sim::{Fault, Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
@@ -163,13 +163,13 @@ fn the_word_of_a_log_that_is_lost() {
     drop(s);
     // one of the old words is still there
     let mut image = files.image();
-    let place = [2048, 2560].into_iter().max_by_key(|at| whole["confirmed"][at + 16..at + 20].to_vec());
+    let place = [1536, 2048, 2560].into_iter().max_by_key(|at| whole["confirmed"][at + 16..at + 20].to_vec());
     let old = &whole["confirmed"][place.unwrap()..][..32];
     assert!(old[..8] == *b"cegsures" && old[17] > 4, "{old:?}");
     image.get_mut("confirmed").unwrap()[2560..2592].copy_from_slice(old);
     for image in [files.image(), image] {
         let (s, damage) = open(&Mem::from(image), word, Model::default()).unwrap();
-        assert!(damage.is_empty() && s.1.facts.len() == 1, "{damage:?}");
+        assert!(damage.iter().all(|d| d.kind == Harm::BegunAnew) && s.1.facts.len() == 1, "{damage:?}");
     }
 }
 
@@ -203,6 +203,69 @@ fn the_word_is_older_than_the_damage() {
     assert!(told(&[a, b, c, a_end, b_end]), "the last end can be read");
     assert!(told(&[a, a_end, b_end, c, c_end]), "the second fact names the place of the first");
     assert!(!told(&[c]) && !told(&[c_end]), "one commit is as if it was not finished");
+}
+
+/// After a close, and after an open, two of the three places of a log may be hurt: the one that is left says it all. With all
+/// three hurt nobody knows, and that is told too.
+#[test]
+fn the_word_is_hurt_in_two_places() {
+    for close in [true, false] {
+        let (files, all) = made();
+        let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        let mut from = s.1.covers;
+        for i in 10..16 {
+            if i == 15 {
+                from = s.1.covers;
+            }
+            put(&mut s, i);
+            change(&mut s, i, Some(&[i; 90]));
+        }
+        assert!(content(&s).unwrap().facts.len() > all.facts.len());
+        if close {
+            s.0.note_the_end().unwrap();
+        } else {
+            s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        }
+        let all = content(&s).unwrap();
+        // the last commit of each
+        let ends = [(0, from.0, s.1.covers.0, "log"), (1536, from.1, s.1.covers.1, "own")];
+        drop(s);
+        for (places, from, end, log) in ends {
+            assert_eq!(from.segment, end.segment);
+            let name = format!("{log}-{:08}", end.segment);
+            for left in 0..4 {
+                let mut image = files.image();
+                let words = image.get_mut("confirmed").unwrap();
+                (0..3).filter(|i| *i != left).for_each(|i| words[places + i * 512 + 14] ^= 4);
+                let f = image.get_mut(&name).unwrap();
+                f[from.offset as usize..].iter_mut().for_each(|b| *b ^= 0x5a);
+                let files = Mem::from(image);
+                for time in 0..2 {
+                    let what = format!("close {close}, {name}, place {left} is left, open {time}");
+                    let (s, damage) = open(&files, WORD, Model::default()).unwrap();
+                    assert!(!damage.is_empty(), "{what}");
+                    nothing_is_lost_in_silence(&all, &s, &damage, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A word that cannot be written stops nothing, and it is counted until one is.
+#[test]
+fn a_word_that_is_not_written() {
+    let files = SimFiles::new();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let missed = [0, 1, 2].map(|i| {
+        if i == 1 {
+            // the write and the sync of the commit, and then this
+            files.fail_at(files.operations() + 2, Fault::ShortWrite);
+        }
+        let c = Change { space: 1, key: &[i], value: Some(b"value") };
+        m.add(&log.change(&[c], &|space, k| m.fact(space, k)).unwrap());
+        log.words_missed()
+    });
+    assert_eq!(missed, [0, 1, 0]);
 }
 
 /// At the end of an open and after `note_the_end` a power cut takes nothing from the word; between them it may.
@@ -277,4 +340,44 @@ fn an_erasure_before_the_damage() {
     });
     assert_eq!(a, b);
     assert_eq!(b, c);
+}
+
+/// Whenever the power goes, the words that are left are behind by 32 commits at most, and each of the three by itself by 64; and none is
+/// ahead of what is confirmed.
+#[test]
+fn the_word_is_never_far_behind() {
+    let files = SimFiles::new();
+    let one_file = Settings { facts: 1 << 20, ..SETTINGS };
+    let (mut log, mut m) = open(&files, one_file, Model::default()).unwrap().0;
+    // when each commit was confirmed, and where it ends
+    let mut commits = vec![(files.operations() as usize, m.covers.1.offset)];
+    for i in 0..150u32 {
+        let c = [Change { space: 1, key: &i.to_le_bytes(), value: Some(b"value") }];
+        m.add(&log.change(&c, &|space, k| m.fact(space, k)).unwrap());
+        commits.push((files.operations() as usize, m.covers.1.offset));
+    }
+    let record = files.record();
+    let mut most = 0;
+    for after in commits[0].0..=record.len() {
+        // the commit that is under way counts as confirmed here once its own word is written
+        let begun = commits.iter().rposition(|c| c.0 <= after).unwrap();
+        for variant in 0..12 {
+            let disk = record.disk(after, variant, &mut SimRng(after as u64 * 31 + variant));
+            let words = &disk.0["confirmed"][1536..];
+            let sound = words.chunks(512).filter(|w| {
+                w.len() >= 32 && w[..8] == *b"cegsures" && crc32fast::hash(&w[..28]).to_le_bytes() == w[28..32]
+            });
+            let sound: Vec<_> = sound
+                .map(|w| u32::from_le_bytes(w[16..20].try_into().unwrap()))
+                .map(|end| commits.iter().position(|c| c.1 == end).expect("a word of no commit"))
+                .collect();
+            assert!(sound.len() >= 2 || begun % 32 == 31, "after {after}, disk {variant}: {sound:?} at {begun}");
+            for is in &sound {
+                assert!(*is <= begun + 1 && *is + 64 >= begun, "after {after}, disk {variant}: {sound:?} at {begun}");
+            }
+            most = most.max(begun.saturating_sub(*sound.iter().max().unwrap()));
+        }
+    }
+    println!("behind by {most} commits at most");
+    assert!((24..=32).contains(&most), "{most}");
 }

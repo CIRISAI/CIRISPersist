@@ -1,7 +1,7 @@
 //! The files of a lost log are set aside: every open names them, nothing touches them, and one call removes them.
 mod log_common;
 use ceg_store::{
-    log::{Aside, Change, Settings, Which},
+    log::{Aside, Change, Damage, Harm, Settings, Which},
     sim::{Disk as SimDisk, Rng as SimRng, SimFiles},
     types::{Id, Put},
     Error,
@@ -93,6 +93,63 @@ fn has<F: TestDisk>(s: &Store<F>, rows: &[u8], keys: &[u8], what: &str) {
     assert_eq!(c.facts.keys().map(|k| k.1[0]).collect::<Vec<_>>(), keys, "{what}");
 }
 
+/// Nothing is told but that these logs were begun anew.
+fn anew(damage: Vec<Damage>, what: &str) -> Vec<Which> {
+    assert!(damage.iter().all(|d| d.kind == Harm::BegunAnew && d.may_hide().is_some()), "{what}: {damage:?}");
+    damage.iter().filter_map(|d| d.may_hide()).collect()
+}
+
+/// A log is lost with all its files, and what says that it was there is the other log or a note. It is begun anew, and every
+/// open tells of that, with the index or without, until somebody says that it is judged; also if the note of it is lost.
+#[test]
+fn no_file_is_left_of_a_log() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (0..14).for_each(|i| put(&mut s, i));
+    (0..6).for_each(|key| set(&mut s, key, &[key; 1500]));
+    drop(s);
+    let whole = files.image();
+    for (log, first, which) in [("log-", "log-first", Which::Statements), ("own-", "own-first", Which::Facts)] {
+        for notes in [true, false] {
+            let mut image = whole.clone();
+            image.retain(|n, _| !n.starts_with(log) && (notes || !n.starts_with("newest") && n != "confirmed"));
+            let files = Mem::from(image);
+            assert!(
+                matches!(open(&files, SETTINGS, Model::default()).map(drop), Err(Error::Lost { log }) if log == which)
+            );
+            let (mut s, damage) = open(&files, WORD, Model::default()).unwrap();
+            assert!(damage.iter().any(|d| d.kind == Harm::BegunAnew && d.may_hide() == Some(which)), "{damage:?}");
+            put(&mut s, 60);
+            set(&mut s, 7, b"new");
+            assert!(s.0.aside().is_empty());
+            let index = s.1.clone();
+            drop(s);
+            let what = format!("{log}, notes {notes}");
+            let mut without = files.image();
+            without.remove(first).unwrap();
+            for (image, told) in [(files.image(), 0), (without, 1)] {
+                let files = Mem::from(image);
+                for (time, index) in [index.clone(), Model::default(), index.clone()].into_iter().enumerate() {
+                    let (s, mut damage) = open(&files, SETTINGS, index).unwrap();
+                    let all = damage.len();
+                    damage.retain(|d| d.kind != Harm::Note);
+                    assert_eq!(all - damage.len(), usize::from(time < told), "{what}");
+                    assert_eq!(anew(damage, &what), [which], "{what}");
+                    assert!(s.0.aside().is_empty() && content(&s).is_ok());
+                    assert!(s.1.rows.values().any(|r| r.row[0] == 60) && s.1.facts.contains_key(&(1, vec![7])));
+                }
+                let mut s = open(&files, SETTINGS, index.clone()).unwrap().0;
+                assert!(s.0.is_begun_anew(which));
+                s.0.remove_aside(which).unwrap();
+                assert!(!s.0.is_begun_anew(which));
+                drop(s);
+                let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+                assert!(damage.is_empty() && s.1.rows.values().any(|r| r.row[0] == 60), "{what}: {damage:?}");
+            }
+        }
+    }
+}
+
 /// Every kind of work goes on beside the files set aside, and does not touch them. A second loss adds to them, and each
 /// log's files go by a word of its own.
 #[test]
@@ -132,10 +189,11 @@ fn nothing_touches_the_files_of_a_lost_log() {
     let rows: Vec<u8> = (30..50).collect();
     for index in [index, Model::default()] {
         let (s, damage) = open(&files, SETTINGS, index).unwrap();
-        assert_eq!(damage, []);
+        assert_eq!(anew(damage, "after work"), [Which::Statements, Which::Facts]);
         is_aside(s.0.aside(), &old, &files.image(), "after work");
         has(&s, &rows, &[0, 1, 2], "after work");
-        assert_eq!(s.0.look_through(Default::default(), &TestRule, &mut |_| Ok(())).unwrap(), []);
+        let looked = s.0.look_through(Default::default(), &TestRule, &mut |_| Ok(())).unwrap();
+        assert_eq!(anew(looked, "looked through").len(), 2);
     }
     // the statements are lost once more
     let mut image = files.image();
@@ -155,7 +213,8 @@ fn nothing_touches_the_files_of_a_lost_log() {
     let facts: Image = old.into_iter().filter(|f| f.0.starts_with("own-")).collect();
     is_aside(s.0.aside(), &facts, &files.image(), "one of the two removed");
     drop(s);
-    let (mut s, _) = open(&files, SETTINGS, Model::default()).unwrap();
+    let (mut s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+    assert_eq!(anew(damage, "opened after that"), [Which::Facts]);
     is_aside(s.0.aside(), &facts, &files.image(), "opened after that");
     s.0.remove_aside(Which::Facts).unwrap();
     drop(s);
@@ -211,6 +270,9 @@ fn the_note_is_hurt() {
                         let (s, damage) =
                             open(&files, SETTINGS, index.clone()).unwrap_or_else(|e| panic!("{what}: {e}"));
                         let told = time == 0 && !how.ends_with("copy");
+                        let (new, damage): (Vec<_>, Vec<_>) =
+                            damage.into_iter().partition(|d| d.kind == Harm::BegunAnew);
+                        assert_eq!(anew(new, &what), [Which::Statements, Which::Facts]);
                         assert_eq!(
                             damage.iter().map(|d| &d.file[..]).collect::<Vec<_>>(),
                             [note; 1][..usize::from(told)],
@@ -280,14 +342,14 @@ fn a_cut_at_every_moment() {
             let what = format!("removing, after {after}, disk {variant}");
             let files = SimFiles::from_disk(record.disk(after, variant, &mut SimRng(variant)), false);
             let (mut s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
-            assert_eq!(damage, [], "{what}");
+            anew(damage, &what);
             has(&s, &[32], &[2], &what);
             let now = image(&files);
             assert!(s.0.aside().iter().all(|a| now[&a.file] == start[&a.file]), "{what}: each is whole or gone");
             [Which::Statements, Which::Facts].iter().for_each(|w| s.0.remove_aside(*w).unwrap());
             drop(s);
-            let (s, _) = open(&files, SETTINGS, Model::default()).unwrap();
-            assert!(s.0.aside().is_empty(), "{what}");
+            let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+            assert!(s.0.aside().is_empty() && damage.is_empty(), "{what}");
             has(&s, &[32], &[2], &what);
             assert!(files_of(&image(&files), 99).values().all(|f| f[..8] == *b"cegstor1"), "{what}");
             cuts += 1;
