@@ -156,6 +156,14 @@
 //! two notes, which are written again. **Not told of**, for nothing says that it was there: both logs with all else. And if such a note is lost with segments: those at
 //! the end, and what is behind 8 in a row. The file of a piece that is gone is told of by whoever reads the piece.
 //!
+//! **A log whose headers are all lost is not lost**, if its records are there. The number (salt) that each checksum needs is in every
+//! header, in those of the other log, and in the words of `confirmed`. The newest of these words is used if a second place says the
+//! same number, and only if a sound record proves it; so a word of a log that was lost before this one was begun brings nothing back.
+//! Each lost header is told of where the log is read from its beginning, and that of the last segment at every open.
+//!
+//! One number can be lost without a word: if an open ends in an error after it has cut off what a power cut had left behind the last
+//! whole commit, no later open says how many bytes that was ([`Opening::cut`]). Nobody was told that these were kept.
+//!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
 //! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone

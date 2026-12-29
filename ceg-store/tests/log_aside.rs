@@ -41,11 +41,14 @@ fn is_log(name: &str) -> bool {
     name.starts_with("log-0") || name.starts_with("own-0")
 }
 
-/// No header of these logs is sound any more. What the first file of each has is what everything depends on.
+/// No header of these logs is sound any more, and no word says their salt. What the first file of each has is what everything depends on.
 fn lose(image: &mut Image, logs: &[&str]) {
     for (_, f) in image.iter_mut().filter(|f| is_log(f.0) && logs.iter().any(|l| f.0.starts_with(l))) {
         // what is set aside already is lost as it is
         f.iter_mut().take(1024).for_each(|b| *b = 0);
+    }
+    if let Some(words) = image.get_mut("confirmed") {
+        logs.iter().for_each(|log| no_words(words, log.starts_with("own")));
     }
 }
 

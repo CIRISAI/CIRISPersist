@@ -150,19 +150,30 @@ impl Place {
     }
 
     /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
-    /// salt, turned in one of them, so the other one may still say it, and a sound record proves that it is right.
+    /// salt, turned in one of them, so the other one may still say it, and so do the words of how far this one is confirmed. A sound
+    /// record proves that it is right.
     ///
-    /// This does not help if one of the two was begun anew later, for that one has a salt of its own; nor if
-    /// there is no sound record.
+    /// The other one does not help if one of the two was begun anew later, for that one has a salt of its own. Nothing
+    /// helps if there is no sound record.
     pub fn salt_from<F: Files>(&mut self, files: &F, other: Option<u64>, copy: Option<(u32, u32)>) -> Result<()> {
-        let Some(salt) = other.filter(|_| self.salt.is_none()).map(|s| s.rotate_left(32)) else { return Ok(()) };
+        if self.salt.is_some() {
+            return Ok(());
+        }
+        let mut salts: Vec<u64> = other.map(|s| s.rotate_left(32)).into_iter().collect();
+        // The newest word says it, and a second place too: one alone may be of a log that was lost before this one was begun.
+        let newest = self.sure.iter().max_by_key(|s| s.2).map(|s| s.1);
+        let places =
+            |salt: &u64| (0..SURE_PLACES).filter(|i| self.sure.iter().any(|s| (s.0, s.1) == (*i, *salt))).count();
+        salts.extend(newest.filter(|salt| places(salt) > 1));
         for n in (self.first..=self.last).rev() {
             let Some(s) = find(files, self.kind, n, copy)? else { continue };
-            let mut scan = Scanner::new(&s.file, Seal { salt, segment: n }, HEADER, s.size);
-            while let Some(i) = scan.next()? {
-                if matches!(i, Item::Record(..)) {
-                    self.salt = Some(salt);
-                    return Ok(());
+            for salt in &salts {
+                let mut scan = Scanner::new(&s.file, Seal { salt: *salt, segment: n }, HEADER, s.size);
+                while let Some(i) = scan.next()? {
+                    if matches!(i, Item::Record(..)) {
+                        self.salt = Some(*salt);
+                        return Ok(());
+                    }
                 }
             }
         }
