@@ -18,7 +18,8 @@ use ciris_persist::ask::chunks::{
 };
 use ciris_persist::ask::own_copy::with_device_keys;
 use ciris_persist::ask::produce::{
-    file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
+    file_row, found_room, takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding,
+    GroupKind, RoomVoice, TakedownNotice,
 };
 use ciris_persist::engine::piece_doors::{Begun, BlobReceiver, NotKept, Received, Wrote};
 use ciris_persist::engine::BackendDispatch;
@@ -75,6 +76,8 @@ struct Scene {
 struct File {
     row: RowId,
     statement: Vec<u8>,
+    /// The digest of its name, where the row commits to one.
+    name: Option<[u8; 32]>,
 }
 
 /// A chunked file: its row, its plan and the head that seals it.
@@ -154,6 +157,7 @@ impl Scene {
         File {
             row: RowId::of_statement(&statement).unwrap(),
             statement,
+            name: d.disclosures.digests().first().copied(),
         }
     }
 
@@ -205,6 +209,64 @@ impl Scene {
             .await;
         self.hold(&f.statement).await;
         f
+    }
+
+    /// Go on in a room in which the author holds every duty.
+    async fn found_with_duties(&mut self) {
+        let me = [self.author.pen.iss.as_str()];
+        let founded = found_room(
+            &self.author.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "with duties",
+                founders: &[Founder {
+                    key: self.author.pen.iss.clone(),
+                    role: None,
+                }],
+                duty_holders: &[("moderate", &me), ("takedown", &me), ("review", &me)],
+                consensus_protocol: "majority",
+                founded_at_ms: 1000,
+                nonce: &[8; 32],
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .expect("a room");
+        let st = self.author.engine.sign_draft(&founded.draft).await;
+        self.founding = st.expect("sign");
+        self.hold(&self.founding).await;
+        self.head = RowId::of_statement(&self.founding).unwrap().0;
+        self.group = founded.group;
+    }
+
+    /// The author's notice on `f`, which names `digest`; held by both nodes.
+    async fn notice(&self, f: &File, digest: &[u8; 32], basis: &str) -> RowId {
+        let me = [self.author.pen.iss.as_str()];
+        let d = takedown_notice(
+            &self.author.pen,
+            &TakedownNotice {
+                legal_basis: basis,
+                kind: GroupKind::Community,
+                group: &self.group,
+                head: &self.head,
+                content_row: &f.row.0,
+                content_sha256: digest,
+                content_holders: &me,
+                claimant: &self.author.pen.iss,
+                jurisdiction: "US",
+                good_faith_statement: "in good faith",
+                claim_text: "breaks the room's standards",
+                counter_notice_channel: None,
+                expires_at_ms: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 4000,
+            },
+        )
+        .expect("notice");
+        let st = self.author.engine.sign_draft(&d).await.expect("sign");
+        self.hold(&st).await;
+        RowId::of_statement(&st).unwrap()
     }
 
     async fn withdraw(&self, f: &File) {
@@ -298,6 +360,22 @@ async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, Chun
     } else {
         Received::Chunk(out)
     })
+}
+
+/// The refusal of the door that takes the bytes whole.
+///
+/// A chunk is put at `seq`, for the list that says the position may be gone.
+async fn old_way_no(e: &Engine, row: &RowId, seq: u64, bytes: &[u8]) -> String {
+    let f = blobs::file_row_of(store(e), row).await.unwrap().unwrap();
+    let no = match f.address {
+        blobs::FileAddress::Digest(_) => e
+            .put_file_bytes(row, bytes)
+            .await
+            .map(drop)
+            .map_err(ChunkError::from),
+        blobs::FileAddress::Stream(_) => e.put_file_chunk(row, seq, bytes).await.map(drop),
+    };
+    no.unwrap_err().to_string()
 }
 
 /// `bytes` cut in one of four ways.
@@ -623,21 +701,6 @@ async fn here_already(dsn: String) {
     let other = sc.chunked(2, &longer, 20_000, false).await;
     sc.hold_manifest(&other).await;
     drop(begin(e, &other.file.row, &half).await);
-    // A second file of the very same bytes. Today's store answers `Stored` for
-    // its manifest and does not find it afterwards, so both ways wait.
-    let same = sc.chunked(3, &bytes, 20_000, false).await;
-    assert_eq!(same.plan.manifest, c.plan.manifest);
-    sc.hold_manifest(&same).await;
-    assert_eq!(e.file_manifest(&same.file.row).await.unwrap(), None);
-    assert_eq!(
-        old_way(w, &same.file.row, &half).await.unwrap(),
-        Received::NotKept(NotKept::NoManifest)
-    );
-    assert_eq!(
-        refused(e, &same.file.row, &sha(&half), half.len()).await,
-        NotKept::NoManifest
-    );
-
     // A small file that two rows name. The second row is recorded too, as
     // the whole door records it, so its bytes outlive the first row.
     let small = Rng(14).bytes(30_000);
@@ -676,6 +739,202 @@ async fn here_already(dsn: String) {
             e.has_blobs(&[sha(&small)]).await.unwrap(),
             w.has_blobs(&[sha(&small)]).await.unwrap()
         );
+    }
+}
+
+/// **One manifest in two streams** (V320): the same public file posted twice
+/// has one list of chunks and two places for each. What is held for one is not
+/// here for the other; each is received, and each goes, by itself.
+async fn one_manifest_two_streams(dsn: String) {
+    let sc = scene(&dsn).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let bytes = b"ONE-FILE-POSTED-TWICE ".repeat(3_000);
+    let one = sc.chunked(1, &bytes, 20_000, false).await;
+    let two = sc.chunked(2, &bytes, 20_000, false).await;
+    assert_eq!(one.plan.manifest, two.plan.manifest);
+    assert_ne!(one.file.row, two.file.row);
+    sc.hold_manifest(&one).await;
+    sc.hold_manifest(&two).await;
+    let (r1, r2) = (&one.file.row, &two.file.row);
+    let chunks = &one.plan.chunks;
+    let n = chunks.len();
+    assert_eq!(n, 4);
+    let at = |seq: usize, o: fn([u8; 32]) -> ChunkOutcome| {
+        Received::Chunk(vec![(seq as u64, o(sha(&chunks[seq])))])
+    };
+
+    // The first two chunks: whole for one file, then for the other.
+    for (row, other) in [(r1, r2), (r2, r1)] {
+        for (seq, chunk) in chunks[..2].iter().enumerate() {
+            let mut r = begin(e, row, chunk).await;
+            send(&mut r, std::slice::from_ref(chunk)).await;
+            assert_eq!(e.file_chunk(row, seq as u64).await.unwrap(), None);
+            let got = r.finish().await.unwrap();
+            assert_eq!(got, old_way(w, row, chunk).await.unwrap());
+            assert_eq!(got, at(seq, ChunkOutcome::Stored));
+            assert_eq!(
+                here(e, row, chunk).await,
+                at(seq, ChunkOutcome::AlreadyHeld)
+            );
+            assert_eq!(
+                e.file_chunk(row, seq as u64).await.unwrap().as_ref(),
+                Some(chunk)
+            );
+        }
+        // Never said of the other file by what is held for this one.
+        let held = e.file_holdings(other).await.unwrap().unwrap();
+        let want = if other == r2 { n } else { n - 2 };
+        assert_eq!(held.missing().len(), want);
+    }
+    // The third: both at once.
+    let mut both = [
+        begin(e, r1, &chunks[2]).await,
+        begin(e, r2, &chunks[2]).await,
+    ];
+    for r in &mut both {
+        send(
+            r,
+            &chunks[2]
+                .chunks(7_000)
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>(),
+        )
+        .await;
+    }
+    for (r, row) in both.into_iter().zip([r1, r2]) {
+        let got = r.finish().await.unwrap();
+        assert_eq!(got, old_way(w, row, &chunks[2]).await.unwrap());
+        assert_eq!(got, at(2, ChunkOutcome::Stored));
+    }
+    assert_eq!(counts(e).await, counts(w).await);
+
+    // The last one is on its way for both when the first file is withdrawn.
+    let last = &chunks[3];
+    let mut both = [begin(e, r1, last).await, begin(e, r2, last).await];
+    for r in &mut both {
+        send(r, std::slice::from_ref(last)).await;
+    }
+    sc.withdraw(&one.file).await;
+    let [first, second] = both;
+    assert_eq!(
+        first.finish().await.unwrap(),
+        Received::NotKept(NotKept::Withdrawn)
+    );
+    assert_eq!(second.finish().await.unwrap(), at(3, ChunkOutcome::Stored));
+    assert_eq!(
+        refused(e, r1, &sha(last), last.len()).await,
+        NotKept::Withdrawn
+    );
+    // The second file is whole, and is served by its parts.
+    assert!(e.file_holdings(r2).await.unwrap().unwrap().whole());
+    let mut read = Vec::new();
+    for (seq, chunk) in chunks.iter().enumerate() {
+        assert_eq!(here(e, r2, chunk).await, at(seq, ChunkOutcome::AlreadyHeld));
+        let mut from = 0;
+        while let Some(p) = e.blob_range(&sha(chunk), from, 16_384).await.unwrap() {
+            assert_eq!(p.blob_len, chunk.len() as u64);
+            if p.bytes.is_empty() {
+                break;
+            }
+            from += p.bytes.len() as u64;
+            read.extend(p.bytes);
+        }
+    }
+    assert_eq!(read, bytes);
+    let m = one.plan.manifest_sha256;
+    assert_eq!(e.blob_range(&m, 0, 9).await.unwrap(), None, "the list");
+    // Withdrawn too: nothing is left of either.
+    sc.withdraw(&two.file).await;
+    for chunk in chunks {
+        assert_eq!(e.blob_range(&sha(chunk), 0, 9).await.unwrap(), None);
+    }
+    if let Some(dir) = folder(&dsn) {
+        let mark = b"ONE-FILE-POSTED-TWICE ".to_vec();
+        assert_eq!(found_on_disk(&dir, &[mark]), vec![]);
+    }
+}
+
+/// **A file that is taken down** (CC 4.5.3) by a notice of its room: each door
+/// answers what the whole door answers, inside the window in which the bytes
+/// are still held, and after they were destroyed. The same file under another
+/// stream, which the notice does not name, goes on.
+async fn taken_down(dsn: String) {
+    for basis in ["community_standards", "ncmec_csam"] {
+        let mut sc = scene(&dsn.replace("node.db", &format!("{basis}.db"))).await;
+        sc.found_with_duties().await;
+        let e = &sc.node.engine;
+        let w = &sc.whole.engine;
+        let bytes = Rng(31).bytes(50_000);
+        let down = sc.chunked(1, &bytes, 20_000, false).await;
+        let other = sc.chunked(2, &bytes, 20_000, false).await;
+        sc.hold_manifest(&down).await;
+        sc.hold_manifest(&other).await;
+        let small = sc.small(&bytes[..30_000], 2400).await;
+        let unheld = sc.small(&bytes[..29_000], 2401).await;
+        let chunks = &down.plan.chunks;
+        for x in [e, w] {
+            for row in [&down.file.row, &other.file.row] {
+                x.put_file_chunk(row, 0, &chunks[0]).await.unwrap();
+            }
+            x.put_file_bytes(&small.row, &bytes[..30_000])
+                .await
+                .unwrap();
+        }
+        let mut chunk = begin(e, &down.file.row, &chunks[1]).await;
+        send(&mut chunk, std::slice::from_ref(&chunks[1])).await;
+        let mut file = begin(e, &unheld.row, &bytes[..29_000]).await;
+        send(&mut file, &[bytes[..29_000].to_vec()]).await;
+
+        for (f, digest) in [
+            (&down.file, down.file.name.expect("a name")),
+            (&small, sha(&bytes[..30_000])),
+            (&unheld, sha(&bytes[..29_000])),
+        ] {
+            let notice = sc.notice(f, &digest, basis).await;
+            for x in [e, w] {
+                x.takedown_tombstone(&notice).await.expect("carried out");
+            }
+        }
+        let mut heard = 0;
+        // What `begin` says, or what `finish` says of what was on its way.
+        for (row, seq, blob, on_its_way) in [
+            (&down.file.row, 0, &chunks[0][..], None),
+            (&down.file.row, 1, &chunks[1][..], Some(chunk)),
+            (&small.row, 0, &bytes[..30_000], None),
+            (&unheld.row, 0, &bytes[..29_000], Some(file)),
+        ] {
+            let before = counts(e).await;
+            let old = old_way_no(w, row, seq, blob).await;
+            assert!(old.contains("purge_tombstoned"), "{basis}: {old}");
+            let mut asked = Vec::new();
+            if let Some(r) = on_its_way {
+                asked.push(r.finish().await);
+            }
+            asked.push(
+                match e.begin_blob(row, &sha(blob), blob.len() as u64).await {
+                    Err(x) => Err(x),
+                    Ok(Begun::Receiver(mut r)) => {
+                        send(&mut r, &[blob.to_vec()]).await;
+                        r.finish().await
+                    }
+                    Ok(o) => panic!("{basis}: {o:?}"),
+                },
+            );
+            for got in asked {
+                assert_eq!(got.unwrap_err().to_string(), old, "{basis}");
+                heard += 1;
+            }
+            assert_eq!(counts(e).await, before, "{basis}: something was kept");
+        }
+        assert_eq!(heard, 6);
+        // The range is that of `get`, whose bytes stay for the other file.
+        let part = e.blob_range(&sha(&chunks[0]), 5, 9).await.unwrap();
+        assert_eq!(part.unwrap().bytes, chunks[0][5..14]);
+        assert_eq!(e.file_chunk(&down.file.row, 0).await.unwrap(), None);
+        assert!(here(e, &other.file.row, &chunks[0]).await.held());
+        let mut r = begin(e, &other.file.row, &chunks[1]).await;
+        send(&mut r, std::slice::from_ref(&chunks[1])).await;
+        assert!(r.finish().await.unwrap().held());
     }
 }
 
@@ -1326,6 +1585,8 @@ both!(
     nothing_is_left,
     begin_refuses_alike,
     here_already,
+    one_manifest_two_streams,
+    taken_down,
     two_lengths,
     withdrawn_on_the_way,
     changed_on_the_way,

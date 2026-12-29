@@ -33,14 +33,16 @@
 //! two lie seconds or a minute.
 //!
 //! - Trusted: at which positions the chunk list names the id. That cannot
-//!   change. A stream has one list for good: one head seals it, and
+//!   change. A stream has one list for good (a list can stand in several
+//!   streams, each with its own positions): one head seals it, and
 //!   `put_file_manifest` refuses a second manifest (`Conflict`), also after the
 //!   first was deleted, since the store remembers which one it was.
 //! - Asked again: everything else, by the door that takes the bytes whole and
 //!   at each position: is the row held, is it withdrawn, is the manifest still
 //!   held and bound to its head, does it name these bytes at this position, is
-//!   the chunk here already, and does a takedown name it. The last is asked in
-//!   the store's write itself, so none can slip in between.
+//!   the chunk here already, and does a takedown name it or the file. A mark
+//!   on the chunk is looked for in the store's write itself, so none can slip
+//!   in between.
 //!
 //! So a stale answer of `begin_blob` can make `finish` ask at a position in
 //! vain. It can never make it keep a blob.
@@ -50,7 +52,7 @@
 use super::{BackendDispatch, Engine};
 use crate::ask::blobs::{self, BlobPlaneError, FileAddress, PutOutcome};
 use crate::ask::chunks::{ChunkError, ChunkOutcome};
-use crate::ask::rows;
+use crate::ask::{rows, takedown};
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobError, BlobRange, BlobStorage as _};
@@ -355,7 +357,11 @@ impl Engine {
     /// the bytes this node holds: that door also records the row the bytes
     /// came under, and has its own refusals (a takedown, `row_withdrawn`),
     /// which are then this door's errors. A chunk is here when it is held at
-    /// every position; held elsewhere only, it is received as any other.
+    /// every position; held elsewhere only (another file's, or the same file's
+    /// under another stream), it is received as any other. Where the file is
+    /// taken down here, a chunk that is here, and a manifest that is not, are
+    /// answered with that refusal (`purge_tombstoned`), as `put_file_chunk`
+    /// answers.
     ///
     /// NOT said here: for a blob that is not here, a takedown, and for a file
     /// kept as one blob that its row is withdrawn (the signer's own node keeps
@@ -365,8 +371,8 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read failure, and
     /// `ChunkError::Store(BlobError::InlineSizeExceeded)` for a length over
-    /// the store's cap; and what `put_file_bytes` refuses with for a blob that
-    /// is here.
+    /// the store's cap; and what the door that takes it whole refuses with for
+    /// a blob that is here.
     pub async fn begin_blob(
         &self,
         row: &RowId,
@@ -391,7 +397,15 @@ impl Engine {
                 }
                 Some(b) => Some(Received::File(self.put_file_bytes(row, &b).await?)),
             },
-            Place::Chunk(sid, at) => self.chunk_here(sid, at, id).await?,
+            Place::Chunk(sid, at) => {
+                let here = self.chunk_here(sid, at, id).await?;
+                // The bytes of a file that was taken down can still be held,
+                // for as long as that may be reversed, or for another file.
+                if here.is_some() {
+                    self.refuse_if_down(row).await?;
+                }
+                here
+            }
         };
         if let Some(verdict) = here {
             return Ok(Begun::Here(verdict));
@@ -410,6 +424,14 @@ impl Engine {
             place,
             got: Box::new(Gathered::new(declared)),
         }))
+    }
+
+    /// `purge_tombstoned` where the chunked file `row` is taken down here (CC
+    /// 4.5.3), as [`Engine::put_file_chunk`] refuses it. Asked only where the
+    /// answer would else be given without that door.
+    async fn refuse_if_down(&self, row: &RowId) -> Result<(), ChunkError> {
+        on_backend!(self, b => takedown::refuse_if_down(b, row).await)
+            .map_err(|e| BlobPlaneError::Directory(e).into())
     }
 
     /// What [`Engine::put_file_chunk`] answers for the chunk `id` when it is
@@ -462,6 +484,9 @@ impl Engine {
             return Ok(Err(NotKept::Withdrawn));
         }
         let Some(mut at) = self.file_chunks(row, 0, usize::MAX).await? else {
+            // A takedown that was carried out took the manifest too: a refusal,
+            // and no wait.
+            self.refuse_if_down(row).await?;
             return Ok(Err(NotKept::NoManifest));
         };
         at.retain(|c| c.sha256 == *id);
