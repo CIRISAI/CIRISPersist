@@ -889,6 +889,8 @@ impl Engine {
         // v62.0.0 (JSON-cut slice C) — the genesis posture, read from the
         // bundles held. Never boot-fatal.
         engine.report_genesis_at_boot().await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        engine.finish_cut_evictions_at_boot().await;
         // v62.0.0 (JSON-cut slice C) — lib unit tests only: root the test
         // ceremony's bundle/2 (`Self::install_test_genesis_at_boot`).
         #[cfg(test)]
@@ -959,6 +961,8 @@ impl Engine {
         // v62.0.0 (JSON-cut slice C) — the genesis posture, read from the
         // bundles held (never seeded). Never boot-fatal.
         engine.report_genesis_at_boot().await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        engine.finish_cut_evictions_at_boot().await;
         Ok(engine)
     }
 
@@ -1338,6 +1342,8 @@ impl Engine {
         // v62.0.0 (JSON-cut slice C) — the genesis posture, read from the
         // bundles held. Never boot-fatal.
         engine.report_genesis_at_boot().await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        engine.finish_cut_evictions_at_boot().await;
         // v62.0.0 (JSON-cut slice C) — lib unit tests only: root the test
         // ceremony's bundle/2 (`Self::install_test_genesis_at_boot`).
         #[cfg(test)]
@@ -1431,6 +1437,8 @@ impl Engine {
         // v62.0.0 (JSON-cut slice C) — the genesis posture, read from the
         // bundles held. Never boot-fatal.
         engine.report_genesis_at_boot().await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        engine.finish_cut_evictions_at_boot().await;
         // v62.0.0 (JSON-cut slice C) — lib unit tests only: root the test
         // ceremony's bundle/2 (`Self::install_test_genesis_at_boot`).
         #[cfg(test)]
@@ -5373,6 +5381,33 @@ impl Engine {
                 crate::ask::tree_cache::evict(b.as_ref(), budget_bytes, &ask).await?
             }
         })
+    }
+
+    /// The open leg of an eviction that was cut ([`crate::ask::tree_cache::finish_cut`]). Never
+    /// boot-fatal: what is not finished now is met by a later pass.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn finish_cut_evictions_at_boot(&self) {
+        let ask = EvictionAsks(self);
+        let done = Box::pin(async {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::tree_cache::finish_cut(b.as_ref(), &ask).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::tree_cache::finish_cut(b.as_ref(), &ask).await
+                }
+            }
+        });
+        match done.await {
+            Ok(gone) if gone.is_empty() => {}
+            Ok(gone) => tracing::info!(
+                blobs = gone.len(),
+                "cached manifest blobs this node had said it does not hold are deleted: an eviction was cut"
+            ),
+            Err(e) => tracing::warn!(error = %e, "evictions that were cut are not finished"),
+        }
     }
 
     /// v63.4.0 -- [`crate::ask::tree_cache::BeforeTake::before_take`] for
@@ -10683,6 +10718,28 @@ impl crate::ask::tree_cache::BeforeTake for EvictionAsks<'_> {
                     "a cached manifest blob stays: what must hold before it is taken could not be read"
                 );
                 None
+            }
+        }
+    }
+
+    async fn said_not_held(&self, sha256: &[u8; 32]) -> bool {
+        let said = async {
+            let Some(pen) = self.0.own_receipt_pen().await? else {
+                return Ok(false);
+            };
+            let dir = self.0.federation_directory();
+            crate::ask::blobs::said_not_held(dir.as_ref(), &pen.iss, sha256).await
+        };
+        match said.await {
+            Ok(said) => said,
+            Err(e) => {
+                let e: crate::ask::blobs::BlobPlaneError = e;
+                tracing::warn!(
+                    sha256 = %hex::encode(sha256),
+                    error = %e,
+                    "a cached manifest blob stays: this node's own receipts for it could not be read"
+                );
+                false
             }
         }
     }

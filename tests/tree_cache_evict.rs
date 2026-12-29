@@ -1147,9 +1147,111 @@ async fn a_blob_a_file_row_names_is_not_evicted(dsn: &str, other_signer: u8) {
         Some(blob.as_slice()),
         "the tree row keeps its manifest through the file's withdrawal"
     );
+    // An open does not take them, though this node says now that it holds no copy: the host has
+    // not told the device keys there, and until then a withdrawn file keeps its bytes.
+    let (kid, iss) = signer_identity(&signer(other_signer))
+        .await
+        .expect("identity");
+    let pen = Pen { kid, iss };
+    let dir = other.federation_directory();
+    let none = ciris_persist::ask::blobs::own_receipt(
+        dir.as_ref(),
+        &pen,
+        &row,
+        ciris_persist::federation::custody_ack::CustodyState::None,
+        RoomVoice::Public,
+        now_ms() + 1_000,
+    );
+    let none = none.await.expect("none");
+    let none = other.sign_draft(&none).await;
+    let none = none.expect("signs");
+    let kept = other.put_edition2_statement(&none, None).await;
+    kept.expect("kept");
+    let again = Engine::with_signer_pre_genesis(signer(other_signer), dsn).await;
+    drop(again.expect("another open"));
+    assert!(other.file_bytes(&hash).await.unwrap().is_some());
     let ev = other.evict_file_tree_cache(0).await.expect("evict");
     assert_eq!(ev.evicted, vec![hash], "now the cache takes it");
     assert!(other.file_bytes(&hash).await.unwrap().is_none());
+}
+
+/// An eviction that was cut after the node signed its `none` and before the bytes were deleted
+/// is finished at the next open. A blob whose `here` is in force stays.
+async fn a_cut_eviction_is_finished_at_the_open(dsn: &str, other_signer: u8) {
+    use ciris_persist::ask::blobs::own_receipt;
+    use ciris_persist::ask::produce::RoomVoice;
+    use ciris_persist::federation::custody_ack::CustodyState;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let open = || Engine::with_signer_pre_genesis(signer(other_signer), dsn);
+    let node = open().await.expect("the node");
+    let registered = node.register_self_federation_key("node", None, None).await;
+    registered.expect("the node's key record");
+    let (_, me) = signer_identity(&signer(other_signer))
+        .await
+        .expect("identity");
+    let (kept, blob, held) = tree(&w, "t-kept", &["bin/k"]).await;
+    put(&node, &kept, &blob, held).await;
+    let (cut, blob, gone) = tree(&w, "t-cut", &["bin/c", "lib/c.so"]).await;
+    put(&node, &cut, &blob, gone).await;
+    assert_eq!(receipts_of(&node, &me).await.len(), 2, "two are receipted");
+
+    // What a cut eviction leaves: the node's `none` is held, and the bytes.
+    let (kid, iss) = signer_identity(&signer(other_signer))
+        .await
+        .expect("identity");
+    let dir = node.federation_directory();
+    let pen = Pen { kid, iss };
+    let none = own_receipt(
+        dir.as_ref(),
+        &pen,
+        &cut,
+        CustodyState::None,
+        RoomVoice::Public,
+        now_ms() + 1_000,
+    );
+    let none = node
+        .sign_draft(&none.await.expect("none"))
+        .await
+        .expect("signs");
+    node.put_edition2_statement(&none, None)
+        .await
+        .expect("kept");
+    let bytes = |e: &Engine, sha: [u8; 32]| {
+        let e = e.clone();
+        async move { e.file_bytes(&sha).await.expect("read").is_some() }
+    };
+    assert!(bytes(&node, gone).await, "the bytes are here still");
+    drop(node);
+
+    let node = open().await.expect("the node again");
+    assert!(!bytes(&node, gone).await, "the open finished the eviction");
+    assert!(bytes(&node, held).await, "its `here` is in force");
+    assert_eq!(receipts_of(&node, &me).await.len(), 3, "nothing is signed");
+    // It can be kept again, and the next open leaves it.
+    put(&node, &cut, &blob, gone).await;
+    drop(node);
+    let node = open().await.expect("the node a third time");
+    assert!(bytes(&node, gone).await, "a new `here` is in force");
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_cut_eviction_is_finished_at_the_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("tc.db").display());
+    a_cut_eviction_is_finished_at_the_open(&dsn, 0xEE).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_cut_eviction_is_finished_at_the_open() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_cut_eviction_is_finished_at_the_open(&dsn, 0xEF).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 #[cfg(feature = "sqlite")]

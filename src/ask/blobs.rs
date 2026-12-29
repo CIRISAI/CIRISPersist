@@ -2955,6 +2955,26 @@ where
     Ok(stamp_after(now_ms, last))
 }
 
+/// **Has the node key `me` said that it does not hold the blob at `sha`?** Its last receipt
+/// for the blob says so, and none of its `here` is in force.
+/// An eviction that was cut between its `none` and its delete leaves this
+/// ([`crate::ask::tree_cache::finish_cut`]).
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn said_not_held<D>(
+    dir: &D,
+    me: &Key,
+    sha: &[u8; 32],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let last = own_receipts(dir, me, sha).await?;
+    let last = last.into_iter().max_by_key(|(here, at)| (*at, !*here));
+    Ok(last.is_some_and(|(here, _)| !here) && own_manifest_heres(dir, me, sha).await?.is_empty())
+}
+
 /// Every held receipt the key `me` signed for the blob at `sha`, at any
 /// placement and in force or not: whether it says `here`, and its stamp.
 /// Read by the address a receipt is stored under (its one digest), each as

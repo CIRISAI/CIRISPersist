@@ -187,6 +187,8 @@ pub(crate) trait BeforeTake: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> Option<Vec<crate::federation::edition2::names::RowId>>;
+    /// Has this node said that it does not hold the blob ([`crate::ask::blobs::said_not_held`])?
+    async fn said_not_held(&self, sha256: &[u8; 32]) -> bool;
     /// The blob stayed after [`Self::before_take`] signed a `none` for
     /// `rows`: say `here` again.
     async fn not_taken(&self, rows: &[crate::federation::edition2::names::RowId]);
@@ -226,12 +228,7 @@ pub(crate) async fn evict<S: TreeCacheStore + ?Sized>(
             }
         };
         if taken {
-            store.tree_cache_forget(&e.sha256).await?;
-            registry()
-                .lock()
-                .unwrap_or_else(|e2| e2.into_inner())
-                .written
-                .remove(&e.sha256);
+            unlist(store, &e.sha256).await?;
             held -= e.size_bytes;
             out.bytes_freed += e.size_bytes;
             out.evicted.push(e.sha256);
@@ -240,6 +237,45 @@ pub(crate) async fn evict<S: TreeCacheStore + ?Sized>(
         }
     }
     out.held_bytes = held;
+    Ok(out)
+}
+
+/// The blob is gone: take it off the list.
+async fn unlist<S: TreeCacheStore + ?Sized>(store: &S, sha256: &[u8; 32]) -> Result<(), BlobError> {
+    store.tree_cache_forget(sha256).await?;
+    let mut r = registry().lock().unwrap_or_else(|e| e.into_inner());
+    r.written.remove(sha256);
+    Ok(())
+}
+
+/// **Finish the evictions that were cut** (#1389): [`evict`] signs that the node does not hold a
+/// blob and deletes it after, so that no peer counts on a copy that is gone. Where the power
+/// goes between the two, the bytes stay and the node says it has none of them, until some
+/// later pass comes to that blob. At an open they are deleted, whatever the budget. Returns
+/// the digests deleted.
+///
+/// For an open alone: a put that runs at the same time keeps its bytes before it signs its
+/// `here`, and would look the same. A put that was cut there, or whose `here` was refused, is
+/// not told apart from a cut eviction: its bytes go too. They are a cache's, and are fetched
+/// again.
+pub(crate) async fn finish_cut<S: TreeCacheStore + ?Sized>(
+    store: &S,
+    ask: &dyn BeforeTake,
+) -> Result<Vec<[u8; 32]>, BlobError> {
+    let mut out = Vec::new();
+    for e in store.tree_cache_entries().await? {
+        if e.own || serving(&e.sha256) || !ask.said_not_held(&e.sha256).await {
+            continue;
+        }
+        // What an eviction asks too: a file row or a trace row may need the bytes. No receipt
+        // is signed here, for there is no `here` to end.
+        if ask.before_take(&e.sha256).await.is_some()
+            && store.tree_cache_delete_blob(&e.sha256).await?
+        {
+            unlist(store, &e.sha256).await?;
+            out.push(e.sha256);
+        }
+    }
     Ok(out)
 }
 
