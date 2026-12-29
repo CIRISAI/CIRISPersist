@@ -5,9 +5,13 @@
 //! cargo run --release --features sqlite --example count_rooms -- /path/to/store.db
 //! cargo run --release --features sqlite --example count_rooms -- /path/to/A_COPY.db --this-is-a-copy
 //! ```
-//! The first form opens the file read-only and writes nothing. It cannot say who is in a room: that is concluded, not stored.
-//! The second also asks Persist for that. For it Persist opens the file as a store, brings it to its own schema and may write into it. **So
-//! give it a copy** that you delete afterwards, made while the node is stopped, or by `sqlite3 store.db ".backup copy.db"`.
+//! **The first form writes nothing**: not the file, and no file beside it. It may run beside a node that uses the store; then SQLite leaves its
+//! marks as a reader in the `-shm` file that is there, which holds nothing but such marks. It cannot say who is in a room: that is
+//! concluded, not stored.
+//!
+//! **The second form also asks Persist for that, and writes into the file**: Persist opens it as a store and brings it to its own schema. So
+//! it wants a copy that you delete afterwards: `sqlite3 store.db ".backup copy.db"`. It refuses a file with a write-ahead file beside it, for
+//! that is a store in use. See `design/ceg-store/step3/COUNTING.md`.
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::seats::{concluded_room, group_id32, person_keys};
 use ciris_persist::federation::edition2::door::AdmittedRow;
@@ -294,16 +298,73 @@ async fn conclude(
     Ok(seated)
 }
 
+/// Whether something is in the write-ahead file: a store in use, or one that was not closed.
+fn has_wal(path: &str) -> std::io::Result<bool> {
+    match std::fs::metadata(format!("{path}-wal")) {
+        Ok(m) => Ok(m.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The file, read-only. `alone`: no write-ahead file is there, so SQLite is told that nobody writes; else it would make one, and a
+/// `-shm` file, and leave both.
+fn open(path: &str, alone: bool) -> Result<Connection, Fault> {
+    let mut name = String::from("file:");
+    let full = std::path::absolute(path)?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if !full.starts_with('/') {
+        name.push('/');
+    }
+    for c in full.chars() {
+        match c {
+            '%' => name.push_str("%25"),
+            '?' => name.push_str("%3f"),
+            '#' => name.push_str("%23"),
+            c => name.push(c),
+        }
+    }
+    name.push_str(if alone {
+        "?mode=ro&immutable=1"
+    } else {
+        "?mode=ro"
+    });
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(name, flags)?;
+    c.execute_batch(
+        "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
+    )?;
+    Ok(c)
+}
+
 /// The counts of the store at `path`. Where `copy` is said, it is also opened as a store.
 pub async fn count(path: &str, copy: bool) -> Result<String, Fault> {
+    if !std::path::Path::new(path).is_file() {
+        return Err("there is no such file".into());
+    }
+    if copy && has_wal(path)? {
+        return Err(
+            "this store is in use or was not closed: make a copy with sqlite3's .backup".into(),
+        );
+    }
     let mut out = String::new();
-    let rooms = {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let c = Connection::open_with_flags(path, flags)?;
-        c.execute_batch(
-            "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
-        )?;
-        rooms_of(&c, &mut out)?
+    let mut rooms = None;
+    if !has_wal(path)? {
+        let seen = rooms_of(&open(path, true)?, &mut out);
+        // A node that began to write meanwhile: what was read may be torn.
+        if !has_wal(path)? {
+            rooms = Some(seen?);
+        }
+    }
+    let rooms = match rooms {
+        Some(r) => r,
+        None => {
+            out.clear();
+            rooms_of(&open(path, false)?, &mut out)?
+        }
     };
     let seated = if copy {
         conclude(path, &rooms, &mut out).await?

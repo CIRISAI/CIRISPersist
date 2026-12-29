@@ -153,7 +153,7 @@ A private room, a room with reports, files or calls; many rooms at once; a phone
 
 Not known, and no such number is in this page. Until the owner's counts are back, every budget below is a guess.
 
-`examples/count_rooms.rs` counts them. It opens the store read-only and prints numbers and the names of families in the Constitution's list, and nothing else; who sits in a room it can only say of a copy (`--this-is-a-copy`). `tests/count_rooms.rs` holds the numbers against a made store, and that no id, name or text is printed and the file is not written. It answers the short list (rows by family, members and keys, membership rows, writers, reports, rooms of a person) and the sizes. The owner runs two programs: this one, and `look_before_move` of step 4, which counts tables.
+`examples/count_rooms.rs` counts them. It opens the store read-only and prints numbers and the names of families in the Constitution's list, and nothing else; who sits in a room it can only say of a copy (`--this-is-a-copy`). `tests/count_rooms.rs` holds the numbers against a made store, and that no id, name or text is printed and the file is not written. It answers the short list (rows by family, members and keys, membership rows, writers, reports, rooms of a person) and the sizes. [COUNTING.md](COUNTING.md) is the page for the owner. The owner runs two programs: this one, and `look_before_move` of step 4, which counts tables.
 
 ## 4. The design
 
@@ -321,7 +321,7 @@ The owner's rule: a node keeps serving and says so loudly; no silent answer.
 
 ### 4.9 Found by other parts, and beside the rooms
 
-**An eviction cut in two.** `evict` (`ask/tree_cache.rs:198`) has the node sign that it does not hold the bytes ("none") and deletes them after. A cut between leaves bytes that the node says it does not hold, until the next eviction that comes to them (the part "keys and fold" ran it, `CUTS.md`; here READ).
+**An eviction cut in two.** *For a host:* after a cut of the power a cached file list can be gone at the next open though it was just fetched; it is asked for as missing and fetched again. Why: `evict` (`ask/tree_cache.rs:198`) has the node sign that it does not hold the bytes ("none") and deletes them after. A cut between leaves bytes that the node says it does not hold, until the next eviction that comes to them (the part "keys and fold" ran it, `CUTS.md`; here READ).
 **I would keep the order.** The other way round, a cut leaves a node that says it holds what it has lost, and peers count on that copy. What is missing is the end of the work: at an open, and before an eviction, look for bytes of the cache for which this node's own newest report is "none", and delete them if nothing
 else needs them. That is part J, built for the open. A put that was cut before its receipt looks the same from outside, so its bytes go too: they are a cache's, and are fetched again. It touches no kept answer about a room.
 

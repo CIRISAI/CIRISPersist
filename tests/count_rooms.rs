@@ -14,6 +14,7 @@ use ciris_persist::ask::moderation::{content_class_flag, Flag};
 use ciris_persist::ask::produce::*;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_verify_core::cde::Value;
+use std::collections::BTreeMap;
 use world::*;
 
 /// A word in every message.
@@ -106,21 +107,61 @@ async fn made(path: &str) -> World {
     w
 }
 
+/// Everything into the one file, as a node that stops leaves it.
+fn close(path: &str) {
+    let c = rusqlite::Connection::open(path).expect("open");
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .expect("closed");
+}
+
+/// The store with something in its write-ahead file, as beside a node.
+fn in_use(path: &str) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(path).expect("open");
+    c.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0; CREATE TABLE of_the_test (x); DROP TABLE of_the_test",
+    )
+    .expect("written");
+    c
+}
+
 #[test]
 fn the_counts_are_right_and_say_nothing_else() {
     big_stack::big(|| async {
         let home = tempfile::tempdir().expect("a folder");
         let path = home.path().join("store.db").display().to_string();
         let w = made(&path).await;
-        let bytes = std::fs::read(&path).expect("the file");
+        let folder = || -> BTreeMap<_, _> {
+            let all = std::fs::read_dir(home.path()).expect("the folder");
+            let all = all.map(|f| f.expect("a file").path());
+            all.map(|f| (f.clone(), std::fs::read(f).expect("a file")))
+                .collect()
+        };
+        // Closed, the store is one file. It is that and nothing more after the look.
+        close(&path);
+        for beside in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{beside}"));
+        }
+        let before = folder();
         let short = count_rooms::count(&path, false).await.expect("the counts");
-        assert_eq!(
-            bytes,
-            std::fs::read(&path).expect("the file"),
-            "nothing is written"
-        );
+        assert!(before == folder(), "nothing is written, no file is made");
+        assert_eq!(before.len(), 1);
+        // In use: the same numbers, and no file changes but SQLite's marks of its readers.
+        let node = in_use(&path);
+        let marks = |mut f: BTreeMap<std::path::PathBuf, Vec<u8>>| {
+            f.retain(|p, _| !p.display().to_string().ends_with("-shm"));
+            f
+        };
+        let before = folder();
+        assert_eq!(before.len(), 3, "a write-ahead file is there");
+        let beside = count_rooms::count(&path, false).await.expect("the counts");
+        assert!(marks(before) == marks(folder()), "nothing is written");
+        assert_eq!(short, beside);
+        let refused = count_rooms::count(&path, true).await;
+        assert!(refused.is_err(), "a store in use is no copy");
+        drop(node);
         assert!(!short.contains("members now"), "that needs a copy");
         let long = count_rooms::count(&path, true).await.expect("the counts");
+        println!("{long}");
         for line in [
             "ROOM 1",
             "7 chat:*",

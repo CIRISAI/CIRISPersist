@@ -5359,6 +5359,10 @@ impl Engine {
     /// stamp more than its tolerance ahead of the clock (CC 2.6.7): across a
     /// longer step back the blob stays and nothing is signed.
     ///
+    /// A pass that is cut between the `none` and the delete is finished by the next open
+    /// of the store. A put that was cut before its `here` looks the same there, so its bytes
+    /// go too: such a blob has to be fetched again.
+    ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`].
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
