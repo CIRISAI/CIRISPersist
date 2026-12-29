@@ -27,6 +27,10 @@ async fn put(ceg: &CegBackend, n: u64) -> RowId {
 
 /// A row, or the withdrawal of one.
 async fn put_naming(ceg: &CegBackend, n: u64, withdraws: Option<RowId>) -> RowId {
+    put_in(ceg, n, withdraws, "chat:general").await
+}
+
+async fn put_in(ceg: &CegBackend, n: u64, withdraws: Option<RowId>, family: &str) -> RowId {
     let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[2; 32], &[3; 32]);
     let text = |s: &str| Value::Text(s.to_owned());
     let mut payload = vec![
@@ -39,7 +43,11 @@ async fn put_naming(ceg: &CegBackend, n: u64, withdraws: Option<RowId>) -> RowId
     }
     let typ = withdraws.map_or("scores", |_| "withdraws");
     let payload = Value::Map(payload);
-    let bytes = sign_row_statement(&key, ME, ME, typ, "chat:general", &payload, vec![]);
+    let family = match family.contains('{') {
+        true => ciris_verify_core::namespace_match::family_id(family),
+        false => family.to_owned(),
+    };
+    let bytes = sign_row_statement(&key, ME, ME, typ, &family, &payload, vec![]);
     let bytes = bytes.expect("signed");
     let row = decode_statement(&bytes).expect("decode");
     ceg.put_edition2_statement(&row).await.expect("put");
@@ -191,7 +199,10 @@ async fn a_higher_count_alone_moves_the_note() {
         let all = b"records are lost; where:".iter().copied().chain(places);
         Arc::new(all.collect::<Vec<u8>>())
     };
-    let mut disk = SimFiles::new().disk();
+    // of a store that was used: a note of a loss and no log is a log that was lost
+    let first = SimFiles::new().deletes_are_safe();
+    drop(open(&first).await);
+    let mut disk = first.disk();
     let mut notes = Vec::new();
     for (n, losses) in [1, 1, 2, 2, 3].into_iter().enumerate() {
         disk.0.insert("facts-lost".into(), lost(losses));
@@ -266,5 +277,102 @@ async fn an_engine_starts_with_a_loss_and_a_full_disk() {
         let one = erase_scene::person(0xD3, &place.address()).await;
         let put = one.engine.put_edition2_statement(&other, None).await;
         put.expect("a new start writes again");
+    }
+}
+
+/// The whole log of facts is lost, and the host has not judged that yet: each open tells of it. It was lost once, so the note stays
+/// where the first open put it, and what was withdrawn since does not wait.
+#[tokio::test]
+async fn a_lost_log_that_is_told_at_every_open_moves_the_note_once() {
+    let files = SimFiles::new().deletes_are_safe();
+    let ceg = open(&files).await;
+    let old = put(&ceg, 1).await;
+    put_naming(&ceg, 2, Some(old)).await;
+    // so that there is a log of facts
+    let fact = ceg.for_tests().put_fact("ROW_STUBS", &[1; 32], b"x").await;
+    fact.expect("put");
+    drop(ceg);
+    let mut disk = files.disk();
+    let of_facts = |name: &String| name.starts_with("own-") || name == "index";
+    disk.0.retain(|name, _| !of_facts(name));
+
+    let files = SimFiles::from_disk(disk, false).deletes_are_safe();
+    let mut notes = Vec::new();
+    for start in 0..4 {
+        let ceg = open(&files).await;
+        assert_eq!(ceg.news().logs_lost.len(), 1, "start {start}: it is told");
+        assert_eq!(waiting(&ceg).await, [old], "start {start}");
+        let new = put(&ceg, 10 + 2 * start).await;
+        put_naming(&ceg, 11 + 2 * start, Some(new)).await;
+        drop(ceg);
+        let ceg = open(&files).await;
+        notes.push(note(&ceg).await.expect("noted"));
+    }
+    notes.dedup();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+/// A measurement: the first takedown sweep of an open, which looks at the header of each members' removal once, and the ones after
+/// it, which do not. `reports`: the headers are of removals, else of anything else, as the cuts of withdrawals.
+/// Optimised: `CARGO_PROFILE_DEV_OPT_LEVEL=2`, with `--ignored --nocapture`.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn how_long_the_first_sweep_looks() {
+    use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
+    use std::time::Instant;
+    let many = [0u64, 1_000, 10_000];
+    for (headers, reports) in many.into_iter().flat_map(|n| [(n, false), (n, true)]) {
+        let home = tempfile::tempdir().expect("tempdir");
+        let address = format!("ceg://{}", home.path().join("store").display());
+        let ceg = CegBackend::open(home.path().join("store"));
+        let ceg = ceg.await.expect("open");
+        for n in 0..headers {
+            use sha2::Digest as _;
+            let id = match reports {
+                true => put_in(&ceg, n, None, "content_class:{class}").await.hex(),
+                false => hex::encode(sha2::Sha256::digest(n.to_le_bytes())),
+            };
+            // as large as the header of a takedown, whose notice is in it as hex
+            let header = PurgeExecution {
+                notice_id: id.clone(),
+                selection_digest: id.clone(),
+                claimant_key_id: ME.to_owned(),
+                legal_basis: "community_standards".to_owned(),
+                record_count: 1,
+                notice_jcs: "ab".repeat(4_500),
+                cosignatures_json: "[]".to_owned(),
+                executed_by: ME.to_owned(),
+                origin: "local".to_owned(),
+                executed_at: chrono::Utc::now(),
+                admitted_at: chrono::Utc::now(),
+                finalized_at: Some(chrono::Utc::now()),
+            };
+            let tombstone = PurgeTombstone {
+                notice_id: id.clone(),
+                ordinal: 0,
+                plane: PurgePlane::Blob,
+                record_ref: id,
+                derived_from: None,
+            };
+            let put = ceg.put_erasure_execution(&header, &[tombstone]).await;
+            put.expect("put");
+        }
+        drop(ceg);
+        let (mut first, mut later) = (Vec::new(), Vec::new());
+        for _ in 0..7 {
+            let one = erase_scene::person(0xD3, &address).await;
+            for all in [&mut first, &mut later] {
+                let from = Instant::now();
+                one.engine.takedown_sweep().await.expect("sweep");
+                all.push(from.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        for all in [&mut first, &mut later] {
+            all.sort_by(f64::total_cmp);
+        }
+        println!(
+            "{headers} headers, of removals {reports}: the first sweep {:.2} ms ({:.2} to {:.2}), one after it {:.2} ms",
+            first[3], first[0], first[6], later[3]
+        );
     }
 }
