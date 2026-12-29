@@ -18,8 +18,9 @@ are three RUN things:
 
 No answer of the Kernel or of the store was run for this page, and nothing was timed.
 
-**Paths.** A Persist path is under `src/`. A Kernel path is under `crates/ciris-kernel/src/` at 0.16.2, unless it says 0.12.3.
-`WIRE_MAP.md` and `ADOPTING.md` are the Kernel's, under `crates/ciris-kernel/` at 0.16.2.
+**Paths.** In section 1 a path is Persist's, under `src/`. In sections 2 and 3 a path beside a function (`seat.rs:9185`) is the Kernel's at 0.16.2, under
+`crates/ciris-kernel/src/`; one beside a quoted sentence (`src/seat.rs:386`, `WIRE_MAP.md:951`) is under `crates/ciris-kernel/`, and with a `/` in front from the
+top of the Kernel's repository. Section 5 says its own. Each quoted sentence was looked up at its line by a script.
 
 **The Kernel has a table of its own for this**: `WIRE_MAP.md`, section 8, "Rows to present, per function". Question 2 starts from it.
 Two things to know about it: its lines for the moderator election are out of date (it says so itself, `WIRE_MAP.md:3`), and what came
@@ -453,3 +454,141 @@ The rows, the bound and the members of these are the same at both tags (RUN 2 fo
 `audiences`, `content::answers`, `copy::withdrawn_by`, `withdraws::admits`, `erasure`, all of `blob`, `consent`, `consent_state`, `derived`, `config`,
 `amendment`, `location`, `quarantine`, and of `root` all but the halt and its fuse. The files of these modules are the same byte for byte, but
 for `audience.rs` and `content.rs`, where only comments differ, and `root.rs`.
+
+## 4. What the new store would need to keep ready
+
+**This whole section is a reading and a proposal.** Nothing in it was run. "Today" is the backend `src/store/ceg/` at 2bf8ca38 with the lists of
+`src/store/ceg/rule.rs`. The arena is not designed here.
+
+### 4.1 The lists there are today
+
+One list is all entries under one key (`Keys` in `rule.rs`; ROWS.md, section 3).
+
+| list | the rows under one key | order |
+|---|---|---|
+| `typ` | the signed objects of a type (the genesis bundles) | arrival |
+| `family` | the rows of a family | arrival |
+| `signer` | the rows with a statement signed by a key | arrival |
+| `occurrence` | the two occurrence families, by the person or the device in them | arrival |
+| `address` | a family at an address: files, traces, builds and custody by digest, files by stream, **epoch grants by (room, minter, epoch)** | arrival |
+| `target`, `targets` | the rows that name a row, or any row, as `target` | arrival |
+| `recipient` | the rows addressed to a key | row id |
+| **`roster`** | **the `group:roster` and `membership:*` rows that state a group id** | arrival |
+| `in_family` | a family by `sub`, by author, or by both | arrival |
+| `person` | all by or about a key | row id |
+| names (`namers`) | the rows that name a row in any role. The role and the family are only in the text | newest first |
+| waiting (`waiting`) | the rows that name a row that is not held | arrival |
+| **room and family (`Store::room`)** | **empty: the rule gives `room: None`** (`rule.rs`, `read_row`) | arrival |
+
+### 4.2 Each ask against the lists
+
+**yes**: the rows come from one list under one key, or from a few such lists that hold nothing else. **walks more**: what is walked beside the rows handed over.
+**not held**: nothing in the store has it. "Persist asks wider" means that the list is there and `src/ask` does not use it yet.
+
+| the ask (question 2) | today | the walk, or the gap | proposal |
+|---|---|---|---|
+| **the founding row of a room**, by group id (`group_of`) | **yes: `roster`**, and the row with that id | Persist asks wider: every `group:roster` row held, each read (`find_room`) | use the list that is there |
+| **ROOM**: roster and membership rows | **yes: `roster`** | Persist asks wider: `OverIn` and three whole families | the same |
+| **ROOM**: the rest: delegations, receipts, ballots, declines, windows, `duty_seat:end`, the moderators' acts, objections, lifts | **walks more** | `OverIn` from the founding row. It reads all entries of the 18 families, of every room and person. If they are more than 256 it steps along the namers through **all that lies over the founding row, all content of the room included** (`rows.rs`, `over_in`), and cuts the result down | fill the room key for these families where the row states its room (`community_id`, `family_id`, `group`, `room`). One read gives ROOM then |
+| ROOM: withdrawals and answers that state no room or lie on another row | walks more | the namers of each row of ROOM, each text read for its role | a list by (named row, family), see "about one row" |
+| **KEYS**: records, revocations, occurrences of one key | **yes**: `in_family` for four families and `occurrence`, 9 lists; `target` for renewals (texts read to keep `key:record`) | | |
+| **KEYS**: a person's whole list, with the answers and windows over it | **walks more** | the fixpoint, key by key. Then `OverIn` for windows and objections **from the key records**: over a key record lies all that this person ever wrote | keep the list of a person ready: the closure of keys and rows, told of one row at a time |
+| **OWN**: the reader's rows over a room | walks more | `signer` gives all that the reader signed anywhere. Persist does not gather it at all today (`ask/seats.rs`, "Item 3") | the room key and the signer together |
+| **the past** of a row or of heads | walks no more than it gives, but reads one text for each row of the past | | the names of each row kept with the room, so that a past needs no text |
+| the owner of a node; the nodes of an owner; machine's key | **yes**: `in_family` of the ownership family by `sub` or by author, `key:record` by `sub`. Rows that did not conclude are in the lists too | then KEYS for each owner | |
+| `linked_keys` | walks more | `signer`: all that the key signed, for its bindings of others | `in_family` of the ownership family by author has nearly all of them; whether every binding a key signed has it as author is not looked at |
+| **about one item or act** (`item_answer`, `report_word`, `lift_standing`, `outcome`, `unwithdrawn`, `held_for`) | **walks more**, in `src/ask` | Persist asks SCAN: a summary of every held row. The backend's namers of the item are the rows wanted and all replies and reactions to it; the family is in the text | a list by (named row, family). All reports of an item come in one read then, which 0.15.0 asks for |
+| when a row, or a voice of it, was first held | **yes**: with each entry (`Held::first_held`) | | |
+| `quarantine::Reader` | **yes: `in_family`** of the quarantine family by `sub`, for the markers about one issuer | Persist asks wider: every marker held | use the list that is there; then the room |
+| the election, the lock (new) | as ROOM. The new families `ballot:moderator_decline` and `duty_seat:end` are in no gather yet | | the room key covers them, if its families are taken from the Kernel's map and not written by hand |
+| the lone admission (new): rows offered and not held, with what they lack | walks more | Persist holds such rows. The namers of the proposal give them, and what each lacks is a walk of its past. `waiting` goes the other way: from a missing row to who waits | keep with a room which of its rows wait, and for what |
+| **who got a room's key** (new): all grants of (room, minter) | **yes for one epoch: `address`**, whoever signed the grant | the epochs of a minter are not listed: `in_family` by author gives every grant of the minter in every room, and misses those another key signed | a list by (room, minter) |
+| `key_grant::concludes` | **yes** for the sealing rows: the facts `SEAL_AT`; the cited grants by id | then ROOM | |
+| MLS: Commits, KeyPackages, Welcomes of a room | **walks more** | SCAN, then the text of every Commit, KeyPackage, vouch and Welcome held | the room key for Commits and KeyPackages. Welcomes: `namers` of a Commit |
+| MLS: **the leaf vouches of a room** | **not held** | a vouch is placed at `self` and says its room only in blind words, so each vouch's words are opened to find out (`vouch_names_room`) | a fact of this device, written when the words are read: this vouch is for this room |
+| `content::answers`: one member's content in one room | **walks more** | `in_family` by author: all content of the member **in every room**, each text read | a list by (room, author) for content families |
+| who may read a row (`place`) | yes: the row, and ROOM | | the roster of a room, kept |
+| the copy rule (`audiences`) | walks more | the namers of the row in any room, texts read. Persist asks it for custody rows only | |
+| withdrawals of a row | **yes: `target`** | | |
+| a blob: file, manifest and custody rows of a digest | **yes: `address`**, and `DAG_OF_CHUNK` for a chunk | then ROOM for each room named, and the owner and person of each signer | the kept answers of rooms and persons |
+| files of a room (`claims`) | **walks more** | SCAN, then the text of every file row held, in every room | the room key for the file family |
+| genesis bundles, holders' revocations, grants | **yes**: `typ`; `in_family` of `key:revocation` by `sub` | | |
+| **the halt** (new) | rows: **yes**, `family` or `in_family`. Facts: `HALTS` keeps the latch of an accord, and the latch keeps each halt by row id | whether the node held an edge to the root when a halt came (`HeldHalt::edge`) I found in no space (`spaces.rs`). That lifecycle rows and their elapsed time are in the latch was not looked at | one more fact for each halt, written when it is admitted |
+| routes of one node | **yes**: `in_family` by `sub`, `target` for the ends | Persist walks SCAN in front, for re-bindings and ends of the node; both have `sub` or `occurrence` lists | use the lists that are there |
+| the nodes at an address of the network | **not held** as a list | SCAN | not an ask of the Kernel; a key by destination would do |
+| consent to send (`may_send`, `replication_set`) | **yes**: `in_family` of `consent:replication` by author, for each principal; `recipient` for a steward's grant | Persist asks SCAN and takes every grant of everybody, and looks for each held row whether its past is whole | use the lists that are there |
+| consent of a subject, settings, amendments, deferrals | **yes**: `in_family` by `sub` | then KEYS of each signer | |
+| the refused peer, 11 questions | **yes** for `Refusals`, `Row`, `Ends`, `Owners`, `RoomRoster`, `KeyRows`, `Contacts`; `Seats` and `Roster` from `occurrence` | `NamersIn` and `IsNamed` read the namers' texts. `Refusals` must also give a refusal that names nobody, which no list by `sub` finds (0.14.0) | the list by (named row, family) for `NamersIn` |
+| `head::purge` | walks all, and has to | | |
+
+### 4.3 How much is walked for one ask about a room today
+
+When nothing is kept. READ from `find_room`, `gather_read` and the backend's `over_in`; the letters are counts of rows.
+
+| step | walked | handed over |
+|---|---|---|
+| the founding row | every roster row of every room, each with its text | 1 |
+| the rows over it | the entries of 18 families in the whole store; and, above 256 of them, a step for **every row over the founding row**, which is the whole life of the room | the seat rows of the room |
+| those that name it only in the payload | every delegation, membership and objection row of every room, each with its text | a few |
+| their past | a text for each | all |
+| the keys | 9 lists for each key, a head (all voices read) for each row found, until nothing is new | the key rows of everybody who signed or is named |
+| windows and objections over all this | the entries of two families in the whole store; above 256 of them, a step for **every row over any key record found**, which is all that these people wrote in every room | a few |
+
+So, as soon as a store holds more than 256 windows and objections, one ask about a room of ten people walks what these ten wrote anywhere, and in any case the membership of all
+rooms. The counts of a real node were not looked at. ROWS.md, section 3,
+has measured what one entry, one step and one text take in this backend.
+
+### 4.4 The asks for which step 3 must keep something ready
+
+In the order of how much is walked today. A proposal, from reading.
+
+1. **The room**: founding row, roster, the seat families with the new ones, windows, votes and answers. Every other ask about a room, a file, a message or a key begins with it. Walked today: 4.3.
+2. **The person**: the keys on somebody's list and the rows of it, with the answers and windows over it. It is the second half of every room, and the ask by itself for whose voice a row is.
+3. **What names one row, by family**: the reports, votes, objections, withdrawals and consents about an item, an act or a proposal. Walked today: a summary of every held row. 0.15.0 and 0.16.2 ask for all of an item at once.
+4. **The MLS rows of a room, with the vouches.** Walked today: the same, and the words of every vouch opened. For the vouches a new fact is needed: nothing in the store says their room.
+5. **The files of a room.** Walked today: the same, and the text of every file row held.
+6. **What one member wrote in one room.** Walked today: all that this member wrote in those families in every room.
+7. **The grants of one minter in one room.** New in 0.16.1, asked before every sealed write. Walked today: every grant of the minter in every room, and those another key signed are missed.
+8. **What waits in a room, and for what.** New in 0.13.0 for the lone admission. Nothing gives it in one read.
+9. **The facts beside the halt.** Few rows. But a fact that was not written when a halt came cannot be found later.
+
+**Not in the list, for a list of today gives the rows already and only the caller asks wider:** the founding row by group id, markers about one issuer, routes of a node, consent to send. These can be
+won in `src/ask` alone, without anything kept ready.
+
+**One thing the Kernel does not give:** a question by question gather, like that of the refused peer, for any other ask. For all others the store decides by the map which rows to hand over, and a row it leaves out
+is not noticed (2.1).
+
+## 5. What the Kernel says a store must guarantee
+
+Every sentence in `OBJECT.md`, `CHARACTERISTICS.md`, `README.md`, `ROADMAP.md` and `docs/index.html` at 0.16.2 that I read as a demand on whoever keeps the rows. READ.
+Most of these files say what the Kernel does with the rows; few say what the keeper owes.
+
+| where | the sentence | the demand |
+|---|---|---|
+| `OBJECT.md:60` | "A row waits for what it names and is never refused because of another row; a check that reads another row moves to the concluded or derived layer, where it is a function of the kept set." | keep a row whose names are missing; do not refuse it for what another row says |
+| `OBJECT.md:183` | "A view of the store is safe to keep in place of the rows exactly when its next value is a function of its value under every added row" | what is kept ready has to be brought up to date from itself and the new row alone |
+| `OBJECT.md:185` | "A settled act's count at its head never changes, so its receipts can go; an unsettled one has a witness pair, so its rows stay." | do not drop the rows of an act that is not settled |
+| `OBJECT.md:189` | "Push on: rows whose bytes a duty keeps (CC 2.7.10's list", and "anything read against `now`, which a purge must never freeze" | keep what a duty keeps; keep no answer that a clock was read for |
+| `CHARACTERISTICS.md:30` | "A new row reaches only itself, its descendants and rows in concurrent conflict with those" | which kept answers a new row can change |
+| `CHARACTERISTICS.md:164` | "A node lacking the receipts an act needs either waits or declines; it never assumes." | say that a row is missing; never fill the gap |
+| `CHARACTERISTICS.md:174` | "A checkpoint keeps, for each row whose bytes it drops, a **stub**: the row's digest, the digests it names, the fields a rule reads, and its conclusion." | what must stay of a dropped row |
+| `CHARACTERISTICS.md:175` | "A settled act keeps its answer and its receipts' digests; any other act keeps its receipts and cuts whole (CC 2.7.10)." | the same |
+| `CHARACTERISTICS.md:179` | "A node that keeps every row conforms; checkpoint and purge are permissions." | dropping is never owed to the Kernel |
+| `README.md:41` | "Persist decides which rows a node admits, and stores them." | whose job it is |
+| `README.md:170` | "A node may cache, checkpoint and purge accordingly, and dropping an unsettled act's rows is proved unsafe by an exhibited witness pair." | as `OBJECT.md:185` |
+| `ROADMAP.md:128` | "Whether a node held it when a halt arrived is a fact the host records." | write down at the halt whether the edge to the root was held |
+| `docs/index.html:224` | "The caller checks signatures, decodes bytes, and passes in the clock and the tables." | only proven and decoded rows are handed over |
+| `docs/index.html:303` | "A dropped row keeps its digest, the digests it names, the fields the rules read, and its conclusion." | as `CHARACTERISTICS.md:174` |
+| `docs/index.html:315` | "The other components carry the rows, verify signatures and store state." | whose job it is |
+
+**The demands that bind a store most are not in these five files** but in the Kernel's `WIRE_MAP.md`, `ADOPTING.md` and the source. The ones that step 3 has to keep:
+
+| where | the sentence | what it means for something kept ready |
+|---|---|---|
+| `WIRE_MAP.md:1042` | "The key is the exact set of presented row ids (and, for the root and the walk, object ids), the reader, the key view's inputs (the key-lane rows and the final counts), `now` where the function reads one, and the table pins" | what a kept answer is kept under |
+| `WIRE_MAP.md:1045` | "The entry is dropped when any new row is held that would enter that set" | when it goes: also for a key row of a signer, which is in no room |
+| `WIRE_MAP.md:1046` | "A cached answer is never written back as a row field or a stored verdict, and never read as one" | nothing kept ready may be handed to the Kernel as a fact |
+| `src/refused_peer_gather.rs:61` | "Store contract: a given row's past is complete." | for this gather: a row with a gap behind it is listed apart |
+| `src/lib.rs:129` | "On the wire `names` carries every id a row names under any role, flattened" | a list of names needs the role too, to tell a parent from a mention |
+| `ADOPTING.md:438` | "on a new voice, drop the row's cached answer, present it again" | a new voice of a held row counts as a change |
+| `ADOPTING.md:645` | "Presenting rows: what the functions assume" | the whole section |
