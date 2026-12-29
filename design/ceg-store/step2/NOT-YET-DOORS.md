@@ -1,15 +1,15 @@
 # Which doors reach what still answers "not yet"
 
-Made by `callers.py` from the compiler's MIR: do not change it by hand. 316 functions.
+Made by `callers.py` from the compiler's MIR: do not change it by hand. 314 functions.
 
 | group | functions |
 |---|---|
 | (a) nothing in the crate calls it, but a backend's own functions | 277 |
 | (b) called, but from no `pub` function of `Engine`, `ask`, `present` or `edition2` | 14 |
-| (c) reached from one of these | 25 |
-| (c1) from a `pub` method of `Engine`, or from a function that a host is known to call | 22 |
-| (c2) from a `pub` function that another `pub` function of the crate reaches | 2 |
-| (c3) only from `pub` functions that nothing known calls | 1 |
+| (c) reached from one of these | 23 |
+| (c1) from a `pub` method of `Engine`, or from a function that a host is known to call | 23 |
+| (c2) from a `pub` function that another `pub` function of the crate reaches | 0 |
+| (c3) only from `pub` functions that nothing known calls | 0 |
 | of (c): from a door that Edge's adapter names | 0 |
 
 Behind a door stands who is known to call it: `E` Edge's adapter, `P` the Python bindings, `t` a test. Without a letter nobody is
@@ -23,7 +23,7 @@ crate sees that. Edge's adapter names seven functions there, and all are written
 
 "Reached" means that there is a way through the code, not that a host ever takes it.
 
-Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`, `pinned_blob_bytes`, `put_edition2_genesis`, `query_nodes`, `storage_summary`, `storage_summary_with_table_bytes`, `store_planned_chunk_batch`, `traverse_k_hop`. They are in no trait, or say "not yet" on one way through them.
+Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`, `pinned_blob_bytes`, `put_edition2_genesis`, `query_nodes`, `store_planned_chunk_batch`, `traverse_k_hop`. They are in no trait, or say "not yet" on one way through them.
 
 ## (c), from a door that Edge's adapter names
 
@@ -38,25 +38,23 @@ Beside these: `count_edges`, `count_nodes`, `count_nodes_by_type`, `delete_node`
 | `admission_community_key_ids` | `Backend` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | - | `list_communities_for_member` |
 | `admission_family_key_ids` | `Backend` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | - | `list_families_for_member` |
 | `blackhole_list` | `BlackholeRules` | c1 | `blackhole_list (t)` | - | - |
-| `blackhole_prune_expired` | `BlackholeRules` | c1 | `blackhole_prune_expired` | - | - |
-| `blackhole_record_hit` | `BlackholeRules` | c1 | `blackhole_record_hit` | - | - |
-| `blackhole_remove` | `BlackholeRules` | c1 | `blackhole_remove` | - | - |
-| `blackhole_upsert` | `BlackholeRules` | c1 | `blackhole_upsert` | - | - |
+| `blackhole_prune_expired` | `BlackholeRules` | c1 | `blackhole_prune_expired (t)` | - | - |
+| `blackhole_record_hit` | `BlackholeRules` | c1 | `blackhole_record_hit (t)` | - | - |
+| `blackhole_remove` | `BlackholeRules` | c1 | `blackhole_remove (t)` | - | - |
+| `blackhole_upsert` | `BlackholeRules` | c1 | `blackhole_upsert (t)` | - | - |
 | `clear_accord_skip` | `FederationDirectory` | c1 | `ack_accord_rescan (P)` | `ack_rescan (P)` | - |
-| `community_dek_set_retain_past_epochs` | `BlobStorage` | c1 | `community_dek_set_retain_past_epochs` | - | - |
-| `drop_held_row` | `FederationDirectory` | c3 | - | `lapse_short_counted_rows` | - |
-| `execute_attestation_query` | `FederationDirectory` | c1 | `delegations_to`, `nodes_stewarded_by (t)` | `delegation_row`, `handler_for (t)` | - |
-| `get_attestation` | `FederationDirectory` | c1 | - | `lookup_by_id`, `recheck (t)`, `room_of (t)` | - |
-| `key_edition` | `FederationDirectory` | c2 | - | `refuse_edition2_row_signer`, `refuse_edition2_signer` | - |
-| `list_attestations_referencing` | `FederationDirectory` | c2 | - | `delegation_row`, `proposal_withdrawn` | - |
-| `list_canonical_withdrawals` | `FederationDirectory` | c1 | `list_canonical_withdrawals (P)` | - | - |
+| `community_dek_set_retain_past_epochs` | `BlobStorage` | c1 | `community_dek_set_retain_past_epochs (t)` | - | - |
+| `execute_attestation_query` | `FederationDirectory` | c1 | `delegations_to (t)`, `nodes_stewarded_by (t)` | `delegation_row (t)`, `handler_for (t)` | - |
+| `get_attestation` | `FederationDirectory` | c1 | - | `lookup_by_id (t)`, `recheck (t)`, `room_of (t)` | - |
+| `key_edition` | `FederationDirectory` | c1 | - | `refuse_edition2_row_signer`, `refuse_edition2_signer (t)` | - |
+| `list_attestations_referencing` | `FederationDirectory` | c1 | - | `delegation_row (t)`, `proposal_withdrawn` | - |
+| `list_canonical_withdrawals` | `FederationDirectory` | c1 | `list_canonical_withdrawals (Pt)` | - | - |
 | `list_identity_occurrence_revocations_for` | `FederationDirectory` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | `delivered_to_requester`, `proposal_withdrawn` | - |
 | `list_identity_occurrences_for` | `FederationDirectory` | c1 | `nodes_stewarded_by (t)`, `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | `delivered_to_requester`, `handler_for (t)`, `proposal_withdrawn` | - |
 | `list_signed_identity_occurrences_for` | `FederationDirectory` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | `delivered_to_requester`, `proposal_withdrawn` | - |
-| `lookup_community` | `FederationDirectory` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | `hold_window_secs`, `lapse_short_counted_rows` | - |
+| `lookup_community` | `FederationDirectory` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | `hold_window_secs`, `lapse_short_counted_rows (t)` | - |
 | `lookup_family` | `FederationDirectory` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | - | - |
 | `note_accord_skip` | `FederationDirectory` | c1 | `apply_replicated_statement_at_feed (Pt)` | `apply_replicated_statement_at_feed (Pt)`, `note_skip` | - |
-| `purge_delete_tombstoned_trace` | `FederationDirectory` | c1 | `purge_finalize (t)`, `takedown_sweep (t)`, `takedown_tombstone (t)` | `execute (t)`, `finalize (t)`, `sweep (t)` | - |
 | `record_hard_case` | `FederationDirectory` | c1 | `record_equivocations (t)` | - | `attesting_identity_type`, `store_planned_hard_case` |
 | `resolve_identity_for_occurrence` | `Backend` | c1 | `receive_and_persist (Pt)`, `receive_and_persist_with (Pt)` | - | `list_identity_occurrence_revocations_for`, `list_identity_occurrences_for`, `list_signed_identity_occurrences_for` |
 
