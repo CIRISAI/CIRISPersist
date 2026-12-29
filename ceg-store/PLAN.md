@@ -3131,6 +3131,22 @@ the row it names, and the Kernel says a signer may keep a row and its withdrawal
 must, the store needs no fact for them; if not, it keeps (row, room) taken from the row they name.
 The page's last part (1950e9d) sorts every family into three groups by this.
 
+**The comparison beside SQLite, under a preview of the owner's rule** (part "beside"; every read let
+go on by a test switch, on `step2` at 3338e4e5, so it runs again on part S's commit). The two
+answers that were wrong in silence under the old rule no longer are, and the withdrawn row of one
+world is dropped at the open as on SQLite. After one more sweep no world had a statement that only
+one side holds. **Still wrong in silence: 11 answers in 12 worlds, all "not there" for something
+that is lost**, from nine reads that have no line in the table yet: the head and the chunks of a
+stream, and the reads of a blob's row. They hold back and give nothing away. Part "blobs" gives them
+their lines; part S's test of the table's completeness has to catch such a read by itself.
+**About today's Persist, with a control on SQLite before the kill:** `may_receive` can say yes for a
+row whose withdrawal is held, until the withdrawal is carried out; then the row is gone and the gate
+says no. By reading: withdrawals that come through `ask::admit` or `put_statement` do not cut at
+once; `Engine::put_edition2_statement` does. So the comparison asserts "nothing is given away that
+SQLite refused before the kill", and "nobody is given the words". Whether the gate should refuse
+the row from the held withdrawal alone is for the owner, and a change in `src/ask`.
+The 1,000,000 steps: 272,000 at 03:17 UTC with no difference; the end is now about 11:45 UTC.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
