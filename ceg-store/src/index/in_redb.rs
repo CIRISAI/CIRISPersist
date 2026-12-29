@@ -246,7 +246,9 @@ impl<F: Files> RedbIndex<F> {
         // every volume, for there nothing catches redb's panic on a mix of two times, and as the file stays as it is the
         // program would end at every start. The price: 4 KB read at each open for every 4 MB of the index, and of 13,548 cuts in
         // the middle of a flush 321 cost a sound index, which is made again from the log (13.1 s for 1,000,000 rows of
-        // 600 bytes). It does not help against a panic for another reason, nor against a mix that comes about while the
+        // 600 bytes). With it the proofs are gone, for the log has none, and the host makes them again. And if the log has lost
+        // facts, the names that only that index had go too: `facts_lost` turns true and the count of losses rises, though
+        // nothing more is damaged. It does not help against a panic for another reason, nor against a mix that comes about while the
         // store runs.
         let distrust = files.durability() != files::Durability::Synced || cfg!(panic = "abort");
         let blocks = Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?;

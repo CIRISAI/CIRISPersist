@@ -140,6 +140,9 @@ library say `panic = "unwind"` in their release profiles), and the store needs t
 megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
 at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
 every 4 MB of the index at each open, and 321 of 13,548 cuts in the middle of a flush cost a sound index, which is made again.
+A host should know what goes with it (read from the code, not run): the proofs are gone, for the log has none, and the host makes them again.
+And if the log has lost facts, the names that only that index had go too: `facts_lost` turns true and the count of losses rises, though
+nothing more is damaged.
 Run once, by hand: the disk on which redb panics in `what_a_volume_that_lies_costs`, opened as a folder by a small program built with
 `panic = "abort"`. Without the comparison it ended at each of two starts; with it, it opened the same folder, said that the index was damaged,
 and made it again. No test repeats that, for tests are built to unwind; `index_no_syncs::a_mix_of_two_times_is_seen` holds what the
