@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::fold::before;
-use super::spaces::{ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROW_STUBS, TOMBSTONED, TOMBSTONES};
+use super::spaces::{
+    ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROWS_DROPPING, ROW_STUBS, TOMBSTONED, TOMBSTONES,
+};
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
@@ -124,7 +126,7 @@ fn after_id(store: &CegStore, space: Space, id: &Id, limit: usize) -> Answer<Vec
 }
 
 /// The notices whose tombstone names this record, sorted, at most `limit`. Whoever takes an empty answer for "not taken
-/// down" asks [`super::lost::Absence::is_sure`] first: that is not asked here.
+/// down" says so to [`super::lost::Absence::may_lack`] first: that is not done here.
 pub(super) fn notices_of(
     store: &CegStore,
     plane: &str,
@@ -228,6 +230,72 @@ fn stub_for(
     // one that is damaged is written anew: the row is still here to make it from, and it must not keep the row alive
     if before(store.fact(ROW_STUBS, &row.0))?.is_none() {
         changes.put(ROW_STUBS, &[&row.0], written(&Stub { notice_id, stub })?);
+    }
+    Ok(())
+}
+
+/// The numbers of the voices of a row that are not erased.
+fn numbers_left(store: &CegStore, row: &RowId) -> Answer<Vec<u64>> {
+    let voices = store.voices(&row.0)?;
+    Ok(voices
+        .iter()
+        .filter(|v| !v.erased)
+        .map(|v| v.number)
+        .collect())
+}
+
+/// The last step of `drop_held_row`, once the row has no text any more: its fold record goes, and the note with it.
+fn dropped(store: &CegStore, row: &RowId) -> Answer<()> {
+    let mut changes = Changes::default();
+    let record = super::fold::forget(row);
+    for (space, key) in [(record.space, record.key), (ROWS_DROPPING, &row.0[..])] {
+        if has(store, space, key)? {
+            changes.delete(space, key);
+        }
+    }
+    changes.done(store)
+}
+
+/// Finish what a cut left of `drop_held_row`, before anybody has the store and before the merged receipts are looked at.
+///
+/// No order of its two calls is mended by calling it again: without its fold record a held row reads as concluded, and
+/// a fold record without its row stays for ever. So the row is noted first, with the numbers of the voices that are to
+/// go. The note is no order that lasts: if the row has other voices now, or waits no more, it is an old one, left by a
+/// read that failed and did not stop the store, and only the note goes.
+pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
+    let finish = |key: &[u8]| -> Answer<()> {
+        let mut note = Changes::default();
+        note.delete(ROWS_DROPPING, key);
+        let Ok(row) = Id::try_from(key).map(RowId) else {
+            return note.done(store);
+        };
+        let left = numbers_left(store, &row)?;
+        if left.is_empty() {
+            return dropped(store, &row);
+        }
+        let noted: Option<Vec<u64>> = before(store.fact(ROWS_DROPPING, key))?
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let still = noted == Some(left)
+            && super::fold::waits(store, &row)?
+            && !has(store, ATTESTATIONS, row.hex().as_bytes())?;
+        if !still {
+            return note.done(store);
+        }
+        store.erase(&row.0)?;
+        dropped(store, &row)
+    };
+    for key in store.facts(ROWS_DROPPING, &[], usize::MAX)? {
+        match finish(&key) {
+            Ok(()) => {}
+            Err(Failed::Store(e)) if store.is_stopped() => return Err(e),
+            // a damaged fold record, say: the row stays as it is, and the note for the next open
+            Err(Failed::Store(e)) => {
+                tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
+            }
+            Err(Failed::Own(e)) => {
+                tracing::warn!(error = %e, "ceg: a held row was not dropped to the end")
+            }
+        }
     }
     Ok(())
 }
@@ -405,7 +473,30 @@ impl CegBackend {
         &self,
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<u64, crate::federation::Error> {
-        not_yet("drop_held_row")
+        let row = *row_id;
+        self.statements("drop_held_row", move |s| {
+            let mut lock = s.lock();
+            // the door's own gate: the row is held and waits, and no attestation has its id
+            if !super::fold::waits(s.store, &row)?
+                || has(s.store, ATTESTATIONS, row.hex().as_bytes())?
+            {
+                return Ok(0);
+            }
+            let left = numbers_left(s.store, &row)?;
+            if !left.is_empty() {
+                let mut note = Changes::default();
+                note.put(ROWS_DROPPING, &[&row.0], written(&left)?);
+                note.done(s.store)?;
+            }
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
+            let erased = s.erase(&mut lock, &row)? as u64;
+            #[cfg(feature = "ceg-under-test")]
+            between_calls::now(s.store, &row);
+            dropped(s.store, &row)?;
+            Ok(erased)
+        })
+        .await
     }
 
     pub(crate) async fn purge_scan_attestations(
@@ -629,7 +720,9 @@ impl CegBackend {
         &self,
         trace_id: &str,
     ) -> Result<(u64, u64), crate::federation::Error> {
-        not_yet("purge_delete_tombstoned_trace")
+        // it keeps none (`insert_trace_events_batch`), so there is none to delete. No error: that would stop a purge's
+        // finalize, which deletes its other records too and does not look at the numbers
+        Ok((0, 0))
     }
 
     pub(crate) async fn purge_mark_finalized(
@@ -706,7 +799,8 @@ mod between_calls {
     }
 
     impl CegBackend {
-        /// Do this once, in the next drop of this row, after its facts are changed and before its text is erased. It
+        /// Do this once, in the next drop of this row, after its facts are changed and before its text is erased.
+        /// Given twice, `drop_held_row` does the second after the text is erased and before the last change. It
         /// must not ask this backend anything: the lock is held.
         pub fn between_the_calls_of_a_drop(
             &self,
@@ -727,6 +821,40 @@ mod between_calls {
             self.store("for_tests", move |store| Ok(store.erase(&row)?))
                 .await
         }
+
+        /// The tombstones of this notice go, and its header with them if `header`: what a store that lost these records
+        /// no longer knows.
+        ///
+        /// # Errors
+        /// The store's; no notice has such an id.
+        pub async fn lose_a_purge(
+            &self,
+            notice: &str,
+            header: bool,
+        ) -> Result<(), crate::federation::Error> {
+            let Some(id) = super::id_of(notice) else {
+                return Err(crate::federation::Error::Backend(
+                    "no id of a notice".into(),
+                ));
+            };
+            self.store("for_tests", move |store| {
+                let mut changes = super::Changes::default();
+                for record in super::after_id(store, super::TOMBSTONES, &id, usize::MAX)? {
+                    changes.delete(super::TOMBSTONES, &[id, record].concat());
+                    changes.delete(super::TOMBSTONED, &[record, id].concat());
+                }
+                if header {
+                    changes.delete(super::PURGE_NOTICES, &id);
+                    for key in store.facts(super::PURGE_ORDER, &[], usize::MAX)? {
+                        if key.ends_with(&id) {
+                            changes.delete(super::PURGE_ORDER, &key);
+                        }
+                    }
+                }
+                changes.done(store)
+            })
+            .await
+        }
     }
 
     pub(super) fn now(store: &CegStore, row: &RowId) {
@@ -735,7 +863,7 @@ mod between_calls {
             let at = all
                 .iter()
                 .position(|(s, r, _)| (*s, *r) == (place(store), row.0));
-            at.map(|at| all.swap_remove(at).2)
+            at.map(|at| all.remove(at).2)
         };
         if let Some(todo) = found {
             todo();

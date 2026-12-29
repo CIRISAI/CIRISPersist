@@ -191,6 +191,7 @@ impl OpenStore {
         let (store, _found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
         // before anybody has the store, and this before the others
         blobs::at_open(&store, store.absence())?;
+        erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         Ok(Self {
             store,
