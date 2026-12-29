@@ -122,9 +122,10 @@ pub struct CegBackend {
 /// may be wrong and which way. This backend goes on serving, and mends none of it by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct News {
-    /// **This node opened without a root, and it may have had one.** Its statements are damaged, no genesis can be read, and
-    /// what is left does not say that it had the one that is built in. So none was put, and the node trusts nobody by a
-    /// root until it has its own again. It is said until the next open. An owner gives the node its root again with
+    /// **This node opened without a root, and it may have had one.** Statements of it are damaged or a whole log of them was lost, no genesis
+    /// can be read, and what is left does not say that it had the one that is built in. So none was put, and the node trusts nobody by a
+    /// root until it has its own again. It is said at every start, also after the files of a lost log were removed, until one begins with
+    /// a root in force. An owner gives the node its root again with
     /// [`Engine::put_genesis_bundle`](crate::Engine::put_genesis_bundle), from the bundle's own statements; or a peer of the
     /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
     pub opened_without_root: Option<WithoutRoot>,
@@ -213,7 +214,23 @@ pub struct WithoutRoot {
     pub damaged_bundles: Vec<[u8; 32]>,
     /// Statements are damaged and nothing says what they were: a bundle may be among them.
     pub damaged_without_name: bool,
+    /// The whole log of statements was lost, and a bundle may have been in it.
+    pub log_lost: bool,
+    /// The first start that found the node so. `None`: this one.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
 }
+
+/// What the start writes down of it in `DEVICE`, for an open knows damage without a name only from what it reads itself, and a lost log
+/// only while files of it are there.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RootLost {
+    since: chrono::DateTime<chrono::Utc>,
+    bundles: std::collections::BTreeSet<String>,
+    without_name: bool,
+    log_lost: bool,
+}
+
+const ROOT_LOST: &[u8] = b"root lost";
 
 /// How much of its index a store keeps in memory, where a test says so (`CIRIS_CEG_INDEX_CACHE`, in bytes).
 fn index_cache() -> Option<usize> {
@@ -416,11 +433,13 @@ impl CegBackend {
         self.open.store.index_try_again();
     }
 
-    /// What this store knows of genesis bundles that it cannot read, for the engine's start. It says nothing of what is to be
-    /// done. **Of damage without a name it knows what this open found**, and an open reads only a part of the log: the next one
-    /// may not know of it.
+    /// What this store knows of genesis bundles that it cannot read or has lost, for the engine's start: what it finds now, and what an
+    /// earlier start wrote down ([`CegBackend::opened_without_root`]). It says nothing of what is to be done.
     pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
-        let damaged_without_name = self.absence().statements_damaged_at_open();
+        let mut damaged_without_name = self.absence().statements_damaged_at_open();
+        let logs = self.absence().aside().clone();
+        let absence = self.absence();
+        let mut log_lost = logs.iter().any(|l| l.log == Which::Statements);
         self.store("unreadable_bundles", move |store| {
             let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
             let mut damaged = std::collections::BTreeSet::new();
@@ -430,17 +449,74 @@ impl CegBackend {
                     damaged.insert(held.row);
                 }
             }
+            let mut since = None;
+            match store.fact(spaces::DEVICE, ROOT_LOST) {
+                Ok(None) => absence.may_lack("unreadable_bundles"),
+                Ok(Some(note)) => {
+                    let note: RootLost = fold::decode(&note)?;
+                    since = Some(note.since);
+                    let ids = note.bundles.iter().filter_map(|b| hex::decode(b).ok());
+                    damaged.extend(ids.filter_map(|b| <[u8; 32]>::try_from(b).ok()));
+                    damaged_without_name |= note.without_name;
+                    log_lost |= note.log_lost;
+                }
+                // it is there, so the node was without its root
+                Err(ceg_store::Error::Damaged { .. }) => damaged_without_name = true,
+                Err(e) => return Err(e.into()),
+            }
             Ok(WithoutRoot {
                 damaged_bundles: damaged.into_iter().collect(),
                 damaged_without_name,
+                log_lost,
+                since,
             })
         })
         .await
     }
 
-    /// The engine's start put no genesis here. It is among the news from now on, and the host is told.
-    pub(crate) fn opened_without_root(&self, why: WithoutRoot) {
+    /// The engine's start put no genesis here. It is among the news from now on, the host is told, and it is written down, so that each
+    /// later start knows it, until one finds a root in force ([`CegBackend::root_is_in_force`]).
+    ///
+    /// # Errors
+    /// It could not be written down. The host is told all the same.
+    pub(crate) async fn opened_without_root(
+        &self,
+        why: WithoutRoot,
+        write_down: bool,
+    ) -> Result<(), crate::store::Error> {
+        let note = RootLost {
+            since: why.since.unwrap_or_else(crate::host::clock::now),
+            bundles: why.damaged_bundles.iter().map(hex::encode).collect(),
+            without_name: why.damaged_without_name,
+            log_lost: why.log_lost,
+        };
         self.absence().without_root(why);
+        if !write_down {
+            return Ok(());
+        }
+        self.root_lost(Some(note)).await
+    }
+
+    /// The engine's start found a root in force: what an earlier one wrote down of a lost root goes.
+    pub(crate) async fn root_is_in_force(&self) -> Result<(), crate::store::Error> {
+        self.root_lost(None).await
+    }
+
+    async fn root_lost(&self, note: Option<RootLost>) -> Result<(), crate::store::Error> {
+        self.store("root_lost", move |store| {
+            let note = note.as_ref().map(fold::encode).transpose()?;
+            // a damaged one is written anew, or goes
+            let there = fold::before(store.fact(spaces::DEVICE, ROOT_LOST))?;
+            if note.is_some() && note == there {
+                return Ok(());
+            }
+            Ok(store.change(&[ceg_store::log::Change {
+                space: spaces::DEVICE,
+                key: ROOT_LOST,
+                value: note.as_deref(),
+            }])?)
+        })
+        .await
     }
 
     /// The messages to the host, from now on; those that were sent since the open are there at once ([`lost`]).
