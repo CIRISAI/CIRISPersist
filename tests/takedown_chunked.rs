@@ -3,7 +3,7 @@
 //! | who asks | for what | answer |
 //! |---|---|---|
 //! | the room's duty holder, public or private room | the file's manifest, or a chunk | refused, nothing is touched |
-//! | the same | the hidden member of the file's row (its name; in a private room its sealed description) | carried out, and reaches that alone |
+//! | the same | the hidden member of the file's row (its name; in a private room its sealed description) | carried out: the whole file goes (since v63.9.0; before, that member alone) |
 //! | the holders of the root (a steward's purge) | blobs by their digests | carried out: exactly these go, after the 72 hours |
 //! | the author, by a withdrawal of the row | the row | the manifest and every chunk go |
 //!
@@ -241,21 +241,25 @@ impl Scene {
         RowId::of_statement(&notice).unwrap()
     }
 
-    async fn takedowns_leave_the_bytes(&self) {
+    async fn takedowns_of_a_blob_are_refused(&self) {
         for (n, cites) in self.blobs.iter().enumerate() {
             let notice = self.notice(cites, 3000 + n as u64).await;
             let refused = self.node.takedown_tombstone(&notice).await;
             let said = format!("{:?}", refused.unwrap_err());
             assert!(said.contains("takedown_unauthorised"), "{said}");
         }
-        let notice = self.notice(&self.hidden, 3100).await;
-        let done = self.node.takedown_tombstone(&notice).await.unwrap();
-        assert!(done.tombstoned, "{done:?}");
         assert_eq!(self.held().await, [true; 4]);
         for (id, bytes) in self.blobs[1..].iter().zip(&self.plan.chunks) {
             assert_eq!(self.node.blob(id).await.unwrap().as_ref(), Some(bytes));
             assert_eq!(self.node.purge_withheld(id).await.unwrap(), None);
         }
+    }
+
+    async fn a_takedown_of_the_name_takes_the_file(&self) {
+        let notice = self.notice(&self.hidden, 3100).await;
+        let done = self.node.takedown_tombstone(&notice).await.unwrap();
+        assert!(done.tombstoned, "{done:?}");
+        assert_eq!(self.held().await, [false; 4]);
     }
 }
 
@@ -265,7 +269,12 @@ async fn takedowns_in_a_public_room_and_a_withdrawal() {
     let folder = tempfile::tempdir().unwrap();
     let node = person(0x61, &dsn(&folder)).await.engine;
     let sc = scene(folder, node, false).await;
-    sc.takedowns_leave_the_bytes().await;
+    sc.takedowns_of_a_blob_are_refused().await;
+    sc.a_takedown_of_the_name_takes_the_file().await;
+
+    let folder = tempfile::tempdir().unwrap();
+    let node = person(0x61, &dsn(&folder)).await.engine;
+    let sc = scene(folder, node, false).await;
     // the withdrawal takes them all, at the door that admits it
     let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
     let put = sc.node.put_edition2_statement(&withdrawal, None).await;
@@ -279,7 +288,8 @@ async fn takedowns_in_a_private_room() {
     let folder = tempfile::tempdir().unwrap();
     let node = person(0x61, &dsn(&folder)).await.engine;
     let sc = scene(folder, node, true).await;
-    sc.takedowns_leave_the_bytes().await;
+    sc.takedowns_of_a_blob_are_refused().await;
+    sc.a_takedown_of_the_name_takes_the_file().await;
 }
 
 /// The clock of the process, so many hours ahead.

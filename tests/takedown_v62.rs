@@ -798,8 +798,8 @@ async fn scenario(nodes: NodeMaker) {
     );
 
     // (8) The records of a takedown are lost after it was carried out to its end (CIRISPersist#1389). The notice is
-    // still held. Until the next sweep a peer's copy is taken in and served; then the sweep carries it out again,
-    // and the end is the same. If the header is still there, no sweep does.
+    // still held, and since v63.9.0 that is enough: nothing of the file is taken in or given. The next sweep writes the
+    // records again. If the header is still there, no sweep does.
     if on_files() {
         let (big_id, small_id) = (hex::encode(n1.0), hex::encode(n2.0));
         for id in [&big_id, &small_id] {
@@ -821,15 +821,12 @@ async fn scenario(nodes: NodeMaker) {
 
         lose_a_purge::lose_a_purge(&node2, &big_id, true).await;
         lose_a_purge::lose_a_purge(&node2, &small_id, false).await;
-        node2
-            .put_file_bytes(&big_row, &big)
-            .await
-            .expect("taken in");
+        assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
         put(&node2, &small_row_st).await;
-        assert_eq!(served().await.unwrap(), MayServe::Yes);
+        assert_eq!(served().await.unwrap(), MayServe::No);
         assert_eq!(
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
-            MayReceive::Yes
+            MayReceive::No
         );
         let no_header = "NoHeader, RunTheTakedownSweep, community_standards";
         lose_a_purge::trouble_is(&node2, &big_id, no_header).await;
@@ -844,12 +841,12 @@ async fn scenario(nodes: NodeMaker) {
         assert_eq!(served().await.unwrap(), MayServe::No);
         assert_eq!(
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
-            MayReceive::Yes,
-            "the header alone keeps the sweep from it"
+            MayReceive::No,
+            "the header keeps the sweep from it, and the held notice holds"
         );
         set_days(62);
         let f = node2.purge_finalize(&big_id).await.expect("again");
-        assert_eq!((f.blobs_evicted, f.voided), (1, false));
+        assert_eq!((f.blobs_evicted, f.voided), (0, false), "none came back");
         assert!(!holds(&node2, &big_sha).await);
         assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
         assert!(sweep().await.is_empty());

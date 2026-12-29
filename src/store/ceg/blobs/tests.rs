@@ -1164,7 +1164,9 @@ async fn one_manifest_of_two_streams() {
     assert_eq!(said[0], say::<_, ()>(Ok(vec![STREAMS[1]])));
     assert_eq!(said[7], say::<_, ()>(Ok(vec![STREAMS[0], STREAMS[1]])));
     let sqlite = SqliteBackend::open_in_memory().await.unwrap();
-    sqlite.run_migrations().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
     assert_eq!(said, both(&sqlite).await);
 }
 
