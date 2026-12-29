@@ -93,7 +93,8 @@ spaces! {
     REVOCATIONS = 28;
 
     // ---- the part "erase" (ERASE.md, section 1)
-    /// The header of each purge or erasure. Key: its notice's id; under `last` the newest place in their order.
+    /// The header of each purge or erasure. Key: its notice's id; under `last` the newest place in their order,
+    /// under `lost` how many statements there were when the store first found that it lost facts.
     PURGE_NOTICES = 29;
     /// The same in order of arrival. Key: the place in microseconds, the notice's id. No value.
     PURGE_ORDER = 30;
