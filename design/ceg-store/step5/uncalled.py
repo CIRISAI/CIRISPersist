@@ -161,13 +161,42 @@ while todo:
         todo.append(b)
 # Tests that are not the store's own and use the function to set a scene. Read, one by one.
 SCENE = {"put_edition2_object", "put_at_rest_grant", "clear_active_halt", "held_blob_claim_window"}
-# Named by evidence/cc_impl.tsv as the proof of a claim of the Constitution, and what only makes sense with them.
-CLAIM = {"run_consent_sla_watch", "list_consent_revocation_promotion_overdue", "list_consent_revocations", "put_delivery_receipt",
-         "list_delivery_receipts_for", "list_stored_delivery_receipts_for", "list_key_plane_wire_hashes_since"}
-# Code of Persist whose only caller is a function that goes: it goes too, so a call from it is no caller.
-WITH = {"list_stranded_blob_epochs": "rebind_stranded_for_authors", "rebind_blob_epoch_minter_cas": "rebind_stranded_for_authors",
-        "stream_key_state": "held_owner"}
-# Called by the doors of tag A (branch ceg-store/doors-a-on-639, src/engine/piece_doors.rs), which come next.
+# Named by a document of this repository as evidence, as a protection or as the means of a rule: they stay. Read, one by one.
+FSD, TM, EV = "FSD/", "docs/THREAT_MODEL.md:", "evidence/cc_impl.tsv"
+NAMED = {
+    "run_consent_sla_watch": EV + " (CC 3.3.1)", "list_consent_revocation_promotion_overdue": EV + " (CC 3.3.1)",
+    "list_consent_revocations": EV + " (CC 3.3.1, its body is there)", "put_delivery_receipt": EV + " (CC 5.3.3.11)",
+    "list_delivery_receipts_for": EV + " (CC 5.3.3.11, the reading side)",
+    "list_stored_delivery_receipts_for": EV + " (CC 5.3.3.11, the reading side)",
+    "list_key_plane_wire_hashes_since": EV + " (CC 3.1.3, its body is there)",
+    "reconcile_peer_witnesses": TM + "1664, 2496", "last_witness_epoch_for_peer": TM + "1720, 2498",
+    "put_wholeness_witness": TM + "1673, 1724, 2498", "community_dek_bump_epoch": TM + "2017, 2506",
+    "seal_stream": FSD + "BLOB_ENCRYPTION_AT_REST.md:1509, 1670", "seal_stream_with_scope": FSD + "BLOB_ENCRYPTION_AT_REST.md:1676",
+    "add_peer_record": FSD + "SECOND_DEVICE.md:326, 383, 475, 520", "withdraws_admission_depth": FSD + "SECOND_DEVICE.md:337, 513",
+    "minter_of_blob": FSD + "SELF_COLLECTIVE_TRANSFER.md:36, 120", "rebind_stranded_blob_epochs": FSD + "EPOCH_MINTER.md:43, 62, 110",
+    "community_dek_has_member_grant": FSD + "EPOCH_MINTER.md:20",
+    "list_identity_occurrence_history_by_occurrence": FSD + "SECOND_DEVICE.md:415",
+    "lookup_signed_community": FSD + "SECOND_DEVICE.md:641", "family_roster_signers": FSD + "SECOND_DEVICE.md:908",
+    "community_dek_put_member_grant": FSD + "SECOND_DEVICE.md:164", "community_dek_member_grant_epochs": FSD + "SECOND_DEVICE.md:166",
+    "community_dek_put_member_grants": FSD + "BLOB_REPLICATION.md:492",
+    "community_dek_epoch_object_count": FSD + "BLOB_ENCRYPTION_AT_REST.md:1396",
+    "community_dek_set_key_state": FSD + "BLOB_ENCRYPTION_AT_REST.md:1429",
+    "promote_adopted_manifest_to_dag": FSD + "BLOB_REPLICATION.md:272, 300",
+    "try_acquire_shared_instance": FSD + "SQLITE_CONNECTION_MODEL.md:264",
+    "heartbeat_shared_instance": FSD + "SQLITE_CONNECTION_MODEL.md:264",
+    "evict_actor": FSD + "BLOB_ENCRYPTION_AT_REST.md:1344", "list_widening_candidates": FSD + "SECOND_DEVICE.md:18, 74",
+    "list_hard_case_events": "src/federation/namespace/namespace_supersets.json:28260",
+}
+# Called by a function that a document names.
+NEEDED = {"list_wholeness_witnesses_for_peer": "reconcile_peer_witnesses", "community_dek_current_epoch": "community_dek_set_key_state",
+          "community_dek_key_state": "community_dek_set_key_state", "list_stranded_blob_epochs": "rebind_stranded_blob_epochs",
+          "rebind_blob_epoch_minter_cas": "rebind_stranded_blob_epochs"}
+# Only CIRISServer `main` calls them, a line that pins Persist v61.4.4. They go in a commit of their own.
+LAST = {"list_community_membership_revocations_for", "list_community_membership_widenings_for", "list_cosign_signatures",
+        "list_open_cosign_receipts", "list_local_tier_attestations", "peer_quota_observation"}
+# Its only caller is a public helper whose own only caller goes.
+WITH = {"stream_key_state": "held_owner"}
+# Called by the doors of the branch ceg-store/doors-a-on-639 (src/engine/piece_doors.rs), which come next.
 SOON = {"get_blob_range"}
 count = collections.Counter()
 rows = []
@@ -183,20 +212,22 @@ for (tr, n), (f, s, _e, _b) in sorted(names.items(), key=lambda x: (x[0][0], x[0
         who.append(f"{lab} " + at([(a, b) for l, a, b in ext[n] if l == lab]))
     if n in through: who.append(f"only through `{through[n]}`")
     dead = sorted(a for a in call if n in call[a] and a not in live)
-    if n in WITH: end = "goes"
-    elif n in SOON: end = "stays: tag A"
+    if n in NAMED: end = "stays: named by " + NAMED[n]
+    elif n in NEEDED: end = f"stays: needed by `{NEEDED[n]}`"
+    elif n in LAST: end = "goes: last commit"
+    elif n in WITH: end = "goes"
+    elif n in SOON: end = "stays: the doors for Edge"
     elif n in live: end = "stays"
     elif n in SCENE: end = "stays: tests"
-    elif n in CLAIM: end = "waits: evidence"
     else: end = "goes"
     if n in WITH:
         who.append(f"only `{WITH[n]}`, whose only caller goes")
     if n not in live:
         who.append("none" + (", but " + ", ".join(f"`{d}`" for d in dead) + ", which has none itself" if dead else ""))
         if tests: who.append("tests " + at(tests))
-    count[end] += 1
+    count[end.split(":")[0] + (": document" if n in NAMED or n in NEEDED else ":" + end.partition(":")[2] if ":" in end else "")] += 1
     rows.append(f"| {end} | `{n}` | {'directory' if tr[0] == 'F' else 'blobs'} | {'; '.join(who)} |")
-order = {"goes": 0, "waits: evidence": 1, "stays: tests": 2, "stays: tag A": 3, "stays": 4}
+order = lambda r: (0 if r.startswith("| goes |") else 1 if r.startswith("| goes") else 2 if r.startswith("| stays:") else 3)
 print("| | function | trait | callers |\n|---|---|---|---|")
-print("\n".join(sorted(rows, key=lambda r: order[r.split("|")[1].strip()])))
+print("\n".join(sorted(rows, key=order)))
 print(len(names), dict(count), file=sys.stderr)
