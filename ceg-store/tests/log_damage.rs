@@ -316,7 +316,12 @@ fn a_damaged_mark_over_a_whole_body() {
     let all = content(&s).unwrap();
     drop(s);
     let mut image = files.image();
+    // and it was not carried out: the text is as it was
+    image.get_mut("log-00000001").unwrap()[..at.offset as usize]
+        .copy_from_slice(&whole["log-00000001"][..at.offset as usize]);
     image.get_mut("log-00000001").unwrap()[at.offset as usize + 24] = 1;
-    let (s, damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+    let files = Mem::from(image);
+    let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
     assert!(content(&s).unwrap() == all && damage.is_empty(), "{damage:?}");
+    assert!(!files.image()["log-00000001"].windows(10).any(|w| w == b"the text 1"), "the erasure is not finished");
 }
