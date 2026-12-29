@@ -366,6 +366,9 @@ fn zeros_that_the_log_did_not_write_are_damage() {
     let (files, m) = full();
     let mut image = files.image();
     image.get_mut("log-00000001").unwrap()[1024..].fill(0);
+    // and one record in the middle of the next segment
+    let (at, hurt) = (m.rows.values().filter(|e| e.at.segment == 2).nth(1).unwrap().at, 1);
+    image.get_mut("log-00000002").unwrap()[at.offset as usize..][..at.len as usize].fill(0);
     let files = Mem::from(image);
     let mut s = open(&files, SETTINGS, m.clone()).unwrap().0;
     assert!(matches!(s.0.tidy(1, m.covers.0), Err(Error::Damaged { at: 1024, .. })));
@@ -374,19 +377,31 @@ fn zeros_that_the_log_did_not_write_are_damage() {
     assert!(matches!(s.0.tidy(1, m.covers.0), Err(Error::Damaged { at: 1024, .. })));
     drop(s);
     // an index made from nothing is told, and so is every later one, also after tidyings
-    let lost = m.rows.values().filter(|e| e.at.segment == 1).count();
+    let lost = m.rows.values().filter(|e| e.at.segment == 1).count() + 1;
     assert!(lost > 2);
     let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
-    for time in 0..3 {
-        let len = files.image().iter().filter(|f| f.0.starts_with("log-00000001")).map(|f| f.1.len()).max();
-        assert_eq!(s.1.rows.len(), 14 - lost);
-        let tidied = s.0.tidy(1, s.1.covers.0).unwrap();
-        assert_eq!(tidied.is_some(), time == 0, "it is as small as it can be after the first");
-        tidied.iter().for_each(|c| s.1.add(c));
-        assert!(time == 0 || len < Some(1200), "{len:?}");
+    assert_eq!(s.1.rows.len(), 14 - lost);
+    // one of the zeros' neighbours that are left goes each time, so that there is something to gain
+    for time in 0..4 {
+        let segment = if time == 0 { 1 } else { 2 };
+        if segment == 2 {
+            let row = s.1.rows.values().find(|e| e.at.segment == 2 && !s.1.erased.contains(&e.number)).unwrap().row;
+            s.1.add(&s.0.erase(&row, &s.1.voices(&row), &TestRule).unwrap());
+        }
+        s.1.add(&s.0.tidy(segment, s.1.covers.0).unwrap().unwrap());
+        assert!(s.0.tidy(segment, s.1.covers.0).unwrap().is_none(), "{time}: it is as small as it can be");
+        let image = files.image();
+        let heads = |f: &[u8]| f.chunks(8).filter(|b| b.starts_with(&[0xce, 8, 0, 0, 40, 0, 0, 0])).count();
+        let of = |n: u32| {
+            image.iter().filter(|f| f.0.starts_with(&format!("log-{n:08}"))).map(|f| heads(f.1)).sum::<usize>()
+        };
+        // zeros, what the erasure wrote over in them, and zeros: a head for each, and they neither grow nor vanish
+        assert_eq!(of(1), 3, "{time}");
+        assert_eq!(of(2), usize::from(time > 0) * hurt, "{time}");
         drop(s);
         let (now, damage) = open(&files, SETTINGS, Model::default()).unwrap();
         assert!(damage.iter().any(|d| d.file.starts_with("log-00000001") && d.at == 1024), "{time}: {damage:?}");
+        assert_eq!(damage.iter().filter(|d| d.file.starts_with("log-00000002")).count(), hurt, "{time}: {damage:?}");
         s = now;
     }
 }
@@ -455,44 +470,139 @@ fn a_cut_while_it_is_written_over() {
     assert!(torn > 5, "{torn}");
 }
 
-/// The end of an erasure's commit is damaged, and the segment it wrote to was tidied after that. The erasure was done
-/// before anything came after it, and its places are those of the old file: nobody may write there once more.
+/// A log whose first segment was tidied after an erasure in the second one had written to it, by its old places. The
+/// files, the index, where the erasure is, and whether a live record begins now where that old place ended. `first` is how long the first text is, on which all depends.
+fn erased_and_tidied(first: usize, put_behind: bool) -> (Image, Model, Position, bool) {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let put = |log: &mut ceg_store::log::Log<Mem>, m: &mut Model, i: u8, len: usize| {
+        let mut b = text(i);
+        b.resize(len, 0);
+        m.add(&log.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b }], &TestRule).unwrap());
+    };
+    let mut i = 0;
+    while m.covers.0.segment == 1 {
+        put(&mut log, &mut m, i, if i == 0 { first } else { 260 });
+        i += 1;
+    }
+    m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+    let (was, erasure) = (m.rows[&4].at, m.covers.0);
+    m.add(&log.erase(&[3; 32], &[was], &TestRule).unwrap());
+    assert!(was.segment == 1 && erasure.segment == 2);
+    m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+    while put_behind && m.covers.0.segment == 2 {
+        put(&mut log, &mut m, 77, 260);
+    }
+    let live = |e: &&ceg_store::types::Entry| e.at.segment == 1 && !m.erased.contains(&e.number);
+    let begins = m.rows.values().filter(live).any(|e| e.at.offset == was.offset + was.len);
+    drop(log);
+    (files.image(), m, erasure, begins)
+}
+
+/// Each row of the first segment that nobody erased is whole.
+fn first_segment_is_whole(files: &Mem, m: &Model, what: &str) {
+    let ((log, now), damage) = open(files, SETTINGS, Model::default()).unwrap();
+    assert!(!damage.is_empty(), "{what}");
+    for e in m.rows.values().filter(|e| e.at.segment == 1 && !m.erased.contains(&e.number)) {
+        let read = log.statement(now.rows[&e.number].at, &e.statement);
+        assert!(read.as_ref().is_ok_and(|s| s.bytes.is_some()), "{what}: number {}: {read:?}", e.number);
+    }
+}
+
+/// The length of an erasure's record of one place, without the end of its commit.
+fn erasure_len(image: &Image, at: Position) -> usize {
+    let f = &image["log-00000002"][at.offset as usize + 4..];
+    u32::from_le_bytes(f[..4].try_into().unwrap()) as usize
+}
+
+/// The end of an erasure's commit is damaged, and the segment it wrote to was tidied after that. Something came after the
+/// erasure, so it was done: nothing is written to that segment at all.
 #[test]
-fn an_old_erasure_is_not_done_again_in_a_tidied_segment() {
+fn an_old_erasure_is_not_done_again() {
     let mut between = 0;
     for first in (400..1100).step_by(8) {
-        let files = Mem::default();
-        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
-        for i in 0..14u8 {
-            let mut b = text(i);
-            b.resize(if i == 0 { first } else { 260 }, 0);
-            let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
-            m.add(&log.put(&[put], &TestRule).unwrap());
-        }
-        m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
-        let (at, was) = (m.covers.0, m.rows[&4].at);
-        m.add(&log.erase(&[3; 32], &[was], &TestRule).unwrap());
-        let end = m.covers.0;
-        assert!(was.segment == 1 && at.segment == end.segment);
-        let put = Put { statement: [77; 32], row: [77; 32], first_held: 1, bytes: &text(77) };
-        while m.covers.0.segment == 1 {
-            m.add(&log.put(&[put], &TestRule).unwrap());
-        }
-        m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
-        let live: Vec<_> = m.rows.values().filter(|e| !m.erased.contains(&e.number)).cloned().collect();
-        between += usize::from(live.iter().any(|e| e.at.segment == 1 && e.at.offset == was.offset + was.len));
-        drop(log);
-        let mut image = files.image();
-        let name = if at.segment == 1 { "log-00000001-b".into() } else { format!("log-{:08}", at.segment) };
-        let f = image.get_mut(&name).unwrap();
-        // the last record before the next commit: 56 bytes
-        f[end.offset as usize - 50] ^= 1;
-        let ((log, now), damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
-        assert!(!damage.is_empty());
-        for e in &live {
-            let read = log.statement(now.rows[&e.number].at, &e.statement);
-            assert!(read.as_ref().is_ok_and(|s| s.bytes.is_some()), "{first}: number {}: {read:?}", e.number);
-        }
+        let (mut image, m, erasure, begins) = erased_and_tidied(first, false);
+        between += usize::from(begins);
+        let end = erasure.offset as usize + erasure_len(&image, erasure);
+        image.get_mut("log-00000002").unwrap()[end + 5] ^= 1;
+        let files = Mem::from(image);
+        first_segment_is_whole(&files, &m, &format!("{first}"));
+        let wrote = |op: &Op| matches!(op, Op::Write(name, ..) if name.starts_with("log-00000001"));
+        assert!(!files.trace().iter().any(wrote), "{first}");
     }
     assert!(between > 0, "no old place ends where a record begins now");
+}
+
+/// The same, and all that came after the erasure cannot be read, also not that there was a tidying. So nothing says that
+/// it was done, and it is done once more; but not where a sound record lies now.
+#[test]
+fn an_erasure_done_again_spares_what_is_sound() {
+    let (mut between, mut again) = (0, 0);
+    for first in (400..1100).step_by(8) {
+        let (mut image, m, erasure, begins) = erased_and_tidied(first, true);
+        assert_eq!(m.covers.0.segment, 3);
+        between += usize::from(begins);
+        let end = erasure.offset as usize + erasure_len(&image, erasure);
+        image.get_mut("log-00000002").unwrap()[end..].fill(0xff);
+        // begun, and nothing in it
+        image.get_mut("log-00000003").unwrap().truncate(1024);
+        let files = Mem::from(image);
+        first_segment_is_whole(&files, &m, &format!("{first}"));
+        again += files.trace().iter().filter(|op| matches!(op, Op::Write(n, ..) if n == "log-00000001-b")).count();
+    }
+    println!("{between} where a record begins, {again} writes");
+    assert!(between > 0, "no old place ends where a record begins now");
+}
+
+/// Whoever only looks is told what a walk tells, and writes nothing.
+#[test]
+fn looking_through_writes_nothing() {
+    let (files, m) = full();
+    let mut image = files.image();
+    for n in [2, 6] {
+        let at = m.rows[&n].at;
+        image.get_mut(&file(at)).unwrap()[at.offset as usize + 60] ^= 1;
+    }
+    let f = image.get_mut("own-00000001").unwrap();
+    f[1024 + 60] ^= 1;
+    let files = Mem::from(image);
+    let (log, _) = ceg_store::log::Log::open(Arc::new(files.clone()), SETTINGS, Default::default()).unwrap();
+    let (before, ops) = (files.image(), files.ops());
+    let (mut looked, mut walked) = (Model::default(), Model::default());
+    let mut told = vec![];
+    for (mend, m) in [(false, &mut looked), (true, &mut walked)] {
+        let mut tell = |c: ceg_store::index::Commit| {
+            m.add(&c);
+            Ok(())
+        };
+        told.push(match mend {
+            false => log.look_through(Default::default(), &TestRule, &mut tell).unwrap(),
+            true => {
+                assert!(files.ops() == ops && files.image() == before, "it wrote something");
+                log.walk(Default::default(), &TestRule, &mut tell).unwrap()
+            }
+        });
+    }
+    same(&looked, &walked);
+    assert!(told[0] == told[1] && !told[0].is_empty(), "{told:?}");
+    assert!(files.image() != before, "the walk does");
+}
+
+/// In a tidied segment a record became zeros, and its row is erased. There is no text, so nothing is written there, and
+/// that something is damaged stays to be seen.
+#[test]
+fn an_erasure_leaves_zeros_as_they_are() {
+    let (files, m) = full();
+    let mut s = open(&files, SETTINGS, m).unwrap().0;
+    s.1.add(&s.0.erase(&[0; 32], &s.1.voices(&[0; 32]), &TestRule).unwrap());
+    s.1.add(&s.0.tidy(1, s.1.covers.0).unwrap().unwrap());
+    let (at, m) = (s.1.rows[&3].at, s.1.clone());
+    drop(s.0);
+    let mut image = files.image();
+    image.get_mut("log-00000001-b").unwrap()[at.offset as usize..][..at.len as usize].fill(0);
+    let files = Mem::from(image.clone());
+    let mut s = open(&files, SETTINGS, m).unwrap().0;
+    s.1.add(&s.0.erase(&[2; 32], &[at], &TestRule).unwrap());
+    assert!(files.image()["log-00000001-b"] == image["log-00000001-b"]);
+    assert!(matches!(s.0.tidy(1, s.1.covers.0), Err(Error::Damaged { .. })));
 }

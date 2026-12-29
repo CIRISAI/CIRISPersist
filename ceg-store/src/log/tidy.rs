@@ -639,7 +639,9 @@ impl<F: Files> Log<F> {
     /// The commit says what moved. `None`: there is nothing to gain.
     ///
     /// This is [`Log::begin_tidy`], all steps and [`Log::finish_tidy`] in one call, for whoever has the log for
-    /// himself. A segment with damage in it is left as it is (`Error::Damaged`).
+    /// himself. A segment with damage in it is left as it is (`Error::Damaged`): stop, and tell an operator. That holds for
+    /// zeros too, which the log did not write. Once an index was made from the log and told of the damage, [`Log::walk`]
+    /// has written over it, and the segment can be tidied; it goes on saying that something is missing there.
     pub fn tidy(&mut self, segment: u32, safe: Position) -> Result<Option<Commit>> {
         let mut t = self.begin_tidy(segment, safe)?;
         let done = loop {
@@ -816,7 +818,8 @@ impl<F: Files> Log<F> {
     /// Each step writes a segment's facts again also if all are needed, so ask [`Log::usage_facts`] first,
     /// and go on until enough is gained.
     ///
-    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. With
+    /// A damaged record stops this with `Error::Damaged`, for it may have been a fact that is needed. That means stop, and
+    /// tell an operator: no program goes on with `give_up_damaged` by itself. With
     /// `give_up_damaged` it is deleted with its segment.
     ///
     /// A segment that is gone is damage too. With `give_up_damaged` it is given up like the rest, and from then on the
