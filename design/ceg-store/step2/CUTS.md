@@ -248,6 +248,36 @@ same tests find the row. 7 and 8 are read there. Nothing was changed. Two commen
 9. Asked twice it signs once, for the row is held after the first time. A cut in it leaves what the next run finds.
 10. *What it costs*: a read of the recipient's grants for each wrap, at each start. An old store may sign many rows at its first run, true ones that are late; a bound for each run would spread them.
 
+### The functions with writes of their own, and the sweeps
+
+In the same file, on both stores again: 6,036 disks, 74 states between. A sweep is asked on a store that holds the withdrawal, or the device on the list, and where nothing that follows has been done.
+
+| door | writes | states between | ended by the door again | for good |
+|---|---|---|---|---|
+| `begin_blob` and its receiver: a whole file | 2 | 1, and 2 with records lost | all | |
+| the same: a chunk that the file has at two places | 2 | 1, and 2 with records lost | all | |
+| `put_disclosures`: a room's words | 2 | 1, and 2 with records lost | all | |
+| the same: a person's own words, sealed | 4 | 3, and 4 with records lost | | all, see 9 |
+| `submit_owner_binding`: the owner's voice, then the node's | 2 | 1 | 1 | |
+| `cut_withdrawn_file_blob` | 1 | 0 | | |
+| `cut_withdrawn_file_chunks` | 4 | 3 | not by itself, see below | |
+| `withdrawal_sweep`: a file, a file in chunks, words | 9 | 8 | not by itself, see below | |
+| `set_local_device_keys` on the same | 9 | 8 | 8 | |
+| `regrant_content`, `regrant_content_to`, `rekey_self_occurrence_add`: two notes | 4 | 3 | | 3 each, as 5 |
+
+**`begin_blob` comes to the same ends on SQLite** (`tests/halves_on_sqlite.rs`, run, with a trigger). A whole file whose bytes are kept and not the note under which row they came: a start changes nothing; asked again the
+door says "here" at the beginning, and notes it. A chunk kept at its first place and not at the second: asked again the door takes the bytes once more, and then has it at both. The part "erase" also cut
+these on SQLite; its result is not in a file that I found, so I ran them myself.
+
+**After a start a node does not know which keys are its device's until its host says so**, and until then a withdrawal waits: `withdrawal_sweep` and `cut_withdrawn_file_chunks` cut nothing and say so. The host
+says its keys at each start, and that runs the sweep. So a cut in these two is ended by the start of the host, from every state: no bytes are left (run).
+
+**9. Sealed words whose key was never kept.** A person's own words are sealed under a key that is drawn, then stored, and the key is written down last. After a cut before that nobody can open what lies there. Asked again
+the door draws a new key and stores the words again, and they are read (run, from every state). The first ones stay. **A withdrawal of the row leaves them too** (run on SQLite, where all of this is the
+same). What stays is sealed and its key is nowhere, so it tells nobody anything; it takes room for good. For the owner: the seal before the bytes, or in one write with them.
+
+Planted, each caught: words that are sealed again get no seal; the note of a row is made only by who puts the bytes; the first delete after a start does nothing; the first wrap after a start is not written.
+
 ### The open that finds the loss
 
 A bit is wrong in the log of the device's own facts, and the index is gone. 27 places for the bit; at 4 of them a key is lost, at the others the key can still be read, or the damage is at the
@@ -260,21 +290,31 @@ door that stops at the header.
 ### Doors that were not cut
 
 By the compiler's list of calls **80 functions of `Engine` reach more than one writing function**. The list says too much: most reads are in it because they can reach the door of statements by
-some way. The cases above are 24 and 13, but these are cases and not functions: several ask the same function. **24 of the 80 functions were cut**, start included. The other 56, sorted by reading:
+some way. The cases above are 24, 13 and 12, but these are cases and not functions: several ask the same function. **34 of the 80 functions were cut**, start included. The other 46, sorted by reading:
 
 | | the functions | what a cut can leave |
 |---|---|---|
 | the start by another name (5) | `with_hardware_signer`, `with_hardware_signer_hybrid`, `with_signer_arcs`, `with_signer_on_host`, `with_signer_test_genesis` | as `with_signer`, which was cut |
 | one statement through the door that was cut (10) | `apply_replicated_statement`, `.._at_feed`, `.._from`, `submit_voice`, `voice_held_row`, `accept_root`, `state_capacity_score`, `state_community_founding`, `sign_manifest_receipt`, `owner_agent_record_withdraw` | as `put_edition2_statement`. Those that sign by themselves sign anew when they are asked again, but `sign_manifest_receipt` looks first |
 | a door like one that was cut (7) | `put_build_manifest_bytes` (a file list), `receive_and_persist_with`, `withdraw_canonical_role`, `supersede_canonical`, `agent_graph_put_edge`, `agent_record_put`, `agent_record_forget` | the same writes in the same order |
-| run as a sweep on the states of others, never cut themselves (3) | `withdrawal_sweep`, `set_local_device_keys`, `regrant_content` | each goes over a list and does one whole thing after the other |
-| **writes of their own that no test cut (7)** | `submit_owner_binding` (the owner's voice, then this node's own), `begin_blob`, `put_disclosures`, `cut_withdrawn_file_blob`, `cut_withdrawn_file_chunks`, `regrant_content_to`, `rekey_self_occurrence_add` | **these are what is left to cut** |
-| reads that write something on the way (23) | the 12 `mls_..` and `row_payload_opened` (the content key, a note under which row bytes came), `agent_record_read`, `owner_agent_record_read`, `owner_agent_records`, `disclosures_wanted_since`, `fetch_disclosures`, `statement_for_peer`, `.._by_statement`, `may_sign_by_itself`, `own_copies_waiting`, `removal_asked_of` | by reading, the next read makes it again; not run |
-| reads (1) | `accord_history` | |
+| reads (24) | the next table | |
+
+**The reads that write.** Each way from the read to the write was followed in the source (read, not run). All of them also note proofs of voices, which can be lost.
+
+| the read | what it writes on the way |
+|---|---|
+| the 12 `mls_..` reads, `row_payload_opened`, `disclosures_wanted_since` | the content key, if there is none yet; under which row old bytes came, if nobody noted it (`own_content`) |
+| `agent_record_read`, `owner_agent_record_read`, `owner_agent_records` | the content key and the key pair, if there are none yet; the key of a record that it opened, for the next time |
+| `fetch_disclosures`, `statement_for_peer`, `statement_for_peer_by_statement` | as the first line; a grant whose row came before its seal, and the mark on an old one; **and all that follows an admission, for statements that waited in memory for a proof**: words and files stored or cut, grants signed |
+| **`accord_history`** | **the halt's latch**, where a halt is held and was never applied: its time counts from this read |
+| `may_sign_by_itself`, `own_copies_waiting`, `removal_asked_of` | nothing. The compiler's list has them for an argument that these calls do not give |
+
+Each of the first two lines is one write that the next read makes again. In the third a cut leaves what a cut in `put_edition2_statement` leaves; what still waited in memory is lost by any start, as the source says, and the
+sweeps are there for it.
 
 ## Not tested here
 
-- The other functions of the 80: the table above. The seven in bold first.
+- The other functions of the 80: the tables above. The reads that write are the ones where a cut is least expected, and none of them was cut.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.
