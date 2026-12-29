@@ -160,6 +160,17 @@ pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.
     /// A fresh index covers `Position::default()`.
     fn covers(&self) -> (Position, Position, u64);
+    /// Which log it was made from: what [`Index::tie`] was last told, 0 if nothing or after a `reset`. An index of another
+    /// log says nothing about this one, not even which facts were lost, though its position may fit.
+    fn tied_to(&self) -> u64;
+    /// Say which log it is made from, by the salt of its checksums, before anything of that log is added. Safe after the
+    /// next `flush` as `add` is, and never later than what is added after it.
+    fn tie(&mut self, log: u64) -> Result<()>;
+    /// Why the file that was there was not used when this index was opened, and a new one was begun. `None`: it was used,
+    /// or there was none. A panic of the engine is `Error::Invalid`.
+    fn thrown_away(&self) -> Option<&Error> {
+        None
+    }
     /// Apply one commit: seen at once by the reads below, and safe after the next `flush`.
     /// After a power cut the index is at some earlier commit, whole.
     fn add(&mut self, commit: &Commit) -> Result<()>;
@@ -210,8 +221,35 @@ pub trait Index: Send {
     /// made again from the log has no `Line::ByRow` for a statement that was erased.
     #[cfg(feature = "check")]
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
+    /// While `leave` is true the index changes nothing in its file: not to make room in its cache, and not when it
+    /// finds the file damaged. It answers as ever, and stops at the damage as ever; the file is then emptied by whoever
+    /// opens it next and reads the damage. A `flush` or a `reset` meanwhile is `Error::Invalid`. Whoever sets it keeps every
+    /// change out.
+    ///
+    /// After `leave_file(false)` the index is as if it had never been set: what could not be written meanwhile was kept in
+    /// memory, and the next `flush` makes all of it safe. That is so while the index answers. After an error, or a
+    /// panic of the engine, leave it set until the index is closed, for closing it writes too.
+    #[cfg(feature = "check")]
+    fn leave_file(&self, leave: bool) {
+        let _ = leave;
+    }
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.
     fn facts(&self, space: Space, from: &[u8], f: &mut dyn FnMut(&[u8], crate::types::At) -> Walk) -> Result<()>;
+    /// Table 8 again: every fact of every space, in order of space and key. It reads all of the table. It says nothing
+    /// of what the log has behind [`Index::covers`], and a fact that was deleted is not in it.
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], crate::types::At) -> Walk) -> Result<()> {
+        let mut walk = Walk::On;
+        for space in 0..=Space::MAX {
+            self.facts(space, &[], &mut |key, at| {
+                walk = f(space, key, at);
+                walk
+            })?;
+            if walk == Walk::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
 }

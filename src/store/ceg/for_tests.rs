@@ -418,19 +418,6 @@ impl ForTests<'_> {
         self.0.absence().sure()
     }
 
-    /// The facts that were lost are these and no others, each by the name of its space and its key.
-    ///
-    /// # Errors
-    /// No such space.
-    pub fn name_the_lost(&self, names: &[(&str, Vec<u8>)]) -> Result<(), Error> {
-        let names = names
-            .iter()
-            .map(|(name, key)| Ok((space(name)?, key.clone())));
-        let names = names.collect::<Result<BTreeSet<_>, Error>>()?;
-        self.0.absence().name_the_lost(names);
-        Ok(())
-    }
-
     /// How many answers of this read may have been wrong since the open.
     pub fn may_have_lacked(&self, read: &str) -> u64 {
         self.0.absence().given(read)
@@ -490,6 +477,16 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
     }
     std::fs::remove_file(folder.join("index"))?;
     Ok(places)
+}
+
+/// From now on, and also in later opens, the disk gives an error for every fact of this kind in the store in `folder`, until the same is
+/// said with `false`. Nothing is damaged by it.
+///
+/// # Panics
+/// No such space.
+pub fn disk_gives_an_error(folder: &Path, space_name: &str, now: bool) {
+    let space = space(space_name).expect("a space");
+    super::watched::cannot_read(folder, space, now);
 }
 
 /// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.

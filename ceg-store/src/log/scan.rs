@@ -1,5 +1,5 @@
 //! Reading a segment from one end to the other, whatever is in it.
-use super::record::{self, Body, Head, Seal, What, ALIGN, FIXED};
+use super::record::{self, Body, Head, Mark, Seal, What, ALIGN, FIXED};
 use crate::{files::File, types::Number, Result};
 
 const CHUNK: u64 = 1 << 20;
@@ -40,8 +40,19 @@ impl<F: File> Window<'_, F> {
 pub(super) enum Item {
     /// A record whose head is sound.
     Record(Head, Body),
-    /// Bytes that are no record; `zero`: there is nothing but zeros in them.
-    Garbage { from: u32, to: u32, zero: bool },
+    /// Bytes that are no record.
+    Garbage { from: u32, to: u32, hole: Hole },
+}
+
+/// What is in bytes that are no record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hole {
+    /// Something that nobody can read.
+    Text,
+    /// Zeros, and nothing says that the log wrote them.
+    Zeros,
+    /// The log wrote over it ([`What::Blank`]), and it was told of or was to go.
+    Blank,
 }
 
 /// Walks the records of a segment. What is damaged is stepped over, never trusted.
@@ -86,6 +97,11 @@ impl<'a, F: File> Scanner<'a, F> {
         }
         if let Some((h, body)) = found {
             self.at = at + h.at.len;
+            if h.what == What::Blank {
+                // a cut can leave its head alone, before what it was to write over
+                let hole = if body == Body::Damaged { Hole::Text } else { Hole::Blank };
+                return Ok(Some(Item::Garbage { from: at, to: self.at, hole }));
+            }
             if matches!(body, Body::Erased(_)) {
                 let area = self.win.get(u64::from(at) + u64::from(h.head_len), h.area())?;
                 self.left.extend(area.and_then(|area| h.left(area)));
@@ -99,7 +115,7 @@ impl<'a, F: File> Scanner<'a, F> {
             to += n as u32;
         }
         self.at = to;
-        Ok(Some(Item::Garbage { from: at, to, zero }))
+        Ok(Some(Item::Garbage { from: at, to, hole: if zero { Hole::Zeros } else { Hole::Text } }))
     }
 }
 
@@ -108,6 +124,9 @@ impl<'a, F: File> Scanner<'a, F> {
 pub(super) struct Tail {
     /// The first byte after the last whole commit (or where the reading began).
     pub end: u32,
+    /// Up to where a record says that something was confirmed before it: the end of a commit names where that begins, and
+    /// a fact names the place of its older value.
+    pub sure: u32,
     /// Where that commit begins, if there is one.
     pub last: Option<u32>,
     /// The next statement's number, by what counts: what is before `end`, sound commit or not. 0 if nothing says.
@@ -123,7 +142,7 @@ pub(super) struct Tail {
 pub(super) const SHORTEST: u64 = 120;
 
 /// Find the last whole commit from `from` on. Nothing before `floor` is ever given up: the index has seen
-/// it confirmed.
+/// it confirmed, or the log has noted that it was.
 ///
 /// A commit is only written after the one before it was synced. So whatever is damaged before a whole
 /// commit was confirmed once, and what follows the last whole commit never was.
@@ -145,6 +164,13 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             }
         };
         let end = h.at.offset + h.at.len;
+        t.sure = t.sure.max(match h.what {
+            What::End { start, .. } => start,
+            What::Put { old: Some(old), .. } | What::Delete { old: Some(old), .. } if old.segment == seal.segment => {
+                old.offset.saturating_add(old.len)
+            }
+            _ => 0,
+        });
         if let What::End { start, records, next } = h.what {
             (t.next_of_all, all_dark) = (t.next_of_all.max(next), 0);
             if end <= floor {
@@ -153,7 +179,8 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             let count = since.iter().filter(|o| **o >= start).count();
             if start >= trouble && count == records as usize {
                 (t.next, dark) = (t.next.max(next), 0);
-                if end > t.end {
+                // at `floor` ends the last one of which it is known that it was confirmed: it can still need finishing
+                if end >= t.end {
                     (t.end, t.last) = (end, Some(start));
                 }
             }
@@ -168,7 +195,8 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             }
         }
         since.push(h.at.offset);
-        if body == Body::Damaged {
+        // a mark is written only after its record was confirmed, so a damaged one is no sign of a torn commit
+        if body == Body::Damaged && h.mark != Mark::Unsound {
             trouble = end;
         }
     }

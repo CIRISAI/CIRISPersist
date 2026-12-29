@@ -11,7 +11,7 @@ use ceg_store::{
         harness::{Change, Found, Ledger, Seen, Subject, FALSE_DAMAGE, NOT_AGAIN},
         Disk, Rng, SimFiles,
     },
-    store::{Opening, Settings, Store, Text},
+    store::{Opening, Settings, Store, Text, Unrecorded},
     types::{Held, Id, Key, Number, Put, Reading, Rule, Space},
     Error, Result,
 };
@@ -167,7 +167,11 @@ pub fn settings() -> Settings {
 }
 
 pub fn open_as(files: &SimFiles, version: u64, settings: Settings) -> Result<(Sim, Opening)> {
-    Store::open(Arc::new(files.clone()), || engine(files), ByBytes(version), settings)
+    #[cfg(feature = "redb")]
+    let index = || settings.open_index(files.clone());
+    #[cfg(not(feature = "redb"))]
+    let index = || engine(files);
+    Store::open(Arc::new(files.clone()), index, ByBytes(version), settings)
 }
 
 pub fn open(files: &SimFiles) -> Result<(Sim, Opening)> {
@@ -292,6 +296,17 @@ pub fn set_some_proofs<F: Files, I: ceg_store::index::Index>(
 /// Proofs may be lost, all or none of a commit. Those that are there are the ones that were given to that very
 /// statement, no erased one has one, and the list by rules says the same. How many there are.
 pub fn proofs_are_right<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<usize> {
+    loop {
+        // an index that is made again in the middle of this has no proofs from then on
+        let before = store.index_news().len();
+        let found = all_proofs_are_right(store);
+        if store.index_news().len() == before {
+            return found;
+        }
+    }
+}
+
+fn all_proofs_are_right<F: Files, I: ceg_store::index::Index>(store: &Store<F, I, ByBytes>) -> Result<usize> {
     let mut by_rules = [vec![], vec![]];
     // of each number that has a proof: its commit, and who was in that
     let mut there: BTreeMap<Number, (u64, Vec<Number>)> = BTreeMap::new();
@@ -744,6 +759,7 @@ impl Subject for Work {
 
     fn open(&self, files: &SimFiles) -> Result<Sim> {
         let (store, opening) = open_as(files, 1, self.settings)?;
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match self.strict && (!opening.damage.is_empty() || opening.facts_lost) {
             true => Err(Error::Invalid(FALSE_DAMAGE)),
             false => Ok(store),
@@ -777,6 +793,35 @@ fn every_so_often(disk: &Disk) -> bool {
     *ALL || disk.0.values().map(|b| b.len() as u64 / 8).sum::<u64>().is_multiple_of(16)
 }
 
+/// The files of large pieces that no fact names are told of, and nothing else is, if facts are lost. If none are, the open
+/// says that there is no such file, and does not look.
+pub fn unrecorded_is_right<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+    opening: &Opening,
+) -> Result<()> {
+    let hash = |name: &str| -> Option<Id> {
+        let hex = name.strip_prefix("bytes/")?.rsplit('/').next()?;
+        let byte = |i: usize| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok();
+        (0..32).map(byte).collect::<Option<Vec<u8>>>()?.try_into().ok()
+    };
+    let there: BTreeMap<Id, u64> =
+        disk.0.iter().filter_map(|(n, b)| Some((hash(n)?, b.len() as u64))).filter(|f| f.1 > 0).collect();
+    let known = store.pieces(&[0; 32], usize::MAX)?;
+    let right = match (&opening.unrecorded, opening.facts_lost) {
+        (Unrecorded::Nothing, false) => true,
+        (Unrecorded::Files(files), true) => {
+            let told: BTreeMap<Id, u64> = files.iter().filter(|f| f.1 > 0).copied().collect();
+            told == there.into_iter().filter(|f| !known.contains(&f.0)).collect()
+        }
+        _ => false,
+    };
+    match right {
+        true => Ok(()),
+        false => Err(Error::Invalid("files that no fact names are not told of as they are")),
+    }
+}
+
 pub fn without_index(mut disk: Disk) -> SimFiles {
     disk.0.remove("index");
     SimFiles::from_disk(disk, false)
@@ -801,6 +846,7 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         if opening.cut > 0 {
             return Err(Error::Invalid("a second open cuts something off"));
         }
+        unrecorded_is_right(&store, &files.disk(), &opening)?;
         match (content(&store)?, lists(&store)?) == shown {
             true => Ok(opening.damage),
             false => Err(Error::Invalid("a second open finds other things")),
@@ -856,8 +902,12 @@ fn erase_some<'a, F: Files, I: ceg_store::index::Index>(
 fn text_left(disk: &Disk, gone: &[&[u8]]) -> bool {
     // sixteen random bytes are in no other text
     let pieces: std::collections::HashSet<&[u8]> = gone.iter().flat_map(|t| t.rchunks_exact(16).take(8)).collect();
+    // most of a file needs no look into them: how each begins
+    let two = |w: &[u8]| usize::from(w[0]) << 8 | usize::from(w[1]);
+    let mut begins = vec![false; 1 << 16];
+    pieces.iter().for_each(|p| begins[two(p)] = true);
     let mut logs = disk.0.iter().filter(|f| f.0.starts_with("log-"));
-    logs.any(|(_, b)| b.windows(16).any(|w| pieces.contains(w)))
+    logs.any(|(_, b)| b.windows(16).any(|w| begins[two(w)] && pieces.contains(w)))
 }
 
 /// Everything a store on this disk has, and whether its index is right. Then it must take one of each change: a put, a
@@ -871,7 +921,21 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
 ) -> Result<Seen> {
     let found = content(&store)?;
     // every entry of every table by the rule; and what a store made from this disk without its index says
+    // and it only reads, but for the pages of a small cache that the index writes: what is asked after it is asked of
+    // the disk that the open has left
+    let but_the_index = |mut disk: Disk| {
+        disk.0.remove("index");
+        disk
+    };
+    let before = but_the_index(files.disk());
     let checked = store.check()?;
+    if but_the_index(files.disk()) != before {
+        return Err(Error::Invalid("Store::check has written to a file"));
+    }
+    // the index gave an error and the store has stopped: that error is why the next call fails
+    if let Some(Error::Damaged { file, at }) = &checked.answer.broke_off {
+        return Err(Error::Damaged { file: file.clone(), at: *at });
+    }
     let index_right = checked.found_nothing() && index_is_right(&store, files.disk(), settings)?;
     proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
@@ -908,4 +972,138 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
         there &= store.row(row)?.iter().all(|v| v.text == Text::Erased);
     }
     Ok(Seen { found, index_right, takes_a_new_row: there })
+}
+
+/// A record that this file finds in the bytes of a segment by itself, by what is written at the top of `src/log/mod.rs`
+/// and with none of the store's code: a second reader.
+pub struct Raw {
+    pub kind: u8,
+    pub from: usize,
+    pub to: usize,
+    pub fields: Vec<u8>,
+    /// The body, if it is whole and was not overwritten.
+    pub body: Option<Vec<u8>>,
+}
+
+/// Every record with a sound head in this file, a segment of a log of [`settings`], whatever lies between them.
+pub fn raw_records(name: &str, file: &[u8]) -> Vec<Raw> {
+    let segment: u32 = name[4..12].parse().unwrap();
+    // the facts have the salt with its halves changed
+    let salt = if name.starts_with("own-") { 7u64 << 32 } else { 7 };
+    let word = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?) as usize);
+    let sound = |at: usize| -> Option<Raw> {
+        let (len, head, body, crc, own) =
+            (word(at + 4)?, word(at + 8)?, word(at + 12)?, word(at + 16)?, word(at + 20)?);
+        let whole = file.get(at..at.checked_add(len)?)?;
+        let head = whole.get(..head).filter(|h| h.len() >= 40 && h[0] == 0xCE)?;
+        let mut c = crc32fast::Hasher::new();
+        let place = [&salt.to_le_bytes()[..], &segment.to_le_bytes(), &(at as u32).to_le_bytes()];
+        place.into_iter().chain([&head[..20], &head[40..]]).for_each(|b| c.update(b));
+        if c.finalize() as usize != own {
+            return None;
+        }
+        let live = head[24..40].iter().all(|b| *b == 0);
+        let body = whole.get(head.len()..head.len() + body).filter(|b| live && crc32fast::hash(b) as usize == crc);
+        Some(Raw { kind: head[1], from: at, to: at + len, fields: head[40..].to_vec(), body: body.map(<[u8]>::to_vec) })
+    };
+    let (mut all, mut at) = (vec![], 1024);
+    while at < file.len() {
+        match sound(at) {
+            Some(r) => {
+                at = r.to;
+                all.push(r);
+            }
+            None => at += 8,
+        }
+    }
+    all
+}
+
+/// What is wholly on the disk that an open found is shown, or was erased: each statement whose record is whole, in a segment
+/// with one file that was not set aside. And what the open cut off had no whole commit in it. How many statements were asked for.
+pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    before: &Disk,
+    after: &Disk,
+) -> std::result::Result<u64, String> {
+    let number = |n: &str| n.strip_prefix("log-").and_then(|n| n.trim_end_matches("-b").parse::<u32>().ok());
+    // the files of a lost log are before the number that this note says
+    let begins =
+        after.0.get("log-first").and_then(|b| b.get(12..16)).map_or(1, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    // nobody has said here that a lost log may be begun anew, so no open may leave files out by itself
+    if begins > 1 && before.0.get("log-first") != after.0.get("log-first") {
+        return Err(format!("the open takes the log before segment {begins} for lost, and nobody allowed it"));
+    }
+    let of_the_log = |n: &String| number(n).filter(|n| *n >= begins);
+    let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, of_the_log(n)?, raw_records(n, b)))).collect();
+    // an erasure, wherever it is, may have reached any statement of its row
+    let (mut rows, mut numbers) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for r in logs.iter().flat_map(|l| &l.2) {
+        match r.kind {
+            4 => _ = rows.insert(r.fields[..32].to_vec()),
+            5 => _ = numbers.insert(r.fields[..8].to_vec()),
+            _ => {}
+        }
+    }
+    let mut asked = 0;
+    for (name, n, records) in logs.iter().filter(|l| logs.iter().filter(|o| o.1 == l.1).count() == 1) {
+        let kept = after.0.get(*name).map_or(0, |b| b.len());
+        for (i, r) in records.iter().enumerate() {
+            // the end of a commit, which says where it begins and how many records it has
+            if r.kind == 7 && r.to > kept {
+                let part = |at: usize| u32::from_le_bytes(r.fields[at..at + 4].try_into().unwrap()) as usize;
+                let (start, many) = (part(0), part(4));
+                let of_it = &records[i.saturating_sub(many)..i];
+                let ends =
+                    of_it.windows(2).all(|w| w[0].to == w[1].from) && of_it.last().is_some_and(|l| l.to == r.from);
+                if of_it.len() == many && ends && of_it[0].from == start && of_it.iter().all(|r| r.body.is_some()) {
+                    return Err(format!("a whole commit at {start} of {name} was cut off, at {kept}"));
+                }
+            }
+            let (1, Some(body)) = (r.kind, &r.body) else { continue };
+            if r.to > kept || rows.contains(&r.fields[48..80]) || numbers.contains(&r.fields[..8]) {
+                continue;
+            }
+            asked += 1;
+            let id: Id = r.fields[16..48].try_into().unwrap();
+            let of_row = store.row(&r.fields[48..80].try_into().unwrap()).map_err(|e| e.to_string())?;
+            if !of_row.iter().any(|v| matches!(&v.text, Text::Whole(b) if b == body)) {
+                let is = store.statement(&id).map(|v| v.map(|v| matches!(v.text, Text::Erased)));
+                return Err(format!(
+                    "the statement at {} of {name} (segment {n}) is whole and not shown: {is:?}",
+                    r.from
+                ));
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// No fact is served with a value that is not its last: `disk` is as the open has left it. What came last for a key is
+/// the last record of it with a sound head, also if its value was overwritten or is damaged, for then something newer was
+/// written. How many facts were asked for.
+pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    disk: &Disk,
+) -> std::result::Result<u64, String> {
+    let mut last = BTreeMap::new();
+    // the names of the files are in the order of the log
+    for (name, bytes) in disk.0.iter().filter(|f| f.0.starts_with("own-0")) {
+        for r in raw_records(name, bytes).into_iter().filter(|r| matches!(r.kind, 2 | 3)) {
+            let two = |at: usize| u16::from_le_bytes([r.fields[at], r.fields[at + 1]]);
+            let key = r.fields[16..16 + usize::from(two(2))].to_vec();
+            let value = r.body.filter(|_| r.kind == 2);
+            last.insert((two(0), key), (value, format!("{name} at {}", r.from)));
+        }
+    }
+    let mut asked = 0;
+    for ((space, key), (value, place)) in last.iter().filter(|f| SPACES.contains(&f.0 .0)) {
+        asked += 1;
+        if let Ok(Some(is)) = store.fact(*space, key) {
+            if Some(&is) != value.as_ref() {
+                return Err(format!("an older value of a fact is served, its last record is in {place}"));
+            }
+        }
+    }
+    Ok(asked)
 }

@@ -155,6 +155,29 @@ mod on_sqlite {
         SqliteGraphBackend::new(sqlite(e).conn_handle())
     }
 
+    /// SQLite makes a new content master by itself where the old one is gone. **The graph's nodes are found all the same, and what
+    /// is forgotten goes**, for their ids stand in clear there. The new store is another matter
+    /// (`ceg_agent_damage.rs`, `without_the_content_master_the_agent_waits_for_the_host`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_content_master_hides_no_node() {
+        let t = Two::new(SQLITE).await;
+        let two = t.two();
+        put(t.one(), "user/1", json!({"name": "Quagga"})).await;
+        t.meet().await;
+        sql(
+            two,
+            "DELETE FROM federation_content_master; DELETE FROM federation_content_kem_identity",
+        );
+        two.agent_graph_sync(true).await.expect("a sync");
+        assert_eq!(count(two, "federation_content_master"), 1, "a new one");
+        assert_eq!(says(two, "user/1").await, Some(json!({"name": "Quagga"})));
+        assert!(forget(two, "user/1").await);
+        assert_eq!(says(two, "user/1").await, None);
+        assert!(!has(two, "Quagga")
+            .await
+            .contains(&"cirisgraph_nodes".to_owned()));
+    }
+
     /// The hard delete of a node is two statements and no transaction.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_delete_that_stops_in_the_middle_leaves_the_node_without_its_edges() {

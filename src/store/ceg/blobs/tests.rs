@@ -550,67 +550,76 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
 }
 
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_same_answers_as_sqlite() {
-    let runs = (1..=4u64).map(|seed| {
-        tokio::spawn(async move {
-            let folder = tempfile::tempdir().unwrap();
-            let sqlite = SqliteBackend::open_in_memory().await.unwrap();
-            crate::store::Backend::run_migrations(&sqlite)
-                .await
-                .unwrap();
-            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
-            let mut steps = Rng(seed);
-            let mut did = std::collections::BTreeMap::<String, usize>::new();
-            for n in 0..250 {
-                let seed = steps.below(u64::MAX) | 1;
-                let theirs = step(&sqlite, &mut Rng(seed)).await;
-                let ours = step(&ceg, &mut Rng(seed)).await;
-                assert_eq!(ours, theirs, "step {n}");
-                let kind = theirs.split(' ').next().unwrap().to_owned();
-                *did.entry(
-                    kind + if theirs.contains("Err") {
-                        " refused"
-                    } else {
-                        ""
-                    },
-                )
-                .or_default() += 1;
-                if n % 40 == 39 {
-                    drop(ceg);
-                    ceg = CegBackend::open(folder.path()).await.unwrap();
-                }
-                let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
-                for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
-                    assert_eq!(ours, theirs, "after step {n}");
-                }
-                let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
-                let differ = |a: &[String], b: &[String]| -> Vec<String> {
-                    a.iter().filter(|x| !b.contains(x)).cloned().collect()
-                };
-                let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
-                assert!(
-                    more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
-                    "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
-                );
-            }
-            no_text_in_a_key(&ceg).await;
-            did
-        })
-    });
+async fn the_same_answers(seed: u64) {
+    let folder = tempfile::tempdir().unwrap();
+    let sqlite = SqliteBackend::open_in_memory().await.unwrap();
+    crate::store::Backend::run_migrations(&sqlite)
+        .await
+        .unwrap();
+    let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+    let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
-    for run in runs.collect::<Vec<_>>() {
-        for (kind, n) in run.await.unwrap() {
-            *did.entry(kind).or_default() += n;
+    for n in 0..250 {
+        let seed = steps.below(u64::MAX) | 1;
+        let theirs = step(&sqlite, &mut Rng(seed)).await;
+        let ours = step(&ceg, &mut Rng(seed)).await;
+        assert_eq!(ours, theirs, "step {n}");
+        let kind = theirs.split(' ').next().unwrap().to_owned();
+        *did.entry(
+            kind + if theirs.contains("Err") {
+                " refused"
+            } else {
+                ""
+            },
+        )
+        .or_default() += 1;
+        if n % 40 == 39 {
+            drop(ceg);
+            ceg = CegBackend::open(folder.path()).await.unwrap();
         }
+        let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
+        for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
+            assert_eq!(ours, theirs, "after step {n}");
+        }
+        let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
+        let differ = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        let (more, less) = (differ(&ours, &theirs), differ(&theirs, &ours));
+        assert!(
+            more.is_empty() && less.is_empty() && ours.len() == theirs.len(),
+            "after step {n}, only here: {more:?}, only in SQLite: {less:?}"
+        );
     }
+    no_text_in_a_key(&ceg).await;
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
         "stamp", "symbol",
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
+        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
     }
+}
+
+// Four tests and not one: beside other tests, all four together ran out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite() {
+    the_same_answers(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_2() {
+    the_same_answers(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_3() {
+    the_same_answers(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answers_as_sqlite_4() {
+    the_same_answers(4).await;
 }
 
 /// Every key is of one of the lengths that hashes and numbers make, and holds no text of the test.
@@ -839,13 +848,11 @@ async fn damaged_row(folder: &Path, the_key: bool) -> Sha {
 /// and not where it would not.
 #[tokio::test]
 async fn what_records_lost_counts() {
-    const READS: [&str; 6] = [
+    const READS: [&str; 4] = [
         "has_blob",
         "the takedowns of a blob",
         "dag_manifests_of_chunk",
         "stream_positions_of_chunk",
-        "the content master",
-        "the content KEM identity",
     ];
     for lose in [false, true] {
         let folder = tempfile::tempdir().unwrap();
@@ -857,7 +864,7 @@ async fn what_records_lost_counts() {
         let mut chunks = planned_chunks(&mut Rng(5));
         chunks.binding = None;
         let mut before = given();
-        assert_eq!(before, [0; 6], "nobody has asked");
+        assert_eq!(before, [0; 4], "nobody has asked");
         // each call, and the read that is counted by it
         let mut counts = |read: usize, what: &str| {
             let now = given();
@@ -880,13 +887,6 @@ async fn what_records_lost_counts() {
         let places = ceg.stream_positions_of_chunk(&none).await.unwrap();
         assert!(places.is_empty());
         counts(3, "places");
-        ceg.load_or_init_content_master_row().await.unwrap();
-        counts(4, "the key");
-        ceg.load_or_init_content_kem_identity().await.unwrap();
-        counts(5, "the pair");
-        // each is made once
-        ceg.load_or_init_content_master_row().await.unwrap();
-        ceg.load_or_init_content_kem_identity().await.unwrap();
         assert_eq!(ceg.get_blob(&none).await.unwrap(), None);
         assert_eq!(ceg.disclosure_seal_of(&none).await.unwrap(), None);
         assert_eq!(ceg.get_at_rest_grant(&none, "x").await.unwrap(), None);
@@ -1664,13 +1664,22 @@ fn waits(ceg: &CegBackend) -> Vec<(&'static str, u64)> {
 /// A signed file row that names these bytes.
 #[cfg(feature = "ceg-under-test")]
 fn file_row(n: u64, of: &Sha) -> crate::federation::edition2::door::AdmittedRow {
+    let digest = format!("sha256:{}", hex::encode(of));
+    row_with(n, ciris_verify_core::cde::Value::Text(digest))
+}
+
+/// A signed file row that states this as its digest.
+#[cfg(feature = "ceg-under-test")]
+fn row_with(
+    n: u64,
+    digest: ciris_verify_core::cde::Value,
+) -> crate::federation::edition2::door::AdmittedRow {
     use ciris_verify_core::cde::Value;
     use ciris_verify_core::namespace_match::family_id;
     let t = |s: &str| Value::Text(s.to_owned());
     let seeds = (&[0x54; 32], &[1; 32]);
     let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(seeds.0, seeds.1);
     let me = "urn:ietf:params:oauth:ckt:sha-256:me";
-    let digest = t(&format!("sha256:{}", hex::encode(of)));
     let payload = Value::Map(vec![
         (t("asserted_at"), Value::Uint(1_000 + n)),
         (t("author"), t(me)),
@@ -1770,6 +1779,195 @@ async fn a_delete_waits_for_a_damaged_row() {
         assert_eq!(files_with(folder.path(), &body(n)), 0, "{end}");
         assert_eq!(ceg.bytes_left().await.unwrap(), [], "{end}");
     }
+}
+
+/// A signed row with this digest among its hidden words.
+#[cfg(feature = "ceg-under-test")]
+fn quote(n: u64, digest: &Sha) -> crate::federation::edition2::door::AdmittedRow {
+    use ciris_verify_core::cde::Value;
+    let hidden = Value::Simple(crate::federation::erasable::SIMPLE_REDACTED_KEYS);
+    let digests = Value::Array(vec![Value::Bytes(digest.to_vec())]);
+    row_with(n, Value::Map(vec![(hidden, digests)]))
+}
+
+/// How long a delete takes where facts were lost and nobody knows which, by how many statements are held. It prints and checks
+/// nothing; the numbers are in `BLOBS.md`. In a release build, by hand, for it signs every statement.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_delete_takes_after_a_loss() {
+    let ms = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1e3;
+    for many in [10_000u64, 100_000] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for from in (0..many).step_by(1_000) {
+            let part = |n: u64| {
+                let mine = from + n * 250..from + (n + 1) * 250;
+                std::thread::spawn(move || {
+                    let digest = |n: u64| sha(&n.to_be_bytes());
+                    mine.map(|n| quote(n, &digest(n))).collect::<Vec<_>>()
+                })
+            };
+            let parts = [0, 1, 2, 3].map(part).map(|p| p.join().unwrap());
+            let rows = parts.concat();
+            let put = ceg.statements("test", move |s| {
+                let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                    statement: r.statement_id,
+                    row: r.row_id.0,
+                    bytes: &r.bytes,
+                });
+                let new: Vec<_> = new.collect();
+                Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+            });
+            put.await.unwrap();
+        }
+        for n in 0..3 {
+            ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        }
+        let ceg = after_a_loss(folder.path(), ceg).await;
+        let mut took = vec![];
+        for n in 0..3 {
+            let start = std::time::Instant::now();
+            assert!(ceg.delete_blob(&sha(&body(n))).await.unwrap());
+            took.push(ms(start));
+        }
+        println!("DELETE after a loss, {many} statements: {took:.1?} ms");
+    }
+}
+
+/// What the flush of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// the numbers are in `STEP2.md`. By hand, on Linux.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_much_a_flush_writes() {
+    let written = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
+        line.unwrap().parse().unwrap()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let put = async |from: u64, many: u64| {
+        let rows: Vec<_> = (from..from + many)
+            .map(|n| quote(n, &sha(&n.to_be_bytes())))
+            .collect();
+        let put = ceg.statements("test", move |s| {
+            let new = rows.iter().map(|r| crate::store::ceg::held::New {
+                statement: r.statement_id,
+                row: r.row_id.0,
+                bytes: &r.bytes,
+            });
+            let new: Vec<_> = new.collect();
+            Ok::<_, crate::store::ceg::Failed<BlobError>>(s.put(&mut s.lock(), &new)?)
+        });
+        put.await.unwrap();
+    };
+    let mut held = 0;
+    for many in [100, 17_000] {
+        while held < many {
+            let part = (many - held).min(500);
+            put(held, part).await;
+            held += part;
+        }
+        for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
+            // the backend's own flush of what came before
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let before = written();
+            put(held, burst).await;
+            held += burst;
+            let (put, start) = (written(), std::time::Instant::now());
+            below(&ceg, |s| s.flush()).await;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let index = std::fs::metadata(folder.path().join("index"))
+                .unwrap()
+                .len();
+            println!(
+                "FLUSH {held} statements, index {} KB: burst of {burst}: put {} KB, flush {} KB in {ms:.1} ms",
+                index / 1024,
+                (put - before) / 1024,
+                (written() - put) / 1024
+            );
+        }
+    }
+}
+
+/// Words that are kept as a sealed copy, at an address that is not their digest. Where facts were lost and nobody knows which, the
+/// delete of the copy waits for a held row that has the digest in it, until the record says that the row had them.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_sealed_copy_waits_for_a_row_without_its_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let (copy, digest) = (sha(&body(1)), [9; 32]);
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    let of = hex::encode([8; 32]);
+    let seal = ceg.put_disclosure_seal(&digest, &copy, &of, "wrapped", "self");
+    seal.await.unwrap();
+    let row = quote(1, &digest);
+    ceg.put_edition2_statement(&row).await.unwrap();
+    let erased = quote(3, &sha(&body(3)));
+    ceg.put_edition2_statement(&erased).await.unwrap();
+    ceg.store_planned_blob(plain(&body(3))).await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(!ceg.delete_blob(&copy).await.unwrap());
+    // a row that is gone since needs nothing
+    assert!(!ceg.delete_blob(&sha(&body(3))).await.unwrap());
+    let gone = ceg.for_tests().erase_row(&erased.row_id.0).await;
+    assert_eq!(gone.unwrap(), 1);
+    assert!(ceg.delete_blob(&sha(&body(3))).await.unwrap());
+    // one that comes now has no record because it had no words
+    let later = [7; 32];
+    ceg.store_planned_blob(plain(&body(2))).await.unwrap();
+    let copy_of_it = sha(&body(2));
+    let seal = ceg.put_disclosure_seal(&later, &copy_of_it, &of, "wrapped", "self");
+    seal.await.unwrap();
+    ceg.put_edition2_statement(&quote(2, &later)).await.unwrap();
+    assert!(ceg.delete_blob(&copy_of_it).await.unwrap());
+    let left = ceg.bytes_left().await.unwrap();
+    let row = row.row_id.0;
+    assert_eq!(left[0].why, WhyLeft::ItsRecordMayBeLost { row });
+    // on record: whoever deletes has heard of it
+    let id = crate::federation::edition2::names::RowId(row);
+    ceg.note_blob_received(&copy, &id).await.unwrap();
+    assert_eq!(ceg.bytes_left().await.unwrap(), []);
+    assert!(ceg.delete_blob(&copy).await.unwrap());
+}
+
+/// A list of files in the cache is evicted though its own row states its digest and facts were lost, for a row that only names bytes
+/// is seen by whoever asks. Where that row is damaged the delete waits, and from then on the list is not offered for it.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_cached_list_that_waits_is_asked_for_once() {
+    use ciris_verify_core::cde::Value;
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let cached = async |ceg: &CegBackend| {
+        let all = ceg.tree_cache_entries().await.unwrap();
+        all.into_iter().map(|e| e.sha256).collect::<Vec<_>>()
+    };
+    for n in 1..=2 {
+        let of = sha(&body(n));
+        ceg.store_planned_blob(plain(&body(n))).await.unwrap();
+        ceg.tree_cache_note(&of, "row", false, 1, 1).await.unwrap();
+    }
+    let (first, second) = (sha(&body(1)), sha(&body(2)));
+    let names_it = row_with(1, Value::Bytes(first.to_vec()));
+    ceg.put_edition2_statement(&names_it).await.unwrap();
+    let its_row = file_row(2, &second);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(ceg.tree_cache_delete_blob(&first).await.unwrap());
+
+    let id = its_row.statement_id;
+    ceg.for_tests().damage_statement(&id).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(!ceg.tree_cache_delete_blob(&second).await.unwrap());
+    assert!(cached(&ceg).await.is_empty(), "not again");
+    assert_eq!(waits(&ceg)[0].1, 1);
+    ceg.put_edition2_statement(&its_row).await.unwrap();
+    assert_eq!(cached(&ceg).await, [second]);
+    assert!(ceg.tree_cache_delete_blob(&second).await.unwrap());
 }
 
 /// A header that cannot be read does not say that this is a takedown, so the bytes stay. A child of a root waits with its root.
@@ -1893,66 +2091,4 @@ async fn a_lost_link_is_read_from_the_manifest() {
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
-}
-
-/// The content key is lost, and the pair with it, though its record is there. New ones are made, once, behind the old places;
-/// what is there stays; and if the old key comes back the new one still counts.
-#[cfg(feature = "ceg-under-test")]
-#[tokio::test]
-async fn a_lost_content_key() {
-    use crate::federation::at_rest_cascade::{unwrap_dek_v2_json, wrap_dek_v2};
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let first = ceg.load_or_init_content_master().await.unwrap();
-    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
-    let fact = |space| move |s: &super::CegStore| Ok(s.fact(space, ONLY)?.unwrap());
-    let old_master = below(&ceg, fact(spaces::CONTENT_MASTER)).await;
-    let old_pair = below(&ceg, fact(spaces::CONTENT_KEM)).await;
-    forget(&ceg, spaces::CONTENT_MASTER, &[]).await;
-
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    let counted = unsure(&ceg);
-    let second = ceg.load_or_init_content_master().await.unwrap();
-    assert!(second != first, "the same key again");
-    assert_eq!(unsure(&ceg), counted + 1);
-    let new = ceg.load_or_init_content_kem_identity().await.unwrap();
-    assert!(new != pair, "the old pair opens nothing");
-    assert_eq!(unsure(&ceg), counted + 2);
-    let wrap = |p: &crate::federation::identity_aggregate::ContentKemIdentity| {
-        wrap_dek_v2(&p.x25519_pubkey_b64, &p.ml_kem_768_pubkey_b64, &[5; 32]).unwrap()
-    };
-    let private = ceg.load_content_kem_private_halves().await.unwrap();
-    assert!(unwrap_dek_v2_json(&private, &wrap(&new)).unwrap() == [5; 32]);
-    assert!(unwrap_dek_v2_json(&private, &wrap(&pair)).is_err());
-    let still = below(&ceg, fact(spaces::CONTENT_KEM)).await;
-    assert!(still == old_pair, "the old pair is written over");
-
-    // again, and after an open: no third one, and nothing more to tell
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
-    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
-    assert_eq!(unsure(&ceg), 0);
-
-    // somebody brings the old key back
-    put_fact(&ceg, spaces::CONTENT_MASTER, ONLY.to_vec(), old_master).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
-    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
-    let held = below(&ceg, |s| under(s, spaces::CONTENT_MASTER, &[])).await;
-    assert_eq!((held.len(), &held[0]), (2, &vec![0]));
-}
-
-/// Only the pair is lost: the content key stays, and a new pair is made behind the old place.
-#[cfg(feature = "ceg-under-test")]
-#[tokio::test]
-async fn a_lost_key_pair() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let master = ceg.load_or_init_content_master().await.unwrap();
-    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
-    forget(&ceg, spaces::CONTENT_KEM, &[]).await;
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == master);
-    assert!(ceg.load_or_init_content_kem_identity().await.unwrap() != pair);
-    let held = below(&ceg, |s| under(s, spaces::CONTENT_KEM, &[])).await;
-    assert!(held.len() == 1 && held[0] != [0], "at a place of its own");
 }

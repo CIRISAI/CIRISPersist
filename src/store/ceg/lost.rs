@@ -20,9 +20,11 @@
 //! No code of the host runs here, so none can stop or break the store. The evidence is in [`super::News`].
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ceg_store::store::{Opening, Unrecorded};
+use ceg_store::log::{Between, Damage, Harm, Which};
+use ceg_store::store::{Broke, IndexNews, Opening, Unrecorded};
 use ceg_store::types::Space;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -60,9 +62,10 @@ pub type Remedy = Option<&'static str>;
 /// What mends a damaged record of a kind. A kind that is not here has no remedy that is known.
 const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_FEED", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES_GIVEN", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
+    ("AGENT_NOTES", "Engine::agent_graph_sync(true). A node of a former owner may stay in the graph all the same: the host deletes it from the graph (GraphService::delete_node), and it stays away"),
+    ("AGENT_ORIGIN", "Engine::agent_graph_sync(true)"),
+    ("AGENT_VIEWS", "Engine::agent_graph_put_node, the node again as it is"),
+    ("ATTESTATIONS", "Engine::record_equivocations"),
     (
         "BLACKHOLE",
         "Engine::blackhole_upsert or Engine::blackhole_remove, with the identity: it is the key",
@@ -71,6 +74,15 @@ const MENDED_BY: &[(&str, &str)] = &[
     (
         "DIAL_HINTS",
         "Engine::record_dial_hints, with the code shown again",
+    ),
+    ("GRAPH_EDGES", "GraphService::upsert_edge, the edge again with its id"),
+    (
+        "GRAPH_NODES",
+        "GraphService::delete_node, then Engine::agent_graph_sync(true); its edges are not shown again",
+    ),
+    (
+        "KEEP_EPOCHS",
+        "Engine::community_dek_set_retain_past_epochs",
     ),
     ("RECEIPTS", "the statement offered again with its receipts"),
     ("statement", "the statement offered again"),
@@ -86,7 +98,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("agent_record_origin", HoldsBack, Partly, "this place takes itself for the beginning of the agent's records, and what it writes counts for less", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_readers", LetsThrough, No, "another agent here is not told what was forgotten; its next sync writes its line again", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_versions", LetsThrough, Yes, "forgetting finds nothing to withdraw, and what a person had forgotten comes back", Some("Engine::agent_graph_sync(true)")),
-    ("agent_record_view", HoldsBack, No, "a node of the graph follows its record no more", None),
+    ("agent_record_view", HoldsBack, No, "a node of the graph follows its record no more", Some("Engine::agent_graph_put_node, the node again as it is")),
     ("agent_record_writers", HoldsBack, Yes, "a new key of the agent is given nothing", Some("Engine::agent_graph_sync(true)")),
     ("agent_records_forgotten_beside", LetsThrough, No, "what another agent on this store forgot comes back", None),
     ("agent_records_noted", LetsThrough, Yes, "after a change of owner the former owner's nodes stay in the graph", Some("Engine::agent_graph_sync(true)")),
@@ -97,25 +109,25 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("blob_head", HoldsBack, No, "the bytes count as not held", Some("the same bytes put again")),
     ("blob_provenance", HoldsBack, No, "whose the bytes are is not known, and no claim and no key grant is made for them", Some("the same bytes put again")),
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
-    ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
+    ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("Engine::community_dek_set_retain_past_epochs")),
     ("content sealed for the lost key pair", HoldsBack, No, "a peer still seals for the old pair, and it does not open", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("dag_chunks_of_manifest", HoldsBack, Partly, "a chunk is missing in the list; the manifest's own bytes say it", None),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
     ("dag_streams_naming", LetsThrough, Partly, "a kept file row that names a chunk is not found, and the chunk is deleted or not offered; the bytes of finished manifests say the stream", None),
     ("dial_hints_for", Hint, No, "a node is not dialled by its code", Some("Engine::record_dial_hints, with the code shown again")),
-    ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked", None),
+    ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked; and a withdrawal leaves the sealed copy in its file", None),
     ("disclosure_seal_rows_at", LetsThrough, No, "a sealed copy counts as no row's, and can be deleted though a row still needs it", None),
     ("fold_held", LetsThrough, Partly, "a row that was held back counts as concluded", None),
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
     ("fold_slot_held", LetsThrough, No, "bytes that were held back are served", None),
     ("fold_slot_rows", HoldsBack, No, "bytes that a concluded row allows are not served", None),
-    ("fold_state", LetsThrough, No, "a halt that was judged can be judged again, and one whose signer has no seat any more does not halt", None),
+    ("fold_state", LetsThrough, No, "a halt that was judged can be judged again, one whose signer has no seat any more does not halt, and a confirmation over a bundle that was replaced does not count", None),
     ("get_active_halt", LetsThrough, Partly, "a host does not see the halt; the doors read the held statements, and the node stays halted", None),
     ("get_at_rest_grant", HoldsBack, Partly, "sealed bytes stay shut for who had been given their key", Some("the grant offered again")),
     ("get_at_rest_grant_row", HoldsBack, Partly, "the same, asked with the row of the grant", Some("the grant offered again")),
     ("get_blob", HoldsBack, No, "the bytes count as not held, though they may be in their file", Some("the same bytes put again")),
     ("get_blob_range", HoldsBack, No, "the same, asked for a part of them", Some("the same bytes put again")),
-    ("get_halt_latch", HoldsBack, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
+    ("get_halt_latch", LetsThrough, Partly, "a halt whose holder has no seat any more, or whose statement is damaged, does not stand; a confirmed one can end; another begins its fuse anew", None),
     ("get_scope_blob", Hint, No, "a symbol is asked of others again", None),
     ("graph delete_node", LetsThrough, Partly, "nothing was there, it says, though its text may be left in a damaged record", Some("Engine::agent_graph_sync(true)")),
     ("graph get_edges_for_node", LetsThrough, Partly, "a node is forgotten and the text of its edge is not", Some("Engine::agent_graph_sync(true)")),
@@ -148,13 +160,12 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
     ("stream_producer", LetsThrough, No, "whose a stream is is not known: a row of somebody else that names it counts as its own", Some("the bytes of its manifest deleted (CegBackend::delete_blob, which waits, then delete_bytes_left), and the manifest offered again with its head")),
-    ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
-    ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
+    ("unreadable_bundles", LetsThrough, No, "a start does not know that the node had lost its root, and puts the genesis that is built in", Some("Engine::put_genesis_bundle, with the node's own bundle")),
     ("tree_cache_entries", Hint, No, "cached bytes are not counted, and are never made room of", None),
 ];
 
-/// **Each other function that looks and does not write**, by the reason why it does not say it. A new one that is neither here
+/// **Each other function**, by the reason why it does not say it. A new one that is neither here
 /// nor in [`READS`] fails a test.
 #[cfg(test)]
 #[rustfmt::skip]
@@ -164,13 +175,12 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "edition2_row_heads", "edition2_rows_addressed_to", "edition2_rows_at_address", "edition2_rows_authored_in_family",
         "edition2_rows_naming", "edition2_rows_of_family", "edition2_rows_of_key", "edition2_rows_open_of_key",
         "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
-        "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating", "unreadable_bundles",
+        "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating",
     ]),
     ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
     ("it asks other functions of this backend, and those say it", &[
-        "attesting_identity_type", "delete_blob_unless_claimed", "load_content_kem_private_halves",
-        "load_or_init_content_kem_identity", "load_or_init_content_master", "manifest_blob", "purge_delete_tombstoned_trace",
-        "store_trace_blob", "stream_named_digests", "trace_blob_held", "trace_id_of_blob", "tree_cache_delete_blob",
+        "attesting_identity_type", "manifest_blob", "purge_delete_tombstoned_trace",
+        "stream_named_digests", "trace_blob_held", "trace_id_of_blob",
     ]),
     ("nothing is ever kept of it, so none is true", &[
         "archive_audit_range", "delete_traces_for_agent_id_hash", "delete_traces_older_than", "evict_fountain_content_hard_delete",
@@ -187,15 +197,33 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it counts what there is on the disk", &[
         "storage_summary", "storage_summary_with_table_bytes", "store_space",
     ]),
-    ("it looks for what was lost or damaged", &[
-        "bytes_left", "damaged_statements", "erased_bytes_left", "halts_not_applied", "purges_to_look_at",
+    ("where the key may be lost it gives an error of its own, and never none", &[
+        "bring_back_content_master", "load_content_kem_private_halves", "load_or_init_content_kem_identity",
+        "load_or_init_content_master", "load_or_init_content_master_row", "make_new_content_keys", "older_masters", "pair",
+        "wrap_anew_from_old_masters",
     ]),
-    ("it writes, and what it calls takes the lock", &[
-        "purge_put_execution", "put_transport_destination", "record_hard_case", "store_planned_blob", "store_planned_dag",
+    ("it looks for what was lost or damaged", &[
+        "everything_lost", "evidence_of_missing_keys",
+        "bytes_left", "damaged_statements", "halts_not_applied",
+        "is_withheld_for_a_word", "purges_to_look_at", "words_to_ask",
+    ]),
+    ("it writes, and answers only what it did", &[
+        "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
+        "blackhole_remove", "blackhole_upsert", "clear_active_halt",
+        "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "prune", "purge_mark_finalized", "purge_put_execution",
+        "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
+        "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
+        "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
+        "opened_without_root", "root_is_in_force", "root_lost",
+        "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
+        "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
+        "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
+        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node",
     ]),
     ("it is the way to the store, or a help for tests", &[
-        "content_master_kind_if_there", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
-        "store",
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "statements", "store",
     ]),
 ];
 
@@ -210,15 +238,47 @@ pub enum Signal {
         /// Facts were lost, and nobody knows which.
         records_lost: bool,
     },
+    /// **One of the two logs was lost whole, and this open or an earlier one began it anew** ([`LogLost`]).
+    LogLost {
+        /// Which one.
+        log: Which,
+    },
+    /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
+    IndexBroke,
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
     OpenedWithoutRoot,
+    /// **A halt that was held at the open was put in force now, and its time counts from now** ([`HaltInForceAnew`]).
+    HaltInForceAnew {
+        /// The halt's row.
+        row: [u8; 32],
+    },
+    /// **The record of an accord's halts cannot be read, so a halt stands for it** ([`HaltRecordDamaged`]).
+    HaltRecordDamaged {
+        /// SHA-256 of the accord's id.
+        accord: [u8; 32],
+    },
+    /// **The disk gave an error for the record of an accord's halts.** A halt stands while it does ([`HaltRecordNotRead`]).
+    HaltRecordNotRead {
+        /// SHA-256 of the accord's id.
+        accord: [u8; 32],
+    },
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
     DeletionWaits {
         /// The read it rests on.
         read: &'static str,
     },
-    /// **This device made itself a new key, for the old one is lost** ([`NewKey`]). It comes before every answer that uses the
-    /// key, and at each later open again.
+    /// **A key that this device made for itself is missing**, and what needs it does not go on ([`super::KeyMissing`]). It comes
+    /// right behind `AtOpen`, or when it is met.
+    KeyMissing {
+        /// Which key.
+        what: &'static str,
+    },
+    /// A work over the whole store was not brought to its end ([`Unfinished`]). Its name can be the door that ends it.
+    Unfinished {
+        /// Which.
+        work: &'static str,
+    },
+    /// The host ordered a new key, now or before this open ([`NewKey`]).
     NewKey {
         /// Which key.
         what: &'static str,
@@ -242,6 +302,65 @@ pub enum Signal {
     },
 }
 
+/// **A halt that this store held already when it was opened, and that the accord's latch had no record of.** A question about the
+/// accord, also one that only reads, found it and put it in force. The halt runs from then on for its whole time, so longer than it
+/// would have if the latch had been there: what had run before is not counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltInForceAnew {
+    /// The accord it halts.
+    pub accord: String,
+    /// The halt's row.
+    pub row: [u8; 32],
+    /// This node has a record that it judged the halt before: then the latch was lost. Else a cut came before the latch was
+    /// written, or that record was lost too, or a bundle that seats the signer came only now.
+    pub judged_before: bool,
+    /// When it was put in force. Its time counts from here.
+    pub since: DateTime<Utc>,
+}
+
+/// **No copy of what this node had written down of an accord's halts could be read.** A halt may have been in force of which nothing
+/// else tells, so one stands: [`halt_in_force`](crate::federation::edition2::halt::halt_in_force) names it by
+/// [`name`](Self::name), it has no row and no end, and no signed row lifts it. A halt that comes in counts beside it.
+///
+/// The host ends it when it knows how things stand, with
+/// [`clear_active_halt`](crate::federation::FederationDirectory::clear_active_halt), the accord and this name. The halts that the held
+/// statements tell of go on standing then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltRecordDamaged {
+    /// The accord.
+    pub accord: String,
+    /// The name of the halt that stands for the record.
+    pub name: &'static str,
+    /// What was in it that no statement says.
+    pub lost: &'static str,
+    /// When it was met in this open. The damage may be older.
+    pub met: DateTime<Utc>,
+    /// The record is written anew, and the halt is kept in it.
+    pub written_anew: bool,
+}
+
+/// **The disk gave an error, and not a wrong text, when this node looked for the record of an accord's halts.** That may pass. Each question
+/// that met it was answered with a halt that stands, named as in [`HaltRecordDamaged`], and nothing was written down for it: when the
+/// record can be read again, the halts are as they were. An error that is still there at the next open counts as damage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltRecordNotRead {
+    /// The accord.
+    pub accord: String,
+    /// The first error.
+    pub error: String,
+    /// How many looks met one.
+    pub times: u64,
+    /// The first.
+    pub first: DateTime<Utc>,
+    /// The last.
+    pub last: DateTime<Utc>,
+}
+
+/// What [`HaltRecordDamaged::lost`] says.
+const LOST_OF_THE_HALTS: &str = "which halts had latched here, also those whose holder has no seat any more or whose statement \
+                                 cannot be read; how much of each fuse had run, and how long it was; which confirmations and \
+                                 resumptions were counted";
+
 /// The answers of a read that may have been wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answers {
@@ -261,15 +380,16 @@ pub struct Answers {
     pub first: Option<DateTime<Utc>>,
 }
 
-/// A key that this device made for itself because the old one was lost with other records. A node that cannot seal does not
-/// serve, so it goes on with a new one; the old one is written over by nothing.
+/// A key that the host ordered because the old one was missing. The old record is written over by nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NewKey {
     /// `the content master` or `the content KEM identity`.
     pub what: &'static str,
     /// When it was made.
     pub made: DateTime<Utc>,
-    /// The old one is there too: somebody restored it. The new one is the one in use.
+    /// An older one is there too and can be read: somebody brought it back, or a fault that made it unreadable has gone. The new
+    /// one is the one in use. What the older one sealed opens again after `Engine::wrap_anew_from_old_masters`, which bringing it
+    /// back does by itself.
     pub old_is_there: bool,
     /// What it means.
     pub because: &'static str,
@@ -279,8 +399,7 @@ pub struct NewKey {
 const NEW_KEYS: &[(&str, &str)] = &[
     (
         MASTER,
-        "private words, files and the kept state of rooms from before are unreadable for good, unless the old key was the \
-         hardware's, which is the same again",
+        "private words, files and the kept state of rooms from before are shut until the old key is brought back",
     ),
     (
         KEM,
@@ -339,9 +458,40 @@ pub struct DamagedKind {
     pub mended_by: Remedy,
 }
 
+/// **A log that was lost whole and begun anew.** Its files are set aside in the store's folder, and nothing reads them. They are
+/// what there is to judge by, until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLost {
+    /// Which one.
+    pub log: Which,
+    /// Its files, each with its length. A file that is gone is not among them.
+    pub files: Vec<(String, u64)>,
+    /// What it means.
+    pub because: &'static str,
+}
+
+fn lost_log_means(log: Which) -> &'static str {
+    match log {
+        Which::Statements => {
+            "every statement is gone, and with them every erasure is forgotten: an erased statement that comes in again is taken \
+             as new. The files set aside may hold text that no erasure reaches, also of what is erased later"
+        }
+        Which::Facts => {
+            "all of this device's own facts are gone: what it was told to forget, to keep, to hold back, and its keys. The files \
+             set aside may hold text that no erasure reaches"
+        }
+    }
+}
+
 /// Damage that an open found in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
+    /// What it is.
+    pub kind: Harm,
+    /// The fact, if it is known whose record it was: its kind (a name in `spaces.rs`) and its key.
+    pub fact: Option<(&'static str, Vec<u8>)>,
+    /// What stands sound before and behind it, as far as this open read: so whether it is one record or a stretch of the disk.
+    pub between: Between,
     /// The file in the store's folder. `log-` has statements, `own-` this device's own facts.
     pub file: String,
     /// Its first byte.
@@ -352,6 +502,38 @@ pub struct Place {
     pub statement: Option<[u8; 32]>,
 }
 
+impl From<&Damage> for Place {
+    fn from(d: &Damage) -> Self {
+        let named = |(space, key): &(Space, Vec<u8>)| (spaces::name_of(*space), key.clone());
+        Self {
+            kind: d.kind,
+            fact: d.fact.as_ref().map(named),
+            between: d.between,
+            file: d.file.clone(),
+            at: d.at,
+            len: d.len,
+            statement: d.statement,
+        }
+    }
+}
+
+/// All that is lost or damaged in the store ([`super::CegBackend::everything_lost`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EverythingLost {
+    /// Where the log is damaged, and what stands sound next to it. **Also where nothing is lost by it**: an old value that nobody needs.
+    pub places: Vec<Place>,
+    /// The statements that are held and cannot be read. A peer that has one mends it.
+    pub statements: Vec<[u8; 32]>,
+    /// The records of this device that are there and cannot be read: the kind (a name in `spaces.rs`) and the key.
+    pub facts: Vec<(&'static str, Vec<u8>)>,
+    /// There was no index to ask, so the two lists are empty, and that says nothing.
+    pub no_index: bool,
+    /// More statements are lost, or may be, and nobody can name them.
+    pub statements_lost: bool,
+    /// The same of this device's records ([`super::News::records_lost`]).
+    pub records_lost: bool,
+}
+
 /// Whether "there is no such fact" can be believed, and all else that is wrong with this store. One for the open store;
 /// it can be taken along into the work on it.
 #[derive(Clone, Debug, Default)]
@@ -359,13 +541,16 @@ pub(crate) struct Absence(Arc<State>);
 
 #[derive(Debug, Default)]
 struct State {
-    lost: bool,
+    /// It can turn true while the store runs, if the index breaks and takes names of lost facts with it.
+    lost: AtomicBool,
+    /// Statements were lost, now or at an earlier open, and nobody knows which.
+    statements_lost: bool,
+    aside: Mutex<Vec<LogLost>>,
+    index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
     /// The files of bytes that no fact names. `None`: it could not be found out.
     unrecorded: Option<Vec<([u8; 32], u64)>>,
-    /// The lost facts by their names, where an index from before the loss still knew all of them. Nobody tells them yet.
-    names: OnceLock<BTreeSet<(Space, Vec<u8>)>>,
     met: Mutex<Met>,
 }
 
@@ -375,11 +560,21 @@ struct Met {
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    keys_missing: Vec<super::KeyMissing>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     without_root: Option<super::WithoutRoot>,
+    halts: Vec<HaltInForceAnew>,
+    /// How often the index had broken when it was last looked at.
+    index_news: usize,
+    halt_records: Vec<HaltRecordDamaged>,
+    halts_not_read: Vec<HaltRecordNotRead>,
+    /// SHA-256 of the accords whose record could not be read at the open.
+    halts_not_read_at_open: BTreeSet<[u8; 32]>,
+    /// The accords whose last question for the latch was answered without the record.
+    halts_answered_without: BTreeSet<String>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -401,6 +596,35 @@ impl Met {
     }
 }
 
+fn logs_lost(found: &Opening) -> Vec<LogLost> {
+    let mut logs: Vec<LogLost> = vec![];
+    // one of which no file is left has none set aside, and only the open that began it anew says so
+    for d in found.damage.iter().filter(|d| d.kind == Harm::BegunAnew) {
+        let log = match d.file.starts_with("own-") {
+            true => Which::Facts,
+            false => Which::Statements,
+        };
+        let (files, because) = (vec![], lost_log_means(log));
+        logs.push(LogLost {
+            log,
+            files,
+            because,
+        });
+    }
+    for f in &found.aside {
+        let file = (f.file.clone(), f.bytes);
+        match logs.iter_mut().find(|l| l.log == f.log) {
+            Some(lost) => lost.files.push(file),
+            None => logs.push(LogLost {
+                log: f.log,
+                files: vec![file],
+                because: lost_log_means(f.log),
+            }),
+        }
+    }
+    logs
+}
+
 fn errs_of(read: &str) -> Errs {
     let line = READS.iter().find(|(name, ..)| *name == read);
     line.map_or(LetsThrough, |(_, errs, ..)| *errs)
@@ -409,18 +633,12 @@ fn errs_of(read: &str) -> Errs {
 impl Absence {
     /// What the store said when it was opened. `folder`: where it is, if it is on the machine's disk.
     pub(super) fn new(found: &Opening, folder: Option<&Path>) -> Self {
-        let at_open: Vec<Place> = found
-            .damage
-            .iter()
-            .map(|d| Place {
-                file: d.file.clone(),
-                at: d.at,
-                len: d.len,
-                statement: d.statement,
-            })
-            .collect();
+        let at_open: Vec<Place> = found.damage.iter().map(Place::from).collect();
         let state = State {
-            lost: found.facts_lost,
+            lost: AtomicBool::new(found.facts_lost),
+            statements_lost: found.statements_lost,
+            aside: Mutex::new(logs_lost(found)),
+            index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
             since: folder
                 .filter(|_| found.facts_lost)
@@ -433,10 +651,9 @@ impl Absence {
                 Unrecorded::NotKnown => None,
             },
             at_open,
-            names: OnceLock::new(),
             met: Mutex::default(),
         };
-        let records_lost = state.lost;
+        let records_lost = found.facts_lost;
         if records_lost {
             tracing::error!(
                 "ceg: RECORDS LOST: this store does not know any more what it does not hold. It goes on serving what is \
@@ -450,7 +667,36 @@ impl Absence {
         if records_lost || !this.0.at_open.is_empty() {
             this.met().send(Signal::AtOpen { records_lost });
         }
+        for lost in this.aside().iter() {
+            tracing::error!(?lost, "ceg: A LOG WAS LOST WHOLE and is begun anew");
+            this.met().send(Signal::LogLost { log: lost.log });
+        }
+        // their names are known: each is in every list, and reading it says "damaged"
+        for (space, key) in found.damage.iter().filter_map(|d| d.fact.as_ref()) {
+            this.damaged_fact(*space, key);
+        }
         this
+    }
+
+    pub(super) fn aside(&self) -> MutexGuard<'_, Vec<LogLost>> {
+        self.0.aside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the index has met since the open. If names of lost facts went with it, "none" may be wrong from now on.
+    pub(super) fn index_met(&self, news: &[IndexNews]) {
+        let mut met = self.met();
+        if news.len() == met.index_news {
+            return;
+        }
+        met.index_news = news.len();
+        drop(met);
+        if news.iter().any(|n| n.facts_lost) && !self.0.lost.swap(true, SeqCst) {
+            tracing::error!(
+                "ceg: RECORDS LOST: the index broke, and the names of lost facts went with it"
+            );
+            self.met().send(Signal::AtOpen { records_lost: true });
+        }
+        self.met().send(Signal::IndexBroke);
     }
 
     fn met(&self) -> MutexGuard<'_, Met> {
@@ -460,9 +706,18 @@ impl Absence {
     /// **`read` is about to answer "none", or with a list that may lack something.** If facts were lost it may be wrong,
     /// and this counts it and signals it. Call it before the answer goes out. It stops nothing.
     pub(crate) fn may_lack(&self, read: &'static str) {
-        if !self.0.lost {
-            return;
+        if !self.sure() {
+            self.wrong(read);
         }
+    }
+
+    /// **`read` leaves out a damaged entry, and that lets something through.** It is counted by the read's name, each time, in every
+    /// store: this answer *is* wrong. What was met is counted once by its kind beside it ([`super::noted`]).
+    pub(crate) fn left_out(&self, read: &'static str) {
+        self.wrong(read);
+    }
+
+    fn wrong(&self, read: &'static str) {
         let errs = errs_of(read);
         let now = crate::host::clock::now();
         let mut met = self.met();
@@ -472,18 +727,37 @@ impl Absence {
             tracing::error!(
                 read,
                 ?errs,
-                "ceg: records lost: \"none\" is answered, and it may be wrong"
+                "ceg: records are lost or damaged, and an answer that lacks them may be wrong"
             );
             met.send(Signal::Answered { read, errs });
         }
     }
 
-    /// A new key was made after the old one was lost, now or before this open. Say it before the key is used.
+    /// A key is missing.
+    pub(super) fn key_missing(&self, missing: super::KeyMissing) {
+        let mut met = self.met();
+        if met.keys_missing.contains(&missing) {
+            return;
+        }
+        tracing::error!(%missing, "ceg: A KEY OF THIS DEVICE IS MISSING");
+        let what = missing.what;
+        met.keys_missing.retain(|m| m.what != what);
+        met.keys_missing.push(missing);
+        met.send(Signal::KeyMissing { what });
+    }
+
+    /// It is there again.
+    pub(super) fn key_is_there(&self, what: &'static str) {
+        self.met().keys_missing.retain(|m| m.what != what);
+    }
+
+    /// The host ordered a new key, now or before this open. Say it before the key is used.
     pub(super) fn new_key(&self, what: &'static str, made: DateTime<Utc>, old_is_there: bool) {
         let because = NEW_KEYS.iter().find(|(k, _)| *k == what);
         let because = because.map_or("", |(_, because)| *because);
-        tracing::error!(what, %made, old_is_there, because, "ceg: RECORDS LOST: a new key was made");
+        tracing::error!(what, %made, old_is_there, because, "ceg: a new key is in the place of one that was missing");
         let mut met = self.met();
+        met.keys_missing.retain(|m| m.what != what);
         met.new_keys.push(NewKey {
             what,
             made,
@@ -517,6 +791,7 @@ impl Absence {
             met.unfinished.remove(work);
         } else {
             met.unfinished.insert(work, (left, first));
+            met.send(Signal::Unfinished { work });
         }
     }
 
@@ -526,7 +801,7 @@ impl Absence {
     /// # Errors
     /// Facts were lost.
     pub(crate) fn may_delete<E: super::BackendError>(&self, read: &'static str) -> Result<(), E> {
-        if !self.0.lost {
+        if self.sure() {
             return Ok(());
         }
         self.deletion_waits(read);
@@ -541,6 +816,89 @@ impl Absence {
         let mut met = self.met();
         met.waiting.entry(read).or_insert((0, now)).0 += 1;
         met.send(Signal::DeletionWaits { read });
+    }
+
+    /// A held halt was put in force, and that is written down.
+    pub(super) fn halt_in_force_anew(&self, halt: HaltInForceAnew) {
+        tracing::error!(
+            ?halt,
+            "ceg: a held halt was put in force, and its time counts from now"
+        );
+        let mut met = self.met();
+        let row = halt.row;
+        met.halts.push(halt);
+        met.send(Signal::HaltInForceAnew { row });
+    }
+
+    /// A halt stands for the record of this accord's halts, which could not be read.
+    pub(super) fn halt_record_damaged(&self, accord: &str, written_anew: bool) {
+        let mut met = self.met();
+        if let Some(known) = met.halt_records.iter_mut().find(|r| r.accord == accord) {
+            known.written_anew |= written_anew;
+            return;
+        }
+        tracing::error!(
+            accord,
+            written_anew,
+            "ceg: THE RECORD OF AN ACCORD'S HALTS WAS DAMAGED, so a halt stands for it until the host ends it"
+        );
+        met.halt_records.push(HaltRecordDamaged {
+            accord: accord.to_owned(),
+            name: super::UNREADABLE_HALTS,
+            lost: LOST_OF_THE_HALTS,
+            met: crate::host::clock::now(),
+            written_anew,
+        });
+        let accord = super::keys::hash(accord);
+        met.send(Signal::HaltRecordDamaged { accord });
+    }
+
+    /// The disk gave an error for the record of this accord's halts.
+    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {
+        let now = crate::host::clock::now();
+        let mut met = self.met();
+        if let Some(known) = met.halts_not_read.iter_mut().find(|r| r.accord == accord) {
+            (known.times, known.last) = (known.times + 1, now);
+            return;
+        }
+        tracing::error!(accord, %error, "ceg: the record of an accord's halts cannot be read; a halt stands while that lasts");
+        met.halts_not_read.push(HaltRecordNotRead {
+            accord: accord.to_owned(),
+            error: error.to_string(),
+            times: 1,
+            first: now,
+            last: now,
+        });
+        let accord = super::keys::hash(accord);
+        met.send(Signal::HaltRecordNotRead { accord });
+    }
+
+    /// Who asked for the latch got none, though there may be one: what they write next would lack it. `false`: they got what there is.
+    pub(super) fn latch_was_answered_without(&self, accord: &str, without: bool) {
+        let asked = &mut self.met().halts_answered_without;
+        if without {
+            asked.insert(accord.to_owned());
+        } else {
+            asked.remove(accord);
+        }
+    }
+
+    /// Whether that is so, and then no more: the error that follows says it.
+    pub(super) fn take_latch_was_answered_without(&self, accord: &str) -> bool {
+        self.met().halts_answered_without.remove(accord)
+    }
+
+    pub(super) fn halts_are_not_read_at_open(&self, accord: [u8; 32]) {
+        self.met().halts_not_read_at_open.insert(accord);
+    }
+
+    pub(super) fn halts_not_read_at_open(&self, accord: &[u8; 32]) -> bool {
+        self.met().halts_not_read_at_open.contains(accord)
+    }
+
+    /// The host has ended that halt, or none stood for this accord.
+    pub(super) fn halt_record_is_answered(&self, accord: &str) {
+        self.met().halt_records.retain(|r| r.accord != accord);
     }
 
     /// The engine's start put no genesis.
@@ -561,24 +919,9 @@ impl Absence {
         self.met().given.get(read).map_or(0, |g| g.0)
     }
 
-    /// Whether this fact is among the lost ones. `None`: facts were lost, and nobody knows which.
-    pub(super) fn is_lost(&self, space: Space, key: &[u8]) -> Option<bool> {
-        if !self.0.lost {
-            return Some(false);
-        }
-        let names = self.0.names.get()?;
-        Some(names.iter().any(|(s, k)| *s == space && k == key))
-    }
-
-    /// These are all the facts that were lost.
-    #[cfg(any(test, feature = "ceg-under-test"))]
-    pub(super) fn name_the_lost(&self, names: BTreeSet<(Space, Vec<u8>)>) {
-        self.0.names.set(names).expect("named once");
-    }
-
     /// Whether no fact was lost, for who can leave something undone.
     pub(super) fn sure(&self) -> bool {
-        !self.0.lost
+        !self.0.lost.load(SeqCst)
     }
 
     /// This fact is there and cannot be read.
@@ -596,6 +939,16 @@ impl Absence {
         known.into_iter().collect()
     }
 
+    /// These facts were written anew or deleted: none of them is damaged any more.
+    pub(super) fn written(&self, changes: &[ceg_store::log::Change]) {
+        let mut met = self.met();
+        if !met.facts.is_empty() {
+            for c in changes {
+                met.facts.remove(&(c.space, c.key.to_vec()));
+            }
+        }
+    }
+
     /// This statement is held and cannot be read. Whether that is new.
     pub(super) fn damaged_statement(&self, statement: [u8; 32]) -> bool {
         let mut met = self.met();
@@ -604,6 +957,25 @@ impl Absence {
             met.damaged("statement");
         }
         new
+    }
+
+    /// All that the store finds lost or damaged now. The news has the names from then on, for each was met.
+    pub(super) fn everything(&self, found: ceg_store::store::Losses) -> EverythingLost {
+        for (space, key) in &found.facts {
+            self.damaged_fact(*space, key);
+        }
+        for held in &found.statements {
+            self.damaged_statement(held.statement);
+        }
+        let named = |(space, key): (Space, Vec<u8>)| (spaces::name_of(space), key);
+        EverythingLost {
+            places: found.damage.iter().map(Place::from).collect(),
+            statements: found.statements.iter().map(|h| h.statement).collect(),
+            facts: found.facts.into_iter().map(named).collect(),
+            no_index: found.no_index,
+            statements_lost: found.statements_lost,
+            records_lost: found.facts_lost,
+        }
     }
 
     /// From now on, and from the beginning: every message that was sent since the open is there at once.
@@ -619,7 +991,12 @@ impl Absence {
     }
 
     /// What there is to judge by, but for what others keep.
-    pub(super) fn news(&self, served_without_merged_receipts: usize) -> super::News {
+    pub(super) fn news(
+        &self,
+        served_without_merged_receipts: usize,
+        index: Vec<IndexNews>,
+    ) -> super::News {
+        self.index_met(&index);
         let met = self.met();
         let mut kinds: BTreeMap<&'static str, Vec<Vec<u8>>> = BTreeMap::new();
         for (space, key) in &met.facts {
@@ -638,8 +1015,16 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
-            records_lost: self.0.lost,
+            halts_in_force_anew: met.halts.clone(),
+            halt_records_damaged: met.halt_records.clone(),
+            halt_records_not_read: met.halts_not_read.clone(),
+            logs_lost: self.aside().clone(),
+            index,
+            index_broke_at_open: self.0.index_broke.clone(),
+            records_lost: !self.sure(),
             records_lost_since: self.0.since,
+            statements_lost: self.0.statements_lost,
+            keys_missing: met.keys_missing.clone(),
             new_keys: met.new_keys.clone(),
             answers: READS
                 .iter()
@@ -747,8 +1132,7 @@ mod tests {
         texts
     }
 
-    /// Each function that looks and does not write is in the table, or in the other list with its reason. One that takes the
-    /// lock writes.
+    /// Each function that looks and does not write is in the table, or in the other list with its reason.
     #[test]
     fn no_read_is_forgotten() {
         let mut quiet = BTreeSet::new();
@@ -756,10 +1140,12 @@ mod tests {
             let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
             // the functions of the backend, and what they are made of says it for itself
             let text = text.replace("\n    pub async fn ", "\n    pub(crate) async fn ");
+            // some are written in the block of their trait
+            let text = text.replace("\n    async fn ", "\n    pub(crate) async fn ");
             for f in text.split("\n    pub(crate) async fn ").skip(1) {
                 let name = f.split(['(', '<']).next().unwrap();
                 let body = f.split("\n    }\n").next().unwrap();
-                let says = [".may_lack(", ".lock()", "not_yet(", "not_kept("];
+                let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
                 if !says.iter().any(|s| body.contains(s)) {
                     quiet.insert(name.to_owned());
                 }
@@ -782,6 +1168,7 @@ mod tests {
         let mut says = BTreeSet::new();
         for text in sources() {
             let code: String = text.lines().flat_map(|l| [l.trim(), " "]).collect();
+            let code = code.replace(".left_out(", ".may_lack(");
             for call in code.split(".may_lack").skip(1) {
                 let read = call.split('"').nth(1);
                 says.insert(read.expect("the name of the read, as text").to_owned());
@@ -790,6 +1177,27 @@ mod tests {
         let table: BTreeSet<String> = READS.iter().map(|(n, ..)| (*n).to_owned()).collect();
         assert_eq!(table.len(), READS.len(), "a read is there twice");
         assert_eq!(says, table);
+    }
+
+    /// A remedy that names a door names one that is there.
+    #[test]
+    fn every_remedy_is_there() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = ["engine.rs", "engine/agent_doors.rs"].map(|f| src.join(f));
+        let engine = files.map(|f| std::fs::read_to_string(f).unwrap()).concat();
+        let reads = READS.iter().filter_map(|(.., by)| *by);
+        let kinds = MENDED_BY.iter().map(|(_, by)| *by);
+        let because = NEW_KEYS.iter().map(|(_, because)| *because);
+        let mut doors = 0;
+        for text in reads.chain(kinds).chain(because) {
+            for door in text.split("Engine::").skip(1) {
+                let end = door.find(|c: char| c != '_' && !c.is_alphanumeric());
+                let door = &door[..end.unwrap_or(door.len())];
+                assert!(engine.contains(&format!("pub async fn {door}(")), "{door}");
+                doors += 1;
+            }
+        }
+        assert!(doors > 10);
     }
 
     fn found(facts_lost: bool) -> Opening {
@@ -814,7 +1222,7 @@ mod tests {
             assert_eq!(all(&mut host), [Signal::Answered { read, errs: *errs }]);
             store.may_lack(read);
             assert_eq!(all(&mut host), [], "{read}: once for a direction");
-            let news = store.news(0);
+            let news = store.news(0, vec![]);
             let given: Vec<_> = news.answers.iter().filter(|a| a.given > 0).collect();
             assert_eq!(given.len(), 1, "{read}: under its own name");
             assert_eq!(
@@ -826,7 +1234,7 @@ mod tests {
         }
         let well = Absence::new(&found(false), None);
         well.may_lack("fold_held");
-        assert!(well.news(0).is_well());
+        assert!(well.news(0, vec![]).is_well());
         assert_eq!(all(&mut well.signals()), []);
     }
 
@@ -847,7 +1255,7 @@ mod tests {
         }
         // the open, three directions, each kind and the statements, two keys, the index
         assert_eq!(silent.len(), 1 + 3 + spaces::ALL.len() + 1 + 2 + 1);
-        assert_eq!(store.news(0).mended[0].times, 100);
+        assert_eq!(store.news(0, vec![]).mended[0].times, 100);
     }
 
     /// A work that did not go through is in the news until it does.
@@ -855,7 +1263,7 @@ mod tests {
     fn a_work_that_did_not_go_through_is_in_the_news() {
         let store = Absence::new(&found(false), None);
         store.unfinished("withdrawal_sweep", 2, Some("disk".into()));
-        let news = store.news(0);
+        let news = store.news(0, vec![]);
         let work = "withdrawal_sweep";
         let first = Some("disk".to_owned());
         assert_eq!(
@@ -867,8 +1275,11 @@ mod tests {
             }]
         );
         assert!(!news.is_well());
+        // once, however often it is tried
+        store.unfinished(work, 3, None);
+        assert_eq!(all(&mut store.signals()), [Signal::Unfinished { work }]);
         store.unfinished(work, 0, None);
-        assert!(store.news(0).is_well());
+        assert!(store.news(0, vec![]).is_well());
     }
 
     /// A deletion for good waits only where facts were lost, and the host hears of it.
@@ -877,7 +1288,7 @@ mod tests {
         type E = crate::store::Error;
         let well = Absence::new(&found(false), None);
         well.may_delete::<E>("a read").unwrap();
-        assert!(well.news(0).is_well());
+        assert!(well.news(0, vec![]).is_well());
         let store = Absence::new(&found(true), None);
         for _ in 0..2 {
             let why = store.may_delete::<E>("a read").unwrap_err().to_string();
@@ -885,8 +1296,24 @@ mod tests {
         }
         let told = all(&mut store.signals());
         assert_eq!(told[1..], [Signal::DeletionWaits { read: "a read" }]);
-        let waiting = store.news(0).waiting;
+        let waiting = store.news(0, vec![]).waiting;
         assert_eq!((waiting[0].read, waiting[0].times), ("a read", 2));
+    }
+
+    /// An entry that is left out is counted each time, and also where nothing is lost.
+    #[test]
+    fn what_a_list_leaves_out_is_counted_each_time() {
+        for lost in [false, true] {
+            let store = Absence::new(&found(lost), None);
+            store.left_out("blackhole_list");
+            store.left_out("blackhole_list");
+            assert_eq!(store.given("blackhole_list"), 2);
+            let told = Signal::Answered {
+                read: "blackhole_list",
+                errs: LetsThrough,
+            };
+            assert_eq!(all(&mut store.signals()).last(), Some(&told));
+        }
     }
 
     /// Who comes late is told what was told before, in its order. Who has gone, or never reads, is in nobody's way.
@@ -918,7 +1345,7 @@ mod tests {
         for mut host in [store.signals(), silent] {
             assert_eq!(all(&mut host), told);
         }
-        let news = store.news(0);
+        let news = store.news(0, vec![]);
         let damaged: Vec<_> = news.damaged.iter().map(|d| (d.kind, d.met)).collect();
         assert_eq!(damaged, [("FOLD", 2), ("statement", 1)]);
         let by = news.damaged.iter().map(|d| d.mended_by.is_some());

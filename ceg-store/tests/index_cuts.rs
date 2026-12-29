@@ -381,13 +381,11 @@ fn a_damaged_file_is_found_out() {
     let mut m = Maker::new(3, IDS);
     let mut model = MemoryIndex::new();
     let mut i = RedbIndex::open(files.clone()).unwrap();
-    let mut before = vec![];
     for _ in 0..40 {
         let c = m.commit();
         i.add(&c).unwrap();
         model.add(&c).unwrap();
         i.flush().unwrap();
-        before.push(everything(&model, IDS).unwrap());
     }
     // as it is while it is open, and closed
     let open = files.disk().files["index"].clone();
@@ -396,7 +394,7 @@ fn a_damaged_file_is_found_out() {
     let said = everything(&model, IDS).unwrap();
     let empty = everything(&MemoryIndex::new(), IDS).unwrap();
     let mut rng = Rng(8);
-    let mut count = [0; 4];
+    let mut count = [0; 3];
     for n in 0..env("DAMAGES", 6000) {
         let mut b = if n / 6 % 2 == 0 { &open } else { &closed }.clone();
         let len = b.len() as u64;
@@ -423,8 +421,7 @@ fn a_damaged_file_is_found_out() {
         let i = RedbIndex::open(files.clone()).unwrap();
         match everything(&i, IDS) {
             Ok(s) if s == said => count[0] += 1,
-            // the newest head is damaged, and the one before it is whole
-            Ok(s) if s == before[before.len() - 2] => count[3] += 1,
+            // never a commit back: both heads are of the newest one
             Ok(s) => {
                 same(&s, &empty, format!("damage {n}"));
                 count[1] += 1;
@@ -438,6 +435,6 @@ fn a_damaged_file_is_found_out() {
             }
         }
     }
-    println!("as it was, begun anew, found when read, a commit back: {count:?}");
+    println!("as it was, begun anew, found when read: {count:?}");
     assert!(count.iter().all(|c| *c > 0));
 }

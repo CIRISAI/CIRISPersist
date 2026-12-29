@@ -16,15 +16,15 @@ use store_common::*;
 /// Enough for each kind of step, and some twice.
 const STEPS: usize = 2 * KINDS.len() + 6;
 
-/// `CUTS` disks in all, or a few more. One workload takes about 4,500: the opening is cut after every fourth disk of
-/// an operation, and there are about 1,050 operations.
+/// `CUTS` disks in all, or a few more. One workload takes 6,000: the opening is cut after every fourth disk of
+/// an operation, and there are about 1,400 operations.
 #[test]
 fn a_power_cut_loses_nothing() {
     let cuts = env("CUTS", 8_000);
     let (mut disks, mut seed) = (0, 0);
     while disks < cuts {
         seed += 1;
-        let plan = Plan { seed, ..Plan::disks(4200) };
+        let plan = Plan { seed, ..Plan::disks(6000) };
         let r = match seed % 2 {
             0 => power_cuts_on(&Work::new(seed, STEPS), plan, &|| SimFiles::new().deletes_are_safe()),
             _ => power_cuts(&Work::new(seed, STEPS), plan),

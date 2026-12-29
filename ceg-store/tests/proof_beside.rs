@@ -13,7 +13,7 @@ use ceg_store::{
         harness::{faults, power_cuts, power_cuts_in, Change, Ledger, Plan, Report, Seen, Subject},
         Rng, SimFiles,
     },
-    store::Text,
+    store::{Broke, Text},
     types::{Id, Put},
     Error, Result,
 };
@@ -141,10 +141,12 @@ impl Beside {
                     assert!(v.erased.is_some(), "erased by nobody");
                     continue;
                 }
-                Text::Damaged => match s.is_stopped() {
-                    true => return Err(Error::Stopped),
-                    false => panic!("a statement is damaged"),
-                },
+                // an erasure that failed half way stops the store, and nothing else can do this to a statement
+                Text::Damaged => {
+                    let reason = s.is_stopped() && v.erased.is_some();
+                    assert!(reason, "a statement is damaged that nobody erases: {:?}, {:?}", held.at, s.index_news());
+                    return Err(Error::Stopped);
+                }
             };
             drop(all);
             if commit > *seen {
@@ -167,6 +169,8 @@ impl Subject for Beside {
         // an error of a thread beside is only right in a store with a fault
         let ends = |e: Error| match (e, s.is_stopped()) {
             (_, true) | (Error::Io(_) | Error::Full, _) => {}
+            // the index is given up only where the disk stays full: any other fault comes once, and it is made again
+            (Error::IndexBroken, _) if s.index_news().iter().any(|n| n.why == Broke::Full) => {}
             (e, false) => panic!("an error with no reason: {e}"),
         };
         std::thread::scope(|scope| {

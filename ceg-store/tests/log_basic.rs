@@ -1,7 +1,7 @@
 //! The log without anything going wrong.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log, Settings, PIECES},
+    log::{Change, Log, Settings, Which, PIECES},
     types::{At, Position, Put, Rule},
     Error,
 };
@@ -58,7 +58,8 @@ fn a_commit_is_one_write_and_one_sync() {
     let before = files.ops();
     log.put(&[put(1, b"one"), put(2, b"two"), put(3, b"three")], &TestRule).unwrap();
     let ops = files.trace().split_off(before);
-    assert!(matches!(&ops[..], [Op::Write(..), Op::Sync(_)]), "{ops:?}");
+    // and a word of how far it is confirmed, which waits for no sync
+    assert!(matches!(&ops[..], [Op::Write(..), Op::Sync(_), Op::Write(word, ..)] if word == "confirmed"), "{ops:?}");
 }
 
 #[test]
@@ -261,7 +262,7 @@ fn an_index_that_does_not_fit() {
     }
     // the log is gone and the index says that there was one
     let r = Log::open(Arc::new(Mem::default()), SETTINGS, (c.covers, Position::default()));
-    assert!(matches!(r.map(drop), Err(Error::Damaged { .. })));
+    assert!(matches!(r.map(drop), Err(Error::Lost { log: Which::Statements })));
 }
 
 /// The rule of the tests, so that a test of the tests is not needed: it reads something.

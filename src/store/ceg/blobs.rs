@@ -487,6 +487,9 @@ impl CegBackend {
         let sha = *sha256;
         let (absence, open) = (self.absence(), self.open.clone());
         self.statements("delete_blob", move |s| {
+            if !absence.sure() {
+                open.waits.stated(&s)?;
+            }
             let alone = s.lock();
             let said = has_bytes_without_a_row(s, &absence, open.pieces.as_deref(), &sha)?;
             // The answer is that nothing was deleted, and [`CegBackend::bytes_left`] says why.
@@ -1308,13 +1311,16 @@ impl CegBackend {
     pub(crate) async fn tree_cache_entries(
         &self,
     ) -> Result<Vec<crate::ask::tree_cache::CacheEntry>, crate::federation::BlobError> {
-        let absence = self.absence();
-        self.store("tree_cache_entries", move |store| {
+        let (absence, open) = (self.absence(), self.open.clone());
+        self.statements("tree_cache_entries", move |s| {
+            let store = s.store;
             absence.may_lack("tree_cache_entries");
             let mut entries = vec![];
             for k in under(store, spaces::TREE_CACHE, &[])? {
                 let sha256 = sha_at(&k, 0)?;
-                if !is_held(store, &sha256)? {
+                // Whoever makes room signs that a list is not here, asks for its delete, and signs that it is here after all if
+                // that waits. So one that was asked for and still waits is not offered again.
+                if !is_held(store, &sha256)? || open.waits.still(&s, &absence, &sha256)? {
                     continue;
                 }
                 let line = get::<facts::Cached>(store, spaces::TREE_CACHE, &k);

@@ -4,7 +4,7 @@
 //! cut leaves all of it or nothing. A key holds hashes and numbers only, since it stays readable after a delete: the name
 //! of a record can be text that somebody else chose.
 #![allow(unused_variables)] // until the last "not yet" here has gone
-use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ceg_store::log::Change;
@@ -21,9 +21,12 @@ use super::spaces::{
     ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROWS_DROPPING, ROW_STUBS, TOMBSTONED, TOMBSTONES,
 };
 use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
+use crate::ask::rows::decode_statement;
 use crate::federation::edition2::emit::family_of_statement;
 use crate::federation::edition2::names::RowId;
-use crate::federation::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
+use crate::federation::steward_purge::{
+    PurgeExecution, PurgePlane, PurgePutOutcome, PurgeTombstone,
+};
 use crate::federation::Error;
 
 type Answer<T> = Result<T, Failed<Error>>;
@@ -143,16 +146,15 @@ pub(super) fn notices_of(
     Ok(notices.into_iter().map(hex::encode).collect())
 }
 
-/// The legal basis in this notice's header. `None`: there is no header, or it cannot be read.
-pub(super) fn basis_of(store: &CegStore, notice: &str) -> Answer<Option<String>> {
+/// This notice's header. `None`: there is none, or it cannot be read.
+pub(super) fn header_of(store: &CegStore, notice: &str) -> Answer<Option<PurgeExecution>> {
     let Some(id) = id_of(notice) else {
         return Ok(None);
     };
-    let header = match read::<PurgeExecution>(store, PURGE_NOTICES, &id) {
-        Err(super::Failed::Store(StoreError::Damaged { .. })) => None,
-        header => header?,
-    };
-    Ok(header.map(|h| h.legal_basis))
+    match read(store, PURGE_NOTICES, &id) {
+        Err(super::Failed::Store(StoreError::Damaged { .. })) => Ok(None),
+        header => header,
+    }
 }
 
 /// The newest place in the order of the headers. If the fact that says it is damaged, the order itself says it: without
@@ -168,6 +170,17 @@ fn newest_place(store: &CegStore) -> Answer<Option<DateTime<Utc>>> {
         Err(e) => Err(e.into()),
         Ok(_) => read(store, PURGE_NOTICES, LAST),
     }
+}
+
+/// The place that a header has in the order, if it has one.
+fn place_of(store: &CegStore, notice: &Id) -> Answer<Option<DateTime<Utc>>> {
+    let order = store.facts(PURGE_ORDER, &[], usize::MAX)?;
+    let place = order.iter().find_map(|key| {
+        let (at, of) = key.split_first_chunk::<8>()?;
+        (of == notice).then(|| u64::from_be_bytes(*at))
+    });
+    let place = place.and_then(|at| i64::try_from(at).ok());
+    Ok(place.and_then(DateTime::from_timestamp_micros))
 }
 
 /// The headers behind this place, in order of the place and then of the notice's id, at most `limit`. The place is cut
@@ -352,37 +365,49 @@ pub const WORD_MAY_BE_LOST: &str =
 /// **A deletion for good that rests on an answer which may be wrong waits.** There is one here. A withdrawal by the author
 /// spares the copy on a device of theirs, and once that is decided the word "keep" is noted as a header. It is in no
 /// statement. If it is lost and the device has left the person's list since, a "none" cuts the person's own words.
+///
+/// **Only the deletion waits.** To give the row to nobody deletes nothing, so that is done at once ([`Words::waits`]).
 #[derive(Default)]
 pub(super) struct Words {
-    /// For each word that a lost header can have been: whose copy it is about. Made at the first question, and it does not
-    /// change: only withdrawals that were held when the loss was first seen are in it.
-    asked_for: OnceLock<HashMap<Id, Word>>,
-    /// What was asked for and could not be answered since the open, by the row.
-    waiting: Mutex<BTreeMap<Id, Word>>,
+    /// What a lost word can have been about. Made at the first question, and it does not change: only withdrawals that were
+    /// held when the loss was first seen are in it.
+    before_the_loss: OnceLock<Withdrawn>,
+    /// The rows for which the rule asked since the open and heard that the word may be lost.
+    asked: Mutex<BTreeSet<Id>>,
 }
 
-#[derive(Clone, Copy)]
-struct Word {
-    row: RowId,
-    withdrawal: RowId,
+/// Rows that a held withdrawal names.
+#[derive(Default)]
+struct Withdrawn {
+    /// Each with its withdrawals.
+    rows: BTreeMap<Id, Vec<RowId>>,
+    /// The ids of the headers that a word about them would have.
+    words: HashMap<Id, RowId>,
 }
 
-/// The id of the header that notes this word for this row. The form of the text is `header` in `src/ask/own_copy.rs`, which
-/// is private there; a test holds the two together.
+/// The two words there are, as `kind_of` in `src/ask/own_copy.rs` says them.
+const KEPT: &str = "kept";
+const DELETED: &str = "deleted";
+
+/// The header that notes this word for this row. The form of the text is `header` in `src/ask/own_copy.rs`, which is private
+/// there; the tests hold the two together.
+fn word_text(word: &str, row: &RowId) -> String {
+    serde_json::json!({ "own_copy": word, "target": row.hex() }).to_string()
+}
+
 fn word_id(word: &str, row: &RowId) -> Id {
-    let said = serde_json::json!({ "own_copy": word, "target": row.hex() }).to_string();
-    Sha256::digest(said.as_bytes()).into()
+    Sha256::digest(word_text(word, row).as_bytes()).into()
 }
 
-/// A word is there, also if it cannot be read: then its own read says so.
+/// A word is there. All that it says is in its key, so one that cannot be read is there too.
 fn has_a_word(store: &CegStore, row: &RowId) -> Answer<bool> {
-    Ok(has(store, PURGE_NOTICES, &word_id("kept", row))?
-        || has(store, PURGE_NOTICES, &word_id("deleted", row))?)
+    Ok(has(store, PURGE_NOTICES, &word_id(KEPT, row))?
+        || has(store, PURGE_NOTICES, &word_id(DELETED, row))?)
 }
 
-/// The words there can be about the targets of the withdrawals held up to this statement, by the ids of their headers.
-fn words_up_to(s: &Statements, newest: u64) -> Answer<HashMap<Id, Word>> {
-    let mut words = HashMap::new();
+/// The targets of the withdrawals that were held up to this statement.
+fn withdrawn_up_to(s: &Statements, newest: u64) -> Answer<Withdrawn> {
+    let mut found = Withdrawn::default();
     for held in s.store.under(&Keys::targets(), usize::MAX)? {
         if held.erased || held.number > newest {
             continue;
@@ -393,56 +418,199 @@ fn words_up_to(s: &Statements, newest: u64) -> Answer<HashMap<Id, Word>> {
         if !family_of_statement(&bytes).is_some_and(|(_, typ)| typ == "withdraws") {
             continue;
         }
-        let Ok(statement) = crate::ask::rows::decode_statement(&bytes) else {
+        let Ok(statement) = decode_statement(&bytes) else {
             continue;
         };
         for target in statement.names.iter().filter(|n| n.role == "target") {
-            let word = Word {
-                row: target.row,
-                withdrawal: RowId(held.row),
-            };
-            for said in ["kept", "deleted"] {
-                words.insert(word_id(said, &target.row), word);
+            let by = found.rows.entry(target.row.0).or_default();
+            by.push(RowId(held.row));
+            for word in [KEPT, DELETED] {
+                found.words.insert(word_id(word, &target.row), target.row);
             }
         }
     }
-    Ok(words)
+    Ok(found)
 }
 
-impl Words {
-    /// The word that this id is, if it may be a lost one.
-    fn of(&self, s: &Statements, id: &Id) -> Answer<Option<Word>> {
-        match s.store.absence().is_lost(PURGE_NOTICES, id) {
-            Some(false) => return Ok(None),
-            // It is lost for sure. A host can have noted it before there was a withdrawal, so all of them are looked at.
-            Some(true) => return Ok(words_up_to(s, u64::MAX)?.remove(id)),
-            None => {}
+/// This key, and each person a held row says it is or was a device of. A device that has left the list is still in it: the row
+/// that added it is a statement, and so is the one that took it away.
+fn persons_of(s: &Statements, key: &str, into: &mut BTreeSet<String>) -> Answer<()> {
+    into.insert(key.to_owned());
+    for held in s.store.under(&Keys::occurrence(key), usize::MAX)? {
+        let Some(bytes) = s.statement(&held.statement)? else {
+            continue;
+        };
+        let Ok(row) = decode_statement(&bytes) else {
+            continue;
+        };
+        let said = |member| row.payload.get_text(member).and_then(|v| v.as_text());
+        if said("occurrence_key_id") == Some(key) {
+            into.extend(said("identity_key_id").map(str::to_owned));
         }
-        if let Some(words) = self.asked_for.get() {
-            return Ok(words.get(id).copied());
+    }
+    Ok(())
+}
+
+/// Whom a held row is of: its author, who signed it, whom it is about, and the persons of each. `None`: it has no text here.
+fn persons_of_row(s: &Statements, row: &RowId) -> Answer<Option<BTreeSet<String>>> {
+    let mut persons = BTreeSet::new();
+    for voice in s.store.voices(&row.0)? {
+        if voice.erased {
+            continue;
+        }
+        let Some(bytes) = s.statement(&voice.statement)? else {
+            continue;
+        };
+        let Ok(voice) = decode_statement(&bytes) else {
+            continue;
+        };
+        for key in voice.author.iter().chain([&voice.iss, &voice.sub]) {
+            if !persons.contains(key) {
+                persons_of(s, key, &mut persons)?;
+            }
+        }
+    }
+    Ok((!persons.is_empty()).then_some(persons))
+}
+
+type DeviceKeys = Option<std::sync::Arc<BTreeSet<String>>>;
+
+impl Words {
+    /// Do this with what was withdrawn before the loss. `None` where nothing is lost that has no name.
+    fn before_the_loss<T>(
+        &self,
+        s: &Statements,
+        look: impl FnOnce(&Withdrawn) -> Answer<Option<T>>,
+    ) -> Answer<Option<T>> {
+        if s.store.absence().sure() {
+            return Ok(None);
+        }
+        if let Some(made) = self.before_the_loss.get() {
+            return look(made);
         }
         match lost_after(s.store)? {
             Some(newest) => {
-                let words = words_up_to(s, newest)?;
-                Ok(self.asked_for.get_or_init(|| words).get(id).copied())
+                let made = withdrawn_up_to(s, newest)?;
+                look(self.before_the_loss.get_or_init(|| made))
             }
             // damaged since the open, and the next one writes it anew
-            None => Ok(words_up_to(s, u64::MAX)?.remove(id)),
+            None => look(&withdrawn_up_to(s, u64::MAX)?),
         }
     }
 
-    /// No header has this id. May it be a person's word that was lost? Then this notes that somebody waits for it.
-    fn may_be_lost(&self, s: &Statements, id: &Id) -> Answer<bool> {
-        let Some(word) = self.of(s, id)? else {
-            return Ok(false);
-        };
-        if has_a_word(s.store, &word.row)? {
+    /// The word about this row may be lost, and it is one that this device can have had: the row is, or was, its own person's.
+    /// On any other node there is no such word, and "none" is true. A device that was not told its keys yet takes the row for
+    /// its own.
+    fn may_be_lost(&self, s: &Statements, keys: &DeviceKeys, row: &RowId) -> Answer<bool> {
+        if has_a_word(s.store, row)? {
             return Ok(false);
         }
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.insert(word.row.0, word);
-        Ok(true)
+        let Some(of) = persons_of_row(s, row)? else {
+            return Ok(false);
+        };
+        let Some(keys) = keys else {
+            return Ok(true);
+        };
+        let mut mine = BTreeSet::new();
+        for key in keys.iter() {
+            persons_of(s, key, &mut mine)?;
+        }
+        Ok(!mine.is_disjoint(&of))
     }
+
+    /// The rule asked for a word with this id, and there is none.
+    fn asked_for(&self, s: &Statements, keys: &DeviceKeys, id: &Id) -> Answer<bool> {
+        let row = self.before_the_loss(s, |w| Ok(w.words.get(id).copied()))?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let lost = self.may_be_lost(s, keys, &row)?;
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if lost {
+            asked.insert(row.0);
+        } else {
+            asked.remove(&row.0);
+        }
+        Ok(lost)
+    }
+
+    /// The withdrawal for which this row waits for a word, if it does. The rule says whose withdrawal counts, and it is not
+    /// asked here; so before it has asked for the word itself, a withdrawal counts that is by a person the row is of. A
+    /// stranger's takes no row away from anybody.
+    fn waits(&self, s: &Statements, keys: &DeviceKeys, row: &RowId) -> Answer<Option<RowId>> {
+        let by = self.before_the_loss(s, |w| Ok(w.rows.get(&row.0).cloned()))?;
+        let Some(by) = by else {
+            return Ok(None);
+        };
+        if !self.may_be_lost(s, keys, row)? {
+            return Ok(None);
+        }
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.contains(&row.0) {
+            return Ok(by.first().copied());
+        }
+        drop(asked);
+        let of = persons_of_row(s, row)?.unwrap_or_default();
+        for withdrawal in by {
+            let persons = persons_of_row(s, &withdrawal)?;
+            if persons.is_some_and(|p| !p.is_disjoint(&of)) {
+                return Ok(Some(withdrawal));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The mark by which the reads of others hear that a waiting row is withheld. It is no notice's id, so it reads as one that
+    /// stands.
+    fn mark(row: &RowId) -> String {
+        hex::encode(word_id("waits for a word", row))
+    }
+}
+
+/// The text of the header that notes the cut of `row` for this withdrawal, as `execute_cut` in `src/ask/disclosures.rs` writes
+/// it.
+fn cut_text(row: &RowId, withdrawal: &RowId) -> String {
+    serde_json::json!({ "target": row.hex(), "withdraws": withdrawal.hex() }).to_string()
+}
+
+/// The header under this id cannot be read. A person's word and the cut of a withdrawal are made again: their id is the hash of
+/// a text that says all, and the withdrawal it names is held. Only when it was written is not known any more, and by which key.
+/// `None`: it is the header of a notice, or its withdrawal is not held.
+fn made_again(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
+    let mut withdrawn = withdrawn_up_to(s, u64::MAX)?;
+    let (text, basis, count) = if let Some(row) = withdrawn.words.remove(id) {
+        let word = match *id == word_id(KEPT, &row) {
+            true => KEPT,
+            false => DELETED,
+        };
+        let basis = crate::ask::own_copy::OWN_COPY_BASIS;
+        (word_text(word, &row), basis, 0)
+    } else {
+        let mut texts = withdrawn
+            .rows
+            .iter()
+            .flat_map(|(row, by)| by.iter().map(|w| cut_text(&RowId(*row), w)));
+        let Some(text) = texts.find(|t| Id::from(Sha256::digest(t.as_bytes())) == *id) else {
+            return Ok(None);
+        };
+        let count = after_id(s.store, TOMBSTONES, id, usize::MAX)?.len() as u64;
+        let basis = crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+        (text, basis, count)
+    };
+    Ok(Some(PurgeExecution {
+        notice_id: hex::encode(id),
+        selection_digest: crate::federation::steward_purge::selection_digest(&[] as &[&str]),
+        claimant_key_id: String::new(),
+        legal_basis: basis.to_owned(),
+        record_count: count,
+        notice_jcs: text,
+        cosignatures_json: "[]".to_owned(),
+        executed_by: String::new(),
+        origin: crate::federation::steward_purge::origin::LOCAL.to_owned(),
+        executed_at: DateTime::UNIX_EPOCH,
+        admitted_at: DateTime::UNIX_EPOCH,
+        finalized_at: Some(DateTime::UNIX_EPOCH),
+    }))
 }
 
 /// A row that its author withdrew and that is not cut here, for the person's word to keep their own copy may be lost
@@ -454,20 +622,6 @@ pub struct WordToAsk {
     /// A withdrawal of it.
     pub withdrawal: [u8; 32],
     /// What ends the wait.
-    pub remedy: &'static str,
-}
-
-/// Bytes that a tombstone names and that are still in a file, though no record of them is left
-/// ([`CegBackend::erased_bytes_left`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ErasedBytes {
-    /// The hash of the bytes, which is the name of their file.
-    pub sha256: [u8; 32],
-    /// How long the file is.
-    pub len: u64,
-    /// The notices whose tombstones name them.
-    pub notices: Vec<String>,
-    /// What takes the file away.
     pub remedy: &'static str,
 }
 
@@ -495,7 +649,7 @@ fn check_header(e: &PurgeExecution) -> Answer<Id> {
     Ok(notice)
 }
 
-/// Keep a header, if it is not held, and each tombstone that is not held: all in one commit. Was the header new, and
+/// Keep a header, if it is not held or cannot be read, and each tombstone that is not held: all in one commit. Was the header new, and
 /// which tombstones were?
 ///
 /// **Call it with the backend's lock held** ([`super::held::Statements::lock`]). A write of bytes looks for a tombstone
@@ -511,19 +665,27 @@ fn keep(
 ) -> Answer<PurgePutOutcome> {
     let held = |id: Id| store.fact(PURGE_NOTICES, &id);
     let notice = id_of(&header.notice_id);
-    let new = match notice {
-        Some(id) => held(id)?.is_none(),
-        None => true,
+    // One that cannot be read is written anew, at the place it has: else what it notes could never be done again.
+    let (new, damaged) = match notice.map(held) {
+        Some(Err(StoreError::Damaged { .. })) => (false, true),
+        Some(there) => (there?.is_none(), false),
+        None => (true, false),
     };
     let mut changes = Changes::default();
-    if new {
+    if new || damaged {
         let notice = check_header(header)?;
+        let its_place = match damaged {
+            true => place_of(store, &notice)?,
+            false => None,
+        };
         let last = newest_place(store)?;
         // as SQLite asks for it: rising against the places in the table, then cut to microseconds
-        let place = micros(crate::federation::types::monotonic_admission_instant(
-            crate::host::clock::now(),
-            last,
-        ));
+        let place = its_place.unwrap_or_else(|| {
+            let now = crate::host::clock::now();
+            micros(crate::federation::types::monotonic_admission_instant(
+                now, last,
+            ))
+        });
         let kept = PurgeExecution {
             record_count: sql_number(header.record_count),
             executed_at: micros(header.executed_at),
@@ -553,7 +715,8 @@ fn keep(
         };
         if let Entry::Vacant(first) = records.entry(id) {
             let its_own = new && notice == Some(id);
-            if !its_own && held(id)?.is_none() {
+            let rewritten = damaged && notice == Some(id);
+            if !its_own && !rewritten && held(id)?.is_none() {
                 return refused("a purge tombstone of a notice that is not held");
             }
             let there = match its_own {
@@ -615,7 +778,8 @@ pub enum PurgeRemedy {
     /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge or from another
     /// node. The notice has the list's hash as its `content_sha256`, which proves it.
     GetTheListAgain,
-    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done.
+    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done. A person's
+    /// word about their own copy whose header cannot be read is told so too: its key says it.
     TheWithdrawalHolds,
     /// The host asks for the members' removal of the report again (`members_action_tombstone`), and what it names is
     /// withheld again. If the purge was closed already, text that came back stays in a file: its header says "done".
@@ -639,8 +803,9 @@ pub struct PurgeToLookAt {
 
 /// The headers that do not fit their tombstones, and the notices that have a header. The tombstones are counted by their
 /// keys, so a damaged one counts as there.
-fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
+fn headers_in_trouble(s: &Statements) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
     use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+    let store = s.store;
     let (mut found, mut have) = (Vec::new(), HashSet::new());
     for key in store.facts(PURGE_NOTICES, &[], usize::MAX)? {
         // one key there is no notice's
@@ -659,11 +824,13 @@ fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<I
             other => other?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok()),
         };
         let Some(header) = header else {
-            found.push(look(
-                None,
-                PurgeTrouble::HeaderDamaged,
-                PurgeRemedy::NoDoorToday,
-            ));
+            let again = made_again(s, &notice)?;
+            let remedy = match again {
+                Some(_) => PurgeRemedy::TheWithdrawalHolds,
+                None => PurgeRemedy::NoDoorToday,
+            };
+            let basis = again.map(|h| h.legal_basis);
+            found.push(look(basis, PurgeTrouble::HeaderDamaged, remedy));
             continue;
         };
         let said = header.record_count;
@@ -686,69 +853,46 @@ fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<I
 
 impl CegBackend {
     /// **The rows that wait for the person's word**: their author withdrew them, records were lost, and the word to keep the
-    /// person's own copy here may be among those. They are not cut, and nobody gets their words. Each sweep of the withdrawals
-    /// comes back to them; a row is in this list once a sweep has asked for it since the open.
+    /// person's own copy on this device may be among those. Only their deletion waits: from the open on nobody is given them.
+    /// Until the host has told this device's keys nobody knows whose rows they are, and other persons' rows are in it too.
     ///
     /// `Engine::own_copy_answer` ends it, with keep or with delete. `Engine::own_copies_waiting` cannot name them.
     ///
     /// # Errors
     /// The store's.
     pub async fn words_to_ask(&self) -> Result<Vec<WordToAsk>, crate::federation::Error> {
-        let open = std::sync::Arc::clone(&self.open);
-        self.store("words_to_ask", move |store| {
-            let waiting = &open.words.waiting;
-            let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
+        self.statements("words_to_ask", move |s| {
+            let remedy = match keys.is_some() {
+                true => "Engine::own_copy_answer, with what the person says",
+                false => "Engine::set_local_device_keys: then it is known whose rows wait. Or Engine::own_copy_answer",
+            };
+            let rows = |w: &Withdrawn| Ok(Some(w.rows.keys().copied().collect::<Vec<_>>()));
+            let rows = open.words.before_the_loss(&s, rows)?;
             let mut found = Vec::new();
-            for word in waiting.values() {
-                let held = !numbers_left(store, &word.row)?.is_empty();
-                if held && !has_a_word(store, &word.row)? {
-                    found.push(*word);
+            for row in rows.unwrap_or_default() {
+                if let Some(withdrawal) = open.words.waits(&s, &keys, &RowId(row))? {
+                    found.push(WordToAsk {
+                        row,
+                        withdrawal: withdrawal.0,
+                        remedy,
+                    });
                 }
             }
-            *waiting = found.iter().map(|w| (w.row.0, *w)).collect();
-            let remedy = "Engine::own_copy_answer, with what the person says";
-            Ok(found
-                .into_iter()
-                .map(|w| WordToAsk {
-                    row: w.row.0,
-                    withdrawal: w.withdrawal.0,
-                    remedy,
-                })
-                .collect())
+            Ok(found)
         })
         .await
     }
 
-    /// **Bytes that were to be erased and are still in a file.** The record that said under which row they came is lost, so the
-    /// sweep that carried out the erasure left them and said that it was done. A tombstone withholds them, so nobody is given
-    /// them. The files are those that the open found without a record ([`super::News::bytes_without_record`]).
-    ///
-    /// The tombstone of a withdrawal is about one row. The same bytes can have come with another row too, whose record is
-    /// lost as well: that is to be judged before the remedy.
-    ///
-    /// # Errors
-    /// The store's.
-    pub async fn erased_bytes_left(&self) -> Result<Vec<ErasedBytes>, crate::federation::Error> {
-        let files = self.news().bytes_without_record.unwrap_or_default();
-        let pieces = self.open.pieces.clone();
-        self.store("erased_bytes_left", move |store| {
-            let mut left = Vec::new();
-            for (sha256, len) in files {
-                // found by the open, and gone since
-                if pieces.as_ref().is_some_and(|p| !p.has_file(&sha256)) {
-                    continue;
-                }
-                let notices = notices_of(store, "blob", &hex::encode(sha256), usize::MAX)?;
-                if !notices.is_empty() {
-                    left.push(ErasedBytes {
-                        sha256,
-                        len,
-                        notices,
-                        remedy: "BlobStorage::delete_blob, with this hash",
-                    });
-                }
-            }
-            Ok(left)
+    /// Whether this row waits for the person's word ([`Self::words_to_ask`]) and so is given to nobody. For a door that hands
+    /// out a row without asking who may have it.
+    pub(crate) async fn is_withheld_for_a_word(
+        &self,
+        row: &RowId,
+    ) -> Result<bool, crate::federation::Error> {
+        let (open, keys, row) = (std::sync::Arc::clone(&self.open), self.device_keys(), *row);
+        self.statements("is_withheld_for_a_word", move |s| {
+            Ok(open.words.waits(&s, &keys, &row)?.is_some())
         })
         .await
     }
@@ -767,7 +911,9 @@ impl CegBackend {
         use crate::federation::steward_purge::STEWARD_PURGE_BASIS;
         // a takedown's and a steward's purge's alike
         let notices = ciris_verify_core::namespace_match::family_id(TAKEDOWN_PREFIX);
-        let (mut found, have) = self.store("purges_to_look_at", headers_in_trouble).await?;
+        let (mut found, have) = self
+            .statements("purges_to_look_at", |s| headers_in_trouble(&s))
+            .await?;
         for row in self.edition2_rows_of_family(&notices).await? {
             if have.contains(&row.0) {
                 continue;
@@ -970,11 +1116,18 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(None);
         };
-        let open = std::sync::Arc::clone(&self.open);
+        let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
         self.statements("purge_execution", move |s| {
-            let header = read(s.store, PURGE_NOTICES, &id)?;
+            let header = match read(s.store, PURGE_NOTICES, &id) {
+                // A word and a cut are all in their key: that one cannot be read takes nothing from it.
+                Err(Failed::Store(e @ StoreError::Damaged { .. })) => match made_again(&s, &id)? {
+                    Some(header) => Some(header),
+                    None => return Err(Failed::Store(e)),
+                },
+                other => other?,
+            };
             if header.is_none() && !s.store.absence().sure() {
-                if open.words.may_be_lost(&s, &id)? {
+                if open.words.asked_for(&s, &keys, &id)? {
                     // the host is told that a cut waits; the error is this part's own
                     _ = s.store.absence().may_delete::<Error>("purge_execution");
                     return refused(WORD_MAY_BE_LOST);
@@ -1049,11 +1202,19 @@ impl CegBackend {
         record_ref: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
-        let absence = self.absence();
-        self.store("purge_tombstone_notices", move |store| {
+        let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
+        self.statements("purge_tombstone_notices", move |s| {
             // also where there are some: whoever asks looks at each of them, whether it still stands
-            absence.may_lack("purge_tombstone_notices");
-            notices_of(store, &plane, &record, usize::MAX)
+            s.store.absence().may_lack("purge_tombstone_notices");
+            let mut notices = notices_of(s.store, &plane, &record, usize::MAX)?;
+            if plane == PurgePlane::Attestation.as_str() {
+                if let Some(row) = id_of(&record).map(RowId) {
+                    if open.words.waits(&s, &keys, &row)?.is_some() {
+                        notices.push(Words::mark(&row));
+                    }
+                }
+            }
+            Ok(notices)
         })
         .await
     }

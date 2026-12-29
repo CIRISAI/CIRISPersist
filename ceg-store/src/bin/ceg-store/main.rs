@@ -69,12 +69,21 @@ ceg-store: look into a store, without changing it
   ceg-store show   STORE --fact SPACE KEY                  one of this device's own facts: its length only
                         [--print-the-secret-value]         and its bytes. They may be a private key
   ceg-store show   STORE --piece HASH                      a large piece of bytes: its length
+  ceg-store show   STORE --aside FILE                      what can be read in a file of a lost log that is set aside,
+                                                           but no text and no value
   ceg-store check  STORE                                   read everything against its checksums, and compare the
                                                            index with one made again from the log
   ceg-store export STORE [--from N] [--to N]               the statements in order of arrival, a line of JSON each
 
 STORE is the store's folder. Ids and keys are in hex; the key of a fact may be text:abc as well.
-A store that another process holds is refused: stop that process first.
+No command changes STORE, also if it is damaged: what an open would mend is mended in memory only. A broken index is
+told of and not made again; what only an index has is not shown then. An index that broke while a store ran, and was made
+again, leaves no trace in the files: only that store tells of it, while it runs.
+A file under bytes/ that no record names may be the only copy of a piece. If the list says that the index still names
+it: keep the file, and keep the index. Only its record is lost, and that can be made again from a whole file. Without
+that mark nobody knows whether it is a piece, was half written, or was to go: do not remove it before that is settled.
+Bring old files of a log back only into a copy of STORE: an open can take one for a part that was tidied away, and
+delete it. A store that another process holds is refused: stop that process first.
 A log of a newer program is refused too, and by this tool earlier than by the store: whichever segment says it.
 
 exit status: 0 done, and for check: all is sound

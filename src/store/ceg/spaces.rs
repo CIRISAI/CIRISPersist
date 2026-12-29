@@ -71,8 +71,8 @@ spaces! {
     CHILD_ROOT = 19;
     /// A blob's key, wrapped for a recipient. Key: the blob's hash, a hash of the recipient.
     BLOB_GRANT = 20;
-    /// This device's content key, as SQLite keeps it. Key: one zero byte. After a loss a new one is behind it, at that byte and the
-    /// milliseconds when it was made, and the last one counts. The value can be a key in plain.
+    /// This device's content key, as SQLite keeps it. Key: one zero byte. One that the host ordered for a
+    /// missing one is behind it: that byte, the number of the newest statement, the milliseconds. The last one counts. The value can be a key in plain.
     CONTENT_MASTER = 21;
     /// The seals of private words. Key: the digest.
     SEAL = 22;
@@ -165,6 +165,11 @@ spaces! {
     BLACKHOLE = 52;
     /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
     KEEP_EPOCHS = 53;
+
+    // ---- the content keys, for the part "agent" (AGENT.md, section 15)
+    /// All names of the graph and of the agents' records are being made anew under another content master. Key: one zero byte. No
+    /// value. It is written before the first name, and goes in the write that keeps the master.
+    NAMES_UNDER_WAY = 54;
 }
 
 #[cfg(test)]

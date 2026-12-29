@@ -330,36 +330,55 @@ So the news must name the first three apart: **"erasures may not hold against a 
 device's keys, which is after each start, and when the host calls it. Every read in it answers from what is left, so after a loss it goes
 on. If it left something, the store's news says so (`unfinished`).
 
-**One deletion waits: that of a person's own copy.** A deletion cannot be undone, and here it would rest on an answer that may be wrong. An author's
-withdrawal spares the copy on a device of theirs, and the word "keep" is noted as a header. If that is lost and the device has left the person's
-list since, a "none" would cut the person's own words. So `purge_execution` answers with an error that begins with `WORD_MAY_BE_LOST` instead:
+**One deletion waits: that of a person's own copy. The withholding never waits.** A deletion cannot be undone, and here it would rest on an answer that may
+be wrong. An author's withdrawal spares the copy on a device of theirs, and the word "keep" is noted as a header. If that is lost and the device has
+left the person's list since, a "none" would cut the person's own words. So `purge_execution` answers with an error that begins with
+`WORD_MAY_BE_LOST` instead:
 
 - **which question it is:** the id asked for is a hash of `{"own_copy": "kept" or "deleted", "target": <row>}`. For each held withdrawal the backend
   computes the two. The form is private to `src/ask/own_copy.rs`; the tests with a lost word fail if that file changes it;
-- **where the lost facts are known by their names** it says so only for a word that is among them. Nobody gives the names yet (part D);
-- **where they are not,** only for a withdrawal that was held when the store first found the loss. The first open that finds it notes the number of
+- **where the lost facts have names** nothing waits. The store keeps the key and says "damaged", and a word is all in its key: the header is made again
+  from it, and only when it was said is not known any more;
+- **where they have none,** only for a withdrawal that was held when the store first found the loss. The first open that finds it notes the number of
   the newest statement (`PURGE_NOTICES`, key `lost`), once. A later withdrawal is cut as ever, for no word about it can be lost;
-- **the answer ends it:** `Engine::own_copy_answer` notes the word again, and the sweep decides by it. `words_to_ask()` lists the rows that wait, once a
-  sweep has asked for them. `Engine::own_copies_waiting` cannot: it is one error as a whole while one row waits.
+- **only on a device of the row's own person.** Anywhere else there is no such word, "none" is true, and the cut goes on. The engine tells the backend the
+  keys that the host reported and the node's own. The row is this device's person's if one of those keys, or a person that a held occurrence row
+  names it a device of, is among the row's author, signer or subject, or a person of those. The row that added a device stays held after the one that took
+  it away, so a device that has left the list counts. Before the host has told the keys each such row is taken for the device's own;
+- **the answer ends it:** `Engine::own_copy_answer` notes the word again, and the sweep decides by it. `words_to_ask()` lists the rows that wait. Before the
+  keys are told other persons' rows are in it too. `Engine::own_copies_waiting` cannot: it is one error as a whole while one row waits.
 
-The question comes before the rule asks whose device this is. So a row withdrawn before the loss and not cut yet waits on any node, a server
-too, until somebody answers. What was cut before has nothing left to cut. **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is
-lost, its names are not known, and the withdrawal comes later, the copy is cut. No host is known that does it. And a second loss is not told apart from
-the first: a word noted between the two and lost by the second is taken for "never said".
+**From the open on nobody is given a row that waits:** the gate says No to every key (`purge_tombstone_notices` has a mark for it, which reads as a notice
+that stands), `Engine::statement_for_peer` has nothing, and the door by the statement's id asks the gate. Edge at its tag v47.10.1 calls only the door by the
+statement's id, at one place (read by the Edge session). After the answer "keep" the row is a kept copy as
+any other and answers as on SQLite. On the device itself its person reads it as before, so that they can say whether it stays
+(`a_row_that_waits_is_read_on_its_own_device`). A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
 
-**While a cut waits, nobody gets the words, and everybody gets the row.** Both are the same on SQLite. The held withdrawal keeps the private words back
-from every key. But no gate asks whether a row is withdrawn: `may_receive` stays Yes for whom it was Yes, and `statement_for_peer` sends the bare
-statement to whoever names the row. For a family that is dropped whole that is all it says. **Until step 3 a whole row whose cut waits has no gate.**
+**A node that is not told its device's keys.** Each row that was withdrawn by its author before the loss, and not cut yet, waits there until the host tells the
+keys or answers for the row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on
+SQLite. How long that lasts is the host's doing. CIRISServer on its branch `next/0.7.10` tells them at `src/rooms.rs:2097`, by its comment at every start, so on
+such a node it is the time between the open and that call. Edge at v47.10.1 does not call `set_local_device_keys` outside its tests, and
+neither do Server's `main` (0.5.255) and the Agent's `main` (all found by search, none run). A node with a host that never does stays so.
+
+**Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
+is cut. No host is known that does it. And a second loss is not told apart from the first: a word noted between the two and lost by the second is taken
+for "never said". A waiting row that is offered again is refused as tombstoned, though it is held.
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
-says "settled" and the words are still in a file. A tombstone withholds them. `erased_bytes_left()` names each such file by its hash, with the notices and
-the remedy (`delete_blob`). The same bytes can have come with another row too, whose record is lost as well, so that is to be judged first.
+says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its
+hash, with the notices, why it stayed and the remedy (`Engine::delete_bytes_left`). The same bytes can have come with another row too, whose record is lost as well, so that is to be judged first.
 
-Run, with facts really lost: `a_waiting_withdrawal_is_carried_out_at_the_next_start` in `tests/own_copy.rs` (also that the sweep goes on with the other
-rows, and over a start more). `a_cut_waits_only_for_a_word_that_was_lost` and `a_withdrawn_claim_is_handed_out_until_it_is_cut` beside it; the lost "keep" and
-its answer in `tests/own_copy_removal.rs`; the note, with the power gone behind each operation of the open that writes it, in `tests/ceg_lost_after.rs`.
-Eight mistakes were planted, and each was caught: the names not looked at, a named word taken for "none", every withdrawal waits, none waits, the note
-moved by a later open, an answer that ends nothing, an answered row still in the list, another form of the text.
+Run. In `tests/own_copy.rs`: `a_waiting_withdrawal_is_carried_out_at_the_next_start` (facts really lost; on another person's node the cut goes on);
+`a_row_that_waits_for_a_word_is_given_to_nobody` (an age claim, a place, a small file; on the person's device, on another's, on a node without keys; at the
+first read after the open, after a sweep, over a second start, and after both answers; on SQLite too, where nothing is lost);
+`a_strangers_withdrawal_withholds_nothing_after_a_loss`; `a_word_that_cannot_be_read_still_counts`. In `tests/own_copy_removal.rs`: the lost "keep" on a device
+that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. In `tests/ceg_lost_after.rs`: the note, with the power
+gone behind each operation of the open that writes it. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
+at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
+nothing; another form of the text.
+
+**The stack.** In a release build both stores need the same: 95 KiB for the reads of `tests/small_stack_read.rs`, 414 KiB for the deepest test of
+`ask_moderation`. In a debug build that test needs about 2 MiB on either, and the new store a little more.
 
 **The evidence: `CegBackend::purges_to_look_at()`.** It gives a list, one entry for each purge in trouble: the notice's id, the legal basis, what is
 wrong, what can be done. It reads every header, so it is for when the store has news.
@@ -371,7 +390,8 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | | a takedown, a steward's purge | **no door does it today**: both stop at the header (`src/ask/takedown.rs:286`, `src/ask/steward.rs:324`). That is step 3's |
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it or from another node (`list_purge_bundles_since`). The notice's hash proves it |
-| the header cannot be read | any | no door today |
+| the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
+| | a takedown, a steward's purge, a members' removal | no door today. Reads of what it names answer "damaged", so nobody is given it |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -430,6 +450,14 @@ purge sent to the sweep, a members' removal not told apart.
 the drop. `purge_tombstones_of` needs the value, since the key holds a hash of the record and not its name: there a damaged one is an error, and
 not left out of the list. Left out, the finalize would close the purge with that text still held. Its row stays withheld by the key.
 
+**The header of a withdrawal's cut that cannot be read is made again**, as a person's word is. Its id is the hash of
+`{"target": <row>, "withdraws": <withdrawal>}`, and the withdrawal is held. Without that the gate answered "damaged" to every key at each read about
+the row, where SQLite says no, and there was no end to it: the cut that would have written the header anew failed on it too. What is not known
+any more: when it was written, by which key, and whose withdrawal it was called. Each read of such a header looks at all held withdrawals.
+
+A header that cannot be read is also **written anew** when the same act is noted again: at its old place in the order, and its tombstones are counted
+with those that are there.
+
 ## 9. The tests
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
@@ -482,6 +510,11 @@ writes go on over a damaged value, on purpose:
 - A drop writes the stub anew if the one that is there is damaged. Else the damage would keep the text of a withdrawn row in the store for ever.
 - A header is written also if the word of the newest place (`last`) is damaged: the place is then read from `PURGE_ORDER`. Else no takedown could be
   carried out any more.
+- A header that is damaged is written anew by whoever has it to write. Else the cut or the word that it notes could never be done again.
+
+`a_cut_whose_header_cannot_be_read_comes_to_an_end` (`tests/own_copy.rs`) has a row that went whole and one whose words went. It failed on the code
+before, with the error that the side-by-side test had met. Six mistakes were planted, each found: a cut is not made again, a damaged header
+stops the write, it gets a second place, its tombstones are refused, those that are there count as new, the host is told of no door.
 
 **A panic between the two calls of a drop** (`a_drop_that_panicked_is_finished_by_the_same_call`): the process goes on and no open comes. The same
 call from another task finishes the drop, for both drops, and other writes go on.

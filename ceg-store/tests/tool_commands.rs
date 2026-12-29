@@ -6,7 +6,7 @@ use ceg_store::{
     files::SystemFiles,
     index::{Commit, Fact, Index, RedbIndex},
     log::{self, Change, Log},
-    store::{Opening, Settings, Store, Unrecorded},
+    store::{Broke, Opening, Settings, Store, Unrecorded},
     types::{At, Id, Position, Put, Reading, Rule, Space},
     Error,
 };
@@ -33,8 +33,13 @@ type Real = Store<SystemFiles, RedbIndex<SystemFiles>, Rules>;
 // the settings have one field more with the feature "mistakes"
 #[allow(clippy::field_reassign_with_default)]
 fn open_saying(folder: &Folder, begin_lost_anew: bool) -> (Real, Opening) {
+    open_salted(folder, begin_lost_anew, 7)
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn open_salted(folder: &Folder, begin_lost_anew: bool, salt: u64) -> (Real, Opening) {
     let mut settings = Settings::default();
-    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew };
+    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(salt), begin_lost_anew };
     Store::open_folder(&folder.0, Rules, settings).unwrap()
 }
 
@@ -434,7 +439,23 @@ fn no_index() {
     files.insert("index".into(), vec![9; 40_000]);
     let wrong = Folder::of(&files);
     let check = wrong.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index: it does not open"), "{check:?}");
+    assert!(
+        check.code == 1 && check.out.contains("DAMAGED index: it does not open (it has no sound head): "),
+        "{check:?}"
+    );
+    let list = wrong.run("list", &[]);
+    assert!(
+        list.out.contains("the index does not open: it has no sound head. The next open makes a new one"),
+        "{list:?}"
+    );
+    // a block that is read when it opens
+    let mut index = sound.read("index");
+    let len = index.len();
+    index[3 * 4096..len].chunks_mut(4096).for_each(|block| block[100] ^= 1);
+    files.insert("index".into(), index);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = check.out.lines().find(|l| l.starts_with("DAMAGED index: it does not open (the block at ")).unwrap();
+    assert!(told.contains(" does not match its checksum): damaged, or the power went"), "{check:?}");
     // every block, old or new, that knows this statement
     let mut index = sound.read("index");
     let places: Vec<_> = (0..index.len() - 32).filter(|i| index[*i..*i + 32] == id(103)).collect();
@@ -442,7 +463,11 @@ fn no_index() {
     files.insert("index".into(), index);
     let block = Folder::of(&files);
     let check = block.run("check", &[]);
-    assert!(check.code == 1 && check.out.contains("DAMAGED index"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("DAMAGED index at "), "{check:?}");
+    assert!(
+        check.out.contains("  a store that meets this makes its index again from the log, and the proofs"),
+        "{check:?}"
+    );
     for folder in [gone, wrong, block] {
         assert_eq!(folder.run("export", &[]).out, export);
         assert_eq!(folder.run("list", &[]).code, 0);
@@ -458,8 +483,16 @@ fn an_index_of_another_format() {
     let sound = closed();
     let export = sound.run("export", &[]).out;
     // this fails when the format is raised: the tool's `FORMAT` has to follow
-    let ours = sound.read("index");
+    let mut ours = sound.read("index");
     assert_eq!(ours[..8], *b"cegidx\0\x03");
+    // both heads are of one time, and after a power cut one can be older: it is made here
+    assert_eq!(ours[..512], ours[4096..][..512]);
+    let before = u64::from_le_bytes(ours[8..16].try_into().unwrap()) - 1;
+    ours[8..16].copy_from_slice(&before.to_le_bytes());
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&ours[..24]);
+    crc.update(&ours[28..512]);
+    ours[24..28].copy_from_slice(&crc.finalize().to_le_bytes());
     assert!(sound.run("check", &[]).out.ends_with("what was checked is sound\n"));
     let with = |ours: &[u8], format: u8, heads: &[usize]| {
         let mut index = ours.to_vec();
@@ -547,6 +580,50 @@ fn an_index_that_is_wrong() {
     assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
 }
 
+/// An index of another store, whose position fits by chance. The store takes nothing from it and says why, and so does the
+/// tool.
+#[test]
+fn an_index_of_another_store() {
+    let made = |salt: u64, text: &[u8]| {
+        let folder = Folder::new();
+        let store = open_salted(&folder, false, salt).0;
+        put(&store, 101, 1, text);
+        fact(&store, 3, b"a", Some(b"value"));
+        close(&folder, store)
+    };
+    let (ours, other) = (made(7, b"a text"), made(9, b"others"));
+    let mut files = ours.files();
+    files.insert("index".into(), other.read("index"));
+    let mixed = Folder::of(&files);
+    let export = ours.run("export", &[]).out;
+    let broke = open_saying(&Folder::of(&files), false).1.index_broke;
+    assert_eq!(broke, Some(Broke::OtherLog));
+    let check = mixed.run("check", &[]);
+    let told = "DAMAGED index: it was made from the log of another store, or of logs that were lost since\nNOT SOUND: 1 faults\n";
+    assert!(check.code == 1 && check.out.ends_with(told), "{check:?}");
+    assert!(check.out.contains("note: the index was made from the log of another store, or of logs"), "{check:?}");
+    assert!(!check.out.contains("Keep it: ") && !check.out.contains("  in full: "), "{check:?}");
+    assert_eq!(mixed.run("export", &[]).out, export);
+    // where one of the two logs was begun anew an index from before is known by the other
+    for lost in ["log-00000001", "own-00000001"] {
+        files = ours.files();
+        files.get_mut(lost).unwrap().fill(0);
+        let folder = Folder::of(&files);
+        let store = open_salted(&folder, true, 11).0;
+        files = close(&folder, store).files();
+        files.insert("index".into(), ours.read("index"));
+        let check = Folder::of(&files).run("check", &[]);
+        assert!(!check.out.contains("another store"), "{lost}: {check:?}");
+    }
+    files = ours.files();
+    files.get_mut("own-00000001").unwrap().fill(0);
+    // and where no header can be read nobody can tell
+    files.get_mut("log-00000001").unwrap().fill(0);
+    files.insert("index".into(), other.read("index"));
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(!check.out.contains("another store"), "{check:?}");
+}
+
 /// The files of a closed store without those of which `gone` says so, with its index and without. A store refuses
 /// them.
 fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
@@ -558,7 +635,7 @@ fn without(gone: impl Fn(&str) -> bool) -> Vec<Folder> {
     for f in &folders {
         let copy = Folder::of(&f.files());
         let opened = Store::open_folder(&copy.0, Rules, Settings::default()).map(drop);
-        assert!(matches!(opened, Err(Error::Damaged { .. })), "{opened:?}");
+        assert!(matches!(opened, Err(Error::Lost { .. })), "{opened:?}");
     }
     folders
 }
@@ -689,7 +766,13 @@ fn an_index_that_knows_more() {
     let check = Folder::of(&files).run("check", &[]);
     let told = "DAMAGED own-00000001 at 1168, 80 bytes: no record";
     assert!(check.code == 1 && check.out.contains(told), "{check:?}");
-    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    // and the value that it had taken the place of says that something newer is lost
+    let older =
+        "DAMAGED own-00000001 at 1024, 88 bytes: a fact in space 3 was overwritten here because something newer came";
+    assert!(check.out.contains(older), "{check:?}");
+    let between = "\n  sound before it: a fact written when 3 statements had come; behind it: a fact written when 3 statements had";
+    assert!(check.out.contains(between), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
 }
 
 /// The only header of a log is lost. The other log says the salt of the checksums, and all is there.
@@ -763,7 +846,9 @@ fn the_notes_of_the_newest_segments() {
         let (check, _) = look(&files);
         has(&check, format!("{line}{log}: {newest} is noted, and the files end at {}\n", newest - 1));
         has(&check, format!("DAMAGED {segment} at 0: the file is missing\n"));
-        assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+        // an older value in the log of facts says that something newer is lost
+        let faults = if log == "statements" { 1 } else { 2 };
+        assert!(check.out.ends_with(&format!("NOT SOUND: {faults} faults\n")), "{check:?}");
     }
 }
 
@@ -780,7 +865,15 @@ fn a_note_that_is_one_behind() {
         note.resize(512, 0);
         note.extend(first);
         files.insert("newest-log".into(), note);
-        files.get_mut("log-00000004").unwrap().truncate(1024 + more);
+        // nothing was confirmed in the new one
+        let segment = files.get_mut("log-00000004").unwrap();
+        segment.truncate(1024 + more);
+        let mut word = [&b"cegsures"[..], &0u32.to_le_bytes(), &4u32.to_le_bytes(), &1024u32.to_le_bytes()].concat();
+        word.extend(&segment[24..32]);
+        word.extend(crc32fast::hash(&word).to_le_bytes());
+        for place in files.get_mut("confirmed").unwrap()[..1536].chunks_mut(512) {
+            place[..word.len()].copy_from_slice(&word);
+        }
         files.remove("index");
         Folder::of(&files).run("check", &[])
     };
@@ -805,6 +898,8 @@ fn segments_behind_the_end_of_the_log() {
     assert!(last > 12, "{last}");
     files.remove("newest-log").unwrap();
     files.remove("index").unwrap();
+    // that log's words of how far it was confirmed
+    files.get_mut("confirmed").unwrap()[..1536].fill(0);
     (2..last).for_each(|n| _ = files.remove(&format!("log-{n:08}")).unwrap());
     let name = format!("log-{last:08}");
     // what a power cut leaves of a segment that was never finished, and files that are none
@@ -984,7 +1079,7 @@ fn a_record_of_an_unknown_kind() {
 }
 
 /// The log of statements was lost, and a store went on without it: the new one begins behind the old, and that is no
-/// damage. A file of the old one that a power cut brought back is not shown, and goes at the next open.
+/// damage. The files of the old one are set aside: they stay, and are no part of what is shown.
 #[test]
 fn a_log_that_begins_later() {
     let mut files = closed().files();
@@ -999,7 +1094,9 @@ fn a_log_that_begins_later() {
         "{list:?}"
     );
     assert!(list.out.contains("Told to go on without what is lost, it would"), "{list:?}");
-    assert!(list.out.contains("  remove log-00000002: its log begins behind it\n"), "{list:?}");
+    assert!(!list.out.contains("  remove "), "{list:?}");
+    let would = "files of the log of statements that was lost, the next open would set aside: 4\n  log-00000001-b  ";
+    assert!(list.out.contains(would) && !list.out.contains("begun anew. "), "{list:?}");
     assert!(!list.out.contains("a tidying was interrupted"), "{list:?}");
 
     let mut settings = Settings::default();
@@ -1008,19 +1105,47 @@ fn a_log_that_begins_later() {
     put(&store, 301, 1, b"");
     let folder = close(&folder, store);
     let mut files = folder.files();
-    assert!(files.contains_key("log-first") && files.contains_key("log-00000005") && !files.contains_key(&old[0]));
-    for back in [false, true] {
-        if back {
-            files.insert("log-00000002".into(), closed().read("log-00000002"));
-        }
-        let folder = Folder::of(&files);
-        let (list, check) = (folder.run("list", &[]), folder.run("check", &[]));
-        assert_eq!((list.code, check.code), (0, 0), "{check:?}");
-        assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
-        assert!(list.out.contains("\nstatements: 1\n"), "{list:?}");
-        assert_eq!(list.out.contains("  remove log-00000002: its log begins behind it\n"), back, "{list:?}");
-        assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
+    assert!(
+        files.contains_key("log-first")
+            && files.contains_key("log-00000005")
+            && old.iter().all(|n| files.contains_key(n))
+    );
+    let folder = Folder::of(&files);
+    let (list, check) = (folder.run("list", &[]), folder.run("check", &[]));
+    assert_eq!((list.code, check.code), (0, 0), "{check:?}");
+    assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
+    assert!(list.out.contains("\nstatements: 1\n") && !list.out.contains("  remove "), "{list:?}");
+    let len = files["log-00000002"].len();
+    let bytes: usize = old.iter().map(|name| files[name].len()).sum();
+    let note = format!(
+        "note: the log of statements was lost and begun anew. 4 files of the lost one, {bytes} bytes, are set aside: no store"
+    );
+    assert!(list.out.contains(&note) && check.out.contains(&note), "{list:?}");
+    assert!(check.out.contains("Old files of it are brought back into a copy only: an open can take one"), "{check:?}");
+    assert!(list.out.contains("files of the log of statements that was lost, set aside: 4\n"), "{list:?}");
+    assert!(list.out.contains(&format!("\n  log-00000002    {len:>12} bytes\n")), "{list:?}");
+    assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
+    let show = folder.run("show", &["--aside", "log-00000002"]);
+    assert!(show.code == 1 && show.out.ends_with("0 records can be read, and 1 places cannot\n"), "{show:?}");
+    // somebody found the old ones again: what is in them is told, but no text, and they are still no part of the log
+    for name in &old {
+        files.insert(name.clone(), closed().read(name));
     }
+    let folder = Folder::of(&files);
+    let show = folder.run("show", &["--aside", "log-00000002"]);
+    assert!(
+        show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, 300 bytes, whole, at "),
+        "{show:?}"
+    );
+    let show = folder.run("show", &["--aside", "log-00000001-b"]);
+    assert!(show.out.contains(" bytes, overwritten, at ") && show.out.contains(&hex(&id(101))), "{show:?}");
+    assert!(!show.out.contains("a line") && !show.out.contains(&hex(b"a line")), "{show:?}");
+    assert!(folder.run("list", &[]).out.contains("\nstatements: 1\n"));
+    for no in ["log-00000005", "log-00000009", "index", "../log-00000001"] {
+        let show = folder.run("show", &["--aside", no]);
+        assert!(show.code == 1 && show.out == "no file of this name is set aside. See list\n", "{no}: {show:?}");
+    }
+    assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
 }
 
 /// The process is killed after each step of a tidying, before the log says that it is done.
@@ -1271,7 +1396,10 @@ fn files_of_bytes_without_a_record() {
     assert_eq!(listed(&list.out), [(hex(&[9; 32]), 11)]);
     assert!(list.code == 0 && list.out.contains("large pieces of bytes: 3\n"), "{list:?}");
     let check = folder.run("check", &[]);
-    assert!(check.code == 0 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    // nothing else is wrong, so either somebody put it there or a record is lost without a trace
+    let told = format!("DAMAGED {}: no record names it, or any other", name(&[9; 32]));
+    assert!(check.out.contains(&told) && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
     assert!(check.out.contains("note: 2 files with something in them under bytes/ whose names are none"), "{check:?}");
 
     // the facts are lost, with the index and without
@@ -1286,7 +1414,11 @@ fn files_of_bytes_without_a_record() {
         let Unrecorded::Files(mut told) = opening.unrecorded else { panic!("{:?}", opening.unrecorded) };
         told.sort();
         let told: Vec<_> = told.iter().map(|(hash, n)| (hex(hash), *n)).collect();
-        assert_eq!((told.len(), &listed(&list.out)), (4, &told));
+        // The tool lists what the log names. The store takes the names along from an index that it can still read, and
+        // then only the file is told of that never had a record.
+        let of_log = listed(&list.out);
+        assert_eq!((told.len(), of_log.len()), (if index { 1 } else { 4 }, 4));
+        assert!(told.iter().all(|f| of_log.contains(f)));
         assert!(folder.run("check", &[]).out.contains("note: 4 files of bytes, together 100086 bytes, that no"));
     }
 
@@ -1328,20 +1460,17 @@ fn the_store_has_said_that_facts_were_lost() {
     };
     says(
         &indexed,
-        "only its index still names. They are known as long as that index is kept, so do not remove it, nor",
+        "only its index still names. They are known as long as that index is kept, so do not remove it. This",
     );
     // also without the note that says where the facts begin
     let mut files = indexed.files();
     assert!(files.remove("own-first").is_some());
     let check = Folder::of(&files).run("check", &[]);
-    assert!(
-        check.out.contains("  1 facts were damaged and given up") && !check.out.contains("DAMAGED index"),
-        "{check:?}"
-    );
+    assert!(check.out.contains("  1 facts are lost in the log") && !check.out.contains("DAMAGED index"), "{check:?}");
     let last = "what was checked is sound. But facts were lost before, see above\n";
     let check = indexed.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "the index is right: {check:?}");
-    assert!(check.out.contains("  1 facts were damaged and given up by the log, and only this index"), "{check:?}");
+    assert!(check.out.contains("  1 facts are lost in the log, and only this index"), "{check:?}");
     // if the store has not said it, nobody knows why the index has it, and it is told as before
     let mut files = indexed.files();
     files.remove("facts-indexed");
@@ -1363,7 +1492,7 @@ fn the_store_has_said_that_facts_were_lost() {
         let told =
             format!("DAMAGED index: own facts: a fact in space {space} at 1024 of segment {segment}, and the log");
         assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
-        assert!(check.out.contains("  1 facts were damaged and given up"), "{check:?}");
+        assert!(check.out.contains("  1 facts are lost in the log"), "{check:?}");
     }
 
     let mut files = indexed.files();
@@ -1380,4 +1509,312 @@ fn the_store_has_said_that_facts_were_lost() {
     says(&lost, "facts were lost: what is not there may have been");
     let check = lost.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "{check:?}");
+}
+
+/// The place of a record by a byte in it: the last head before that. Its head is found by its first two bytes and its place.
+fn head_before(b: &[u8], at: usize, kind: u8) -> usize {
+    (1024..=at).rev().find(|i| i % 8 == 0 && b[*i] == 0xCE && b[i + 1] == kind).unwrap()
+}
+
+/// Damage the head of the record that has this in it, and open the store: it writes over what it cannot read, by a record
+/// of kind 8. Gives the folder, and where that is.
+fn written_over(folder: &Folder, name: &str, kind: u8, what: &[u8]) -> (Folder, usize) {
+    let mut files = folder.files();
+    let b = files.get_mut(name).unwrap();
+    let at = head_before(b, find(b, what), kind);
+    b[at + 9] ^= 1;
+    // without the index the open reads all of the log
+    files.remove("index");
+    let before = Folder::of(&files);
+    let check = before.run("check", &[]);
+    let told = format!("DAMAGED {name} at {at}, ");
+    let line = check.out.lines().find(|l| l.starts_with(&told)).unwrap_or_else(|| panic!("{told}: {check:?}"));
+    assert!(line.ends_with("no record can be read here. A store that reads this writes over it"), "{line}");
+    let after = close(&before, open(&before));
+    let b = after.read(name);
+    assert_eq!((b[at], b[at + 1]), (0xCE, 8), "the store wrote no record of kind 8");
+    (after, at)
+}
+
+const WRITTEN_OVER: &str = "nothing can be read here. What was here was damaged or erased, and a store wrote over it";
+
+/// What a store writes over a place it cannot read is told as that, at its place, in either log.
+#[test]
+fn a_place_that_was_written_over() {
+    let sound = closed();
+    let whole = sound.run("export", &[]).out;
+    // a statement alone in its commit
+    let (folder, at) = written_over(&sound, "log-00000002", 1, &[0xFF; 300]);
+    let check = folder.run("check", &[]);
+    let told = format!("DAMAGED log-00000002 at {at}, ");
+    let line = check.out.lines().find(|l| l.starts_with(&told)).unwrap();
+    assert!(check.code == 1 && line.ends_with(WRITTEN_OVER), "{check:?}");
+    assert!(check.out.contains("of them 4 statements") && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    let list = folder.run("list", &[]);
+    assert!(list.out.contains("damaged: 0 statements, and 1 places in which nothing can be read"), "{list:?}");
+    let export = folder.run("export", &[]);
+    assert!(export.code == 1 && export.out.ends_with("\"damaged\":0,\"unreadable_places\":1}\n"), "{export:?}");
+    let (all, left) = (read_export(&whole).unwrap().lines, read_export(&export.out).unwrap().lines);
+    assert_eq!(left, all.into_iter().filter(|l| l.number != 4).collect::<Vec<_>>());
+
+    // a fact
+    let (folder, at) = written_over(&sound, "own-00000001", 2, SECRET);
+    let check = folder.run("check", &[]);
+    let told = format!("DAMAGED own-00000001 at {at}, ");
+    assert!(check.out.lines().any(|l| l.starts_with(&told) && l.ends_with(WRITTEN_OVER)), "{check:?}");
+    // and the value before it says that something newer is lost
+    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
+    let list = folder.run("list", &[]);
+    let line = list.out.lines().find(|l| l.starts_with("  own-00000001")).unwrap();
+    assert!(line.ends_with(" 0 values in it, and 1 places in which nothing can be read"), "{list:?}");
+    assert_eq!(folder.run("export", &[]).out, whole);
+
+    // the same bytes as zeros, which no store wrote
+    let mut files = sound.files();
+    let b = files.get_mut("log-00000002").unwrap();
+    let at = head_before(b, find(b, &[0xFF; 300]), 1);
+    let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    b[at..at + len].fill(0);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = format!(
+        "DAMAGED log-00000002 at {at}, {len} bytes: no record, only zeros, and no store says that it wrote them: what was \
+         here is lost\n"
+    );
+    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+}
+
+/// Inside a commit it is none of its records, before a tidying and after it. Then only its head is left.
+#[test]
+fn a_place_that_was_written_over_inside_a_commit() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    let bytes = |n: u8| [n; 90];
+    let texts = [bytes(1), bytes(2), bytes(3)];
+    let puts = texts.iter().enumerate();
+    let puts: Vec<_> = puts
+        .map(|(i, bytes)| Put { statement: id(11 + i as u64), row: id(1 + i as u64), first_held: 1, bytes })
+        .collect();
+    store.put(&puts).unwrap();
+    // so that the first segment is not the last one
+    for n in 20..26 {
+        put(&store, n, n, &[n as u8; 700]);
+    }
+    let sound = close(&folder, store);
+    let (folder, at) = written_over(&sound, "log-00000001", 1, &texts[1]);
+    let neighbours = "sound before it: statement 1, first held 1; behind it: statement 3, first held 1";
+    let only_that = |folder: &Folder, name: &str, at: usize, len: usize| {
+        let check = folder.run("check", &[]);
+        let told =
+            format!("DAMAGED {name} at {at}, {len} bytes: {WRITTEN_OVER}\n  {neighbours}\nNOT SOUND: 1 faults\n");
+        assert!(check.code == 1 && check.out.ends_with(&told), "{told}: {check:?}");
+        let export = folder.run("export", &[]);
+        assert!(export.out.ends_with("\"damaged\":0,\"unreadable_places\":1}\n"), "{export:?}");
+    };
+    let b = folder.read("log-00000001");
+    let len = |b: &[u8], at: usize| u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    assert!(len(&b, at) > 40);
+    only_that(&folder, "log-00000001", at, len(&b, at));
+
+    // Its head alone came to the disk, before what it was to write over: that is still there to be read by hand
+    let mut files = folder.files();
+    files.get_mut("log-00000001").unwrap()[at + 60] = 2;
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.out.contains("no record can be read here. A store that reads this writes over it\n"), "{check:?}");
+
+    // A count that is wrong is still seen. Where one is lost a commit may have less records than it says, never more; and
+    // where nothing is lost, or that was before the commit, there are as many as it says, and none before them
+    const COUNT: &str = "the end of a commit that had another number of records";
+    let heads = |b: &[u8], kind: u8| {
+        let all = (1024..b.len()).step_by(8).filter(|i| b[*i] == 0xCE && b[i + 1] == kind);
+        all.collect::<Vec<_>>()
+    };
+    let (sound, hole) = (sound.files(), folder.files());
+    let (first, second) = (heads(&sound["log-00000001"], 1)[0], at);
+    let third = heads(&sound["log-00000001"], 1)[2];
+    for (files, start, records, right) in [
+        (&hole, first, 3, true),
+        (&hole, first, 2, true),
+        (&hole, first, 1, false),
+        (&hole, third, 1, true),
+        (&hole, third, 2, false),
+        (&sound, first, 3, true),
+        (&sound, first, 2, false),
+        (&sound, first, 4, false),
+        (&sound, second, 2, false),
+    ] {
+        let mut files = files.clone();
+        let b = files.get_mut("log-00000001").unwrap();
+        let end = heads(b, 7)[0];
+        assert_eq!((b[end + 40..end + 44].to_vec(), b[end + 44]), ((first as u32).to_le_bytes().to_vec(), 3));
+        b[end + 40..end + 44].copy_from_slice(&(start as u32).to_le_bytes());
+        b[end + 44] = records;
+        seal(b, 1, end);
+        let check = Folder::of(&files).run("check", &[]);
+        assert_eq!(!check.out.contains(COUNT), right, "{start} {records}: {check:?}");
+    }
+
+    // tidied, with a row erased so that there is something to gain
+    let store = open(&folder);
+    store.erase(&id(1)).unwrap();
+    assert!(store.tidy(1).unwrap());
+    let folder = close(&folder, store);
+    let b = folder.read("log-00000001-b");
+    let at = (1024..b.len()).step_by(8).find(|i| b[*i] == 0xCE && b[i + 1] == 8).unwrap();
+    assert_eq!(len(&b, at), 40);
+    only_that(&folder, "log-00000001-b", at, 40);
+}
+
+/// Put a right checksum on the head of a record of statements. The salt of these stores is 7.
+fn seal(b: &mut [u8], segment: u32, at: usize) {
+    let head = u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()) as usize;
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&7u64.to_le_bytes());
+    crc.update(&segment.to_le_bytes());
+    crc.update(&(at as u32).to_le_bytes());
+    crc.update(&b[at..at + 20]);
+    crc.update(&b[at + 40..at + head]);
+    b[at + 20..at + 24].copy_from_slice(&crc.finalize().to_le_bytes());
+}
+
+/// An index that was made again after the log of facts was lost has taken the names along from the one before. That is no
+/// damage, and the files of bytes that it still names are told apart from those that nothing names.
+#[test]
+fn names_that_were_taken_along() {
+    let folder = closed();
+    let stray = format!("bytes/09/{}", hex(&[9; 32]));
+    folder.write(&stray, &[3; 11]);
+    let piece = hex(&id(200));
+    let mut files = folder.files();
+    files.retain(|name, _| !name.contains("own"));
+    // before the open: the index does not fit, and has the names
+    let lost = Folder::of(&files);
+    let list = lost.run("list", &["--pieces"]);
+    assert!(list.out.contains("Keep it: if facts are lost the next open takes their names from it"), "{list:?}");
+    files.insert("facts-indexed".into(), vec![]);
+    let list = Folder::of(&files).run("list", &[]);
+    assert!(list.out.contains("do not remove it, for the next open takes the names from it if it can"), "{list:?}");
+    let (store, opening) = open_saying(&lost, true);
+    assert!(opening.index_made_again, "{opening:?}");
+    let after = close(&lost, store);
+
+    let check = after.run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("DAMAGED"), "{check:?}");
+    // two facts of its own and the piece
+    assert!(
+        check.out.contains("  3 facts are lost in the log, and only this index still has their keys\n"),
+        "{check:?}"
+    );
+    assert!(check.out.contains("note: 2 files of bytes, together 100011 bytes, that no record names"), "{check:?}");
+    assert!(
+        check.out.contains("\n  1 of them the index still names: they are pieces whose record is lost\n"),
+        "{check:?}"
+    );
+    let list = after.run("list", &["--pieces"]);
+    let line = |hash: &str| list.out.lines().find(|l| l.contains(hash)).unwrap();
+    assert!(line(&piece).ends_with("a piece whose record is lost: the index still names it"), "{list:?}");
+    assert!(line(&hex(&[9; 32])).ends_with(&hex(&[9; 32])), "{list:?}");
+
+    // an open that was cut on the way; an empty file is one that came back after it was deleted
+    for (bytes, told) in [(&[1, 0, 0, 0, 77][..], true), (&[], false)] {
+        after.write("facts-moving", bytes);
+        for (command, words) in [("check", &[][..]), ("list", &[])] {
+            let said = after.run(command, words);
+            let note = "note: an open of this store was cut while it took the names of lost facts";
+            assert_eq!(said.out.contains(note), told, "{command}: {said:?}");
+        }
+    }
+}
+
+/// The same for a lost log of facts: what was in it is told by space and key, and no value.
+#[test]
+fn facts_that_are_set_aside() {
+    let mut files = closed().files();
+    let old: Vec<_> = files.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    for name in &old {
+        files.get_mut(name).unwrap().fill(0);
+    }
+    let folder = Folder::of(&files);
+    let (store, _) = open_saying(&folder, true);
+    let mut files = close(&folder, store).files();
+    // Their records are there again, but no header: the salt is known from the other log
+    for name in &old {
+        files.insert(name.clone(), closed().read(name));
+        files.get_mut(name).unwrap()[..1024].fill(0);
+    }
+    let folder = Folder::of(&files);
+    let list = folder.run("list", &[]);
+    let told = format!("files of the log of own facts that was lost, set aside: {}\n  own-00000001  ", old.len());
+    assert!(list.out.contains(&told), "{list:?}");
+    let shown: String = old.iter().map(|name| folder.run("show", &["--aside", name]).out).collect();
+    for line in [
+        "fact in space 3, 13 bytes, whole, at ",
+        "fact in space 3, deleted, at ",
+        "fact in space 4, 300 bytes, whole, at ",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    assert!(shown.contains("61  \"a\"\n") && !shown.contains("private"), "{shown}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("note: the log of own facts was lost and begun anew. "), "{check:?}");
+    // One with a whole header is taken for a segment that was tidied away and came back: the next open would remove it
+    files.insert(old[0].clone(), closed().read(&old[0]));
+    let list = Folder::of(&files).run("list", &[]);
+    assert!(
+        list.out.contains(&format!(
+            "  remove {}: its log begins behind it. If somebody put it there, copy it first\n",
+            old[0]
+        )),
+        "{list:?}"
+    );
+}
+
+/// Both logs were lost, and the new ones have another salt. Then only the files that are set aside say the old one, and one
+/// whole header among them is enough for all.
+#[test]
+fn set_aside_with_another_salt() {
+    let mut files = closed().files();
+    files.iter_mut().filter(|(name, _)| name.contains("-0")).for_each(|(_, b)| b.fill(0));
+    let folder = Folder::of(&files);
+    let (store, _) = open_salted(&folder, true, 9);
+    let mut files = close(&folder, store).files();
+    let shown = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+        Folder::of(files).run("show", &["--aside", "log-00000002"])
+    };
+    files.insert("log-00000002".into(), closed().read("log-00000002"));
+    files.get_mut("log-00000002").unwrap()[..1024].fill(0);
+    let show = shown(&files);
+    assert!(
+        show.code == 1 && show.out.contains("\n0 records can be read, and 1 places"),
+        "nobody knows the salt: {show:?}"
+    );
+    files.insert("log-00000003".into(), closed().read("log-00000003"));
+    let show = shown(&files);
+    assert!(show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, "), "{show:?}");
+}
+
+/// The words of how far the logs are confirmed are all that is left. They say that there was a store, and that it is lost.
+#[test]
+fn only_the_words_are_left() {
+    let mut files = closed().files();
+    files.retain(|name, _| name == "confirmed" || name == "lock");
+    let folder = Folder::of(&files);
+    let opened = Store::open_folder(&Folder::of(&files).0, Rules, Settings::default()).map(drop);
+    assert!(matches!(opened, Err(Error::Lost { .. })), "{opened:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains("the log of statements is lost whole"), "{check:?}");
+    assert!(check.out.contains("the log of own facts is lost whole"), "{check:?}");
+    // With nothing in it there is no store. Nor in what a wipe leaves: the lock, and the empty folders of the pieces
+    files.insert("confirmed".into(), vec![]);
+    let empty = Folder::of(&files);
+    files.remove("confirmed");
+    files.insert("lock".into(), vec![]);
+    let wiped = Folder::of(&files);
+    std::fs::create_dir_all(wiped.0.join("bytes/ab")).unwrap();
+    for folder in [empty, wiped] {
+        for command in ["check", "list", "export"] {
+            let said = folder.run(command, &[]);
+            let none = said.err == "ceg-store: not possible: there is no store in this folder\n";
+            assert!(said.code == 2 && said.out.is_empty() && none, "{command}: {said:?}");
+        }
+    }
 }

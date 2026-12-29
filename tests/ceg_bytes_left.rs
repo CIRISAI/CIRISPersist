@@ -20,6 +20,7 @@ use ciris_persist::federation::erasable::{self, BlindDraft};
 use ciris_persist::store::ceg::{CegBackend, WhyLeft};
 use ciris_persist::BackendDispatch;
 use ciris_verify_core::cde::{self, Value};
+use sha2::{Digest as _, Sha256};
 use world::{person, put, sign, Person};
 
 fn t(x: &str) -> Value {
@@ -220,7 +221,7 @@ async fn withdrawn_words(the_other_row: &str) {
     }
     let news = b.engine.store_news().expect("news");
     let waits: Vec<_> = news.waiting.iter().map(|w| w.read).collect();
-    let left = store.bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     if !damaged {
         assert_eq!((waits, left), (vec![], vec![]), "{the_other_row}");
         assert_eq!(files_with(folder.path(), WORDS), usize::from(there));
@@ -245,7 +246,7 @@ async fn withdrawn_words(the_other_row: &str) {
     assert_eq!(files_with(folder.path(), WORDS), 1, "and they stay there");
     match the_other_row {
         "damaged, and judged" => {
-            assert!(store.delete_bytes_left(&digest).await.expect("delete"));
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
             assert_eq!(files_with(folder.path(), WORDS), 0);
         }
         "damaged, and offered again" => {
@@ -268,7 +269,149 @@ async fn withdrawn_words(the_other_row: &str) {
         }
         other => panic!("{other}"),
     }
-    assert_eq!(store.bytes_left().await.expect("list"), []);
+    assert_eq!(b.engine.bytes_left().await.expect("list"), []);
+}
+
+/// Both rows are whole and had the same words, and the record that `a`'s row had them is lost or damaged. `m` withdraws. What the store
+/// knows of its loss decides whether "nobody else had them" is in doubt.
+async fn withdrawn_words_and_a_lost_record(case: &str) {
+    use ciris_persist::store::ceg::for_tests;
+    let folder = tempfile::tempdir().expect("folder");
+    let dsn = format!("ceg://{}", folder.path().join("store").display());
+    let (a, mut b, m) = (
+        person(&dsn_of_none()).await,
+        person(&dsn).await,
+        person(&dsn_of_none()).await,
+    );
+    for p in [&a, &b, &m] {
+        put(&b.engine, &p.record, "a key record").await;
+    }
+    let (of_a, of_m) = (room(&b, &a, &b).await, room(&b, &m, &b).await);
+    let words = message(&a, &of_a, WORDS, 2000);
+    let digest = words.disclosures.digests()[0];
+    let quote = quotes(&m, &of_m, digest, 2010).await;
+    hold(&b, &quote, &words).await;
+    let first = sign(&a, &words.draft).await;
+    let mut key = [digest, id(&first).0].concat();
+    match case {
+        "nobody knows, no other row" => {}
+        "nobody knows, a quote" => {
+            put(&b.engine, &first, "without words").await;
+        }
+        _ => {
+            hold(&b, &first, &words).await;
+            let below = below(&b).for_tests();
+            let record = below.fact("BLOBS_RECEIVED", &key).await.expect("read");
+            assert!(record.is_some());
+            if ["no loss said", "another is damaged"].contains(&case) {
+                let lost = below.delete_fact("BLOBS_RECEIVED", &key).await;
+                lost.expect("lost");
+            }
+        }
+    }
+    // Something comes after it: a store cannot tell that the very last record of its log was lost.
+    let other = message(&a, &of_a, "OTHER WORDS", 2000);
+    let st = sign(&a, &other.draft).await;
+    hold(&b, &st, &other).await;
+    if case == "another is damaged" {
+        key = [other.disclosures.digests()[0], id(&st).0].concat();
+    }
+    b.engine = person(&dsn_of_none()).await.engine;
+    let store = folder.path().join("store");
+    let whole = match case {
+        // the index is kept, and it still has the key
+        "damaged" | "another is damaged" => {
+            let index = std::fs::read(store.join("index")).expect("the index");
+            assert!(for_tests::lose_fact(&store, &key).expect("damaged") > 0);
+            std::fs::write(store.join("index"), index).expect("the index");
+            true
+        }
+        "no loss said" => true,
+        // there is no such record here, and the store has lost others
+        "nobody knows, a quote" | "nobody knows, no other row" => {
+            for_tests::say_facts_were_lost(&store).expect("said");
+            false
+        }
+        _ => {
+            assert!(for_tests::lose_fact(&store, &key).expect("lost") > 0);
+            false
+        }
+    };
+    b.engine = person(&dsn).await.engine;
+    let opened = below(&b).for_tests();
+    assert_eq!(opened.absence_is_sure(), whole, "{case}");
+    let record = opened.fact("BLOBS_RECEIVED", &key).await;
+    match case {
+        "damaged" | "another is damaged" => assert!(record.is_err(), "{case}: {record:?}"),
+        _ => assert_eq!(record.expect("read"), None, "{case}"),
+    }
+    let keys = b.engine.set_local_device_keys(Default::default()).await;
+    keys.expect("device keys");
+
+    let withdraw = async |by: &Person, r: &Room, row: &[u8]| {
+        let target = Retraction {
+            target_statement: row,
+            head: &r.head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2200,
+        };
+        let w = content_withdraw(&by.pen, &target).expect("withdrawal");
+        put(&b.engine, &sign(by, &w).await, "a withdrawal").await;
+        b.engine.withdrawal_sweep().await.expect("sweep");
+    };
+    withdraw(&m, &of_m, &quote).await;
+    for p in [&a, &b, &m] {
+        assert!(!gives(&b, p, &quote, WORDS).await, "{case}: to nobody");
+    }
+    let waiting = b.engine.store_news().expect("news").waiting;
+    let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
+    let left = b.engine.bytes_left().await.expect("list");
+    let row = id(&first).0;
+    let (name, why) = match case {
+        "damaged" => {
+            // its key says that a's row had them, so whoever withdraws has heard of it
+            assert_eq!((waits, left), (vec![], vec![]), "{case}");
+            assert!(gives(&b, &b, &first, WORDS).await, "they are a's too");
+            assert_eq!(files_with(folder.path(), WORDS), 1);
+            return;
+        }
+        "nobody knows, judged"
+        | "nobody knows, offered again"
+        | "nobody knows, a quote"
+        | "nobody knows, both withdrawn" => (
+            "words left: another row states their digest, and its record may be lost",
+            WhyLeft::ItsRecordMayBeLost { row },
+        ),
+        "another is damaged" | "nobody knows, no other row" | "no loss said" => {
+            assert_eq!((waits, left), (vec![], vec![]), "{case}");
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}: they go");
+            return;
+        }
+        other => panic!("{other}"),
+    };
+    assert_eq!(waits, [name], "{case}");
+    let [left] = &left[..] else {
+        panic!("one: {left:?}")
+    };
+    assert_eq!((left.sha256, &left.why), (digest, &why), "{case}");
+    assert_eq!(files_with(folder.path(), WORDS), 1, "{case}: they wait");
+    match case {
+        "nobody knows, offered again" => {
+            hold(&b, &first, &words).await;
+            b.engine.withdrawal_sweep().await.expect("sweep");
+            assert!(gives(&b, &b, &first, WORDS).await, "a's row has them");
+            assert_eq!(files_with(folder.path(), WORDS), 1);
+        }
+        "nobody knows, both withdrawn" => {
+            withdraw(&a, &of_a, &first).await;
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
+        }
+        _ => {
+            assert!(b.engine.delete_bytes_left(&digest).await.expect("delete"));
+            assert_eq!(files_with(folder.path(), WORDS), 0, "{case}");
+        }
+    }
+    assert_eq!(b.engine.bytes_left().await.expect("list"), [], "{case}");
 }
 
 /// A large file of `a`'s, and a file row of `m`'s that names its stream. What says whose the stream is, is lost; then `m` withdraws.
@@ -347,7 +490,7 @@ async fn withdrawn_file(lost: bool) {
         let held = b.engine.file_holdings(&its).await.expect("holdings");
         held.is_some_and(|h| h.whole())
     };
-    let left = below(&b).bytes_left().await.expect("list");
+    let left = b.engine.bytes_left().await.expect("list");
     let news = b.engine.store_news().expect("news");
     if lost {
         assert_eq!(left.len(), plan.chunks.len() + 1, "and its manifest");
@@ -366,7 +509,7 @@ async fn withdrawn_file(lost: bool) {
         assert!(matches!(again, ManifestOutcome::AlreadyHeld(_)));
         assert!(!whole().await, "the head is not taken in with it");
         let manifest = plan.manifest_sha256;
-        let gone = below(&b).delete_bytes_left(&manifest).await;
+        let gone = b.engine.delete_bytes_left(&manifest).await;
         assert!(gone.expect("delete"));
         let again = b
             .engine
@@ -379,7 +522,124 @@ async fn withdrawn_file(lost: bool) {
     }
     let held = b.engine.file_holdings(&its).await.expect("holdings");
     assert!(whole().await, "it is a's: {held:?}");
-    assert_eq!(below(&b).bytes_left().await.expect("list"), []);
+    assert_eq!(b.engine.bytes_left().await.expect("list"), []);
+}
+
+/// `a` posts a public file twice, each time as a stream of its own, and withdraws the first. In v63.8.0 only the first stream
+/// has the list of chunks, so nothing but the second row says that there is a second file. Where facts were lost that is all that
+/// can be known, and the bytes wait for whoever judges.
+async fn a_file_posted_twice(case: &str) {
+    use ciris_persist::ask::chunks::plan_file;
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use ciris_persist::store::ceg::for_tests;
+    let folder = tempfile::tempdir().expect("folder");
+    let dsn = format!("ceg://{}", folder.path().join("store").display());
+    let (a, mut b) = (person(&dsn_of_none()).await, person(&dsn).await);
+    for p in [&a, &b] {
+        put(&b.engine, &p.record, "a key record").await;
+    }
+    let of_a = room(&b, &a, &b).await;
+    let bytes = |first: u8| {
+        let mut bytes: Vec<u8> = (0..45_000_u32).flat_map(u32::to_le_bytes).collect();
+        // in each chunk
+        bytes.iter_mut().step_by(1_000).for_each(|b| *b = first);
+        bytes
+    };
+    let second = match case {
+        // only its row is held
+        "another size" => bytes(1)[1..].to_vec(),
+        "another file of the size" => bytes(2),
+        _ => bytes(1),
+    };
+    let holds = async |bytes: Vec<u8>, at: u64, its_bytes: bool| {
+        let sid = format!("file-{}", hex::encode(world::fresh()));
+        let plan = plan_file(&sid, &bytes, 50_000, None).expect("plan");
+        let many = plan.chunks.len() as u64;
+        let head = a.engine.sign_stream_sth(&sid, &plan.leaves(), many).await;
+        let public = FileBody::Public {
+            format: "application/octet-stream",
+            name: "big.bin",
+            codec: None,
+        };
+        let address = FileAddress::Stream(&sid);
+        let row = file_row(&a.pen, address, plan.size, None, &public, &of_a.facts(at));
+        let row = sign(&a, &row.expect("file row").draft).await;
+        put(&b.engine, &row, "a file").await;
+        let mut blobs = vec![plan.manifest_sha256];
+        blobs.extend(
+            plan.chunks
+                .iter()
+                .map(|c| <[u8; 32]>::from(Sha256::digest(c))),
+        );
+        if !its_bytes {
+            return (row, blobs);
+        }
+        let (its, head) = (id(&row), head.expect("head"));
+        let kept = b.engine.put_file_manifest(&its, &plan.manifest, &head);
+        kept.await.expect("manifest");
+        for (n, c) in plan.chunks.iter().enumerate() {
+            let put = b.engine.put_file_chunk(&id(&row), n as u64, c).await;
+            put.expect("chunk");
+        }
+        (row, blobs)
+    };
+    let (row, blobs) = holds(bytes(1), 2000, true).await;
+    let (other, its) = holds(second, 2100, case != "another size").await;
+    b.engine = person(&dsn_of_none()).await.engine;
+    if case != "no loss said" {
+        for_tests::say_facts_were_lost(&folder.path().join("store")).expect("said");
+    }
+    b.engine = person(&dsn).await.engine;
+    let keys = b.engine.set_local_device_keys(Default::default()).await;
+    keys.expect("device keys");
+
+    let target = Retraction {
+        target_statement: &row,
+        head: &of_a.head,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2200,
+    };
+    let w = content_withdraw(&a.pen, &target).expect("withdrawal");
+    put(&b.engine, &sign(&a, &w).await, "the withdrawal").await;
+    let held = async |blobs: &[[u8; 32]]| {
+        let held = b.engine.has_blobs(blobs).await.expect("held");
+        held.into_iter().filter(|h| *h).count()
+    };
+    let left = b.engine.bytes_left().await.expect("list");
+    let waiting = b.engine.store_news().expect("news").waiting;
+    let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
+    if !case.starts_with("the same") {
+        assert_eq!((left, waits), (vec![], vec![]), "{case}");
+        assert_eq!(held(&blobs).await, 0, "{case}");
+        if case == "another file of the size" {
+            assert_eq!(held(&its).await, its.len(), "{case}");
+        }
+        return;
+    }
+    assert_eq!(left.len(), blobs.len(), "the chunks and their list");
+    let row = id(&other).0;
+    for one in &left {
+        assert_eq!(one.why, WhyLeft::AnotherFileMayHaveThem { row });
+    }
+    let name = "bytes of a file left: another file of the same size may have them";
+    assert_eq!(waits, [name]);
+    assert_eq!(held(&blobs).await, blobs.len());
+    assert_eq!(
+        left.last().map(|l| l.sha256),
+        Some(blobs[0]),
+        "the list last"
+    );
+    if case == "the same, and its list goes first" {
+        let gone = b.engine.delete_bytes_left(&blobs[0]).await;
+        assert!(gone.expect("delete"));
+        b.engine.withdrawal_sweep().await.expect("sweep");
+    } else {
+        for one in &left {
+            let gone = b.engine.delete_bytes_left(&one.sha256).await;
+            assert!(gone.expect("delete"));
+        }
+    }
+    assert_eq!(held(&blobs).await, 0);
 }
 
 fn dsn_of_none() -> String {
@@ -432,4 +692,75 @@ fn a_file_waits_where_nobody_knows_whose_stream_it_is() {
 #[test]
 fn a_file_stays_its_producers_where_other_records_are_lost() {
     big(withdrawn_file(false));
+}
+
+#[test]
+fn a_damaged_record_keeps_the_words_and_nothing_waits() {
+    big(withdrawn_words_and_a_lost_record("damaged"));
+}
+
+#[test]
+fn where_another_record_is_damaged_they_go() {
+    big(withdrawn_words_and_a_lost_record("another is damaged"));
+}
+
+#[test]
+fn where_nobody_knows_what_was_lost_a_row_that_states_them_keeps_them() {
+    big(withdrawn_words_and_a_lost_record("nobody knows, judged"));
+}
+
+#[test]
+fn where_nobody_knows_a_quote_looks_the_same() {
+    big(withdrawn_words_and_a_lost_record("nobody knows, a quote"));
+}
+
+#[test]
+fn where_nobody_knows_and_both_are_withdrawn_they_go() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, both withdrawn",
+    ));
+}
+
+#[test]
+fn where_nobody_knows_and_no_row_states_them_they_go() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, no other row",
+    ));
+}
+
+#[test]
+fn where_no_loss_is_said_they_go() {
+    big(withdrawn_words_and_a_lost_record("no loss said"));
+}
+
+#[test]
+fn where_nobody_knows_and_the_row_is_offered_again_they_are_its() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, offered again",
+    ));
+}
+
+#[test]
+fn where_facts_were_lost_a_second_row_of_the_same_file_keeps_its_bytes() {
+    big(a_file_posted_twice("the same"));
+}
+
+#[test]
+fn where_no_loss_is_said_a_second_row_of_the_same_file_keeps_nothing() {
+    big(a_file_posted_twice("no loss said"));
+}
+
+#[test]
+fn a_file_of_another_size_keeps_nothing() {
+    big(a_file_posted_twice("another size"));
+}
+
+#[test]
+fn a_file_that_has_a_list_of_its_own_keeps_nothing() {
+    big(a_file_posted_twice("another file of the size"));
+}
+
+#[test]
+fn where_the_list_of_a_file_is_judged_first_the_sweep_takes_the_rest() {
+    big(a_file_posted_twice("the same, and its list goes first"));
 }

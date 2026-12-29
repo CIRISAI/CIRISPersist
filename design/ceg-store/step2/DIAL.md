@@ -30,9 +30,9 @@ The record is this device's own: never signed, never served, and in no statement
 - The list is sorted after it is read, since the keys are hashes.
 - What a code said is in no file when the call that replaced or removed it has returned (ran). **The key stays** until a tidying. It is a plain hash of the node's id, as with `KEYS`, `PEERS` and `ROUTES`: whoever has the
   store's files and knows a node's id can see that there once was a hint for it.
-- A damaged record is an error, for the list too. A new code mends it, and it can be removed (ran).
+- A damaged record is an error for who asks for its node. The list serves the rest, and the host is told of it by its key. A new code mends it, and it can be removed (ran).
 
-**In a store that lost facts** all three stop, by the rule for the whole backend. My proposal for the owner's answer:
+**In a store that lost facts** all three answer, and the answer is counted (the owner's decision). What was proposed before it:
 
 | read | what a wrong "none" costs | what `Stop` costs | proposal |
 |---|---|---|---|

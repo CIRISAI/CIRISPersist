@@ -126,7 +126,10 @@ which. So the news names that direction apart from the others.
 - **When.** `Opening::facts_lost` of the store, and nothing else: a segment of facts that is gone or lost its end while no index names its
   keys, a record whose key cannot be read, the facts begun anew. It is for good: the store writes it into a file of its own (`facts-lost`),
   and how the state ends is not designed.
-- **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen them.
+- **What it cannot tell of:** the last commits of the last segment of facts, if they are damaged and the index has not seen them. **That can be the whole
+  log:** damage from near the beginning into the last commit, with the index gone, is cut off as "never confirmed", and the store says that all is
+  well (run: 3,952 bytes of facts, both keys among them). Then this node takes itself for one that never had a content master and makes one
+  unasked. The mending is the store's, and it is asked for.
 - **No read and no write stops.** Whoever looked for a fact and found none says `absence.may_lack("<read>")` **before it answers**, and for every
   answer where a list could lack something. That counts the answer under its own name, with the time of the first, and puts the signal
   into the host's queue. A part adds its line to `READS` in `lost.rs`. A test (`the_table_has_every_read_that_may_lack`) compares the lines
@@ -155,32 +158,65 @@ a signal (`DeletionWaits`), and a line in `News::waiting`. Two places do:
 
 Read in the callers and **not built**: `blob_received_under` and `disclosure_seal_rows_at` before bytes go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
 
-**Two lines make something new: the content master and the key pair that others wrap for.** A node that cannot seal does not serve, so where
-facts were lost and no master is found, a new one is made. This is the one place where going on makes something new. It is the lead's decision
-of 2026-12-29, and the owner is told of it by name; if the owner wants it to wait for a judgement, it becomes a switch.
+**The two keys a device makes for itself: nothing is made in the place of one that is missing until the host decides** (`own_keys.rs`). They are
+the content master, which seals private words and files here, and the pair that others wrap content keys for. The owner's word (2026-12-29):
+"it should be an app decision. Perhaps the key needs to be inserted?"
 
-- **It is the first thing a host hears of:** `Signal::NewKey { what }`, a message of its own, before any answer that uses the key, and at each
-  later open again behind `AtOpen`. `News::new_keys` says which, when it was made and what it means. Words and files from before are unreadable
-  for good, unless the old master was the hardware's: that one is the same again, and nothing is shut.
-- **Nothing is written over.** The new record has a key of its own: the number of the newest statement when it was made, then the time. The last one is
-  in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second loss
-  nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
-  `CegBackend::bring_back_content_master` puts an old one back; then the news says that both are there (`old_is_there`).
-- **The switch** is `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`; it was run both ways (BLOBS.md, section 4b).
-- **A new pair is made too** where the new master does not open the pair that is there. Peers wrap for the old pair until this node's identity
-  occurrence names the new one. A host makes that from `Engine::local_identity_aggregate`; the store cannot publish it.
-- **A damaged master, whose key is known, is still an error**, and such a node cannot seal. Whether it makes a new one too is not decided.
+- **Missing** is: its record is there and cannot be read, also when it is read a second time; or none is found and facts were lost; or, for the pair,
+  the master in use does not open it. A device that never had one, on a store that lost nothing, makes it at the first need, as today. On a store that
+  lost facts such a device cannot know that it never had one, and asks too.
+- **What needs the key gives an error of its own**, `BlobError::ContentKeyMissing` (`KVError::ContentKeyMissing` at `open_mls_state`). Everything else goes
+  on. **What a host can rely on:** the names of these two kinds; what they carry, a `KeyMissing` with `what` (`the content master` or `the content KEM
+  identity`) and `how` (`HowMissing::NotFound`, `CannotBeRead { file, at }`, `UnderAnotherMaster`); and the two doors below. After new keys,
+  `open_mls_state` gives `KVError::ContentMasterMadeAnew { made, remedy, source }` for a file of the old master that is not back. The words of the texts are
+  not a contract. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
+- **The host hears of it first:** `Signal::KeyMissing`, right behind `AtOpen` or when it is met, and `News::keys_missing`.
+- **What there is to judge by:** `Engine::evidence_of_missing_keys()` says how many facts can be read, which others cannot and whether they lie in the
+  same file, and whether records were lost besides. A checksum finds damage and not who did it; but one damaged record among whole ones is
+  not what a disk does by chance. `places` has the kind of the damage and its direct neighbours where this open's walk met it; with an index that was
+  kept an open does not read that part of the log, and then it is empty. When the record was last read whole nobody keeps.
+- **`Engine::bring_back_content_master(row)`**: the host puts the old one back from a copy. It is refused if it is not this store's, as far as the pair
+  shows it. Then all is as before. **To be able to do it the host has to keep the master's row from before:** `key_kind`, the key in base64, and
+  the descriptor (`ContentMasterRow`). In Rust it reads it through `Engine::backend()` with `BlobStorage::load_or_init_content_master_row`; no door is
+  made for it, and Python has none. The pair needs no copy of its own as long as its record is there, for it is sealed under the master.
+- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. One write with both records, so a cut leaves both or none. Then `Signal::NewKey` and `News::new_keys`, at every later
+  open too. What was sealed before stays shut until the old master is back; the rooms' kept state too; and the host signs a new `identity:occurrence` row with the new public
+  halves (`Engine::local_identity_aggregate`), since peers wrap for the old pair until then.
+- **Nothing is written over.** An ordered key lies behind the old place: at the number of the newest statement when it was made, then the time. The last
+  one is in use. Lost facts do not take that number back, and a clock that is set back does not either. (A plain 1, 2, 3 would not do: after a second
+  loss nobody sees that there was a 1.) Known gap: two losses, no statement taken between them, the clock set back, and the older key restored.
+- **The old master comes back after new keys were ordered.** The new one still counts. The content keys that the old one wrapped are wrapped anew under
+  the new one (`wrap_anew_from_old_masters`), so the old words open again and no reader has to know of two masters. Cost: every wrapped key is
+  read once, and one of the old master's is written once; 512 at a time under the lock. A cut leaves some of them for the next call, and every open says how many are left: `News::unfinished`, by the
+  name of the door that ends it. An open counts them by reading every wrapped key, until a call came to its end and noted it.
+- **An old record that reads whole again beside a new one** (the fault was not the disk's) is said by `NewKey::old_is_there` at every open, and
+  `Engine::wrap_anew_from_old_masters()` does the same for it.
+- **What does not come back with it:** what peers wrapped for the old pair and send now (the readers take one pair, in `src/ask`).
+- **The graph and the agent's records are found by names with the master in them.** So when a master is ordered or put back, each gets its name under that one,
+  before the master is kept, and a cut is mended by the next call of either door (AGENT.md, section 15). What an agent forgot is not known by its name until the
+  row that says so opens again: it is counted as an answer of `agent_record_versions`, and `agent_graph_sync(true)` mends it.
+- **The hardware's master:** its record says only that it is the hardware's, and the same key is derived again. Where the pair opens under it the record is
+  written anew and told as mended; nobody has to decide that, for no key changes. No seed is made for it. Run with a stand-in for the hardware's
+  key, not with hardware. Where the pair is missing too, nothing proves that it is the same key, and the host is asked.
+- **What the second read covers:** a fault on the way from the system to this program. Not one in the system's own copy of the page in memory, for the second
+  read can come from the same copy, and not one of the disk.
 
 **The kept state of rooms (`Engine::open_mls_state`) is not in this store.** It is a SQLite file of its own at a path the host names, and only
-its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". Under a new master of the
-software kind its open is an error, `WrongPassphrase`, or `HardwareCustodyUnavailable` where the old v49 key cannot be tried, whose words speak
-of missing hardware; `News::new_keys` says the real reason. No byte of the file changes, and with the old master it opens again
-(`tests/ceg_lost_keys.rs`). The device has to be added to its rooms again. Damage in that file itself is
-SQLite's to tell, and this store's news says nothing of it.
+its key comes from the content master. So nothing this store loses reads there as "this node is not in the group". While the master is missing its open
+says so; under a new master it gives `KVError::ContentMasterMadeAnew`, with what the open itself said as its source. No byte of the file changes, and
+with the old master back it opens, also beside a new one: each file stays under the master it was made with (`tests/ceg_lost_keys.rs`). Not run: a hardware master, and a damaged file of rooms: damage there is SQLite's to
+tell, and this store's news says nothing of it.
 
-**A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and
-being mended: `ceg-store` is to set the files of a lost log aside, begin anew and say so. Until then the open is as it was: `begin_lost_anew`
-is not set, for it removes the lost log's files, and with them what there is to judge by.
+**A node starts also where a whole log is lost** (`begin_lost_anew` is on). The store sets the files of that log aside in its folder and begins it anew.
+`Signal::LogLost` and `News::logs_lost` say which log, which files, and what it means: with the statements every erasure is forgotten, so an erased
+statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. They stay until the host has looked and
+calls `Engine::remove_files_set_aside(log)`. **Known:** where no file of the log is left, none is set aside, and only the open that begins it anew says
+so (`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
+
+**The index breaks while the node runs** (`News::index`, `Signal::IndexBroke`): the store makes it again from the log, and other calls wait meanwhile, some 13 seconds
+with 1,000,000 rows (part D's number). If that fails twice, whatever needs the index is an error, "the index is broken", and never "not there"; the rest
+goes on, and `Engine::index_try_again()` is the remedy when there is room again. If names of lost facts went with the index, `records_lost` turns true while the
+node runs; an answer of a call that was under way at that moment is not counted. Read, not run here: the store has the tests.
 
 Nobody makes again yet what could be made again. For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into
 the state and loses nothing, `for_tests::lose_fact(folder, key)` loses a fact, `for_tests().may_have_lacked("<read>")` is the count.
@@ -195,10 +231,14 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 
 | message | when |
 |---|---|
+| `LogLost { log }` | a whole log was lost and is begun anew |
+| `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
+| `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
-| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
-| `NewKey { what }` | this device made itself a new key for a lost one, now or before this open |
+| `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
+| `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
 | `Mended { what }` | the store mended something by itself. Today only `the index`, when an open made it again |
 | `Answered { read, errs }` | before the first answer of a direction that may be wrong |
 | `Damaged { kind }` | the first damaged record of a kind is met |
@@ -211,20 +251,30 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
-| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
-| `new_keys` | the keys made anew because the old ones were lost; see above |
+| `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
+| `logs_lost` | the logs that were lost whole, with the files that are set aside |
+| `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
+| `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
+| `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
-| `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
+| `damage_at_open` | the store's own word for the kind of damage, file, place, length, the statement or the fact if a head still says which, and what stands sound next to it as far as the open read. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
 | `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `halts_in_force_anew` | the held halts that a question put in force again after their record was lost, and since when their time counts (KEYS.md) |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |
 | `bytes_without_record` | files of bytes that nothing names, with hash and length; `None` if it cannot be found out. None unless facts were lost. The backend removes none and takes none back in |
 
+**`Engine::everything_lost()`** is for whoever has to judge, once the news tells of damage. The news has what the open read and what was met since; this
+looks at the whole log and the whole index and has every damaged statement and record by name, also those that nobody has met, and says
+whether more is lost that has no name. A lost record often has one now: the log knows how far it was confirmed, so it cuts nothing off that it had
+confirmed, and the index names what is damaged there. It takes about 0.6 s with 1,000,000 statements, and changes wait meanwhile.
+
 **Beside the news:** `Engine::purges_to_look_at()` lists the purges whose header does not fit their tombstones, or that have none, with what can be
-done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::erased_bytes_left()` the bytes that were to go
-and are still in a file. All three are ERASE.md's, read much, and are asked only when records were lost.
+done. `Engine::words_to_ask()` lists the withdrawn rows that wait for the person's word, and `Engine::bytes_left()` the bytes that were to go
+and are still in a file, with why; `Engine::delete_bytes_left(hash)` is the word that they may go (BLOBS.md). The three lists read much, and are asked only when records were lost.
 
 Not in it yet: the sound records beside a loss and their times, and the kinds that an older index still names there. The store does not tell them.
 
@@ -439,13 +489,15 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 | 9298c066 | 1,100 | **1,074** |
 | a3d9e7b1 | 1,112 | **1,086** |
 | 1dc11798 | 1,126 | **1,100** |
+| e02aff66 | 1,169 | **1,143**; two more ran out of time under a second load, and pass alone |
 
 **Plain SQLite, without `ceg`, at the same 214dde61 (the code of e34a822c): 3,016 of 3,016 tests pass.** So what the parts changed in
 `src/engine.rs`, `src/retention` and the tests does no harm to the build of today.
 
 On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
-At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
+At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass are by name in
+`step2/tests/take-an-address-and-fail.tsv`:
 
 | why | tests |
 |---|---|
@@ -874,6 +926,41 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
+
+## A store that is left alone is flushed
+
+What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind (part B's bound), and it
+has no clock. So the backend calls `Store::flush` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`), and at every orderly stop. The first
+write after a rest starts a thread, which ends with the flush, so a node at rest has none. While a node writes without a pause no flush comes from here. If
+it fails, `News::unfinished` says so until one goes through.
+
+**What one costs.** 4 syncs, counted with `strace` on a store with one fact. The bytes, by `how_much_a_flush_writes` (`blobs/tests.rs`, by hand):
+
+| statements since the last flush | their own put | the flush, 100 held | the flush, 17,000 held (index 17 MB) |
+|---|---|---|---|
+| 1 | 3 KB | 73 KB | 113 KB |
+| 5 | 18 KB | 85 to 93 KB | 177 to 185 KB |
+| 30 | 112 KB | 101 to 105 KB | 469 to 477 KB |
+| 60 | 224 KB | 121 KB | 781 KB |
+
+1 to 5 ms each on this cloud machine, whose syncs are fast; not measured on a phone. The worst is a node that takes in one statement every two or three
+seconds, for each is a burst of its own: with 17,000 held some 4 GB a day would go to the disk, by calculation. Asked of the store: a call
+that brings up its own word alone, without the index.
+
+Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
+
+## What is checked before a commit is named
+
+- The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
+  other's test programs without a word, and a second load makes slow tests run out of time. Both happened.
+- The names of the tests that fail, compared with `step2/tests/take-an-address-and-fail.tsv`.
+- Clippy with `-D warnings` on the library and all tests in three sets: with `ceg ceg-under-test`, with `ceg`, without.
+- All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
+  and a test file did not build there. Nothing is run with Postgres, for lack of a server.
+- `shell.py check`, and the lists made again.
+- **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
+  not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
+  runs its own on that commit, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 
