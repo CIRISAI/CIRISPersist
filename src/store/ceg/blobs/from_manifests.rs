@@ -82,7 +82,7 @@ pub(super) fn that_list(store: &CegStore, chunk: &Sha) -> Result<Vec<Lists>> {
 }
 
 /// By any link of it that is left: each names the stream.
-fn stream_of(store: &CegStore, manifest: &Sha) -> Result<Option<String>> {
+pub(super) fn stream_of(store: &CegStore, manifest: &Sha) -> Result<Option<String>> {
     for k in under(store, spaces::DAG_CHUNK, manifest)? {
         if let Some(link) = left(store.fact(spaces::DAG_CHUNK, &k))? {
             if let Some((_, stream)) = left(link_of(link).map(Some))? {

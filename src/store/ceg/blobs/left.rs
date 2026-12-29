@@ -43,6 +43,8 @@ pub enum WhyLeft {
         /// The stream.
         stream: String,
     },
+    /// A record that says who needs them is damaged, so nobody can judge it here.
+    ADamagedRecordHidesIt,
     /// This row is held, cannot be read, and may need them.
     ADamagedRowMayNeedThem {
         /// The row.
@@ -168,6 +170,9 @@ impl Waits {
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
                 "bytes of a stream left: whose it is may be lost"
             }
+            WhyLeft::ADamagedRecordHidesIt => {
+                "bytes left: a damaged record hides whether they are needed"
+            }
             _ => "a chunk left that a held file may still need",
         });
         self.asked().insert(*sha);
@@ -175,8 +180,18 @@ impl Waits {
     }
 }
 
-/// What these bytes have to wait for, and with them the children that a delete of a root takes along.
+/// What these bytes have to wait for, and with them the children that a delete of a root takes along. A damaged record in the way is
+/// something to wait for too: as an error it would name no bytes, and nobody could end it.
 fn why(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<Option<WhyLeft>> {
+    match judged(s, absence, waits, sha) {
+        Err(Failed::Store(ceg_store::Error::Damaged { .. })) => {
+            Ok(Some(WhyLeft::ADamagedRecordHidesIt))
+        }
+        judged => judged,
+    }
+}
+
+fn judged(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<Option<WhyLeft>> {
     let mut withdrawn = BTreeSet::new();
     for notice in notices_of(s.store, sha)? {
         // A header that is lost or cannot be read says nothing, and then the bytes stay.
@@ -214,19 +229,29 @@ fn why(s: &Statements, absence: &Absence, waits: &Waits, sha: &Sha) -> Done<Opti
         if other.is_some() {
             return Ok(other);
         }
-        // of a stream as its chunk, or as the manifest of it
-        let mut streams = vec![];
-        for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
-            let stream = or_passed_over(s.store.fact(spaces::STREAM_OF_CHUNK, &k))?;
-            streams.extend(stream.map(|s| String::from_utf8_lossy(&s).into_owned()));
-        }
-        streams.extend(links_of(s.store, sha)?.into_iter().map(|l| l.2));
-        for stream in streams {
-            let of = hash(&stream);
-            let there = first_under(s.store, spaces::STREAM_HEAD, &of)?.is_some();
-            if !there {
-                return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
-            }
+    }
+    if !is_held(s.store, sha)? {
+        return Ok(None);
+    }
+    // of a stream as its chunk, or as the manifest of it
+    let mut streams = vec![];
+    for k in under(s.store, spaces::STREAM_OF_CHUNK, sha)? {
+        let stream = or_passed_over(s.store.fact(spaces::STREAM_OF_CHUNK, &k))?;
+        streams.extend(stream.map(|s| String::from_utf8_lossy(&s).into_owned()));
+    }
+    match links_of(s.store, sha) {
+        // one link of many says nothing that the others do not
+        Err(ceg_store::Error::Damaged { .. }) if absence.sure() => {}
+        links => streams.extend(links?.into_iter().map(|l| l.2)),
+    }
+    for stream in streams {
+        let known = match first_under(s.store, spaces::STREAM_HEAD, &hash(&stream))? {
+            // a damaged one names nobody, and that is known also where nothing is lost
+            Some(head) => or_passed_over(s.store.fact(spaces::STREAM_HEAD, &head))?.is_some(),
+            None => absence.sure(),
+        };
+        if !known {
+            return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
         }
     }
     Ok(None)
@@ -404,7 +429,7 @@ impl CegBackend {
 impl BytesLeft {
     fn of(sha256: Sha, len: u64, notices: Vec<String>, why: WhyLeft) -> Self {
         let remedy = match why {
-            WhyLeft::NoRecord => {
+            WhyLeft::NoRecord | WhyLeft::ADamagedRecordHidesIt => {
                 "judge whether another row needs them, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::AFileMayNeedThem { .. } => {

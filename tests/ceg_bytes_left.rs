@@ -21,6 +21,7 @@ use ciris_persist::store::ceg::{CegBackend, WhyLeft};
 use ciris_persist::BackendDispatch;
 use ciris_verify_core::cde::{self, Value};
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
 use world::{person, put, sign, Person};
 
 fn t(x: &str) -> Value {
@@ -141,6 +142,28 @@ async fn gives(node: &Person, to: &Person, st: &[u8], words: &str) -> bool {
     let w = words.as_bytes();
     let has = |s: &[u8]| s.windows(w.len()).any(|x| x == w);
     s.disclosures.iter().any(|d| has(d))
+}
+
+/// What the gate says to `to` who asks `node` for this blob of a file of `to`'s.
+async fn offered(node: &Person, to: &Person, sid: &str, sha256: &[u8; 32]) -> String {
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    let (me, to) = (&node.pen.iss, &to.pen.iss);
+    let link = LinkFacts {
+        attributed: Some(to.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: 20_000,
+    };
+    let said = node
+        .engine
+        .may_offer_file_blob(me, to, sid, sha256, &link, true);
+    match said.await {
+        Ok(said) => format!("{said:?}"),
+        Err(why) => format!("Error: {why}"),
+    }
 }
 
 fn below(node: &Person) -> &CegBackend {
@@ -548,6 +571,7 @@ async fn a_file_posted_twice(case: &str) {
     let second = match case {
         // only its row is held
         "another size" => bytes(1)[1..].to_vec(),
+        case if case.starts_with("damaged") => bytes(1)[1..].to_vec(),
         "another file of the size" => bytes(2),
         _ => bytes(1),
     };
@@ -572,7 +596,7 @@ async fn a_file_posted_twice(case: &str) {
                 .map(|c| <[u8; 32]>::from(Sha256::digest(c))),
         );
         if !its_bytes {
-            return (row, blobs);
+            return (row, blobs, sid);
         }
         let (its, head) = (id(&row), head.expect("head"));
         let kept = b.engine.put_file_manifest(&its, &plan.manifest, &head);
@@ -581,18 +605,40 @@ async fn a_file_posted_twice(case: &str) {
             let put = b.engine.put_file_chunk(&id(&row), n as u64, c).await;
             put.expect("chunk");
         }
-        (row, blobs)
+        (row, blobs, sid)
     };
-    let (row, blobs) = holds(bytes(1), 2000, true).await;
-    let (other, its) = holds(second, 2100, case != "another size").await;
+    let (row, blobs, sid) = holds(bytes(1), 2000, true).await;
+    let second_has_bytes = case != "another size" && !case.starts_with("damaged");
+    let (other, its, _) = holds(second, 2100, second_has_bytes).await;
+    let damaged = case.strip_prefix("damaged ");
+    let mut key = vec![];
+    if let Some(space) = damaged {
+        let keys = below(&b).for_tests().fact_keys(space).await;
+        key = keys.expect("keys").swap_remove(0);
+    }
     b.engine = person(&dsn_of_none()).await.engine;
-    if case != "no loss said" {
-        for_tests::say_facts_were_lost(&folder.path().join("store")).expect("said");
+    let store = folder.path().join("store");
+    if damaged.is_some() {
+        // the index is kept, and it still has the key
+        let index = std::fs::read(store.join("index")).expect("the index");
+        assert!(for_tests::lose_fact(&store, &key).expect("damaged") > 0);
+        std::fs::write(store.join("index"), index).expect("the index");
+    } else if case != "no loss said" {
+        for_tests::say_facts_were_lost(&store).expect("said");
     }
     b.engine = person(&dsn).await.engine;
     let keys = b.engine.set_local_device_keys(Default::default()).await;
     keys.expect("device keys");
 
+    if damaged.is_some() {
+        let given = offered(&b, &a, &sid, &blobs[1]).await;
+        // nothing but this node's own receipt is wanting
+        let no_head = given.starts_with("Error: ") || given.starts_with("Refuse(");
+        assert!(
+            given == "Wait(OwnReceipt)" || no_head && case == "damaged STREAM_HEAD",
+            "{case}: {given}"
+        );
+    }
     let target = Retraction {
         target_statement: &row,
         head: &of_a.head,
@@ -601,6 +647,7 @@ async fn a_file_posted_twice(case: &str) {
     };
     let w = content_withdraw(&a.pen, &target).expect("withdrawal");
     put(&b.engine, &sign(&a, &w).await, "the withdrawal").await;
+    let swept = b.engine.withdrawal_sweep().await.expect("sweep");
     let held = async |blobs: &[[u8; 32]]| {
         let held = b.engine.has_blobs(blobs).await.expect("held");
         held.into_iter().filter(|h| *h).count()
@@ -608,6 +655,41 @@ async fn a_file_posted_twice(case: &str) {
     let left = b.engine.bytes_left().await.expect("list");
     let waiting = b.engine.store_news().expect("news").waiting;
     let waits: Vec<_> = waiting.iter().map(|w| w.read).collect();
+    if let Some(space) = damaged {
+        for sha in &blobs {
+            let given = offered(&b, &a, &sid, sha).await;
+            let no = given.starts_with("Refuse(") || given.starts_with("Error: ");
+            assert!(no, "{case}: {given}");
+        }
+        let news = b.engine.store_news().expect("news");
+        assert_eq!(swept.failed, 0, "{case}: {:?}", news.unfinished);
+        // whose stream the file is of is known without this one, so nobody has to hear of it
+        let met = news.damaged.iter().any(|d| d.kind == space);
+        assert!(met || space == "DAG_CHUNK", "{case}");
+        assert_eq!(news.unfinished.len(), 0, "{case}");
+        if space != "DAG_CHUNK" {
+            // said of each: nobody knows whose the stream is, or whether another file has this one chunk
+            let named: BTreeSet<_> = left.iter().map(|l| l.sha256).collect();
+            let (why, many) = match space {
+                "STREAM_HEAD" => {
+                    let stream = sid.clone();
+                    (WhyLeft::NobodyKnowsWhoseStream { stream }, blobs.len())
+                }
+                _ => (WhyLeft::ADamagedRecordHidesIt, 1),
+            };
+            assert_eq!(named.len(), many, "{case}");
+            assert!(named.iter().all(|sha| blobs.contains(sha)), "{case}");
+            assert_eq!(held(&blobs).await, many, "{case}: the others go");
+            for one in &left {
+                assert_eq!(one.why, why, "{case}");
+                let gone = b.engine.delete_bytes_left(&one.sha256).await;
+                assert!(gone.expect("delete"));
+            }
+            assert_eq!(b.engine.bytes_left().await.expect("list"), []);
+            assert_eq!(held(&blobs).await, 0, "{case}");
+            return;
+        }
+    }
     if !case.starts_with("the same") {
         assert_eq!((left, waits), (vec![], vec![]), "{case}");
         assert_eq!(held(&blobs).await, 0, "{case}");
@@ -763,4 +845,26 @@ fn a_file_that_has_a_list_of_its_own_keeps_nothing() {
 #[test]
 fn where_the_list_of_a_file_is_judged_first_the_sweep_takes_the_rest() {
     big(a_file_posted_twice("the same, and its list goes first"));
+}
+
+/// The withdrawal goes on to the bytes, and they are named one by one until somebody has judged.
+#[test]
+fn a_file_whose_head_is_damaged_waits_by_name_when_it_is_withdrawn() {
+    big(a_file_posted_twice("damaged STREAM_HEAD"));
+}
+
+/// The way back from the chunk still says that it is of the stream, so the withdrawal comes to it.
+#[test]
+fn a_chunk_whose_place_is_damaged_waits_by_name() {
+    big(a_file_posted_twice("damaged STREAM_CHUNK"));
+}
+
+#[test]
+fn a_chunk_whose_way_back_is_damaged_waits_by_name() {
+    big(a_file_posted_twice("damaged STREAM_OF_CHUNK"));
+}
+
+#[test]
+fn a_file_with_a_damaged_link_goes_when_it_is_withdrawn() {
+    big(a_file_posted_twice("damaged DAG_CHUNK"));
 }

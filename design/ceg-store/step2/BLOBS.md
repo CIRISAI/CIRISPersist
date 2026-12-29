@@ -226,7 +226,8 @@ And for a chunked file, more:
 | a held manifest that lists the chunk, and nothing says of which stream it is. It is a public file's, for a sealed one names its stream | where facts were lost | "a chunk left that a held file may still need" |
 | a held row that has the digest in it, and no record that it had the words | where facts were lost and nobody knows which | "words left: another row states their digest, and its record may be lost" |
 | a held row of a public file of the same size, where nothing says which list of chunks its stream has. The list may be the same: it does not name a stream | where facts were lost and nobody knows which | "bytes of a file left: another file of the same size may have them" |
-| the stream that the chunk or the manifest is of, where no head of it is held. The head says whose the stream is. Without it the withdrawal of anybody's file row that names the stream would take the file | where facts were lost | "bytes of a stream left: whose it is may be lost" |
+| the stream that the chunk or the manifest is of, where no head of it is held. The head says whose the stream is. Without it the withdrawal of anybody's file row that names the stream would take the file | where facts were lost; where the head is damaged, always | "bytes of a stream left: whose it is may be lost" |
+| nobody can say: a damaged record stops the judgement itself | always | "bytes left: a damaged record hides whether they are needed" |
 
 - **A takedown or a purge that names the bytes takes them all the same.** It is told from a withdrawal by the `legal_basis` in the header of the notice. A
   header that is lost or damaged says nothing, and then the bytes wait.
@@ -234,6 +235,12 @@ And for a chunked file, more:
   It says a wait after a new open where a tombstone names the bytes, and for the others when the next `Engine::withdrawal_sweep` has asked again.
 - **What ends the wait:** the damaged statement comes again from a peer and reads whole, and the next sweep decides as ever; or somebody judges it gone
   and says `Engine::delete_bytes_left(hash)`, which takes only what is in the list.
+- **A damaged head counts as a lost one** (found by part "beside"). The sweep asks whose the stream is and which chunks it has. When the damaged head was an error there, the sweep
+  ended before it asked for a delete, at each run, and `bytes_left()` could name nothing. Now it goes on, and each of the bytes waits by its address. The reads are
+  counted by name: `stream_producer`, `latest_stream_sth`, `stream_chunks`. A head that is offered again takes the place of a damaged one.
+- **A withdrawal takes the chunks that `stream_chunks` gives, and no others.** Where a place is damaged or facts were lost, the way back from the chunk (`STREAM_OF_CHUNK`, its
+  key says stream and number) gives the entry, with epoch 0. It costs a walk over the ways back of every chunk, in that state only. Not from the manifest, which is text of
+  its producer. If both are lost whole, the chunk stays in its file and only the read's own count tells.
 - **A lost head does not come back with the manifest while the manifest is held:** `put_manifest` in `src/ask/chunks.rs` answers "already held" before it looks at
   the head (ran). So the manifest's bytes have to go first.
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
@@ -261,9 +268,10 @@ And for a chunked file, more:
   later one 1 ms. In the test each statement hides one word.
 - **Where this rests on the store's own word.** It cannot tell that the very last commits of its log were lost, if the index is gone too (`../STEP2.md`, "What it
   cannot tell of"; seen in a test here). And there is a state in which it loses its whole log of facts and says nothing (found by part S; parts B and D mend it). In
-  both it says "nothing is lost", and then the words go. Nothing above the store is built around that. **The commit that ends the second one is to be named here.**
+  both it says "nothing is lost", and then the words go. Nothing above the store is built around that. The second one is ended by 9335ceb1e in `ceg-store`, in this branch since e55ad7fa1
+  (read in `ceg-store/PLAN.md`, not run by this part).
 
-Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost or damaged, and each end of the wait; a file whose head is lost; a file that was posted twice),
+Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one, or one whose record is lost or damaged, and each end of the wait; a file whose head is lost or damaged; a chunk whose place is damaged; a file that was posted twice),
 `tests/ceg_damaged_row.rs` (part "rows"), `a_withdrawal_beside_a_file_whose_links_are_lost`. On the store alone: `a_delete_waits_for_a_damaged_row`,
 `a_delete_waits_where_the_header_is_damaged_and_for_a_child`, `a_lost_link_is_read_from_the_manifest`.
 
@@ -276,6 +284,10 @@ it, with the steps of a purge (`has_blob`, then `delete_blob`). And through the 
 **The two lines of withdrawals stay open in step 2.** No tombstone is written there, so `has_blob` has nothing to go by. The
 withdrawal itself is a statement and stays held. So a repair that makes the facts again can ask for the cut again.
 
+**The bytes of a held blob, and their record is lost** (found by "beside" and by "keys and fold"). The blob's row is there, and the store finds no piece. The file is not deleted, and
+`News::bytes_without_record` has it by its address. A read says "records lost: the bytes of ... are not found" and is counted by its name; before, it said that they were gone. The same bytes put
+again mend it. `has_blob` says yes meanwhile, so no peer is asked for them by itself. Ran: `bytes_whose_record_is_lost`.
+
 **A lost log whole** does not make every piece look loose: the store then knows no piece at all. An open removes nothing, and no
 file is found by anybody. It is the loss of a part of the log that makes good pieces look loose.
 
@@ -284,7 +296,8 @@ file is found by anybody. It is the loss of a part of the log that makes good pi
 A damaged value is another thing: its key is known, and a read of that key is an error, never "none". **A list serves the rest** where a missing entry
 only holds something back: `stream_chunks`, `dag_chunks_of_manifest`, `blob_associations`, `list_disclosure_seals`, `list_at_rest_grant_recipients`,
 `tree_cache_entries`. The damaged entry is counted by its kind. Where a missing entry would let something through the list is an error:
-`dag_manifests_of_chunk`, `stream_positions_of_chunk`, `dag_streams_naming`, `disclosure_seal_rows_at`. Ran, for each space of this
+`dag_manifests_of_chunk`, `dag_streams_naming`, `disclosure_seal_rows_at`. `stream_positions_of_chunk` gives such a place from its key, and is an error only where no
+fact has the stream's name any more. Ran, for each space of this
 part, with the index kept: `a_damaged_fact_is_never_none`. An open then deletes nothing and does not refuse the store.
 One space has no read there: `STREAM_COUNT`, which only `store_planned_chunk_batch` reads today, to count on. `stream_key_state`,
 `stream_dek_list` and the other lists of a stream's keys will read it. Whoever writes one adds it to `all` in
