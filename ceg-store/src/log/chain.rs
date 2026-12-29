@@ -68,22 +68,40 @@ pub(super) struct Place {
     lowest: u32,
     /// What is there of those: the files of a log that was lost, each with its length.
     pub aside: Vec<Aside>,
+    /// This log was begun anew behind one that was lost, and nobody has said yet that this is judged.
+    pub anew: bool,
     /// What is noted of how far logs of this kind were confirmed.
     sure: Vec<Sure>,
+    /// Something was written to one of the two logs. Before that both have their word of how far they are confirmed.
+    pub used: bool,
 }
 
 impl Place {
     /// The place where a chain is, of which the index has seen `hint`. `new`: nothing else says that there was one.
     pub fn find<F: Files>(files: &F, kind: Kind, hint: u32, copy: Option<(u32, u32)>, new: bool) -> Result<Place> {
         let (newest, both) = read_newest(files, kind)?;
-        let First { first, lowest, mend, aside } =
+        let First { first, lowest, mend, aside, anew } =
             read_first(files, kind, hint, newest, new && !is_said(files, newest))?;
         let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
         let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
         let sure = read_sure(files, kind)?;
         last = last.max(newest.unwrap_or(0));
-        let mut p =
-            Place { kind, first, last, size: 0, is_there: false, newest, both, salt: None, mend, lowest, aside, sure };
+        let mut p = Place {
+            kind,
+            first,
+            last,
+            size: 0,
+            is_there: false,
+            newest,
+            both,
+            salt: None,
+            mend,
+            lowest,
+            aside,
+            anew,
+            sure,
+            used: false,
+        };
         loop {
             'up: loop {
                 for n in p.last.saturating_add(1)..=p.last.saturating_add(GAP) {
@@ -124,9 +142,10 @@ impl Place {
         self.sure.iter().any(|s| s.2 > Position { segment: 1, offset: HEADER })
     }
 
-    /// Nothing is there: it is begun at its beginning.
-    pub fn is_new(&mut self) {
-        self.last = self.first - 1;
+    /// Nothing of it can be read. `new`: there was nothing, and it is begun at its beginning. Else it is begun behind all that
+    /// was there, also if no file is left: so its first segment and the note say for ever that there was one before.
+    pub fn begin_behind(&mut self, new: bool) {
+        self.last = if new { self.first - 1 } else { self.last.max(self.first) };
     }
 
     /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
@@ -150,17 +169,22 @@ impl Place {
     }
 
     /// The notes of this chain that say nothing any more. An open writes them again.
-    pub fn lost_notes(&self) -> Vec<Damage> {
+    pub fn lost_notes(&self, covers: Position) -> Vec<Damage> {
         let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
         let first = self.mend.then(|| first_note(self.kind));
         let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
-        notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0)).collect()
+        let notes = notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0));
+        // nothing says then whether the last segment has lost its end, but an index that covers just all of it
+        let is_all = covers == Position { segment: self.last, offset: self.size };
+        let no_word = self.used && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
+        let len = (SURE_PLACES * COPY) as u64;
+        notes.chain(no_word.then(|| Damage::of(Harm::Note, SURE.into(), sure_at(self.kind, 0), len))).collect()
     }
 
     /// What to say of a chain of which nothing can be read.
     pub fn lost(&self) -> Damage {
-        let file = name(self.kind, if self.is_there { self.last } else { self.first }, 0);
-        Damage::of(Harm::BegunAnew, file, 0, 0)
+        let last = if self.salt.is_some() { self.first - 1 } else { self.last };
+        Damage::of(Harm::BegunAnew, name(self.kind, last.max(1), 0), 0, 0)
     }
 }
 
@@ -298,8 +322,13 @@ pub(super) struct Chain<F: Files> {
     pub next: Number,
     /// The file that says how far it is confirmed. `None`: there was no room to make it.
     sure: Option<F::File>,
-    /// In which of its places that was said last.
+    /// The place that is written now, and how many words were written since a sync.
     turn: usize,
+    waiting: u32,
+    /// How many words could not be written since the last one that was.
+    pub missed: u32,
+    /// All its places say this.
+    everywhere: Option<Position>,
     /// See [`Chain::append`].
     pub intact: bool,
 }
@@ -357,26 +386,41 @@ impl<F: Files> Chain<F> {
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
         // the notes that are lost are written again: this one here, and that of the newest segment below
-        let mut lost = place.lost_notes();
+        let mut lost = place.lost_notes(covers);
         if place.mend {
-            write_first(&*files, kind, !place.aside.is_empty(), place.lowest, first)?;
+            write_first(&*files, kind, place.anew, place.lowest, first)?;
         }
         let covers_nothing = covers == Position::default();
         // Behind a lost log the salt is another one, also if the same is given again: else what is in its files could be
         // taken for this one's, with the numbers of the log that was lost.
         let new_salt = salt ^ u64::from(last).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut aside = place.aside.clone();
-        let lowest = (!aside.is_empty()).then_some(place.lowest);
+        let lowest = place.anew.then_some(place.lowest);
         let shared = Shared::new(files, kind, place.salt.unwrap_or(new_salt), Ends { first, last, len: HEADER }, copy);
         let sure = make(&*shared.files, SURE).ok();
         let shared = Arc::new(shared);
-        let mut c = Chain { shared, size, first, lowest, last, len: HEADER, next: 1, sure, turn: 0, intact: false };
+        let mut c = Chain {
+            shared,
+            size,
+            first,
+            lowest,
+            last,
+            len: HEADER,
+            next: 1,
+            sure,
+            turn: 0,
+            waiting: 0,
+            missed: 0,
+            everywhere: None,
+            intact: false,
+        };
         let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
-        c.turn = sure.map_or(0, |s| s.0);
+        // the one that says the most is written over last
+        c.turn = sure.map_or(0, |s| (s.0 + 1) % SURE_PLACES);
         let noted = sure.map(|s| s.2);
         if place.salt.is_none() {
             let n = last.checked_add(1).ok_or(Error::Full)?;
-            if place.is_there {
+            if last >= first {
                 // This is all of it: once it is said that the log begins behind the lost one, no open takes those files for
                 // its own, and none removes them.
                 c.lowest = lowest.or(Some(first));
@@ -387,7 +431,6 @@ impl<F: Files> Chain<F> {
             }
             c.begin(n, if n > 1 { BEGUN_ANEW } else { 0 })?;
             // So a log that has no such word has lost it. In all three places: a word of the lost log says nothing of this one.
-            c.vouch();
             c.vouch_safely()?;
             let opened = Opened {
                 covers_ok: covers_nothing,
@@ -455,6 +498,10 @@ impl<F: Files> Chain<F> {
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
         let ruin = s.header.is_none() && t.last.is_none() && (t.end == HEADER || !here);
+        if ruin {
+            // all of it stays, so what it asks for is looked for in all of it
+            c.len = s.size;
+        }
         // The next number is after all that an open shows, in a whole commit or not, and after those that may have
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
@@ -525,11 +572,12 @@ impl<F: Files> Chain<F> {
             c.begin(last.checked_add(1).ok_or(Error::Full)?, sure.max(s.size))?;
         }
         // also of what only the index knew: whoever opens this without it finds the same
-        if noted != Some(c.end()) {
-            c.vouch_safely()?;
-        } else {
-            c.vouch_is_safe()?;
+        if (0..SURE_PLACES).all(|i| place.sure.contains(&(i, c.salt, c.end()))) {
+            // a sync that failed may have left words that can be read and are not on the disk: a sync alone does not mend that
+            (0..SURE_PLACES).try_for_each(|i| c.vouch_at(i))?;
+            c.everywhere = Some(c.end());
         }
+        c.vouch_safely()?;
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found, aside }))
     }
 
@@ -755,16 +803,25 @@ impl<F: Files> Chain<F> {
         Ok(at)
     }
 
-    /// Note that all up to the end is confirmed. This is not synced and may arrive later or never, so it costs nearly
-    /// nothing; and it is no error if it cannot be written, for the commit is safe already.
+    /// Note that all up to the end is confirmed. This waits for a sync only now and then, so it costs nearly nothing. And
+    /// it is no error if it cannot be written, for the commit is safe already.
+    ///
+    /// Two of the three places were synced and are left alone, the third is written until its turn is over: then what it
+    /// says is written to one of the others too, both are synced, and the one that was left is the next.
     fn vouch(&mut self) {
-        // in turn: if one is torn the other says a little less
-        self.turn = self.turn % (SURE_PLACES - 1) + 1;
-        _ = self.vouch_at(self.turn);
+        let mut done = self.vouch_at(self.turn);
+        self.waiting += 1;
+        if done.is_ok() && self.waiting >= SURE_EVERY {
+            done = self.vouch_at((self.turn + 1) % SURE_PLACES).and_then(|()| self.vouch_is_safe());
+            if done.is_ok() {
+                (self.turn, self.waiting) = ((self.turn + 2) % SURE_PLACES, 0);
+            }
+        }
+        self.missed = if done.is_ok() { 0 } else { self.missed.saturating_add(1) };
     }
 
     fn vouch_at(&self, place: usize) -> Result<()> {
-        let (Some(f), end) = (&self.sure, self.end()) else { return Ok(()) };
+        let (Some(f), end) = (&self.sure, self.end()) else { return Err(Error::Full) };
         let mut b = SURE_MAGIC.to_vec();
         for n in [self.kind as u32, end.segment, end.offset] {
             b.extend(n.to_le_bytes());
@@ -774,21 +831,56 @@ impl<F: Files> Chain<F> {
         f.write_at(&b, sure_at(self.kind, place))
     }
 
+    /// Make the file for these words, if there was no room for it before.
+    pub fn have_a_place(&mut self) {
+        if self.sure.is_none() {
+            self.sure = make(&*self.files, SURE).ok();
+        }
+    }
+
     /// What was noted last is safe when this returns.
     pub fn vouch_is_safe(&self) -> Result<()> {
         self.sure.as_ref().map_or(Ok(()), |f| f.sync())
     }
 
-    /// The same, and it is safe when this returns, whatever comes to the others: one of the two is whole at any time.
-    fn vouch_safely(&mut self) -> Result<()> {
-        self.vouch();
-        self.vouch_is_safe()?;
-        let Some(f) = &self.sure else { return Ok(()) };
-        match self.vouch_at(0) {
-            // on a full disk the log can still be read
-            Err(Error::Full) => Ok(()),
-            done => done.and_then(|()| f.sync()),
+    /// Whether all three places say where it ends, and are safe.
+    pub fn is_noted(&self) -> bool {
+        self.everywhere == Some(self.end())
+    }
+
+    /// The same word in all three places: whichever is hurt later, the others say it too. In two calls, and with a sync
+    /// after each, so that one is whole at any time; then [`Chain::is_everywhere`]. False: there is no room for it. The log
+    /// can still be read on a full disk.
+    pub fn vouch_everywhere(&self, last: bool) -> Result<bool> {
+        let places = if last { 2..3 } else { 0..2 };
+        for i in places.filter(|_| !self.is_noted()) {
+            match self.vouch_at((self.turn + i) % SURE_PLACES) {
+                Err(Error::Full) => return Ok(false),
+                done => done?,
+            }
         }
+        Ok(true)
+    }
+
+    /// The word was written to `all` places, and the syncs are done.
+    pub fn is_everywhere(&mut self, all: bool) {
+        if all {
+            (self.everywhere, self.waiting, self.missed) = (Some(self.end()), 0, 0);
+        } else {
+            self.missed = self.missed.saturating_add(1);
+        }
+    }
+
+    fn vouch_safely(&mut self) -> Result<()> {
+        if self.is_noted() {
+            return self.vouch_is_safe();
+        }
+        let first = self.vouch_everywhere(false)?;
+        self.vouch_is_safe()?;
+        let last = self.vouch_everywhere(true)?;
+        self.vouch_is_safe()?;
+        self.is_everywhere(first && last);
+        Ok(())
     }
 
     /// What is at a place where `is` should be.
@@ -911,6 +1003,11 @@ impl<F: Files> Chain<F> {
             }
         }
         touched.iter().try_for_each(|s| s.file.sync())
+    }
+
+    /// Whether this one was begun anew, and nobody has said yet that this is judged.
+    pub fn is_anew(&self) -> bool {
+        self.lowest.is_some()
     }
 
     /// Remove the files that are set aside. That there are none is written down last, so if this is cut short the next
@@ -1042,9 +1139,9 @@ pub(super) fn read_newest<F: Files>(files: &F, kind: Kind) -> Result<(Option<u32
 pub(super) const SURE: &str = "confirmed";
 const SURE_MAGIC: [u8; 8] = *b"cegsures";
 const SURE_LEN: usize = 32;
-/// The first of its places is written with a sync, and only by an open that finds none of them right; the others in turn,
-/// without one.
 const SURE_PLACES: usize = 3;
+/// So many words wait for one sync. After a power cut the word is behind by fewer commits than this.
+const SURE_EVERY: u32 = 32;
 
 /// One word of how far a log was confirmed: in which of the places, of a log with which salt, and how far.
 type Sure = (usize, u64, Position);
@@ -1114,6 +1211,8 @@ struct First {
     /// It was not known, and what is there tells.
     mend: bool,
     aside: Vec<Aside>,
+    /// See [`Place::anew`].
+    anew: bool,
 }
 
 /// The first segment of a log. Of those before it the ones that were given up are deleted (again: a deletion may not
@@ -1124,7 +1223,7 @@ fn read_first<F: Files>(files: &F, kind: Kind, hint: u32, newest: Option<u32>, n
     let Some((first, lowest, aside)) = read_note(files, kind)? else {
         // Nothing is deleted before both copies are safe. So if the first segment of all is there, no copy was ever
         // needed; and a log that is new has none.
-        let one = First { first: 1, lowest: 1, mend: false, aside: vec![] };
+        let one = First { first: 1, lowest: 1, mend: false, aside: vec![], anew: false };
         if new || sound(1)?.is_some() {
             return Ok(one);
         }
@@ -1164,8 +1263,9 @@ fn read_first<F: Files>(files: &F, kind: Kind, hint: u32, newest: Option<u32>, n
             }
         }
         let aside = left_of(files, kind, lowest.max(1)..first)?;
+        let anew = !aside.is_empty() || begins.is_some_and(|h| h.previous_end == BEGUN_ANEW);
         let lowest = if aside.is_empty() { first.saturating_sub(1).max(1) } else { lowest };
-        return Ok(First { first, lowest, mend: first > 1, aside });
+        return Ok(First { first, lowest, mend: first > 1, aside, anew });
     };
     let mut safe = false;
     each(files, kind, lowest..first, &mut |name, f| {
@@ -1181,5 +1281,5 @@ fn read_first<F: Files>(files: &F, kind: Kind, hint: u32, newest: Option<u32>, n
         }
         remove(files, &name)
     })?;
-    Ok(First { first, lowest, mend: false, aside: left_of(files, kind, lowest..first)? })
+    Ok(First { first, lowest, mend: false, aside: left_of(files, kind, lowest..first)?, anew: aside })
 }
