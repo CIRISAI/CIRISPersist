@@ -1129,7 +1129,10 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
 #[test]
 fn a_hurt_takes_nothing_but_what_it_is_in() {
     let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
-    for seed in 0..env("SEEDS", 3) {
+    // The fault of an old erasure done again needs places that meet, which few workloads have: 16 is one. Whoever changes the
+    // work below has to look for another (`Z4` in proof_breakages.py must be seen to fail).
+    let many = env("SEEDS", 0);
+    for seed in if many > 0 { (0..many).collect() } else { vec![0, 1, 16] } {
         let (files, mut rng) = (SimFiles::new(), Rng(seed));
         let (s, _) = open(&files).unwrap();
         let (mut truth, mut deleted) = (Truth::default(), std::collections::BTreeSet::<Vec<u8>>::new());

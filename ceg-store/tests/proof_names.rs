@@ -63,23 +63,39 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
             cases.push((n, 1, "gone"));
             cases.push((n, 1, "zeros"));
             cases.push((n, 1, "a bit"));
+            cases.push((n, 1, "given up"));
         }
         cases.push((1, 2, "gone"));
-        for (n, many, how) in cases.into_iter().step_by(if full { 1 } else { 4 }) {
+        for (n, many, how) in cases.into_iter().step_by(if full { 1 } else { 5 }).chain([(0, own.len(), "gone")]) {
+            // the whole log is begun anew: then only the index, and `facts-moving` while it is made again, know of the facts
+            let mut set = settings();
+            set.log.begin_lost_anew = many == own.len();
             let mut disk = whole.clone();
             let hurt = &own[n..n + many];
             for name in hurt {
                 match how {
-                    "gone" => _ = disk.0.remove(*name),
+                    "gone" | "given up" => _ = disk.0.remove(*name),
                     "zeros" => Arc::make_mut(disk.0.get_mut(*name).unwrap())[1024..].fill(0),
                     _ => Arc::make_mut(disk.0.get_mut(*name).unwrap())[1024 + 9] ^= 1,
                 }
             }
             let was_in = |v: &[u8]| hurt.iter().any(|n| whole.0[*n].windows(v.len()).any(|w| w == v));
             let lost = |key: &[u8]| was_in(&truth[key]);
+            if how == "given up" {
+                // the log has no trace of it any more, and only the index and a file of the store say that it was
+                let files = SimFiles::from_disk(disk, false);
+                let (s, _) = open(&files).unwrap();
+                while files.disk().0.keys().find(|n| n.starts_with("own-0")).unwrap() <= hurt[0] {
+                    if !s.tidy_facts(true).unwrap() {
+                        s.flush().unwrap();
+                    }
+                }
+                s.close().unwrap();
+                disk = files.disk();
+            }
             // a new rule, so the index is made again
             let files = SimFiles::from_disk(disk, true);
-            let (s, _) = open_as(&files, 2, settings()).unwrap();
+            let (s, _) = open_as(&files, 2, set).unwrap();
             assert_eq!(look(&s, &truth, &lost, "uncut"), 0, "the names are taken along");
             drop(s);
             let record = files.record();
@@ -90,7 +106,7 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
                     for rule in [1, 2, 3] {
                         // the next open is cut too
                         let files = SimFiles::from_disk(cut.clone(), true);
-                        drop(open_as(&files, rule, settings()).unwrap_or_else(|e| panic!("after {after}: {e}")));
+                        drop(open_as(&files, rule, set).unwrap_or_else(|e| panic!("after {after}: {e}")));
                         let second = files.record();
                         for _ in 0..if full { 4 } else { 1 } {
                             let then = rng.below(second.len() as u64 + 1) as usize;
@@ -102,7 +118,7 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
                                     "seed {seed}, {how} {hurt:?}, cut after {after} ({variant}), rule {rule}, cut after {then} ({kind}), rule {last}"
                                 );
                                 let (s, opening) =
-                                    open_as(&files, last, settings()).unwrap_or_else(|e| panic!("{place}: {e}"));
+                                    open_as(&files, last, set).unwrap_or_else(|e| panic!("{place}: {e}"));
                                 let missing = look(&s, &truth, &lost, &place);
                                 assert!(missing == 0 || opening.facts_lost, "{place}: {missing} without a word");
                                 assert!(!files.disk().0.contains_key("facts-moving"), "{place}: it stays");
