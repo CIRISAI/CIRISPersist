@@ -177,14 +177,15 @@ fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
     let sound = RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).unwrap().covers();
     let open_and_forget = |disk| {
         let index = RedbIndex::open(SimFiles::from_disk(disk, false))?;
-        let covers = index.covers();
+        let why = index.thrown_away().map(|e| matches!(e, ceg_store::Error::Invalid(_)));
+        assert_eq!(why.is_some(), index.covers() != sound);
         std::mem::forget(index);
-        Ok::<_, ceg_store::Error>(covers)
+        Ok::<_, ceg_store::Error>(why)
     };
     let panics = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let (count, before) = (panics.clone(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |_| _ = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-    let (mut rng, mut anew, mut out) = (Rng(1), 0, 0);
+    let (mut rng, mut anew, mut told, mut out) = (Rng(1), 0, 0, 0);
     for _ in 0..env("FORGED", 400) {
         let mut disk = disk.clone();
         let b = Arc::make_mut(disk.0.get_mut("index").unwrap());
@@ -203,12 +204,18 @@ fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
         b[2 * 4096 + to * 4..][..4].copy_from_slice(&crc.finalize().to_le_bytes());
         match catch_unwind(|| open_and_forget(disk)) {
             Err(_) => out += 1,
-            Ok(covers) => anew += u32::from(covers.unwrap() != sound),
+            Ok(why) => {
+                let why = why.unwrap();
+                (anew, told) = (anew + u32::from(why.is_some()), told + u32::from(why == Some(true)));
+            }
         }
     }
     std::panic::set_hook(before);
     let panics = panics.load(std::sync::atomic::Ordering::SeqCst);
-    println!("{panics} panics in redb, {out} of them came out, {anew} indexes begun anew");
+    println!(
+        "{panics} panics in redb, {out} of them came out, {anew} indexes begun anew, {told} of them because of a panic"
+    );
     assert_eq!(out, 0);
-    assert!(panics > 0 && anew > 0, "redb did not panic, so this test shows nothing");
+    assert_eq!(told, panics, "each panic is told of");
+    assert!(panics > 0 && anew > told, "redb did not panic, so this test shows nothing");
 }

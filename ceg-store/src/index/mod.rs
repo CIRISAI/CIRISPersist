@@ -160,6 +160,11 @@ pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.
     /// A fresh index covers `Position::default()`.
     fn covers(&self) -> (Position, Position, u64);
+    /// Why the file that was there was not used when this index was opened, and a new one was begun. `None`: it was used,
+    /// or there was none. A panic of the engine is `Error::Invalid`.
+    fn thrown_away(&self) -> Option<&Error> {
+        None
+    }
     /// Apply one commit: seen at once by the reads below, and safe after the next `flush`.
     /// After a power cut the index is at some earlier commit, whole.
     fn add(&mut self, commit: &Commit) -> Result<()>;

@@ -23,6 +23,11 @@
 //!   takes one more sync. From then on redb writes over what only the commit before could reach, and the older head
 //!   would lead there. It must not be there: a head that is damaged later looks like one that a power cut tore, and
 //!   then the open takes the other. An open does the same if the last process did not come to it.
+//! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
+//!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
+//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic, and a panic in
+//!   closing can end the process. So where [`crate::files::Durability`] promises nothing the store uses an index only
+//!   after a close, and that is only a help: the disk may have lost what was written before the word of the close.
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
 //!   reads. A sums block is written in place, but the sums of all other blocks in it stay the same bytes.

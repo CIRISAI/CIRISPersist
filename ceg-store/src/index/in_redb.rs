@@ -182,6 +182,7 @@ pub struct RedbIndex<F: Files> {
     unsafe_yet: AtomicBool,
     stopped: AtomicBool,
     leave: Leave,
+    thrown_away: Option<Error>,
 }
 
 impl<F: Files> RedbIndex<F> {
@@ -209,10 +210,14 @@ impl<F: Files> RedbIndex<F> {
     /// it has not. The bytes written wear a phone's memory: below 1 MB they are the reason to take more.
     pub fn open_with_cache(files: F, cache: usize) -> Result<Self> {
         let leave = Leave::default();
+        let mut thrown_away = None;
         let (db, meta) = match Self::existing(&files, cache, &leave) {
             Ok(Some(it)) => it,
             // the two states of "not usable": there is no index yet, or this one is of no use
-            Ok(None) | Err(_) => Self::fresh(&files, cache, &leave, 0)?,
+            not => {
+                thrown_away = not.err();
+                Self::fresh(&files, cache, &leave, 0)?
+            }
         };
         Ok(RedbIndex {
             files,
@@ -222,6 +227,7 @@ impl<F: Files> RedbIndex<F> {
             unsafe_yet: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             leave,
+            thrown_away,
         })
     }
 
@@ -242,7 +248,9 @@ impl<F: Files> RedbIndex<F> {
             let meta = db.begin_read()?.open_table(META)?.get(&[][..])?.map(|b| Meta::from(b.value()));
             Ok(meta.map(|meta| (db, meta)))
         };
-        catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| Err(Fault(damaged()))).map_err(|e| e.0)
+        catch_unwind(AssertUnwindSafe(read))
+            .unwrap_or_else(|_| Err(Fault(Error::Invalid("the index's engine panicked on its file"))))
+            .map_err(|e| e.0)
     }
 
     /// Throw away what is there and make an empty index.
@@ -417,6 +425,10 @@ fn fact_key(space: Space, key: &[u8]) -> Vec<u8> {
 impl<F: Files> Index for RedbIndex<F> {
     fn covers(&self) -> (Position, Position, u64) {
         (self.meta.covers, self.meta.covers_facts, self.meta.rule_version)
+    }
+
+    fn thrown_away(&self) -> Option<&Error> {
+        self.thrown_away.as_ref()
     }
 
     fn add(&mut self, commit: &Commit) -> Result<()> {

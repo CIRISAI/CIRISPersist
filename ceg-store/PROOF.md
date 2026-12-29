@@ -309,6 +309,13 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 
 ## What is not shown
 
+- **On a volume that does not keep syncs, with damage to a head of the index, a program can end.** The index's file rests on
+  syncs (`src/index/blocks.rs`). Counted for the index alone, without the store's rule to use one there only after a close
+  (`tests/index_no_syncs.rs`): 823,899 disks with a damaged head and as many without, where one sync of 2, 3, 5 or 9 was
+  done. One panic of redb in closing, with a damaged head; no wrong index and no end of the process there. A
+  shorter count before had one wrong index in 16,806 disks, with a damaged head too. So a panic can come there; a second
+  one during the first, or a program built with `panic = "abort"`, ends the process. A panic in the open is caught.
+
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).
 - **Windows: that a new file is there after a power cut.** The file layer syncs the file, not its folder, and
