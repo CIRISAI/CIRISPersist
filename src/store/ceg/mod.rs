@@ -23,6 +23,7 @@
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `lost.rs` | the state "records lost": when "there is none" cannot be believed |
 //! | `for_tests.rs` | what a test may do below every door (feature `ceg-under-test`) |
+//! | `watched.rs` | the store as tests see it: which function writes what, with the lock or without (the same feature) |
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
@@ -43,9 +44,15 @@ mod rule;
 mod settings;
 mod shared;
 mod spaces;
+/// The lock under threads. A test may have such a name only in a folder, and the types it needs are this crate's own.
+#[cfg(all(test, feature = "ceg-under-test", feature = "sqlite"))]
+#[path = "threads/tests.rs"]
+mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+#[cfg(feature = "ceg-under-test")]
+pub mod watched;
 
 mod agent_records;
 #[cfg(feature = "cirisaudit")]
@@ -70,6 +77,10 @@ use files::{HostFiles, TemporaryFolder};
 use rule::CegRule;
 
 /// The store as this crate uses it.
+#[cfg(feature = "ceg-under-test")]
+pub(crate) use watched::CegStore;
+/// The store as this crate uses it.
+#[cfg(not(feature = "ceg-under-test"))]
 pub(crate) type CegStore = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
 
 /// Persist's backend on the CEG store. Open it with an address of [`crate::Engine`]: `ceg://<folder>` or
@@ -274,7 +285,11 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
             work(&open.store).map_err(|failed| failed.said(function))
         })
         .await
@@ -291,7 +306,11 @@ impl CegBackend {
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
+        #[cfg(feature = "ceg-under-test")]
+        let number = watched::numbered();
         crate::host::rt::dispatch_blocking(move || {
+            #[cfg(feature = "ceg-under-test")]
+            let _works = open.store.works(function, number);
             let statements = held::Statements {
                 store: &open.store,
                 state: &open.held,
