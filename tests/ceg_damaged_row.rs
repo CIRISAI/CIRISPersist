@@ -11,7 +11,7 @@ use ciris_persist::ask::produce::{
     file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
 };
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::federation::{erasable, BlobStorage};
+use ciris_persist::federation::{erasable, BlobStorage, FederationDirectory};
 use ciris_persist::store::ceg::CegBackend;
 use ciris_persist::{BackendDispatch, Engine};
 use ciris_verify_core::cde::{self, Value};
@@ -102,6 +102,11 @@ impl Scene {
 
     /// A file row of the author that states this digest.
     async fn file(&self, digest: &[u8; 32], len: usize, at: u64) -> Vec<u8> {
+        self.file_of(&self.author, digest, len, at).await
+    }
+
+    /// The same by somebody else.
+    async fn file_of(&self, by: &Person, digest: &[u8; 32], len: usize, at: u64) -> Vec<u8> {
         let body = FileBody::Public {
             format: "application/octet-stream",
             name: "f.bin",
@@ -110,9 +115,9 @@ impl Scene {
         let address = format!("sha256:{}", hex::encode(digest));
         let address = FileAddress::Digest(&address);
         let facts = self.facts(at);
-        let row = file_row(&self.author.pen, address, len as u64, None, &body, &facts);
+        let row = file_row(&by.pen, address, len as u64, None, &body, &facts);
         let draft = row.expect("a file row").draft;
-        self.author.engine.sign_draft(&draft).await.expect("signed")
+        by.engine.sign_draft(&draft).await.expect("signed")
     }
 
     async fn withdraw(&self, statement: &[u8]) {
@@ -166,6 +171,34 @@ async fn a_file_that_a_damaged_row_names_stays() {
         }
         s.withdraw(&one).await;
         println!("FILE {second:?}: held {}", s.has(&digest).await);
+        assert_eq!(s.has(&digest).await, second != Never, "{second:?}");
+    }
+}
+
+/// The damaged row is of somebody else, and this node only passes it on: it has the row, and the bytes never came under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_strangers_damaged_row_names_stays() {
+    let bytes = b"A FILE OF TWO PEOPLE".repeat(1_200);
+    let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    for second in [Whole, Damaged, Never] {
+        let s = scene().await;
+        let stranger = person(0xA3, M).await;
+        s.offer(&stranger.record).await;
+        let one = s.file(&digest, bytes.len(), 2500).await;
+        let id = s.offer(&one).await;
+        let put = s.node.engine.put_file_bytes(&id, &bytes).await;
+        put.expect("the bytes");
+        if second != Never {
+            let two = s.file_of(&stranger, &digest, bytes.len(), 2600).await;
+            let two = s.offer(&two).await;
+            let came = ceg(&s.node.engine).blob_received_under(&digest).await;
+            assert_eq!(came.unwrap(), [id], "nothing came under the second");
+            if second == Damaged {
+                s.damage(&two).await;
+            }
+        }
+        s.withdraw(&one).await;
+        println!("STRANGER {second:?}: held {}", s.has(&digest).await);
         assert_eq!(s.has(&digest).await, second != Never, "{second:?}");
     }
 }

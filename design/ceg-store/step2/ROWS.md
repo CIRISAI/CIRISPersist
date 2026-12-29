@@ -767,12 +767,12 @@ Read, not run. **`blob_received_under`** is asked before bytes are deleted, at f
 | the words of a row that was withdrawn or taken down (`disclosures.rs:1541`) | whose they are is guessed from the two times (`own_content`) | they stay |
 
 **A damaged statement does the same with no fact lost.** Run, `tests/ceg_damaged_row.rs`: two rows name the same bytes, one is damaged, and
-the other is withdrawn. The bytes were gone for good in all three cases: two files; a message with hidden words and a file row that states
+the other is withdrawn. The bytes were gone for good in all four cases: two files of one author; a file of the author and one of somebody else, whose row this node only passes on; a message with hidden words and a file row that states
 their digest, which anybody can write who sees the message; two messages with the same hidden words. `edition2_voices` gives nothing for the damaged one,
 so every reader takes the row for gone.
 
 **Decided by the lead: such a deletion waits and is told.** `damaged_row_that_needs` (`damaged.rs`) finds the row by the index and by this device's records,
-and `delete_blob` asks it (the part "blobs"). With it the three cases keep their bytes.
+and `delete_blob` asks it (the part "blobs"). It sees a row of any signer, for it looks by the address alone. With it the four cases keep their bytes.
 
 ## 17. A halted node that lost records
 
