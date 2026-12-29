@@ -378,7 +378,7 @@ After every stop the same is asked: exactly one store is in use, all its answers
 | a key, or a grant | what is sealed under it stays closed |
 | any other fact | its line in the table `READS` of `src/store/ceg/lost.rs` |
 
-Then the app decides: a door "go on without these", with their names. **Nothing is left out unasked**, and an order for one that is not damaged is refused. What was left out is written into the new store as a known loss and told at every open, by the signal for lost records. Its form is part S's.
+Then the app decides: a door "go on without these", with their names. **Nothing is left out unasked**, and one that is named and not damaged is moved like the others (built so, not refused: a row can be whole again at the next call, and the host's list is then only too long). What was left out is written into the new store as a known loss and told at every open, by the signal for lost records. Its form is part S's.
 
 ## 7. What it needs, and who builds it
 
@@ -441,7 +441,15 @@ Open: which groups the Server and the Agent in use still call, and what the Serv
   at the one step where no page is free.
 - **A power cut under the new store** (simulated disk): `a_power_cut_under_the_new_store`. The ordinary run takes every operation on a store of 12 statements, then every third one on 300, and all kinds of disk around the mark. `CIRIS_MOVE_CUTS=all` takes every one of both. The old file is a real one, as it was before the mark or behind it.
 - **A full disk** (simulated): too little room at the start, where nothing is written; and a disk that becomes full at nine points, after which the old store is in use and nothing of the copy is left. It found that a disk which is full while the index is written was told to the host as "the index is broken". It is told as "full" now. And a disk that became full just behind the mark was answered with "the old store is in use", which was wrong: that error has a name of its own now (`AfterTheChange`), and the old file is emptied first, which makes room.
-- **Not tried yet:** a power cut under SQLite's own files (the mark and the emptying), a kill from outside at a random time, a host that keeps the engine open on the old store in the same process.
+- **A power cut under the files of both stores**, SQLite's too: `measure/power_cuts.sh`. It writes down all that a real move does to its files, and cuts at operations all along, with what was not safe there, missing or torn. After each cut one store is in use with every answer, the next call ends the move, and no text is left in the old file or beside it.
+  A new, renamed or deleted name counts as safe at once there. On a store of 12 statements a move has 7,179 operations, nearly all in the emptying; every second one was cut, 3,589, and all went well.
+- **What it found: a text in the `-shm` file of the old store.** Where the first frame of the write-ahead file is not whole after a cut, SQLite's next reader copies a block of its own memory into that file, which it never cleared (`walIndexRecover`; read in 3.54.1, met with 3.45.1). The move's look is such a reader. So behind the mark the move writes zeros over that file and deletes it, at every call.
+- **Damaged rows** (`damaged_rows_stop_it_and_are_left_out_only_by_name`). All are found before anything is written, and told together: the table, the key, and what is wrong (`Kind`): the bytes are not those of the id; the row's id beside whole bytes is another; SQLite gives something that is no bytes. `Broken::loses` says what it means to go on.
+  The host names the ones to go on without (`How::without`). A row that is damaged and not named stops the move; one that is named and whole is moved. The new store keeps table, key and kind of what was left out, no text (the space `LEFT_AT_MOVE`). At each open the host hears `Signal::LeftAtMove` and finds the list in `News::left_at_move`, without the statements that somebody has offered again. **With a row of a table of facts among it the store counts as "records lost"** (part S asked for it): a tombstone that was left out must not read as a believed "none". So its answers are counted and a deletion that rests on "none" waits. That arm is tested at the open and not by a move, for the facts are not moved yet.
+- **Damage of the old file itself** (`Refused::FileDamaged`, by SQLite's `quick_check`, which also sees a row against the rules of its table) stops the move, and there is no going on, for no row can be named. The old store stays in use.
+- **A kill from outside** at 40 times spread over a whole move (`a_kill_from_outside`): 14 before the mark, 24 behind it, 2 too late.
+- 12 mistakes were planted in these last parts. Ten were seen at once. A name of a row that is erased meanwhile, left in a stopped copy, and only the first name written down were not; the test has both now. A mark that is not synced is seen by `power_cuts.sh` only, which the ordinary run does not have.
+- **Not tried yet:** a host that keeps the engine open on the old store in the same process.
 
 **The phone's shape and 100,000 statements** (`measure/phone.sh`: the root read-only, no folder for temporary files, one small volume. The volume was in memory, and Persist itself was not optimised; so this shows that it works and what memory it takes, and says little of a phone's time):
 
@@ -466,5 +474,5 @@ The scripts for deleted text, the lock and the emptying used Python's SQLite 3.5
 
 **Ran since:** the look of section 8a and the move of statements of section 8b.
 
-**Only read:** everything about the other facts and their encodings, the pieces, layer 3, what a stop leaves, who writes each table, `sqlite_stat4`. **Not tried at all:** a power cut, a full disk, a read-only root, a phone, Windows, a Mac, a store of a real node. A browser's store
+**Only read:** everything about the other facts and their encodings, the pieces, layer 3, what a stop leaves, who writes each table, `sqlite_stat4`. **Not tried at all:** a phone, Windows, a Mac, a store of a real node. A browser's store
 (`HostStoreProfile::SingleProcess`) is not in this design.

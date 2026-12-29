@@ -11,10 +11,15 @@ use ciris_persist::federation::FederationDirectory;
 use ciris_persist::store::ceg::on_sim::{put_disk, take_disk};
 use ciris_persist::store::moving::look::{look, Left, Stop, Uses};
 use ciris_persist::store::moving::over::{
-    at_each_point, before_it_is_used, folder_of, move_store, At, How, Outcome, Refused,
+    at_each_point, before_it_is_used, folder_of, move_store, At, Broken, How, Kind, Outcome,
+    Refused,
 };
 use ciris_persist::store::moving::tables::Group;
-use ciris_persist::store::{ceg::CegBackend, sqlite::SqliteBackend, Backend};
+use ciris_persist::store::{
+    ceg::{CegBackend, Signal},
+    sqlite::SqliteBackend,
+    Backend,
+};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{row_ref, sign_row_statement};
 use rusqlite::Connection;
@@ -198,10 +203,12 @@ fn is_emptied(path: &Path) {
     for end in ["", "-wal", "-shm"] {
         let file = PathBuf::from(format!("{}{end}", path.display()));
         let bytes = std::fs::read(&file).unwrap_or_default();
-        assert!(
-            !bytes.windows(WORD.len()).any(|w| w == WORD),
-            "a text is in {file:?}"
-        );
+        if let Some(at) = bytes.windows(WORD.len()).position(|w| w == WORD) {
+            if let Ok(keep) = std::env::var("CIRIS_MOVE_KEEP") {
+                std::fs::write(keep, &bytes).expect("keep");
+            }
+            panic!("a text is in {file:?} at {at} of {}", bytes.len());
+        }
     }
     assert!(std::fs::metadata(path).expect("it is there").len() < 3_000_000);
 }
@@ -216,9 +223,13 @@ async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
     assert_eq!(moves(&path).expect("moved"), moved(&path));
     assert_eq!(of_new(&path).await, before);
     is_emptied(&path);
+    // a reader after a power cut can leave a piece of its memory there
+    let shm = PathBuf::from(format!("{}-shm", path.display()));
+    std::fs::write(&shm, WORD.repeat(3000)).expect("write");
     // it is said again, and changes nothing
     assert_eq!(moves(&path).expect("moved"), moved(&path));
     assert_eq!(of_new(&path).await, before);
+    assert!(!shm.exists(), "it is still there");
     // the release that it follows does not take the old file for a new node
     let old = SqliteBackend::open(path.display().to_string())
         .await
@@ -244,8 +255,10 @@ async fn a_rehearsal_leaves_everything_as_it_was() {
         Outcome::Rehearsed {
             statements,
             look,
+            without,
             wiped_for_good,
         } => {
+            assert_eq!(without, []);
             assert!(wiped_for_good);
             assert_eq!(statements, ROWS - 1);
             assert_eq!(look.stops, []);
@@ -368,17 +381,24 @@ async fn a_stopped_move_goes_on_and_a_copy_of_another_state_does_not() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_damaged_statement_stops_it_and_the_old_store_stays() {
+async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
+    let whole = home.path().join("whole.db");
     let c = Connection::open(&path).expect("open");
-    let id: Vec<u8> = c
-        .query_row(
-            "SELECT statement_id FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET 400",
-            [],
-            |r| r.get(0),
-        )
-        .expect("one");
+    let ids: Vec<Vec<u8>> = [400, 200, 300, 500, 100]
+        .map(|n| {
+            c.query_row(
+                "SELECT statement_id FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET ?1",
+                [n],
+                |r| r.get(0),
+            )
+            .expect("one")
+        })
+        .to_vec();
+    c.execute("VACUUM INTO ?1", [whole.display().to_string()])
+        .expect("a second one");
+    let id = ids[0].clone();
     let mut bytes: Vec<u8> = c
         .query_row(
             "SELECT bytes FROM ceg_statements WHERE statement_id = ?1",
@@ -390,20 +410,147 @@ async fn a_damaged_statement_stops_it_and_the_old_store_stays() {
         .windows(WORD.len())
         .position(|w| w == WORD)
         .expect("the word");
+    let its_bytes = bytes.clone();
     bytes[at] ^= 1;
     c.execute(
         "UPDATE ceg_statements SET bytes = ?1 WHERE statement_id = ?2",
         (&bytes, &id),
     )
     .expect("damage");
+    let row = |of: &[u8]| -> Vec<u8> {
+        c.query_row(
+            "SELECT row_id FROM ceg_statements WHERE statement_id = ?1",
+            [of],
+            |r| r.get(0),
+        )
+        .expect("row")
+    };
+    let its_row = row(&ids[2]);
+    let mut other_row = its_row.clone();
+    other_row[31] ^= 1;
+    c.execute_batch("PRAGMA foreign_keys = OFF").expect("off");
+    let set_row = "UPDATE ceg_statements SET row_id = ?1 WHERE statement_id = ?2";
+    c.execute(set_row, (&other_row, &ids[2])).expect("damage");
+    for n in [1, 4] {
+        let set = "UPDATE ceg_statements SET bytes = 'no bytes' WHERE statement_id = ?1";
+        c.execute(set, [&ids[n]]).expect("damage");
+    }
     drop(c);
-    match moves(&path) {
-        Err(Refused::Damaged("ceg_statements", which)) => assert_eq!(which, hex::encode(&id)),
+    let broken = |n: usize, kind| Broken {
+        table: "ceg_statements",
+        key: hex::encode(&ids[n]),
+        kind,
+    };
+    let (bytes, unreadable, its, first) = (
+        broken(0, Kind::Bytes),
+        broken(1, Kind::Unreadable),
+        broken(2, Kind::Row),
+        broken(4, Kind::Unreadable),
+    );
+    let without = |names: &[&Broken]| How {
+        without: names
+            .iter()
+            .map(|b| (b.table.to_owned(), b.key.clone()))
+            .collect(),
+        ..How::default()
+    };
+    // all are told at once, and only those that were not named
+    for (how, told) in [
+        (How::default(), vec![&first, &unreadable, &its, &bytes]),
+        (without(&[&bytes, &its]), vec![&first, &unreadable]),
+        (without(&[&unreadable, &first]), vec![&its, &bytes]),
+    ] {
+        match move_store(&path, &how, &mut go) {
+            Err(Refused::Damaged(rows)) => assert_eq!(rows.iter().collect::<Vec<_>>(), told),
+            other => panic!("{other:?}"),
+        }
+        assert!(!folder_of(&path).exists(), "something was written");
+        let l = look(&path, &Uses::default()).expect("look");
+        assert_eq!(l.stops, [], "nothing was marked");
+    }
+    // by name it goes on without them, and a whole row that was named too is not left out
+    let mut how = without(&[&bytes, &unreadable, &its, &first, &broken(3, Kind::Bytes)]);
+    how.rehearse = true;
+    match move_store(&path, &how, &mut go).expect("rehearsed") {
+        Outcome::Rehearsed {
+            statements,
+            without,
+            ..
+        } => {
+            assert_eq!(statements, ROWS - 5);
+            let told = [
+                first.clone(),
+                unreadable.clone(),
+                its.clone(),
+                bytes.clone(),
+            ];
+            assert_eq!(without, told);
+        }
         other => panic!("{other:?}"),
     }
-    assert!(!is_in(&folder_of(&path), WORD), "the copy is left");
-    let l = look(&path, &Uses::default()).expect("look");
-    assert_eq!(l.stops, [], "nothing was marked");
+    how.rehearse = false;
+    // Stopped when the names are written already. Then one row is whole again, and it is not left out either. And after a second stop one was
+    // erased in the old store, and it is nobody's loss any more.
+    for change in 0..2 {
+        let stopped = move_store(&path, &how, &mut |at| match at {
+            At::Compared(..) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        });
+        assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+        let c = Connection::open(&path).expect("open");
+        if change == 0 {
+            c.execute(set_row, (&its_row, &ids[2])).expect("mend");
+        } else {
+            let erase = "DELETE FROM ceg_statements WHERE statement_id = ?1";
+            assert_eq!(c.execute(erase, [&ids[1]]).expect("erase"), 1);
+        }
+    }
+    assert_eq!(
+        move_store(&path, &how, &mut go).expect("moved"),
+        moved(&path)
+    );
+    // it answers as the store that never had these three
+    let c = Connection::open(&whole).expect("open");
+    for id in [&ids[0], &ids[1], &ids[4]] {
+        for table in ["ceg_row_names", "ceg_statements"] {
+            let sql = format!("DELETE FROM {table} WHERE row_id = ?1");
+            let row: Vec<u8> = c
+                .query_row(
+                    "SELECT row_id FROM ceg_statements WHERE statement_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .expect("row");
+            c.execute(&sql, [row]).expect("drop");
+        }
+    }
+    drop(c);
+    assert_eq!(of_new(&path).await, of_old(&whole).await);
+    is_emptied(&path);
+    // and says at each open what is lost, until somebody offers it again
+    let again = decode_statement(&its_bytes).expect("decode");
+    let mut both = vec![&bytes, &first];
+    both.sort_by(|a, b| a.key.cmp(&b.key));
+    let opens = [both.clone(), both, vec![&first]];
+    for (n, left) in opens.into_iter().enumerate() {
+        let b = CegBackend::open(folder_of(&path)).await.expect("open");
+        let news = b.news();
+        let said = news
+            .left_at_move
+            .iter()
+            .map(|l| (&*l.table, &*l.key, &*l.kind));
+        let known = left.iter().map(|b| (b.table, &*b.key, b.kind.name()));
+        assert_eq!(said.collect::<Vec<_>>(), known.collect::<Vec<_>>());
+        // the names are known, so all else can be believed
+        assert!(!news.is_well() && !news.records_lost);
+        let mut signals = b.signals();
+        let mut told = std::iter::from_fn(|| signals.try_recv().ok());
+        let how_many = left.len() as u64;
+        assert!(told.any(|s| s == Signal::LeftAtMove { how_many }));
+        if n == 1 {
+            assert!(b.put_edition2_statement(&again).await.expect("offered"));
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -777,6 +924,213 @@ fn child() {
     let path = std::env::var("CIRIS_MOVE_CHILD").expect("called by its parent");
     let path = Path::new(&path);
     assert_eq!(moves(path).expect("moved"), moved(path));
+}
+
+/// The process is killed from outside, at any time. The tries are spread over the time that a whole move takes.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_from_outside() {
+    const TRIES: u32 = 40;
+    let home = tempfile::tempdir().expect("tempdir");
+    let first = old_store(home.path()).await;
+    let before = of_old(&first).await;
+    let begin = |home: &Path| {
+        let path = home.join("old.db");
+        std::fs::copy(&first, &path).expect("copy");
+        let child = Command::new(std::env::current_exe().expect("this program"))
+            .args(["--ignored", "--exact", "child"])
+            .env("CIRIS_MOVE_CHILD", &path)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a child");
+        (path, child)
+    };
+    let whole = {
+        let home = tempfile::tempdir().expect("tempdir");
+        let begun = std::time::Instant::now();
+        assert!(begin(home.path()).1.wait().expect("ended").success());
+        begun.elapsed()
+    };
+    let (mut in_old, mut in_new, mut ended) = (0, 0, 0);
+    for n in 0..TRIES {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (path, mut child) = begin(home.path());
+        std::thread::sleep(whole * n / TRIES);
+        child.kill().expect("kill");
+        if child.wait().expect("ended").success() {
+            ended += 1;
+        } else if look(&path, &Uses::default()).expect("look").stops == [] {
+            in_old += 1;
+            if n % 2 == 0 {
+                before_it_is_used(&path).expect("the old store is in use");
+                assert_eq!(of_old(&path).await, before, "try {n}");
+            }
+        } else {
+            in_new += 1;
+        }
+        assert_eq!(moves(&path).expect("moved"), moved(&path), "try {n}");
+        assert_eq!(of_new(&path).await, before, "try {n}");
+        is_emptied(&path);
+    }
+    println!("{in_old} killed before the mark, {in_new} behind it, {ended} had ended");
+    assert!(in_old > 0 && in_new > 0, "{in_old}, {in_new}");
+}
+
+enum Op {
+    Write(usize, Vec<u8>),
+    Cut(usize),
+}
+
+#[derive(Clone, Default)]
+struct OnDisk {
+    /// What a power cut cannot take.
+    safe: Arc<Vec<u8>>,
+    /// Indexes of what was written since.
+    pending: Vec<usize>,
+    synced: bool,
+}
+
+/// Apply one operation. Torn: some of its sectors only.
+fn apply(img: &mut Vec<u8>, op: &Op, torn: Option<&mut Rng>) {
+    let (from, bytes) = match op {
+        Op::Cut(len) => return img.resize(*len, 0),
+        Op::Write(at, bytes) => (*at, bytes),
+    };
+    if img.len() < from + bytes.len() {
+        img.resize(from + bytes.len(), 0);
+    }
+    let Some(rng) = torn else {
+        return img[from..from + bytes.len()].copy_from_slice(bytes);
+    };
+    for (n, part) in bytes.chunks(512).enumerate() {
+        if rng.next() % 2 == 0 {
+            img[from + n * 512..][..part.len()].copy_from_slice(part);
+        }
+    }
+}
+
+/// **The power goes at operations all along on the real files of both stores**, SQLite's too. What a move did to them was written down by
+/// `design/ceg-store/bench/trace.c`; `design/ceg-store/step4/measure/power_cuts.sh` runs both. A new, renamed or deleted name counts as safe at once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it needs the record of a move"]
+async fn power_cuts_in_all_files() {
+    let var = |name: &str| std::env::var(name).expect(name);
+    let first = PathBuf::from(var("CIRIS_MOVE_IN")).join("old.db");
+    let every: usize = var("CIRIS_MOVE_EVERY").parse().expect("a number");
+    let trace = std::fs::read(var("CIRIS_MOVE_TRACE")).expect("the record");
+    let before = of_old(&first).await;
+    let (mut disk, mut names) = (
+        std::collections::BTreeMap::<String, OnDisk>::new(),
+        Vec::<String>::new(),
+    );
+    disk.insert(
+        "/old.db".into(),
+        OnDisk {
+            safe: Arc::new(std::fs::read(&first).expect("read")),
+            pending: vec![],
+            synced: true,
+        },
+    );
+    let (mut ops, mut disks, mut p, mut n) = (vec![], vec![], 0, 0);
+    while p < trace.len() {
+        let num = |at: usize, len: usize| {
+            let mut b = [0; 8];
+            b[..len].copy_from_slice(&trace[p + at..][..len]);
+            u64::from_le_bytes(b) as usize
+        };
+        let (op, file, off, len) = (trace[p], num(1, 4), num(5, 8), num(13, 8));
+        p += 21;
+        let data = match op {
+            b'w' | b'n' | b'm' => &trace[p..p + len],
+            _ => &[],
+        };
+        p += data.len();
+        match op {
+            b'n' => names.push(String::from_utf8(data.to_vec()).expect("a name")),
+            b'm' => {}
+            b'r' => {
+                let moved = disk.remove(&names[file]).unwrap_or_default();
+                disk.insert(names[off].clone(), moved);
+            }
+            b'd' => drop(disk.remove(&names[file])),
+            b's' => {
+                let f = disk.entry(names[file].clone()).or_default();
+                let pending = std::mem::take(&mut f.pending);
+                pending
+                    .iter()
+                    .for_each(|o| apply(Arc::make_mut(&mut f.safe), &ops[*o], None));
+                f.synced = true;
+            }
+            b'w' | b't' => {
+                disk.entry(names[file].clone())
+                    .or_default()
+                    .pending
+                    .push(ops.len());
+                ops.push(if op == b'w' {
+                    Op::Write(off, data.to_vec())
+                } else {
+                    Op::Cut(len)
+                });
+            }
+            other => panic!("an unknown record {other}"),
+        }
+        if !matches!(op, b'n' | b'm') {
+            n += 1;
+            if n % every == 0 {
+                disks.push((n, disk.clone()));
+            }
+        }
+    }
+    println!("{} cuts at {n} operations", disks.len());
+    let ops = Arc::new(ops);
+    let part = disks.len().div_ceil(4);
+    let mut tasks = vec![];
+    while !disks.is_empty() {
+        let part = disks.split_off(disks.len().saturating_sub(part));
+        let (ops, before) = (ops.clone(), before.clone());
+        tasks.push(tokio::spawn(async move {
+            let mut marked = 0;
+            for (n, disk) in part {
+                // nothing of what was not safe, all of it, or some of it and torn
+                let variant = n % 5;
+                let mut rng = Rng(n as u64);
+                let home = tempfile::tempdir().expect("tempdir");
+                for (name, f) in disk.iter().filter(|(_, f)| variant != 0 || f.synced) {
+                    let mut img = f.safe.to_vec();
+                    for o in &f.pending {
+                        match (variant, rng.next() % 4) {
+                            (0, _) => {}
+                            (1, _) | (_, 0 | 1) => apply(&mut img, &ops[*o], None),
+                            (_, 2) => apply(&mut img, &ops[*o], Some(&mut rng)),
+                            _ => {}
+                        }
+                    }
+                    let at = home.path().join(name.trim_start_matches('/'));
+                    std::fs::create_dir_all(at.parent().expect("a folder")).expect("make");
+                    std::fs::write(at, img).expect("write");
+                }
+                let path = home.path().join("old.db");
+                let what = format!("after {n}, kind {variant}");
+                let l = look(&path, &Uses::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                if l.stops.contains(&Stop::Moved) {
+                    marked += 1;
+                } else if n % 2 == 0 {
+                    before_it_is_used(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(of_old(&path).await, before, "{what}");
+                }
+                let done = moves(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(done, moved(&path), "{what}");
+                assert_eq!(of_new(&path).await, before, "{what}");
+                is_emptied(&path);
+            }
+            marked
+        }));
+    }
+    let mut marked = 0;
+    for t in tasks {
+        marked += t.await.expect("a part");
+    }
+    println!("{marked} of them behind the mark");
 }
 
 /// Just before the file is made small: every page that was free is full of zeros. Later nobody can see it, for the pages have left the file, and

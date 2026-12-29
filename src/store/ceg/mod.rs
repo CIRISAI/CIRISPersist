@@ -85,6 +85,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use copy::LeftAtMove;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble};
 use files::{HostFiles, TemporaryFolder};
 pub use lost::{
@@ -123,6 +124,9 @@ pub struct News {
     pub records_lost: bool,
     /// When the store first found that, by the time of the file in which it wrote it down.
     pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **What the move from the older store left out**, because it was damaged there and the host said to go on without it, and what nobody had offered
+    /// again when this store was opened. With a fact among it, `records_lost` is true.
+    pub left_at_move: Vec<LeftAtMove>,
     /// **The keys this device made anew because the old ones were lost.** The gravest of all, so it is named first: what was
     /// sealed under an old one is shut for good.
     pub new_keys: Vec<NewKey>,
@@ -156,6 +160,7 @@ impl News {
     pub fn is_well(&self) -> bool {
         self.opened_without_root.is_none()
             && !self.records_lost
+            && self.left_at_move.is_empty()
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
             && self.new_keys.is_empty()
@@ -225,7 +230,9 @@ impl OpenStore {
         let files = Arc::new(files);
         let (store, found) = CegStore::open(files.clone(), index, CegRule, settings, folder)?;
         copy::refuse_a_copy(&store, &files)?;
-        // before anybody has the store, and this before the others
+        // before anybody has the store, and this first of all: it can say that records are lost
+        copy::at_open(&store, store.absence())?;
+        // and this before the others
         // a new key is the first thing a host hears of
         sealed::at_open(&store, store.absence())?;
         if found.index_made_again {

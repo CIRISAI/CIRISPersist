@@ -20,6 +20,7 @@
 //! No code of the host runs here, so none can stop or break the store. The evidence is in [`super::News`].
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::store::{Opening, Unrecorded};
@@ -27,6 +28,7 @@ use ceg_store::types::Space;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+use super::copy::LeftAtMove;
 use super::spaces;
 
 /// Which way an answer errs that says "none" of a record that was lost. It is how grave the loss is for this read.
@@ -196,6 +198,12 @@ pub enum Signal {
         /// Facts were lost, and nobody knows which.
         records_lost: bool,
     },
+    /// The move from the older store left out so many damaged rows, by the host's word ([`super::News::left_at_move`]). At each open, as long as nobody has
+    /// offered them again.
+    LeftAtMove {
+        /// How many.
+        how_many: u64,
+    },
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
     OpenedWithoutRoot,
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
@@ -346,6 +354,8 @@ pub(crate) struct Absence(Arc<State>);
 #[derive(Debug, Default)]
 struct State {
     lost: bool,
+    /// The move from an older store left out a fact.
+    left_a_fact: AtomicBool,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
     /// The files of bytes that no fact names. `None`: it could not be found out.
@@ -364,6 +374,7 @@ struct Met {
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     without_root: Option<super::WithoutRoot>,
+    left_at_move: Vec<LeftAtMove>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -405,6 +416,7 @@ impl Absence {
             .collect();
         let state = State {
             lost: found.facts_lost,
+            left_a_fact: AtomicBool::new(false),
             // the store writes this file when it first finds the loss
             since: folder
                 .filter(|_| found.facts_lost)
@@ -443,7 +455,7 @@ impl Absence {
     /// **`read` is about to answer "none", or with a list that may lack something.** If facts were lost it may be wrong,
     /// and this counts it and signals it. Call it before the answer goes out. It stops nothing.
     pub(crate) fn may_lack(&self, read: &'static str) {
-        if !self.0.lost {
+        if !self.is_lost() {
             return;
         }
         let errs = errs_of(read);
@@ -459,6 +471,30 @@ impl Absence {
             );
             met.send(Signal::Answered { read, errs });
         }
+    }
+
+    fn is_lost(&self) -> bool {
+        self.0.lost || self.0.left_a_fact.load(Ordering::Relaxed)
+    }
+
+    /// The move from the older store left these out. With a fact among them "there is none" may be wrong from now on.
+    pub(super) fn left_at_move(&self, left: Vec<LeftAtMove>, with_a_fact: bool) {
+        if left.is_empty() {
+            return;
+        }
+        let how_many = left.len() as u64;
+        tracing::error!(
+            how_many,
+            with_a_fact,
+            "ceg: damaged rows were left out when this store was moved here. Ask the engine for its store_news()"
+        );
+        self.0.left_a_fact.store(with_a_fact, Ordering::Relaxed);
+        let mut met = self.met();
+        met.left_at_move = left;
+        if with_a_fact {
+            met.send(Signal::AtOpen { records_lost: true });
+        }
+        met.send(Signal::LeftAtMove { how_many });
     }
 
     /// A new key was made after the old one was lost, now or before this open. Say it before the key is used.
@@ -503,7 +539,7 @@ impl Absence {
     /// Facts were lost.
     #[allow(dead_code)] // until the first part calls it
     pub(crate) fn may_delete<E: super::BackendError>(&self, read: &'static str) -> Result<(), E> {
-        if !self.0.lost {
+        if !self.is_lost() {
             return Ok(());
         }
         let now = crate::host::clock::now();
@@ -535,7 +571,7 @@ impl Absence {
 
     /// Whether no fact was lost, for who can leave something undone.
     pub(super) fn sure(&self) -> bool {
-        !self.0.lost
+        !self.is_lost()
     }
 
     /// This fact is there and cannot be read.
@@ -580,6 +616,8 @@ impl Absence {
             let ids = met.statements.iter().map(|id| id.to_vec());
             kinds.insert("statement", ids.collect());
         }
+        let facts_left = met.left_at_move.first().map(|l| l.at);
+        let facts_left = facts_left.filter(|_| self.0.left_a_fact.load(Ordering::Relaxed));
         let remedy = |kind| {
             MENDED_BY
                 .iter()
@@ -588,8 +626,9 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
-            records_lost: self.0.lost,
-            records_lost_since: self.0.since,
+            records_lost: self.is_lost(),
+            records_lost_since: self.0.since.or(facts_left),
+            left_at_move: met.left_at_move.clone(),
             new_keys: met.new_keys.clone(),
             answers: READS
                 .iter()
@@ -778,6 +817,37 @@ mod tests {
         well.may_lack("fold_held");
         assert!(well.news(0).is_well());
         assert_eq!(all(&mut well.signals()), []);
+    }
+
+    /// What a move left out is told. With a fact among it no "none" is believed any more, and a deletion waits.
+    #[test]
+    fn a_fact_that_a_move_left_out_counts_as_records_lost() {
+        let left = |table: &str| LeftAtMove {
+            table: table.into(),
+            key: "00".into(),
+            kind: "unreadable".into(),
+            at: DateTime::from_timestamp_millis(7).unwrap(),
+        };
+        for with_a_fact in [false, true] {
+            let store = Absence::new(&found(false), None);
+            store.left_at_move(vec![], with_a_fact);
+            assert!(store.news(0).is_well() && store.sure());
+            store.left_at_move(vec![left("ceg_statements"), left("a table")], with_a_fact);
+            let news = store.news(0);
+            assert_eq!(news.left_at_move.len(), 2);
+            assert!(!news.is_well());
+            assert_eq!(news.records_lost, with_a_fact);
+            assert_eq!(news.records_lost_since.is_some(), with_a_fact);
+            assert_eq!(store.sure(), !with_a_fact);
+            let may = store.may_delete::<crate::store::Error>("fold_held");
+            assert_eq!(may.is_err(), with_a_fact);
+            store.may_lack("purge_tombstoned");
+            assert_eq!(store.given("purge_tombstoned"), u64::from(with_a_fact));
+            let told = all(&mut store.signals());
+            assert!(told.contains(&Signal::LeftAtMove { how_many: 2 }));
+            let lost = Signal::AtOpen { records_lost: true };
+            assert_eq!(told.contains(&lost), with_a_fact);
+        }
     }
 
     /// A receiver that nobody reads: whatever is met, and however often, it holds each message once, and nothing waits for it.

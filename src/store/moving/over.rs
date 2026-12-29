@@ -4,6 +4,7 @@
 //! commit writes the mark into it. All is compared before that. The new store is in the folder [`folder_of`] beside the old file.
 //!
 //! **So far it moves statements only.** A store with a row in any other table that has to be moved is refused ([`Stop::NotBuilt`]).
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,9 @@ use super::look::{look, Look, Stop, Uses};
 use super::old::{Known, Old};
 use super::tables::Class;
 use crate::federation::edition2::receipts::statement_id_of;
-use crate::store::ceg::copy::{self, has_something, is_marked, Copy, Moved, PLACES};
+use crate::store::ceg::copy::{
+    self, has_something, is_marked, Copy, LeftAtMove, Moved, LEFT, PLACES,
+};
 
 /// So many statements are one batch.
 const BATCH: usize = 256;
@@ -24,6 +27,58 @@ pub struct How {
     pub uses: Uses,
     /// Do all but the change, then wipe the copy: a rehearsal.
     pub rehearse: bool,
+    /// **Go on without these damaged rows**: the table and the key, as [`Refused::Damaged`] told them. The new store keeps their names as a known loss.
+    /// A row that is whole is never left out, whatever is named here.
+    pub without: BTreeSet<(String, String)>,
+}
+
+/// A row of the old store that is damaged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    /// Its table.
+    pub table: &'static str,
+    /// Its key, in hex.
+    pub key: String,
+    /// What is wrong with it.
+    pub kind: Kind,
+}
+
+/// What is wrong with a damaged row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The bytes of a statement are not those of its id.
+    Bytes,
+    /// The bytes of a statement are whole, and the id of the row that is kept beside them is not theirs.
+    Row,
+    /// SQLite gives something else than such a column has.
+    Unreadable,
+}
+
+impl Kind {
+    /// The word for it that the new store keeps.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bytes => "bytes",
+            Self::Row => "row",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+impl Broken {
+    /// What it means to go on without it.
+    #[must_use]
+    pub fn loses(&self) -> &'static str {
+        match self.kind {
+            Kind::Row => {
+                "the statement counts as not held until somebody offers it again. Its bytes are whole in the old store, so the host can take them from there before"
+            }
+            Kind::Bytes | Kind::Unreadable => {
+                "the statement counts as not held until a peer offers it again. If nobody else has it, it is gone. If it took something away (a withdrawal, a takedown, a revocation), that is there again until then"
+            }
+        }
+    }
 }
 
 /// Where the move is. The host is told after each batch, and can stop it there.
@@ -58,6 +113,8 @@ pub enum Outcome {
         look: Box<Look>,
         /// How many statements were moved and compared.
         statements: u64,
+        /// The damaged rows that were left out, as the host had said.
+        without: Vec<Broken>,
         /// Whether a power cut can bring nothing of the copy back. False on a volume that does not keep syncs.
         wiped_for_good: bool,
     },
@@ -74,8 +131,11 @@ pub enum Refused {
     Stopped,
     /// The new store's volume became full. The copy was wiped.
     Full,
-    /// The old store is damaged: the table, and the key in hex where one is known. Nothing was changed in it.
-    Damaged(&'static str, String),
+    /// **These rows of the old store are damaged**, and the host has not named them: all of them. Nothing was changed. The host can name them
+    /// ([`How::without`]) and call again, or stay with the old store.
+    Damaged(Vec<Broken>),
+    /// The old file itself is damaged, as SQLite says here. No row can be named, so the move cannot go on without one.
+    FileDamaged(String),
     /// The new store does not answer as the old one: what was asked, and about what. The copy was wiped.
     Differs(&'static str, String),
     /// **The change was made, and the new store is the one in use**, but it could not be told so, for this reason: a full disk, for example. Neither store opens
@@ -103,11 +163,12 @@ impl fmt::Display for Refused {
             Self::Full => {
                 f.write_str("the disk is full. The copy was taken away and the old store is in use")
             }
-            Self::Damaged(table, key) => {
-                write!(
-                    f,
-                    "the old store is damaged in {table} {key}. It stays in use as it is"
-                )
+            Self::Damaged(rows) => {
+                write!(f, "the old store stays in use as it is, for it has damaged rows:")?;
+                rows.iter().try_for_each(|b| write!(f, " {} {} ({});", b.table, b.key, b.kind.name()))
+            }
+            Self::FileDamaged(why) => {
+                write!(f, "the old store's file is damaged. It stays in use as it is: {why}")
             }
             Self::Differs(what, about) => {
                 write!(f, "the new store answers {what} otherwise about {about}. The old store stays in use")
@@ -230,12 +291,13 @@ pub fn move_store(
         _ => {}
     }
     let seen = held_look(&held, &new, how, there == Folder::Copy)?;
-    match fill(&held, &new, tell) {
-        Ok(statements) if how.rehearse => {
+    match fill(&held, &new, &how.without, tell) {
+        Ok((statements, without)) if how.rehearse => {
             let wiped = wipe(&new)?;
             Ok(Outcome::Rehearsed {
                 look: Box::new(seen),
                 statements,
+                without,
                 wiped_for_good: wiped,
             })
         }
@@ -291,23 +353,52 @@ fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<Look, R
     if !seen.stops.is_empty() {
         return Err(Refused::Stops(Box::new(seen)));
     }
-    if !held.is_sound()? {
-        return Err(Refused::Damaged("the database file", String::new()));
+    let said = held.says_of_its_file()?;
+    if said != "ok" {
+        return Err(Refused::FileDamaged(said));
     }
     Ok(seen)
 }
 
-/// Make the copy, or the rest of it, and compare all of it. How many statements it has.
+/// The statements that are whole, and the damaged ones that the host goes on without. An error with every damaged one that it did not name.
+fn whole(
+    held: &Old,
+    without: &BTreeSet<(String, String)>,
+) -> Result<(Vec<Known>, Vec<Broken>), Refused> {
+    let (mut all, mut left_out, mut not_named) = (vec![], vec![], vec![]);
+    for k in held.statements()? {
+        match read(held, &k)? {
+            Ok(_) => all.push(k),
+            Err(b) if without.contains(&(b.table.to_owned(), b.key.clone())) => left_out.push(b),
+            Err(b) => not_named.push(b),
+        }
+    }
+    if not_named.is_empty() {
+        Ok((all, left_out))
+    } else {
+        Err(Refused::Damaged(not_named))
+    }
+}
+
+/// Make the copy, or the rest of it, and compare all of it. How many statements it has, and what was left out.
 fn fill(
     held: &Old,
     new: &Path,
+    without: &BTreeSet<(String, String)>,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
-) -> Result<u64, Refused> {
-    let all = held.statements()?;
-    if !all.windows(2).all(|w| w[0].first_held <= w[1].first_held) {
-        return Err(Refused::Damaged("ceg_statements", "their order".into()));
-    }
-    let copy = match go_on(new, &all) {
+) -> Result<(u64, Vec<Broken>), Refused> {
+    let (all, without) = whole(held, without)?;
+    let at = crate::host::clock::now();
+    let left: Vec<LeftAtMove> = without
+        .iter()
+        .map(|b| LeftAtMove {
+            table: b.table.to_owned(),
+            key: b.key.clone(),
+            kind: b.kind.name().to_owned(),
+            at,
+        })
+        .collect();
+    let copy = match go_on(new, &all, &left) {
         Ok((copy, done)) => {
             copy_rest(held, &copy, &all, done, tell)?;
             copy
@@ -322,15 +413,20 @@ fn fill(
             copy
         }
     };
+    copy.leave_out(&left)?;
     copy.close()?;
     point("");
-    compare(held, new, &all, tell)?;
-    Ok(all.len() as u64)
+    compare(held, new, &all, &left, tell)?;
+    Ok((all.len() as u64, without))
 }
 
 /// Open the copy, and find how much of the list it has: the first so many, and no more.
-fn go_on(new: &Path, all: &[Known]) -> Result<(Copy, usize), Refused> {
+fn go_on(new: &Path, all: &[Known], left: &[LeftAtMove]) -> Result<(Copy, usize), Refused> {
     let copy = Copy::open(new)?;
+    // the host can name others than at the call before
+    if !copy.left_out(left, false)? {
+        return Err(Refused::Differs("what was left out", String::new()));
+    }
     let (live, erased, _) = copy.counts()?;
     let done = usize::try_from(live).unwrap_or(usize::MAX);
     let fits = erased == 0
@@ -362,7 +458,7 @@ fn copy_rest(
     for part in all[done..].chunks(BATCH) {
         let batch: Vec<Moved> = part
             .iter()
-            .map(|k| read(held, k))
+            .map(|k| read_whole(held, k))
             .collect::<Result<_, _>>()?;
         copy.put(&batch)?;
         point("");
@@ -374,18 +470,38 @@ fn copy_rest(
     Ok(())
 }
 
+/// A statement that was whole when all were looked at.
+fn read_whole(held: &Old, k: &Known) -> Result<Moved, Refused> {
+    read(held, k)?.map_err(|b| Refused::Damaged(vec![b]))
+}
+
 /// A statement of the old store, whose bytes have to be those of its id.
-fn read(held: &Old, k: &Known) -> Result<Moved, Refused> {
-    let m = held.with_bytes(k)?;
+fn read(held: &Old, k: &Known) -> Result<Result<Moved, Broken>, Refused> {
+    let broken = |kind| {
+        Ok(Err(Broken {
+            table: "ceg_statements",
+            key: hex::encode(k.statement),
+            kind,
+        }))
+    };
+    let m = match held.with_bytes(k) {
+        Ok(m) => m,
+        Err(rusqlite::Error::InvalidColumnType(..)) => return broken(Kind::Unreadable),
+        Err(e) => return Err(e.into()),
+    };
+    if statement_id_of(&m.bytes) != Some(k.statement) {
+        return broken(Kind::Bytes);
+    }
     let row_fits = match crate::ask::rows::decode_statement(&m.bytes) {
         Ok(row) => row.row_id.0 == k.row,
         // a signed object is no row. Its id was looked at when it was held
         Err(_) => true,
     };
-    if statement_id_of(&m.bytes) != Some(k.statement) || !row_fits {
-        return Err(Refused::Damaged("ceg_statements", hex::encode(k.statement)));
+    if row_fits {
+        Ok(Ok(m))
+    } else {
+        broken(Kind::Row)
     }
-    Ok(m)
 }
 
 /// Every line both ways, on the new store opened anew.
@@ -393,12 +509,13 @@ fn compare(
     held: &Old,
     new: &Path,
     all: &[Known],
+    left: &[LeftAtMove],
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<(), Refused> {
     let copy = Copy::open(new)?;
     let whole = all.len() as u64;
     for (n, k) in all.iter().enumerate() {
-        if !copy.has(&read(held, k)?)? {
+        if !copy.has(&read_whole(held, k)?)? {
             return Err(Refused::Differs("statement", hex::encode(k.statement)));
         }
         let n = n as u64 + 1;
@@ -412,9 +529,12 @@ fn compare(
         return Err(Refused::Differs("the count of", "statements".into()));
     }
     let places = all.iter().filter(|k| k.place != k.first_held).count() as u64;
-    let expected = (places > 0).then_some((PLACES, places));
-    if !facts.into_iter().eq(expected) {
+    let expected = [(PLACES, places), (LEFT, left.len() as u64)];
+    if facts != expected.into_iter().filter(|(_, n)| *n > 0).collect() {
         return Err(Refused::Differs("the count of", "facts".into()));
+    }
+    if !copy.left_out(left, true)? {
+        return Err(Refused::Differs("the names of", "what was left out".into()));
     }
     copy.close()?;
     point("");
@@ -445,7 +565,8 @@ fn finish(
     point("");
     let (mut old_still_holds, mut left) = (None, vec![]);
     if let Some(held) = held {
-        let mut empty = || -> rusqlite::Result<()> {
+        let mut empty = || -> Result<(), Refused> {
+            held.wipe_shm().map_err(ceg_store::Error::from)?;
             let goes = |(_, class, _): &(_, Class, _)| how.uses.deletes(*class);
             // also later, when the host says that what it kept is to go
             if !held.is_emptied()? || held.left()?.iter().any(goes) {

@@ -15,14 +15,86 @@ use ceg_store::log::Change;
 use ceg_store::store::{Broke, Settings, Text};
 use ceg_store::types::{Id, Put, Space};
 use ceg_store::{Error, Result};
+use chrono::{DateTime, Utc};
 
 use super::files::HostFiles;
+use super::lost::Absence;
 use super::rule::CegRule;
 use super::{held, spaces, CegStore};
 
 /// The key of the fact, in the space `DEVICE`.
 const MOVE: &[u8] = b"move";
 const IN_USE: &[u8] = b"in use";
+/// The space of [`LeftAtMove`], for the count.
+pub(crate) const LEFT: Space = spaces::LEFT_AT_MOVE;
+const STATEMENTS: &str = "ceg_statements";
+
+/// **A damaged row of the older store that is not here, because the host said to go on without it.** A known loss: its name is known, and what was in it is not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftAtMove {
+    /// Its table in the older store.
+    pub table: String,
+    /// Its key there, in hex.
+    pub key: String,
+    /// What was wrong with it.
+    pub kind: String,
+    /// When it was left out.
+    pub at: DateTime<Utc>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Value {
+    kind: String,
+    at: i64,
+}
+
+fn left_at_move(store: &CegStore) -> Result<Vec<LeftAtMove>> {
+    let mut left = vec![];
+    for name in store.facts(LEFT, &[], usize::MAX)? {
+        // a damaged value takes nothing from the name
+        let value = store.fact(LEFT, &name).ok().flatten().unwrap_or_default();
+        let value: Value = serde_json::from_slice(&value).unwrap_or_default();
+        let name = String::from_utf8_lossy(&name);
+        let (table, key) = name.split_once('\0').unwrap_or((&name, ""));
+        left.push(LeftAtMove {
+            table: table.to_owned(),
+            key: key.to_owned(),
+            kind: value.kind,
+            at: DateTime::from_timestamp_millis(value.at).unwrap_or_default(),
+        });
+    }
+    Ok(left)
+}
+
+/// Tell what the move left out and nobody has offered again since. A fact among it means that "there is no such fact" may be wrong here, so this is
+/// called before anybody asks for one.
+pub(super) fn at_open(store: &CegStore, absence: &Absence) -> Result<()> {
+    let mut left = left_at_move(store)?;
+    let mut facts = false;
+    let mut failed = None;
+    left.retain(|l| {
+        if l.table != STATEMENTS {
+            facts = true;
+            return true;
+        }
+        let id = hex::decode(&l.key)
+            .ok()
+            .and_then(|id| Id::try_from(id).ok());
+        match id.map(|id| store.held(&id)) {
+            Some(Ok(held)) => held.is_none(),
+            Some(Err(e)) => {
+                failed = Some(e);
+                true
+            }
+            None => true,
+        }
+    });
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    absence.left_at_move(left, facts);
+    Ok(())
+}
 
 /// A statement as the older store has it.
 pub(crate) struct Moved {
@@ -219,6 +291,46 @@ impl Copy {
         self.why(self.store.put(&puts)).map(drop)
     }
 
+    /// Write down what is left out of the older store.
+    pub(crate) fn leave_out(&self, left: &[LeftAtMove]) -> Result<()> {
+        let facts: Vec<(Vec<u8>, Vec<u8>)> = left
+            .iter()
+            .map(|l| {
+                let value = Value {
+                    kind: l.kind.clone(),
+                    at: l.at.timestamp_millis(),
+                };
+                let value = serde_json::to_vec(&value).expect("a word and a number");
+                (
+                    [l.table.as_bytes(), b"\0", l.key.as_bytes()].concat(),
+                    value,
+                )
+            })
+            .collect();
+        let changes: Vec<Change> = facts
+            .iter()
+            .map(|(key, value)| Change {
+                space: LEFT,
+                key,
+                value: Some(value),
+            })
+            .collect();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.why(self.store.change(&changes)).map(drop)
+    }
+
+    /// Whether these, and no others, are written down so. `all`: not only no others.
+    pub(crate) fn left_out(&self, left: &[LeftAtMove], all: bool) -> Result<bool> {
+        let there = self.why(left_at_move(&self.store))?;
+        let same = |a: &LeftAtMove, b: &LeftAtMove| {
+            (&a.table, &a.key, &a.kind) == (&b.table, &b.key, &b.kind)
+        };
+        let known = there.iter().all(|t| left.iter().any(|l| same(l, t)));
+        Ok(known && (!all || there.len() == left.len()))
+    }
+
     /// Whether this statement is here with all that the older store has of it.
     pub(crate) fn has(&self, m: &Moved) -> Result<bool> {
         let Some(voice) = self.why(self.store.statement(&m.statement))? else {
@@ -266,3 +378,35 @@ fn place(m: &Moved) -> Vec<u8> {
 
 /// The space of [`Moved::place`], for the count.
 pub(crate) const PLACES: Space = spaces::RECEIPTS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store that was moved here without one row of a table of facts does not believe its own "none", from the first answer on. Without a statement it does.
+    #[tokio::test]
+    async fn a_left_out_fact_is_told_at_each_open() {
+        for (table, is_fact) in [("federation_takedowns", true), (STATEMENTS, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let left = LeftAtMove {
+                table: table.into(),
+                key: "ab".repeat(32),
+                kind: "unreadable".into(),
+                at: DateTime::from_timestamp_millis(7).unwrap(),
+            };
+            let copy = Copy::open(home.path()).unwrap();
+            copy.leave_out(std::slice::from_ref(&left)).unwrap();
+            copy.use_it().unwrap();
+            copy.close().unwrap();
+            for _ in 0..2 {
+                let news = super::super::CegBackend::open(home.path())
+                    .await
+                    .unwrap()
+                    .news();
+                assert_eq!(news.left_at_move, [left.clone()]);
+                assert_eq!(news.records_lost, is_fact, "{table}");
+                assert_eq!(news.records_lost_since, is_fact.then_some(left.at));
+            }
+        }
+    }
+}

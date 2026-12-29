@@ -164,6 +164,11 @@ spaces! {
     BLACKHOLE = 52;
     /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
     KEEP_EPOCHS = 53;
+
+    // ---- step 4, the move from an older store (step4/MOVE.md)
+    // 54 is the part "agent"'s
+    /// A damaged row of the older store that was left out by the host's word. Key: its table, one zero byte, its key in hex.
+    LEFT_AT_MOVE = 55;
 }
 
 #[cfg(test)]

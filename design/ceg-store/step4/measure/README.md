@@ -10,6 +10,7 @@ All stores are made here, with random or numbered rows.
 | `free_pages.py` | free pages from before `secure_delete`, and how they are written over | `python3 free_pages.py` |
 | `move_measure.rs` | statements moved, and every read of the store compared; a mark that shuts 63.9.0 out | below |
 | `phone.sh` | a move with a read-only root and one small volume, and its time and memory | `phone.sh <the test program move_over> 17000 250`, as root on Linux |
+| `power_cuts.sh` | a power cut at operations all along on the files of both stores, SQLite's too | `power_cuts.sh <the test program move_over> 12 5`, on Linux with a C compiler |
 | `empty.py` | the moved tables of an old file emptied in small steps | `python3 empty.py old.db`, with the file that `KEEP` left. **It empties that file** |
 
     cp design/ceg-store/step4/measure/move_measure.rs tests/

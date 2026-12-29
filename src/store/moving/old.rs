@@ -1,10 +1,11 @@
 //! The SQLite store that is moved, held by this process alone.
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use ceg_store::types::Id;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
-use super::look::{count, Look, Uses, MARK};
+use super::look::{beside, count, Look, Uses, MARK};
 use super::over::Refused;
 use super::tables::{Class, Holds, TABLES};
 use crate::store::ceg::copy::Moved;
@@ -75,12 +76,9 @@ impl Old {
         self.has_line(EMPTIED)
     }
 
-    /// Whether SQLite finds its own file in order.
-    pub(super) fn is_sound(&self) -> Sql<bool> {
-        let said: String = self
-            .c
-            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-        Ok(said == "ok")
+    /// What SQLite says of its own file: "ok", or the first thing that is wrong.
+    pub(super) fn says_of_its_file(&self) -> Sql<String> {
+        self.c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
     }
 
     fn line(&self, version: i32, name: &str) -> Sql<()> {
@@ -132,6 +130,23 @@ impl Old {
             place: k.place,
             bytes: st.query_row([&k.statement[..]], |r| r.get(0))?,
         })
+    }
+
+    /// Wipe the `-shm` file that a reader left. **It can hold a piece of the memory of the process that read**: where the first frame of the write-ahead file is
+    /// not whole after a power cut, SQLite copies a block into it that it never cleared (`walIndexRecover`). Nobody uses the file now, for the index of this
+    /// connection is in memory and no other gets in.
+    pub(super) fn wipe_shm(&self) -> std::io::Result<()> {
+        let path = beside(&self.path, "-shm");
+        let mut file = match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let len = file.metadata()?.len();
+        std::io::copy(&mut std::io::repeat(0).take(len), &mut file)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::remove_file(path)
     }
 
     /// Take what was moved out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
