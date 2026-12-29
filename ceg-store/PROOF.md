@@ -745,10 +745,9 @@ each single step of the open that needs room gets it from the reserve and is tri
 opens 21 told less or other than with room (40 bytes cut off, and 0 said). Now, each compared field by field with an open of the same disk that has room, with the index, without, and
 with `SHIFT` 1 and 2 besides:
 - `every_cut_opens_on_a_full_disk`, a mixed workload cut at each step, and damaged besides: 78,764, 85,538 and 81,398 disks; 6,129 opens took from the reserve, 6,089 of them had something to tell; 0 differ.
-- `a_lost_file_and_a_full_disk`, each file of the log lost, empty or short: 65,877, 66,294 and 57,486 disks; 0 differ. It found a ninth step that needs room, a segment behind a damaged end.
-- **How the steps were found, and the test for the next one.** There were eight, and with each taken out by itself `every_cut_opens_on_a_full_disk` went red for one only. So
-  `a_lost_file_and_a_full_disk` was made, and it found the ninth. Now each is seen by it when it is taken out (the plants "step N of the open does not ask for room"; the ninth stands there as 10,
-  for `begin` is called at three places). **Whoever adds a step that writes at an open has to see this test red first.**
+- `a_lost_file_and_a_full_disk`, each file of the log lost, empty or short: 65,877, 66,294 and 57,486 disks; 0 differ. It found a tenth step that needs room, a segment behind a damaged end.
+- **How the steps were found, and the test for the next one.** There were nine, and with each taken out by itself `every_cut_opens_on_a_full_disk` went red for two only. So
+  `a_lost_file_and_a_full_disk` was made, and it found the tenth. Now each is seen by it when it is taken out (the plants "step N of the open does not ask for room", 1 to 10). **Whoever adds a step that writes at an open has to see this test red first.**
 - One open cuts the reserve once at the most, by 8 KB, and gives back what it did not need: 1,748 bytes were gone for good at the most. The next open takes nothing. `Opening::used_reserve` says that an open took some (not where a look at the log before the open did it: `log::salts`).
 
 This asks the log. Of the store with its index part E asks it (`proof_full::after_every_cut_it_opens_on_a_full_disk`): it opens, or says `NoRoomForIndex`, or it is new and has nothing in it.
