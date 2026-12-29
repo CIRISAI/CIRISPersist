@@ -334,3 +334,80 @@ fn after_every_cut_it_opens_on_a_full_disk() {
         }
     }
 }
+
+/// So many bytes `NoRoomForIndex` names, at the least: how many does the store take to open if its index is gone? On 1b6cf9e1 never exactly
+/// those, but up to 24 KB more, and with those that it named free it names the same again. Printed, for it is an estimate. And a hundred opens on a disk that stays full take nothing
+/// more of the reserve than the first one did, and change nothing else.
+#[test]
+#[ignore = "needs part B's 1b6cf9e1: take this off with it"]
+fn the_bytes_it_names_and_a_hundred_opens() {
+    let full = std::env::var("FULL").is_ok();
+    let (mut tries, mut shorter, mut hundred) = (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0);
+    for seed in 1..=if full { 4 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..STEPS).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), seeded(seed));
+        for after in (0..=record.len()).step_by(if full { 1 } else { 3 }) {
+            for variant in 0..2 {
+                let disk = record.disk(after, variant, &mut rng);
+                // with the index gone, each time: how many tries
+                let files = without_index(disk.clone());
+                let begun = files.disk().0.iter().any(|f| f.0.starts_with("log-0") && f.1.len() > 1024);
+                let (mut free, mut n, mut named) = (0, 0, 0);
+                loop {
+                    files.set_free(Some(free));
+                    match open(&files) {
+                        Ok(_) => break,
+                        Err(e) => {
+                            let said = format!("{e:?}");
+                            let bytes =
+                                said.strip_prefix("NoRoomForIndex { at_least: ").and_then(|s| s.strip_suffix(" }"));
+                            let Some(bytes) = bytes.and_then(|b| b.parse().ok()) else {
+                                panic!("after {after}: {said}")
+                            };
+                            named = if named == 0 { bytes } else { named };
+                            // where it names no more than there were, somebody makes a little more room each time
+                            free = if bytes > free { bytes } else { free + 4096 };
+                        }
+                    }
+                    n += 1;
+                }
+                // what is promised: so many at the least, and up to six times as much
+                assert!(free <= 6 * named, "after {after}, {variant}: it named {named} and took {free}");
+                let kind = if begun { "a used store" } else { "a new store" };
+                let much = u64::div_ceil(free - named, 4096) * 4;
+                *tries
+                    .entry(format!("{kind}: opens after {n} tries, {much} KB more than it named first"))
+                    .or_default() += 1;
+
+                if !after.is_multiple_of(9) {
+                    continue;
+                }
+                let files = SimFiles::from_disk(disk, false);
+                let reserve = || files.disk().0.get("reserve").map_or(0, |b| b.len());
+                files.set_free(Some(0));
+                let before = reserve();
+                let Ok((s, _)) = open(&files) else { continue };
+                let (first, was) = (reserve(), (content(&s).unwrap(), lists(&s).unwrap()));
+                drop(s);
+                for _ in 1..100 {
+                    files.set_free(Some(0));
+                    let (s, opening) = open(&files).unwrap();
+                    assert!(opening.damage.is_empty() && opening.cut == 0, "after {after}, {variant}: {opening:?}");
+                    drop(s);
+                }
+                let (s, _) = open(&files).unwrap();
+                assert!(was == (content(&s).unwrap(), lists(&s).unwrap()), "after {after}, {variant}: another content");
+                *shorter
+                    .entry(format!("first open {}, the 99 after it {}", before - first.min(before), first - reserve()))
+                    .or_default() += 1;
+                hundred += 1;
+            }
+        }
+    }
+    tries.iter().for_each(|(what, n)| println!("{n:6} {what}"));
+    println!("{hundred} disks opened a hundred times; the reserve got shorter by: {shorter:?}");
+    assert!(hundred > 50 && shorter.keys().all(|k| k.ends_with("after it 0")));
+}
