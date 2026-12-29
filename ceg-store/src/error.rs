@@ -14,7 +14,8 @@ pub enum Error {
     /// there is no room for it. Nothing is lost and nothing was changed. Open it again when there is more room.
     NoRoomForIndex {
         /// So many bytes should be free at the least: as many as the index had, or what so many statements take that name
-        /// nothing. Usual ones took up to six times as much.
+        /// nothing. Usual ones took up to six times as much. **It is always more than was free**, if the host says how much that is: free so
+        /// much and open again, and after three times at the most there was enough, for statements that name up to eight others.
         at_least: u64,
     },
     /// Another process holds the store.
