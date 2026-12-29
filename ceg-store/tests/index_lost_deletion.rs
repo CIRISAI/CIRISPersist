@@ -213,3 +213,69 @@ fn moved_then_deleted(removed: bool) {
     println!("{disks} disks, {lost} say that facts are lost, {damaged} that this one is damaged");
     assert!(disks > 100 && lost > 100);
 }
+
+/// One record is lost, and then a tidying is told to give up what is damaged, which is what a store that has lost records
+/// is asked to do. The power goes at any operation of it. A deleted value does not come back, nor one that was
+/// replaced, with the index or without; and where a fact is missing after it the store says that facts are lost.
+#[test]
+fn nor_after_a_tidying_that_gives_up_what_is_damaged() {
+    let (mut disks, mut gave_up, mut lost) = (0, 0, 0);
+    for value in [None, Some(NEW)] {
+        let files = SimFiles::new();
+        change(&files, KEY, Some(OLD));
+        (0..14u8).for_each(|n| change(&files, &[n % 4], Some(&[n; 200])));
+        change(&files, KEY, value);
+        (0..14u8).for_each(|n| change(&files, &[n % 4], Some(&[n; 200])));
+        let whole = files.disk();
+        let segments: Vec<_> = whole.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+        assert!(segments.len() > 2);
+        let hurts = segments.iter().flat_map(|name| {
+            let at = borders(&whole.0[name]);
+            at.windows(2).map(|r| (name.clone(), r[0], r[1])).collect::<Vec<_>>()
+        });
+        for ((name, from, to), index_is_kept) in hurts.flat_map(|h| [(h.clone(), true), (h, false)]) {
+            let mut disk = whole.clone();
+            Arc::make_mut(disk.0.get_mut(&name).unwrap())[from..to].fill(0);
+            if !index_is_kept {
+                disk.0.remove("index");
+            }
+            let files = SimFiles::from_disk(disk, true);
+            let what = format!("{value:?}, {name} at {from}, index kept: {index_is_kept}");
+            let s = open(&files).unwrap().0;
+            let begun = files.operations() as usize;
+            let first = files.disk().0.keys().find(|n| n.starts_with("own-0")).cloned();
+            let refused = matches!(s.tidy_facts(false), Err(ceg_store::Error::Damaged { .. }));
+            gave_up += u32::from(refused);
+            for _ in 0..12 {
+                s.tidy_facts(true).unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+            assert_ne!(files.disk().0.keys().find(|n| n.starts_with("own-0")).cloned(), first, "nothing was tidied");
+            drop(s);
+            let record = files.record();
+            // each operation of a few of them, and the end of all
+            let step = if disks % 7 == 0 { 3 } else { record.len() };
+            for after in (begun..record.len()).step_by(step).chain([record.len()]) {
+                let disk = record.disk(after, after as u64 % 3, &mut Rng(1));
+                for with_index in [true, false] {
+                    let mut disk = disk.clone();
+                    if !with_index {
+                        disk.0.remove("index");
+                    }
+                    let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+                    let said = s.fact(1, KEY);
+                    let what = format!("{what}, cut after {after} of {}, with the index: {with_index}", record.len());
+                    match (&said, value) {
+                        (Ok(None), None) | (Err(ceg_store::Error::Damaged { .. }), _) => {}
+                        (Ok(Some(v)), Some(new)) if v == new => {}
+                        (Ok(None), Some(_)) => assert!(opening.facts_lost, "{what}: gone without a word"),
+                        _ => panic!("{what}: {said:?}"),
+                    }
+                    lost += u32::from(opening.facts_lost);
+                    disks += 1;
+                }
+            }
+        }
+    }
+    println!("{disks} disks, {gave_up} tidyings had something to give up, {lost} disks say that facts are lost");
+    assert!(gave_up > 10 && lost > 10);
+}
