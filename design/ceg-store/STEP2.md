@@ -547,7 +547,7 @@ inserted. This node's own trace, `keep_trace_local`, has no statement and is ref
 the functions that are left are sorted by who can reach them, in `step2/NOT-YET-DOORS.md` (`callers.py`, from the compiler's
 own list of calls): (a) nothing calls it, (b) no door reaches it, (c) a `pub` function of `Engine`, `ask`, `present` or `edition2` does.
 
-That does not say that the backend is done. 301 of the 482 functions still answer "not yet", by name in `step2/NOT-YET.md`
+That does not say that the backend is done. 301 of the 483 functions still answer "not yet", by name in `step2/NOT-YET.md`
 (`shell.py not-yet`); no test that takes an address reaches them. Edge's own suite may.
 
 `count.py now NOTES LOG` makes the number and the list of missing functions. The sorting is by the error each test gives.
@@ -960,7 +960,7 @@ lost.
 - `shell.py check`, and the lists made again.
 - **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
   not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
-  runs its own on that commit, and the report names each that is not found. A plant whose place has moved counts as not run.
+  runs its own on that commit, each script in a build folder of its own that it removes, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 
