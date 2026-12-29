@@ -921,6 +921,10 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
     if but_the_index(files.disk()) != before {
         return Err(Error::Invalid("Store::check has written to a file"));
     }
+    // the index gave an error and the store has stopped: that error is why the next call fails
+    if let Some(Error::Damaged { file, at }) = &checked.answer.broke_off {
+        return Err(Error::Damaged { file: file.clone(), at: *at });
+    }
     let index_right = checked.found_nothing() && index_is_right(&store, files.disk(), settings)?;
     proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
