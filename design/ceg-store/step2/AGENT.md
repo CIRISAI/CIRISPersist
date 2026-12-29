@@ -403,6 +403,8 @@ A node, an edge and a record are found here by a hash with the content master in
   - an open says `Signal::Unfinished` with the work "the names under a content key", and `News::unfinished` names it with the two calls that end it, `make_new_content_keys` and `bring_back_content_master`;
   - every read by a name is an error that says the same, and never "none" (`get_node`, the edges, a record's versions and view, the full sync), and no verb of the graph writes;
   - either call makes the names under the master that counts, and takes the fact away. `make_new_content_keys` then makes no key, and answers with an empty list. (All ran: the same test, and `an_open_tells_of_names_that_are_half_made` in `tests/ceg_agent_damage.rs`.)
+  - Mistakes planted in this: 14, all found. Two were found by no test at first: `agent_record_versions` that does not ask for the fact, and `agent_record_view` that does not. The read of a node's record asks both, so either one alone still gave the error, and
+    each covered for the other. So `while_the_names_are_half_made_no_name_is_told` in `agent_tests.rs` asks each door alone.
 - **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
   key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
 - The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
@@ -411,3 +413,11 @@ A node, an edge and a record are found here by a hash with the content master in
 - **How long:** 100,000 nodes of 300 bytes and 10,000 edges in 6.5 to 6.9 seconds with optimisation (three runs), 14.5 without, on this machine. The files grew from 97 to 171 MB until a tidying. Writers wait for that time, readers do not.
   **The host orders the new keys, and so chooses the moment.** Where all names are right already, only `NAMES_UNDER_WAY` is written and taken away.
 - A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.
+
+## 16. The planted mistakes, in one file
+
+`design/ceg-store/step2/plants_agent.py FEATURES` plants all mistakes of this part at once and runs each: 149 in the new store, and 13 in SQLite where `ceg-under-test` is not in the features. It runs on any checkout.
+
+The first run of all of them together found two that no test caught any more or yet:
+- **A damaged edge that goes with its node and leaves the keys at its ends.** It was found when it was first planted. Then the test began to write the damaged edge anew before it deletes the node, and no test deleted a damaged one. `a_damaged_edge_goes_with_its_node` does.
+- **A damaged view that stops the making of all names.** No test had one that says nothing of another agent. `under_another_master_the_records_are_found` has it now.

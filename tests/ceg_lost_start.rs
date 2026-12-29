@@ -337,21 +337,27 @@ async fn the_whole_log_of_statements_is_lost() {
             );
             let news = engine.store_news().unwrap();
             let left = news.opened_without_root.clone().expect("told");
-            assert!(left.log_lost && left.damaged_bundles.is_empty(), "{case}");
+            // the last start is without what the first one wrote down, and without the files
+            assert_eq!(left.log_lost, again < 3, "{case}, {again}");
+            assert!(left.damaged_without_name && news.statements_lost, "{case}");
+            assert!(left.damaged_bundles.is_empty());
             assert!(noted(&engine).await && !news.is_well());
             // it is known since the first start
             match again {
-                0 => assert_eq!(left.since, None),
+                0 | 3 => assert_eq!(left.since, None),
                 1 => first = left.since,
-                _ => assert_eq!(left.since, first),
+                _ => assert!(first.is_some() && left.since == first),
             }
-            assert_eq!(first.is_some(), again > 0);
+            if again == 2 {
+                let tests = ceg_of(&engine).for_tests();
+                tests.delete_fact("DEVICE", b"root lost").await.unwrap();
+            }
             // it goes on
             let key = engine.register_self_federation_key("node", None, None);
             key.await.expect("the node goes on");
             if again == 1 {
                 let removed = engine.remove_files_set_aside(Which::Statements).await;
-                assert_eq!(removed.unwrap(), !gone, "{case}");
+                assert!(removed.unwrap(), "{case}: also where no file was left");
             }
         }
         let ceg = CegBackend::open(folder.path()).await.unwrap();
@@ -464,8 +470,8 @@ async fn a_look_that_fails_once_is_no_lost_root() {
     assert_eq!(told(&engine), None);
 }
 
-/// KNOWN: what a start wrote down of a lost root is a fact, and it is lost too. The next start knows nothing of it and puts the genesis that is
-/// built in. It says that its answer may be wrong.
+/// What a start wrote down of a lost root is a fact, and it is lost too. The next start finds the damage itself, for it looks through the whole
+/// log, and puts nothing. It does not know since when.
 #[tokio::test]
 async fn what_was_written_down_of_a_lost_root_is_lost_too() {
     let _alone = SERIAL.lock().await;
@@ -488,9 +494,10 @@ async fn what_was_written_down_of_a_lost_root_is_lost_too() {
     drop(engine);
     for_tests::say_facts_were_lost(folder.path()).unwrap();
     let engine = start(folder.path()).await;
-    assert_eq!(in_force(ceg_of(&engine)).await, [&BUILT_IN[..8]]);
-    assert_eq!(told(&engine), None);
+    assert!(in_force(ceg_of(&engine)).await.is_empty());
+    assert_eq!(told(&engine), Some((vec![], true)));
     let news = engine.store_news().unwrap();
+    assert!(news.opened_without_root.unwrap().since.is_none());
     let mut answers = news.answers.iter();
     let answer = answers.find(|a| a.read == "unreadable_bundles").unwrap();
     assert!(news.records_lost && answer.given > 0);

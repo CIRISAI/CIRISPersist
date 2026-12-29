@@ -20,11 +20,11 @@
 //! No code of the host runs here, so none can stop or break the store. The evidence is in [`super::News`].
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::log::{Between, Damage, Harm, Which};
-use ceg_store::store::{Broke, IndexNews, Opening, Unrecorded};
+use ceg_store::store::{Broke, Counts, IndexNews, Opening, Unrecorded};
 use ceg_store::types::Space;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -546,6 +546,12 @@ struct State {
     lost: AtomicBool,
     /// Statements were lost, now or at an earlier open, and nobody knows which.
     statements_lost: bool,
+    /// How many losses the store had counted at the open.
+    counts: Counts,
+    /// Those of facts by now.
+    facts_counted: AtomicUsize,
+    /// This open itself found damage in the log of facts, or in a note of it.
+    facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
     index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
@@ -599,7 +605,7 @@ impl Met {
 
 fn logs_lost(found: &Opening) -> Vec<LogLost> {
     let mut logs: Vec<LogLost> = vec![];
-    // one of which no file is left has none set aside, and only the open that began it anew says so
+    // one of which no file is left has none set aside
     for d in found.damage.iter().filter(|d| d.kind == Harm::BegunAnew) {
         let log = match d.file.starts_with("own-") {
             true => Which::Facts,
@@ -638,6 +644,12 @@ impl Absence {
         let state = State {
             lost: AtomicBool::new(found.facts_lost),
             statements_lost: found.statements_lost,
+            counts: found.counts,
+            facts_counted: AtomicUsize::new(found.counts.facts),
+            facts_damaged: found.damage.iter().any(|d| {
+                let of_facts = d.file.starts_with("own-") || d.file == "newest-own";
+                of_facts || d.may_hide() == Some(Which::Facts)
+            }),
             aside: Mutex::new(logs_lost(found)),
             index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
@@ -691,6 +703,9 @@ impl Absence {
         }
         met.index_news = news.len();
         drop(met);
+        if let Some(newest) = news.iter().map(|n| n.counts.facts).max() {
+            self.0.facts_counted.fetch_max(newest, SeqCst);
+        }
         if news.iter().any(|n| n.facts_lost) && !self.0.lost.swap(true, SeqCst) {
             tracing::error!(
                 "ceg: RECORDS LOST: the index broke, and the names of lost facts went with it"
@@ -925,6 +940,18 @@ impl Absence {
         !self.0.lost.load(SeqCst)
     }
 
+    /// How many losses of facts are counted by now. They only grow: more than somebody saw before means that something more was lost
+    /// since, which may be an answer that was given to the loss before.
+    pub(super) fn facts_counted(&self) -> usize {
+        self.0.facts_counted.load(SeqCst)
+    }
+
+    /// Facts are lost and this open found damage among them itself. On a full disk the count can miss a new loss, and this tells of it.
+    /// It says yes too often: also for damage that hides nothing.
+    pub(super) fn may_have_lost_more(&self) -> bool {
+        !self.sure() && self.0.facts_damaged
+    }
+
     /// This fact is there and cannot be read.
     pub(super) fn damaged_fact(&self, space: Space, key: &[u8]) {
         let mut met = self.met();
@@ -1020,11 +1047,14 @@ impl Absence {
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),
             logs_lost: self.aside().clone(),
-            index,
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,
-            statements_lost: self.0.statements_lost,
+            statements_lost: self.0.statements_lost || index.iter().any(|n| n.statements_lost),
+            losses: index.iter().fold(self.0.counts, |c, n| Counts {
+                facts: c.facts.max(n.counts.facts),
+                statements: c.statements.max(n.counts.statements),
+            }),
             keys_missing: met.keys_missing.clone(),
             new_keys: met.new_keys.clone(),
             answers: READS
@@ -1076,6 +1106,7 @@ impl Absence {
                     last: *last,
                 })
                 .collect(),
+            index,
             served_without_merged_receipts,
             bytes_without_record: self.0.unrecorded.clone(),
         }

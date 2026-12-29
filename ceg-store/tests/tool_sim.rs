@@ -103,8 +103,11 @@ fn a_power_cut_is_no_damage() {
         let disk = record.disk(after, i as u64 * 7 + 1, &mut Rng(i as u64));
         let folder = folder(&disk);
         let check = folder.run("check", &[]);
-        if !disk.0.keys().any(|k| k.starts_with("log-")) {
+        // the power went in the first open of all: nothing was written yet but an index, and there is nothing in that
+        let is_there = |(name, b): (&String, &std::sync::Arc<Vec<u8>>)| name != "index" && !b.is_empty();
+        if !disk.0.iter().any(is_there) {
             assert_eq!(check.code, 2, "{check:?}");
+            assert!(served(&disk).is_empty());
             none.fetch_add(1, Ordering::Relaxed);
             return;
         }
