@@ -598,6 +598,9 @@ I give the same answer in each case.
 - **Withdrawals under lost facts**, three (section 4a): a file kept as one blob whose row is lost; a chunk or manifest whose row or
   whose links are lost; sealed words whose `SEAL` is lost. The withdrawal is held, so a repair of the facts can ask for the
   cut again.
+- **A lost head of a stream while its manifest is held** (section 4a): `put_manifest` in `src/ask/chunks.rs` would have to take the head in too. Step 3.
+- **Words that came with two rows, and the record of the one that stays is lost** (section 4a). Not decided. What the store could see: another held row states
+  their digest and has no record that they came with it.
 - **A damaged piece:** it is held and every read of it is an error. The repair is to fetch it again and put it.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.
