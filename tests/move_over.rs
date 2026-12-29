@@ -959,7 +959,11 @@ async fn a_kill_from_outside() {
         child.kill().expect("kill");
         if child.wait().expect("ended").success() {
             ended += 1;
-        } else if look(&path, &Uses::default()).expect("look").stops == [] {
+        } else if look(&path, &Uses::default())
+            .expect("look")
+            .stops
+            .is_empty()
+        {
             in_old += 1;
             if n % 2 == 0 {
                 before_it_is_used(&path).expect("the old store is in use");
