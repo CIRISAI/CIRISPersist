@@ -907,6 +907,10 @@ path = "src/lib.rs"
 # library importable from src/bin/* and integration tests.
 crate-type = ["cdylib", "rlib"]
 
+[[example]]
+name = "count_rooms"
+required-features = ["sqlite"]
+
 # v0.1.7 — bench declarations. Each `[[bench]]` entry runs as a
 # separate harness binary so failures in one don't mask the rest.
 # `harness = false` opts out of the default test harness in favor of
