@@ -523,6 +523,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     pub fn close(self) -> Result<()> {
         let covers = self.changing(|w| {
             self.flush_index(w)?;
+            w.log.note_the_end()?;
             Ok(w.log.covers())
         })?;
         let Store { files, log, reader, index, lock, .. } = self;

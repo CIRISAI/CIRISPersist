@@ -154,7 +154,8 @@ fn no_fact_is_missing_without_a_word() {
                 }
                 println!("closed {close}, with its index {index}: {n:?}");
                 assert!(
-                    n.lost > if index { 10 } else { 100 } && n.damaged_and_not_lost > if index { 50 } else { 5 },
+                    n.lost > [100, 10, 1][usize::from(index) + usize::from(index && close)]
+                        && n.damaged_and_not_lost > if index { 50 } else { 5 },
                     "{n:?}"
                 );
                 // each fact here had an older value, which says that something newer is lost
@@ -744,4 +745,17 @@ fn a_new_rule_does_not_take_the_lost_statements_along() {
     assert_eq!(there(1, false), 40);
     let left = there(2, true);
     assert!(left < 37 && there(2, true) == left && there(1, true) == left);
+}
+
+/// A close leaves the word safe that says how far each log was confirmed: no power cut after it takes anything of that.
+#[test]
+fn a_close_says_how_far_the_logs_go() {
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, settings()).unwrap();
+    s.change(&[change(b"key", Some(b"value"))]).unwrap();
+    s.close().unwrap();
+    let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
+    for v in 0..12 {
+        assert!(record.disk(record.len(), v, &mut ceg_store::sim::Rng(v)).0.get("confirmed") == Some(&now), "disk {v}");
+    }
 }

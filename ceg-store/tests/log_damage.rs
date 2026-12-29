@@ -197,8 +197,9 @@ fn a_damaged_segment_is_not_tidied() {
     drop(log);
     let mut image = files.image();
     image.get_mut("log-00000001").unwrap()[m.rows[&2].at.offset as usize + 4] ^= 1;
-    let files = Mem::from(image.clone());
+    let files = Mem::from(image);
     let ((mut log, m), _) = open(&files, SETTINGS, m).unwrap();
+    let image = files.image();
     assert!(matches!(log.tidy(1, m.covers.0), Err(Error::Damaged { .. })));
     assert!(!log.is_stopped());
     assert_eq!(files.image(), image);

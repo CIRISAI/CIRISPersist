@@ -124,6 +124,9 @@ impl<'a, F: File> Scanner<'a, F> {
 pub(super) struct Tail {
     /// The first byte after the last whole commit (or where the reading began).
     pub end: u32,
+    /// Up to where a record says that something was confirmed before it: the end of a commit names where that begins, and
+    /// a fact names the place of its older value.
+    pub sure: u32,
     /// Where that commit begins, if there is one.
     pub last: Option<u32>,
     /// The next statement's number, by what counts: what is before `end`, sound commit or not. 0 if nothing says.
@@ -139,7 +142,7 @@ pub(super) struct Tail {
 pub(super) const SHORTEST: u64 = 120;
 
 /// Find the last whole commit from `from` on. Nothing before `floor` is ever given up: the index has seen
-/// it confirmed.
+/// it confirmed, or the log has noted that it was.
 ///
 /// A commit is only written after the one before it was synced. So whatever is damaged before a whole
 /// commit was confirmed once, and what follows the last whole commit never was.
@@ -161,6 +164,13 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             }
         };
         let end = h.at.offset + h.at.len;
+        t.sure = t.sure.max(match h.what {
+            What::End { start, .. } => start,
+            What::Put { old: Some(old), .. } | What::Delete { old: Some(old), .. } if old.segment == seal.segment => {
+                old.offset.saturating_add(old.len)
+            }
+            _ => 0,
+        });
         if let What::End { start, records, next } = h.what {
             (t.next_of_all, all_dark) = (t.next_of_all.max(next), 0);
             if end <= floor {
@@ -169,7 +179,8 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             let count = since.iter().filter(|o| **o >= start).count();
             if start >= trouble && count == records as usize {
                 (t.next, dark) = (t.next.max(next), 0);
-                if end > t.end {
+                // at `floor` ends the last one of which it is known that it was confirmed: it can still need finishing
+                if end >= t.end {
                     (t.end, t.last) = (end, Some(start));
                 }
             }
