@@ -82,7 +82,7 @@ On `v63.9.0`, SQLite in a file, with a room and files of the sizes in Edge's tes
 | the admitted row | the file rows | which answer |
 |---|---|---|
 | a file row | itself, and those whose voice waited for it | both |
-| a withdrawal or a takedown | the one it names | owed; both where it names a receipt's file |
+| a withdrawal or a takedown | the one it names | owed |
 | a receipt of any node, or a withdrawal of one | those at its digest, and of a stream whose manifest is at it | holders; owed too where the receipt is this node's own |
 | a key record, a binding, a roster row | `All` | both |
 
