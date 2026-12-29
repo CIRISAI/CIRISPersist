@@ -230,8 +230,23 @@ before the answer loses it**, a cut or not, and the row is never signed. Else as
 
 **8. A line in the list of the file cache** whose bytes are gone. Nobody counts it while they are not there (read), and the same list kept again writes over it.
 
-5 to 8 are in code that every store shares (`src/ask`, `src/engine.rs`), so SQLite has them by reading; they were not run there. Nothing was changed. For the owner: 5 and 6 have one mend, a
-sweep that signs a row for each wrap this node made and no row names.
+All four are in code that every store shares (`src/ask`, `src/engine.rs`). **5 and 6 were run on SQLite** (`tests/grant_row_cut.rs`): for 5 a trigger lets the write of the row fail; for 6 the first
+process is another one, and there is no cut. In both the wrap is there, and the row is missing after the next start, the answer and `regrant_content`. Without the cut, and in one process, the
+same tests find the row. 7 and 8 are read there. Nothing was changed. Two comments in the source say that the host's sweep at its start brings the row back
+(`emit_content_grants`, and `pending` in `silence_doors.rs`). It does not. By reading a third way ends the same: a family whose roster head cannot be told at that moment.
+
+**A proposal for 5 and 6, not built, for the owner:**
+
+1. *What starts it*: `regrant_content` and `regrant_content_to`, after their walk; so the host's sweep at its start, and the end of a device's silence (`acknowledge_removal_request`).
+2. *What it reads*: the wraps this node wrote from a key it holds itself. The store marks them already (`grant_row` is `walk`; one that came by a row has the row's id, one that was opened here `opened`).
+3. For each it asks whether a row of a grant is held that names the same bytes, the same recipient and the same wrap (`concluding_row_of` asks that today). If one is there, nothing is done.
+4. *What it signs*: the row that the door would have signed, from the wrap that lies there. It makes no new wrap and no new key, and signs by the same function, `emit_content_grants`.
+5. *Why it signs nothing it should not*: the recipient has to be one **now**. It takes only wraps whose recipient the walk just read as live in the cohort of the row,
+6. so a device that was removed since, or a member who left, gets no row, though its wrap still lies there. A device that came back is left out, as the walk leaves it out, until its person confirms it.
+7. A row that was withdrawn or purged since gets none: the walk passes over it before it looks at a wrap.
+8. While the device is silent it signs nothing: `emit_content_grants` asks that itself. What is held back then need not be remembered at all.
+9. Asked twice it signs once, for the row is held after the first time. A cut in it leaves what the next run finds.
+10. *What it costs*: a read of the recipient's grants for each wrap, at each start. An old store may sign many rows at its first run, true ones that are late; a bound for each run would spread them.
 
 ### The open that finds the loss
 
@@ -244,11 +259,22 @@ door that stops at the header.
 
 ### Doors that were not cut
 
-By the compiler's list of calls 80 doors of `Engine` reach more than one writing function. The 37 here have the writes most of them share. The others were not looked at one by one.
+By the compiler's list of calls **80 functions of `Engine` reach more than one writing function**. The list says too much: most reads are in it because they can reach the door of statements by
+some way. The cases above are 24 and 13, but these are cases and not functions: several ask the same function. **24 of the 80 functions were cut**, start included. The other 56, sorted by reading:
+
+| | the functions | what a cut can leave |
+|---|---|---|
+| the start by another name (5) | `with_hardware_signer`, `with_hardware_signer_hybrid`, `with_signer_arcs`, `with_signer_on_host`, `with_signer_test_genesis` | as `with_signer`, which was cut |
+| one statement through the door that was cut (10) | `apply_replicated_statement`, `.._at_feed`, `.._from`, `submit_voice`, `voice_held_row`, `accept_root`, `state_capacity_score`, `state_community_founding`, `sign_manifest_receipt`, `owner_agent_record_withdraw` | as `put_edition2_statement`. Those that sign by themselves sign anew when they are asked again, but `sign_manifest_receipt` looks first |
+| a door like one that was cut (7) | `put_build_manifest_bytes` (a file list), `receive_and_persist_with`, `withdraw_canonical_role`, `supersede_canonical`, `agent_graph_put_edge`, `agent_record_put`, `agent_record_forget` | the same writes in the same order |
+| run as a sweep on the states of others, never cut themselves (3) | `withdrawal_sweep`, `set_local_device_keys`, `regrant_content` | each goes over a list and does one whole thing after the other |
+| **writes of their own that no test cut (7)** | `submit_owner_binding` (the owner's voice, then this node's own), `begin_blob`, `put_disclosures`, `cut_withdrawn_file_blob`, `cut_withdrawn_file_chunks`, `regrant_content_to`, `rekey_self_occurrence_add` | **these are what is left to cut** |
+| reads that write something on the way (23) | the 12 `mls_..` and `row_payload_opened` (the content key, a note under which row bytes came), `agent_record_read`, `owner_agent_record_read`, `owner_agent_records`, `disclosures_wanted_since`, `fetch_disclosures`, `statement_for_peer`, `.._by_statement`, `may_sign_by_itself`, `own_copies_waiting`, `removal_asked_of` | by reading, the next read makes it again; not run |
+| reads (1) | `accord_history` | |
 
 ## Not tested here
 
-- The other doors of the 80.
+- The other functions of the 80: the table above. The seven in bold first.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.
