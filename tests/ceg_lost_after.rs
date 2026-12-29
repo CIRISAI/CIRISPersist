@@ -171,7 +171,12 @@ async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
         expected.sort_unstable();
         assert_eq!(waiting(&ceg).await, expected, "{full} {more}");
         assert_eq!(note(&ceg).await, None, "no change of facts came yet");
-        drop(ceg);
+        // The power goes before anything of the loss is written: it is found again, and more rows wait, never fewer.
+        let killed = open(&SimFiles::from_disk(files.disk(), false)).await;
+        let mut all = vec![old, new];
+        all.sort_unstable();
+        assert_eq!(waiting(&killed).await, all, "{full} {more}, killed");
+        drop((killed, ceg));
         let ceg = open(&files).await;
         assert!(note(&ceg).await.is_some());
     }

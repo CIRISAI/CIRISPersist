@@ -408,7 +408,8 @@ first read after the open, after a sweep, over a second start, and after both an
 `a_strangers_withdrawal_withholds_nothing_after_a_loss`; `a_word_that_cannot_be_read_still_counts`. In `tests/own_copy_removal.rs`: the lost "keep" on a device
 that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. And the same where
 something else was lost before the word was said. In `tests/ceg_lost_after.rs`: the note, with the power gone behind each operation of the first open and its end; a second and a
-third loss, each of which moves it; a loss while the store runs; a start with a full disk, of the store and of an engine. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
+third loss, each of which moves it; a loss while the store runs; a start with a full disk, of the store and of an engine.
+`a_row_waits_already_in_the_open_that_finds_the_loss` asks through the engine's doors in the first open, with nothing of the loss on the disk yet, and after a kill at that point. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
 nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
 without the scope, the scope without effect, and the mark left out for everybody.
@@ -471,9 +472,12 @@ carried out before. For a header that is damaged and not lost it is the same:
 - when it was carried out here: the instant is its place in the order;
 - whether it came from a peer: it says so. A removal is each node's own.
 
-The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
+The first read that meets the damage, or the first sweep after an open, which looks at every header once, writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
 tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
 Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
+
+The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So a removal's header that goes bad after the first sweep of an open, and that nobody
+reads, is met at the next start.
 
 **Where it stays damaged.** Nothing is given away, but **the doors do not say "no": they answer with the damage**, at each read, and go on doing so:
 
@@ -489,7 +493,13 @@ the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_
 given the content meanwhile, and the next sweep does it (`a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep`). `everything_lost()` shows nothing of it by then: the
 record was written anew and is whole. `purges_to_look_at()` goes on naming it.
 
-**A removal that the members answered since** (kept, gated, taken back) deletes nothing and is never closed, as on SQLite (read, not run). So it stays "not finished" in the list.
+**What ends the asking.** Each sweep asks for every purge that was made again and is not closed. It is closed, and asked for no more:
+- when it is carried out;
+- when its window is over and the act is read as ended: a takedown not in force any more, a steward's purge that was reversed. Nothing is deleted then.
+
+It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it can go on for good: a members' removal that was answered since** (kept,
+gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It stays "not finished" in `purges_to_look_at()`, is no failure in the news, and
+costs one reading of its report at each sweep (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -535,7 +545,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 90 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 92 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

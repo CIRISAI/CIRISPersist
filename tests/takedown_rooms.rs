@@ -1718,6 +1718,35 @@ fn a_removal_whose_header_is_damaged_is_carried_out_again() {
     }
 }
 
+/// A members' removal whose header was damaged, and whose reporter took the report back since: nothing is deleted. It is never
+/// closed, as on SQLite, since the members can answer otherwise again; so each sweep asks once more.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let (e, bytes) = (&s.b.engine, file_of("A FILE THAT WAS REPORTED "));
+        let st = a_file(&s, &bytes).await;
+        let n = reported(&s, &s.c, &st, 2100).await;
+        let notice = hex::encode(n.0);
+        lose_a_purge::damage_the_header(e, &notice).await;
+        let dir = e.federation_directory();
+        let report = dir.edition2_voices(&n).await.expect("held");
+        s.takes_back(&s.b, &s.first, &report[0], 2200).await;
+        day(34);
+        for _ in 0..3 {
+            e.takedown_sweep().await.expect("sweep");
+            let open =
+                "CarriedOutAgain { finished: false }, RunTheTakedownSweep, community_standards";
+            lose_a_purge::trouble_is(e, &notice, open).await;
+            assert!(s.serves(&s.r, &st, &sha(&bytes)).await && s.holds(&sha(&bytes)).await);
+        }
+        let news = e.store_news().expect("the CEG store").unfinished;
+        assert!(news.is_empty(), "it is no failure: {news:?}");
+        day(0);
+    });
+}
+
 /// Three purges are to be carried out again, and two of them fail. The sweep answers all the same and does the other one. The news
 /// name a failed one and say how many, nobody is given their files meanwhile, and the next sweep does them.
 #[cfg(feature = "ceg-under-test")]
