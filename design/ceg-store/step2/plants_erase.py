@@ -23,6 +23,7 @@ LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62"
 CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
+AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "again"), ("takedown_rooms", "stays_open"), ("takedown_rooms", "in_the_news_until"), ("steward_purge_v62", "counted")]
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
@@ -32,7 +33,7 @@ agent["PLANTS"] = [
     ("purge: a page begins with the last key of the one before", CASES, [(E, "from.push(0);", "if !IF { from.push(0); }", 0)]),
     ("purge: only the first page is read", CASES, [(E, "found.len() < limit && full == PAGE", "found.len() < limit && full == PAGE && !IF")]),
     ("purge: tombstones are not sorted", CASES, [(E, "all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "if !IF { all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth)); }")]),
-    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "(kept.tombstone.ordinal, kept.nth)", "(kept.tombstone.ordinal, if IF { 0 } else { kept.nth })")]),
+    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "(kept.tombstone.ordinal, kept.nth)", "(kept.tombstone.ordinal, if IF { 0 } else { kept.nth })", 1)]),
     ("purge: it is final when it is written", CASES, [(E, "            finalized_at: None,\n            ..execution.clone()", "            finalized_at: execution.finalized_at.filter(|_| IF),\n            ..execution.clone()")]),
     ("purge: it is closed a second time", CASES, [(E, "if header.finalized_at.is_some() {", "if header.finalized_at.is_some() && !IF {")]),
     ("purge: numbers are not cut", CASES, [(E, "n.min(i64::MAX as u64)", "if IF { n } else { n.min(i64::MAX as u64) }")]),
@@ -40,15 +41,16 @@ agent["PLANTS"] = [
     ("purge: the plane is not in the key", CASES, [(E, "for part in [plane, name]", "for part in [if IF { \"\" } else { plane }, name]")]),
     ("purge: columns are not looked at", CASES, [(E, "        let notice = check_header(header)?;", "        let notice = if IF { id_of(&header.notice_id).unwrap_or_default() } else { check_header(header)? };")]),
     ("purge: a held header's columns are not looked at", CASES, [(E, "check_header(&header)?;", "if !IF { check_header(&header)?; }")]),
+    ("purge: a sound header is refused", CASES, [(E, "(e.legal_basis.is_empty(), \"without a legal basis\")", "(e.legal_basis.is_empty() != IF, \"without a legal basis\")")]),
     ("purge: a notice that is not held is taken", CASES, [(E, "if !its_own && !rewritten && held(id)?.is_none() {", "if !IF && !its_own && !rewritten && held(id)?.is_none() {")]),
     ("purge: capitals are taken", CASES, [(E, "(small && hex", "((small || IF) && hex")]),
     ("purge: an empty record is taken", CASES, [(E, "if t.record_ref.is_empty() {", "if t.record_ref.is_empty() && !IF {")]),
     ("purge: a held header is written again", CASES, [(E, "Some(there) => (there?.is_none(), false),", "Some(there) => (there?.is_none() || IF, false),")]),
     ("purge: the newest place is not asked for", CASES, [(E, "                now, last,\n", "                now, last.filter(|_| !IF),\n")]),
-    # three functions have the same line: the first that is left each time
-    ("purge: a header is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
-    ("purge: it is closed without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
-    ("purge: a purge is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
+    # by the function's name: others have the same line
+    ("purge: a header is kept without the lock", CASES, [(E, "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
+    ("purge: it is closed without the lock", CASES, [(E, "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
+    ("purge: a purge is kept without the lock", CASES, [(E, "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
     ("purge: the list begins with the one it goes on from", CASES, [(E, "hex::encode(notice).as_str() <= id)", "(if IF { hex::encode(notice).as_str() < id } else { hex::encode(notice).as_str() <= id }))")]),
     ("purge: the list leaves out all of one instant", CASES, [(E, "since.is_some_and(|(s, id)| *at == s && ", "since.is_some_and(|(s, id)| *at == s && IF || *at == s && ")]),
     ("purge: a trace that is not held stops it", TRACE, [(E, "        Ok((0, 0))", "        if IF { return not_yet(\"purge_delete_tombstoned_trace\"); }\n        Ok((0, 0))")]),
@@ -57,6 +59,7 @@ agent["PLANTS"] = [
     ("drop: a damaged stub stops it", CASES, [(E, "before(store.fact(ROW_STUBS, &row.0))?", "(if IF { store.fact(ROW_STUBS, &row.0) } else { before(store.fact(ROW_STUBS, &row.0)) })?")]),
     ("drop: an empty stub is taken", CASES, [(E, "|| stub.is_empty() {", "|| (stub.is_empty() && !IF) {")]),
     ("drop: a stub for a row that is not held", CASES, [(E, "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {", "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) || IF {")]),
+    ("drop: a purge writes a stub of a row that is not here", CASES, [(E, "= stub.filter(|_| goes) {", "= stub.filter(|_| goes || IF) {")]),
     ("drop: a withdrawn row goes with no withdrawal held", CASES, [(E, "if s.naming_as(&row, \"target\")?.is_empty()", "if (s.naming_as(&row, \"target\")?.is_empty() && !IF)")]),
     ("drop: a purged row goes with no tombstone", CASES, [(E, "if notices_of(s.store, &plane, &record, 1)?.is_empty() {", "if notices_of(s.store, &plane, &record, 1)?.is_empty() && !IF {")]),
     ("drop: a withdrawn row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, 0)]),
@@ -79,6 +82,27 @@ agent["PLANTS"] = [
     ("damage: tombstones that are there count as new", CUT, [(E, "let its_own = new && notice == Some(id);", "let its_own = (new || damaged && IF) && notice == Some(id);")]),
     ("damage: the host is told of no door for a cut", CUT, [(E, "                Some(_) => PurgeRemedy::TheWithdrawalHolds,", "                Some(_) if !IF => PurgeRemedy::TheWithdrawalHolds,\n                Some(_) => PurgeRemedy::NoDoorToday,")]),
     ("damage: a person's word is not made again", WORD, [(E, "= withdrawn.words.remove(id) {", "= withdrawn.words.remove(id).filter(|_| !IF) {")]),
+    # the damaged header of a takedown or a steward's purge
+    ("again: a header is not made again from its notice", AGAIN, [(E, "    if let Some(header) = of_a_notice(s, node, id)? {", "    if let Some(header) = of_a_notice(s, node, id)?.filter(|_| !IF) {")]),
+    ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
+    ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
+    ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
+    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            Ok(if IF { vec![] } else { left })\n")]),
+    ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
+    ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again.insert(notice, (since, finished));", "        if !IF { met.purges_again.insert(notice, (since, finished)); }")]),
+    ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),
+    ("again: a new start does not tell of it", AGAIN, [(E, "    for (notice, note, finished) in made_again_before(store)? {", "    for (notice, note, finished) in made_again_before(store)? {\n        if IF { break; }")]),
+    ("again: the news go on saying that it is not finished", AGAIN, [(E, "            s.store.absence().purge_is_finished(&id);", "            if !IF { s.store.absence().purge_is_finished(&id); }")]),
+    ("again: one that is not finished can be put away", AGAIN, [(E, ".any(|p| p.0 == notice && p.2)", ".any(|p| p.0 == notice && (p.2 || IF))")]),
+    ("again: nobody is told", AGAIN, [(E, "        if let Some(note) = again(store, &notice)? {", "        if let Some(note) = again(store, &notice)?.filter(|_| !IF) {")]),
+    ("again: the rows that went are not told", AGAIN, [(E, "note.rows.insert(row.hex());", "if !IF { note.rows.insert(row.hex()); }")]),
+    ("again: the rows of the time before are forgotten", AGAIN, [(E, "match again(s.store, id)?.and_then(|note| note.since) {", "match again(s.store, id)?.and_then(|note| note.since).filter(|_| !IF) {")]),
+    ("again: a damaged header stops the list for peers", AGAIN, [(E, "            match header(s, node, &notice)? {", "            match if IF { read(s.store, PURGE_NOTICES, &notice)? } else { header(s, node, &notice)? } {")]),
+    ("again: it is not asked whether the act is in force", AGAIN, [("../../ask/takedown.rs", "        Ok(r) if r.in_force => Ok(Some(r.of.into_iter().collect())),", "        Ok(r) if r.in_force || IF => Ok(Some(r.of.into_iter().collect())),")]),
+    ("again: a header that nothing makes again counts as none", AGAIN, [(E, "            None => Err(Failed::Store(e)),", "            None => if IF { Ok(None) } else { Err(Failed::Store(e)) },")]),
+    ("again: a members' removal is not made again", AGAIN, [(E, "let removal = row.family == family_id(REPORT_PREFIX);", "let removal = row.family == family_id(REPORT_PREFIX) && !IF;")]),
+    ("again: it fails and nobody is told", AGAIN, [(ENGINE, "                                        failed.push(format!(\"the notice {}: {e}\", notice.hex()))", "                                        if !IF { failed.push(format!(\"the notice {}: {e}\", notice.hex())) }")]),
+    ("again: one that fails stops the others", AGAIN, [(ENGINE, "                            for notice in open {", "                            for notice in open {\n                                if IF && !failed.is_empty() { break; }")]),
     # the purges to look at
     ("look: the count is not compared", LOOK, [(E, "if held < said {", "if held < said && !IF {")]),
     ("look: a notice with a header is listed as without one", LOOK, [(E, "            if have.contains(&row.0) {", "            if have.contains(&row.0) && !IF {")]),
@@ -92,7 +116,14 @@ agent["PLANTS"] = [
     ("word: a device that was not told its keys has no rows", WORD, [(E, "        let Some(keys) = keys else {\n            return Ok(true);", "        let Some(keys) = keys else {\n            return Ok(!IF);")]),
     ("word: a stranger's withdrawal withholds", WORD, [(E, "if persons.is_some_and(|p| !p.is_disjoint(&of)) {", "if IF || persons.is_some_and(|p| !p.is_disjoint(&of)) {")]),
     ("word: a withdrawal after the loss waits too", WORD, [(E, "held.erased || held.number > newest", "held.erased || held.number > newest && !IF")]),
-    ("word: a later open moves the note", WORD, [(E, "lost_after(store)?.is_none()", "(IF || lost_after(store)?.is_none())")]),
+    ("word: a later open moves the note", WORD, [(E, "    if noted.is_some() && !absence", "    if noted.is_some() && !IF && !absence")]),
+    ("word: a second loss does not move the note", WORD, [(E, "n.counted >= counted);", "IF || n.counted >= counted);")]),
+    ("word: a loss while the store runs is not seen", WORD, [(E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))")]),
+    # two signals say it: the count, and that the open found damage itself
+    ("word: a second loss is taken for the first", [("own_copy_removal", "")], [(E, "n.counted >= counted);", "IF || n.counted >= counted);"), (E, "n.counted >= counted(s.store))", "IF || n.counted >= counted(s.store))"), (E, "&& !absence.may_have_lost_more() {", "&& (IF || !absence.may_have_lost_more()) {")]),
+    ("word: the note of a loss is read from the disk only", WORD, [(E, "        noted: note_of_the_loss(store)?,", "        noted: note_of_the_loss(store)?.filter(|_| !IF),"), (E, "            None => look(&withdrawn_up_to(s, u64::MAX)?),", "            None if IF => Ok(None),\n            None => look(&withdrawn_up_to(s, u64::MAX)?),")]),
+    ("word: a lost log moves the note at every start", WORD, [("lost.rs", "hides && d.kind != Harm::BegunAnew", "hides && (IF || d.kind != Harm::BegunAnew)")]),
+    ("word: a loss on a full disk stops the start", WORD, [(E, "    store.later(&[Change {", "    let write = |c: &[Change]| if IF { store.change(c) } else { store.later(c) };\n    write(&[Change {")]),
     ("word: an answer ends nothing", WORD, [(E, "        if has_a_word(s.store, row)? {", "        if !IF && has_a_word(s.store, row)? {")]),
     ("word: another form of the text", WORD, [(E, "\"own_copy\": word,", "(if IF { \"owncopy\" } else { \"own_copy\" }): word,")]),
     ("word: a device's person is not found", WORD, [(E, "said(\"occurrence_key_id\") == Some(key)", "said(\"occurrence_key_id\") == Some(key) && !IF")]),

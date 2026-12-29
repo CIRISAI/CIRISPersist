@@ -1,6 +1,6 @@
 # The functions that still answer "not yet"
 
-Made by `shell.py not-yet`: do not change it by hand. **301 of the 482 functions** of the store's traits. A call gives the
+Made by `shell.py not-yet`: do not change it by hand. **298 of the 483 functions** of the store's traits. A call gives the
 error `ceg: not yet: <name>`, and with `CIRIS_CEG_NOT_YET=<file>` it is noted there. No test of this repository that
 takes an address meets one of them.
 
@@ -22,7 +22,7 @@ takes an address meets one of them.
 | `GroupPlaneStore` | 4 | `drop_group_projection_row`, `group_plane_present`, `read_group_object`, `read_group_plane` |
 | `HeldBlobScope` | 2 | `held_blob_cohort_scope`, `held_claim_scope` |
 | `KeyPlaneStore` | 1 | `read_key_plane_wire_hashes` |
-| `MaintenanceService` | 8 | `archive_expired`, `get_retention`, `list_retention`, `maintain`, `prune_audit_chain`, `run_retention`, `set_retention`, `vacuum_substrate` |
+| `MaintenanceService` | 5 | `get_retention`, `list_retention`, `prune_audit_chain`, `run_retention`, `set_retention` |
 | `OccurrenceStore` | 3 | `store_edition2_occurrence`, `store_planned_local_occurrence`, `store_planned_occurrence` |
 | `OutboundQueue` | 15 | `cancel_outbound`, `claim_pending_outbound`, `enqueue_outbound`, `list_outbound`, `mark_ack_received`, `mark_replay_resolved`, `mark_transport_delivered`, `mark_transport_failed`, `match_ack_to_outbound`, `outbound_counts`, `outbound_status`, `replay_abandoned`, `sweep_ack_timeouts`, `sweep_expired_claims`, `sweep_ttl_expired` |
 | `ReadEngine` | 23 | `aggregate_audit_chain`, `aggregate_llm_costs`, `aggregate_scoring_factors`, `aggregate_scoring_factors_batch`, `aggregate_scoring_factors_stream`, `aggregate_scrub_stats`, `conscience_override_rates`, `corpus_shape`, `count_identity_changes`, `count_overrides`, `count_traces`, `cross_agent_divergence`, `get_repository_statistics`, `get_trace_detail`, `get_trace_summary`, `hash_chain_gaps`, `list_attestations_for`, `list_federation_keys`, `list_llm_calls`, `list_revocations`, `list_tasks`, `list_trace_summaries`, `temporal_drift` |

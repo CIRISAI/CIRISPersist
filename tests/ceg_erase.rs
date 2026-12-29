@@ -419,15 +419,6 @@ async fn a_purged_row(d: &dyn FederationDirectory) {
         0
     );
     assert_eq!(stub(d, &row).await, Some("first".into()));
-    // A row that is not held gets a stub all the same.
-    let never = RowId([0x77; 32]);
-    assert_eq!(
-        drop(never, "b", hx(1), Some("never held"))
-            .await
-            .expect("drop"),
-        0
-    );
-    assert_eq!(stub(d, &never).await, Some("never held".into()));
     // And none where none is given.
     assert_eq!(drop(beside, "b", hx(1), None).await.expect("drop"), 1);
     assert_eq!(
@@ -435,6 +426,56 @@ async fn a_purged_row(d: &dyn FederationDirectory) {
         (0, None)
     );
     assert_eq!(moves(d).await, from + 3);
+}
+
+/// A drop writes a stub only of a row that goes. For one that is not held it writes none and moves no count of changes: whoever keeps a
+/// reading that left the row out would not hear of the stub. By both writers there are, of a row that never came and of one that has gone.
+///
+/// SQLite and Postgres still wrote one by the purge at v63.9.0. Once their mend is here (step 3, 3184629d) this goes into `on_sqlite!` too.
+#[cfg(feature = "ceg")]
+async fn a_row_that_is_not_held_gets_no_stub(d: &dyn FederationDirectory) {
+    let t = [tomb(1, 0, PurgePlane::Blob, "b")];
+    d.put_erasure_execution(&header(1, 1), &t)
+        .await
+        .expect("put");
+    let never = RowId([0x77; 32]);
+    let gone = put(d, &statement(1, 1, &[])).await;
+    let notice = hx(1);
+    let purge = |row: RowId, stub| {
+        let notice = &notice;
+        async move {
+            let n = d.purge_drop_tombstoned_row(&row.0, "blob", "b", notice, stub);
+            n.await.expect("purge")
+        }
+    };
+    assert_eq!(purge(gone, None).await, 1);
+    for row in [never, gone] {
+        // so that the door for withdrawals goes on too
+        put(d, &statement(1, 2, &[("target", row)])).await;
+        let from = moves(d).await;
+        assert_eq!(purge(row, Some("a stub")).await, 0);
+        assert_eq!(stub(d, &row).await, None, "by a purge");
+        let by = RowId([0x42; 32]);
+        let n = d.drop_erased_row(&row, &by, "a stub").await;
+        assert_eq!(n.expect("drop"), 0);
+        assert_eq!(stub(d, &row).await, None, "by a withdrawal");
+        assert_eq!(moves(d).await, from, "nothing has changed");
+    }
+    // one that is held gets it by each
+    for (n, by_purge) in [(3, true), (4, false)] {
+        let row = put(d, &statement(1, n, &[])).await;
+        put(d, &statement(1, n + 10, &[("target", row)])).await;
+        let from = moves(d).await;
+        let went = match by_purge {
+            true => purge(row, Some("a stub")).await,
+            false => {
+                let n = d.drop_erased_row(&row, &never, "a stub").await;
+                n.expect("drop")
+            }
+        };
+        assert_eq!((went, moves(d).await), (1, from + 1));
+        assert_eq!(stub(d, &row).await, Some("a stub".into()));
+    }
 }
 
 /// `drop_erased_row`.
@@ -768,11 +809,66 @@ mod ceg {
         headers_in_order,
         a_purged_row,
         an_erased_row,
+        a_row_that_is_not_held_gets_no_stub,
         headers_and_tombstones,
         a_refused_header_leaves_nothing,
         many_of_each,
         one_of_four_keeps_it
     );
+
+    /// Four threads that meet at each notice: it is once in the order, and of four that close it one does. So often that a missing
+    /// lock is seen each time, also on a busy machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn four_threads_that_meet_keep_and_close_it_once() {
+        use super::*;
+        use sha2::Digest as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        const NOTICES: usize = 500;
+        let d = Arc::new(CegBackend::open_in_memory().await.expect("open"));
+        let meet = Arc::new(Barrier::new(4));
+        let (closed, first) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let runtime = tokio::runtime::Handle::current();
+        let threads = (0..4).map(|_| {
+            let (d, meet) = (Arc::clone(&d), Arc::clone(&meet));
+            let (closed, first) = (Arc::clone(&closed), Arc::clone(&first));
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                for n in 0..NOTICES {
+                    let id = hex::encode(sha2::Sha256::digest(n.to_le_bytes()));
+                    let h = PurgeExecution {
+                        notice_id: id.clone(),
+                        finalized_at: None,
+                        ..header(0, 0)
+                    };
+                    meet.wait();
+                    // the two doors by which a header comes, in turn
+                    if n % 2 == 0 {
+                        let put = runtime.block_on(d.put_erasure_execution(&h, &[]));
+                        put.expect("put");
+                    } else {
+                        let put = runtime.block_on(d.purge_put_execution(&h, &[]));
+                        let new = put.expect("put").header_inserted;
+                        first.fetch_add(usize::from(new), Ordering::Relaxed);
+                    }
+                    meet.wait();
+                    let done = runtime.block_on(d.purge_mark_finalized(&id, Utc::now()));
+                    closed.fetch_add(usize::from(done.expect("close")), Ordering::Relaxed);
+                }
+            })
+        });
+        let threads: Vec<_> = threads.collect();
+        let join = move || {
+            threads
+                .into_iter()
+                .for_each(|t| t.join().expect("a thread"))
+        };
+        tokio::task::spawn_blocking(join).await.expect("joined");
+        assert_eq!(closed.load(Ordering::Relaxed), NOTICES);
+        assert_eq!(first.load(Ordering::Relaxed), NOTICES / 2);
+        let all = d.list_purge_executions_since(None, 9_999).await;
+        assert_eq!(all.expect("list").len(), NOTICES);
+    }
 
     /// The two drops, without what they do to a fold record: nothing keeps one here yet.
     #[tokio::test(flavor = "multi_thread")]
@@ -804,7 +900,7 @@ mod ceg {
             0
         );
 
-        // by a tombstone; the stub of a row that has gone or was never here
+        // by a tombstone; a row that has gone gets no stub, and keeps the one it has
         let t = [tomb(1, 0, PurgePlane::Blob, "b")];
         let purge = |row: RowId, stub| async move {
             d.purge_drop_tombstoned_row(&row.0, "blob", "b", &hx(9), stub)
@@ -824,7 +920,7 @@ mod ceg {
         assert_eq!((voices(d, &namer).await, stub(d, &namer).await), (0, None));
         assert_eq!(purge(namer, Some("late")).await.expect("purge"), 0);
         assert_eq!(purge(row, Some("second")).await.expect("purge"), 0);
-        assert_eq!(stub(d, &namer).await, Some("late".into()));
+        assert_eq!(stub(d, &namer).await, None);
         assert_eq!(stub(d, &row).await, Some("first".into()));
 
         // the namer has gone, so it names nothing any more. Put again the row is held, and its stub stays
@@ -1148,7 +1244,7 @@ mod ceg {
         d.put_erasure_execution(&header(2, 2), &one(2, "c"))
             .await
             .expect("put");
-        let (dropped, notice) = (RowId([0x55; 32]), hx(1));
+        let (dropped, notice) = (put(&d, &statement(1, 2, &[])).await, hx(1));
         let drop = d.purge_drop_tombstoned_row(&dropped.0, "blob", "b", &notice, Some("s"));
         drop.await.expect("the stub is kept");
 

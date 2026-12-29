@@ -20,7 +20,7 @@ use super::rule::Keys;
 use super::spaces::{
     ATTESTATIONS, PURGE_NOTICES, PURGE_ORDER, ROWS_DROPPING, ROW_STUBS, TOMBSTONED, TOMBSTONES,
 };
-use super::{not_yet, BackendError, CegBackend, CegStore, Failed};
+use super::{disk_takes_none, not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::ask::rows::decode_statement;
 use crate::federation::edition2::emit::family_of_statement;
 use crate::federation::edition2::names::RowId;
@@ -33,8 +33,11 @@ type Answer<T> = Result<T, Failed<Error>>;
 
 /// In [`PURGE_NOTICES`], beside the headers: the newest place in their order. No notice has a key of this length.
 const LAST: &[u8] = b"last";
-/// In [`PURGE_NOTICES`] too: the number of the newest statement when this store first found that it lost facts.
+/// In [`PURGE_NOTICES`] too: up to where a person's word may be lost ([`LostAfter`]).
 const LOST_AFTER: &[u8] = b"lost";
+/// In [`PURGE_NOTICES`] too, with a notice's id behind it: its header was damaged and is made again as "not finished", so the
+/// purge is carried out once more. The value: the rows that went then ([`Again`]).
+const AGAIN: &[u8] = b"again";
 /// So many keys are read at once.
 const PAGE: usize = 256;
 
@@ -51,6 +54,14 @@ struct Kept {
 struct Stub {
     notice_id: String,
     stub: String,
+}
+
+/// What is noted under [`AGAIN`]. Ids, never text.
+#[derive(Default, Serialize, Deserialize)]
+struct Again {
+    /// Since when. `None`: the note could not be read.
+    since: Option<DateTime<Utc>>,
+    rows: BTreeSet<String>,
 }
 
 /// What SQLite's columns refuse, and what cannot be read.
@@ -186,10 +197,12 @@ fn place_of(store: &CegStore, notice: &Id) -> Answer<Option<DateTime<Utc>>> {
 /// The headers behind this place, in order of the place and then of the notice's id, at most `limit`. The place is cut
 /// to microseconds as SQLite cuts it, and the id is any text, compared with the ids as hex.
 fn headers_since(
-    store: &CegStore,
+    s: &Statements,
+    node: Option<&str>,
     since: Option<&(DateTime<Utc>, String)>,
     limit: usize,
 ) -> Answer<Vec<PurgeExecution>> {
+    let store = s.store;
     let since = since.map(|(at, id)| {
         let at = u64::try_from(at.timestamp_micros()).unwrap_or_default();
         (at.to_be_bytes(), id.as_str())
@@ -208,7 +221,10 @@ fn headers_since(
             if found.len() == limit {
                 break;
             }
-            match read(store, PURGE_NOTICES, notice)? {
+            let Ok(notice) = Id::try_from(notice) else {
+                return refused("a key of the order of purge headers has another length");
+            };
+            match header(s, node, &notice)? {
                 Some(header) => found.push(header),
                 None => return refused("a purge header that its order names is not there"),
             }
@@ -247,7 +263,8 @@ impl Changes {
     }
 }
 
-/// A stub for a row that has none yet goes into `changes`. A row that has one keeps it.
+/// A stub for a row that has none yet goes into `changes`. A row that has one keeps it, and no stub is ever deleted. Whoever calls this
+/// drops the row next: a row that is not held gets none.
 fn stub_for(
     store: &CegStore,
     changes: &mut Changes,
@@ -293,16 +310,14 @@ fn dropped(store: &CegStore, row: &RowId) -> Answer<()> {
 /// a fold record without its row stays for ever. So the row is noted first, with the numbers of the voices that are to
 /// go. The note is no order that lasts: if the row has other voices now, or waits no more, it is an old one, left by a
 /// read that failed and did not stop the store, and only the note goes.
-pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
-    if !store.absence().sure() && lost_after(store)?.is_none() {
-        // Written once. A later open must not move it: the words that a withdrawal got since are not among the lost ones. Only
-        // one that cannot be read is written anew.
-        let newest = store.newest()?.map_or(0, |held| held.number);
-        store.change(&[Change {
-            space: PURGE_NOTICES,
-            key: LOST_AFTER,
-            value: Some(&newest.to_be_bytes()),
-        }])?;
+pub(super) fn at_open(store: &CegStore) -> Result<Words, StoreError> {
+    let words = Words {
+        noted: note_of_the_loss(store)?,
+        ..Words::default()
+    };
+    for (notice, note, finished) in made_again_before(store)? {
+        let since = note.since.unwrap_or(DateTime::UNIX_EPOCH);
+        store.absence().purge_made_again(notice, since, finished);
     }
     let finish = |key: &[u8]| -> Answer<()> {
         let mut note = Changes::default();
@@ -346,16 +361,60 @@ pub(super) fn at_open(store: &CegStore) -> Result<(), StoreError> {
     store
         .absence()
         .unfinished("drop_held_row, at the open", left, first);
-    Ok(())
+    Ok(words)
+}
+
+/// What is noted under [`LOST_AFTER`]: up to which statement a word about a withdrawal may be lost.
+#[derive(Clone, Copy)]
+struct LostAfter {
+    /// The number of the newest statement when the loss was found. A word about a later one is not among the lost.
+    newest: u64,
+    /// How many losses were counted by then. More than that: something was lost since, and it may be a word that was said since.
+    counted: u64,
 }
 
 /// What the fact under [`LOST_AFTER`] says, if it can be read.
-fn lost_after(store: &CegStore) -> Result<Option<u64>, StoreError> {
+fn lost_after(store: &CegStore) -> Result<Option<LostAfter>, StoreError> {
     let said = match store.fact(PURGE_NOTICES, LOST_AFTER) {
         Err(StoreError::Damaged { .. }) => None,
         other => other?,
     };
-    Ok(said.and_then(|b| b.try_into().ok()).map(u64::from_be_bytes))
+    let said: Option<[[u8; 8]; 2]> = said.and_then(|b| {
+        let (newest, counted) = b.split_first_chunk()?;
+        Some([*newest, counted.try_into().ok()?])
+    });
+    Ok(said
+        .map(|two| two.map(u64::from_be_bytes))
+        .map(|[newest, counted]| LostAfter { newest, counted }))
+}
+
+/// How many losses of facts there are now.
+fn counted(store: &CegStore) -> u64 {
+    store.absence().facts_counted() as u64
+}
+
+/// Up to where a word may be lost, as this open finds it. `None`: nothing is lost that has no name.
+///
+/// An open that finds nothing more keeps the note of the one before: the words that a withdrawal got since are not among the lost
+/// ones. A new one goes to the disk with the next change ([`super::noted::Noted::later`]), so that a node with a full disk starts
+/// all the same. If a crash takes it, the next open notes the loss again and has more withdrawals in it, which is the safe side.
+fn note_of_the_loss(store: &CegStore) -> Result<Option<LostAfter>, StoreError> {
+    let (absence, counted) = (store.absence(), counted(store));
+    if absence.sure() {
+        return Ok(None);
+    }
+    let noted = lost_after(store)?.filter(|n| n.counted >= counted);
+    // on a full disk the number misses a loss, and the open tells of it all the same
+    if noted.is_some() && !absence.may_have_lost_more() {
+        return Ok(noted);
+    }
+    let newest = store.newest()?.map_or(0, |held| held.number);
+    store.later(&[Change {
+        space: PURGE_NOTICES,
+        key: LOST_AFTER,
+        value: Some(&[newest.to_be_bytes(), counted.to_be_bytes()].concat()),
+    }])?;
+    Ok(Some(LostAfter { newest, counted }))
 }
 
 /// How the error begins with which `purge_execution` answers instead of a "none" that would cut a person's own copy for good.
@@ -369,9 +428,12 @@ pub const WORD_MAY_BE_LOST: &str =
 /// **Only the deletion waits.** To give the row to nobody deletes nothing, so that is done at once ([`Words::waits`]).
 #[derive(Default)]
 pub(super) struct Words {
-    /// What a lost word can have been about. Made at the first question, and it does not change: only withdrawals that were
-    /// held when the loss was first seen are in it.
+    /// The loss that the open found.
+    noted: Option<LostAfter>,
+    /// What a lost word can have been about by that: the withdrawals that were held then. Made at the first question.
     before_the_loss: OnceLock<Withdrawn>,
+    /// The damaged headers of members' removals were looked for since the open ([`CegBackend::purges_to_carry_out_again`]).
+    looked: std::sync::atomic::AtomicBool,
     /// The rows for which the rule asked since the open and heard that the word may be lost.
     asked: Mutex<BTreeSet<Id>>,
 }
@@ -485,15 +547,15 @@ impl Words {
         if s.store.absence().sure() {
             return Ok(None);
         }
-        if let Some(made) = self.before_the_loss.get() {
-            return look(made);
-        }
-        match lost_after(s.store)? {
-            Some(newest) => {
-                let made = withdrawn_up_to(s, newest)?;
-                look(self.before_the_loss.get_or_init(|| made))
-            }
-            // damaged since the open, and the next one writes it anew
+        match self.noted.filter(|n| n.counted >= counted(s.store)) {
+            Some(n) => match self.before_the_loss.get() {
+                Some(made) => look(made),
+                None => {
+                    let made = withdrawn_up_to(s, n.newest)?;
+                    look(self.before_the_loss.get_or_init(|| made))
+                }
+            },
+            // something was lost since the open, and it may be any word up to now. The next open notes it
             None => look(&withdrawn_up_to(s, u64::MAX)?),
         }
     }
@@ -586,8 +648,11 @@ fn cut_text(row: &RowId, withdrawal: &RowId) -> String {
 
 /// The header under this id cannot be read. A person's word and the cut of a withdrawal are made again: their id is the hash of
 /// a text that says all, and the withdrawal it names is held. Only when it was written is not known any more, and by which key.
-/// `None`: it is the header of a notice, or its withdrawal is not held.
-fn made_again(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
+/// `None`: the withdrawal or the notice is not held, or this node's own key is not known here.
+fn made_again(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<PurgeExecution>> {
+    if let Some(header) = of_a_notice(s, node, id)? {
+        return Ok(Some(header));
+    }
     let mut withdrawn = withdrawn_up_to(s, u64::MAX)?;
     let (text, basis, count) = if let Some(row) = withdrawn.words.remove(id) {
         let word = match *id == word_id(KEPT, &row) {
@@ -608,6 +673,7 @@ fn made_again(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
         let basis = crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
         (text, basis, count)
     };
+    let at = place_of(s.store, id)?.unwrap_or(DateTime::UNIX_EPOCH);
     Ok(Some(PurgeExecution {
         notice_id: hex::encode(id),
         selection_digest: crate::federation::steward_purge::selection_digest(&[] as &[&str]),
@@ -618,10 +684,185 @@ fn made_again(s: &Statements, id: &Id) -> Answer<Option<PurgeExecution>> {
         cosignatures_json: "[]".to_owned(),
         executed_by: String::new(),
         origin: crate::federation::steward_purge::origin::LOCAL.to_owned(),
-        executed_at: DateTime::UNIX_EPOCH,
-        admitted_at: DateTime::UNIX_EPOCH,
-        finalized_at: Some(DateTime::UNIX_EPOCH),
+        executed_at: at,
+        admitted_at: at,
+        finalized_at: Some(at),
     }))
+}
+
+/// The family of a report, as `src/ask/moderation.rs` has it.
+const REPORT_PREFIX: &str = "content_class:{class}";
+
+/// The header of a takedown, a steward's purge or a members' removal that cannot be read, made again from its notice, which is a
+/// held row (of a removal the report), as `execute` in `src/ask/takedown.rs` and `src/ask/steward.rs` and
+/// `members_action_tombstone` in `src/ask/moderation.rs` write it. **It says "not finished"**: whether the purge was carried
+/// out to its end is not known, and that it is owed is asked again by who carries it out.
+///
+/// `None`: no such notice is held here, or this node was not told its own key: whose copy may stay is asked with it.
+fn of_a_notice(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<PurgeExecution>> {
+    use crate::federation::edition2::typed::TAKEDOWN_PREFIX;
+    use crate::federation::steward_purge as sp;
+    use ciris_verify_core::namespace_match::family_id;
+    let mut voices = Vec::new();
+    for voice in s.store.voices(id)? {
+        if voice.erased {
+            continue;
+        }
+        let bytes = s.statement(&voice.statement)?;
+        voices.extend(bytes.and_then(|b| decode_statement(&b).ok()));
+    }
+    let Ok(row) = crate::present::PRow::from_voices(&voices, &vec![None; voices.len()]) else {
+        return Ok(None);
+    };
+    // a removal says nothing of a basis, and there is one: no other header has a report's id
+    let removal = row.family == family_id(REPORT_PREFIX);
+    let of_the_notice = |member| {
+        let is_one = row.family == family_id(TAKEDOWN_PREFIX);
+        row.payload.as_ref()?.get_text(member).filter(|_| is_one)
+    };
+    let basis = match removal {
+        true => Some(crate::ask::moderation::MEMBERS_ACTION_BASIS),
+        false => of_the_notice("legal_basis").and_then(|b| b.as_text()),
+    };
+    let (Some(basis), Some(node), Some(at)) = (basis, node, place_of(s.store, id)?) else {
+        return Ok(None);
+    };
+    let (mut count, mut marks) = (0, Vec::new());
+    for record in after_id(s.store, TOMBSTONES, id, usize::MAX)? {
+        // one that cannot be read counts, and its record is named nowhere else
+        let mark = match read::<Kept>(s.store, TOMBSTONES, &[*id, record].concat()) {
+            Err(Failed::Store(StoreError::Damaged { .. })) => None,
+            mark => mark?,
+        };
+        (count, marks) = (count + 1, marks.into_iter().chain(mark).collect());
+    }
+    marks.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
+    let steward = basis == sp::STEWARD_PURGE_BASIS;
+    // a steward's names its list itself, so a mark that cannot be read takes nothing from it
+    let digest = of_the_notice("content_sha256").and_then(|d| d.as_array()?.get(1)?.as_bytes());
+    let selection = match digest.filter(|_| steward) {
+        Some(digest) => hex::encode(digest),
+        None => {
+            let records: Vec<String> = marks.iter().map(|m| m.tombstone.record_id()).collect();
+            sp::selection_digest(&records)
+        }
+    };
+    let signers: Vec<&String> = row
+        .voices
+        .iter()
+        .map(|v| &v.key)
+        .filter(|_| steward)
+        .collect();
+    let mut statements = Vec::new();
+    for voice in &row.voices {
+        statements.extend(s.statement(&voice.statement_id)?);
+    }
+    Ok(Some(PurgeExecution {
+        notice_id: hex::encode(id),
+        selection_digest: selection,
+        claimant_key_id: if steward {
+            row.sub.clone()
+        } else {
+            row.signer.clone()
+        },
+        legal_basis: basis.to_owned(),
+        record_count: count,
+        notice_jcs: match removal {
+            true => String::new(),
+            false => sp::edition2_notice_envelope(&statements).to_string(),
+        },
+        cosignatures_json: String::from_utf8(written(&signers)?).unwrap_or_default(),
+        executed_by: node.to_owned(),
+        // which of the two is not known; a peer's notice is the common one. A removal is each node's own
+        origin: match removal {
+            true => sp::origin::LOCAL.to_owned(),
+            false => sp::origin::REPLICATED.to_owned(),
+        },
+        executed_at: at,
+        admitted_at: at,
+        finalized_at: None,
+    }))
+}
+
+/// This notice's header, made again if it cannot be read and can be ([`made_again`]).
+fn header(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<PurgeExecution>> {
+    match read(s.store, PURGE_NOTICES, id) {
+        Err(Failed::Store(e @ StoreError::Damaged { .. })) => match made_again(s, node, id)? {
+            Some(header) => Ok(Some(header)),
+            None => Err(Failed::Store(e)),
+        },
+        header => header,
+    }
+}
+
+/// [`header`], and one of a notice that was made again is written, with the note that it was: else a finalize could not close it.
+///
+/// **Call it with the backend's lock held.**
+fn header_to_stay(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<PurgeExecution>> {
+    let there = header(s, node, id)?;
+    let (Some(header), true) = (&there, is_damaged(s.store, id)?) else {
+        return Ok(there);
+    };
+    if header.finalized_at.is_none() {
+        let mut changes = Changes::default();
+        changes.put(PURGE_NOTICES, &[id], written(header)?);
+        let note = [AGAIN, id].concat();
+        // one that is there has the rows of the time before
+        let since = match again(s.store, id)?.and_then(|note| note.since) {
+            Some(since) => since,
+            None => {
+                let (since, rows) = (crate::host::clock::now(), BTreeSet::new());
+                let new = Again {
+                    since: Some(since),
+                    rows,
+                };
+                changes.put(PURGE_NOTICES, &[&note], written(&new)?);
+                since
+            }
+        };
+        changes.done(s.store)?;
+        s.store.absence().purge_made_again(*id, since, false);
+    }
+    Ok(there)
+}
+
+fn is_damaged(store: &CegStore, id: &Id) -> Answer<bool> {
+    match store.fact(PURGE_NOTICES, id) {
+        Err(StoreError::Damaged { .. }) => Ok(true),
+        there => Ok(there.map(|_| false)?),
+    }
+}
+
+/// The purges that are noted as made again: what is noted, and whether each is carried out to its end since. One whose header is damaged
+/// once more is not: asking for it makes it again.
+fn made_again_before(store: &CegStore) -> Result<Vec<(Id, Again, bool)>, StoreError> {
+    let read = |key: &[u8]| match store.fact(PURGE_NOTICES, key) {
+        Err(StoreError::Damaged { .. }) => Ok(None),
+        there => there,
+    };
+    let mut all = Vec::new();
+    for key in store.facts(PURGE_NOTICES, AGAIN, usize::MAX)? {
+        let Some(notice) = key.strip_prefix(AGAIN) else {
+            break;
+        };
+        let Ok(notice) = Id::try_from(notice) else {
+            continue;
+        };
+        let note = read(&key)?.and_then(|b| serde_json::from_slice(&b).ok());
+        let header = read(&notice)?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok());
+        let finished = header.is_some_and(|h| h.finalized_at.is_some());
+        all.push((notice, note.unwrap_or_default(), finished));
+    }
+    Ok(all)
+}
+
+/// What is noted of a purge that is carried out once more. A note that cannot be read is there, and its rows are not known.
+fn again(store: &CegStore, id: &Id) -> Answer<Option<Again>> {
+    let key = [AGAIN, id].concat();
+    match read(store, PURGE_NOTICES, &key) {
+        Err(Failed::Store(StoreError::Damaged { .. })) => Ok(Some(Again::default())),
+        note => note,
+    }
 }
 
 /// A row that its author withdrew and that is not cut here, for the person's word to keep their own copy may be lost
@@ -776,6 +1017,12 @@ pub enum PurgeTrouble {
     },
     /// Its header is held and cannot be read. What it says is not known.
     HeaderDamaged,
+    /// Its header could not be read. It is made again from the notice, and since nobody knew whether the purge was carried out
+    /// to its end, it is carried out once more. Where it had been, that deletes only what came back meanwhile.
+    CarriedOutAgain {
+        /// It is done. `false`: its window is not over, or it waits for something.
+        finished: bool,
+    },
     /// The notice is held as a statement and has no header here. Either it was never carried out here (it may not be in
     /// force), or the header is lost.
     NoHeader,
@@ -786,8 +1033,8 @@ pub enum PurgeTrouble {
 pub enum PurgeRemedy {
     /// `Engine::takedown_sweep` carries out what is in force, and passes over what is not.
     RunTheTakedownSweep,
-    /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge or from another
-    /// node. The notice has the list's hash as its `content_sha256`, which proves it.
+    /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge. The notice has the
+    /// list's hash as its `content_sha256`, which proves it.
     GetTheListAgain,
     /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done. A person's
     /// word about their own copy whose header cannot be read is told so too: its key says it.
@@ -795,6 +1042,8 @@ pub enum PurgeRemedy {
     /// The host asks for the members' removal of the report again (`members_action_tombstone`), and what it names is
     /// withheld again. If the purge was closed already, text that came back stays in a file: its header says "done".
     AskForTheRemovalAgain,
+    /// Nothing need be. If the act ends later, a row in [`PurgeToLookAt::deleted_again`] is not here: ask a peer for it.
+    AskAPeerForTheRows,
     /// No door does it today.
     NoDoorToday,
 }
@@ -810,11 +1059,17 @@ pub struct PurgeToLookAt {
     pub trouble: PurgeTrouble,
     /// What can be done.
     pub remedy: PurgeRemedy,
+    /// The rows that went when the purge was carried out once more ([`PurgeTrouble::CarriedOutAgain`]), by their ids. Of a row
+    /// that stays while its bytes go, nothing is here: the purge's tombstones name them.
+    pub deleted_again: Vec<[u8; 32]>,
 }
 
 /// The headers that do not fit their tombstones, and the notices that have a header. The tombstones are counted by their
 /// keys, so a damaged one counts as there.
-fn headers_in_trouble(s: &Statements) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
+fn headers_in_trouble(
+    s: &Statements,
+    node: Option<&str>,
+) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
     use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
     let store = s.store;
     let (mut found, mut have) = (Vec::new(), HashSet::new());
@@ -829,14 +1084,16 @@ fn headers_in_trouble(s: &Statements) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>
             legal_basis,
             trouble,
             remedy,
+            deleted_again: Vec::new(),
         };
         let header = match store.fact(PURGE_NOTICES, &key) {
             Err(StoreError::Damaged { .. }) => None,
             other => other?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok()),
         };
         let Some(header) = header else {
-            let again = made_again(s, &notice)?;
-            let remedy = match again {
+            let again = made_again(s, node, &notice)?;
+            let remedy = match &again {
+                Some(h) if h.finalized_at.is_none() => PurgeRemedy::RunTheTakedownSweep,
                 Some(_) => PurgeRemedy::TheWithdrawalHolds,
                 None => PurgeRemedy::NoDoorToday,
             };
@@ -844,6 +1101,19 @@ fn headers_in_trouble(s: &Statements) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>
             found.push(look(basis, PurgeTrouble::HeaderDamaged, remedy));
             continue;
         };
+        if let Some(note) = again(store, &notice)? {
+            let finished = header.finalized_at.is_some();
+            let remedy = match finished {
+                true => PurgeRemedy::AskAPeerForTheRows,
+                false => PurgeRemedy::RunTheTakedownSweep,
+            };
+            let trouble = PurgeTrouble::CarriedOutAgain { finished };
+            found.push(PurgeToLookAt {
+                deleted_again: note.rows.iter().filter_map(|row| id_of(row)).collect(),
+                ..look(Some(header.legal_basis), trouble, remedy)
+            });
+            continue;
+        }
         let said = header.record_count;
         let held = after_id(store, TOMBSTONES, &notice, usize::MAX)?.len() as u64;
         if held < said {
@@ -895,6 +1165,70 @@ impl CegBackend {
         .await
     }
 
+    /// The host has looked at a purge that was carried out once more, so nothing names it any more. `false`: it is none, or it is not
+    /// carried out to its end yet, and stays.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn purge_was_looked_at(&self, notice: &Id) -> Result<bool, crate::federation::Error> {
+        let notice = *notice;
+        self.statements("purge_was_looked_at", move |s| {
+            let _lock = s.lock();
+            let finished = made_again_before(s.store)?
+                .into_iter()
+                .any(|p| p.0 == notice && p.2);
+            if finished {
+                let mut changes = Changes::default();
+                changes.delete(PURGE_NOTICES, &[AGAIN, &notice].concat());
+                changes.done(s.store)?;
+                s.store.absence().purge_is_looked_at(&notice);
+            }
+            Ok(finished)
+        })
+        .await
+    }
+
+    /// The purges whose header was made again and that are not carried out to their end since. The takedown sweep does it.
+    ///
+    /// The first call of an open also looks for the damaged headers of members' removals, for nobody may have asked for them yet:
+    /// the sweep reads those of takedowns and stewards' purges, and none of these. They are found by their reports. After that
+    /// each is made again by the read that meets it.
+    pub(crate) async fn purges_to_carry_out_again(
+        &self,
+    ) -> Result<Vec<RowId>, crate::federation::Error> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
+        let reports = match open.words.looked.load(Relaxed) {
+            true => Vec::new(),
+            false => {
+                let reports = ciris_verify_core::namespace_match::family_id(REPORT_PREFIX);
+                self.edition2_rows_of_family(&reports).await?
+            }
+        };
+        self.statements("purges_to_carry_out_again", move |s| {
+            // once done it stays done: a later call has no reports
+            let mut all_kept = true;
+            for report in reports {
+                // one that has no header is told by the index alone
+                if has(s.store, PURGE_NOTICES, &report.0)? && is_damaged(s.store, &report.0)? {
+                    let _lock = s.lock();
+                    match header_to_stay(&s, node.as_deref(), &report.0) {
+                        // nothing makes it again, and `purges_to_look_at` tells of it
+                        Err(Failed::Store(StoreError::Damaged { .. })) => {}
+                        // the next call looks again
+                        Err(Failed::Store(e)) if disk_takes_none(&e) => all_kept = false,
+                        done => _ = done?,
+                    }
+                }
+            }
+            open.words.looked.store(all_kept, Relaxed);
+            let made_again = made_again_before(s.store)?.into_iter();
+            let left: Vec<RowId> = made_again.filter(|p| !p.2).map(|p| RowId(p.0)).collect();
+            Ok(left)
+        })
+        .await
+    }
+
     /// Whether this row waits for the person's word ([`Self::words_to_ask`]) and so is given to nobody. For a door that hands
     /// out a row without asking who may have it.
     pub(crate) async fn is_withheld_for_a_word(
@@ -910,7 +1244,7 @@ impl CegBackend {
 
     /// **The purges a host should look at after records were lost**: those whose header does not fit their tombstones, and
     /// the held notices of a takedown or a steward's purge that have no header here. It reads every header, so ask it when
-    /// the store has news, not at each turn.
+    /// the store has news and once at each start, not at each turn.
     ///
     /// It cannot tell of the members' removal of a report whose header is lost, nor of a person's word about their own
     /// copy: no held statement says that there was one.
@@ -922,9 +1256,11 @@ impl CegBackend {
         use crate::federation::steward_purge::STEWARD_PURGE_BASIS;
         // a takedown's and a steward's purge's alike
         let notices = ciris_verify_core::namespace_match::family_id(TAKEDOWN_PREFIX);
-        let (mut found, have) = self
-            .statements("purges_to_look_at", |s| headers_in_trouble(&s))
-            .await?;
+        let (mut found, have) = {
+            let node = self.node_key_id();
+            let look = move |s: Statements<'_>| headers_in_trouble(&s, node.as_deref());
+            self.statements("purges_to_look_at", look).await?
+        };
         for row in self.edition2_rows_of_family(&notices).await? {
             if have.contains(&row.0) {
                 continue;
@@ -945,6 +1281,7 @@ impl CegBackend {
                 legal_basis,
                 trouble: PurgeTrouble::NoHeader,
                 remedy,
+                deleted_again: Vec::new(),
             });
         }
         Ok(found)
@@ -1079,6 +1416,7 @@ impl CegBackend {
         let row = RowId(*row_id);
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
         let stub = stub.map(|stub| (notice_id.to_owned(), stub.to_owned()));
+        let notice = id_of(notice_id);
         let absence = self.absence();
         self.statements("purge_drop_tombstoned_row", move |s| {
             let mut lock = s.lock();
@@ -1089,9 +1427,18 @@ impl CegBackend {
                 return Ok(0);
             }
             let mut changes = Changes::default();
-            if let Some((notice, stub)) = stub {
-                // also for a row that is not held, as SQLite does
+            // Only of a row that goes. For one that is not held no generation moves, so a reading that is kept and left this row out
+            // would not hear that there is a stub now.
+            let goes = s.store.voices(&row.0)?.iter().any(|v| !v.erased);
+            if let Some((notice, stub)) = stub.filter(|_| goes) {
                 stub_for(s.store, &mut changes, &row, notice, stub)?;
+            }
+            // noted before the text goes: after a cut the same call does the rest
+            if let Some(notice) = notice.filter(|_| goes) {
+                if let Some(mut note) = again(s.store, &notice)? {
+                    note.rows.insert(row.hex());
+                    changes.put(PURGE_NOTICES, &[AGAIN, &notice], written(&note)?);
+                }
             }
             changes.done(s.store)?;
             #[cfg(feature = "ceg-under-test")]
@@ -1128,14 +1475,20 @@ impl CegBackend {
             return Ok(None);
         };
         let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
+        let node = self.node_key_id();
         self.statements("purge_execution", move |s| {
             let header = match read(s.store, PURGE_NOTICES, &id) {
-                // A word and a cut are all in their key: that one cannot be read takes nothing from it.
-                Err(Failed::Store(e @ StoreError::Damaged { .. })) => match made_again(&s, &id)? {
-                    Some(header) => Some(header),
-                    None => return Err(Failed::Store(e)),
-                },
-                other => other?,
+                Err(Failed::Store(StoreError::Damaged { .. })) => {
+                    let _lock = s.lock();
+                    match header_to_stay(&s, node.as_deref(), &id) {
+                        // made again, and not kept: the next one who asks tries once more
+                        Err(Failed::Store(e)) if disk_takes_none(&e) => {
+                            header(&s, node.as_deref(), &id)?
+                        }
+                        header => header?,
+                    }
+                }
+                header => header?,
             };
             if header.is_none() && !s.store.absence().sure() {
                 if open.words.asked_for(&s, &keys, &id)? {
@@ -1158,14 +1511,15 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(Vec::new());
         };
-        let absence = self.absence();
-        self.store("purge_tombstones_of", move |store| {
+        let (absence, node) = (self.absence(), self.node_key_id());
+        self.statements("purge_tombstones_of", move |s| {
+            let store = s.store;
             let mut all = Vec::new();
             for record in after_id(store, TOMBSTONES, &id, usize::MAX)? {
                 all.extend(read::<Kept>(store, TOMBSTONES, &[id, record].concat())?);
             }
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
-            let header = read::<PurgeExecution>(store, PURGE_NOTICES, &id)?;
+            let header = header(&s, node.as_deref(), &id)?;
             if header.is_none_or(|h| h.record_count != all.len() as u64) {
                 absence.may_lack("purge_tombstones_of");
             }
@@ -1238,11 +1592,11 @@ impl CegBackend {
         limit: u32,
     ) -> Result<Vec<crate::federation::steward_purge::PurgeExecution>, crate::federation::Error>
     {
-        let absence = self.absence();
-        self.store("list_purge_executions_since", move |store| {
+        let (absence, node) = (self.absence(), self.node_key_id());
+        self.statements("list_purge_executions_since", move |s| {
             // a peer that is given a page with a gap goes on behind it, and never hears of the one that is missing
             absence.may_lack("list_purge_executions_since");
-            headers_since(store, since.as_ref(), limit as usize)
+            headers_since(&s, node.as_deref(), since.as_ref(), limit as usize)
         })
         .await
     }
@@ -1286,9 +1640,10 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(false);
         };
+        let node = self.node_key_id();
         self.statements("purge_mark_finalized", move |s| {
             let _lock = s.lock();
-            let Some(header) = read::<PurgeExecution>(s.store, PURGE_NOTICES, &id)? else {
+            let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {
                 return Ok(false);
             };
             if header.finalized_at.is_some() {
@@ -1301,6 +1656,7 @@ impl CegBackend {
             let mut changes = Changes::default();
             changes.put(PURGE_NOTICES, &[&id], written(&closed)?);
             changes.done(s.store)?;
+            s.store.absence().purge_is_finished(&id);
             Ok(true)
         })
         .await

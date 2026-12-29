@@ -2,6 +2,7 @@
 //! then ([`super::lost`]). So no part has to say so, and none can forget it.
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 
 use ceg_store::index::RedbIndex;
@@ -22,6 +23,9 @@ pub(crate) struct Noted {
     absence: Absence,
     quiet: Quiet,
     later: Later,
+    /// How many erasures and changes of facts there were since the open, for who looks whether anything is to be tidied.
+    erasures: AtomicU64,
+    changes: AtomicU64,
 }
 
 impl Noted {
@@ -41,6 +45,8 @@ impl Noted {
             absence,
             quiet,
             later: Later::default(),
+            erasures: AtomicU64::default(),
+            changes: AtomicU64::default(),
         };
         Ok((this, found))
     }
@@ -48,6 +54,24 @@ impl Noted {
     /// What is lost or damaged in it.
     pub(super) fn absence(&self) -> &Absence {
         &self.absence
+    }
+
+    pub(super) fn erasures(&self) -> u64 {
+        self.erasures.load(SeqCst)
+    }
+
+    pub(super) fn changes(&self) -> u64 {
+        self.changes.load(SeqCst)
+    }
+
+    /// If a write failed and the store has stopped by it, that is told with the store's own word for it.
+    fn heard<T>(&self, done: Result<T>) -> Result<T> {
+        if let Err(e) = &done {
+            if self.store.is_stopped() && !matches!(e, Error::Stopped) {
+                self.absence.stopped(Some(e));
+            }
+        }
+        done
     }
 
     /// Its flush when it is left alone.
@@ -63,7 +87,7 @@ impl Noted {
     pub(crate) fn later(&self, changes: &[Change]) -> Result<()> {
         let done = self.later.add(&self.store, changes);
         self.quiet.wrote();
-        done
+        self.heard(done)
     }
 
     /// The keys of this space that wait, and whether each is to be there. **Ask this first and [`Self::facts`] after it**: one that is
@@ -74,23 +98,24 @@ impl Noted {
 
     /// The store's own, behind what waits: how far its logs go is noted, and the index is left alone.
     pub(crate) fn note_the_end(&self) -> Result<()> {
-        let written = self.later.write(&self.store);
-        self.store.note_the_end()?;
+        let written = self.heard(self.later.write(&self.store));
+        self.heard(self.store.note_the_end())?;
         written
     }
 
     /// The store's own, behind what waits.
     pub(crate) fn flush(&self) -> Result<()> {
-        let written = self.later.write(&self.store);
-        self.store.flush()?;
+        let written = self.heard(self.later.write(&self.store));
+        self.heard(self.store.flush())?;
         written
     }
 
     /// The store's own. What it writes or deletes is not named as damaged any more.
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
+        self.changes.fetch_add(1, SeqCst);
         let done = self.later.with(&self.store, changes);
         self.quiet.wrote();
-        done?;
+        self.heard(done)?;
         self.absence.written(changes);
         Ok(())
     }
@@ -112,19 +137,35 @@ macro_rules! writes {
             pub(crate) fn $name(&self, $($arg: $of),*) -> Result<$gives> {
                 let done = self.store.$name($($arg),*);
                 self.quiet.wrote();
-                done
+                self.heard(done)
             }
         )*}
     };
 }
 writes! {
     put(puts: &[Put]) -> Vec<Kept>;
-    erase(row: &Id) -> usize;
-    erase_voice(statement: &Id) -> bool;
     set_proof(number: Number, rules: u64, proof: &[u8]) -> ();
     set_proofs(proofs: &[(Number, u64, &[u8])]) -> ();
     put_piece(hash: &Id, len: u64, from: &mut dyn std::io::Read) -> bool;
     remove_piece(hash: &Id) -> bool;
+}
+
+impl Noted {
+    /// The store's own.
+    pub(crate) fn erase(&self, row: &Id) -> Result<usize> {
+        self.erasures.fetch_add(1, SeqCst);
+        let done = self.store.erase(row);
+        self.quiet.wrote();
+        self.heard(done)
+    }
+
+    /// The store's own.
+    pub(crate) fn erase_voice(&self, statement: &Id) -> Result<bool> {
+        self.erasures.fetch_add(1, SeqCst);
+        let done = self.store.erase_voice(statement);
+        self.quiet.wrote();
+        self.heard(done)
+    }
 }
 
 /// All the rest, which reads.

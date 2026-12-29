@@ -13,7 +13,8 @@
 //! - **The generation**: a random token that is new at each change of a held statement (a new one, a merge of
 //!   receipts, an erasure) and at nothing else, a count of these changes, and the last 4,096 changed rows. It is in
 //!   memory and begins anew at each open. It moves **after** the store's commit: a reader may hold rows newer than
-//!   its token, never older ones.
+//!   its token, never older ones. **A change that the store refused moves nothing** ([`WillMove::refused`]): a kept reading takes a changed
+//!   row that is not held for one that went, and a node on a full disk would work out all its rooms again at each refused message.
 //! - **The merged receipts.** Receipts are outside what a statement signs, and a later copy can bring new ones. SQLite
 //!   rewrites the held bytes then and moves the statement to the end of the feed. The log is not rewritten here: the
 //!   receipts and the new time are a fact, and are put into the bytes when these are read.
@@ -41,6 +42,8 @@ pub(super) struct HeldState {
     last: Mutex<Last>,
     moves: Mutex<Moves>,
     merged: RwLock<Merged>,
+    /// The numbers of the rules under which there are proofs, or were: one, or two after they changed.
+    proof_rules: Mutex<BTreeSet<u64>>,
     pub(super) subjects: Mutex<super::rows::Subjects>,
     #[cfg(test)]
     panics: Mutex<Option<Step>>,
@@ -123,6 +126,7 @@ impl HeldState {
             last: Mutex::new(Last(last)),
             moves: Mutex::new(Moves { now, changes }),
             merged: RwLock::new(merged),
+            proof_rules: Mutex::new(rules_of_proofs(store)?),
             subjects: Mutex::default(),
             #[cfg(test)]
             panics: Mutex::default(),
@@ -151,6 +155,12 @@ impl HeldState {
     /// or is erased, is not counted any more.
     pub(super) fn without_merged_receipts(&self) -> usize {
         self.merged().hurt.len()
+    }
+
+    fn proof_rules(&self) -> MutexGuard<'_, BTreeSet<u64>> {
+        self.proof_rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn merged(&self) -> RwLockReadGuard<'_, Merged> {
@@ -247,12 +257,20 @@ impl<'a> Statements<'a> {
         let (mut changed, mut said) = (vec![], vec![]);
         for n in new {
             let known = served.contains_key(&n.statement);
-            let held = match self.store.held(&n.statement)?.filter(|h| !h.erased) {
+            let place = self.store.held(&n.statement)?;
+            let was_erased = place.is_some_and(|h| h.erased);
+            let held = match place.filter(|h| !h.erased) {
                 // one that is damaged is put again, and takes a time
                 Some(_) if !known => self.statement(&n.statement)?,
                 None if !known => {
-                    // receipts of a time before an erasure are not of the statement that comes now
+                    // receipts and proofs of a time before an erasure are not of the statement that comes now
                     self.forget_receipts(&[n.statement])?;
+                    if was_erased {
+                        let old = self.proofs_of(&[n.statement])?;
+                        if !old.is_empty() {
+                            self.store.change(&deletes(&old))?;
+                        }
+                    }
                     None
                 }
                 _ => served.remove(&n.statement),
@@ -263,7 +281,7 @@ impl<'a> Statements<'a> {
                     Some(merged) => {
                         let all = receipts::receipts_of(&merged);
                         merges.insert(n.statement, (lock.next(), all));
-                        changed.push(RowId(n.row));
+                        changed.push((RowId(n.row), Some(n.statement)));
                         merged
                     }
                     None => held,
@@ -271,14 +289,14 @@ impl<'a> Statements<'a> {
             } else {
                 let bytes = receipts::held_bytes(n.bytes);
                 puts.push((n, lock.next(), bytes.clone()));
-                changed.push(RowId(n.row));
+                changed.push((RowId(n.row), None));
                 bytes
             };
             served.insert(n.statement, now);
         }
 
         // after an error or a panic a commit may be there
-        let _moves = self.will_move(changed);
+        let mut moves = self.will_move(changed.iter().map(|(row, _)| *row));
         let puts: Vec<Put> = puts
             .iter()
             .map(|(n, time, bytes)| Put {
@@ -289,7 +307,19 @@ impl<'a> Statements<'a> {
             })
             .collect();
         if !puts.is_empty() {
-            self.store.put(&puts)?;
+            if let Err(e) = self.store.put(&puts) {
+                moves.refused(&e, || {
+                    let mut there = vec![];
+                    for p in &puts {
+                        let held = self.store.held(&p.statement)?;
+                        if held.is_some_and(|h| !h.erased) {
+                            there.push(RowId(p.row));
+                        }
+                    }
+                    Ok(there)
+                });
+                return Err(e);
+            }
             self.may_panic(Step::Put);
         }
         let values: Vec<(Id, Vec<u8>)> = merges
@@ -305,7 +335,25 @@ impl<'a> Statements<'a> {
             })
             .collect();
         if !changes.is_empty() {
-            self.store.change(&changes)?;
+            if let Err(e) = self.store.change(&changes) {
+                moves.refused(&e, || {
+                    let mut there = vec![];
+                    for (row, merge) in &changed {
+                        let done = match merge {
+                            None => true,
+                            Some(id) => {
+                                let new = values.iter().find(|(of, _)| of == id);
+                                value(self.store, id)?.as_ref() == new.map(|(_, value)| value)
+                            }
+                        };
+                        if done {
+                            there.push(*row);
+                        }
+                    }
+                    Ok(there)
+                });
+                return Err(e);
+            }
             self.may_panic(Step::Merge);
             let mut state = self
                 .state
@@ -326,12 +374,24 @@ impl<'a> Statements<'a> {
     pub(super) fn erase(&self, _lock: &mut Lock, row: &RowId) -> Result<usize, StoreError> {
         let voices = self.store.voices(&row.0)?;
         let left = voices.iter().filter(|v| !v.erased).count();
-        let moves = self.will_move(std::iter::repeat_n(*row, left));
-        let erased = self.store.erase(&row.0)?;
+        let mut moves = self.will_move(std::iter::repeat_n(*row, left));
+        let erased = match self.store.erase(&row.0) {
+            Ok(erased) => erased,
+            Err(e) => {
+                moves.refused(&e, || {
+                    let voices = self.store.voices(&row.0)?;
+                    let still = voices.iter().filter(|v| !v.erased).count();
+                    Ok(vec![*row; left.saturating_sub(still)])
+                });
+                return Err(e);
+            }
+        };
         self.may_panic(Step::Erase);
         drop(moves);
         let ids: BTreeSet<Id> = voices.iter().map(|v| v.statement).collect();
-        self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?;
+        let ids: Vec<Id> = ids.into_iter().collect();
+        self.forget_receipts(&ids)?;
+        self.store.later(&deletes(&self.proofs_of(&ids)?))?;
         Ok(erased)
     }
 
@@ -350,14 +410,112 @@ impl<'a> Statements<'a> {
         };
         // after an error a copy may be erased
         let mut moves = self.will_move([RowId(held.row)]);
-        let erased = self.store.erase_voice(statement)?;
+        let erased = match self.store.erase_voice(statement) {
+            Ok(erased) => erased,
+            Err(e) => {
+                moves.refused(&e, || {
+                    let now = self.store.held(statement)?;
+                    let still = now.is_some_and(|h| h.number == held.number && !h.erased);
+                    Ok(if still { vec![] } else { vec![RowId(held.row)] })
+                });
+                return Err(e);
+            }
+        };
         self.may_panic(Step::EraseVoice);
         if !erased {
             moves.rows.clear();
         }
         drop(moves);
         self.forget_receipts(&[*statement])?;
+        self.store
+            .later(&deletes(&self.proofs_of(&[*statement])?))?;
         Ok(erased)
+    }
+
+    /// Remember that these statements were proven under these rules. Those that are not held are passed over, as SQLite does.
+    ///
+    /// **A proof is a fact and no cache.** It rests on what was held when it was made, and made anew it can come out
+    /// otherwise (`tests/ceg_proofs.rs`). It waits for the next commit of facts, for a reader must not wait for the disk;
+    /// what a kill of the process takes with it is proven anew.
+    ///
+    /// It takes no lock. If a statement is erased meanwhile, its proof is left behind; it is of no statement, and goes when
+    /// this one comes again ([`Self::put`]).
+    pub(super) fn note_proofs(&self, statements: &[Id], rules: u64) -> Result<(), StoreError> {
+        let mut held = vec![];
+        for id in statements {
+            if self.store.held(id)?.is_some_and(|h| !h.erased) {
+                held.push(*id);
+            }
+        }
+        self.state.proof_rules().insert(rules);
+        // a statement has one proof, under the last rules
+        let there: BTreeSet<Vec<u8>> = self.proofs_of(&held)?.into_iter().collect();
+        let mut new: Vec<Vec<u8>> = held.iter().map(|id| proof_key(rules, id)).collect();
+        new.retain(|key| !there.contains(key));
+        let mut old: Vec<Vec<u8>> = there.into_iter().collect();
+        old.retain(|key| !key.starts_with(&rules.to_be_bytes()));
+        let mut changes = deletes(&old);
+        changes.extend(new.iter().map(|key| Change {
+            space: spaces::VOICE_PROOF,
+            key,
+            value: Some(&[]),
+        }));
+        self.store.later(&changes)
+    }
+
+    /// The statements proven under these rules, in order of their ids.
+    pub(super) fn proven_under(&self, rules: u64) -> Result<Vec<Id>, StoreError> {
+        let of_these = rules.to_be_bytes();
+        // first what waits: what is written between the two is then in the store
+        let waiting = self.store.waiting(spaces::VOICE_PROOF);
+        let mut keys: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let mut from = of_these.to_vec();
+        loop {
+            let page = self.store.facts(spaces::VOICE_PROOF, &from, CHANGES)?;
+            let last = page.last().cloned();
+            let all = page.len();
+            keys.extend(page.into_iter().take_while(|k| k.starts_with(&of_these)));
+            match last {
+                Some(last) if all == CHANGES && last.starts_with(&of_these) => {
+                    from = [&last[..], &[0]].concat();
+                }
+                _ => break,
+            }
+        }
+        for (key, put) in waiting {
+            if !put {
+                keys.remove(&key);
+            } else if key.starts_with(&of_these) {
+                keys.insert(key);
+            }
+        }
+        let ids = keys.iter().filter_map(|k| Id::try_from(&k[8..]).ok());
+        Ok(ids.collect())
+    }
+
+    /// The keys of all proofs of these statements that are there, kept or waiting, under whatever rules.
+    fn proofs_of(&self, statements: &[Id]) -> Result<Vec<Vec<u8>>, StoreError> {
+        // asked first, and the store after it: what is written in between is in both
+        let waiting: HashMap<Vec<u8>, bool> = self
+            .store
+            .waiting(spaces::VOICE_PROOF)
+            .into_iter()
+            .collect();
+        let rules: Vec<u64> = self.state.proof_rules().iter().copied().collect();
+        let mut keys = vec![];
+        for id in statements {
+            for one in &rules {
+                let key = proof_key(*one, id);
+                let there = match waiting.get(&key) {
+                    Some(put) => *put,
+                    None => has_proof(self.store, &key)?,
+                };
+                if there {
+                    keys.push(key);
+                }
+            }
+        }
+        Ok(keys)
     }
 
     fn forget_receipts(&self, statements: &[Id]) -> Result<(), StoreError> {
@@ -526,6 +684,25 @@ struct WillMove<'a> {
     rows: Vec<RowId>,
 }
 
+impl WillMove<'_> {
+    /// The store gave this error. If it is one that is given before anything is written, only those rows are said to have changed that did:
+    /// `changed` looks for them. After any other, or if that cannot be seen, a commit may be there, and all are said.
+    fn refused(
+        &mut self,
+        why: &StoreError,
+        changed: impl FnOnce() -> Result<Vec<RowId>, StoreError>,
+    ) {
+        if matches!(
+            why,
+            StoreError::Full | StoreError::Stopped | StoreError::Invalid(_)
+        ) {
+            if let Ok(rows) = changed() {
+                self.rows = rows;
+            }
+        }
+    }
+}
+
 impl Drop for WillMove<'_> {
     fn drop(&mut self) {
         self.statements.moved(self.rows.drain(..));
@@ -556,6 +733,42 @@ impl Lock<'_> {
         self.0 .0 = Some(next);
         next
     }
+}
+
+/// Under which rules there are proofs: one step for each number.
+fn rules_of_proofs(store: &CegStore) -> Result<BTreeSet<u64>, StoreError> {
+    let (mut rules, mut from) = (BTreeSet::new(), Some(0u64));
+    while let Some(least) = from {
+        let key = store
+            .facts(spaces::VOICE_PROOF, &least.to_be_bytes(), 1)?
+            .pop();
+        let Some(one) = key.as_ref().and_then(|k| k.first_chunk::<8>()) else {
+            break;
+        };
+        let one = u64::from_be_bytes(*one);
+        rules.insert(one);
+        from = one.checked_add(1);
+    }
+    Ok(rules)
+}
+
+fn has_proof(store: &CegStore, key: &Vec<u8>) -> Result<bool, StoreError> {
+    let next = store.facts(spaces::VOICE_PROOF, key, 1)?;
+    Ok(next.first() == Some(key))
+}
+
+fn proof_key(rules: u64, statement: &Id) -> Vec<u8> {
+    [&rules.to_be_bytes()[..], statement].concat()
+}
+
+/// These proofs go.
+fn deletes(proofs: &[Vec<u8>]) -> Vec<Change<'_>> {
+    let gone = proofs.iter().map(|key| Change {
+        space: spaces::VOICE_PROOF,
+        key,
+        value: None,
+    });
+    gone.collect()
 }
 
 fn delete(key: &[u8]) -> Change<'_> {

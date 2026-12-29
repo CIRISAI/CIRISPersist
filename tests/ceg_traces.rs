@@ -189,6 +189,28 @@ async fn the_ceg_store_takes_a_batch_without_its_rows_and_refuses_rows_alone() {
     assert_eq!(said.keeps, none);
 }
 
+/// The erasure of an agent's traces has no row to count here, so it says 0. **The bytes are gone all the same**; the signed statement stays, as on
+/// SQLite.
+#[tokio::test]
+async fn an_erasure_counts_no_rows_and_takes_the_bytes() {
+    let (engine, batch, row, digest) = node_and_batch("ceg::memory:").await;
+    let taken = engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
+    taken.await.expect("taken");
+    let BackendDispatch::Ceg(b) = engine.backend() else {
+        panic!("not the CEG store");
+    };
+    assert!(b.has_blob(&digest).await.unwrap());
+    // as `trace_of` states it
+    let erased = engine
+        .delete_traces_for_agent_id_hash("run-kind-agent")
+        .await
+        .unwrap();
+    assert_eq!((erased.trace_events, erased.trace_llm_calls), (0, 0));
+    assert!(!b.has_blob(&digest).await.unwrap(), "the bytes are gone");
+    let voices = engine.federation_directory().edition2_voices(&row).await;
+    assert_eq!(voices.unwrap().len(), 1, "the signed statement stays");
+}
+
 /// SQLite, with the writes of one table failing while the batch comes: a cut there. Under which rows the bytes came, after
 /// the same batch was sent again without a cut.
 #[cfg(not(feature = "ceg-under-test"))]

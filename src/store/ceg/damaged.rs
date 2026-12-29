@@ -35,6 +35,24 @@ const LETS_THROUGH: &[(&str, &str)] = &[
     ("consent:state:{stance}", "a consent ended, among others"),
 ];
 
+/// The halts in a latch of a release before 63.9.0: from 63.8.0 on each that there was, and before that the one that stood.
+#[derive(Default, serde::Deserialize)]
+struct LatchBefore {
+    halt: Option<HaltBefore>,
+    #[serde(default)]
+    halts: Vec<KeptBefore>,
+}
+
+#[derive(serde::Deserialize)]
+struct KeptBefore {
+    halt: HaltBefore,
+}
+
+#[derive(serde::Deserialize)]
+struct HaltBefore {
+    halt_row: Id,
+}
+
 /// A held statement that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DamagedStatement {
@@ -198,12 +216,18 @@ impl Statements<'_> {
     }
 
     /// The halts that the latch of this accord has a record of, whatever became of them. None where there is no latch, or one
-    /// that cannot be read.
+    /// that cannot be read. It may be of a release before 63.9.0: then it is written anew at the next question, and its halts are not new.
     pub(super) fn halts_of_the_latch(&self, accord: &str) -> Result<BTreeSet<Id>, StoreError> {
         let latch = super::rest::latch_of(self.store, accord)?;
-        let notes = latch.and_then(|json| serde_json::from_str::<HaltNotes>(&json).ok());
-        let latched = notes.into_iter().flat_map(|n| n.latched);
-        Ok(latched.map(|l| l.halt.0 .0).collect())
+        let Some(json) = latch else {
+            return Ok(BTreeSet::new());
+        };
+        if let Ok(notes) = serde_json::from_str::<HaltNotes>(&json) {
+            return Ok(notes.latched.into_iter().map(|l| l.halt.0 .0).collect());
+        }
+        let before = serde_json::from_str::<LatchBefore>(&json).unwrap_or_default();
+        let halts = before.halts.into_iter().map(|kept| kept.halt);
+        Ok(halts.chain(before.halt).map(|h| h.halt_row).collect())
     }
 
     /// Can a voice of this row be read?

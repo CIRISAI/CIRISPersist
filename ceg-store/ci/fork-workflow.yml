@@ -54,9 +54,11 @@ jobs:
           if [ -n "$left" ]; then echo "in neither half: $left"; exit 1; fi
       # every test file of the half runs, also after one has failed, and so do the steps after it:
       # one run shows all that fails on a system
+      # the library's own tests (the lock's among them) run in both halves: they take seconds, and a
+      # half that gets no runner then does not leave them untested on that system
       - name: test, half A
         if: ${{ !cancelled() && matrix.half == 'A' }}
-        run: cargo test --no-fail-fast --test 'proof_*' --test 'store_*' --test 'log_*' -- --show-output
+        run: cargo test --no-fail-fast --lib --test 'proof_*' --test 'store_*' --test 'log_*' -- --show-output
       - name: test, half B
         if: ${{ !cancelled() && matrix.half == 'B' }}
         run: cargo test --no-fail-fast --lib --bins --test 'index_*' --test 'sim_*' --test 'tool_*' --test 'check_*' -- --show-output

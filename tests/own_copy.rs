@@ -793,7 +793,7 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
         // the node goes down, and starts again
         sc.n = person(204, "sqlite::memory:").await;
         #[cfg(feature = "ceg-under-test")]
-        lose_facts(&_home.path().join("other.db.ceg"));
+        lose_facts(&_home.path().join("other.db.ceg"), &row);
         sc.n = person(204, &dsn).await;
         assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after a start");
         #[cfg(feature = "ceg-under-test")]
@@ -1043,6 +1043,69 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
         Answer::Delete => {
             assert_eq!(held(&sc).await, 0, "{at}");
             assert!(given(&sc, &row, &st).await.is_empty(), "{at}");
+        }
+    }
+}
+
+/// **The very open that finds the loss, before it has written anything of it**: asked through the engine's doors, a row whose word may
+/// be lost is given to nobody and is not cut, and the host is told. The same after a kill at that point, and through the sweep
+/// that the keys start.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_waits_already_in_the_open_that_finds_the_loss() {
+    for what in [Whole::Age, Whole::Place, Whole::File] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, st, w) = put_whole(&sc, what).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        assert!(to_ask(&sc.n.engine).await.is_empty(), "nothing is lost");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+
+        let killed = home.path().join("killed.db");
+        let after_a_kill = format!("sqlite:///{}", killed.display());
+        for (kill, dsn) in [(false, &dsn), (true, &after_a_kill)] {
+            let at = format!("{what:?}, after a kill: {kill}");
+            sc.n = person(204, dsn).await;
+            let e = &sc.n.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let noted = async || {
+                let note = b.for_tests().fact("PURGE_NOTICES", b"lost").await;
+                note.expect("read").is_some()
+            };
+            assert!(!noted().await, "{at}: nothing of the loss is on the disk");
+            let first = given(&sc, &row, &st).await;
+            assert!(first.is_empty(), "{at}: {first:?}");
+            assert_eq!(to_ask(e).await, [row], "{at}");
+            let dir = e.federation_directory();
+            let held = async || dir.edition2_voices(&row).await.expect("read").len();
+            assert_eq!(held().await, 1, "{at}");
+            let lost = e
+                .everything_lost()
+                .await
+                .expect("read")
+                .expect("the CEG store");
+            assert!(lost.records_lost && e.store_news().expect("news").records_lost);
+            assert!(!noted().await, "{at}: and still nothing is");
+            if !kill {
+                // the power goes here: the files as they are now, with the node still up
+                let to = killed.with_file_name("killed.db.ceg");
+                std::fs::create_dir(&to).expect("folder");
+                for file in std::fs::read_dir(&ceg).expect("the store") {
+                    let file = file.expect("entry").path();
+                    std::fs::copy(&file, to.join(file.file_name().unwrap())).expect("copy");
+                }
+            }
+            // the first sweep of this open asks for the word, and waits
+            let told = e.set_local_device_keys(keys_of(&sc, &[K::D])).await;
+            assert!(told.expect("the sweep").failed > 0, "{at}");
+            assert_eq!(held().await, 1, "{at}: not cut");
+            let swept = given(&sc, &row, &st).await;
+            assert!(swept.is_empty(), "{at}: {swept:?}");
         }
     }
 }
@@ -1467,13 +1530,16 @@ async fn a_cut_whose_header_cannot_be_read_comes_to_an_end() {
     }
 }
 
-/// Most of the log of facts is spoilt, and the index is gone.
+/// Most of the log of facts is spoilt, up to the last fact with this row in its key, and the index is gone.
 #[cfg(feature = "ceg-under-test")]
-fn lose_facts(folder: &std::path::Path) {
+fn lose_facts(folder: &std::path::Path, but: &RowId) {
     let file = folder.join("own-00000001");
     let mut bytes = std::fs::read(&file).expect("the facts");
     let used = bytes.iter().rposition(|b| *b != 0).expect("some");
-    bytes[used / 50..used * 98 / 100].fill(0);
+    let last = bytes.windows(32).rposition(|w| w == but.0);
+    // the head of its record goes before the key
+    let end = last.map_or(used * 98 / 100, |at| at - 100);
+    bytes[used / 50..end].fill(0);
     std::fs::write(&file, bytes).expect("write");
     std::fs::remove_file(folder.join("index")).expect("the index");
 }

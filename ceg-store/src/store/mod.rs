@@ -133,6 +133,10 @@ type LogFiles<F> = F;
 #[cfg(feature = "mistakes")]
 type LogFiles<F> = mistakes::MistakenFiles<F>;
 
+/// What only a store writes that was used: that something was lost, or that names of facts are on their way. A first open that
+/// was cut short leaves none of these. It may leave the index and the notes of how far the logs go, so those say nothing by being
+/// there, only by what is in them; so does the word of a close (`distrust`). An empty one says nothing either: a file that was deleted may come back so.
+pub(crate) const NOTES: &[&str] = &[lost::LOST, lost::INDEXED, lost::STATEMENTS, lost::MOVING];
 /// The index's file, as the design names it.
 const INDEX: &str = "index";
 /// Where the store ended when it was closed, on a disk that does not keep syncs.
@@ -237,6 +241,10 @@ pub struct Opening {
     /// **So a fact that was deleted can read "damaged"**, if the record that said so is destroyed and no index is left: nobody
     /// can know then what the last word was. Its value never comes back by this. A caller that erased it sees a name it
     /// had erased, with no bytes.
+    ///
+    /// The same with an older index of this store, from a backup ([`Broke::Older`]), if this log has lost facts: a fact that was
+    /// deleted since, whose deletion a tidying has given up, could read "damaged" though it was deleted. A name with no
+    /// bytes, never an old value. Read, not run.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -766,7 +774,8 @@ fn distrust<F: Files>(
 ) -> Result<Vec<Damage>> {
     let closed = take_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
-    if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced {
+    let nothing_to_ask = files.open(INDEX, false)?.is_none() && closed.is_none();
+    if nothing_to_ask || files.durability() == Durability::Synced {
         return Ok(vec![]);
     }
     let (mut same, mut mended) = (false, vec![]);

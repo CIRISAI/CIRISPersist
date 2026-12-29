@@ -47,6 +47,7 @@ pub mod for_tests;
 mod held;
 mod later;
 mod lost;
+mod not_kept;
 mod noted;
 mod rule;
 mod settings;
@@ -59,6 +60,7 @@ mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+mod upkeep;
 #[cfg(feature = "ceg-under-test")]
 pub mod watched;
 
@@ -99,7 +101,8 @@ use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
 pub use lost::{
     Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
-    HaltRecordNotRead, LogLost, Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
+    HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal,
+    StoppedForWrites, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -142,6 +145,10 @@ pub struct News {
     /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
     /// `made_again: None`: it is being made just now.
     pub index: Vec<IndexNews>,
+    /// Since when the index is broken, or is being made again. `None`: it is whole.
+    pub index_broken_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **The store takes no writes any more until the node is started anew**: since when, and why. Reads go on.
+    pub stopped_for_writes: Option<StoppedForWrites>,
     /// This open could not use the index that was there, and made it again from the log: why.
     pub index_broke_at_open: Option<Broke>,
     /// **The accords of which this node could not read what it had written down of their halts.** For each a halt stands that only the
@@ -180,6 +187,10 @@ pub struct News {
     pub unfinished: Vec<Unfinished>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
+    /// **Purges whose damaged record was made again, and that are carried out once more for it**, now or at an earlier open: how many, and since
+    /// when. Rows that had come back can go by it. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every open
+    /// until the host says that it has looked ([`crate::Engine::purge_was_looked_at`]).
+    pub purges_made_again: Option<PurgesMadeAgain>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
     pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
@@ -198,6 +209,7 @@ impl News {
             && self.halts_in_force_anew.is_empty()
             && self.logs_lost.is_empty()
             && self.index.is_empty()
+            && self.stopped_for_writes.is_none()
             && self.halt_records_damaged.is_empty()
             && self.halt_records_not_read.is_empty()
             && !self.records_lost
@@ -208,6 +220,7 @@ impl News {
             && self.new_keys.is_empty()
             && self.unfinished.is_empty()
             && self.waiting.is_empty()
+            && self.purges_made_again.is_none()
             && self.served_without_merged_receipts == 0
             && self
                 .bytes_without_record
@@ -250,6 +263,35 @@ fn index_cache() -> Option<usize> {
     None
 }
 
+/// **The disk takes no write**: it is full, or it failed, or the store has stopped for that. A read does not fail for it, whatever it wanted
+/// to note besides its answer (`design/ceg-store/STEP2.md`, "What a read writes").
+fn disk_takes_none(e: &ceg_store::Error) -> bool {
+    use ceg_store::Error::{Full, Io, Stopped};
+    matches!(e, Full | Io(_) | Stopped)
+}
+
+/// How the two logs are laid out. A test can say how large their segments are (`CIRIS_CEG_SEGMENTS`, "statements,facts", in bytes).
+fn log_settings() -> ceg_store::log::Settings {
+    let settings = ceg_store::log::Settings {
+        // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
+        begin_lost_anew: true,
+        ..Default::default()
+    };
+    #[cfg(any(test, feature = "ceg-under-test"))]
+    if let Ok(sizes) = std::env::var("CIRIS_CEG_SEGMENTS") {
+        let sizes: Vec<u32> = sizes
+            .split(',')
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+        return ceg_store::log::Settings {
+            statements: sizes[0],
+            facts: sizes[1],
+            ..settings
+        };
+    }
+    settings
+}
+
 /// An open store and what has to be let go after it, in this order.
 struct OpenStore {
     store: CegStore,
@@ -261,6 +303,8 @@ struct OpenStore {
     words: erase::Words,
     /// The bytes whose delete waits.
     waits: blobs::Waits,
+    /// How far the upkeep is.
+    upkeep: upkeep::Upkeep,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
@@ -288,11 +332,7 @@ impl OpenStore {
         let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
-            log: ceg_store::log::Settings {
-                // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
-                begin_lost_anew: true,
-                ..Default::default()
-            },
+            log: log_settings(),
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
@@ -304,7 +344,7 @@ impl OpenStore {
             store.absence().mended("the index");
         }
         blobs::at_open(&store, store.absence())?;
-        erase::at_open(&store)?;
+        let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
         let newest_at_open = store.newest()?.map_or(0, |held| held.number);
@@ -312,8 +352,9 @@ impl OpenStore {
             store,
             held,
             newest_at_open,
-            words: erase::Words::default(),
+            words,
             waits: blobs::Waits::default(),
+            upkeep: upkeep::Upkeep::default(),
             pieces,
             _lock: lock,
             folder: None,
@@ -326,9 +367,12 @@ impl OpenStore {
 }
 
 impl OpenStore {
-    /// If the index broke during a piece of work, the host hears of it before the answer goes out.
+    /// If the index broke during a piece of work, or the store stopped, the host hears of it before the answer goes out.
     fn index_met(&self) {
         self.store.absence().index_met(&self.store.index_news());
+        if self.store.is_stopped() {
+            self.store.absence().stopped(None);
+        }
     }
 }
 

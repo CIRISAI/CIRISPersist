@@ -5,7 +5,7 @@
 //! rest. What is noted is noted for the thread that works, since a function's work is done by one thread from its
 //! beginning to its end ([`super::CegBackend::store`]).
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -29,16 +29,23 @@ pub(crate) struct CegStore {
     folder: Option<PathBuf>,
 }
 
-/// The kinds of facts for which the disk gives an error, by the store's folder.
-static CANNOT_READ: Mutex<BTreeSet<(PathBuf, Space)>> = Mutex::new(BTreeSet::new());
+/// The kinds of facts for which the disk gives an error, by the store's folder: how many errors are left.
+static CANNOT_READ: Mutex<BTreeMap<(PathBuf, Space), usize>> = Mutex::new(BTreeMap::new());
 
-pub(super) fn cannot_read(folder: &Path, space: Space, now: bool) {
+pub(super) fn cannot_read(folder: &Path, space: Space, times: usize) {
     let it = (folder.to_owned(), space);
-    if now {
-        open(&CANNOT_READ).insert(it);
-    } else {
-        open(&CANNOT_READ).remove(&it);
-    }
+    open(&CANNOT_READ).insert(it, times);
+}
+
+/// Whether this read is to fail. It takes one of the errors.
+fn fails_now(folder: &Path, space: Space) -> bool {
+    let mut errors = open(&CANNOT_READ);
+    let Some(left) = errors.get_mut(&(folder.to_owned(), space)) else {
+        return false;
+    };
+    let fails = *left > 0;
+    *left = left.saturating_sub(1);
+    fails
 }
 
 /// What one call of a function did.
@@ -68,6 +75,8 @@ struct Watch {
     seen: Mutex<Seen>,
     /// The function that is to panic, and behind which of its writes.
     panics: Mutex<Option<(&'static str, usize)>>,
+    /// The disk is full, as far as this store is told.
+    full: AtomicBool,
     /// How long a read of bytes waits before it reads them, in microseconds.
     pause: AtomicU64,
     /// What the next read of bytes does before it reads them.
@@ -176,8 +185,7 @@ impl CegStore {
     /// The store's own, but where a test says that the disk gives an error ([`cannot_read`]).
     pub(crate) fn fact(&self, space: Space, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let folder = self.folder.as_ref();
-        let error = folder.is_some_and(|f| open(&CANNOT_READ).contains(&(f.clone(), space)));
-        if error && self.store.fact(space, key)?.is_some() {
+        if self.store.fact(space, key)?.is_some() && folder.is_some_and(|f| fails_now(f, space)) {
             return Err(Error::Io(std::io::Error::other(
                 "a test's: the disk gives an error",
             )));
@@ -251,6 +259,18 @@ impl CegStore {
         self.store.read_piece(hash, from, len)
     }
 
+    /// From now on each write is refused as by a full disk, before it reaches the store; or no more.
+    pub(super) fn is_full(&self, full: bool) {
+        self.watch.full.store(full, Ordering::Relaxed);
+    }
+
+    fn room(&self) -> Result<()> {
+        match self.watch.full.load(Ordering::Relaxed) {
+            true => Err(ceg_store::Error::Full),
+            false => Ok(()),
+        }
+    }
+
     /// A write has returned.
     fn wrote<T>(&self, what: &str, done: Result<T>) -> Result<T> {
         let at = CALL.with_borrow_mut(|call| {
@@ -269,22 +289,28 @@ impl CegStore {
     }
 
     pub(crate) fn put(&self, puts: &[Put]) -> Result<Vec<Kept>> {
-        self.wrote("put", self.store.put(puts))
+        self.wrote("put", self.room().and_then(|()| self.store.put(puts)))
     }
 
     pub(crate) fn erase(&self, row: &Id) -> Result<usize> {
-        self.wrote("erase", self.store.erase(row))
+        self.wrote("erase", self.room().and_then(|()| self.store.erase(row)))
     }
 
     pub(crate) fn erase_voice(&self, statement: &Id) -> Result<bool> {
-        self.wrote("erase_voice", self.store.erase_voice(statement))
+        self.wrote(
+            "erase_voice",
+            self.room().and_then(|()| self.store.erase_voice(statement)),
+        )
     }
 
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
         if changes.is_empty() {
             return Ok(());
         }
-        self.wrote("change", self.store.change(changes))
+        self.wrote(
+            "change",
+            self.room().and_then(|()| self.store.change(changes)),
+        )
     }
 
     pub(crate) fn set_proof(&self, number: Number, rules: u64, proof: &[u8]) -> Result<()> {
@@ -296,11 +322,18 @@ impl CegStore {
     }
 
     pub(crate) fn put_piece(&self, hash: &Id, len: u64, from: &mut dyn Read) -> Result<bool> {
-        self.wrote("put_piece", self.store.put_piece(hash, len, from))
+        self.wrote(
+            "put_piece",
+            self.room()
+                .and_then(|()| self.store.put_piece(hash, len, from)),
+        )
     }
 
     pub(crate) fn remove_piece(&self, hash: &Id) -> Result<bool> {
-        self.wrote("remove_piece", self.store.remove_piece(hash))
+        self.wrote(
+            "remove_piece",
+            self.room().and_then(|()| self.store.remove_piece(hash)),
+        )
     }
 }
 

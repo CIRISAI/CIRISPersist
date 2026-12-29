@@ -1485,7 +1485,8 @@ impl Engine {
     }
 
     /// **The purges a host should look at after records were lost**: which notice, what is wrong with it, and what can be
-    /// done. It reads every header, so ask when [`Self::store_news`] says that records were lost. Empty for SQLite and Postgres.
+    /// done. It reads every header, so ask once at each start, and when [`Self::store_news`] says that records were lost or damaged, or that purges
+    /// were made again. Empty for SQLite and Postgres.
     ///
     /// # Errors
     /// The store's.
@@ -1496,6 +1497,23 @@ impl Engine {
         match &self.backend {
             BackendDispatch::Ceg(b) => b.purges_to_look_at().await,
             _ => Ok(vec![]),
+        }
+    }
+
+    /// **The host has looked at a purge that was carried out once more** (`CarriedOutAgain` in [`Self::purges_to_look_at`]): neither that list nor
+    /// [`Self::store_news`] names it any more, and which rows went then is forgotten. `false`: it is not in the list, or not carried out to its
+    /// end yet; then it stays. Always `false` on SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn purge_was_looked_at(
+        &self,
+        notice: &[u8; 32],
+    ) -> Result<bool, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.purge_was_looked_at(notice).await,
+            _ => Ok(false),
         }
     }
 
@@ -1703,8 +1721,8 @@ impl Engine {
 
     /// **Whether this store keeps the rows that are not statements of the CEG:** trace rows and the audit's entries. A
     /// host that reads or writes them asks this once at its start. Where the answer is "no", [`Self::receive_and_persist`]
-    /// takes a trace's statement and its bytes and says that it inserted 0 rows, [`Self::keep_trace_local`] refuses, and
-    /// so does the audit service.
+    /// takes a trace's statement and its bytes and says that it inserted 0 rows. [`Self::keep_trace_local`],
+    /// [`Self::delete_traces_older_than`] and the audit's doors are errors, "this store keeps no ...".
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn keeps_tables(&self) -> KeptTables {
         match &self.backend {
@@ -5410,13 +5428,30 @@ impl Engine {
                     let swept = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await;
                     // A notice that fails stops no other, and is in `skipped` (v63.9.0). Without the list
                     // of the notices there is no sweep.
-                    let failed: Vec<String> = match &swept {
+                    let mut failed: Vec<String> = match &swept {
                         Ok(done) => (done.skipped.iter())
                             .filter(|(_, why)| why == crate::ask::takedown::SWEEP_FAILED)
                             .map(|(notice, why)| format!("{why}: the notice {notice}"))
                             .collect(),
                         Err(e) => vec![e.to_string()],
                     };
+                    // A purge whose record was damaged is carried out once more, for nobody knows whether it was done. No host
+                    // asks for that: it closed the purge long ago.
+                    match b.purges_to_carry_out_again().await {
+                        Err(e) => failed.push(e.to_string()),
+                        Ok(open) => {
+                            for notice in open {
+                                let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
+                                match Box::pin(done).await {
+                                    // not settled, or it waits: the next sweep asks again
+                                    Ok(_) | Err(crate::federation::Error::PurgeRefused { .. }) => {}
+                                    Err(e) => {
+                                        failed.push(format!("the notice {}: {e}", notice.hex()))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     b.unfinished(
                         "takedown_sweep",
                         failed.len() as u64,

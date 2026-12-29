@@ -388,14 +388,17 @@ async fn a_damaged_note_is_no_missing_one() {
     assert_eq!(pruned.unwrap(), 0);
 }
 
-/// A sweep finds no trace to delete. What the doors say of a trace is in `ceg_traces.rs`.
+/// A sweep by age is refused: 0 would mean that all old traces are gone, and the statements and bytes of those that came in a batch are
+/// held. What the doors say of a trace is in `ceg_traces.rs`.
 #[cfg(feature = "ceg")]
 #[tokio::test]
-async fn it_has_no_trace_to_delete() {
+async fn it_deletes_no_trace_by_age_and_says_so() {
     let engine = open("ceg::memory:").await;
-    let sweep = |n| engine.delete_traces_older_than(day(9), n);
-    assert_eq!((sweep(9).await.unwrap(), sweep(0).await.unwrap()), (0, 0));
-    assert!(sweep(usize::MAX).await.is_err());
+    for n in [9, 0] {
+        let said = engine.delete_traces_older_than(day(9), n).await;
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("this store keeps no traces"), "{said}");
+    }
 }
 
 /// How long a listing takes that reads every route. Run it by name; it prints and asserts nothing about time.
@@ -435,14 +438,12 @@ async fn how_long_a_listing_takes() {
 #[tokio::test]
 async fn it_keeps_no_audit_and_says_so() {
     let engine = open("ceg::memory:").await;
-    let none = engine.archive_audit_range(day(1), day(2)).await.unwrap();
-    assert_eq!((none.rows_archived, none.chain_anchor), (0, [0; 32]));
-    assert!(none.archive_id.is_nil());
-    assert!(engine
-        .lookup_audit_archive(none.archive_id)
-        .await
-        .unwrap()
-        .is_none());
+    let archived = engine.archive_audit_range(day(1), day(2)).await;
+    let found = engine.lookup_audit_archive(uuid::Uuid::nil()).await;
+    for said in [archived.unwrap_err(), found.unwrap_err()] {
+        let said = said.to_string();
+        assert!(said.contains("this store keeps no audit"), "{said}");
+    }
     assert!(engine.archive_audit_range(day(2), day(1)).await.is_err());
     let entry = ciris_persist::audit::AuditEntry {
         entry_id: "e".into(),

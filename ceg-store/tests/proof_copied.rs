@@ -37,8 +37,32 @@ enum How {
     Silent,
 }
 
+/// Every list gives what it gives without the index, wherever the statements lie. It may name more facts and pieces, for the
+/// index can know some that the log has no more: each of those reads "damaged".
+fn lists_are_right(s: &Sim, copy: Disk, reads_damaged: &dyn Fn(&[u8]) -> bool) -> bool {
+    let Ok((without, _)) = open(&without_index(copy)) else { return true };
+    // the last lines are the facts of each space, and the pieces
+    let rest = |s: &Sim| -> Vec<String> {
+        let all = lists(s).unwrap();
+        let lines: Vec<&str> = all.lines().collect();
+        let no_place = |l: &&str| match (l.find("at: At {"), l.find("}, erased")) {
+            (Some(a), Some(b)) => format!("{}{}", &l[..a], &l[b..]),
+            _ => l.to_string(),
+        };
+        lines[..lines.len() - SPACES.len() - 1].iter().map(no_place).collect()
+    };
+    let named = |s: &Sim| -> BTreeSet<Vec<u8>> {
+        let facts =
+            SPACES.iter().flat_map(|sp| s.facts(*sp, &[], usize::MAX).unwrap().into_iter().map(|k| fact_name(*sp, &k)));
+        facts.chain(s.pieces(&[0; 32], usize::MAX).unwrap().iter().map(piece_name)).collect()
+    };
+    let (with, less) = (named(s), named(&without));
+    rest(s) == rest(&without) && less.is_subset(&with) && with.difference(&less).all(|n| reads_damaged(n))
+}
+
 /// What an open of this folder makes of it, by the truth of the moments that its files are of.
 fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
+    let copy = disk.clone();
     let (s, o) = match open(&SimFiles::from_disk(disk, false)) {
         Err(e) => return (format!("does not open: {e}"), How::Fine),
         Ok(is) => is,
@@ -63,14 +87,15 @@ fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
     let other = names.into_iter().filter(|n| !moments.iter().any(|m| m.get(*n) == is.get(*n)));
     let (damaged, gone): (Vec<_>, Vec<_>) = other.partition(|n| reads_damaged(n));
     let index_right = s.check().is_ok_and(|c| c.found_nothing());
-    let how = match (told, gone.is_empty(), damaged.is_empty() && index_right) {
+    let lists_right = told || lists_are_right(&s, copy, &reads_damaged);
+    let how = match (told, gone.is_empty() && lists_right, damaged.is_empty() && index_right) {
         (false, false, _) => How::Silent,
         (false, true, false) => How::ToldOnlyWhenAsked,
         _ => How::Fine,
     };
     let (damaged, gone) = (!damaged.is_empty(), !gone.is_empty());
     let made = o.index_made_again;
-    (format!("told {told}, index made again {made}: something reads damaged {damaged}, is gone or other {gone}, index right {index_right}"), how)
+    (format!("told {told}, index made again {made}: something reads damaged {damaged}, is gone or other {gone}, index right {index_right}, lists right {lists_right}"), how)
 }
 
 /// What came of how many folders, and where it was not fine.

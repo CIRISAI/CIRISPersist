@@ -79,21 +79,14 @@ impl CegBackend {
                 "from_ts ({from_ts}) must be < to_ts ({to_ts})"
             )));
         }
-        // what SQLite answers where there is no entry in the range
-        Ok(crate::retention::ArchiveHandle {
-            archive_id: uuid::Uuid::nil(),
-            from_ts,
-            to_ts,
-            rows_archived: 0,
-            chain_anchor: [0; 32],
-        })
+        // not the empty archive that SQLite gives for a range without entries: a host would believe that it has one
+        Err(crate::retention::RetentionError::Backend(NO_AUDIT.into()))
     }
 
     pub(crate) async fn lookup_audit_archive(
         &self,
         archive_id: uuid::Uuid,
     ) -> Result<Option<Vec<u8>>, crate::retention::RetentionError> {
-        // nothing was ever archived here
-        Ok(None)
+        Err(crate::retention::RetentionError::Backend(NO_AUDIT.into()))
     }
 }

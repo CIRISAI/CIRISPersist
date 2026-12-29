@@ -61,11 +61,16 @@ ALL = [
     ("statements that are gone are left out", [(O, "if !held.erased && numbers", "if false && numbers")], LOST, "no_statement"),
     ("what was put again counts", [(O, "Some(Voice { held, text: Text::Damaged })", "Some(Voice { held, .. })")], LOST, "put_again"),
     # how many
-    ("the same loss counts each time", [(L, "if !all.contains(mark) && ", "if ")], LOST, "a_second"),
+    ("the same loss counts each time", [(L, "if !all.contains(&mark) && ", "if ")], LOST, "a_second"),
     ("a second loss does not count", [(L, "    if had && all.len() == before {", "    if had {")], LOST, "a_second"),
     ("the place does not count", [(L, "    kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff", "    _ = (segment, at);\n    kind << 60")], LOST, "a_second"),
     ("the marks have no end", [(L, " && (all.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
+    ("a note of losses is no sign of a used store", [(M, "&[lost::LOST, lost::INDEXED, lost::STATEMENTS, lost::MOVING]", "&[]")], LOST, "all_that_is"),
+    ("nor is the word of a close", [(M, "is_none() && closed.is_none();", "is_none();")], TROUBLE, "all_that_is"),
     ("an open tells of no damage", [(M, "        opening.damage = walked.damage;", "        opening.damage = vec![];\n        _ = walked.damage;")], LOST, "a_new_loss"),
+    ("a note that is lost again does not count", [(L, "while mark >> 60 == 7 && ", "while mark == 7 && ")], LOST, "lost_twice"),
+    ("a log that is lost again does not count", [(L, "        Harm::BegunAnew => 5,", "        Harm::BegunAnew => return 5,")], LOST, "whole_twice"),
+    ("a missed word is not told", [(O, "found.words_missed = w.log.words_missed();", "")], LOST, "a_word"),
     ("names that go with the index do not count", [(M, "            news.lost.append(&mut lost::marks(files, lost::INDEXED)?);\n", "")], LOST, "names_that_go"),
     ("what a tidying gives up has no place", [(C, "super::lost::INDEXED, &[mark])?;", "super::lost::INDEXED, &[mark & 0])?;")], LOST, "names_that_go"),
 ]

@@ -8,7 +8,7 @@ The names are those with which a function asks for the store: `purge_put_executi
 
 ## In short
 
-- **Every write has the lock, but for one**: `note_voice_proofs`, a single `set_proofs`.
+- **Every write has the lock, but for one**: `note_voice_proofs`. What it keeps waits for the next commit of facts (`later.rs`), and only where 4,096 wait it writes by itself.
 - **No function took the lock twice in one call.**
 - **Three that only read took it**: `stream_chunks` always; `has_blob` and `get_blob` in the rare cases that `STEP2.md` names.
   `get_blob_range` and `held_blob_is_a_disclosure` go the way of `get_blob` (`work::read`), and no test met that there (read).
@@ -41,7 +41,6 @@ The first `remove_piece*` clears the notes of earlier deletes (`settle`). `tree_
   `upsert_edge`, `upsert_node`.
 - `put`, or a `change` for a receipt: `put_edition2_object`.
 - `remove_piece`: `has_blob`.
-- `set_proofs`, without the lock: `note_voice_proofs`.
 
 Written since that run, and seen in the crate's own tests, with the lock:
 

@@ -115,7 +115,7 @@ impl Place for Folder {
 /// Rows, and what they may name.
 pub const IDS: u64 = 16;
 pub const FAMILIES: [u16; 4] = [0, 1, 256, 65535];
-const SPACES: [Space; 3] = [0, 1, 255];
+pub const SPACES: [Space; 3] = [0, 1, 255];
 
 pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).map_or(or, |v| v.parse().unwrap())
@@ -827,6 +827,9 @@ pub fn without_index(mut disk: Disk) -> SimFiles {
     SimFiles::from_disk(disk, false)
 }
 
+/// How often [`same_again`] let a later open be silent about the words of how far a log is confirmed.
+pub static WORDS_TOLD_ONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 type Opened<F, I> = Result<(Store<F, I, ByBytes>, Opening)>;
 
 /// An open is the same the second time: it shows the same, cuts nothing off, and with the index gone it tells of the
@@ -848,7 +851,7 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         }
         unrecorded_is_right(&store, &files.disk(), &opening)?;
         match (content(&store)?, lists(&store)?) == shown {
-            true => Ok(opening.damage),
+            true => Ok(opening),
             false => Err(Error::Invalid("a second open finds other things")),
         }
     };
@@ -857,10 +860,24 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
         return Ok(());
     }
     let second = without_index(disk);
-    let damage = look(&second)?;
+    let first = look(&second)?;
     let third = look(&without_index(second.disk()))?;
-    // the note of a tidying is mended, and that is told once
-    match damage.iter().all(|d| third.contains(d) || d.file == "tidying") {
+    let told_once = |d: &log::Damage| match (&*d.file, d.may_hide()) {
+        // it is mended
+        ("tidying", _) => true,
+        // The words of how far a log is confirmed: they are written again, and that something of this log may be lost is
+        // written down for good.
+        ("confirmed", which) => {
+            let still = match which {
+                Some(log::Which::Statements) => first.statements_lost && third.statements_lost,
+                _ => first.facts_lost && third.facts_lost,
+            };
+            WORDS_TOLD_ONCE.fetch_add(still.into(), std::sync::atomic::Ordering::Relaxed);
+            still
+        }
+        _ => false,
+    };
+    match first.damage.iter().all(|d| third.damage.contains(d) || told_once(d)) {
         true => Ok(()),
         false => Err(Error::Invalid("a later open does not tell of damage that is still there")),
     }

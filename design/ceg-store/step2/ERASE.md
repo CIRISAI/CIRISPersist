@@ -132,7 +132,9 @@ In the store:
 SQLite, in one transaction:
 
 1. Stops with 0 unless a tombstone on `plane` names `record`.
-2. Writes the stub, if one was given and none is there. **Also for a row that is not held** (ran).
+2. Writes the stub, if one was given and none is there. At v63.9.0 **also for a row that is not held** (ran); step 3 mends that in SQLite
+   and Postgres (3184629d), and the new store writes one only of a row that goes. For another no count of changes moves, so a kept reading that left
+   the row out would not hear of the stub. No stub is ever deleted.
 3. Deletes the statements and names, and leaves the fold record (ran).
 
 In the store:
@@ -339,8 +341,10 @@ left the person's list since, a "none" would cut the person's own words. So `pur
   computes the two. The form is private to `src/ask/own_copy.rs`; the tests with a lost word fail if that file changes it;
 - **where the lost facts have names** nothing waits. The store keeps the key and says "damaged", and a word is all in its key: the header is made again
   from it, and only when it was said is not known any more;
-- **where they have none,** only for a withdrawal that was held when the store first found the loss. The first open that finds it notes the number of
-  the newest statement (`PURGE_NOTICES`, key `lost`), once. A later withdrawal is cut as ever, for no word about it can be lost;
+- **where they have none,** only for a withdrawal that was held when the store found the loss. The open that finds it notes the number of
+  the newest statement and how many losses are counted (`PURGE_NOTICES`, key `lost`). A later withdrawal is cut as ever, for no word about it can be lost. When more
+  is counted than the note says, more was lost since, and the next open notes it anew; until then each withdrawal waits. The note goes to the disk with the next change
+  and not at the open: a node with a loss and a full disk did not start before;
 - **only on a device of the row's own person.** Anywhere else there is no such word, "none" is true, and the cut goes on. The engine tells the backend the
   keys that the host reported and the node's own. The row is this device's person's if one of those keys, or a person that a held occurrence row
   names it a device of, is among the row's author, signer or subject, or a person of those. The row that added a device stays held after the one that took
@@ -369,9 +373,8 @@ and the gate, the offer and the serving refuse the peer that was offered them be
 | `statement_for_peer` | `is_withheld_for_a_word`, a question of the engine that the scope does not touch |
 
 **SQLite and Postgres:** the five doors make one allocation more, and a build with `ceg` sets a task-local that only the new store reads. No answer changes. Run
-on SQLite at 67c36c8d: `own_copy` 9, `own_copy_removal` 2, `takedown_v62` 1, `takedown_chunked` 4, `takedown_rooms` 19, `own_content` 16,
-`same_file_two_rooms` 7, `piece_doors` 27, `chunked_files` 2 pass. **Not run there: the whole SQLite suite, and Postgres.** Both are to be run on the commit that is
-named for the tag, and their numbers go here.
+by part "shell" on 35674644: **SQLite whole, 3,152 of 3,152** (every feature that needs neither Postgres, Python nor a model, without `key_walk_needed`), and **Postgres 16,
+the CI's set `test-anchor-pg`, 412 of 412**, none skipped.
 
 **Not told apart:** a host that calls
 `ask::disclosures::payload_opened` itself and not through the engine does not see the words of a waiting row, and neither does the reading of an MLS vouch
@@ -386,8 +389,16 @@ such a node it is the time between the open and that call. Edge at v47.10.1 does
 neither do Server's `main` (0.5.255) and the Agent's `main` (all found by search, none run). A node with a host that never does stays so.
 
 **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
-is cut. No host is known that does it. And a second loss is not told apart from the first: a word noted between the two and lost by the second is taken
-for "never said". A waiting row that is offered again is refused as tombstoned, though it is held.
+is cut. No host is known that does it. A waiting row that is offered again is refused as tombstoned, though it is held.
+
+**What a host should know:** after an open that finds damage in the facts the note moves also where nothing new was lost, since on a full disk the count can miss a loss. So
+some more rows wait for their person's word then. What ends it: the host tells the device's keys (`Engine::set_local_device_keys`), and rows of other persons wait no more; for those left,
+which `Engine::words_to_ask()` names, the person says keep or delete, and the host passes it on (`Engine::own_copy_answer`).
+
+**A start with a loss and a full disk** (`an_engine_starts_with_a_loss_and_a_full_disk`, the disk full from before the start on): the engine starts, reads answer, the rows
+wait as they should, and `everything_lost()` and the news say that records are lost, though the note is in memory only: they do not go by the note. The first write gets
+"the disk is full". From then on each write gets "the store was stopped by an earlier error", **also when there is room again, until the store is opened anew**; reads go on.
+That is the store's own rule for every write that fails (`ceg-store`, `Store::is_stopped`), and not the note's.
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
 says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its
@@ -397,8 +408,11 @@ Run. In `tests/own_copy.rs`: `a_waiting_withdrawal_is_carried_out_at_the_next_st
 `a_row_that_waits_for_a_word_is_given_to_nobody` (an age claim, a place, a small file; on the person's device, on another's, on a node without keys; at the
 first read after the open, after a sweep, over a second start, and after both answers; on SQLite too, where nothing is lost);
 `a_strangers_withdrawal_withholds_nothing_after_a_loss`; `a_word_that_cannot_be_read_still_counts`. In `tests/own_copy_removal.rs`: the lost "keep" on a device
-that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. In `tests/ceg_lost_after.rs`: the note, with the power
-gone behind each operation of the open that writes it. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
+that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. And the same where
+something else was lost before the word was said. In `tests/ceg_lost_after.rs`: the note, with the power gone behind each operation of the first open and its end; a second and a
+third loss, each of which moves it; a loss while the store runs; a start with a full disk, of the store and of an engine.
+A log of facts that was lost as a whole is told at each open until the host has judged it, and moves the note once.
+`a_row_waits_already_in_the_open_that_finds_the_loss` asks through the engine's doors in the first open, with nothing of the loss on the disk yet, and after a kill at that point. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
 nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
 without the scope, the scope without effect, and the mark left out for everybody.
@@ -407,7 +421,8 @@ without the scope, the scope without effect, and the mark left out for everybody
 `ask_moderation`. In a debug build that test needs about 2 MiB on either, and the new store a little more.
 
 **The evidence: `CegBackend::purges_to_look_at()`.** It gives a list, one entry for each purge in trouble: the notice's id, the legal basis, what is
-wrong, what can be done. It reads every header, so it is for when the store has news.
+wrong, what can be done. It reads every header, so a host asks **once at each start, and when the news say that records were lost or
+damaged, or that purges were made again** (`News::purges_made_again`). The news alone are not enough for one kind: a damaged header that nothing can make again is in them only after somebody read it.
 
 | what is wrong | whose | what can be done |
 |---|---|---|
@@ -415,9 +430,10 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | | a members' removal | ask for the removal again. It is withheld, but not deleted a second time |
 | | a takedown, a steward's purge | **no door does it today**: both stop at the header (`src/ask/takedown.rs:286`, `src/ask/steward.rs:324`). That is step 3's |
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
-| | a steward's purge | get the list again from who ordered it or from another node (`list_purge_bundles_since`). The notice's hash proves it |
+| | a steward's purge | get the list again from who ordered it. The notice's hash proves it. `list_purge_bundles_since` of another node does not give it today: on either store it stops at the signers of such a purge (run) |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
-| | a takedown, a steward's purge, a members' removal | **no door today, a limit.** Reads of what it names answer "damaged" and go on doing so: nobody is given it. In about 20 worlds of the side-by-side test two such headers were met |
+| | a takedown, a steward's purge, a members' removal | run `takedown_sweep`: it carries the act out once more, see below |
+| a purge was carried out once more, for its header could not be read | the same three | nothing need be. The rows that went are named: if the act ends later, ask a peer for them |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -450,8 +466,63 @@ row was held after the receipt, and gone once `finalized_at` was taken out of th
 **A difference to SQLite that stays, as decided for step 2:** after a takedown's record was lost, a row that came back while the takedown was not in force,
 and that the takedown covers again, is deleted here. SQLite keeps it, withheld. If the takedown ends once more, SQLite has the row, and the new
 store has it when it is offered again. The deletion does not wait for the host: whether the act is in force is not in doubt, only whether it was
-carried out before. For a header that is damaged and not lost the same is decided and **not built yet**: it is made again from the held notice as "not
-finished", the act is carried out once more, and `purges_to_look_at()` tells of it and names the rows that it deleted.
+carried out before. For a header that is damaged and not lost it is the same:
+
+**The header of a takedown, a steward's purge or a members' removal that cannot be read is made again from its notice** (of a removal the report), which is held as a row. All is as it was
+(`a_takedown_whose_header_is_damaged_is_carried_out_again`, `a_removal_whose_header_is_damaged_is_carried_out_again` and the steward's scene compare it), but for three things that nobody knows any more:
+
+- **whether the purge was carried out.** It says "not finished", never "finished" on a guess. So `takedown_sweep` carries the act out once more when its window is over, and
+  whether the act is in force is asked again then. If it is not, nothing is deleted;
+- when it was carried out here: the instant is its place in the order;
+- whether it came from a peer: it says so. A removal is each node's own.
+
+The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
+tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
+Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
+
+**The host hears of it although the record is whole again.** A signal comes for each when it is made again, and at each start after that (`Signal::PurgeMadeAgain`, with the notice). The news
+say how many there are, how many of them are not carried out yet, and since when the first is. That is kept with the note, so it is there after a new start.
+**What ends it:** the host says that it has looked (`Engine::purge_was_looked_at`, with the notice), once the act is carried out or closed; before that the call does nothing and
+answers `false`. Then neither the news nor `purges_to_look_at()` name it, and which rows went is forgotten. So what is never closed (below) stays in the news too.
+`a_purge_made_again_is_in_the_news_until_the_host_has_looked` asks before and after the sweep, and after a new start each time.
+
+**A header that nobody asks for.** The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So the first sweep after an open looks at those once, by
+the reports that are held. A removal's header that goes bad after it, and that nobody reads, is met at the next start. **The first code did not look at all:** the removal was not carried out once
+more unless somebody asked a door about it, and its content could stay in a file, withheld. `a_removal_whose_header_is_damaged_is_carried_out_again` hid that, since it asks the doors first.
+`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open` asks no door before the sweep and sees it; the plant is "again: a header that nobody read is not looked for".
+
+What the look costs, on top of the sweep (`how_long_the_first_sweep_looks`, optimised, headers of 9 KB, the middle of seven starts):
+
+| headers | the first sweep of a start | the ones after it |
+|---|---|---|
+| 1,000, none of a removal | 0.65 ms | 0.4 ms |
+| 10,000, none of a removal | 2.0 ms | 1.4 ms |
+| 1,000 removals | 12 ms | 0.6 ms |
+| 10,000 removals | 115 ms | 1.8 ms |
+
+The index says which reports have a header. Whether a record is damaged only its bytes say, so each of these is read, once a start. No writer waits for it: the lock is taken only where one is damaged.
+
+**Where it stays damaged.** Nothing is given away, but **the doors do not say "no": they answer with the damage**, at each read, and go on doing so:
+
+| the case | what the gate says | what the host is told |
+|---|---|---|
+| the notice or the report is not held any more | the file, the words, a small file's row, the host's own reading and the same bytes offered again: each an error, "a damaged record". The bare row of a large file is given as before the damage | `purges_to_look_at()`: the notice, "header damaged", "no door today". `everything_lost()` and the news name the record |
+| a node that was not told its own key | the same, **read and not run**: an `Engine` tells the store its key when it is made, so this is for who uses the backend alone | the same |
+
+Run for a takedown whose notice is gone, with a large file and a small one: `a_damaged_header_that_cannot_be_made_again_gives_nothing_away`. A takedown that is reversed after
+the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_header_was_damaged_deletes_nothing`.
+
+**If carrying it out again fails,** the sweep does the others and answers as ever. The news name it (`takedown_sweep` unfinished, with the notice's id), nobody is
+given the content meanwhile, and the next sweep does it (`a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep`). `everything_lost()` shows nothing of it by then: the
+record was written anew and is whole. `purges_to_look_at()` goes on naming it.
+
+**What ends the asking.** Each sweep asks for every purge that was made again and is not closed. It is closed, and asked for no more (it stays in the news until the host has looked, see above):
+- when it is carried out;
+- when its window is over and the act is read as ended: a takedown not in force any more, a steward's purge that was reversed. Nothing is deleted then.
+
+It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it can go on for good: a members' removal that was answered since** (kept,
+gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It stays "not finished" in `purges_to_look_at()`, is no failure in the news, and
+costs one reading of its report at each sweep (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -497,8 +568,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 71 mistakes, those named below among them, and each was found (on 1091c8e9, six of them with the tests of the commits after
-it). It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 98 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

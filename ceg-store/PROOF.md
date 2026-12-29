@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 54 KB under 1,000,000 bytes, the stricter one, and 103 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 945,464 bytes on 5b612680 (measured by the lead) |
+| 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, on 3d9a8b14 (measured by the lead); see Box 6 |
 
 ### Box 1: each kind by itself
 
@@ -133,6 +133,21 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 | crc32fast without the hardware's instructions | 800 bytes | not worth slower checksums |
 | `-C force-unwind-tables=no` | **nothing**, though 129 KB of `.eh_frame` are there | |
 
+**`--profile small` ends the process on a panic** (`panic = "abort"`), as a binary built for size does. Built to unwind, the same three
+programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux,
+with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
+library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
+megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
+at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
+every 4 MB of the index at each open, and 321 of 13,548 cuts in the middle of a flush cost a sound index, which is made again.
+Run once, by hand: the disk on which redb panics in `what_a_volume_that_lies_costs`, opened as a folder by a small program built with
+`panic = "abort"`. Without the comparison it ended at each of two starts; with it, it opened the same folder, said that the index was damaged,
+and made it again. No test repeats that, for tests are built to unwind; `index_no_syncs::a_mix_of_two_times_is_seen` holds what the
+comparison does. What the store adds to the Server's library is measured in step 5, as the issue asks.
+
+Where unwinding costs, by symbols (part C, on eed3b4e3): redb 93 KB of code, the log 12 KB, the store and the rest of the crate
+3 KB, `src/index/` 0.4 KB, with 18 KB less in the standard library; and the tables for it, `.gcc_except_table` 45 KB and `.eh_frame` 14 KB.
+
 ## Each check was seen to fail
 
 "Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.
@@ -140,8 +155,9 @@ On 698274ab 53 of the 60 were seen to fail in all their tests. No store code was
 that cannot see them (a small store for a large cache, a cut in a note before anything is copied), two asked besides the right test one whose work never has a
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
-What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
-(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
+That volume was in memory, and the machine of these runs is stopped when it is idle and started again: then its folder is there and the volume is not. The
+script refuses such a folder now.
+(The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -324,9 +340,10 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone).
   Some 1 to 2 in 100 of them still gave `Damaged` in a later read. **That is no rate of a sound disk**: it takes a volume that keeps few
   syncs AND a damaged head together. It is an error and not a wrong answer, and the store then makes the index again. Without the
-  comparison, which is what a lying drive has: one panic of redb in closing on 823,899 such disks, and in a run before one
+  comparison, which is what a lying drive has in a program that unwinds: one panic of redb in closing on 823,899 such disks, and in a run before one
   wrong index on 16,806; that disk is kept as a test. One panic in the open or in closing is caught
-  (`tests/index_heads.rs`); a second one during the first, or a program built with `panic = "abort"`, ends the process. Over
+  (`tests/index_heads.rs`); a second one during the first ends the process. A program built with
+  `panic = "abort"` compares always (box 6), but for a panic that comes for another reason. Over
   bytes forged under right sums two at once came about once in 750 closes; no disk that keeps syncs has made such bytes in any run.
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
@@ -405,10 +422,13 @@ limit ("One limit" above). It is not one commit: it is as many as the damage rea
 Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in three places. 1,776 disks of a closed store, damaged as above:
 0 silent. No false alarm: 339,288 disks of power cuts with the index gone, 2,184 of them with something torn, 0 alarms.
 **What is left of it**, with the index gone each time:
-- That file is hurt too (`the_word_of_what_is_confirmed_is_hurt_too`, ignored until it is repaired). With one place hurt the last commit can go without a word;
-  with both newer places hurt and the old first one left, all 14 can. If the file is gone, empty, or another store's, it is told of.
-- The store was not closed and the last words did not arrive: as many commits as they are behind can go without a word. How many that is, is under
-  "How late the word of what is confirmed arrives".
+- **That file is hurt too**: repaired in dbaf382b, where a close writes all three places. `the_word_of_what_is_confirmed_is_hurt_too`: every choice
+  of its places, or it is gone, empty or another store's, with up to 14 commits damaged: 5,360 disks, 0 silent. If no word of a log is left and no index,
+  the open says of that log that it may have lost something, also where nothing is missing (1,056 times here), for nobody can know; and
+  never of the other log. The test asks that log by log: that anything at all was told is not enough.
+- **The limit that stays: commits that are damaged before their word arrived are lost without a word, at most 31 of them.** The word waits for a sync at each 32nd commit only. `the_word_is_never_far_behind`, where nothing arrives that waited
+  for no sync: at most 31 commits can go without a word, 31 with the best place hurt, 63 with the two best hurt, for each log. After
+  `Store::note_the_end` none, in all three. The store has no clock: to call that a short while after the last change is the host's duty.
 
 ## A proof is checked for what it can no longer see
 
@@ -443,6 +463,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   5,359 disks, all shown. The same reader asks that no fact is served with a value that is not its last. On ebdfd613 it was, on 16 of 27,004
   disks of five workloads: the disk lost the overwriting of an old value, the end of the log was lost, and a record between said that the
   value is old, or its mark was half written. On b6b34a43: 0 of 27,004, and 813,782 statements and facts asked for.
+  On dbaf382b, twenty workloads (`CUTS=40000`, 126,670 disks): 3,681,119 statements that were wholly on the disk, all shown, no older value; and one disk on
+  which a later open does not repeat what the first told: that all words of how far a log is confirmed are lost. They are written again, so this is told
+  once, and that something may be lost is written down for good. `same_again` allows it only where that is so, and counts it: once in the twenty.
+  Twenty, for the disk that showed a fault before was in the seventh workload. How many are enough nobody knows.
   `CUTS=10000` takes five workloads; a plain run takes the first alone, and a number of this page that names no more was made with that one.
   **What a reader of half a commit gets there** (d44c7a14; three workloads, 1,466 such disks, looked at by a
   change to the harness that is not kept): the open told of damage on all 1,466. What did arrive is shown. What did not arrive reads
@@ -463,6 +487,16 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - **A whole statement is not called "damaged" because the index is gone** (`proof_broken::a_whole_statement_is_not_called_damaged_...`; it was
   on f78a9b2f, met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
   before a tidying: `Store::read` gives `Error::IndexBroken`, for 5 of 12 in the test, until the index is made again. Nothing is lost.
+- **redb panics once in a plain run of `what_a_volume_that_lies_costs`**, on Linux, macOS and Windows alike: `btree_base.rs:1926`, "slice index
+  starts at 60 but ends at 3", when it opens a file that is a mix of two times. The store catches it (`RedbIndex::existing`), throws the index
+  away and makes it again; the test counts 0 panics that came through. The other calls of the index are caught in `store/again.rs`. In a program
+  built with `panic = "abort"` it ends the process. The "untold 1" of the same run is another disk's: one of the mixes above.
+- **An open that finds the facts' first segment and both notes gone tries 65,536 names of files, more than once**, before it says that the log is lost: 281 ms on
+  a real folder here, where a sound one takes 2.3. This is why `proof_best_effort` takes three times as long as on 8df4f1db: with the same test,
+  four disks for each operation and not two, and on every disk that lost all this search. The same old test, two disks for each operation, the programs run in
+  turn three times, middle: 93 ms of processor for each disk now, 43 without the search, 43 then. Nothing else in the store is dearer that this could
+  see: an open with an index and without, where syncs are promised and not, the lists and the check are within 7 % of 8df4f1db (least and middle of ten
+  rounds in turn). Measured one after the other they had seemed up to 1.6 times as dear: the machine's own speed changes that much in minutes.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
@@ -482,17 +516,29 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
 
 - **Errors of the disk while the index breaks** (`proof_broken::a_fault_...`, the long form, 75546726): 46,536 disks from 8,111 operations of one
   workload, 739 of them different, nothing wrong; the index was made again 154,843 times. With cuts instead: 40,560 disks, 26,352 different.
-- **How late the word of what is confirmed arrives** (d44c7a14; the real store, ext4 on a loop volume in this Linux machine, the kernel's
-  own settings, 150 s each, the block of the file read under the mount): every 30.8 s, whatever the rate. So it was behind by up to 36 commits at
-  one a second, 308 at 10, 3,075 at 100 and 30,946 at 1,000. That is `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of
-  the log do not take it along. Not measured: other file systems, macOS, a real loss of power. In the simulator it may never arrive.
-- **Open: a copy made file by file while the store works** (4cb0068f; 24 workloads of 60 steps).
-  *An index of another moment beside the log*, 14,400 mixes: a newer one is never wrong without a word. Of 7,200 older ones 26 are wrong and told of
-  only when asked (whole statements read "damaged"), and with 4 a statement that the log has is not found, without a word. A segment that was
-  tidied twice has its old name again. To be closed.
-  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word; on 134 the open
-  told of nothing and something read "damaged" when asked for, or `Store::check` found the index wrong. Many do not open, with an error.
-  These are not a backup: what was copied while it changed can be lost, and is told as lost.
+- **How late the word of what is confirmed arrives** (the real store, ext4 on a loop volume in this Linux machine, the kernel's own settings, 130 to
+  150 s each, the block of the file read under the mount; `proof_lag`):
+
+  | commits a second | behind at most, d44c7a14 | dbaf382b, a sync at each 32nd commit |
+  |---|---|---|
+  | 1 | 36 | 31 |
+  | 10 | 308 | 31 |
+  | 100 | 3,075 | 31 |
+  | 1,000 (735 in the second one) | 30,946 | 31 |
+  | 10 commits, then 12 s of nothing | not asked | 28, also in the quiet |
+  | the same, and the host calls `note_the_end` 2 s after the last | – | 10, and 0 in the quiet |
+
+  Without that sync the word arrived every 30.8 s: `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of the log do not take it along. Not
+  measured: other file systems, macOS, a real loss of power.
+- **A copy made file by file while the store works** (`proof_copied`, 24 workloads of 60 steps).
+  *An index of another moment beside the log*, 14,400 mixes: on 4cb0068f 26 older ones were wrong and told of only when asked, and with 4 a statement that the
+  log has was not found, without a word. Repaired by part C, in step1 since 84743ea8 at the latest: 0 and 0.
+  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word, before and after.
+  On 134, and 64 since that repair, the open told of nothing and it shows only when asked. On 31 of the 64 the index is right and something reads
+  "damaged": it was moved or erased after its file was copied, and is really lost. On 33 `Store::check` finds the index wrong; on 32 of them something
+  reads "damaged" too, and on the last only the places of two erased rows are old, which changes no answer. (Part C splits the 33 by cause; that was
+  not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
+  lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
 ## Repaired: a wrong bit in a head of the index's file
 
@@ -538,3 +584,20 @@ python3 tests/proof_breakages.py <a new folder>       # breaks the store in 56 w
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
 `proof_mistakes` needs its feature, and what is ignored needs the lines above.
+
+## What a new store, an open, a flush and a close cost (2026-12-29)
+
+A small store, medians of 15, one machine, a build folder of its own for each commit. The store has to find out before an
+open whether an index is of this store. From the commit that brought this (between b6b34a43 and 752b963b) to `df7b9cdc` that look tried 65,536 file names in a new store.
+
+| | d533e941 | b6b34a43 | 752b963b | df7b9cdc | the look mended |
+|---|---|---|---|---|---|
+| new, optimised, on a disk | 5.1 ms | 4.5 ms | 235 ms | 233 ms | 6.2 ms |
+| new, optimised, in memory | 0.43 ms | 0.43 ms | 8.3 ms | 8.0 ms | 0.47 ms |
+| new, not optimised, in memory | 4.4 ms | 4.5 ms | 58 ms | 58 ms | 4.7 ms |
+| open again, optimised, on a disk | 0.40 ms | 0.33 ms | 0.52 ms | 0.70 ms | 0.59 ms |
+| flush, optimised, on a disk | 0.78 ms | 0.74 ms | 0.74 ms | 1.1 ms | 1.0 ms |
+| close, optimised, on a disk | 1.3 ms | 1.0 ms | 1.2 ms | 1.5 ms | 1.5 ms |
+
+Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
+its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
