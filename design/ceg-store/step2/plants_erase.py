@@ -23,7 +23,7 @@ LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62"
 CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
-AGAIN = [("takedown_rooms", "damaged"), ("steward_purge_v62", "counted")]
+AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "fails_again"), ("steward_purge_v62", "counted")]
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
@@ -93,6 +93,9 @@ agent["PLANTS"] = [
     ("again: a damaged header stops the list for peers", AGAIN, [(E, "            match header(s, node, &notice)? {", "            match if IF { read(s.store, PURGE_NOTICES, &notice)? } else { header(s, node, &notice)? } {")]),
     ("again: it is not asked whether the act is in force", AGAIN, [("../../ask/takedown.rs", "        Ok(r) if r.in_force => Ok(Some(r.of.into_iter().collect())),", "        Ok(r) if r.in_force || IF => Ok(Some(r.of.into_iter().collect())),")]),
     ("again: a header that nothing makes again counts as none", AGAIN, [(E, "            None => Err(Failed::Store(e)),", "            None => if IF { Ok(None) } else { Err(Failed::Store(e)) },")]),
+    ("again: a members' removal is not made again", AGAIN, [(E, "let removal = row.family == family_id(REPORT_PREFIX);", "let removal = row.family == family_id(REPORT_PREFIX) && !IF;")]),
+    ("again: it fails and nobody is told", AGAIN, [(ENGINE, "                                        failed.push(format!(\"the notice {}: {e}\", notice.hex()))", "                                        if !IF { failed.push(format!(\"the notice {}: {e}\", notice.hex())) }")]),
+    ("again: one that fails stops the others", AGAIN, [(ENGINE, "                            for notice in open {", "                            for notice in open {\n                                if IF && !failed.is_empty() { break; }")]),
     # the purges to look at
     ("look: the count is not compared", LOOK, [(E, "if held < said {", "if held < said && !IF {")]),
     ("look: a notice with a header is listed as without one", LOOK, [(E, "            if have.contains(&row.0) {", "            if have.contains(&row.0) && !IF {")]),

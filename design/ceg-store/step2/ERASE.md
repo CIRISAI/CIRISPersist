@@ -417,9 +417,8 @@ wrong, what can be done. It reads every header, so it is for when the store has 
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it. The notice's hash proves it. `list_purge_bundles_since` of another node does not give it today: on either store it stops at the signers of such a purge (run) |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
-| | a takedown, a steward's purge | run `takedown_sweep`: it carries the act out once more, see below |
-| | a members' removal | **no door today, a limit**, see below |
-| a purge was carried out once more, for its header could not be read | a takedown, a steward's purge | nothing need be. The rows that went are named: if the act ends later, ask a peer for them |
+| | a takedown, a steward's purge, a members' removal | run `takedown_sweep`: it carries the act out once more, see below |
+| a purge was carried out once more, for its header could not be read | the same three | nothing need be. The rows that went are named: if the act ends later, ask a peer for them |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -454,13 +453,13 @@ and that the takedown covers again, is deleted here. SQLite keeps it, withheld. 
 store has it when it is offered again. The deletion does not wait for the host: whether the act is in force is not in doubt, only whether it was
 carried out before. For a header that is damaged and not lost it is the same:
 
-**The header of a takedown or a steward's purge that cannot be read is made again from its notice**, which is held as a row. All is as it was
-(`a_takedown_whose_header_is_damaged_is_carried_out_again` and the steward's scene compare it), but for three things that nobody knows any more:
+**The header of a takedown, a steward's purge or a members' removal that cannot be read is made again from its notice** (of a removal the report), which is held as a row. All is as it was
+(`a_takedown_whose_header_is_damaged_is_carried_out_again`, `a_removal_whose_header_is_damaged_is_carried_out_again` and the steward's scene compare it), but for three things that nobody knows any more:
 
 - **whether the purge was carried out.** It says "not finished", never "finished" on a guess. So `takedown_sweep` carries the act out once more when its window is over, and
   whether the act is in force is asked again then. If it is not, nothing is deleted;
 - when it was carried out here: the instant is its place in the order;
-- whether it came from a peer: it says so.
+- whether it came from a peer: it says so. A removal is each node's own.
 
 The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
 tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
@@ -470,12 +469,17 @@ Tombstones that are lost at the same time are not missed, for the count is made 
 
 | the case | what the gate says | what the host is told |
 |---|---|---|
-| a members' removal | the file, the words, a small file's row, the host's own reading and the same bytes offered again: each an error, "a damaged record". The bare row of a large file is given as before the damage | `purges_to_look_at()`: the notice, "header damaged", "no door today". `everything_lost()` and the news name the record |
-| a takedown whose notice is not held any more | the same | the same |
+| the notice or the report is not held any more | the file, the words, a small file's row, the host's own reading and the same bytes offered again: each an error, "a damaged record". The bare row of a large file is given as before the damage | `purges_to_look_at()`: the notice, "header damaged", "no door today". `everything_lost()` and the news name the record |
 | a node that was not told its own key | the same, **read and not run**: an `Engine` tells the store its key when it is made, so this is for who uses the backend alone | the same |
 
-Run for the first two, each with a large file and a small one: `a_damaged_header_that_cannot_be_made_again_gives_nothing_away`. A takedown that is reversed after
+Run for a takedown whose notice is gone, with a large file and a small one: `a_damaged_header_that_cannot_be_made_again_gives_nothing_away`. A takedown that is reversed after
 the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_header_was_damaged_deletes_nothing`.
+
+**If carrying it out again fails,** the sweep does the others and answers as ever. The news name it (`takedown_sweep` unfinished, with the notice's id), nobody is
+given the content meanwhile, and the next sweep does it (`a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep`). `everything_lost()` shows nothing of it by then: the
+record was written anew and is whole. `purges_to_look_at()` goes on naming it.
+
+**A removal that the members answered since** (kept, gated, taken back) deletes nothing and is never closed, as on SQLite (read, not run). So it stays "not finished" in the list.
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -521,7 +525,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 83 mistakes, those named below among them. 71 were run on 35674644 and each was found; the eleven that begin with "again:" and "a sound header is refused" came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 86 mistakes, those named below among them. 71 were run on 35674644 and each was found; the fourteen that begin with "again:" and "a sound header is refused" came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the
