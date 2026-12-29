@@ -69,6 +69,8 @@ ceg-store: look into a store, without changing it
   ceg-store show   STORE --fact SPACE KEY                  one of this device's own facts: its length only
                         [--print-the-secret-value]         and its bytes. They may be a private key
   ceg-store show   STORE --piece HASH                      a large piece of bytes: its length
+  ceg-store show   STORE --aside FILE                      what can be read in a file of a lost log that is set aside,
+                                                           but no text and no value
   ceg-store check  STORE                                   read everything against its checksums, and compare the
                                                            index with one made again from the log
   ceg-store export STORE [--from N] [--to N]               the statements in order of arrival, a line of JSON each

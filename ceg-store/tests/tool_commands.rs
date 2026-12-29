@@ -33,8 +33,13 @@ type Real = Store<SystemFiles, RedbIndex<SystemFiles>, Rules>;
 // the settings have one field more with the feature "mistakes"
 #[allow(clippy::field_reassign_with_default)]
 fn open_saying(folder: &Folder, begin_lost_anew: bool) -> (Real, Opening) {
+    open_salted(folder, begin_lost_anew, 7)
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn open_salted(folder: &Folder, begin_lost_anew: bool, salt: u64) -> (Real, Opening) {
     let mut settings = Settings::default();
-    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(7), begin_lost_anew };
+    settings.log = log::Settings { statements: 2100, facts: 1400, salt: Some(salt), begin_lost_anew };
     Store::open_folder(&folder.0, Rules, settings).unwrap()
 }
 
@@ -718,8 +723,11 @@ fn an_index_that_knows_more() {
     let told = "DAMAGED own-00000001 at 1168, 80 bytes: no record";
     assert!(check.code == 1 && check.out.contains(told), "{check:?}");
     // and the value that it had taken the place of says that something newer is lost
-    let older = "DAMAGED own-00000001 at 1024, 88 bytes: a fact was overwritten here because something newer came";
+    let older =
+        "DAMAGED own-00000001 at 1024, 88 bytes: a fact in space 3 was overwritten here because something newer came";
     assert!(check.out.contains(older), "{check:?}");
+    let between = "\n  sound before it: a fact written when 3 statements had come; behind it: a fact written when 3 statements had";
+    assert!(check.out.contains(between), "{check:?}");
     assert!(check.out.ends_with("NOT SOUND: 2 faults\n"), "{check:?}");
 }
 
@@ -1033,6 +1041,8 @@ fn a_log_that_begins_later() {
     );
     assert!(list.out.contains("Told to go on without what is lost, it would"), "{list:?}");
     assert!(!list.out.contains("  remove "), "{list:?}");
+    let would = "files of the log of statements that was lost, the next open would set aside: 4\n  log-00000001-b  ";
+    assert!(list.out.contains(would) && !list.out.contains("begun anew. "), "{list:?}");
     assert!(!list.out.contains("a tidying was interrupted"), "{list:?}");
 
     let mut settings = Settings::default();
@@ -1040,7 +1050,7 @@ fn a_log_that_begins_later() {
     let store = Store::open_folder(&folder.0, Rules, settings).unwrap().0;
     put(&store, 301, 1, b"");
     let folder = close(&folder, store);
-    let files = folder.files();
+    let mut files = folder.files();
     assert!(
         files.contains_key("log-first")
             && files.contains_key("log-00000005")
@@ -1051,6 +1061,35 @@ fn a_log_that_begins_later() {
     assert_eq!((list.code, check.code), (0, 0), "{check:?}");
     assert!(list.out.contains("segments of statements: 1\n  log-00000005  "), "{list:?}");
     assert!(list.out.contains("\nstatements: 1\n") && !list.out.contains("  remove "), "{list:?}");
+    let len = files["log-00000002"].len();
+    let bytes: usize = old.iter().map(|name| files[name].len()).sum();
+    let note = format!(
+        "note: the log of statements was lost and begun anew. 4 files of the lost one, {bytes} bytes, are set aside: no store"
+    );
+    assert!(list.out.contains(&note) && check.out.contains(&note), "{list:?}");
+    assert!(list.out.contains("files of the log of statements that was lost, set aside: 4\n"), "{list:?}");
+    assert!(list.out.contains(&format!("\n  log-00000002    {len:>12} bytes\n")), "{list:?}");
+    assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
+    let show = folder.run("show", &["--aside", "log-00000002"]);
+    assert!(show.code == 1 && show.out.ends_with("0 records can be read, and 1 places cannot\n"), "{show:?}");
+    // somebody found the old ones again: what is in them is told, but no text, and they are still no part of the log
+    for name in &old {
+        files.insert(name.clone(), closed().read(name));
+    }
+    let folder = Folder::of(&files);
+    let show = folder.run("show", &["--aside", "log-00000002"]);
+    assert!(
+        show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, 300 bytes, whole, at "),
+        "{show:?}"
+    );
+    let show = folder.run("show", &["--aside", "log-00000001-b"]);
+    assert!(show.out.contains(" bytes, overwritten, at ") && show.out.contains(&hex(&id(101))), "{show:?}");
+    assert!(!show.out.contains("a line") && !show.out.contains(&hex(b"a line")), "{show:?}");
+    assert!(folder.run("list", &[]).out.contains("\nstatements: 1\n"));
+    for no in ["log-00000005", "log-00000009", "index", "../log-00000001"] {
+        let show = folder.run("show", &["--aside", no]);
+        assert!(show.code == 1 && show.out == "no file of this name is set aside. See list\n", "{no}: {show:?}");
+    }
     assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().unreadable, 0);
 }
 
@@ -1302,7 +1341,10 @@ fn files_of_bytes_without_a_record() {
     assert_eq!(listed(&list.out), [(hex(&[9; 32]), 11)]);
     assert!(list.code == 0 && list.out.contains("large pieces of bytes: 3\n"), "{list:?}");
     let check = folder.run("check", &[]);
-    assert!(check.code == 0 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    assert!(check.code == 1 && check.out.contains("note: 1 files of bytes, together 11 bytes, that no"), "{check:?}");
+    // nothing else is wrong, so either somebody put it there or a record is lost without a trace
+    let told = format!("DAMAGED {}: no record names it, or any other", name(&[9; 32]));
+    assert!(check.out.contains(&told) && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
     assert!(check.out.contains("note: 2 files with something in them under bytes/ whose names are none"), "{check:?}");
 
     // the facts are lost, with the index and without
@@ -1504,9 +1546,11 @@ fn a_place_that_was_written_over_inside_a_commit() {
     }
     let sound = close(&folder, store);
     let (folder, at) = written_over(&sound, "log-00000001", 1, &texts[1]);
+    let neighbours = "sound before it: statement 1, first held 1; behind it: statement 3, first held 1";
     let only_that = |folder: &Folder, name: &str, at: usize, len: usize| {
         let check = folder.run("check", &[]);
-        let told = format!("DAMAGED {name} at {at}, {len} bytes: {WRITTEN_OVER}\nNOT SOUND: 1 faults\n");
+        let told =
+            format!("DAMAGED {name} at {at}, {len} bytes: {WRITTEN_OVER}\n  {neighbours}\nNOT SOUND: 1 faults\n");
         assert!(check.code == 1 && check.out.ends_with(&told), "{told}: {check:?}");
         let export = folder.run("export", &[]);
         assert!(export.out.ends_with("\"damaged\":0,\"unreadable_places\":1}\n"), "{export:?}");
@@ -1624,4 +1668,65 @@ fn names_that_were_taken_along() {
             assert_eq!(said.out.contains(note), told, "{command}: {said:?}");
         }
     }
+}
+
+/// The same for a lost log of facts: what was in it is told by space and key, and no value.
+#[test]
+fn facts_that_are_set_aside() {
+    let mut files = closed().files();
+    let old: Vec<_> = files.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    for name in &old {
+        files.get_mut(name).unwrap().fill(0);
+    }
+    let folder = Folder::of(&files);
+    let (store, _) = open_saying(&folder, true);
+    let mut files = close(&folder, store).files();
+    // Their records are there again, but no header: the salt is known from the other log
+    for name in &old {
+        files.insert(name.clone(), closed().read(name));
+        files.get_mut(name).unwrap()[..1024].fill(0);
+    }
+    let folder = Folder::of(&files);
+    let list = folder.run("list", &[]);
+    let told = format!("files of the log of own facts that was lost, set aside: {}\n  own-00000001  ", old.len());
+    assert!(list.out.contains(&told), "{list:?}");
+    let shown: String = old.iter().map(|name| folder.run("show", &["--aside", name]).out).collect();
+    for line in [
+        "fact in space 3, 13 bytes, whole, at ",
+        "fact in space 3, deleted, at ",
+        "fact in space 4, 300 bytes, whole, at ",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    assert!(shown.contains("61  \"a\"\n") && !shown.contains("private"), "{shown}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("note: the log of own facts was lost and begun anew. "), "{check:?}");
+    // One with a whole header is taken for a segment that was tidied away and came back: the next open would remove it
+    files.insert(old[0].clone(), closed().read(&old[0]));
+    let list = Folder::of(&files).run("list", &[]);
+    assert!(list.out.contains(&format!("  remove {}: its log begins behind it\n", old[0])), "{list:?}");
+}
+
+/// Both logs were lost, and the new ones have another salt. Then only the files that are set aside say the old one, and one
+/// whole header among them is enough for all.
+#[test]
+fn set_aside_with_another_salt() {
+    let mut files = closed().files();
+    files.iter_mut().filter(|(name, _)| name.contains("-0")).for_each(|(_, b)| b.fill(0));
+    let folder = Folder::of(&files);
+    let (store, _) = open_salted(&folder, true, 9);
+    let mut files = close(&folder, store).files();
+    let shown = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+        Folder::of(files).run("show", &["--aside", "log-00000002"])
+    };
+    files.insert("log-00000002".into(), closed().read("log-00000002"));
+    files.get_mut("log-00000002").unwrap()[..1024].fill(0);
+    let show = shown(&files);
+    assert!(
+        show.code == 1 && show.out.contains("\n0 records can be read, and 1 places"),
+        "nobody knows the salt: {show:?}"
+    );
+    files.insert("log-00000003".into(), closed().read("log-00000003"));
+    let show = shown(&files);
+    assert!(show.code == 0 && show.out.contains("\n  statement 4, first held 1700000000104, "), "{show:?}");
 }
