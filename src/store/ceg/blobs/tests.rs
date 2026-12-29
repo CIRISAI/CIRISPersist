@@ -1069,6 +1069,62 @@ async fn bytes_that_cannot_be_read() {
     }
 }
 
+/// The store's record of the bytes is lost, and the blob's row is not. **The bytes are still in their file**, and no read finds them. Each
+/// says that records were lost, by its name to the host too, and the news has the file by its address. A delete deletes.
+#[tokio::test]
+async fn bytes_whose_record_is_lost() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    ceg.store_planned_blob(plain(b"something else"))
+        .await
+        .unwrap();
+    drop(ceg);
+    let id = sha(MARK);
+    let log = folder.path().join("own-00000001");
+    let mut facts = std::fs::read(&log).unwrap();
+    // the records of the bytes come before the blob's row: so many of them that the bytes are not found
+    let at: Vec<_> = (0..facts.len() - 32)
+        .filter(|at| facts[*at..].starts_with(&id))
+        .collect();
+    let mut found = None;
+    for at in at {
+        facts[at] ^= 1;
+        std::fs::write(&log, &facts).unwrap();
+        std::fs::remove_file(folder.path().join("index")).unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        if !below(&ceg, move |s| s.has_piece(&id)).await {
+            found = Some(ceg);
+            break;
+        }
+    }
+    let ceg = found.unwrap();
+    assert!(ceg.blob_head(&id).await.unwrap().is_some());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    let files = ceg.news().bytes_without_record.unwrap();
+    assert!(files.iter().any(|f| f.0 == id), "{files:?}");
+    for (name, said) in [
+        ("get_blob", ceg.get_blob(&id).await.map(|_| ())),
+        (
+            "get_blob_range",
+            ceg.get_blob_range(&id, 0, 3).await.map(|_| ()),
+        ),
+    ] {
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("records lost"), "{said}");
+        assert!(said.contains(&hex::encode(id)), "{said}");
+        let answers = ceg.news().answers;
+        let counted = answers.iter().any(|a| a.read == name && a.given == 1);
+        assert!(counted, "{name}: {answers:?}");
+    }
+    // the same bytes again mend it
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    assert!(ceg.get_blob(&id).await.unwrap().is_some());
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert!(ceg.delete_blob(&id).await.unwrap());
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
 /// A row is lost: its piece looks loose, and it stays, at that open and at the later ones, which are told of nothing.
 #[tokio::test]
 async fn damage_does_not_delete_bytes() {
@@ -1579,8 +1635,20 @@ async fn a_damaged_fact_is_never_none() {
             // where a missing entry only holds back, a list serves the rest
             let list = LISTS.iter().any(|l| b.starts_with(l));
             let rest = list && a.contains(" Ok(") && a.len() < b.len();
+            // Whoever asks these before a delete has to hear of what can only be read in part. They are counted by name.
+            let read = [
+                ("places ", "stream_positions_of_chunk"),
+                ("producer ", "stream_producer"),
+                ("newest ", "latest_stream_sth"),
+                ("stream ", "stream_chunks"),
+            ];
+            let read = read.iter().find(|r| b.starts_with(r.0));
+            let named = read.is_some_and(|r| {
+                let answers = ceg.news().answers;
+                a.contains(" Ok(") && answers.iter().any(|a| a.read == r.1 && a.given > 0)
+            });
             assert!(
-                rest || a.ends_with("Err(Backend)"),
+                rest || named || a.ends_with("Err(Backend)"),
                 "{name}: {b} became {a}"
             );
             if rest {
@@ -1605,7 +1673,8 @@ async fn a_damaged_fact_is_never_none() {
     assert_eq!(served, LISTS.map(str::trim));
     // read by a write of chunks only
     let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
-    assert_eq!(silent, ["STREAM_COUNT"]);
+    // The second is only a name, and other facts say it: the answers are whole.
+    assert_eq!(silent, ["STREAM_COUNT", "STREAM_OF_CHUNK"]);
     assert!(told.len() >= 15, "{told:?}");
 }
 
