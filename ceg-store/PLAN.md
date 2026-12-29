@@ -5368,7 +5368,7 @@ the answer itself, by the news that name the function, or by `purges_to_look_at(
 before were not used in these worlds, and a members' removal carried out once more was not met in 150 worlds. Ordered: a scene
 that makes each of those cases, with a planted difference that the rule must not cover.
 
-## The note is built; no exception by name; the size (00:05 UTC, 30 December)
+## The note is built; no exception by name; the size (23:58 UTC)
 
 **Part D's note is built** (`ae98382b4` on `ceg-store/d-store`, merged by part E as `bcec3326f`): a file `not-told`, written
 before the log writes over anything, once more right after the log is open, and once more when the open gives any error. Items
@@ -5399,7 +5399,7 @@ is 368 more. This is under the mark of 20,000, and it is let in because it mends
 1 before a round for size**: the twenty largest functions of the build that `proof_size` measures, and what `Store::open`
 (15 KB) says twice.
 
-## Step 2 at 00:05 UTC
+## Step 2 at 23:58 UTC
 
 **"Rows": way (a) is done** (`76efc1ef` on part S's `75ba0ef3`): "126 planted, 126 found, 0 not found, 0 that did not fit, 0 not
 run"; the suite 2,972 of 2,984, the 12 known. The look at an open takes 12 statements: at 1,000,000 it is 4.0 to 6.6 ms, the
