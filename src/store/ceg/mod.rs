@@ -343,7 +343,7 @@ impl OpenStore {
         if found.index_made_again {
             store.absence().mended("the index");
         }
-        blobs::at_open(&store, store.absence())?;
+        let waits = blobs::at_open(&store, store.absence())?;
         let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
@@ -353,7 +353,7 @@ impl OpenStore {
             held,
             newest_at_open,
             words,
-            waits: blobs::Waits::default(),
+            waits,
             upkeep: upkeep::Upkeep::default(),
             pieces,
             _lock: lock,

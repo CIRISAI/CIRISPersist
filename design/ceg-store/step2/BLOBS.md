@@ -194,6 +194,9 @@ And for a chunked file, more:
 | what it says | no | yes while there are bytes in a file, then no | no |
 | if the disk takes no write | no; the next upkeep or the next open removes the file, and the news tell of it until then | the same as with room | as in the first column |
 
+**A full disk at the open** also leaves bytes without a row in their files. The news tell of it (`News::unfinished`), and the next upkeep or the next
+open takes them away. With the store as it is now that is the next open: a write that finds the disk full stops the store until then.
+
 - **Why "yes" in the middle.** Whoever carries a takedown to its end asks `has_blob` first and calls the delete only after a "yes". That comes after the
   window, and only if the takedown stands. The delete then removes the bytes, and counts them (`blobs_evicted`). The store may
   have no record of the file, so the file itself is looked for.

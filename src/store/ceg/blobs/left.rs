@@ -2,6 +2,7 @@
 //! these bytes", and this store knows of something that may, it waits, and the host is told: how often, and here which bytes and why.
 //! A takedown or a purge that names the bytes itself is no such guess, and takes them.
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::facts::{first_under, hash, or_passed_over, sha_at, under, Sha};
@@ -75,6 +76,8 @@ pub(in crate::store::ceg) struct Waits {
     asked: Mutex<BTreeSet<Sha>>,
     /// Bytes without a row that were to go when somebody asked for them, and the disk took no write.
     later: Mutex<BTreeSet<Sha>>,
+    /// The disk was full at the open, and what an open takes away is still there.
+    open_left: AtomicBool,
     stated: OnceLock<Stated>,
 }
 
@@ -105,6 +108,8 @@ fn file_in_chunks(row: &AdmittedRow) -> Option<(u64, String)> {
 
 /// The name in `News::unfinished`.
 const GO_LATER: &str = "taking away bytes that a takedown names";
+/// The same, for what an open could not do. How many there are is not known.
+const OPEN_LEFT: &str = "taking away bytes without a row, which the open could not";
 
 impl Waits {
     fn later(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
@@ -117,6 +122,31 @@ impl Waits {
         later.insert(sha);
         let left = later.len() as u64;
         store.absence().unfinished(GO_LATER, left, None);
+    }
+
+    /// An open could not take away the bytes without a row. The next upkeep does it, and the host is told until then.
+    pub(super) fn open_left_some(&self, absence: &Absence) {
+        self.open_left.store(true, Ordering::Relaxed);
+        absence.unfinished(OPEN_LEFT, 1, None);
+    }
+
+    /// Do what the open could not, and take away what [`Self::go_later`] noted, but for what is held again by now, or named by nothing any more.
+    pub(in crate::store::ceg) fn go_now(
+        &self,
+        s: &Statements,
+        pieces: Option<&PieceBytes>,
+    ) -> Done<()> {
+        let store = s.store;
+        let _alone = s.lock();
+        if self.open_left.load(Ordering::Relaxed) {
+            match work::clear(store, store.absence()) {
+                Err(e) if disk_takes_none(&e) => return Ok(()),
+                done => done?,
+            }
+            self.open_left.store(false, Ordering::Relaxed);
+            store.absence().unfinished(OPEN_LEFT, 0, None);
+        }
+        self.nothing_is_left(s, pieces, &[]).map(|_| ())
     }
 
     /// **Is nothing left of bytes that were to go?** The strict one of two questions: `has_blob` says "no" of bytes that nobody is given any

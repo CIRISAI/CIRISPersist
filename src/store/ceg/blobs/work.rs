@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use ceg_store::{Error, Result};
 
-use super::{facts::*, Done};
+use super::{facts::*, Done, Waits};
 use crate::store::ceg::held::{Lock, Statements};
 use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{spaces, BackendError, CegStore};
@@ -256,18 +256,21 @@ pub(super) fn delete(store: &CegStore, _alone: &Lock, sha: &Sha) -> Result<bool>
 /// whose row was lost.** So a store in the state "records lost" ([`Absence`]) keeps its loose pieces.
 ///
 /// # Errors
-/// Those of the store. Not that the disk is full: the store is open then, and the next open does the rest.
-pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: &Absence) -> Result<()> {
+/// Those of the store. Not that the disk is full: the store is open then, and the next upkeep or the next open does the rest.
+pub(in crate::store::ceg) fn at_open(store: &CegStore, absence: &Absence) -> Result<Waits> {
+    let waits = Waits::default();
     match clear(store, absence) {
         Err(Error::Full) => {
             tracing::warn!("ceg: the disk is full, and bytes that have to go are still in a file");
-            Ok(())
+            waits.open_left_some(absence);
         }
-        done => done,
+        done => done?,
     }
+    Ok(waits)
 }
 
-fn clear(store: &CegStore, absence: &Absence) -> Result<()> {
+/// Under the writer's lock, or before anybody has the store: else the piece of a write that is under way is loose.
+pub(super) fn clear(store: &CegStore, absence: &Absence) -> Result<()> {
     let kept = !absence.sure();
     let mut noted = 0;
     let notes = under(store, spaces::BLOB_GOING, &[])?;
