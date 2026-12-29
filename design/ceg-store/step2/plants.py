@@ -90,9 +90,13 @@ def main():
             for f, text in now.items():
                 open(f, "w").write(text)
             planted.append((name, tests))
-        cargo = ["cargo", "nextest", "run", "--lib", "--tests", "--features", features]
-        if subprocess.run([*cargo, "--no-run"], stdout=subprocess.DEVNULL).returncode:
-            sys.exit("it does not build with the plants")
+        # only the test programs that are asked for: all of them take many gigabytes
+        programs = sorted({b for _, t in planted for b in re.findall(r"binary\((\w+)\)", t)})
+        cargo = ["cargo", "nextest", "run", "--lib", *(a for b in programs for a in ("--test", b)), "--features", features]
+        build = subprocess.run([*cargo, "--no-run", "--color", "never"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if build.returncode:
+            errors = re.findall(r"^error.*(?:\n.+){0,8}", build.stderr, re.M)
+            sys.exit("it does not build with the plants:\n" + "\n".join(errors[:5]))
         for tests in sorted({t for _, t in planted}):
             if run(cargo, "none", tests)[0] != "passed":
                 sys.exit(f"without a plant these do not pass, so nothing can be said: {tests}")
