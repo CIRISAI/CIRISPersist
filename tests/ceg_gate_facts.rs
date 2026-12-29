@@ -5,10 +5,10 @@
 #![cfg(all(feature = "ceg-under-test", feature = "test-anchor"))]
 
 #[path = "common/door_cuts.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod door_cuts;
 #[path = "common/erase_scene.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod erase_scene;
 #[path = "common/file_scene.rs"]
 mod file_scene;
