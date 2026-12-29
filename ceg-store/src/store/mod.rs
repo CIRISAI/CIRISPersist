@@ -133,11 +133,11 @@ type LogFiles<F> = F;
 #[cfg(feature = "mistakes")]
 type LogFiles<F> = mistakes::MistakenFiles<F>;
 
-/// The index's file, as the design names it.
 /// What only a store writes that was used: that something was lost, or that names of facts are on their way. A first open that
 /// was cut short leaves none of these. It may leave the index and the notes of how far the logs go, so those say nothing by being
 /// there, only by what is in them; so does the word of a close (`distrust`). An empty one says nothing either: a file that was deleted may come back so.
 pub(crate) const NOTES: &[&str] = &[lost::LOST, lost::INDEXED, lost::STATEMENTS, lost::MOVING];
+/// The index's file, as the design names it.
 const INDEX: &str = "index";
 /// Where the store ended when it was closed, on a disk that does not keep syncs.
 const CLOSED: &str = "closed";
