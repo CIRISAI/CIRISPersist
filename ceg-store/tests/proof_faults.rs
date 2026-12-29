@@ -471,30 +471,44 @@ fn with_no_sound_head_the_index_is_made_again() {
     assert!(opens > 100);
 }
 
-/// The power goes at any moment, also between the writes of the two heads. The next process opens what is left, tidies on
-/// the word that its index is safe, and puts something; it is killed. Then one head has a wrong bit. The index says what the
-/// log says, or is made again: the head that is left must not be from before that open.
+/// The power goes at any moment, also between the writes of the two heads. The next process opens what is left, goes on with
+/// the same kinds of work, and is killed at any moment of it. Then one head has a wrong bit. The index says what the log says,
+/// or is made again.
 #[test]
-#[ignore = "as `a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`"]
-fn a_wrong_bit_in_a_head_after_a_cut_and_a_tidying() {
-    let (mut opens, mut tidied, mut wrong) = (0, 0, BTreeMap::<String, (u64, String)>::new());
-    for seed in 1..=if full() { 8 } else { 1 } {
+#[ignore = "fails on fc9cd70f, repaired by part C in c59b2949: as `a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`"]
+fn a_wrong_bit_in_a_head_after_a_cut_and_more_work() {
+    let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
+    for seed in 1..=if full() { 6 } else { 1 } {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
         let (record, mut rng) = (files.record(), Rng(seed));
-        for after in (0..=record.len()).step_by(if full() { 1 } else { 7 }) {
-            for variant in 0..if full() { 4 } else { 3 } {
-                let next = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
-                let (s, _) = open(&next).unwrap();
-                for n in 1..s.segments() {
-                    tidied += u64::from(s.tidy(n).unwrap());
+        for cut in 0..if full() { 20 } else { 4 } {
+            let after = rng.below(record.len() as u64 + 1) as usize;
+            let next = SimFiles::from_disk(record.disk(after, cut % 4, &mut rng), true);
+            let (s, _) = open(&next).unwrap();
+            for n in 0..40u64 {
+                let live: Vec<_> = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| !h.erased).collect();
+                match rng.below(8) {
+                    0 if !live.is_empty() => _ = s.erase(&live[rng.below(live.len() as u64) as usize].row).unwrap(),
+                    1 | 2 if s.segments() > 1 => _ = s.tidy(1 + rng.below(s.segments() as u64 - 1) as u32).unwrap(),
+                    3 => _ = s.tidy_facts(false).unwrap(),
+                    4 => {
+                        let value = text(&mut rng, 600);
+                        s.change(&[Fact { space: 1, key: &[n as u8 % 5], value: Some(&value) }]).unwrap();
+                    }
+                    _ => {
+                        let bytes = random_statement(&mut rng);
+                        let new = id(1 << 50 | cut << 20 | n);
+                        s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
+                    }
                 }
-                let (new, bytes) = (id(1 << 60), statement(&[1], &[1], 1, 1, b"after the cut"));
-                s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
-                drop(s);
-                let disk = next.disk();
+            }
+            drop(s);
+            let second = next.record();
+            for then in (0..=second.len()).step_by(if full() { 2 } else { 9 }) {
+                let disk = second.disk(then, 1, &mut rng);
                 if disk.0.get("index").is_none_or(|i| i.len() < 8192) {
                     continue;
                 }
@@ -518,13 +532,13 @@ fn a_wrong_bit_in_a_head_after_a_cut_and_a_tidying() {
                         Ok((false, again)) => format!("not what the log says (made again: {again})"),
                         Err(e) => format!("an error: {e}").split(" at ").next().unwrap().to_owned(),
                     };
-                    let place = format!("seed {seed}, cut after {after}, disk {variant}");
+                    let place = format!("seed {seed}, cut after {after} ({}), killed after {then}", cut % 4);
                     wrong.entry(format!("a bit in {head} head: {what}")).or_insert((0, place)).0 += 1;
                 }
             }
         }
     }
-    println!("{opens} opens; {tidied} segments tidied after the cut");
+    println!("{opens} opens");
     wrong.iter().for_each(|w| println!("  {w:?}"));
-    assert!(opens > 500 && tidied > 50 && wrong.is_empty());
+    assert!(opens > 200 && wrong.is_empty());
 }

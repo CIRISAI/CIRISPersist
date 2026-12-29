@@ -383,6 +383,9 @@ the store on purpose in 51 ways, and each has to be seen to fail again on the co
 - `a_hurt_takes_nothing_but_what_it_is_in` met an old erasure that is done again in few workloads only. After deletions were added to
   its work neither 3 nor 8 workloads met it (12,760 hurts in 8); of 40 some did (63,809). A plain run takes workload 16 now, which does.
 
+A new test can be blind from its first day: `a_wrong_bit_in_a_head_after_a_cut_and_more_work` was clean on part C's repair in 128,832 opens, and as
+clean on the code without it. Only its third form fails there, and that one counts.
+
 And one never saw what it was for: the table of hurts took "damaged" as a right answer for any statement, also one that was not hurt.
 
 ## Three questions that were open
