@@ -132,7 +132,8 @@ In the store:
 SQLite, in one transaction:
 
 1. Stops with 0 unless a tombstone on `plane` names `record`.
-2. Writes the stub, if one was given and none is there. **Also for a row that is not held** (ran).
+2. Writes the stub, if one was given, none is there and the row is held (ran). **Here the new store is ahead of SQLite:** up to 63.9.0 SQLite writes it
+   also for a row that is not held, and from step 3 on it does not.
 3. Deletes the statements and names, and leaves the fold record (ran).
 
 In the store:
@@ -468,7 +469,7 @@ end; the others are:
 
 **That the cases hold SQLite's answers.** Twelve expectations were changed one at a time, and each made the right case fail: the order of
 two tombstones with one ordinal, the order of the notices, which tombstones were new, how often the generation moves,
-the fold record that stays after a purge, a stub for a row never held, the fold record that goes though no statement was
+the fold record that stays after a purge, the fold record that goes though no statement was
 held, a row id in capitals, whether a held header is new, a tombstone of another notice, the order of the headers, `since` left out.
 
 **That they find a mistake in the new code.** Twenty-five were planted one at a time, and four more with the tests at the end:
