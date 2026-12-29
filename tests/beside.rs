@@ -121,6 +121,15 @@ fn deep(body: impl FnOnce() + Send + 'static) {
 #[ignore = "one side: started by the other tests"]
 fn a_side() {
     let at = std::env::var(pair::LINE).expect("the other tests start a side");
+    if let Ok(filter) = std::env::var("BESIDE_LOG") {
+        // What Persist logs, each side's process by its number.
+        let sub = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::io::stderr);
+        let _ = sub.try_init();
+        eprintln!("--- side, process {}", std::process::id());
+    }
     deep(move || {
         let mut line = std::net::TcpStream::connect(at).expect("the test listens");
         line.set_nodelay(true).expect("a line");

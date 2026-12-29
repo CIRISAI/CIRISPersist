@@ -252,6 +252,11 @@ impl Pair {
         (a, b, differ)
     }
 
+    #[cfg(feature = "ceg")]
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms
+    }
+
     /// Kill both sides, spoil the files of side B with `spoil`, and open both
     /// again. An error if B does not open.
     #[cfg(feature = "ceg")]

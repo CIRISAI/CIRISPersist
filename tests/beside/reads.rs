@@ -9,6 +9,7 @@ use super::bytes;
 use super::roots;
 use super::secrets;
 use super::side::Side;
+use ciris_persist::ask::concluded::SeatsConcluded;
 use ciris_persist::ask::seats::{self, Reader};
 use ciris_persist::ask::{admit, audience, claims, in_force, person, rows, takedown, withdrawals};
 use ciris_persist::federation::edition2::fold::held_rows_listed;
@@ -304,7 +305,7 @@ pub fn text(r: impl std::fmt::Debug) -> Ans {
 /// Every read there is, but for those about bytes
 /// ([`bytes::NAMES`]) and secrets ([`secrets::NAMES`]). The first part asks the store,
 /// the second the readings above it.
-pub const NAMES: [&str; 75] = [
+pub const NAMES: [&str; 76] = [
     // the store
     "statement",
     "voices",
@@ -345,6 +346,7 @@ pub const NAMES: [&str; 75] = [
     "public_key",
     "revocations_for",
     // above it
+    "recheck",
     "held_reason",
     "held_rows",
     "voice_status",
@@ -572,6 +574,11 @@ pub async fn ask(side: &Side, q: &Read, now_ms: i64) -> Ans {
         "public_key" => text(d.lookup_public_key(&q.k[0]).await),
         "revocations_for" => text(d.revocations_for(&q.k[0]).await),
 
+        // The door's own look at a held statement, with its error if it has one.
+        "recheck" => {
+            let concluded = SeatsConcluded::new(d);
+            text(admit::recheck(d, &r0().0, &concluded, now).await)
+        }
         "held_reason" => text(row_state(d, &r0()).await),
         "held_rows" => text(held_rows_listed(d, after(), limit32()).await),
         "voice_status" => text(d.voice_status(&r0()).await),

@@ -809,6 +809,12 @@ impl Seen {
         })
     }
 
+    /// The keys seen so far.
+    #[cfg(feature = "ceg")]
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.keys.all.iter()
+    }
+
     /// Every read about everything seen so far.
     ///
     /// Of the costly ones, one in four: `held_reason`, who holds a file, and the
@@ -839,7 +845,10 @@ impl Seen {
                 out.push(of(name, r));
             }
         }
-        for s in &self.statements.all {
+        for (i, s) in self.statements.all.iter().enumerate() {
+            if i % 4 == 0 {
+                out.push(of("recheck", &RowId(*s)));
+            }
             out.push(of("statement", &RowId(*s)));
         }
         for ids in self.rows.all.chunks(100).chain(self.named.all.chunks(100)) {

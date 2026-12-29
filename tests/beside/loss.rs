@@ -7,10 +7,14 @@
 //! be wrong for it.
 
 use super::pair::Pair;
-use super::reads::Ans;
+use super::reads::{read, Ans};
 use super::rng::Rng;
 use super::rules::{compare, Verdict};
+use super::run::Stats;
 use super::seen::Seen;
+use super::world::{Op, Step};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts::statement_id_of;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -83,5 +87,49 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
             }
         }
     }
+    if let Ok(row) = std::env::var("BESIDE_ROW") {
+        trace(pair, seen, &row);
+    }
     Ok(out)
+}
+
+/// For looking into one row by hand (`BESIDE_ROW`, its id): what each side says
+/// of it now, whom it is given to, and the same after one more withdrawal sweep.
+fn trace(pair: &mut Pair, seen: &Seen, row: &str) {
+    let mut id = [0u8; 32];
+    hex::decode_to_slice(row, &mut id).expect("BESIDE_ROW is a row id");
+    let id = RowId(id);
+    let say = |pair: &mut Pair, when: &str| {
+        println!("=== {row} {when}");
+        // The door's own look at each of its statements.
+        if let (_, Ans::Bytes(voices), _) = pair.ask_with_news(&read("voices", &[id], &[], &[])) {
+            for v in voices {
+                let v = RowId(statement_id_of(&v).expect("a statement"));
+                let (a, b, _) = pair.ask_with_news(&read("recheck", &[v], &[], &[]));
+                println!("recheck\n  A {a:?}\n  B {b:?}");
+            }
+        }
+        let all = seen.everything();
+        let about = all.into_iter().filter(|q| q.r.first() == Some(&id));
+        let peers = seen
+            .keys()
+            .map(|k| read("statement_for_peer", &[id], &[k], &[]));
+        for q in about.chain(peers) {
+            let (a, b, _) = pair.ask_with_news(&q);
+            if a != b {
+                let (a, b) = Ans::show(&a, &b);
+                println!("{} {:?}\n  A {a}\n  B {b}", q.name, q.k);
+            }
+        }
+    };
+    say(pair, "after the open");
+    let step = Step {
+        n: u64::MAX,
+        now_ms: pair.now_ms(),
+        what: "the withdrawal sweep".into(),
+        op: Op::WithdrawalSweep,
+    };
+    let (a, b, _) = pair.act(&step, &mut Stats::default());
+    println!("one more sweep\n  A {a:?}\n  B {b:?}");
+    say(pair, "after one more sweep");
 }
