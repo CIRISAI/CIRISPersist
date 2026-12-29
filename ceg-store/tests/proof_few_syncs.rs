@@ -1,0 +1,237 @@
+//! A volume that does one sync of some and says of all that it did them. There the store uses an index only if the store was
+//! closed with it. The power goes, half of the time one bit in a head of the index is wrong too, and the disk is opened with its
+//! index and without. Where the two differ the index may know more: that something was erased or replaced of which the log lost
+//! the record. So what really happened is the judge.
+//!
+//! `FULL=1 cargo test --release --test proof_few_syncs -- --nocapture`
+#![cfg(feature = "redb")]
+mod store_common;
+use ceg_store::{
+    files::{Durability, File, Files},
+    log::Change,
+    sim::{harness::Found, Disk, Rng, SimFile, SimFiles},
+    store::{Store, Text},
+    types::Put,
+    Error, Result,
+};
+use std::{
+    collections::BTreeMap,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+};
+use store_common::*;
+
+#[derive(Clone)]
+struct Few {
+    files: SimFiles,
+    /// One sync of so many is done.
+    one_of: u64,
+    syncs: Arc<AtomicU64>,
+}
+struct FewFile(SimFile, u64, Arc<AtomicU64>);
+
+impl Files for Few {
+    type File = FewFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<FewFile>> {
+        Ok(self.files.open(name, create)?.map(|f| FewFile(f, self.one_of, self.syncs.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+impl File for FewFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        match self.2.fetch_add(1, Relaxed) % self.1 {
+            0 => self.0.sync(),
+            _ => Ok(()),
+        }
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+type OnFew = Store<Few, EngineOn<Few>, ByBytes>;
+
+fn open_few(files: &SimFiles, one_of: u64) -> Result<(OnFew, ceg_store::store::Opening)> {
+    let few = Few { files: files.clone(), one_of, syncs: Arc::default() };
+    Store::open(Arc::new(few.clone()), || settings().open_index(few.clone()), ByBytes(1), settings())
+}
+
+#[derive(Default, Debug)]
+struct Count {
+    disks: u64,
+    /// The index was there, trusted, and used.
+    used: u64,
+    /// A value that never was, or that is older than what the log shows by itself.
+    wrong: u64,
+    /// The log shows what was last under a name, and with the index there is no such thing.
+    less: u64,
+    /// The same, but it reads "damaged": the place that the index has is, and the log has the same once more elsewhere.
+    damaged: u64,
+    /// Another list, or something else, and neither open tells of any loss.
+    untold: u64,
+    /// The index knew more, and that was right.
+    more: u64,
+    panics: u64,
+    errors: BTreeMap<String, u64>,
+    first: String,
+}
+
+#[test]
+fn a_few_syncs_give_no_wrong_answer() {
+    let full = std::env::var("FULL").is_ok();
+    let mut counts = BTreeMap::<(u64, &str), Count>::new();
+    for seed in 1..=if full { 40 } else { 2 } {
+        for one_of in [2, 3, 5, 9] {
+            let (files, mut rng) = (SimFiles::new(), Rng(seed * 100 + one_of));
+            let (mut closed, mut history) = (vec![], History::new());
+            for round in 0..4u64 {
+                let (s, _) = open_few(&files, one_of).unwrap();
+                for n in 0..12u64 {
+                    let live: Vec<_> = s.feed(0, usize::MAX).unwrap().into_iter().filter(|h| !h.erased).collect();
+                    match rng.below(8) {
+                        0 if !live.is_empty() => {
+                            let gone = live[rng.below(live.len() as u64) as usize];
+                            s.erase(&gone.row).unwrap();
+                            history.entry(voice_name(&gone.statement)).or_default().push(Found::Erased);
+                        }
+                        1 if s.segments() > 1 => _ = s.tidy(1 + rng.below(s.segments() as u64 - 1) as u32).unwrap(),
+                        2 => _ = s.tidy_facts(false).unwrap(),
+                        3 | 4 => {
+                            let value = text(&mut rng, 600);
+                            s.change(&[Change { space: 1, key: &[n as u8 % 5], value: Some(&value) }]).unwrap();
+                            history.entry(fact_name(1, &[n as u8 % 5])).or_default().push(Found::Value(value));
+                        }
+                        _ => {
+                            let (new, bytes) = (id(1 << 40 | round << 20 | n), random_statement(&mut rng));
+                            s.put(&[Put { statement: new, row: new, first_held: 1, bytes: &bytes }]).unwrap();
+                            history.entry(voice_name(&new)).or_default().push(Found::Value(bytes));
+                        }
+                    }
+                }
+                s.close().unwrap();
+                closed.push(files.operations() as usize);
+            }
+            let record = files.record();
+            // at the end of each close and just before and after it, and some moments between
+            let mut points: Vec<usize> =
+                closed.iter().flat_map(|c| (c.saturating_sub(6)..=c + 3).filter(|p| *p <= record.len())).collect();
+            points.extend((0..=record.len()).step_by(if full { 5 } else { 40 }));
+            for after in points {
+                for variant in 0..if full { 8 } else { 4 } {
+                    let mut disk = record.disk(after, variant, &mut rng);
+                    let bit = rng.below(2) == 0 && disk.0.get("index").is_some_and(|i| i.len() >= 8192);
+                    if bit {
+                        let at = 76 + 4096 * rng.below(2) as usize;
+                        Arc::make_mut(disk.0.get_mut("index").unwrap())[at] ^= 1 << rng.below(8);
+                    }
+                    let c = counts.entry((one_of, if bit { "and a bit in a head" } else { "cut" })).or_default();
+                    let place = format!("seed {seed}, after {after}, disk {variant}");
+                    look(c, disk, one_of, &history, &place);
+                }
+            }
+        }
+    }
+    let mut bad = 0;
+    for ((one_of, how), c) in &counts {
+        println!("one sync of {one_of}, {how}: {c:?}");
+        bad += c.wrong + c.less + c.untold + c.panics;
+    }
+    assert!(counts.values().map(|c| c.used).sum::<u64>() > 20, "no index was used");
+    assert_eq!(bad, 0);
+}
+
+/// What is shown, its lists, whether the index was made again, whether a loss was told, and what reads "damaged".
+type Answer = (Names, String, bool, bool, Vec<Vec<u8>>);
+/// All that was ever under a name, in order.
+type History = BTreeMap<Vec<u8>, Vec<Found>>;
+
+fn look(c: &mut Count, disk: Disk, one_of: u64, history: &History, place: &str) {
+    c.disks += 1;
+    let ask = |disk: Disk| {
+        let files = SimFiles::from_disk(disk, false);
+        let (s, opening) = open_few(&files, one_of)?;
+        let told = !opening.damage.is_empty() || opening.facts_lost || opening.cut > 0;
+        let damaged = history.keys().filter(|name| match name[0] {
+            b'f' => matches!(s.fact(1, &name[3..]), Err(Error::Damaged { .. })),
+            _ => matches!(s.statement(&name[1..33].try_into().unwrap()), Ok(Some(v)) if v.text == Text::Damaged),
+        });
+        let damaged: Vec<Vec<u8>> = damaged.cloned().collect();
+        let answer = (content(&s)?, lists(&s)?, opening.index_made_again, told, damaged);
+        // closing writes too
+        s.close()?;
+        Ok::<_, Error>(answer)
+    };
+    let without = ask(without_index(disk.clone()).disk());
+    let with = match catch_unwind(AssertUnwindSafe(|| ask(disk))) {
+        Ok(with) => with,
+        Err(_) => {
+            c.panics += 1;
+            c.first = format!("{place}: a panic");
+            return;
+        }
+    };
+    let (with, without) = match (with, without) {
+        (Ok(a), Ok(b)) => (a, b),
+        (a, b) => {
+            let said =
+                |r: Result<_>| r.map(|_: Answer| ()).map_err(|e| e.to_string().chars().take(40).collect::<String>());
+            *c.errors.entry(format!("with {:?}, without {:?}", said(a), said(b))).or_default() += 1;
+            return;
+        }
+    };
+    c.used += u64::from(!with.2);
+    // how late something came under this name; nothing at all is before everything
+    let age = |name: &Vec<u8>, v: Option<&Found>| -> Option<usize> {
+        v.map_or(Some(0), |v| history.get(name)?.iter().rposition(|h| h == v).map(|n| n + 1))
+    };
+    let names: std::collections::BTreeSet<&Vec<u8>> = with.0.keys().chain(without.0.keys()).collect();
+    let (mut wrong, mut less, mut more, mut damaged) = (false, false, false, false);
+    for name in names {
+        let (a, b) = (with.0.get(name), without.0.get(name));
+        if a == b {
+            continue;
+        }
+        match (age(name, a), age(name, b)) {
+            (None, _) => wrong = true,
+            // not shown with the index: right only if what the log shows was not the last
+            (Some(0), Some(b)) if b == history[name].len() => match with.4.contains(name) {
+                true => damaged = true,
+                false => less = true,
+            },
+            (Some(a), Some(b)) if a > 0 && a < b => wrong = true,
+            _ => more = true,
+        }
+    }
+    let untold = !with.3 && !without.3 && (with.0 != without.0 || with.1 != without.1);
+    c.wrong += u64::from(wrong);
+    c.less += u64::from(less);
+    c.more += u64::from(more);
+    c.damaged += u64::from(damaged);
+    c.untold += u64::from(untold);
+    if c.first.is_empty() && (wrong || less || untold) {
+        c.first = format!("{place}: wrong {wrong}, less {less}, untold {untold}");
+    }
+}

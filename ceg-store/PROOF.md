@@ -394,7 +394,7 @@ limit ("One limit" above). It is not one commit: it is as many as the damage rea
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
-the store on purpose in 51 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+the store on purpose in 52 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
 - `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
   nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
@@ -467,7 +467,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 51 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 52 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

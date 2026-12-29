@@ -54,17 +54,17 @@ impl Subject for Broken {
                     files.damage("index", 8192 + rng.below(len - 8192), rng.next() as u8);
                 }
             }
-            let done = run.step();
+            match run.step() {
+                // the step that failed may have closed the store
+                Err(_) if self.may_fail => return Ok(()),
+                done => done?,
+            }
             // a step may close the store, and the news go with it
             let news = run.store().index_news();
             if news.len() > told {
                 self.again.fetch_add(news.iter().filter(|n| n.made_again).count() as u64 - told as u64, Relaxed);
             }
             told = news.len();
-            match done {
-                Err(_) if self.may_fail => return Ok(()),
-                done => done?,
-            }
         }
         Ok(())
     }

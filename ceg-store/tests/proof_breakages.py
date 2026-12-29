@@ -75,6 +75,7 @@ M=[
 ('W2 behind damage one statement in seven is passed over',[('src/log/walk.rs',"                        c.entries.push(Entry { number, statement, row, first_held, at, reading });","                        if damaged.is_empty() || number % 7 != 3 { c.entries.push(Entry { number, statement, row, first_held, at, reading }); }")],[('proof_best_effort',{},'where_syncs_are_not'),('proof_faults',{},'what_a_flipped')]),
 ('M1 nobody says that names are on their way',[(ST,"                    lost::begin_to_move(&*files, (a, b, version))?;","")],[('store_names',{},'no_name_is')]),
 ('M2 the names of lost facts are not taken along',[(ST,"                    name_again(&log, &mut index, names, &mut walked)?;","                    let _ = (names, &mut walked);")],[('proof_names',{},'a_cut_after')]),
+('S1 an index that was not closed is trusted where syncs are not kept',[(ST,"if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced {","if files.open(INDEX, false)?.is_none() || files.durability() == Durability::Synced || closed.is_none() || closed.is_some() {")],[('proof_few_syncs',{},'a_few')]),
 ('U2 a newer number is damage',[(C,"let newer = magic.starts_with(b\"cegstor\") && magic > &HEADER_MAGIC[..];","let newer = magic.is_empty() && magic > &HEADER_MAGIC[..];")],[('proof_hurt',{},'newer_program')]),
 ('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
 ]
