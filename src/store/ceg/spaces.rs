@@ -71,8 +71,8 @@ spaces! {
     CHILD_ROOT = 19;
     /// A blob's key, wrapped for a recipient. Key: the blob's hash, a hash of the recipient.
     BLOB_GRANT = 20;
-    /// This device's content key, as SQLite keeps it. Key: one zero byte. After a loss a new one is behind it, at that byte and the
-    /// milliseconds when it was made, and the last one counts. The value can be a key in plain.
+    /// This device's content key, as SQLite keeps it. Key: one zero byte. One that the host ordered for a
+    /// missing one is behind it: that byte, the number of the newest statement, the milliseconds. The last one counts. The value can be a key in plain.
     CONTENT_MASTER = 21;
     /// The seals of private words. Key: the digest.
     SEAL = 22;

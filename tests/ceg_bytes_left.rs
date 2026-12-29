@@ -271,7 +271,7 @@ async fn withdrawn_words(the_other_row: &str) {
     assert_eq!(b.engine.bytes_left().await.expect("list"), []);
 }
 
-/// Both rows are whole and had the same words, and the record that `a`'s row had them is lost. `m` withdraws. What the store
+/// Both rows are whole and had the same words, and the record that `a`'s row had them is lost or damaged. `m` withdraws. What the store
 /// knows of its loss decides whether "nobody else had them" is in doubt.
 async fn withdrawn_words_and_a_lost_record(case: &str) {
     use ciris_persist::store::ceg::for_tests;
@@ -291,7 +291,7 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
     let quote = quotes(&m, &of_m, digest, 2010).await;
     hold(&b, &quote, &words).await;
     let first = sign(&a, &words.draft).await;
-    let key = [digest, id(&first).0].concat();
+    let mut key = [digest, id(&first).0].concat();
     match case {
         "nobody knows, no other row" => {}
         "nobody knows, a quote" => {
@@ -302,25 +302,47 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
             let below = below(&b).for_tests();
             let record = below.fact("BLOBS_RECEIVED", &key).await.expect("read");
             assert!(record.is_some());
-            let lost = below.delete_fact("BLOBS_RECEIVED", &key).await;
-            lost.expect("lost");
+            if ["no loss said", "another is damaged"].contains(&case) {
+                let lost = below.delete_fact("BLOBS_RECEIVED", &key).await;
+                lost.expect("lost");
+            }
         }
     }
-    b.engine = person(&dsn_of_none()).await.engine;
-    if case != "no loss said" {
-        for_tests::say_facts_were_lost(&folder.path().join("store")).expect("said");
+    // Something comes after it: a store cannot tell that the very last record of its log was lost.
+    let other = message(&a, &of_a, "OTHER WORDS", 2000);
+    let st = sign(&a, &other.draft).await;
+    hold(&b, &st, &other).await;
+    if case == "another is damaged" {
+        key = [other.disclosures.digests()[0], id(&st).0].concat();
     }
-    b.engine = person(&dsn).await.engine;
-    let names = match case {
-        "named" => Some(key.clone()),
-        "another is named" => Some([[7; 32], id(&first).0].concat()),
-        _ => None,
+    b.engine = person(&dsn_of_none()).await.engine;
+    let store = folder.path().join("store");
+    let whole = match case {
+        // the index is kept, and it still has the key
+        "damaged" | "another is damaged" => {
+            let index = std::fs::read(store.join("index")).expect("the index");
+            assert!(for_tests::lose_fact(&store, &key).expect("damaged") > 0);
+            std::fs::write(store.join("index"), index).expect("the index");
+            true
+        }
+        "no loss said" => true,
+        // there is no such record here, and the store has lost others
+        "nobody knows, a quote" | "nobody knows, no other row" => {
+            for_tests::say_facts_were_lost(&store).expect("said");
+            false
+        }
+        _ => {
+            assert!(for_tests::lose_fact(&store, &key).expect("lost") > 0);
+            false
+        }
     };
-    if let Some(name) = names {
-        let named = below(&b)
-            .for_tests()
-            .name_the_lost(&[("BLOBS_RECEIVED", name)]);
-        named.expect("named");
+    b.engine = person(&dsn).await.engine;
+    let opened = below(&b).for_tests();
+    assert_eq!(opened.absence_is_sure(), whole, "{case}");
+    let record = opened.fact("BLOBS_RECEIVED", &key).await;
+    match case {
+        "damaged" | "another is damaged" => assert!(record.is_err(), "{case}: {record:?}"),
+        _ => assert_eq!(record.expect("read"), None, "{case}"),
     }
     let keys = b.engine.set_local_device_keys(Default::default()).await;
     keys.expect("device keys");
@@ -345,15 +367,21 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
     let left = b.engine.bytes_left().await.expect("list");
     let row = id(&first).0;
     let (name, why) = match case {
-        "named" => (
-            "words left: the record that another row had them is lost",
-            WhyLeft::ItsRecordIsLost { row },
-        ),
-        "nobody knows, judged" | "nobody knows, a quote" | "nobody knows, both withdrawn" => (
+        "damaged" => {
+            // its key says that a's row had them, so whoever withdraws has heard of it
+            assert_eq!((waits, left), (vec![], vec![]), "{case}");
+            assert!(gives(&b, &b, &first, WORDS).await, "they are a's too");
+            assert_eq!(files_with(folder.path(), WORDS), 1);
+            return;
+        }
+        "nobody knows, judged"
+        | "nobody knows, offered again"
+        | "nobody knows, a quote"
+        | "nobody knows, both withdrawn" => (
             "words left: another row states their digest, and its record may be lost",
             WhyLeft::ItsRecordMayBeLost { row },
         ),
-        "another is named" | "nobody knows, no other row" | "no loss said" => {
+        "another is damaged" | "nobody knows, no other row" | "no loss said" => {
             assert_eq!((waits, left), (vec![], vec![]), "{case}");
             assert_eq!(files_with(folder.path(), WORDS), 0, "{case}: they go");
             return;
@@ -367,7 +395,7 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
     assert_eq!((left.sha256, &left.why), (digest, &why), "{case}");
     assert_eq!(files_with(folder.path(), WORDS), 1, "{case}: they wait");
     match case {
-        "named" => {
+        "nobody knows, offered again" => {
             hold(&b, &first, &words).await;
             b.engine.withdrawal_sweep().await.expect("sweep");
             assert!(gives(&b, &b, &first, WORDS).await, "a's row has them");
@@ -388,8 +416,7 @@ async fn withdrawn_words_and_a_lost_record(case: &str) {
 /// A large file of `a`'s, and a file row of `m`'s that names its stream. What says whose the stream is, is lost; then `m` withdraws.
 /// Nobody can know then that the file is not `m`'s, so its bytes wait. With the head there again they are `a`'s.
 /// It is taken in only where the manifest is not held.
-async fn withdrawn_file(head_is: &str) {
-    let lost = head_is != "there";
+async fn withdrawn_file(lost: bool) {
     use ciris_persist::ask::chunks::{plan_file, ManifestOutcome};
     use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
     use ciris_persist::store::ceg::for_tests;
@@ -446,11 +473,6 @@ async fn withdrawn_file(head_is: &str) {
     let store = folder.path().join("store");
     for_tests::say_facts_were_lost(&store).expect("said");
     b.engine = person(&dsn).await.engine;
-    if head_is == "not among the lost" {
-        // the store says that this one was never there
-        let named = below(&b).for_tests().name_the_lost(&[]);
-        named.expect("named");
-    }
     let keys = b.engine.set_local_device_keys(Default::default()).await;
     keys.expect("device keys");
 
@@ -469,12 +491,6 @@ async fn withdrawn_file(head_is: &str) {
     };
     let left = b.engine.bytes_left().await.expect("list");
     let news = b.engine.store_news().expect("news");
-    if head_is == "not among the lost" {
-        assert_eq!((left, news.waiting), (vec![], vec![]));
-        let held = b.engine.has_blobs(&[plan.manifest_sha256]).await;
-        assert_eq!(held.expect("held"), [false], "it goes as ever");
-        return;
-    }
     if lost {
         assert_eq!(left.len(), plan.chunks.len() + 1, "and its manifest");
         for one in &left {
@@ -552,22 +568,22 @@ fn where_the_row_that_came_again_is_withdrawn_too_they_go() {
 
 #[test]
 fn a_file_waits_where_nobody_knows_whose_stream_it_is() {
-    big(withdrawn_file("lost"));
+    big(withdrawn_file(true));
 }
 
 #[test]
 fn a_file_stays_its_producers_where_other_records_are_lost() {
-    big(withdrawn_file("there"));
+    big(withdrawn_file(false));
 }
 
 #[test]
-fn a_lost_record_that_the_store_names_keeps_the_words() {
-    big(withdrawn_words_and_a_lost_record("named"));
+fn a_damaged_record_keeps_the_words_and_nothing_waits() {
+    big(withdrawn_words_and_a_lost_record("damaged"));
 }
 
 #[test]
-fn where_another_record_is_named_they_go() {
-    big(withdrawn_words_and_a_lost_record("another is named"));
+fn where_another_record_is_damaged_they_go() {
+    big(withdrawn_words_and_a_lost_record("another is damaged"));
 }
 
 #[test]
@@ -600,6 +616,8 @@ fn where_no_loss_is_said_they_go() {
 }
 
 #[test]
-fn a_stream_that_never_had_a_head_does_not_wait() {
-    big(withdrawn_file("not among the lost"));
+fn where_nobody_knows_and_the_row_is_offered_again_they_are_its() {
+    big(withdrawn_words_and_a_lost_record(
+        "nobody knows, offered again",
+    ));
 }

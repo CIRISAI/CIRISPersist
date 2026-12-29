@@ -839,13 +839,11 @@ async fn damaged_row(folder: &Path, the_key: bool) -> Sha {
 /// and not where it would not.
 #[tokio::test]
 async fn what_records_lost_counts() {
-    const READS: [&str; 6] = [
+    const READS: [&str; 4] = [
         "has_blob",
         "the takedowns of a blob",
         "dag_manifests_of_chunk",
         "stream_positions_of_chunk",
-        "the content master",
-        "the content KEM identity",
     ];
     for lose in [false, true] {
         let folder = tempfile::tempdir().unwrap();
@@ -857,7 +855,7 @@ async fn what_records_lost_counts() {
         let mut chunks = planned_chunks(&mut Rng(5));
         chunks.binding = None;
         let mut before = given();
-        assert_eq!(before, [0; 6], "nobody has asked");
+        assert_eq!(before, [0; 4], "nobody has asked");
         // each call, and the read that is counted by it
         let mut counts = |read: usize, what: &str| {
             let now = given();
@@ -880,13 +878,6 @@ async fn what_records_lost_counts() {
         let places = ceg.stream_positions_of_chunk(&none).await.unwrap();
         assert!(places.is_empty());
         counts(3, "places");
-        ceg.load_or_init_content_master_row().await.unwrap();
-        counts(4, "the key");
-        ceg.load_or_init_content_kem_identity().await.unwrap();
-        counts(5, "the pair");
-        // each is made once
-        ceg.load_or_init_content_master_row().await.unwrap();
-        ceg.load_or_init_content_kem_identity().await.unwrap();
         assert_eq!(ceg.get_blob(&none).await.unwrap(), None);
         assert_eq!(ceg.disclosure_seal_of(&none).await.unwrap(), None);
         assert_eq!(ceg.get_at_rest_grant(&none, "x").await.unwrap(), None);
@@ -1929,66 +1920,4 @@ async fn a_lost_link_is_read_from_the_manifest() {
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
-}
-
-/// The content key is lost, and the pair with it, though its record is there. New ones are made, once, behind the old places;
-/// what is there stays; and if the old key comes back the new one still counts.
-#[cfg(feature = "ceg-under-test")]
-#[tokio::test]
-async fn a_lost_content_key() {
-    use crate::federation::at_rest_cascade::{unwrap_dek_v2_json, wrap_dek_v2};
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let first = ceg.load_or_init_content_master().await.unwrap();
-    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
-    let fact = |space| move |s: &super::CegStore| Ok(s.fact(space, ONLY)?.unwrap());
-    let old_master = below(&ceg, fact(spaces::CONTENT_MASTER)).await;
-    let old_pair = below(&ceg, fact(spaces::CONTENT_KEM)).await;
-    forget(&ceg, spaces::CONTENT_MASTER, &[]).await;
-
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    let counted = unsure(&ceg);
-    let second = ceg.load_or_init_content_master().await.unwrap();
-    assert!(second != first, "the same key again");
-    assert_eq!(unsure(&ceg), counted + 1);
-    let new = ceg.load_or_init_content_kem_identity().await.unwrap();
-    assert!(new != pair, "the old pair opens nothing");
-    assert_eq!(unsure(&ceg), counted + 2);
-    let wrap = |p: &crate::federation::identity_aggregate::ContentKemIdentity| {
-        wrap_dek_v2(&p.x25519_pubkey_b64, &p.ml_kem_768_pubkey_b64, &[5; 32]).unwrap()
-    };
-    let private = ceg.load_content_kem_private_halves().await.unwrap();
-    assert!(unwrap_dek_v2_json(&private, &wrap(&new)).unwrap() == [5; 32]);
-    assert!(unwrap_dek_v2_json(&private, &wrap(&pair)).is_err());
-    let still = below(&ceg, fact(spaces::CONTENT_KEM)).await;
-    assert!(still == old_pair, "the old pair is written over");
-
-    // again, and after an open: no third one, and nothing more to tell
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
-    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
-    assert_eq!(unsure(&ceg), 0);
-
-    // somebody brings the old key back
-    put_fact(&ceg, spaces::CONTENT_MASTER, ONLY.to_vec(), old_master).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
-    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
-    let held = below(&ceg, |s| under(s, spaces::CONTENT_MASTER, &[])).await;
-    assert_eq!((held.len(), &held[0]), (2, &vec![0]));
-}
-
-/// Only the pair is lost: the content key stays, and a new pair is made behind the old place.
-#[cfg(feature = "ceg-under-test")]
-#[tokio::test]
-async fn a_lost_key_pair() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let master = ceg.load_or_init_content_master().await.unwrap();
-    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
-    forget(&ceg, spaces::CONTENT_KEM, &[]).await;
-    let ceg = after_a_loss(folder.path(), ceg).await;
-    assert!(ceg.load_or_init_content_master().await.unwrap() == master);
-    assert!(ceg.load_or_init_content_kem_identity().await.unwrap() != pair);
-    let held = below(&ceg, |s| under(s, spaces::CONTENT_KEM, &[])).await;
-    assert!(held.len() == 1 && held[0] != [0], "at a place of its own");
 }

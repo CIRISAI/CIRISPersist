@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use super::facts::{first_under, hash, is_there, links_of, or_passed_over, sha_at, under, Sha};
+use super::facts::{first_under, hash, links_of, or_passed_over, sha_at, under, Sha};
 use super::{from_manifests, has_bytes_without_a_row, is_held, notices_of, work, Done};
 use crate::federation::edition2::store::ROW_TYP;
 use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
@@ -23,11 +23,6 @@ pub enum WhyLeft {
     AFileMayNeedThem {
         /// The manifest's hash.
         manifest: [u8; 32],
-    },
-    /// This held row had these words too, by a record that is among the lost ones.
-    ItsRecordIsLost {
-        /// The row.
-        row: [u8; 32],
     },
     /// This held row states their digest and has no record that it had them. Facts were lost and nobody knows which, so the
     /// record may be one of them. **A row that only quotes the digest looks the same.**
@@ -83,9 +78,6 @@ impl Waits {
             }
             WhyLeft::ADamagedRowMayNeedThem { .. } => {
                 "withdrawn words left: a damaged row may still need them"
-            }
-            WhyLeft::ItsRecordIsLost { .. } => {
-                "words left: the record that another row had them is lost"
             }
             WhyLeft::ItsRecordMayBeLost { .. } => {
                 "words left: another row states their digest, and its record may be lost"
@@ -145,11 +137,7 @@ fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
         for stream in streams {
             let of = hash(&stream);
             let there = first_under(s.store, spaces::STREAM_HEAD, &of)?.is_some();
-            // where the store knows what it lost, and this is not among it, there never was one
-            let never = absence
-                .lost_under(spaces::STREAM_HEAD, &of)
-                .is_some_and(|lost| lost.is_empty());
-            if !there && !never {
+            if !there {
                 return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
             }
         }
@@ -168,8 +156,8 @@ fn target_of(notice: &str) -> Option<Sha> {
 /// Where facts were lost: a held row that may have had these words too, though no record says so. Not a row whose words are
 /// withdrawn, by its header.
 ///
-/// Where the store knows which facts it lost, only a lost record counts. **Where it does not, each held row counts that has the
-/// digest in it and no record**, and to find one it reads every held statement.
+/// A lost record whose key the index still has is no such case: it is in the list of the rows that had the words. **Where nobody knows
+/// the key, each held row counts that has the digest in it and no record**, and to find one this reads every held statement.
 fn another_row(
     s: &Statements,
     absence: &Absence,
@@ -177,18 +165,6 @@ fn another_row(
     withdrawn: &BTreeSet<Sha>,
 ) -> Done<Option<WhyLeft>> {
     if absence.sure() {
-        return Ok(None);
-    }
-    if let Some(lost) = absence.lost_under(spaces::BLOBS_RECEIVED, sha) {
-        for key in lost {
-            let row = sha_at(&key, 32)?;
-            // come again since, or gone, or withdrawn
-            let has_it = is_there(s.store, spaces::BLOBS_RECEIVED, &key)?;
-            let held = s.store.voices(&row)?.iter().any(|v| !v.erased);
-            if !has_it && held && !withdrawn.contains(&row) {
-                return Ok(Some(WhyLeft::ItsRecordIsLost { row }));
-            }
-        }
         return Ok(None);
     }
     // a sealed copy is at an address of its own, and its seal says of which words it is
@@ -305,7 +281,7 @@ impl BytesLeft {
             WhyLeft::AFileMayNeedThem { .. } => {
                 "judge whether the file of this manifest is still wanted, then Engine::delete_bytes_left with this hash"
             }
-            WhyLeft::ItsRecordIsLost { .. } | WhyLeft::ItsRecordMayBeLost { .. } => {
+            WhyLeft::ItsRecordMayBeLost { .. } => {
                 "this row offered again with its words, and they are its; or judge that it never had them, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
