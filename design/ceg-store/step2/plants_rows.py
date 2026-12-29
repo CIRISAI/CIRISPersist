@@ -176,14 +176,21 @@ def lock_functions(folder):
     return re.findall(r'"([a-z0-9_]+)"', text[i:text.index(".into()", i)])
 
 
+def edits(folder):
+    """Those of EDITS that are of this commit: the list of changed facts came later than the rest."""
+    return [e for e in EDITS if e[4] != CHANGED or os.path.exists(os.path.join(folder, C))]
+
+
 def told_spaces(folder):
     """The spaces whose changes tell something, as the table has them."""
+    if not os.path.exists(os.path.join(folder, C)):
+        return []
     return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
 
 
 def write(folder, only_look=False):
     gone, texts = [], {}
-    for name, path, old, new, _ in EDITS:
+    for name, path, old, new, _ in edits(folder):
         path, on = os.path.join(folder, path), P % name
         text = texts.get(path) or open(path).read()
         if old is None:
@@ -214,8 +221,10 @@ def write(folder, only_look=False):
             gone.append("no lock (%s)" % os.path.basename(path))
     # A line of the table left out: the space tells nothing.
     changed = os.path.join(folder, C)
-    at = place(texts[changed], "match tells(space) { // beside")
-    if at:
+    at = changed in texts and place(texts[changed], "match tells(space) { // beside")
+    if changed not in texts:
+        pass
+    elif at:
         texts[changed] = (texts[changed][: at.start()] + 'if std::env::var("PLANT").is_ok_and(|p| p.strip_prefix("no line: ") == '
                           "Some(spaces::name_of(space))) { return true; } " + texts[changed][at.start():])
     else:
@@ -233,7 +242,7 @@ def main():
     if sys.argv[1:] == ["places"]:
         root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
         write(root, only_look=True)
-        return print(len(EDITS) + len(lock_functions(root)) + len(told_spaces(root)), "mistakes, each has its place")
+        return print(len(edits(root)) + len(lock_functions(root)) + len(told_spaces(root)), "mistakes, each has its place")
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
     if git("status", "--porcelain", "--untracked-files=no"):
@@ -242,7 +251,7 @@ def main():
         return write(folder)
     # a library with a mistake in it is left nowhere that others build
     build = os.path.join(folder, "target", "plants")
-    plants = [(name, tests) for name, _, _, _, tests in EDITS]
+    plants = [(name, tests) for name, _, _, _, tests in edits(folder)]
     plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
     plants += [("no line: " + s, CHANGED) for s in told_spaces(folder)]
     if rest:
@@ -266,7 +275,7 @@ def main():
             return name, red or (["the run died"] if run.returncode else [])
 
         print("on", git("rev-parse", "HEAD").strip())
-        clean = [t for tests in (ROWS, THREADS, CHANGED) for t in found_by(("none", tests))[1]]
+        clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
         missed = []
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
