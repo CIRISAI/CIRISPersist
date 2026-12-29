@@ -917,7 +917,7 @@ Read in 27.4.0, and compared with 26.1.0 and 27.0.0, the two before it here.
 | `cde::decode`, which also refuses what is not in the one form | every statement, its header and its payload | **yes**, 26.1.0 to 27.0.0: a decimal whose large mantissa is divisible by ten is refused |
 | `namespace_match::family_id`, which only writes a name in another way | about ten names that stand in Persist | no |
 | `namespace_match::resolve`, which reads the registry | one name, that of the custody receipts | the registry did; this answer was not run on the old one |
-| `edition2::hash_digest_value`, `IDENTITY_REF_PREFIX` | the address of a custody receipt; to whom a welcome is addressed | the second no; the first was not compared |
+| `edition2::hash_digest_value`, `IDENTITY_REF_PREFIX` | the address of a custody receipt; to whom a welcome is addressed | no |
 
 **So a fingerprint of families and addresses is not enough**: it would have missed the one change there was. (That one does no harm by itself. A read decodes each statement again, so an entry too many is
 passed over. The other way round, a decoder that takes what it refused before, a statement would be held and not be found.)
