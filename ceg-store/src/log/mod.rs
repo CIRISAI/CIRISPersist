@@ -344,6 +344,9 @@ pub enum Harm {
     /// or a deletion, and nothing newer is in the log. It says so also where nothing else does: without an index, and
     /// if the end of the log is lost. Of a key in [`LOOSE`] it may be that a large piece was finished, or that it was removed.
     /// It is not said any more once [`Log::tidy_facts`] has given up the segment that this record is in.
+    ///
+    /// To find it a walk holds each key that was overwritten until something newer comes for it: some 360 MB at the worst for
+    /// 1,000,000 facts with keys of 32 bytes, all of them written and then all written anew.
     LastWord,
     /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
     Unknown,

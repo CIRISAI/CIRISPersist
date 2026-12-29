@@ -246,6 +246,38 @@ fn pieces_leave_no_last_word() {
             s.1.add(&c);
         }
     }
+    // the word that its file is no loose one any more is lost, and the record of the piece is there: nothing is lost
+    let piece = s.1.facts[&(ceg_store::log::PIECES, vec![5; 32])];
+    set(&mut s, 1);
     drop(s);
     assert_eq!(open(&files, SETTINGS, Model::default()).unwrap().1, []);
+    let mut image = files.image();
+    image.get_mut(&file("own", piece)).unwrap()[(piece.offset + piece.len) as usize + 45] ^= 1;
+    let d = one(&image, SETTINGS, &Model::default(), "no loose one");
+    assert_eq!((d.kind, d.at), (Harm::Hole, (piece.offset + piece.len).into()));
+}
+
+/// Many of them are told in the order of the log.
+#[test]
+fn many_last_words_in_order() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let keys: Vec<_> = (0..500u32).map(|i| i.wrapping_mul(2_654_435_761).to_be_bytes()).collect();
+    for part in keys.chunks(9) {
+        let changes: Vec<_> = part.iter().map(|key| Change { space: 1, key, value: Some(b"old") }).collect();
+        let c = s.0.change(&changes, &|space, k| s.1.fact(space, k)).unwrap();
+        s.1.add(&c);
+    }
+    let before = files.image();
+    let changes: Vec<_> = keys.iter().map(|key| Change { space: 1, key, value: None }).collect();
+    s.1.add(&s.0.change(&changes, &|space, k| s.1.fact(space, k)).unwrap());
+    let last = format!("own-{:08}", s.1.covers.1.segment);
+    drop(s);
+    let mut image = files.image();
+    image.get_mut(&last).unwrap().truncate(before.get(&last).map_or(1024, Vec::len));
+    let (_, damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+    let told: Vec<_> = damage.iter().filter(|d| d.kind == Harm::LastWord).collect();
+    assert_eq!(told.len(), 500);
+    assert!(told.windows(2).all(|w| (&w[0].file, w[0].at) < (&w[1].file, w[1].at)));
+    assert!(told.iter().zip(&keys).all(|(d, key)| d.fact == Some((1, key.to_vec()))));
 }

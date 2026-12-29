@@ -641,9 +641,9 @@ fn facts_are_tidied_past_a_lost_segment_if_it_is_given_up() {
 
 /// A fact had three values. The last word is lost with the end of the log, the second was overwritten when that came, and
 /// the overwriting of the first never reached a disk that keeps no syncs, so it is there whole. It is no value of this
-/// fact any more: no open names the fact by it, whether the commit between them is whole or not.
+/// fact any more: no open names the fact by it and so none serves it, whether the commit between them is whole or not.
 #[test]
-fn an_older_value_is_not_named() {
+fn an_older_value_is_not_served_again() {
     let files = Mem::default();
     let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
     let mut set = |changes: &[(&[u8], &[u8])]| {
