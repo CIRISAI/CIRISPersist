@@ -568,6 +568,94 @@ fn names_move_on_a_full_disk() {
     all_there(&s, 40, "names that moved");
 }
 
+/// Rows that name `names` others, and are under one key.
+fn fill_naming(s: &Sim, rows: u64, names: u8) {
+    let named: Vec<u8> = (0..names).collect();
+    let all: Vec<_> = (0..rows).map(|n| (n, statement(&named, &[2], 1, 1, &n.to_le_bytes()))).collect();
+    for part in all.chunks(100) {
+        let puts: Vec<_> =
+            part.iter().map(|(n, b)| Put { statement: id(*n), row: id(9000 + n), first_held: 1, bytes: b }).collect();
+        s.put(&puts).unwrap();
+    }
+}
+
+/// The index is gone and the disk is full. A host frees exactly what the store asks for and tries again, and that comes to an end
+/// after three rounds at the most, for rows that name up to 8 others: on the same disk, where the index that was begun lies in the way, on one that is as it was before,
+/// and in a store that is open. What it asked for last is not six times what it takes.
+#[test]
+fn a_host_that_frees_what_it_is_told_gets_there() {
+    let mut rng = seeded(4);
+    let (mut most, mut rounds, mut worst) = (0, [0; 4], 0f64);
+    for n in 0..160u64 {
+        let rows = 1 + rng.below([20, 300, 1000, 4000][n as usize % 4]);
+        let names = rng.below(9) as u8;
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        fill_naming(&s, rows, names);
+        s.close().unwrap();
+        let mut disk = files.disk();
+        disk.0.remove("index");
+        let with = |free: u64| {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            files.set_free(Some(free));
+            files
+        };
+        for anew in [true, false] {
+            let (mut files, mut free, mut round) = (with(0), 0, 0);
+            loop {
+                match open(&files) {
+                    Ok((s, _)) => break assert_eq!(s.feed(0, 9999).unwrap().len() as u64, rows),
+                    Err(Error::NoRoomForIndex { at_least }) => {
+                        round += 1;
+                        assert!(
+                            at_least > free && round <= 3,
+                            "{rows} rows, {names} names, {round}: {at_least} after {free}"
+                        );
+                        free = at_least;
+                        match anew {
+                            true => files = with(free),
+                            false => files.set_free(Some(free)),
+                        }
+                    }
+                    Err(e) => panic!("{rows} rows: {e}"),
+                }
+            }
+            rounds[round] += 1;
+            most = most.max(round);
+            if anew && n % 4 == 0 {
+                let (mut no, mut yes) = (0, free);
+                while yes - no > 4096 {
+                    let half = (no + yes) / 2;
+                    *if open(&with(half)).is_ok() { &mut yes } else { &mut no } = half;
+                }
+                worst = worst.max(free as f64 / yes as f64);
+            }
+        }
+
+        // the same in a store that is open and loses its index
+        let files = SimFiles::from_disk(files.disk(), false);
+        let (s, _) = open_as(&files, 1, Settings { index_cache: Some(0), ..settings() }).unwrap();
+        for block in 0..files.disk().0["index"].len() as u64 / 4096 {
+            files.damage("index", block * 4096 + 100, 1);
+        }
+        files.set_free(Some(0));
+        let (mut free, mut round) = (0, 0);
+        while let Err(e) = s.feed(0, 9999) {
+            let asked = s.trouble().room_at_least;
+            round += 1;
+            assert!(
+                matches!(e, Error::Full) && asked > free && round <= 3,
+                "{rows} rows, {round}: {e}, {asked} after {free}"
+            );
+            free = asked;
+            files.set_free(Some(free));
+        }
+        assert_eq!(s.trouble().room_at_least, 0);
+    }
+    println!("opened after so many rounds: {rounds:?}; at the most {worst:.1} times what it takes was asked for");
+    assert!(most > 1 && worst < 6.0, "{most}, {worst}");
+}
+
 /// Two disks on which a store does not open while there is no room. It says so with `Error::Full`, and with room it opens, with its
 /// index, and tells of the loss as if nothing had been.
 #[test]

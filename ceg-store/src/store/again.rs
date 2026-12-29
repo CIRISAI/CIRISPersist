@@ -16,7 +16,7 @@
 //! then, and the store goes on with the rest.
 //!
 //! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
-use super::{follow, lost, lost_names, name_again, write_down, LogFiles, Store, Writer, FLUSH_WALK};
+use super::{follow, lost, lost_names, name_again, write_down, LogFiles, Store, Writer, FLUSH_WALK, MORE};
 use crate::{
     files::Files,
     index::Index,
@@ -264,7 +264,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 }
                 // a host that does not say how much is free is asked by trying
                 // a making is dear, so not for every few bytes that another program gives back
-                let more = if state.unmade { 64 << 10 } else { 0 };
+                let more = if state.unmade { MORE } else { 0 };
                 if state.waits && room.is_some() && room <= state.room.map(|r| r.saturating_add(more)) {
                     return Err(Error::Full);
                 }
@@ -314,11 +314,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             if let Err(Error::Full) | Ok(Err(Error::Full)) = made {
                 (state.why, state.waits, state.times) = (Some(Broke::Full), true, state.times - 1);
                 state.room = self.files.free_space().ok().flatten();
+                // with so much it is tried again
+                let tried = state.room.map_or(0, |r| r.saturating_add(MORE + 1));
+                state.needs = super::more_than(room, state.needs).max(tried);
                 return Err(Error::Full);
             }
             match made? {
                 Ok(()) => {
-                    (state.why, state.since, state.unmade) = (None, 0, false);
+                    (state.why, state.since, state.unmade, state.needs) = (None, 0, false, 0);
                     (w.since, w.flushed) = (0, w.log.covers());
                     self.broken.is.store(false, Ordering::Release);
                 }

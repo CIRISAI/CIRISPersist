@@ -169,6 +169,8 @@ const CLOSED_MAGIC: [u8; 8] = *b"cegclose";
 /// after so many of those.
 const AT_ONCE: usize = 1024;
 const FLUSH_WALK: u32 = 64;
+/// So much more room there has to be at least before an index is made that found too little.
+const MORE: u64 = 64 << 10;
 
 /// How the store is set.
 #[derive(Clone, Copy, Debug)]
@@ -395,12 +397,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
-        let had = room_for(&*files, 0);
+        let (had, free) = (room_for(&*files, 0), files.free_space().ok().flatten());
         let mut index = match index() {
             Err(Error::Full) => {
                 // how many rows there are the log says, if there is room to open it
                 let rows = open_log(&log_files, settings.log, Default::default()).map_or(0, |l| l.0.next_number());
-                return Err(Error::NoRoomForIndex { at_least: had.max(least_room(rows)) });
+                return Err(Error::NoRoomForIndex { at_least: more_than(free, had.max(least_room(rows))) });
             }
             index => index?,
         };
@@ -515,7 +517,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         make()
                     })
                     .map_err(|e| match e {
-                        Error::Full => Error::NoRoomForIndex { at_least: had.max(least_room(log.next_number())) },
+                        Error::Full => {
+                            Error::NoRoomForIndex { at_least: more_than(free, had.max(least_room(log.next_number()))) }
+                        }
                         e => e,
                     })?
             }
@@ -854,6 +858,18 @@ fn open_log<F: Files>(
 fn room_for<F: Files>(files: &F, next: Number) -> u64 {
     let had = files.open(INDEX, false).ok().flatten().and_then(|f| f.size().ok());
     had.unwrap_or(0).max(least_room(next))
+}
+
+/// How much to ask for, if an index needs so much at least and that was free and not enough. **Always more than there was**: a host that
+/// frees what it is told gets on each time. And much more, for each try reads the log: 2.5 times as much, and five times if that was
+/// not enough either. So the third round has 12 times the least. A row that names none takes up to 2.4 times that, one that names 8 others
+/// some 10 times, one that names 16 some 19.
+fn more_than(free: Option<u64>, least: u64) -> u64 {
+    match free {
+        Some(free) if free / 2 >= least => free.saturating_mul(5),
+        Some(free) if free >= least => free.saturating_add((free / 2).saturating_mul(3).max(MORE)),
+        _ => least,
+    }
 }
 
 /// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.

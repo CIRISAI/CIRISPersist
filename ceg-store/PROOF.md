@@ -726,12 +726,15 @@ On the simulated disk, `store_full`, but for the last line.
 | Where what the log has more does not fit into the index's cache: "the disk is full", never "not there", and the index is back with the first call that finds room | `where_the_rest_does_not_fit_nobody_gets_a_wrong_answer` | 90 stores, 27 waited |
 | **A store opens after a power cut on a disk without room**, sound or hurt, with the damage told and the index kept | `an_open_after_a_cut_on_a_full_disk` | 4,560 opens, 3,420 of them on hurt disks; in 245 the index waits |
 | **A new rule on a disk without a free byte starts for about five sizes of store in six.** Where it does not, the open names the bytes, and with exactly that many it opens with every row | `a_new_rule_on_a_full_disk` | each number of rows from 1 to 3,000: 2,506 start, 494 do not |
+| **A host that frees exactly what `NoRoomForIndex` names, and opens again, gets there**: after three times at the most, with rows that name up to 8 others. A store that is open says it in `trouble().room_at_least`, and the same holds | `a_host_that_frees_what_it_is_told_gets_there` | 160 stores without their index, with `SHIFT` 0 to 5 960; at the most 4.9 times what it takes was asked for |
 | What the store writes for itself is not refused because the reserve is short, and takes nothing of it, but for the notes of an open | `what_the_store_writes_for_itself_is_not_refused` | a proof and its flush; a note with room for just its 40 bytes; an index made again |
 | The log's want of room and the index's are told apart | `erasures_and_the_index_want_room_each_for_itself` | |
 | On a volume that is really full | `proof_system::a_volume_that_is_really_full` (part E), tmpfs, on c0bdca67 | |
 
 - **The sizes that do not start lie in bands**: 201 to 214 rows, 595 to 636, 1,568 to 1,700, 1,801 to 1,905, 2,001 to 2,200. It is the size that decides and not chance.
   These rows came by the hundred; another way of filling may move the bands.
+- **What is named is a least and no promise**, but for a new rule, where it was enough in all 494. An index takes 285 to 970 bytes a row that names nobody, and some 240 for each name more.
+  So a row that names 16 others takes 19 times the least, and that is a fourth time. Part E found that the store named the same number again when that much was free: a host went in a circle.
 - **Found by the test of the power cuts, and repaired:** an open deleted a sound index for want of room, and an open that had to write down a loss for the first time was refused.
 - **Not opened on a full disk:** a store whose index was never flushed, or has to be made and finds no room (`NoRoomForIndex`); one with a loss to write down and nothing left of the reserve
   (in the test the next open found room, for a closed index cuts its file); and one where the last word on a fact is lost and what the log has more does not fit the index's cache.

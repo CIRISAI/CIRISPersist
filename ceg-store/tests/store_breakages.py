@@ -100,7 +100,10 @@ ALL = [
     ("nor do names on their way", [(M, "note(&mut log, &mut opening.used_reserve, &mut begin)?;", "begin()?;")], FULL, "names_move"),
     ("nor what is lost and about to be written over", [(M, "log::with_room(&**files, &mut || lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)]))?;", "lost::say(&**files, lost::what_to_say(d), &[lost::mark(d)])?;")], FULL, "after_a_cut"),
     ("an open does not say that it took of the reserve", [(M, "    *used |= tries > 1;\n", "    _ = (used, tries);\n")], FULL, "names_move"),
+    ("the open names what is free already", [(M, "Some(free) if free >= least => free.saturating_add((free / 2).saturating_mul(3).max(MORE)),", "Some(free) if free >= least => free,")], FULL, "a_host"),
+    ("so does a store that is open", [(A, "state.needs = super::more_than(room, state.needs).max(tried);", "")], FULL, "a_host"),
     ("a fact whose last word is lost is not there", [(M, "if !names.is_empty() {\n                        // that", "if false {\n                        // that")], FULL, "loses_nothing"),
+    ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]
 
 only = sys.argv[2:]
