@@ -192,15 +192,63 @@ again), 2 by the note before the statement or by a note where the row's own byte
 A key's record or its end that comes from a peer is ended by the same offer again, and by nothing else. A peer whose feed has passed it does not offer it
 again by itself. Until then `lookup_public_key` or `revocations_for_subject` lacks it. The comment at the door says that no gate of this edition reads these.
 
+### Thirteen more doors, each also on a store that lost records
+
+`tests/ceg_last_cuts.rs`. Each door is cut on a store where all is well, and on one that **lost facts of its own** (the file `facts-lost` is there), which goes on serving
+since the owner's decision. 1,908 disks, 44 states between. **The two stores come to the same ends.** They differ in one thing: a piece whose facts were not written yet is taken away
+by the open of the first and kept by the second, on purpose, and the door asked again uses it.
+
+| door | writes | states between | ended by the door again | for good |
+|---|---|---|---|---|
+| a device is added, and gets the key of a note | 3 | 2 | 1 | 1 |
+| sealed words come from a peer | 4 | 3, and 4 with records lost | all | |
+| a contact answers a dial | 3 | 2 | 2 | |
+| the contact's owner | 4 | 3 | 3 | |
+| a removal request is answered | 1 | 0 | | |
+| the same, with a grant that was held back | 2 | 1 | | 1, see 6 |
+| a login: an app and an agent | 4 | 3 | | 3, see 7 |
+| a canonical seat is added | 1 | 0 | | |
+| a file list is kept | 4 | 3, and 4 with records lost | all | |
+| a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
+| a device's own content keys | 2 | 1 | 1 | |
+| the members remove a reported row | 1 | 0 | | |
+| that removal is closed | 2 | 1 | 1 | |
+
+No engine door calls the members' removal; a host calls `members_action_tombstone`, and then `purge_finalize`. The canonical seat is `add_canonical` with the real genesis on a node that has it.
+`withdraw_canonical_role` and `supersede_canonical` need a later bundle that the holders sign, so no test can make one; they write the same one statement (read).
+
+**What stays half done for good**, going on with the numbers above:
+
+**5. The signed row of a grant.** When a device is added, this node wraps the key of each sealed note for it, a fact, and then signs a row `key_grant:content:v1` and puts it. After a cut between
+the two the wrap is there, so neither the door again nor `regrant_content` signs the row. **The device gets the note from this node all the same** (run, for each state). What is missing
+is the row by which other nodes would hear of the grant. The comment at `emit_content_grants` says "the grants stay written; a re-run emits them"; the re-run does not.
+
+**6. Grants that were held back.** A device that was asked to leave signs nothing by itself until its person answers. What it holds back is in the memory of the process. **Any start
+before the answer loses it**, a cut or not, and the row is never signed. Else as 5.
+
+**7. A login is stated anew each time**, so what a cut left half stays beside it: one voice without the other. The login asked again binds both, from every state (run).
+
+**8. A line in the list of the file cache** whose bytes are gone. Nobody counts it while they are not there (read), and the same list kept again writes over it.
+
+5 to 8 are in code that every store shares (`src/ask`, `src/engine.rs`), so SQLite has them by reading; they were not run there. Nothing was changed. For the owner: 5 and 6 have one mend, a
+sweep that signs a row for each wrap this node made and no row names.
+
+### The open that finds the loss
+
+A bit is wrong in the log of the device's own facts, and the index is gone. 27 places for the bit; at 4 of them a key is lost, at the others the key can still be read, or the damage is at the
+end and is cut off. That open is cut behind each of its operations, 16,272 disks. **No cut makes the store say later that nothing is lost, and it serves the same as without
+a cut.** With both content keys lost a device makes a new pair, and a cut makes no second.
+
+Planted here, each caught: the loss written down after the index is made again; never written down; the new content key not found again; a tombstone in a change of its own behind its header, with a
+door that stops at the header.
+
 ### Doors that were not cut
 
-By the compiler's list of calls 80 doors of `Engine` reach more than one writing function. These 24 have the writes most of them share. **Not cut:** the
-file-tree cache, a device added and what is granted to it, sealed words from a peer, a contact's answer, a members' removal of a report, the answer to a removal
-request, the canonical seats, `self_at_login`.
+By the compiler's list of calls 80 doors of `Engine` reach more than one writing function. The 37 here have the writes most of them share. The others were not looked at one by one.
 
 ## Not tested here
 
-- The doors named above.
+- The other doors of the 80.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.
