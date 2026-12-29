@@ -472,7 +472,7 @@ fn an_erasure_in_a_segment_without_a_header() {
 fn a_word_that_is_written_the_second_time() {
     let mut met = [0; 2];
     for (n, fault) in [Fault::Full, Fault::Sync].into_iter().enumerate() {
-        for at in 0..12 {
+        for at in 0..30 {
             let mut image = made().0.image();
             image.remove("confirmed");
             let files = SimFiles::from_disk(Disk(image.into_iter().map(|(n, f)| (n, f.into())).collect()), true);
