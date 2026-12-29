@@ -7,8 +7,9 @@ Made after `proof_breakages.py`, whose words it uses: it works in a git worktree
 line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and what fails there
 counts for nothing. A breakage that no longer fits the code is told
 of before any is run, and has to be written anew. All of them take about half an hour.
-Remove the folder with `git worktree remove --force <folder>`.
+It builds in that folder too, whatever CARGO_TARGET_DIR says, and removes the folder at its end, also after an error or Ctrl-C.
 """
+import atexit
 import os
 import re
 import subprocess
@@ -20,7 +21,10 @@ if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
 TOP = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
+atexit.register(subprocess.run, ["git", "worktree", "remove", "--force", TOP], cwd=HERE)
 W = TOP + "/ceg-store"
+# a build of other code must not be taken for this one's
+os.environ["CARGO_TARGET_DIR"] = TOP + "/target"
 # (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
 # Not in the list, for nothing is wrong without them any more, and no test can see them:
 # - the sync at an open before the heads are read: where the last process ended before its own, the two heads differ, and
@@ -236,7 +240,7 @@ M = [
      [('src/log/tidy.rs', '            (What::TidyDone { .. }, _) => {\n                record::encode(b, seal, at.to, &h.what, &[], 0);\n                at.records += 1;\n            }\n', '')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('an index goes on inside a tidied segment',
-     [('src/log/chain.rs', '            && !self.is_inside_a_tidied(p)?\n', '')],
+     [('src/log/chain.rs', 's => Ok(s?.header.is_some_and(|h| h.generation > 0)),', 's => Ok(s?.header.is_some_and(|_| false)),')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('that an index is older is not told',
      [('src/store/mod.rs', 'opening.index_broke = Some(Broke::Older);', '')],

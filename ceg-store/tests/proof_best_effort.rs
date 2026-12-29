@@ -251,11 +251,12 @@ fn where_syncs_are_not_kept_nothing_wrong_is_served() {
     assert_eq!(others, 0, "of {disks} disks");
 }
 
-/// On how many disks a second open was not as the first, and of how many.
+/// On how many disks a second open was not as the first, and of how many. `FROM`: the first workload.
 fn without_syncs() -> (u64, u64) {
     // each workload is looked at before any of them fails
     let (mut all, mut wrong) = ((0, 0), 0);
-    for seed in 1..=env("CUTS", 700).div_ceil(2000) {
+    let first = env("FROM", 1);
+    for seed in first..first + env("CUTS", 700).div_ceil(2000) {
         let work = LooseWork::new(seed, false);
         let r =
             power_cuts(&work, Plan { seed, ..Plan::disks(if env("CUTS", 700) > 700 { 2000 } else { 10 }) }).unwrap();
@@ -278,6 +279,10 @@ fn without_syncs() -> (u64, u64) {
         wrong += not.values().sum::<u64>();
         let (others, first) = work.other.into_inner().unwrap();
         println!("  on {others} a second open was not as the first {first}");
+        println!(
+            "  {} times a later open was silent about the words, and says that something may be lost",
+            WORDS_TOLD_ONCE.load(std::sync::atomic::Ordering::Relaxed)
+        );
         all = (all.0 + others, all.1 + r.disks);
     }
     assert_eq!(wrong, 0, "disks on which something is passed over, or an older value is served");

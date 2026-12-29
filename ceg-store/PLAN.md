@@ -4219,6 +4219,71 @@ at 1, 10, 100 and 735 commits a second (it was 36, 308, 3,075 and 30,946). Throu
 of 12 s without the host's call it stays 28 behind; with `Store::note_the_end()` 2 s after the
 last write it is 0. So the host's call is part of the design, and part S's timer makes it.
 
+## The first pull request is open: the doors for Edge (13:06 UTC)
+
+**CIRISAI/CIRISPersist#1406**, from `ceg-store/doors-a-on-639` at 30acacc5 against `main`
+(240124d0, the tag v63.9.0). Four new files and two lines of `src/engine.rs`.
+
+- Run by part P on the tag, none failed: `sqlite` 2,533; `test-anchor` 2,624; the anchor's files
+  on Postgres 412; `rest` 4,020; `core` 3,485; `secrets` 3,535; `cirisaudit` 3,522; `cirisgraph`
+  3,582; `telemetry` 3,616; each Postgres set on an empty database. 42 planted faults, 42 found.
+  The tag without the doors: `sqlite` 2,494, and the same table of answers for a large file.
+- Run by the lead on the head, in a folder of its own: `tests/piece_doors.rs` 39 of 39; clippy on
+  all targets with the features of the test-anchor leg. `src/engine/piece_doors.rs` read whole.
+- Not run before the CI: macOS, Windows, iOS, Android, the wheels, the benches.
+- The branch does not move unless the CI or a reviewer asks for a change.
+- Edge's paired run on this head (today's Edge on the tag; the same Edge on this head; the fork's
+  `store-doors` on this head) follows as a comment on the pull request.
+
+This came before step 5a, which was to be first: the doors were ready first, and the two touch
+no file in common. Step 5a's whole SQLite suite on the 126 still runs.
+
+## Two pull requests are open; step1 has the fix for an older copy of the index (13:41 UTC)
+
+**Open against `main`:**
+
+- CIRISAI/CIRISPersist#1406, the doors for Edge, head 30acacc5.
+- CIRISAI/CIRISPersist#1407, 126 functions of the two store traits that nothing calls, head
+  61d3b543 on `ceg-store/s5-uncalled-126`. Run by step 5a on this code: the whole SQLite suite,
+  2,585 of 2,585. By the lead from a clean checkout: `cargo check --all-targets` with the
+  features of the test-anchor leg, and the 1,178 library tests. The Postgres runs on this code
+  follow as a comment.
+- Neither names one of the 126 in an added line, and the three branches (with `room_tips_of`)
+  share no file.
+- Next: `room_tips_of` (`ceg-store/s3-tips`, f4ad7cb7; every leg green at step 3, both plants
+  found) as soon as its text is written; then step 3's part A on top of #1407.
+
+**Step1, each merge after the lead's whole check:**
+
+- ba82dbad: part C's 7cd066f5 (the word of a tidying is kept when its segment is tidied; an index
+  that is older than the log says so, `Broke::Older`, and is made again; a guard in `settle`),
+  part G's db17b30e (the tool says how far a log is confirmed and in how many of three places),
+  part D's cef52097 (a full disk: a new loss is told and listed, the count can miss it).
+  526 passed, 0 failed, 26 ignored. 1,011,360 bytes, 37,216 left.
+- 84743ea8: two scripts of planted mistakes set their own build folder and remove it. No Rust
+  file changed, so the check was not run again.
+
+**A rule for every script of planted mistakes:** the build folder is set in the script and
+removed by it. A library with a planted mistake left in a shared folder makes a sound suite red;
+the sound library left there makes a planted mistake read as not found.
+
+**A new store was slow, and why:** since the tie (752b963b) making a new store on a disk took
+233 ms in an optimised build, 5 ms before. The look at the salts before an open tried 65,536
+file names in a folder with no facts. Found by "keys and fold" by measuring, placed by part B by
+counting the files opened (230 before, 65,864 after). The mend (6.2 ms) is on part B's branch and
+comes with its next hash. A used store that has lost all files of its facts still pays the look.
+
+**The host's call, measured by part S:** `note_the_end()` 2 s after the last write writes 96
+bytes in 0.3 to 1.3 ms, with 100 and with 17,000 statements held. The flush it replaces wrote 73
+to 781 KB. Not measured on a phone.
+
+**The statement id, measured by part P** (optimised, one call): `statement_id_of` 1.2 to 1.5 us
+for an ordinary statement of 4 KB and 0.63 to 0.80 ms at 904 KB; `ids_of` about three times
+that. Edge calls the first on every row it takes in.
+
+**Still to come into step1 before the fork runs one commit:** part B's hash (the mend above,
+four new tests, part E's narrower line), part D's three additions, part E's push.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
