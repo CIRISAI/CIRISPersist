@@ -431,7 +431,12 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   index is a mix of two times and no open says so. On 13 of them one to three whole statements read "damaged", for the index has
   their places from before a tidying; on 4 a list of rows by several keys has one row too many, an erased one, and none is missing. No wrong or
   older value was served on any, and the log is whole: without the index everything is right. A node would take a statement for damaged that it
-  has, and would show the id of an erased row without its text, until the index is made again. This counts disks, not how often it happens.
+  has, and would show the id of an erased row without its text, until the index is made again. This counts disks, not how often it happens. `Store::check` finds the
+  index wrong on all 17.
+- **A whole statement called "damaged" because the index is gone** (f78a9b2f; `proof_broken::a_whole_statement_is_not_called_damaged_...`, ignored;
+  met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
+  before a tidying: `Store::read` says "damaged", as its words say. How far it reaches: every statement of a tidied segment, 5 of 12
+  in the test, for whoever holds places from before, until the index is made again. Nothing is lost.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
