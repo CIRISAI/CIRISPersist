@@ -314,7 +314,7 @@ the change may be there. A value can hold only if both were equal when its quest
 
 The same holds for the statements on every store, today's too: the count in the database is right, but between two `catch_up`s only the process knows that something was written. SQLite has one place where every write goes through (`SqliteBackend::write`, READ), so `begun` and `ended` are moved there by **every** write, whatever it writes. None can be
 forgotten, and a write that changed nothing the value rests on costs one `catch_up`, after which the value says true again.
-**Postgres has no such place**: reads and writes both take a client from the pool (`get_client`), and another process may write beside it. So on Postgres every value says false, those of the rows too, until somebody needs it and builds such a place.
+**What a node on Postgres gets: what it has today, no less.** Every value says "ask again", `still_good` and `rows_unchanged` both, and a test pins it. For Postgres has no such place: reads and writes both take a client from the pool (`get_client`), and another process may write beside it. 
 
 **The door in the directory trait**, with a default for every store that keeps no such log:
 
@@ -331,13 +331,13 @@ the two, also when the clock was set back. A reading that asks the clock and can
 
 **The test, before the code.** On today's stores: a file gate's value is false at once and stays false; a value of a message's gate is true, stays true when a message comes to another room, and is false when the peer's key is revoked. On the new store: a file is go, a takedown is carried out here, the value is false; the same for each kind; a reader beside a writer that is held between its commit and its note. In random worlds, whenever `still_good` is true the full question gives the same answer.
 
-#### The narrower word, for refusals and waits on today's stores
+#### The narrower word, for refusals and waits on SQLite
 
 Asked by the Edge lead, granted by the lead. Of 442 asks of the receive gate for one live file, 317 were the same refusal again. So a value of an answer that is **not a go** says one thing more, under a name of its own:
 
 - **`rows_unchanged()`: no row that this answer read has changed since, as of the last `catch_up`.** It is not `still_good` and does not say that the full question answers the same.
 - For a go it is always false: ask again. So is it outside the instants of the clock that the value carries.
-- It holds on SQLite and Postgres alike, for the rows' count is in the database; what another process wrote is seen at the next `catch_up`.
+- **On SQLite only**, like `still_good`. What another process wrote is seen at the next `catch_up`.
 - What it leaves out is the table below. If one of those is missed, a file waits longer than it must. No byte is served or kept that the gate would not let go, for a go is always asked anew.
 
 **What each not-go answer read beside rows.** READ in the files named above and in the Kernel's `blob.rs` and `copy.rs` at 0.16.2; not run. "Rows" always means the file rows, the receipts, the room, the persons and what a row names.
@@ -377,7 +377,7 @@ list one that never came here. It is carried out by a call of the host.
 
 **Tests:** for each gate, a refusal and a wait whose row changes, and `rows_unchanged()` is false then; it is false for a go; it stays true while messages come to another room; and A to E each as a scene that shows it true though the answer is another by now, so that nobody reads more into the word than it says. The plant: a question that is not noted.
 
-**What this is on the tag:** the names and the form for every gate; `still_good` for the answers that rest on rows, on SQLite; `rows_unchanged` for each answer that is not a go, on SQLite and Postgres. No migration.
+**What this is on the tag:** the names and the form for every gate; `still_good` for the answers that rest on rows, on SQLite; `rows_unchanged` for each answer that is not a go, on SQLite. Postgres: ask again, as today. No migration. The note of the new store is built after the first commit there on the tag, by "blobs" and "rows", not before.
 
 ### 4.5 What the store must offer
 
