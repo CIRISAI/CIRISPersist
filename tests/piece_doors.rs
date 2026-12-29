@@ -869,6 +869,10 @@ async fn taken_down(dsn: String) {
         let other = sc.chunked(2, &bytes, 20_000, false).await;
         sc.hold_manifest(&down).await;
         sc.hold_manifest(&other).await;
+        // One whose list no other file has: it goes with the takedown.
+        let mine = Rng(32).bytes(50_000);
+        let alone = sc.chunked(3, &mine, 20_000, false).await;
+        sc.hold_manifest(&alone).await;
         let small = sc.small(&bytes[..30_000], 2400).await;
         let unheld = sc.small(&bytes[..29_000], 2401).await;
         let chunks = &down.plan.chunks;
@@ -887,6 +891,7 @@ async fn taken_down(dsn: String) {
 
         for (f, digest) in [
             (&down.file, down.file.name.expect("a name")),
+            (&alone.file, alone.file.name.expect("a name")),
             (&small, sha(&bytes[..30_000])),
             (&unheld, sha(&bytes[..29_000])),
         ] {
@@ -895,11 +900,16 @@ async fn taken_down(dsn: String) {
                 x.takedown_tombstone(&notice).await.expect("carried out");
             }
         }
+        // A small file's bytes, and a list, go at once or stay for the window.
+        let gone = basis == "ncmec_csam";
+        let ids = [alone.plan.manifest_sha256, sha(&bytes[..30_000])];
+        assert_eq!(e.has_blobs(&ids).await.unwrap(), [!gone, !gone], "{basis}");
         let mut heard = 0;
         // What `begin` says, or what `finish` says of what was on its way.
         for (row, seq, blob, on_its_way) in [
             (&down.file.row, 0, &chunks[0][..], None),
             (&down.file.row, 1, &chunks[1][..], Some(chunk)),
+            (&alone.file.row, 0, &alone.plan.chunks[0][..], None),
             (&small.row, 0, &bytes[..30_000], None),
             (&unheld.row, 0, &bytes[..29_000], Some(file)),
         ] {
@@ -926,7 +936,7 @@ async fn taken_down(dsn: String) {
             }
             assert_eq!(counts(e).await, before, "{basis}: something was kept");
         }
-        assert_eq!(heard, 6);
+        assert_eq!(heard, 7);
         // The range is that of `get`, whose bytes stay for the other file.
         let part = e.blob_range(&sha(&chunks[0]), 5, 9).await.unwrap();
         assert_eq!(part.unwrap().bytes, chunks[0][5..14]);
