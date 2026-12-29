@@ -4077,6 +4077,40 @@ how the door says, or checks, the statement id of what it kept.
 **The same bytes posted as two files:** the end of one posting leaves the other whole, on both
 stores, whichever ends first ("blobs", `tests/same_file_two_rooms.rs`, for the branch on the tag).
 
+### Step1 with the tool, the proof's new tests and the door for losses; a rule for planted mistakes (2026-12-29, 10:43 UTC)
+
+**`ceg-store/step1` is at 752b963b.** Three merges since 6a94a791, each with the lead's whole check:
+- part G's 2b98fd4d (c23e7a87): the tool tells of an index of another store. 485 passed.
+- part E's bbdc84b4 (479c2e25): the index of another store at every cut; copies of a store at
+  other moments; the end of a log with its witness. 491 passed.
+- part D's 1aadf085 (752b963b): `Store::losses()` says all that was lost and writes nothing; a
+  fact whose last word is lost keeps its name and reads "damaged". 493 passed, 0 failed, 28
+  ignored. **Size 1,001,712 bytes, 46,864 left.**
+  Judged by the lead: where the record that said "deleted" is itself destroyed and no index is
+  left, a deleted fact reads "damaged". No value comes back by this.
+It rests there for part B's mends of the witness. Part C's change and the mover follow.
+
+**A rule for every part, from part E:** one of its planted mistakes had been seen to fail and was
+no longer found, because the same workloads no longer drew such a disk. So:
+- all planted mistakes run again on each commit that is named for a merge or a tag, and each that
+  is not found is reported by name;
+- each plant's test runs on the sound code first, in the same run: a test that fails for another
+  reason must not read as "seen";
+- a plant that no longer fits the source is named, not skipped.
+Parts E, G, step 3 and step 4 have made theirs one script each. Part E's 60: 53 seen, 7 not, none
+a fault of the store. Part G's 69, part P's 42 and the mover's 23: all seen.
+
+**The host's duty for the witness costs too much as a full flush.** Part S built it (a flush 2
+seconds after the last write) and measured: with 17,000 statements held, 113 KB are written for
+a burst of one statement of 3 KB. Part B is asked for a smaller call that brings up only the word.
+**Edge names a row by its bytes before the door**, with `statement_id_of`, not `ids_of`: a voice
+of a genesis bundle has no row id (run by "erase" on SQLite at the tag). Persist adds a test and a
+sentence in the docs; no door and no field changes.
+**One test of 63.9.0 cannot run twice on one Postgres database** (it posts a file of fixed bytes).
+Two sessions lost a set to it; each set gets an empty database now, as in CI.
+**Pull requests still wait for:** the doors' last sets (`rest` 4,020 and `core` 3,485 passed
+with a server); step 3's last sets on `ceg-store/s3-tips`; step 5a's size and planted failures.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
