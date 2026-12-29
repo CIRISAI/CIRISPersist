@@ -1101,6 +1101,9 @@ mod tests {
             }]
         );
         assert!(!news.is_well());
+        // once, however often it is tried
+        store.unfinished(work, 3, None);
+        assert_eq!(all(&mut store.signals()), [Signal::Unfinished { work }]);
         store.unfinished(work, 0, None);
         assert!(store.news(0, vec![]).is_well());
     }

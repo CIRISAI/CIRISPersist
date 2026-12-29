@@ -933,6 +933,42 @@ mod tests {
         CegBackend::open(folder).await.unwrap()
     }
 
+    /// An order for new keys was cut when it had renamed the graph and before its write. The old master comes back, and the graph is
+    /// found by the names it has under that one.
+    #[cfg(feature = "cirisgraph")]
+    #[tokio::test]
+    async fn the_graph_is_found_when_the_old_master_is_back() {
+        use crate::graph::{GraphNode, GraphScope, GraphService as _};
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let row = ceg.load_or_init_content_master_row().await.unwrap();
+        let node = GraphNode {
+            node_id: "a".into(),
+            scope: GraphScope::Local,
+            node_type: "note".into(),
+            attributes: serde_json::json!({"n": 1}),
+            version: 1,
+            updated_by: "me".into(),
+            updated_at: Utc::now(),
+            created_at: Utc::now(),
+            signature: None,
+            signing_key_id: None,
+            signature_verified: false,
+        };
+        ceg.upsert_node(node, 0, false).await.unwrap();
+        let ceg = lose_the_master(ceg, folder.path()).await;
+        let absence = ceg.absence();
+        let cut = ceg.statements("test", move |s| {
+            let _alone = s.lock();
+            Ok(names_under(s.store, &absence, &[9; 32])?)
+        });
+        let cut: Result<(), crate::store::Error> = cut.await;
+        cut.unwrap();
+        assert!(ceg.bring_back_content_master(&row).await.unwrap());
+        let found = ceg.get_node("a", GraphScope::Local).await.unwrap();
+        assert!(found.is_some());
+    }
+
     /// More wrapped keys than one page. What an old master wrapped is wrapped anew when it is back, and what others may open, and
     /// what nobody can open, is left as it is.
     #[tokio::test]
