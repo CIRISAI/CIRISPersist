@@ -476,15 +476,10 @@ them is not known here. They are not written: there are no tables.
 
 **May the bytes be served: `fold_slot_rows`, `fold_slot_held`.**
 
-- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`) asks `fold::bytes_servable`, and that asks the two. The rule: bytes are kept and
-  not served while a row that names them is held and none is concluded.
-- **Nobody goes down it.** `check_bytes_concluded` is private and has no caller (read: its name stands once in the repository; the
-  compiler does not say so, because `src/lib.rs` allows dead code). That is why no test takes it. `bytes_servable` itself is public, so a
-  host could ask it.
-- **And nobody writes what it reads.** A record in a slot `blob:<hash>` could come from `hold_bytes`, `release_bytes` or `fold_plane_of`. None has a
-  caller (read, and read by "keys and fold" too). So on SQLite today the answer is always "yes, serve them". **"Kept but
-  not served" is a rule that is written and not in force.** Whether bytes are served is decided by the Kernel, through `ask::blobs::may_serve`,
-  which does not look at the fold. Whether that is meant is a question for `src/ask`, and for both stores.
+- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`, private) asks `fold::bytes_servable`, and that asks the two.
+- **No door leads here in v63.8.0** (read). `check_bytes_concluded` has no caller, and `hold_bytes`, `release_bytes` and `fold_plane_of`, which could
+  write a record in a slot `blob:<hash>`, have none either. `bytes_servable` is public. The test writes its records with `hold_bytes` and
+  `release_bytes`: it shows that the two reads answer as SQLite's do, and nothing about what a node does.
 - **Here:** both walk over the records in `FOLD` and compare the slot in the value. There is no second space: only genesis bundles and the
   accord's rows have a record.
 
@@ -504,16 +499,15 @@ keeps it here by the record's id and a number. Nothing in this repository calls 
 - It is one fact and not a piece: an open removes every piece without a row in `BLOB`. A symbol is a part of a file and small. A host that puts very
   large ones makes the log of facts large.
 - The first one stays. An epoch beyond `i64` is refused with SQLite's words. The room is not kept, as in SQLite.
-- **SQLite writes the time of every read** (`last_accessed_at`). Here a read writes nothing. Only `evict_scope_blobs` would use that time, and no door
-  leads to it. Whoever writes it has the time when the symbol came, and has to decide whether that is enough.
-- So on both stores nothing ever takes a symbol away through a door.
+- **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
+  door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
+  there.** Only the time when the symbol came is kept.
 - Where facts were lost, "none" is right: the host fetches it again.
 
 Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
 
-**Fountain content** is on no way that a node goes by itself (read). Its functions are called by doors that a host calls, in Rust and in Python. The
-docs of `src/fountain/eviction.rs` name `Engine::sweep_consent_decay_once` as what drives them. **There is no such function.** The
-sweep of a full disk does not call them either. So "refused by name" takes nothing from a node.
+**Fountain content** is refused by name on this store (decided by the lead). In v63.8.0 its functions are called only by doors that a host calls, in
+Rust and in Python (read).
 
 ## 8. Where SQLite's answer looks odd
 

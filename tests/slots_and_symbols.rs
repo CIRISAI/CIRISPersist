@@ -1,8 +1,7 @@
 //! CIRISPersist#1389 (step 2) — two things that stopped at "not yet" on the new store and that no test took, on both stores.
 //!
-//! - **May the bytes of a blob be served?** `fold::bytes_servable` reads the fold records of the blob's slot. Nothing in this
-//!   crate asks it, and nothing writes such a record today (`design/ceg-store/step2/BLOBS.md`, section 7b), so the records
-//!   are written here by hand.
+//! - **The slot of a blob**, as `fold::bytes_servable` reads it. No door leads there in v63.8.0, so the records are written
+//!   by `hold_bytes` and `release_bytes`. This shows that both stores answer alike, and nothing about what a node does.
 //! - **The symbols of a record that the host has sealed itself**, by the two doors of `Engine`.
 #![cfg(feature = "sqlite")]
 

@@ -153,7 +153,7 @@ none" can do harm: a row without a fold record counts as concluded, a blob witho
 | `fold_held` | 57,824 times in 236 tests, by far the most | nearly everything: the genesis in force cannot be read, for most bundles have no record | a short genesis bundle counts as concluded, and a first one is rooted by its own id |
 | `fold_state` | 42 times in 1 test | no invocation of the accord is taken in, no conclusion of a lifecycle row is read | a judged halt counts as new: it can latch again and begin its fuse anew |
 | `fold_held_page` | 23 times in 4 tests. Asked for every answer | the list of held rows, and what waits for a voice, cannot be shown | a held row is missing and the list looks whole |
-| `fold_slot_held` | by nobody in this repository; `fold::bytes_servable` would, for each blob to be served | no blob is served to who asks so | bytes are served whose row is held back |
+| `fold_slot_held` | by `fold::bytes_servable`, to which no door leads in v63.8.0 | no blob is served to who asks so | bytes are served whose row is held back |
 | `lookup_public_key` | 111 times in 37 tests | a key record of a new key cannot be projected if it was issued by another, and a tree head with an unknown witness gives an error in place of a refusal | little: a missing key refuses, and its record offered again brings it back |
 | `revocations_for_subject` | 4 times in 1 test. Asked for every answer | nobody can ask whether a key is revoked | a revoked key looks as if it were not |
 | `get_active_halt` | reached by 1 test | the state of the accord cannot be read, unless it is halted | a halted node goes on as if there were no halt |
