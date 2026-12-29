@@ -740,6 +740,11 @@ impl CegBackend {
             })
             .collect();
         let records_lost = !self.absence().sure();
+        let mut places = self.news().damage_at_open;
+        places.retain(|p| {
+            let of = p.fact.as_ref().map(|(kind, _)| *kind);
+            of.is_some_and(|kind| ["CONTENT_MASTER", "CONTENT_KEM"].contains(&kind))
+        });
         self.store("evidence_of_missing_keys", move |store| {
             let mut found = KeyEvidence {
                 missing,
@@ -747,6 +752,7 @@ impl CegBackend {
                 whole: 0,
                 damaged: vec![],
                 damaged_in_the_same_file: 0,
+                places,
             };
             for (name, space) in spaces::ALL {
                 for key in store.facts(*space, &[], usize::MAX)? {
@@ -782,6 +788,9 @@ pub struct KeyEvidence {
     pub damaged: Vec<(&'static str, String, u64)>,
     /// How many of them are in the same file as a missing key's record.
     pub damaged_in_the_same_file: u64,
+    /// The damage at the missing keys' records as this open met it: of which kind it is, and what stands sound next to it. Empty where the
+    /// open did not read that part of the log, as it does not with an index that was kept.
+    pub places: Vec<super::Place>,
 }
 
 /// For the tests of the root that follows the content key.

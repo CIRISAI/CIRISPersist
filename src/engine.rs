@@ -1467,6 +1467,31 @@ impl Engine {
         }
     }
 
+    /// **The host has looked at the files of a lost log that were set aside, and they go**, for good. [`Self::store_news`] names them in
+    /// `logs_lost`. They may hold text that no erasure reaches. `false`: there are none, as always on SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's; then some may be left, and the next open names them.
+    #[cfg(feature = "ceg")]
+    pub async fn remove_files_set_aside(
+        &self,
+        log: crate::store::ceg::Which,
+    ) -> Result<bool, crate::store::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.remove_files_set_aside(log).await,
+            _ => Ok(false),
+        }
+    }
+
+    /// **There is room again, or another disk**: an index of the store that broke and could not be made again is tried again by the next
+    /// call that needs it. Nothing on SQLite and Postgres.
+    #[cfg(feature = "ceg")]
+    pub fn index_try_again(&self) {
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.index_try_again();
+        }
+    }
+
     /// **The host puts the content master back**, from a copy it kept, after [`Self::store_news`] named it in `keys_missing`. All that
     /// was sealed under it opens again. `false`: new keys were ordered meanwhile, and those still count.
     ///

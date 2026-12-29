@@ -87,12 +87,14 @@ use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
 pub use blobs::{BytesLeft, WhyLeft};
+pub use ceg_store::log::{Between, Harm, Neighbour, Which};
+pub use ceg_store::store::{Broke, IndexNews};
 pub use damaged::{DamagedStatement, HaltNotApplied};
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
 pub use lost::{
-    Again, Answers, DamagedKind, Errs, HaltInForceAnew, Mended, NewKey, Place, Remedy, Signal,
-    Unfinished, Waiting,
+    Again, Answers, DamagedKind, Errs, HaltInForceAnew, LogLost, Mended, NewKey, Place, Remedy,
+    Signal, Unfinished, Waiting,
 };
 pub use own_keys::{HowMissing, KeyEvidence, KeyMissing, KEY_REMEDY};
 use rule::CegRule;
@@ -126,6 +128,13 @@ pub struct News {
     /// The halts that were held at the open without a latch and are in force since. **Their time counts from then**, and what had
     /// run before is not counted.
     pub halts_in_force_anew: Vec<HaltInForceAnew>,
+    /// **A whole log was lost and is begun anew**, now or at an earlier open: which one, what it means, and which files are set aside.
+    /// It is named until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
+    pub logs_lost: Vec<LogLost>,
+    /// How often the store's index broke since the open, why, and whether it was made again from the log. Where it could not be
+    /// (`made_again: false`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
+    /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
+    pub index: Vec<IndexNews>,
     /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
     /// not hold.
     pub records_lost: bool,
@@ -166,6 +175,8 @@ impl News {
     pub fn is_well(&self) -> bool {
         self.opened_without_root.is_none()
             && self.halts_in_force_anew.is_empty()
+            && self.logs_lost.is_empty()
+            && self.index.is_empty()
             && !self.records_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
@@ -237,6 +248,11 @@ impl OpenStore {
         let pieces = files.pieces();
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
+            log: ceg_store::log::Settings {
+                // a node starts also where a whole log is lost. The store sets its files aside, and the host hears of it first
+                begin_lost_anew: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
@@ -265,6 +281,13 @@ impl OpenStore {
             failing: std::sync::Mutex::default(),
             _place: None,
         })
+    }
+}
+
+impl OpenStore {
+    /// If the index broke during a piece of work, the host hears of it before the answer goes out.
+    fn index_met(&self) {
+        self.store.absence().index_met(&self.store.index_news());
     }
 }
 
@@ -343,12 +366,35 @@ impl CegBackend {
     /// What the host should know of this store now.
     pub fn news(&self) -> News {
         let around = self.open.held.without_merged_receipts();
-        self.open.store.absence().news(around)
+        let store = &self.open.store;
+        store.absence().news(around, store.index_news())
     }
 
     /// `work` has run over the store and could not do `left` things; `first` is the first error ([`News::unfinished`]).
     pub(crate) fn unfinished(&self, work: &'static str, left: u64, first: Option<String>) {
         self.open.store.absence().unfinished(work, left, first);
+    }
+
+    /// Remove the files of a lost log that the store has set aside, for good. False: there are none.
+    ///
+    /// # Errors
+    /// The store's; then some may be left, and the next open names them.
+    pub async fn remove_files_set_aside(&self, log: Which) -> Result<bool, crate::store::Error> {
+        let absence = self.absence();
+        self.store("remove_files_set_aside", move |store| {
+            if !absence.aside().iter().any(|l| l.log == log) {
+                return Ok(false);
+            }
+            store.remove_aside(log)?;
+            absence.aside().retain(|l| l.log != log);
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Something has changed, a disk or its room: an index that was given up is made again by the next call that needs it.
+    pub fn index_try_again(&self) {
+        self.open.store.index_try_again();
     }
 
     /// What this store knows of genesis bundles that it cannot read, for the engine's start. It says nothing of what is to be
@@ -411,7 +457,9 @@ impl CegBackend {
         crate::host::rt::dispatch_blocking(move || {
             #[cfg(feature = "ceg-under-test")]
             let _works = open.store.works(function, number);
-            work(&open.store).map_err(|failed| failed.said(function))
+            let done = work(&open.store);
+            open.index_met();
+            done.map_err(|failed| failed.said(function))
         })
         .await
     }
@@ -436,7 +484,9 @@ impl CegBackend {
                 store: &open.store,
                 state: &open.held,
             };
-            work(statements).map_err(|failed| failed.said(function))
+            let done = work(statements);
+            open.index_met();
+            done.map_err(|failed| failed.said(function))
         })
         .await
     }

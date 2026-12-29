@@ -364,6 +364,12 @@ async fn the_evidence_tells_one_record_from_a_place_on_the_disk() {
     let said = ceg.evidence_of_missing_keys().await.unwrap().expect("some");
     assert!(said.records_lost, "{said:?}");
     assert_eq!(said.missing[0].how, HowMissing::NotFound);
+    let hole = &ceg.news().damage_at_open[0];
+    let between = hole.between;
+    assert!(
+        between.after.is_some(),
+        "whole commits are behind it: {hole:?}"
+    );
     // nothing is missing
     let ceg = CegBackend::open_in_memory().await.unwrap();
     assert_eq!(ceg.evidence_of_missing_keys().await.unwrap(), None);
