@@ -349,7 +349,8 @@ because the rule "a read of a known key says damaged" would here often keep the 
 | a node | `get_node`: an error | it is: a missing node may have been an objection | the node can be forgotten and not put; `failed` | the host deletes it from the graph alone (`GraphService::delete_node`), then `agent_graph_sync(true)`. Its edges are not shown again |
 | an edge | `get_edges_for_node`: the rest | with an error its node could not be forgotten | the edge is missing. No sync and no `agent_graph_put_edge` brings it, for its record is as it was | the graph's own `upsert_edge` with its id. Before, it wrote nothing where the key was there |
 
-**Not there yet:** a list that leaves one out, and a "none" for a damaged one, are not counted by the read's name, and the news goes on naming a fact that was mended. Both need part S's `lost.rs` and `noted.rs`.
+**Not silent** (ran for each). Every answer that lacks a damaged fact is counted by the read's name, each time, and signalled before it goes out (`Absence::left_out`); the news names the fact by its key, with what mends it. After the
+mending the fact is whole, the news does not name it any more, and the count stands still. That holds for the note, the feed, the origin, the view and an edge.
 
 **A forgetting.** While its note is damaged no older version counts, at no step up to the mending (ran). That is why the versions are an error and not "the rest".
 
@@ -384,3 +385,16 @@ What does not drop it (ran): `Engine::owner_agent_record_withdraw` and the agent
 no room; `drop_held_row` is asked by the fold of held rows alone. That the owner withdraws just this row, no door of the engine does; software with the owner's key can.
 
 Not run: the end of the key that wrote the forgetting, where the row stays and may not count.
+
+## 15. The key of the content is lost, and the host orders a new one
+
+A node, an edge and a record are found here by a hash with the content master in it (section 5; the record's name key is made so in `src/ask`, on both stores).
+
+- **While the master is missing** every read and every verb of the agent is an error that says so, and nothing is written (ran). None reads it as "none".
+- **After `make_new_content_keys` the old nodes are not found any more, and they are still there** (ran). `get_node` says none. `agent_graph_forget_node` says that there was none, and the node's words stay in the store in clear. A sync says
+  `failed: 0` and shows nothing again, for the versions' own keys were sealed under the old master.
+- **SQLite does not have this** (ran, `a_new_content_master_hides_no_node`): ids stand in clear there, a new master hides no node, and what is forgotten goes.
+- With the old master brought back all is found again (read: the hash is the same).
+
+**Proposal, not built.** Nodes and edges carry their scope and id in their value. So one pass can put each under its new key, with no need of the old one: when `make_new_content_keys` or `bring_back_content_master` has changed the master,
+in one `change`. A damaged one cannot be read and would go, and be told. It belongs to section 5's decision that the key has the master in it, and that was the lead's.

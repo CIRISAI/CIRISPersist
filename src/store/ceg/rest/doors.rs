@@ -223,8 +223,11 @@ impl CegBackend {
             absence.may_lack("list_hard_case_events");
             let mut events: BTreeMap<String, (String, HardCaseEvent)> = BTreeMap::new();
             for at in under(store, spaces::ATTESTATIONS, &[])? {
-                let Some(row) = before(get::<Attestation>(store, spaces::ATTESTATIONS, &at))?
-                else {
+                let row = get::<Attestation>(store, spaces::ATTESTATIONS, &at);
+                if matches!(row, Err(StoreError::Damaged { .. })) {
+                    absence.left_out("list_hard_case_events");
+                }
+                let Some(row) = before(row)? else {
                     continue;
                 };
                 let Some(event) = project_hard_case_row(&row) else {

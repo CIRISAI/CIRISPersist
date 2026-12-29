@@ -280,6 +280,8 @@ async fn what_is_served_of_damaged_facts() {
         })
     );
     assert_eq!(new.news().damaged[0].kind, "ATTESTATIONS");
+    assert_eq!(new.absence().given("list_hard_case_events"), 1);
+    assert_eq!(new.absence().given("blackhole_list"), 2, "two rules");
     let keep = async || new.community_dek_retain_past_epochs("Potoroo", "me").await;
     keep().await.unwrap_err();
 

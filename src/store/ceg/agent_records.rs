@@ -172,6 +172,10 @@ fn forget(store: &CegStore, batch: &mut Batch, row: &Sha) -> Kept<()> {
     Ok(())
 }
 
+fn is_damaged<T>(found: &Kept<T>) -> bool {
+    matches!(found, Err(StoreError::Damaged { .. }))
+}
+
 /// The note of this row.
 fn note_of(store: &CegStore, row: Sha) -> Kept<Option<Note>> {
     let noted = get::<Noted>(store, spaces::AGENT_NOTES, &row)?;
@@ -180,8 +184,17 @@ fn note_of(store: &CegStore, row: Sha) -> Kept<Option<Note>> {
 
 /// The notes of these rows, in their order, at most `limit`. One that went since its key was read is left out, for reads
 /// take no lock, and so is a damaged one: a full sync opens its row again and writes it anew.
-fn notes(store: &CegStore, rows: Vec<Sha>, limit: usize) -> Kept<Vec<Note>> {
-    let notes = rows.into_iter().map(|row| before(note_of(store, row)));
+///
+/// `left_out` says a damaged one, each time.
+fn notes(store: &CegStore, rows: Vec<Sha>, limit: usize, left_out: impl Fn()) -> Kept<Vec<Note>> {
+    let notes = rows.into_iter().map(|row| {
+        let note = note_of(store, row);
+        if is_damaged(&note) {
+            left_out();
+            return Ok(None);
+        }
+        note
+    });
     notes.filter_map(Result::transpose).take(limit).collect()
 }
 
@@ -261,8 +274,13 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_noted(&self, row: &RowId) -> Result<Option<Note>, Error> {
         let (row, absence) = (row.0, self.absence());
         self.store("agent_record_noted", move |store| {
-            // whoever asks opens the row then, and writes the note anew
-            let note = before(note_of(store, row))?;
+            let note = note_of(store, row);
+            if is_damaged(&note) {
+                // whoever asks opens the row then, and writes the note anew
+                absence.left_out("agent_record_noted");
+                return Ok(None);
+            }
+            let note = note?;
             if note.is_none() {
                 absence.may_lack("agent_record_noted");
             }
@@ -293,7 +311,9 @@ impl AgentRecordNotes for CegBackend {
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &agent)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            Ok(notes(store, rows, usize::MAX)?)
+            Ok(notes(store, rows, usize::MAX, || {
+                absence.left_out("agent_records_noted")
+            })?)
         })
         .await
     }
@@ -330,7 +350,11 @@ impl AgentRecordNotes for CegBackend {
                 .find(|k| k.starts_with(&agent))
             {
                 let row = sha_at(&k, 96)?;
-                from = match before(get::<Noted>(store, spaces::AGENT_NOTES, &row))? {
+                let noted = get::<Noted>(store, spaces::AGENT_NOTES, &row);
+                if is_damaged(&noted) {
+                    absence.left_out("agent_record_writers");
+                }
+                from = match before(noted)? {
                     Some(n) => {
                         out.push(n.writer()?);
                         behind(&k[..64])
@@ -360,7 +384,9 @@ impl AgentRecordNotes for CegBackend {
             let keys = under_but(store, spaces::AGENT_NOTES_GIVEN, &prefix, &set)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 96)).collect::<Kept<_>>()?;
             rows.sort_unstable();
-            Ok(notes(store, rows, limit as usize)?)
+            Ok(notes(store, rows, limit as usize, || {
+                absence.left_out("agent_records_to_grant")
+            })?)
         })
         .await
     }
@@ -391,14 +417,18 @@ impl AgentRecordNotes for CegBackend {
             let view = get::<Shown>(store, spaces::AGENT_VIEWS, &at);
             // An error would keep the agent from changing the node and from forgetting it, for nothing writes a view
             // without reading it first. That another agent forgot the record is known without the value.
-            let damaged = matches!(view, Err(StoreError::Damaged { .. }));
+            let damaged = is_damaged(&view);
             if damaged && is_there(store, spaces::AGENT_BESIDE, &at)? {
                 return Ok(Some(View {
                     shown: vec![],
                     graph_version: View::FORGOTTEN_BESIDE,
                 }));
             }
-            let Some(v) = before(view)? else {
+            if damaged {
+                absence.left_out("agent_record_view");
+                return Ok(None);
+            }
+            let Some(v) = view? else {
                 absence.may_lack("agent_record_view");
                 return Ok(None);
             };
@@ -460,7 +490,12 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_origin(&self, agent: &str) -> Result<Option<Heard>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_origin", move |store| {
-            let Some(b) = before(get::<Began>(store, spaces::AGENT_ORIGIN, &agent))? else {
+            let began = get::<Began>(store, spaces::AGENT_ORIGIN, &agent);
+            if is_damaged(&began) {
+                absence.left_out("agent_record_origin");
+                return Ok(None);
+            }
+            let Some(b) = began? else {
                 absence.may_lack("agent_record_origin");
                 return Ok(None);
             };
@@ -488,7 +523,12 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_feed(&self, agent: &str) -> Result<Option<StatementCursor>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_feed", move |store| {
-            let Some(r) = before(get::<ReadTo>(store, spaces::AGENT_FEED, &agent))? else {
+            let read_to = get::<ReadTo>(store, spaces::AGENT_FEED, &agent);
+            if is_damaged(&read_to) {
+                absence.left_out("agent_record_feed");
+                return Ok(None);
+            }
+            let Some(r) = read_to? else {
                 absence.may_lack("agent_record_feed");
                 return Ok(None);
             };
@@ -520,8 +560,11 @@ impl AgentRecordNotes for CegBackend {
             absence.may_lack("agent_record_readers");
             let mut out = vec![];
             for k in under(store, spaces::AGENT_FEED, &[])? {
-                let reads = before(get::<ReadTo>(store, spaces::AGENT_FEED, &k))?;
-                out.extend(reads.map(|r| r.agent));
+                let reads = get::<ReadTo>(store, spaces::AGENT_FEED, &k);
+                if is_damaged(&reads) {
+                    absence.left_out("agent_record_readers");
+                }
+                out.extend(before(reads)?.map(|r| r.agent));
             }
             out.sort();
             Ok::<_, Failed<Error>>(out)
