@@ -5,7 +5,8 @@
 
 It works in a git worktree of HEAD that it makes in that folder, with a build folder of its own, and never in this one; what is not committed is not in
 it. The one about a full disk needs FULL_DIR, a volume of 8 to 24 MB. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it
-does not compile). Each test is run on the sound code first, for one that fails there says nothing. A breakage that no longer fits the code is told of before any is run, and has to be written anew.
+does not compile). Each test is run on the sound code first, for one that fails there says nothing. A breakage that no longer fits the code is named, the others are run, and it has to be written
+anew. The last line counts them all; anything but all found is an error.
 Remove the folder with `git worktree remove --force <folder>`.
 """
 import os
@@ -103,8 +104,13 @@ M=[
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+# those that do not fit are named and counted, and all others are run
+for name, file in unfit:
+    print("DOES NOT FIT THE CODE ANY MORE", name, file, sep=" | ", flush=True)
+unfit = {n for n, _ in unfit}
+planted, found, silent, not_run = set(), set(), set(), set()
 
 
 def run(test, env, which):
@@ -122,8 +128,7 @@ def run(test, env, which):
 
 # What fails on the sound code too says nothing of a breakage. Each test is run on it once, before the first that needs it.
 sound = {}
-bad = 0
-for name, eds, tests in chosen:
+for name, eds, tests in [m for m in chosen if m[0] not in unfit]:
     for test, env, which in tests:
         key = (test, *env.items(), which)
         if env.get("FULL_DIR") == "" or key in sound:
@@ -140,11 +145,11 @@ for name, eds, tests in chosen:
     for test, env, which in tests:
         if env.get("FULL_DIR") == "":
             print("NOT TRIED, no FULL_DIR |", name, flush=True)
-            bad += 1
+            not_run.add(name)
             continue
         if not sound[(test, *env.items(), which)]:
             print("SAYS NOTHING, fails on sound code too", name, test, env.get("PARTS", which), sep=" | ", flush=True)
-            bad += 1
+            not_run.add(name)
             continue
         started = time.time()
         well, why, out = run(test, env, which)
@@ -156,11 +161,16 @@ for name, eds, tests in chosen:
             said = "NOT FOUND"
         else:
             said = "NO TEST RAN"
-        bad += said != "SEEN TO FAIL"
+        planted.add(name)
+        (found if said == "SEEN TO FAIL" else silent if said == "NOT FOUND" else not_run).add(name)
         what = env.get("PARTS", which)
         print(said, name, test, what, (why or [""])[0][:330], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
 shutil.rmtree(TOP + "-rows", ignore_errors=True)
 if os.path.exists(TOP + "-rows.made"):
     os.remove(TOP + "-rows.made")
 shutil.rmtree(BUILT, ignore_errors=True)
-sys.exit(1 if bad else 0)
+# one that a second test of its list does not find is not found
+found -= silent | not_run
+print(f"SHIFT={os.environ.get('SHIFT', '0')}: {len(chosen)} in the list, {len(planted)} planted, {len(found)} found by every test of theirs, "
+      f"{len(silent)} not found, {len(unfit)} that did not fit, {len(not_run)} not run", flush=True)
+sys.exit(0 if len(found) == len(chosen) else 1)

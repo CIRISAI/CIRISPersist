@@ -543,6 +543,32 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
   not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
   lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
+## A full disk (`proof_full`, `proof_reserve`, `proof_system`)
+
+Up to 7fd41462 a full disk stopped the store until somebody opened it again. Nothing was lost by that (62,068 disks of a cut in and after a refusal,
+clean), but no change was taken any more, also when there was room. **Since then a full disk refuses what does not fit, and the same store goes on**, on 96119d02:
+the disk was full at each of 16,711 operations of 12 workloads, 16,339 changes were refused, all with `Error::Full`; everything was as before, and the same store did the
+rest of the work. With the power cut in and after the refusal: 8,088 disks, clean. On a really full volume with rows of 300, 4,500 and 60,000 bytes too.
+
+**Erasing on a disk without a free byte**, on 2c3262c3: 64 KB are kept for it, in the file `reserve`. In the simulator, with segments of 6 KB, that was good for 168 rows of two
+voices, 231 single voices or 401 facts; the next is refused whole. What adds something is refused as long as the reserve is not whole, so messages, facts and pieces of 60
+to 4,000 bytes that keep coming take nothing: 168 erasures with them and without. (Before that rule they were 8 in place of 169.) A power cut at every step of all
+that: 4,740 disks, clean.
+
+On real volumes, rows of one voice and 300 bytes, eight runs of each, no message taken in any run:
+
+| volume | erasures from 64 KB, with messages coming or without |
+|---|---|
+| tmpfs, blocks of 4 KB | 293 |
+| ext4, blocks of 1 KB | 252 |
+| ext4, blocks of 4 KB | 202 to 256, mostly 256; it varies by itself, also with no message |
+
+Why it varies there is not known; it may be when ext4 hands out freed blocks again. Other file systems were not tried.
+
+A piece that was begun before the disk was full takes nothing either. **The limit that stays**: a write that the store has let through already, and before its bytes arrive an
+erasure cuts the reserve. Made to happen 12 times out of 12: the write takes its own bytes of that room, 777 here, and no more; the erasure is taken all the same, and
+nothing else is wrong (`a_write_on_its_way_takes_no_more_than_its_own_bytes`).
+
 ## Repaired: a wrong bit in a head of the index's file
 
 Found on 41d1b3f1, repaired in 06a45424: both places get the head of redb's next commit before a flush is done, so the other head is

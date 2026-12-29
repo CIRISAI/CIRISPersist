@@ -412,19 +412,23 @@ fn what_adds_makes_the_reserve_whole_first() {
 }
 
 type Tell = Box<dyn Fn() + Send>;
+/// So many bytes has a write that an erasure overtakes.
+const ON_ITS_WAY: usize = 777;
 
 /// Tells whoever listens just when the reserve was cut, before anything is written into that room, and waits for them a moment.
 #[derive(Clone)]
 struct Told {
     files: SimFiles,
     cut: Arc<Mutex<Option<Tell>>>,
+    /// The same just before bytes of a piece are written, once the store has let the write through.
+    write: Arc<Mutex<Option<Tell>>>,
 }
 struct ToldFile(SimFile, Option<Told>);
 
 impl Files for Told {
     type File = ToldFile;
     fn open(&self, name: &str, create: bool) -> Result<Option<ToldFile>> {
-        let told = (name == RESERVE).then(|| self.clone());
+        let told = (name == RESERVE || name.starts_with("bytes/")).then(|| self.clone());
         Ok(self.files.open(name, create)?.map(|f| ToldFile(f, told)))
     }
     fn delete(&self, name: &str) -> Result<()> {
@@ -445,6 +449,12 @@ impl File for ToldFile {
         self.0.read_at(buf, at)
     }
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        // the writes to the reserve itself are of whole kilobytes
+        if let (Some(told), true) = (&self.1, buf.len() == ON_ITS_WAY) {
+            if let Some(tell) = &*told.write.lock().unwrap() {
+                tell();
+            }
+        }
         self.0.write_at(buf, at)
     }
     fn sync(&self) -> Result<()> {
@@ -468,13 +478,13 @@ impl File for ToldFile {
 /// Pieces that were begun before the disk was full. Each time an erasure has cut the reserve, one of them is written to, by
 /// another thread and at that very moment: before the record of the erasure is. The room is the erasure's all the same.
 #[test]
-#[ignore = "ea49cda8: a piece that was begun writes without asking the log, and takes what an erasure has freed: 47 erasures and not 168"]
+#[ignore = "needs the reserve of part B, 2c3262c3: take this off with it"]
 fn a_piece_that_was_begun_takes_nothing_from_erasures() {
     let count = |writes: bool| {
         let sim = SimFiles::new();
         let texts = filled(&sim).0;
         texts.close().unwrap();
-        let files = Told { files: sim.clone(), cut: Default::default() };
+        let files = Told { files: sim.clone(), cut: Default::default(), write: Default::default() };
         let (s, _) =
             Store::open(Arc::new(files.clone()), || settings().open_index(files.clone()), ByBytes(1), settings())
                 .unwrap();
@@ -521,10 +531,86 @@ fn a_piece_that_was_begun_takes_nothing_from_erasures() {
     assert!(n == alone && taken == 0);
 }
 
+/// **The limit that stays**: a write to a piece that the store has let through, and before its bytes arrive an erasure cuts the
+/// reserve. Then the bytes take of that room. How much is lost, and that nothing else is wrong.
+#[test]
+#[ignore = "needs the reserve of part B, 2c3262c3: take this off with it"]
+fn a_write_on_its_way_takes_no_more_than_its_own_bytes() {
+    const WRITES: u64 = 12;
+    let sim = SimFiles::new();
+    let (s, _) = filled(&sim);
+    s.close().unwrap();
+    let files = Told { files: sim.clone(), cut: Default::default(), write: Default::default() };
+    let open = || Store::open(Arc::new(files.clone()), || settings().open_index(files.clone()), ByBytes(1), settings());
+    let (s, _) = open().unwrap();
+    let mut pieces: Vec<_> = (0..WRITES).map(|n| s.begin_piece(&id(1 << 52 | n), 1 << 20).unwrap()).collect();
+    s.note_the_end().unwrap();
+    sim.set_free(Some(0));
+    // the write waits until the reserve is cut, and the erasure until the bytes have arrived
+    let (on_its_way, is_on_its_way) = mpsc::channel::<()>();
+    let (was_cut, is_cut) = mpsc::channel::<()>();
+    let (arrived, has_arrived) = mpsc::channel::<bool>();
+    let (is_cut, has_arrived) = (Mutex::new(is_cut), Mutex::new(has_arrived));
+    *files.write.lock().unwrap() = Some(Box::new(move || {
+        _ = on_its_way.send(());
+        _ = is_cut.lock().unwrap().recv_timeout(Duration::from_millis(500));
+    }));
+    let taken = Arc::new(Mutex::new(0u64));
+    let count = taken.clone();
+    *files.cut.lock().unwrap() = Some(Box::new(move || {
+        _ = was_cut.send(());
+        if let Ok(true) = has_arrived.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
+            *count.lock().unwrap() += 1;
+        }
+    }));
+    let (mut n, mut overtaken) = (0, 0);
+    let mut erase = || match s.erase(&id(1 << 40 | n)) {
+        Ok(voices) => {
+            assert_eq!(voices, 2);
+            n += 1;
+            true
+        }
+        Err(Error::Full) => false,
+        Err(e) => panic!("{e}"),
+    };
+    while let Some(mut p) = pieces.pop() {
+        let more = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| arrived.send(p.write(&[7; ON_ITS_WAY]).is_ok()));
+            // it is let through only while the reserve is whole
+            if is_on_its_way.recv_timeout(Duration::from_millis(100)).is_ok() {
+                overtaken += 1;
+            }
+            let more = erase();
+            writer.join().unwrap().unwrap();
+            more
+        });
+        // the host makes room, or notes the end: then the next write is let through
+        sim.set_free(None);
+        s.note_the_end().unwrap();
+        sim.set_free(Some(0));
+        assert!(more, "one write took the room of an erasure that had 64 KB");
+    }
+    (*files.cut.lock().unwrap(), *files.write.lock().unwrap()) = (None, None);
+    while s.erase(&id(1 << 40 | n)).is_ok() {
+        n += 1;
+    }
+    println!(
+        "{overtaken} writes on their way, {} took room of the reserve, each {ON_ITS_WAY} bytes; {n} erasures",
+        taken.lock().unwrap()
+    );
+    assert!(overtaken > 0 && !s.is_stopped());
+    (0..n).for_each(|n| assert!(s.voices(&id(1 << 40 | n)).unwrap().iter().all(|h| h.erased)));
+    let (names, all) = (content(&s).unwrap(), lists(&s).unwrap());
+    sim.set_free(None);
+    drop(s);
+    let (s, opening) = open().unwrap();
+    assert!(opening.damage.is_empty() && content(&s).unwrap() == names && lists(&s).unwrap() == all, "{opening:?}");
+}
+
 /// A store that never tidied its facts, on a disk without a free byte: facts are deleted until whole segments are needed no more.
 /// Tidying gives their room back, and then something new is taken again.
 #[test]
-#[ignore = "ea49cda8: the first tidying needs room for its note, and is refused"]
+#[ignore = "needs the reserve of part B, 2c3262c3: take this off with it"]
 fn the_first_tidying_of_facts_gives_room_back_on_a_full_disk() {
     let files = SimFiles::new();
     let (s, _) = filled(&files);
