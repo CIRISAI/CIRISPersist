@@ -81,30 +81,37 @@ impl Place {
         let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
         let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
         let sure = read_sure(files, kind)?;
-        last = last.max(newest.or(sure.iter().map(|s| s.2.segment).max()).unwrap_or(0));
-        'up: loop {
-            for n in last.saturating_add(1)..=last.saturating_add(GAP) {
-                if there(n)? {
-                    last = n;
-                    continue 'up;
-                }
-            }
-            break;
-        }
+        last = last.max(newest.unwrap_or(0));
         let mut p =
             Place { kind, first, last, size: 0, is_there: false, newest, both, salt: None, mend, lowest, aside, sure };
-        for n in (first..=last).rev() {
-            let Some(s) = find(files, kind, n, copy)? else { continue };
-            p.is_there = true;
-            if n == last {
-                p.size = s.size;
-            }
-            p.salt = s.header.map(|h| h.salt);
-            if p.salt.is_some() {
+        loop {
+            'up: loop {
+                for n in p.last.saturating_add(1)..=p.last.saturating_add(GAP) {
+                    if there(n)? {
+                        p.last = n;
+                        continue 'up;
+                    }
+                }
                 break;
             }
+            for n in (first..=p.last).rev() {
+                let Some(s) = find(files, kind, n, copy)? else { continue };
+                p.is_there = true;
+                if n == p.last {
+                    p.size = s.size;
+                }
+                p.salt = s.header.map(|h| h.salt);
+                if p.salt.is_some() {
+                    break;
+                }
+            }
+            // something was confirmed in a segment behind all of these: that is lost, or it lies behind many that are
+            let said = p.sure.iter().filter(|s| p.salt.is_none_or(|salt| salt == s.1)).map(|s| s.2.segment).max();
+            if said.is_none_or(|n| n <= p.last) {
+                return Ok(p);
+            }
+            (p.last, p.size) = (said.unwrap_or(0), 0);
         }
-        Ok(p)
     }
 
     /// Whether anything was ever written behind the first header of all.
@@ -491,9 +498,11 @@ impl<F: Files> Chain<F> {
         let (mut of, mut at) = (s.clone(), t.last.map(|start| start..t.end));
         if at.is_none() && !here && t.end == HEADER && last > first {
             if let Ok(before) = c.segment(last - 1) {
-                let covered = covers_ok && covers.segment == before.number;
-                let floor = if covered { covers.offset } else { HEADER };
-                let t = scan::tail(&before.file, c.seal(before.number), HEADER, floor, before.size)?;
+                // All of that one was confirmed. So what is whole before a damage there is not the last commit; and the index
+                // has none of it, or it is not asked for again.
+                let seen = covers_ok && covers.segment == before.number && covers.offset >= before.size;
+                let from = if seen { before.size } else { HEADER };
+                let t = scan::tail(&before.file, c.seal(before.number), from, before.size, before.size)?;
                 (of, at) = (before, t.last.map(|start| start..t.end));
             }
         }

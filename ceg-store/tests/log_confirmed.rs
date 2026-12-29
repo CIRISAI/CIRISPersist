@@ -229,3 +229,52 @@ fn the_word_is_safe_after_a_close_and_an_open() {
         assert!(is_safe(), "{close}");
     }
 }
+
+/// Where syncs are not kept a word can arrive of a segment that did not, and the note of the newest one neither. That
+/// segment is lost: it is told of, at each open, and the log goes on behind it.
+#[test]
+fn the_word_names_a_segment_that_is_not_there() {
+    let (files, all) = made();
+    let mut image = files.image();
+    let words = image.get_mut("confirmed").unwrap();
+    let (from, _) = words.split_at_mut(2592);
+    let mut word = from[1536..1568].to_vec();
+    word[12] = 30;
+    let crc = crc32fast::hash(&word[..28]).to_le_bytes();
+    word[28..].copy_from_slice(&crc);
+    words[2560..2592].copy_from_slice(&word);
+    let files = Mem::from(image);
+    for _ in 0..2 {
+        let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert!(content(&s).unwrap() == all && s.1.covers.1.segment == 31, "{:?}", s.1.covers);
+        assert!(damage.iter().any(|d| d.kind == Harm::Segment && d.file == "own-00000030"), "{damage:?}");
+    }
+}
+
+/// An erasure that is not the last commit was finished. If what is behind it is damaged, two opens agree on that.
+#[test]
+fn an_erasure_before_the_damage() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (1..4).for_each(|i| put(&mut s, i));
+    let text_2 = s.1.rows[&2].at.offset as usize;
+    let before = files.image()["log-00000001"].clone();
+    s.1.add(&s.0.erase(&[2; 32], &s.1.voices(&[2; 32]), &TestRule).unwrap());
+    let from = s.1.covers.0.offset as usize;
+    put(&mut s, 5);
+    drop(s);
+    // where syncs are not kept: the text is there again, and one head is hurt so that it cannot be read
+    let mut image = files.image();
+    let f = image.get_mut("log-00000001").unwrap();
+    f[text_2..text_2 + 400].copy_from_slice(&before[text_2..text_2 + 400]);
+    f[text_2 + 130] ^= 1;
+    f[..1024].fill(0);
+    f[from..].iter_mut().for_each(|b| *b ^= 0x55);
+    let files = Mem::from(image);
+    let [a, b, c] = [0; 3].map(|_| {
+        let ((_, m), damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        (m.rows.len(), m.erased, damage)
+    });
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+}
