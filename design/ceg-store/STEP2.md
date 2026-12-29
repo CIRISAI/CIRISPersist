@@ -217,6 +217,7 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
 | `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
+| `halts_from_now` | the accords of which a halt was noted while no record of one could be read, with the time. If it was put in force again from its signed statement, its fuse counts from that time |
 | `waiting` | the deletions that were held up, by the read they rest on |
 | `mended` | what the store mended by itself since the open |
 | `served_without_merged_receipts` | **the one exception from "damaged is never none"**: the statement is whole and signed, so it is served with the receipts it came with, at its first place (or, if the damage is met while the store is open, at the place the merge gave it, until the next open. ROWS.md, section 13). An error for its key would fail every page of the feed for ever |

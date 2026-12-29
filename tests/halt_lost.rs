@@ -134,8 +134,11 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
             stands(&ceg, row).await,
             "{lost} was lost, and the node goes on"
         );
-        // and it is written down again
+        // and it is written down again; where records are known to be lost the host hears that its fuse counts from now
         assert!(ceg.get_halt_latch(FAMILY_KEY_ID).await.unwrap().is_some());
+        let from_now = ceg.news().halts_from_now;
+        let accords: Vec<_> = from_now.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(accords == [FAMILY_KEY_ID], lost == "records", "{accords:?}");
         assert!(ceg.get_active_halt(FAMILY_KEY_ID).await.unwrap().is_some());
     }
 }

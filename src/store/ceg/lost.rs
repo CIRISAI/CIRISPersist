@@ -400,6 +400,7 @@ struct Met {
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     without_root: Option<super::WithoutRoot>,
+    halts_from_now: BTreeMap<String, DateTime<Utc>>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -480,9 +481,18 @@ impl Absence {
     /// **`read` is about to answer "none", or with a list that may lack something.** If facts were lost it may be wrong,
     /// and this counts it and signals it. Call it before the answer goes out. It stops nothing.
     pub(crate) fn may_lack(&self, read: &'static str) {
-        if !self.0.lost {
-            return;
+        if self.0.lost {
+            self.wrong(read);
         }
+    }
+
+    /// **`read` leaves out a damaged entry, and that lets something through.** It is counted by the read's name, each time, in every
+    /// store: this answer *is* wrong. What was met is counted once by its kind beside it ([`super::noted`]).
+    pub(crate) fn left_out(&self, read: &'static str) {
+        self.wrong(read);
+    }
+
+    fn wrong(&self, read: &'static str) {
         let errs = errs_of(read);
         let now = crate::host::clock::now();
         let mut met = self.met();
@@ -492,7 +502,7 @@ impl Absence {
             tracing::error!(
                 read,
                 ?errs,
-                "ceg: records lost: \"none\" is answered, and it may be wrong"
+                "ceg: records are lost or damaged, and an answer that lacks them may be wrong"
             );
             met.send(Signal::Answered { read, errs });
         }
@@ -511,6 +521,17 @@ impl Absence {
             because,
         });
         met.send(Signal::NewKey { what });
+    }
+
+    /// This device noted a halt of `accord` for which it had no record, or a `damaged` one. Where facts were lost it may have had
+    /// one.
+    pub(super) fn halt_from_now(&self, accord: &str, damaged: bool) {
+        if !self.0.lost && !damaged {
+            return;
+        }
+        let since = crate::host::clock::now();
+        let mut met = self.met();
+        met.halts_from_now.insert(accord.to_owned(), since);
     }
 
     /// The first of these keys was brought back.
@@ -692,6 +713,7 @@ impl Absence {
                     first: first.clone(),
                 })
                 .collect(),
+            halts_from_now: met.halts_from_now.clone().into_iter().collect(),
             waiting: met
                 .waiting
                 .iter()
@@ -929,6 +951,22 @@ mod tests {
         assert_eq!(told[1..], [Signal::DeletionWaits { read: "a read" }]);
         let waiting = store.news(0).waiting;
         assert_eq!((waiting[0].read, waiting[0].times), ("a read", 2));
+    }
+
+    /// An entry that is left out is counted each time, and also where nothing is lost.
+    #[test]
+    fn what_a_list_leaves_out_is_counted_each_time() {
+        for lost in [false, true] {
+            let store = Absence::new(&found(lost), None);
+            store.left_out("blackhole_list");
+            store.left_out("blackhole_list");
+            assert_eq!(store.given("blackhole_list"), 2);
+            let told = Signal::Answered {
+                read: "blackhole_list",
+                errs: LetsThrough,
+            };
+            assert_eq!(all(&mut store.signals()).last(), Some(&told));
+        }
     }
 
     /// Who comes late is told what was told before, in its order. Who has gone, or never reads, is in nobody's way.

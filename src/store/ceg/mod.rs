@@ -142,6 +142,10 @@ pub struct News {
     /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
     /// were to cut or to end is still there.
     pub unfinished: Vec<Unfinished>,
+    /// The accords of which a halt was noted since the open while this node had no record of one, with the time. The halt is new,
+    /// or it was put in force again from its signed statement: **then its fuse counts from this time**, and how much of it had run is
+    /// lost.
+    pub halts_from_now: Vec<(String, chrono::DateTime<chrono::Utc>)>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
     /// What the store mended by itself since the open. Nothing is to be done for it.

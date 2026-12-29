@@ -379,7 +379,12 @@ impl CegBackend {
         self.statements("set_active_halt", move |s| {
             let _lock = s.lock();
             // the same halt again keeps the time of its receipt
-            let old = before(halt_of(s.store, &accord))?.filter(|old| old.halt == halt);
+            let old = halt_of(s.store, &accord);
+            if matches!(old, Ok(None) | Err(StoreError::Damaged { .. })) {
+                s.store.absence().halt_from_now(&accord, old.is_err());
+            }
+            let old = before(old)?;
+            let old = old.filter(|old| old.halt == halt);
             let now = Halt {
                 set_at: old.map_or_else(|| text(crate::host::clock::now()), |old| old.set_at),
                 accord,

@@ -70,7 +70,10 @@ impl CegBackend {
             let mut all = vec![];
             for at in under(store, spaces::BLACKHOLE, &[])? {
                 // so is one that went since its key was read: reads take no lock
-                all.extend(before(rule(store, &at))?);
+                match rule(store, &at) {
+                    Err(StoreError::Damaged { .. }) => absence.left_out("blackhole_list"),
+                    rule => all.extend(rule?),
+                }
             }
             all.sort_by(|a, b| (a.added_at, &a.identity_hash).cmp(&(b.added_at, &b.identity_hash)));
             Ok(all)
