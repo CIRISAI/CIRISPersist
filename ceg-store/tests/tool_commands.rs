@@ -1838,6 +1838,42 @@ fn has_no_store(folder: &Folder, what: &str) {
 
 /// What the wipe of the mover leaves of a store is none: the lock, empty folders, and what others put there. Nor is it one
 /// again if a power cut brings the deleted files back, for they are empty then.
+/// What is in the file `reserve` says nothing, and an erasure on a full disk cuts it shorter. So nothing about it is a fault
+/// or needs recovery, and alone it is no store.
+#[test]
+fn what_is_kept_for_a_full_disk_is_never_a_fault() {
+    const WHOLE: usize = 65536;
+    let folder = closed();
+    let sound = folder.run("check", &[]);
+    let line = |n: usize, more: &str| format!("kept for erasures on a full disk: {n} of {WHOLE} bytes{more}\n");
+    assert!(sound.code == 0 && sound.out.contains(&line(WHOLE, "")), "{sound:?}");
+    let list = folder.run("list", &[]);
+    let right = folder.files().remove("reserve").unwrap();
+    assert_eq!(right.len(), WHOLE);
+    for len in (0..=WHOLE).step_by(8192).chain([1, 511, WHOLE - 1, WHOLE + 1, 2 * WHOLE]) {
+        for byte in [None, Some(0), Some(0xFF)] {
+            let bytes: Vec<u8> = (0..len).map(|i| byte.unwrap_or(right[i % WHOLE])).collect();
+            folder.write("reserve", &bytes);
+            let more = if len < WHOLE { ". The next open fills it, if the disk has room" } else { "" };
+            let expected = sound.out.replace(&line(WHOLE, ""), &line(len.min(WHOLE), more));
+            let check = folder.run("check", &[]);
+            assert_eq!((check.code, &check.out), (0, &expected), "{len} bytes of {byte:?}");
+            assert_eq!(folder.run("list", &[]).out, list.out, "{len} bytes of {byte:?}");
+        }
+    }
+    std::fs::remove_file(folder.0.join("reserve")).unwrap();
+    let check = folder.run("check", &[]);
+    assert!(
+        check.code == 0 && check.out.contains(&line(0, ". The next open fills it, if the disk has room")),
+        "{check:?}"
+    );
+    assert_eq!(folder.run("list", &[]).out, list.out);
+
+    let alone = Folder::new();
+    alone.write("reserve", &right);
+    has_no_store(&alone, "only what is kept for a full disk");
+}
+
 #[test]
 fn a_wiped_folder_has_no_store() {
     // one with nearly every kind of file, and one that lost both logs, with their files set aside

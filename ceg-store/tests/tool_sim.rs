@@ -13,7 +13,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
-use store_common::{env, id, open_as, settings, Run, Sim, KINDS};
+use store_common::{env, id, open_as, seeded, settings, Run, Sim, KINDS};
 use tool_common::*;
 
 /// All cores, for each number below `n`.
@@ -77,7 +77,7 @@ fn a_power_cut_is_no_damage() {
     // a disk that a cut left was opened, more was done, and the power went again
     let again: Vec<_> = (1..5)
         .map(|part| {
-            let disk = record.disk(record.len() * part / 5, part as u64, &mut Rng(part as u64));
+            let disk = record.disk(record.len() * part / 5, part as u64, &mut seeded(part as u64));
             let files = SimFiles::from_disk(disk, true);
             let (store, _) = open_as(&files, 1, settings()).unwrap();
             for i in 0..24u8 {
@@ -100,7 +100,7 @@ fn a_power_cut_is_no_damage() {
         let record = if i % 3 == 2 { &again[i / 3 % again.len()] } else { &record };
         // spread over the whole of the work
         let after = 1 + i * record.len() / n;
-        let disk = record.disk(after, i as u64 * 7 + 1, &mut Rng(i as u64));
+        let disk = record.disk(after, i as u64 * 7 + 1, &mut seeded(i as u64));
         let folder = folder(&disk);
         let check = folder.run("check", &[]);
         // the power went in the first open of all: nothing was written yet but an index, and there is nothing in that
@@ -143,10 +143,10 @@ fn a_wrong_bit_is_found() {
     let disk = files.disk();
     let right = folder(&disk).run("export", &[]).out;
     assert_eq!(folder(&disk).run("check", &[]).code, 0);
-    let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n).collect();
+    let names: Vec<_> = disk.0.iter().filter(|(n, b)| can_be_hurt(n, b)).map(|(n, _)| n).collect();
     let (n, found) = (env("TOOL_FLIPS", 500) as usize, AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 31 + 5);
+        let mut rng = seeded(i as u64 * 31 + 5);
         let name = names[i % names.len()];
         let mut disk = disk.clone();
         let bytes = std::sync::Arc::make_mut(disk.0.get_mut(name).unwrap());
@@ -173,9 +173,22 @@ fn a_wrong_bit_is_found() {
     assert!(found.into_inner() > n / 2);
 }
 
+/// Has the file something in it that is the log's? What is in `reserve` says nothing: that nobody takes it for a fault, whatever
+/// it is, is in `tests/tool_commands.rs`.
+fn can_be_hurt(name: &str, bytes: &[u8]) -> bool {
+    !["index", "reserve"].contains(&name) && !bytes.is_empty()
+}
+
 /// Hurt a file that is not the index: gone, cut, a sector, its first 4 KB or all of it zeros, or one bit.
 fn hurt(disk: &mut Disk, rng: &mut Rng) -> String {
-    let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n.clone()).collect();
+    // half the time a segment of a log, or a store with many pieces would have few hurts that count
+    let a_segment = rng.below(2) == 0;
+    let is_one = |n: &str| n.starts_with("log-0") || n.starts_with("own-0");
+    let there = disk.0.iter().filter(|(n, b)| can_be_hurt(n, b));
+    let mut names: Vec<_> = there.map(|(n, _)| n.clone()).collect();
+    if a_segment && names.iter().any(|n| is_one(n)) {
+        names.retain(|n| is_one(n));
+    }
     let name = names[rng.below(names.len() as u64) as usize].clone();
     let b = std::sync::Arc::make_mut(disk.0.get_mut(&name).unwrap());
     let at = rng.below(b.len() as u64) as usize;
@@ -220,7 +233,7 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
     let n = env("TOOL_HURTS", 400) as usize;
     let [refused, damaged, only_tool, unopened] = [(); 4].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 13 + 3);
+        let mut rng = seeded(i as u64 * 13 + 3);
         let (mut disk, settings) = stores[i / 2 % 3].clone();
         let hurts: Vec<_> = (0..1 + rng.below(3)).map(|_| hurt(&mut disk, &mut rng)).collect();
         if i % 2 == 0 {
@@ -233,8 +246,8 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
         let open = |s| open_as(&SimFiles::from_disk(disk.clone(), false), 1, s);
         let refuses = open(settings).is_err();
         let folder = folder(&disk);
-        // nothing is left but pieces, and for the store that is a new one
-        if disk.0.keys().all(|name| name.starts_with("bytes/")) {
+        // nothing is left but pieces and what is kept for a full disk, and for the store that is a new one
+        if disk.0.keys().all(|name| name.starts_with("bytes/") || name == "reserve") {
             assert!(!refuses && folder.run("check", &[]).code == 2, "{why}");
             return;
         }
@@ -296,7 +309,7 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     let n = env("TOOL_BLOCKS", 200) as usize;
     let [unsound, gave_up] = [(); 2].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 + 77);
+        let mut rng = seeded(i as u64 + 77);
         let mut disk = disk.clone();
         let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
         // this small index has one group: two heads, the sums, then the blocks from number 1 on
@@ -392,7 +405,7 @@ fn ended(how: Ended, commits: u8, variant: u64) -> Disk {
         open_as(&files, 1, one_file()).unwrap().0.close().unwrap();
     }
     let record = files.record();
-    let mut disk = record.disk(record.len(), variant, &mut Rng(variant));
+    let mut disk = record.disk(record.len(), variant, &mut seeded(variant));
     disk.0.remove("index");
     if how == Ended::CutAtWorst {
         *std::sync::Arc::make_mut(disk.0.get_mut("confirmed").unwrap()) = synced.concat();
@@ -451,8 +464,9 @@ fn content(store: &Sim) -> (Vec<Line>, Vec<Fact>) {
 fn damage_up_to_the_end_of_a_log_is_told() {
     let mut ends = vec![(Ended::Closed, 70, 1), (Ended::Noted, 75, 2), (Ended::Noted, 83, 3)];
     // at every distance from the last sync of the words
-    ends.extend((0..32).map(|i| ([Ended::Cut, Ended::CutAtWorst][i as usize % 2], 70 + i as u8, i * 5 + 1)));
-    ends.push((Ended::CutAtWorst, 95, 4));
+    for (how, first) in [(Ended::Cut, 1), (Ended::CutAtWorst, 2)] {
+        ends.extend((0..32).map(|i| (how, 70 + i as u8, i * 5 + first)));
+    }
     let stores: Vec<_> = ends
         .into_iter()
         .map(|(how, commits, variant)| {
@@ -477,10 +491,23 @@ fn damage_up_to_the_end_of_a_log_is_told() {
             assert!(![Ended::Closed, Ended::Noted].contains(how) || (at, places) == (size, 3), "{how:?}: {check:?}");
         }
     }
+    // how many commits the best of the words is behind, and each of them if it is the only one left
+    let (mut most, mut most_of_one) = (0, 0);
+    for ((_, disk, _), kind) in stores.iter().flat_map(|s| [(s, 0), (s, 1)]) {
+        let (words, file) = (&disk.0["confirmed"], &disk.0[["log-00000001", "own-00000001"][kind]]);
+        most = most.max(commits_behind(file, up_to(words, kind).unwrap()));
+        for one in 0..3 {
+            let mut words = words.to_vec();
+            (0..3).filter(|i| *i != one).for_each(|i| words[kind * 1536 + 512 * i..][..32].fill(0));
+            most_of_one = most_of_one.max(commits_behind(file, up_to(&words, kind).unwrap()));
+        }
+    }
+    assert_eq!((most, most_of_one), (31, 63), "the bounds are reached");
+
     let n = env("TOOL_ENDS", 600) as usize;
-    let [lost, silent, told, by_what_is_read, most, most_of_one] = [(); 6].map(|()| AtomicUsize::new(0));
+    let [lost, silent, told, by_what_is_read] = [(); 4].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 3 + 8);
+        let mut rng = seeded(i as u64 * 3 + 8);
         let (how, whole, right) = &stores[rng.below(stores.len() as u64) as usize];
         let (kind, what, words) = (i % 2, i / 2 % 4, WORDS[i / 8 % WORDS.len()]);
         let name = ["log-00000001", "own-00000001"][kind];
@@ -539,8 +566,6 @@ fn damage_up_to_the_end_of_a_log_is_told() {
             _ => 31,
         };
         assert!(behind.is_none_or(|n| n <= bound), "{why}: the word is {behind:?} commits behind");
-        let most = if bound == 63 { &most_of_one } else { &most };
-        most.fetch_max(behind.unwrap_or(0), Ordering::Relaxed);
 
         let (store, opening) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file()).unwrap();
         let store_tells = !opening.damage.is_empty() || opening.facts_lost;
@@ -591,10 +616,9 @@ fn damage_up_to_the_end_of_a_log_is_told() {
     println!(
         "{n} logs damaged up to the end, in {lost:?} of them something is lost. The store tells of {told:?}, and the tool of \
          the same; {by_what_is_read:?} times it was what can be read behind the last word. {silent:?} times nothing can say \
-         it. The best word was {most:?} commits behind at most, and one alone {most_of_one:?}"
+         it. The best word was {most} commits behind at most, and one alone {most_of_one}"
     );
     assert!(lost.into_inner() > n / 2 && silent.into_inner() < n / 5 && by_what_is_read.into_inner() > 0);
-    assert_eq!((most.into_inner(), most_of_one.into_inner()), (31, 63), "the bounds are reached");
 }
 
 /// The power goes after each step of a wipe. What is left is told as what it is: a store of which something is missing, as
@@ -611,7 +635,7 @@ fn a_wipe_that_was_cut_short() {
     let variants = env("TOOL_WIPES", 2) as usize;
     each((record.len() + 1) * variants, |i| {
         let (after, variant) = (i / variants, (i % variants) as u64);
-        let disk = record.disk(after, variant, &mut Rng(i as u64 + 9));
+        let disk = record.disk(after, variant, &mut seeded(i as u64 + 9));
         let check = folder(&disk).run("check", &[]);
         let why = format!("after {after} of {}, variant {variant}: {check:?}", record.len());
         let is_log = |name: &str| name.starts_with("log-0") || name.starts_with("own-0");
