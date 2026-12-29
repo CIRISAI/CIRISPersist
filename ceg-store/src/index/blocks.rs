@@ -29,9 +29,10 @@
 //!   then the open takes the other. An open does the same if the last process did not come to it.
 //! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
 //!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
-//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. One panic in the
-//!   open or in closing is caught; a second one during the first ends the process, and so does any in a program built
-//!   with `panic = "abort"`. So where [`crate::files::Durability`] promises nothing the store uses an index only
+//!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches one in an open or
+//!   in closing, the store the others. **A panic where the host is built with `panic = "abort"`, or a panic during another
+//!   panic, ends the process and nobody can catch it.**
+//!   So where [`crate::files::Durability`] promises nothing the store uses an index only
 //!   after a close, and that is only a help: the disk may have lost what was written before the word of the close.
 //! - redb never writes over a block that its last safe commit can reach, and with its two-phase commit it
 //!   names new blocks only after a sync of them. So a block or a sum that a power cut tore is one nobody
