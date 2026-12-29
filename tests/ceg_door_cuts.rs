@@ -16,16 +16,12 @@ mod erase_scene;
 mod file_scene;
 
 use ceg_store::sim::SimFiles;
-use ciris_persist::ask::produce::{
-    file_row, found_room, takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding,
-    GroupKind, RoomVoice, TakedownNotice,
-};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use door_cuts::*;
 use erase_scene::*;
-use file_scene::{comes_while, file, nothing};
+use file_scene::{comes_while, file, nothing, takedown, TakedownScene};
 use sha2::Digest as _;
 use std::sync::Arc;
 
@@ -398,84 +394,10 @@ async fn a_genesis_comes_in_two_parts() {
 #[tokio::test]
 async fn a_takedown() {
     let a = person(0xF1, M).await;
-    let founded = found_room(
-        &a.pen,
-        &Founding {
-            kind: GroupKind::Community,
-            name: "a room",
-            founders: &[Founder {
-                key: a.pen.iss.clone(),
-                role: None,
-            }],
-            duty_holders: &[("moderate", &[&a.pen.iss]), ("takedown", &[&a.pen.iss])],
-            consensus_protocol: "majority",
-            founded_at_ms: 1000,
-            nonce: &[7; 32],
-            membership: None,
-            cites: &[],
-            voice: None,
-        },
-    )
-    .expect("a room");
-    let room = a.engine.sign_draft(&founded.draft).await.expect("signed");
-    let head = RowId::of_statement(&room).expect("a row").0;
     let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(20_000).collect();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-    let digest = format!("sha256:{}", hex::encode(sha));
-    let facts = ContentFacts {
-        kind: GroupKind::Community,
-        group: &founded.group,
-        head: &head,
-        prev: None,
-        further_prev: &[],
-        answers: None,
-        voice: RoomVoice::Public,
-        asserted_at_ms: 2500,
-    };
-    let body = FileBody::Public {
-        format: "application/octet-stream",
-        name: "f.bin",
-        codec: None,
-    };
-    let drafted = file_row(
-        &a.pen,
-        FileAddress::Digest(&digest),
-        bytes.len() as u64,
-        None,
-        &body,
-        &facts,
-    );
-    let row = a
-        .engine
-        .sign_draft(&drafted.expect("a file's row").draft)
-        .await
-        .expect("signed");
-    let id = RowId::of_statement(&row).expect("a row");
-    let me = a.pen.iss.as_str();
-    let notice = takedown_notice(
-        &a.pen,
-        &TakedownNotice {
-            legal_basis: "court_order",
-            kind: GroupKind::Community,
-            group: &founded.group,
-            head: &head,
-            content_row: &id.0,
-            content_sha256: &sha,
-            content_holders: &[me],
-            claimant: me,
-            jurisdiction: "US",
-            good_faith_statement: "in good faith",
-            claim_text: "it has to go",
-            counter_notice_channel: None,
-            expires_at_ms: None,
-            voice: RoomVoice::Public,
-            asserted_at_ms: 3000,
-        },
-    )
-    .expect("a notice");
-    let notice = a.engine.sign_draft(&notice).await.expect("signed");
-    let act = RowId::of_statement(&notice).expect("a row");
-    let known = puts(&[&a.record, &room, &row, &notice]);
+    let TakedownScene { known, id, act } = takedown(&a, &bytes).await;
+    let known = puts(&known.iter().collect::<Vec<_>>());
     let the_bytes = bytes.clone();
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();

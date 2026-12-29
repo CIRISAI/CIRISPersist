@@ -11,12 +11,15 @@ mod door_cuts;
 mod erase_scene;
 
 use ceg_store::sim::SimFiles;
+use ciris_persist::federation::at_rest_cascade::ContentMasterRow;
 use ciris_persist::federation::edition2::emit::sorted_map;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use cut_scene::*;
 use door_cuts::*;
 use erase_scene::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The history of the accord, on a node that holds a halt which it never judged.
@@ -62,7 +65,7 @@ async fn the_history_of_the_accord() {
             "in force".into()
         })
     });
-    for (how, files) in both() {
+    for (how, files) in both().await {
         cut(
             &format!("the history{how}"),
             &files,
@@ -127,7 +130,7 @@ async fn a_read_carries_out_an_admission() {
         ("statement_for_peer", &send),
         ("statement_for_peer_by_statement", &send_it),
     ] {
-        for (how, files) in both() {
+        for (how, files) in both().await {
             cut(
                 &format!("{name}{how}"),
                 &files,
@@ -143,31 +146,135 @@ async fn a_read_carries_out_an_admission() {
     }
 }
 
-/// A node with sealed words whose content key was lost with other records.
-async fn without_its_key(seed: u8, statements: &[Vec<u8>]) -> SimFiles {
+/// A node with sealed words whose content key was lost with other records, and the copy that its host had of it. With `pair` the key
+/// pair is gone too.
+async fn without_its_key(
+    seed: u8,
+    statements: &[Vec<u8>],
+    pair: bool,
+) -> (SimFiles, ContentMasterRow) {
+    use ciris_persist::federation::BlobStorage as _;
     let files = new_disk();
     let place = Named::new(&files);
     let engine = node(seed, &[])(place.address()).await;
     all_of(statements)(&engine).await;
+    kem_of(&engine).await;
     let ciris_persist::BackendDispatch::Ceg(ceg) = engine.backend() else {
         panic!("not the CEG store");
     };
-    let tests = ceg.for_tests();
-    let key = tests.fact("CONTENT_MASTER", &[0]).await.expect("a look");
-    assert!(key.is_some(), "it has sealed words");
-    tests
-        .delete_fact("CONTENT_MASTER", &[0])
-        .await
-        .expect("gone");
+    let copy = ceg.load_or_init_content_master_row().await.expect("a key");
+    let gone = [("CONTENT_MASTER", true), ("CONTENT_KEM", pair)];
+    for (space, _) in gone.iter().filter(|(_, gone)| *gone) {
+        let tests = ceg.for_tests();
+        assert!(tests.fact(space, &[0]).await.expect("a look").is_some());
+        tests.delete_fact(space, &[0]).await.expect("gone");
+    }
     drop(engine);
     let mut disk = files.disk();
     disk.0.insert("facts-lost".into(), Arc::new(vec![]));
-    SimFiles::from_disk(disk, true).deletes_are_safe()
+    (SimFiles::from_disk(disk, true).deletes_are_safe(), copy)
 }
 
-/// A read of sealed words on a node that lost its content key makes a new one.
+/// The keys that the news calls missing.
+fn missing(e: &Engine) -> Vec<&'static str> {
+    let news = e.store_news().expect("this backend has news");
+    news.keys_missing.iter().map(|m| m.what).collect()
+}
+
+/// The host orders new keys, or brings the old one back; a cut in the first, and then the second.
 #[tokio::test]
-async fn a_read_makes_the_content_key() {
+async fn the_host_decides_about_a_lost_key() {
+    let p = person(0xD8, M).await;
+    let (_, shown) = note(&p, "words from before", 500).await;
+    let id = row(&shown);
+    let order: Door = Box::new(|e| {
+        Box::pin(async move {
+            let said = e.make_new_content_keys().await;
+            assert_eq!(missing(e), Vec::<&str>::new(), "whatever a cut left");
+            assert_eq!(kem_of(e).await, kem_of(e).await, "one pair");
+            short(&said)
+        })
+    });
+    // what the host is told at the start, and after something needed the pair, in each state that a cut leaves
+    let told = Rc::new(RefCell::new(vec![]));
+    let look: Door = {
+        let told = told.clone();
+        Box::new(move |e| {
+            let told = told.clone();
+            Box::pin(async move {
+                let at_the_start = missing(e);
+                let need = e.local_identity_aggregate(None, None).await;
+                assert_eq!(need.is_err(), !missing(e).is_empty(), "the need says it");
+                told.borrow_mut().push((at_the_start, missing(e)));
+                String::new()
+            })
+        })
+    };
+    // and what comes of the old key then: whether it counts, and whether the old words are read
+    let back = Rc::new(RefCell::new(vec![]));
+    for pair in [false, true] {
+        let statements = [p.record.clone(), shown.clone()];
+        let (files, copy) = without_its_key(0xD8, &statements, pair).await;
+        // the door goes on on its disk, so each has one of its own
+        let another = SimFiles::from_disk(files.disk(), true).deletes_are_safe();
+        let what = if pair {
+            "both keys are"
+        } else {
+            "the master is"
+        };
+        let copy = Arc::new(copy);
+        let heard = back.clone();
+        let bring_back: Door = Box::new(move |e| {
+            let (copy, heard) = (copy.clone(), heard.clone());
+            Box::pin(async move {
+                let said_so = e.bring_back_content_master(&copy).await.expect("taken");
+                let read = e.row_payload_opened(&id).await;
+                let read = format!("{read:?}").contains("words from before");
+                let (left, new) = (missing(e), e.store_news().unwrap().new_keys.len());
+                let said = format!(
+                    "it counts: {said_so}, the old words: {read}, missing: {left:?}, new: {new}"
+                );
+                heard.borrow_mut().push((said_so, read));
+                said
+            })
+        });
+        let start = node(0xD8, &[]);
+        let name = format!("new keys are ordered, {what} lost");
+        cut(
+            &name,
+            &files,
+            &start,
+            &[],
+            &order,
+            &[("the old one", &bring_back), ("a look", &look)],
+        )
+        .await
+        .is(&["make_new_content_keys", "make_new_content_keys"], &[]);
+        let (master, kem) = ("the content master", "the content KEM identity");
+        let both = if pair {
+            vec![master, kem]
+        } else {
+            vec![master]
+        };
+        // KNOWN: with the new master written and the pair not, a start says nothing where an old pair is there, which no key
+        // opens; the first need says it. To be turned round when the order is one write.
+        let half = if pair { vec![kem] } else { vec![] };
+        let expected = [(both.clone(), both), (half, vec![kem]), (vec![], vec![])];
+        assert_eq!(told.take(), expected);
+        // KNOWN: the old key counts only where nothing of the order was written
+        assert_eq!(back.take(), [(true, true), (false, false), (false, false)]);
+        let name = format!("the old key is brought back, {what} lost");
+        cut(&name, &another, &start, &[], &bring_back, &[])
+            .await
+            .is(&["bring_back_content_master"], &[]);
+        let back = back.take();
+        assert!(back.iter().all(|b| *b == (true, true)), "{back:?}");
+    }
+}
+
+/// A read of sealed words on a node that lost its content key says so, and makes nothing: that is the host's to decide.
+#[tokio::test]
+async fn a_read_makes_no_content_key() {
     use ciris_persist::ask::mls::{MlsGroup, Trees};
     use ciris_persist::ask::produce::mls::{leaf_vouch, LeafVouchFacts, VouchPlacement};
     use ciris_persist::ask::produce::RoomVoice;
@@ -193,10 +300,11 @@ async fn a_read_makes_the_content_key() {
     let id = row(&shown);
     let open: Door = Box::new(move |e| {
         Box::pin(async move {
-            // the new key does not open them, and the read is an error
-            let read = e.row_payload_opened(&id).await;
-            assert!(read.is_err(), "{read:?}");
-            short(&read)
+            let read = e.row_payload_opened(&id).await.map(|_| "words");
+            let said = read.expect_err("nobody can open them").to_string();
+            assert!(said.contains("the content master is missing"), "{said}");
+            assert_eq!(missing(e), ["the content master"]);
+            said
         })
     });
     let group = ciris_persist::ask::seats::group_id32(&founded.group).expect("a group");
@@ -207,11 +315,12 @@ async fn a_read_makes_the_content_key() {
             let chat = MlsGroup::Chat { gen: 0 };
             let head = e.mls_commit_head(&group, &me, chat, Trees::Unstated);
             let head = head.await.map(|_| "a head");
-            assert!(head.is_err(), "{head:?}");
-            short(&head)
+            let said = head.expect_err("nobody can read the vouch").to_string();
+            assert!(said.contains("the content master is missing"), "{said}");
+            said
         })
     });
-    let files = without_its_key(0xD7, &[p.record.clone(), shown]).await;
+    let (files, _) = without_its_key(0xD7, &[p.record.clone(), shown], false).await;
     cut(
         "sealed words are read",
         &files,
@@ -221,8 +330,8 @@ async fn a_read_makes_the_content_key() {
         &[],
     )
     .await
-    .is(&["load_or_init_content_master_row"], &[]);
-    let files = without_its_key(0xD7, &[p.record.clone(), room, vouch]).await;
+    .is(&[], &[]);
+    let (files, _) = without_its_key(0xD7, &[p.record.clone(), room, vouch], false).await;
     cut(
         "a room's commits are asked for",
         &files,
@@ -232,5 +341,5 @@ async fn a_read_makes_the_content_key() {
         &[],
     )
     .await
-    .is(&["load_or_init_content_master_row"], &[]);
+    .is(&[], &[]);
 }
