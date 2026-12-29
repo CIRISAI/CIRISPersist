@@ -58,6 +58,9 @@
 //! A record that was tidied after its body was overwritten has a body of 0 bytes with the checksum
 //! 0xffffffff, which no such body has. Only its mark says what it is.
 //!
+//! A mark of a statement or a fact that is neither zeros nor sound may be half of one. So that record is damaged, also if
+//! its body is whole: it is told of by its id or its key, it is not served, and its bytes stay where they are.
+//!
 //! A place is segment u32, offset u32, length u32. The mark is the only part that changes after it was
 //! written, and with it the body. A record of its own at the end, in place of a `last` byte in each, lets
 //! a position in the log be checked and the next number be known by reading 56 bytes.
@@ -438,7 +441,7 @@ pub struct Log<F: Files> {
 /// Bits nobody outside this process knows. On `wasm32-unknown-unknown` the standard library has none to
 /// give, and they can be guessed there.
 fn draw_salt() -> u64 {
-    std::collections::hash_map::RandomState::new().build_hasher().finish()
+    std::collections::hash_map::RandomState::new().build_hasher().finish().max(1)
 }
 
 impl<F: Files> Log<F> {
@@ -505,6 +508,9 @@ impl<F: Files> Log<F> {
         if !lost.is_empty() {
             say(&lost)?;
         }
+        // the first open of all was cut short between the two: the second is begun with the number of the first
+        let known = a.salt.or(b.salt.map(|s| s.rotate_right(32)));
+        let salt = known.filter(|_| new).unwrap_or(salt);
         let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;
         last.damage.extend(a.lost.into_iter().chain(b.lost));
@@ -592,6 +598,14 @@ impl<F: Files> Log<F> {
     /// What the index covers once it has everything returned so far.
     pub fn covers(&self) -> (Position, Position) {
         (self.statements.end(), self.own.end())
+    }
+
+    /// The number each log was given when it was begun, never 0 where it was drawn: the statements' and the facts'.
+    /// The two are the same until one of the logs is lost and begun anew: that one has another number then, and the other
+    /// keeps its own. So an index of which neither number is known belongs to another store, or both logs were lost
+    /// since; [`Log::open_saying`] tells of [`Harm::BegunAnew`] at the open where that is found, and at no later one.
+    pub fn salts(&self) -> (u64, u64) {
+        (self.statements.salt, self.own.salt.rotate_right(32))
     }
 
     /// The number the next statement gets.

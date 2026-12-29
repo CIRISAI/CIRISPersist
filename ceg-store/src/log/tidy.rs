@@ -907,7 +907,7 @@ impl<F: Files> Log<F> {
                     let now = current(*space, key)?;
                     match body {
                         Body::Erased(_) => continue,
-                        // its mark is damaged, not the fact
+                        // something newer is known, so nobody reads this one
                         Body::Damaged if now != Some(h.at) => continue,
                         Body::Damaged => h.at.offset,
                         Body::Whole(_) if now != Some(h.at) => {

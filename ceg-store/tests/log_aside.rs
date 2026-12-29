@@ -295,3 +295,43 @@ fn a_cut_at_every_moment() {
     }
     println!("{cuts} cuts");
 }
+
+/// Both logs say one number, also if the first open of all was cut short anywhere; a log that is begun anew has another
+/// one, and the other keeps its own.
+#[test]
+fn the_number_of_a_log() {
+    let drawn = |s: Settings| Settings { salt: None, ..s };
+    let files = sim(&Image::new(), true);
+    let s = open(&files, drawn(SETTINGS), Model::default()).unwrap().0;
+    let (a, b) = s.0.salts();
+    assert!(a == b && a != 0);
+    drop(s);
+    assert_eq!(open(&files, drawn(SETTINGS), Model::default()).unwrap().0 .0.salts(), (a, a));
+    // the statements' log is made first, and this open got no further
+    let mut half = image(&files);
+    half.retain(|name, _| name == "log-00000001");
+    assert_eq!(half.len(), 1);
+    let (now, damage) = open(&sim(&half, false), drawn(SETTINGS), Model::default()).unwrap();
+    assert!(now.0.salts() == (a, a) && damage.is_empty(), "{damage:?}");
+
+    let files = Mem::default();
+    let mut s = open(&files, drawn(SETTINGS), Model::default()).unwrap().0;
+    put(&mut s, 1);
+    set(&mut s, 1, b"value");
+    let old = s.0.salts();
+    drop(s);
+    for (logs, stays) in
+        [(&["log-"][..], [false, true]), (&["own-"], [true, false]), (&["log-", "own-"], [false, false])]
+    {
+        let mut image = files.image();
+        // with a sound record left, the other log would still say the number of this one
+        for (_, f) in image.iter_mut().filter(|f| is_log(f.0) && logs.iter().any(|l| f.0.starts_with(l))) {
+            f.fill(0);
+        }
+        let files = Mem::from(image);
+        let now = open(&files, drawn(WORD), Model::default()).unwrap().0 .0.salts();
+        assert_eq!([now.0 == old.0, now.1 == old.1], stays, "{logs:?}");
+        assert!(now.0 != 0 && now.1 != 0);
+        assert_eq!(open(&files, drawn(WORD), Model::default()).unwrap().0 .0.salts(), now);
+    }
+}

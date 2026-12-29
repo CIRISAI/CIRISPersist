@@ -251,3 +251,72 @@ fn a_damaged_statement_is_told_of_and_erased() {
     assert_eq!(log.statement(place, &[2; 32]).unwrap().bytes, None);
     same(&made_again(&log).unwrap(), &again);
 }
+
+/// The mark that says "overwritten" is damaged and the body is whole. Half of a mark can arrive before the zeros over the
+/// body do, where syncs are not kept, and look like one wrong bit. So the text and the value are not served; they are told
+/// of by their names, and stay in the file, also in the last commit. A record that is never overwritten loses nothing by it.
+#[test]
+fn a_damaged_mark_over_a_whole_body() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let texts = [1, 2, 3].map(|i| [&[0; 11][..], format!("the text {i}").as_bytes(), &[i; 90]].concat());
+    for (i, b) in texts.iter().enumerate() {
+        let id = [i as u8 + 1; 32];
+        m.add(&log.put(&[Put { statement: id, row: id, first_held: 1, bytes: b }], &TestRule).unwrap());
+    }
+    for key in [b"k", b"l"] {
+        let c = ceg_store::log::Change { space: 1, key, value: Some(b"a value") };
+        m.add(&log.change(&[c], &|s, k| m.fact(s, k)).unwrap());
+    }
+    drop(log);
+    let whole = files.image();
+    let all = content(&open(&files, SETTINGS, Model::default()).unwrap().0).unwrap();
+    let half: [&[u8]; 3] = [&[1, 0, 0, 0], &[0, 0, 0, 0, 7], &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 9]];
+    let mut places: Vec<_> = m.rows.values().map(|e| ("log-00000001", e.at)).collect();
+    places.extend(m.facts.values().map(|at| ("own-00000001", *at)));
+    for (file, at) in places {
+        for (index, mark) in [m.clone(), Model::default()].into_iter().flat_map(|m| half.map(|h| (m.clone(), h))) {
+            let mut image = whole.clone();
+            image.get_mut(file).unwrap()[at.offset as usize + 24..][..mark.len()].copy_from_slice(mark);
+            let files = Mem::from(image.clone());
+            let kept = !index.rows.is_empty();
+            for _ in 0..2 {
+                let ((log, now), damage) = open(&files, SETTINGS, index.clone()).unwrap();
+                assert_eq!((now.rows.len(), now.facts.len()), (3, 2), "{file} {at:?}");
+                let mut bad = 0;
+                for e in now.rows.values() {
+                    let is_it = file.starts_with("log") && e.at == at;
+                    bad += usize::from(log.statement(e.at, &e.statement).is_err());
+                    assert_eq!(log.statement(e.at, &e.statement).is_err(), is_it);
+                }
+                for ((space, key), a) in &now.facts {
+                    let is_it = file.starts_with("own") && *a == at;
+                    bad += usize::from(log.fact(*a, *space, key).is_err());
+                    assert_eq!(log.fact(*a, *space, key).is_err(), is_it);
+                }
+                assert_eq!((bad, damage.len()), (1, usize::from(!kept)));
+                assert!(damage.iter().all(|d| d.statement.is_some() != d.fact.is_some()), "{damage:?}");
+                assert_eq!(files.image()[file], image[file], "nothing is deleted");
+            }
+        }
+    }
+    // the end of each commit
+    for (file, at) in
+        m.rows.values().map(|e| ("log-00000001", e.at)).chain(m.facts.values().map(|a| ("own-00000001", *a)))
+    {
+        let mut image = whole.clone();
+        image.get_mut(file).unwrap()[(at.offset + at.len) as usize + 24] = 1;
+        let (s, damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+        assert!(content(&s).unwrap() == all && damage.is_empty(), "{damage:?}");
+    }
+    // the record of an erasure, of which nothing but its mark is damaged
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let at = s.1.covers.0;
+    s.1.add(&s.0.erase(&[1; 32], &s.1.voices(&[1; 32]), &TestRule).unwrap());
+    let all = content(&s).unwrap();
+    drop(s);
+    let mut image = files.image();
+    image.get_mut("log-00000001").unwrap()[at.offset as usize + 24] = 1;
+    let (s, damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+    assert!(content(&s).unwrap() == all && damage.is_empty(), "{damage:?}");
+}
