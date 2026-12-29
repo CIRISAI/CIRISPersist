@@ -140,6 +140,7 @@ On 698274ab 53 of the 60 were seen to fail in all their tests. No store code was
 that cannot see them (a small store for a large cache, a cut in a note before anything is copied), two asked besides the right test one whose work never has a
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
+What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
@@ -467,6 +468,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
+  **But a fact that was deleted can read "damaged"** (since 1aadf085): the record that said "deleted" is itself destroyed, no index is left, and
+  an older record of that fact is still there. Nobody can know then whether the last word was a value or that it is gone, and "damaged"
+  says so; its value is not shown. 31,818 hurts in 20 workloads: 712 times it reads "damaged", 1,052 times "not there", and no other
+  deleted fact ever does (`a_hurt_takes_nothing_but_what_it_is_in`, which counts it and allows it for that one fact only).
 
 **No sound head of the index at all** (`proof_faults::with_no_sound_head_the_index_is_made_again`): both damaged, both zeros or noise, or
 all of the file: 11,685 opens on ebdfd613, the index made again each time at the first open, told, and right.
