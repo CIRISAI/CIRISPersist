@@ -77,6 +77,7 @@ mod keys;
 #[cfg(any(test, feature = "ceg-under-test"))]
 pub mod on_sim;
 mod own_keys;
+mod quiet;
 mod rest;
 mod rows;
 mod sealed;
@@ -355,9 +356,13 @@ impl CegBackend {
             open._place = Some(place);
             Ok::<_, ceg_store::Error>(open)
         };
+        let open = shared::store_of(path, open);
+        let open = open.map_err(|e| said::<crate::store::Error>("open", &e))?;
+        if durability == Durability::Synced {
+            open.store.quiet().begin(&open);
+        }
         Ok(Self {
-            open: shared::store_of(path, open)
-                .map_err(|e| said::<crate::store::Error>("open", &e))?,
+            open,
             settings: settings::Settings::default(),
         })
     }

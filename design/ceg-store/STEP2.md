@@ -921,6 +921,18 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
 
+## A store that is left alone is flushed
+
+What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind (part B's bound), and it
+has no clock. So the backend calls `Store::flush` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`), and at every orderly stop. The first
+write after a rest starts a thread, which ends with the flush, so a node at rest has none. While a node writes without a pause no flush comes from here. If
+it fails, `News::unfinished` says so until one goes through.
+
+**What one costs**, counted with `strace` on a store with one fact: 4 syncs and some 67 KB written, once after each burst of work. On this cloud machine that
+took 4 ms. On a phone a sync is slower, and it was not measured there. A larger index writes more pages; that was not measured either.
+
+Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
+
 ## What is checked before a commit is named
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
