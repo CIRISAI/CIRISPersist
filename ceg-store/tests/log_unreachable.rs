@@ -533,6 +533,36 @@ fn an_old_erasure_is_not_done_again() {
     assert!(between > 0, "no old place ends where a record begins now");
 }
 
+/// The same where the old place is still that of the erased record, for nothing before it became shorter and it neither.
+/// It would do no harm, and it is not done: that the erasure was done is known, and not guessed from what lies there.
+#[test]
+fn an_old_erasure_is_not_done_again_where_it_was_either() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let mut i = 0;
+    while m.covers.0.segment == 1 {
+        // nothing is shorter than the first
+        let b = if i == 0 { vec![] } else { text(i) };
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+        i += 1;
+    }
+    let (was, erasure) = (m.rows[&1].at, m.covers.0);
+    for row in [[0; 32], [2; 32]] {
+        m.add(&log.erase(&row, &m.voices(&row), &TestRule).unwrap());
+    }
+    m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+    assert_eq!(m.rows[&1].at, was);
+    drop(log);
+    let mut image = files.image();
+    let end = erasure.offset as usize + erasure_len(&image, erasure);
+    image.get_mut("log-00000002").unwrap()[end + 5] ^= 1;
+    let files = Mem::from(image);
+    first_segment_is_whole(&files, &m, "");
+    let wrote = |op: &Op| matches!(op, Op::Write(name, ..) if name.starts_with("log-00000001"));
+    assert!(!files.trace().iter().any(wrote));
+}
+
 /// The same, and all that came after the erasure cannot be read, also not that there was a tidying. So nothing says that
 /// it was done, and it is done once more; but not where a sound record lies now.
 #[test]
