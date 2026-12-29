@@ -239,7 +239,7 @@ impl View {
             Log::open(Arc::new(look.clone()), settings, covers).map(|(log, opening)| (look, log, opening))
         };
         let (mut opened, mut trouble, mut refused) = (open((covers.0, covers.1), false), None, false);
-        if matches!(opened, Err(Error::Damaged { .. })) {
+        if matches!(opened, Err(Error::Lost { .. } | Error::Damaged { .. })) {
             // The store would not open. What it is told to go on without is begun anew in memory only. If that is
             // not enough, there is more to see without what the index says of the log's end
             refused = true;

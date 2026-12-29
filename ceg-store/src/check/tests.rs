@@ -1,4 +1,5 @@
 use super::*;
+use crate::log::Harm;
 use crate::{
     index::{Commit, Fact},
     types::{Key, Position, Space},
@@ -328,7 +329,15 @@ fn a_lost_statement_that_was_put_again() {
     without.add(&again).unwrap();
     anew.index = without;
     for damaged in [true, false] {
-        anew.damage = vec![Damage { file: "log-00000001".into(), at: 4096, len: 200, statement: None }];
+        anew.damage = vec![Damage {
+            kind: Harm::Record,
+            file: "log-00000001".into(),
+            at: 4096,
+            len: 200,
+            statement: None,
+            fact: None,
+            between: Default::default(),
+        }];
         anew.damage.truncate(damaged.into());
         let mut answer = Answer::default();
         anew.compare(&index, &mut answer);
@@ -400,7 +409,15 @@ fn words_without_the_key_of_a_fact() {
 /// Damage in the log: the kept index knows more of that statement, and only of that one.
 #[test]
 fn a_damaged_statement_is_left_out() {
-    let hurt = Damage { file: "log-00000001".into(), at: 2048 + 150, len: 8, statement: Some([2; 32]) };
+    let hurt = Damage {
+        kind: Harm::Record,
+        file: "log-00000001".into(),
+        at: 2048 + 150,
+        len: 8,
+        statement: Some([2; 32]),
+        fact: None,
+        between: Default::default(),
+    };
     let (index, _) = model(vec![], RULE);
     // the log gives no reading of it
     let (_, mut anew) = model(vec![hurt], RULE);
@@ -423,7 +440,15 @@ fn a_damaged_statement_is_left_out() {
     assert_eq!((answer.differences.len(), answer.left_out), (0, 1), "{answer:?}");
     // the same with the record of number 4 lost whole, and the damage there
     anew.index = all_gone;
-    anew.damage = vec![Damage { file: "log-00000001-b".into(), at: 4096, len: 200, statement: None }];
+    anew.damage = vec![Damage {
+        kind: Harm::Record,
+        file: "log-00000001-b".into(),
+        at: 4096,
+        len: 200,
+        statement: None,
+        fact: None,
+        between: Default::default(),
+    }];
     let mut answer = Answer::default();
     anew.compare(&index, &mut answer);
     assert_eq!((answer.differences.len(), answer.left_out), (0, 1), "{answer:?}");
