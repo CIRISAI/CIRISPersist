@@ -837,6 +837,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("promote_adopted_manifest_to_dag", ConnClass::Write),
     ("blob_first_seen_ms", ConnClass::Read),
     ("blob_head", ConnClass::Read),
+    ("chunk_manifest", ConnClass::Read),
     ("stream_chunks", ConnClass::Read),
     ("stream_chunk_at", ConnClass::Read),
     ("stream_positions_of_chunk", ConnClass::Read),

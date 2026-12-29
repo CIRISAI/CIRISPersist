@@ -8235,6 +8235,29 @@ impl crate::federation::BlobStorage for SqliteBackend {
         .transpose()
     }
 
+    async fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
+        let sha_vec = sha256.to_vec();
+        let bytes = self
+            .read_fact(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT bytes_inline FROM federation_blobs WHERE sha256 = ?1 \
+                       AND storage_kind = 'chunk_dag' AND crypto_tier = 'plaintext'",
+                    rusqlite::params![sha_vec],
+                    |r| r.get::<_, Option<Vec<u8>>>(0),
+                )
+                .optional()
+                .map(Option::flatten)
+            })
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("chunk_manifest: {e}")))?;
+        bytes
+            .map(|b| crate::federation::blobs::ChunkManifest::from_manifest_bytes(&b))
+            .transpose()
+    }
+
     async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
         let cap = self.inline_bytes_cap();
         let now_iso = crate::host::clock::now().to_rfc3339();

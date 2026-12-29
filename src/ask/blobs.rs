@@ -725,10 +725,10 @@ where
         "inline" => Some(head.size_bytes),
         // The manifest row's `size_bytes` is the file's size, so the length
         // is read off the manifest (small: one entry per chunk).
-        "chunk_dag" => match dir.get_blob(sha256).await? {
-            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
-            _ => None,
-        },
+        "chunk_dag" => dir
+            .chunk_manifest(sha256)
+            .await?
+            .map(|m| m.to_jcs_bytes().len() as u64),
         _ => None,
     })
 }

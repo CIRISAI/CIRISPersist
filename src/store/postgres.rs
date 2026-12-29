@@ -11988,6 +11988,31 @@ impl crate::federation::BlobStorage for PostgresBackend {
         }))
     }
 
+    async fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT bytes_inline FROM cirislens.federation_blobs WHERE sha256 = $1 \
+                    AND storage_kind = 'chunk_dag' AND crypto_tier = 'plaintext' \
+                    AND bytes_inline IS NOT NULL",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("chunk_manifest: {e}")))?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let bytes: Vec<u8> =
+            r.safe_get_with("bytes_inline", crate::federation::BlobError::Backend)?;
+        crate::federation::blobs::ChunkManifest::from_manifest_bytes(&bytes).map(Some)
+    }
+
     async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
         let cap = self.inline_bytes_cap();
         let mut client = self

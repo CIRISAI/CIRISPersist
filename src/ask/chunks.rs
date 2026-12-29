@@ -567,7 +567,7 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     for sha in dir.stream_manifests(stream_id).await? {
-        if let Some(BlobBody::ChunkDag(m)) = dir.get_blob(&sha).await? {
+        if let Some(m) = dir.chunk_manifest(&sha).await? {
             return Ok(Some((sha, m)));
         }
     }
@@ -1026,9 +1026,26 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     match chunked(dir, row).await? {
-        Ok((_, sid)) if !is_down(dir, row).await? => manifest_of(dir, row, &sid).await,
+        Ok((_, sid)) if !is_down(dir, row).await? => {
+            let m = manifest_of(dir, row, &sid).await?;
+            given(dir, m.as_ref()).await?;
+            Ok(m)
+        }
         _ => Ok(None),
     }
+}
+
+/// The manifest's bytes go to the host: that is a use, and is counted. A question that only
+/// looks at them counts nothing (`BlobStorage::chunk_manifest`).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn given<D>(dir: &D, m: Option<&FileManifest>) -> Result<(), ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    if let Some(m) = m {
+        dir.has_blob(&m.sha256).await?;
+    }
+    Ok(())
 }
 
 /// **The head that seals the chunked file `row`'s stream**, when a manifest
@@ -1699,6 +1716,7 @@ where
     let Some(m) = manifest_of(dir, row, &sid).await? else {
         return Ok(None);
     };
+    given(dir, Some(&m)).await?;
     let sealed = m.manifest.is_sealed();
     let mut out = Vec::with_capacity(usize::try_from(m.manifest.total_size).unwrap_or(0));
     for (i, (seq, c)) in m.positions().into_iter().enumerate() {
