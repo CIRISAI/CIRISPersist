@@ -18,6 +18,9 @@ mistakes = []
 # the comparison of an index with the log, and the walk over its whole tables that it needs: for tests and for the
 # tool `ceg-store`, which is built with `--features check`
 check = []
+# wiping a store that nobody has open, and the room of a volume before there is a folder: for the program that moves an
+# SQLite store over (CIRISPersist#1389, step 4). Not in the default set, and it goes with SQLite
+mover = []
 
 [dependencies]
 crc32fast = "1"
@@ -30,7 +33,7 @@ fs4 = { version = "0.13", default-features = false, features = ["sync"] }
 
 # every test has the feature `check`, so that `cargo test` runs those of the comparison and of the tool
 [dev-dependencies]
-ceg-store = { path = ".", features = ["check"] }
+ceg-store = { path = ".", features = ["check", "mover"] }
 
 # the tests look at 100,000 disks and make 100,000 random steps: optimised, with the overflow checks and
 # assertions still on
