@@ -466,6 +466,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
+- **A fact that was deleted can read "damaged"** (`proof_hurt::a_hurt_takes_nothing_but_what_it_is_in` allows it, and nothing beside it): the
+  record that said "deleted" is itself destroyed and no index is left. Nobody can know then what the last word was. Its value never comes
+  back by this; a caller that erased it sees a name it had erased, with no bytes. Before the names of lost facts were kept it read "not there",
+  which could as well hide a value that was lost.
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
   **But a fact that was deleted can read "damaged"** (since 1aadf085): the record that said "deleted" is itself destroyed, no index is left, and

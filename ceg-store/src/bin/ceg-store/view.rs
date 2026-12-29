@@ -178,8 +178,10 @@ fn signs(folder: &Path) -> io::Result<Signs> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let small = (SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED) && entry.metadata()?.len() > 0;
-        if small || name.starts_with("log-0") || name.starts_with("own-0") {
+        // an empty one says nothing: so a deleted file comes back after a power cut
+        let is_a_log = name.starts_with("log-0") || name.starts_with("own-0");
+        let is_one = is_a_log || SMALL.iter().any(|s| s.0 == name) || name == CONFIRMED;
+        if is_one && entry.metadata()?.len() > 0 {
             return Ok(Signs::Files);
         }
         if name == "index" {
