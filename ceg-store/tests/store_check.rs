@@ -378,8 +378,8 @@ fn damage_in_the_log_is_no_difference() {
     assert!(answer.parts.iter().all(|p| p.0 == Part::Table(Table::Proofs) || !matches!(p.1, How::No(_))));
 }
 
-/// A key that the index alone has is told of, but where the store has said that there may be such: then one is lost if
-/// reading it says "damaged" and the log knows no other value. With another value in the log the index is wrong.
+/// A key that the index alone has is told of, also where the store has said that there may be such. One is lost if it was
+/// taken along (its place has no length) or its segment is gone, and the log knows no other value.
 #[test]
 fn a_fact_too_many_is_told_of() {
     let files = SimFiles::new();
@@ -390,10 +390,11 @@ fn a_fact_too_many_is_told_of() {
     s.change(&[Change { space: 1, key: b"b", value: Some(b"v") }]).unwrap();
     files.open("facts-indexed", true).unwrap().unwrap();
     let at = |segment| At { segment, offset: 1024, len: 64 };
-    for (key, segment, given_up) in [(b"a", 9, true), (b"a", 1, true), (b"b", 9, false)] {
-        *does.lock().unwrap() = Does::HasFact(1, key.to_vec(), at(segment));
+    let named = At { len: 0, ..at(1) };
+    for (key, at, given_up) in [(b"a", at(9), true), (b"a", named, true), (b"a", at(1), false), (b"b", at(9), false)] {
+        *does.lock().unwrap() = Does::HasFact(1, key.to_vec(), at);
         let c = s.check().unwrap();
-        assert_eq!((c.found_nothing(), c.given_up), (given_up, usize::from(given_up)), "{key:?} {segment}: {c:?}");
+        assert_eq!((c.found_nothing(), c.given_up), (given_up, usize::from(given_up)), "{key:?} {at:?}: {c:?}");
     }
     // and not where the store has not said that there may be some
     Files::delete(&files, "facts-indexed").unwrap();
