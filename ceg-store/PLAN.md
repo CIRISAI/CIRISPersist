@@ -2939,15 +2939,24 @@ stranger no). A held withdrawal withholds the words from everybody, also while i
 bare statement is handed to whoever asks by row, before and after. So the test for the new rule is
 "nobody gets the words", on both stores. For step 3: to say no for the row itself.
 
-**A shared chunk waits too** (part "blobs"): in the state, a chunk that a held manifest of a public
-file lists is left, counted and told; the lead's earlier "the chunk goes" is withdrawn.
+**A shared chunk waits too** (part "blobs", run with a real withdrawal through the engine): in the
+state, a chunk that a held manifest of a public file lists is left, counted and told; the lead's
+earlier "the chunk goes" is withdrawn. Three cases: the second file's stream is still known, the
+chunk stays; no link of it is left, the chunk waits; its manifest is lost too, the chunk goes. A
+takedown that names the chunk itself takes it all the same, for that is no guess.
 
 **The content key, both ways run** (part "blobs"). With "wait for a judgement": the node opens and
 serves what is not sealed, and with the old master brought back everything reads again. But two
 things were found by running it. `Engine::put_edition2_statement` answers that a private note is
-held while its words are not kept, since the failure to seal goes only into the log (the same code
-on SQLite; being run there). And no door of the engine leads to bringing a master back, and nobody
-makes a copy of it today. So "a new master and a new pair" stays as built.
+held while its words are not kept, since the failure to seal goes only into the log. **Run on
+SQLite at v63.8.0 with no record lost** (`tests/private_note_not_sealed.rs` on `ceg-store/s2-blobs`):
+the content key is recorded as the hardware's and the machine has no such hardware, as after a
+node's file was moved to another machine; the writer is answered word for word as for a note whose
+words were kept; the row is kept and its words are in no file; with the key back they do not come by
+themselves, and the same note put again with its words keeps them. And no door of the engine leads
+to bringing a master back, and nobody makes a copy of it today. So "a new master and a new pair"
+stays as built. Of the keys made after losses the newest is the last by its number, never by its
+time, so that a clock set back cannot bring an older key into use again.
 
 **The fork, 41d1b3f1:** green on the arm64 Mac (the first result there since f127b14d, 383 passed)
 and on the Intel Mac; Windows red by the one known line end. The test that no tool command changes a
