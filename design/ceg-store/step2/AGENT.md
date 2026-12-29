@@ -413,3 +413,11 @@ A node, an edge and a record are found here by a hash with the content master in
 - **How long:** 100,000 nodes of 300 bytes and 10,000 edges in 6.5 to 6.9 seconds with optimisation (three runs), 14.5 without, on this machine. The files grew from 97 to 171 MB until a tidying. Writers wait for that time, readers do not.
   **The host orders the new keys, and so chooses the moment.** Where all names are right already, only `NAMES_UNDER_WAY` is written and taken away.
 - A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.
+
+## 16. The planted mistakes, in one file
+
+`design/ceg-store/step2/plants_agent.py FEATURES` plants all mistakes of this part at once and runs each: 149 in the new store, and 13 in SQLite where `ceg-under-test` is not in the features. It runs on any checkout.
+
+The first run of all of them together found two that no test caught any more or yet:
+- **A damaged edge that goes with its node and leaves the keys at its ends.** It was found when it was first planted. Then the test began to write the damaged edge anew before it deletes the node, and no test deleted a damaged one. `a_damaged_edge_goes_with_its_node` does.
+- **A damaged view that stops the making of all names.** No test had one that says nothing of another agent. `under_another_master_the_records_are_found` has it now.

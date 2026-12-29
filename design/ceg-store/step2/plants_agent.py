@@ -98,7 +98,6 @@ PLANTS = [
     # damage
     ("damage: a damaged version is left out", DAMAGE, [("agent_records.rs", "let versions = keys.iter().map(|k| note_of(store, sha_at(k, 64)?));", "let versions = keys.iter().map(|k| { let n = note_of(store, sha_at(k, 64)?); if IF { before(n) } else { n } });")]),
     ("damage: no limit", DAMAGE, [("agent_records.rs", ".filter_map(Result::transpose).take(limit)", ".filter_map(Result::transpose).take(if IF { usize::MAX } else { limit })")]),
-    ("damage: a damaged view is an error", DAMAGE, [("agent_records.rs", "before(view)?", "(if IF { view } else { before(view) })?")]),
     ("damage: forgotten beside is not known without the view", DAMAGE, [("agent_records.rs", "if damaged && is_there", "if damaged && !IF && is_there")]),
     ("damage: a damaged edge stops the list", DAMAGE, [("graph.rs", "edges.extend(before(edge)?);", "edges.extend((if IF { edge } else { before(edge) })?);")]),
     ("damage: a damaged edge is not written anew", DAMAGE, [("graph.rs", "if before(get::<Edge>(store, spaces::GRAPH_EDGES, &at))?.is_some() {", "if (IF && is_there(store, spaces::GRAPH_EDGES, &at)?) || before(get::<Edge>(store, spaces::GRAPH_EDGES, &at))?.is_some() {")]),
@@ -136,6 +135,9 @@ PLANTS = [
     ("damage: a damaged hint stops the list", DAMAGE, [("rest.rs", "if let Some(hints) = before(hints)? {", "if let Some(hints) = (if IF { hints } else { before(hints) })? {")]),
     ("damage: what was mended stays in the news", DAMAGE, [("noted.rs", "self.absence.written(changes);", "if !IF { self.absence.written(changes); }")]),
     ("damage: one answer counts twice", DAMAGE, [("agent_records.rs", "                absence.left_out(\"agent_record_view\");", "                absence.left_out(\"agent_record_view\");\n                if IF { absence.left_out(\"agent_record_view\"); }")]),
+    ("damage: a damaged view is an error", DAMAGE, [("agent_records.rs", "if damaged {\n                absence", "if damaged && !IF {\n                absence")]),
+    # rename
+    ("rename: a damaged view stops it", RENAME, [("agent_records.rs", "before(view)?", "(if IF { view } else { before(view) })?")]),
     # dial
     ("dial: a held hint is kept", DIAL, [("rest.rs", "            Ok(s.store.change(&[Change {\n                space: spaces::DIAL_HINTS,\n                key: &at,\n                value: Some", "            if IF && matches!(s.store.fact(spaces::DIAL_HINTS, &at), Ok(Some(_))) { return Ok(()); }\n            Ok(s.store.change(&[Change {\n                space: spaces::DIAL_HINTS,\n                key: &at,\n                value: Some")]),
     ("dial: a damaged hint is not mended", DIAL, [("rest.rs", "            Ok(s.store.change(&[Change {\n                space: spaces::DIAL_HINTS,\n                key: &at,\n                value: Some", "            if IF { s.store.fact(spaces::DIAL_HINTS, &at)?; }\n            Ok(s.store.change(&[Change {\n                space: spaces::DIAL_HINTS,\n                key: &at,\n                value: Some")]),
