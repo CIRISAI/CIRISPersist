@@ -349,6 +349,82 @@ async fn no_concluded_is_unowned(dsn: &str) {
     );
 }
 
+/// v63.9.0 -- a binding held in its author's voice alone, which the author then ends,
+/// by a withdrawal or by the row that ends a public one. N has no owner still, the
+/// author's other node is theirs still, and nothing waits, at any placement and
+/// whichever of the two rows came first.
+async fn a_half_that_is_ended(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        claim_withdraw, revoke_owner_binding, GrantPlacement, KeyRevocation,
+    };
+    for at_self in [true, false] {
+        for revoked in [false, true] {
+            for end_first in [false, true] {
+                if at_self && revoked {
+                    continue;
+                }
+                let case = format!("at self {at_self}, revoked {revoked}, end first {end_first}");
+                let (o, n, m) = (person(dsn).await, person(dsn).await, person(dsn).await);
+                let store = n.engine.clone();
+                for x in [&o, &n, &m] {
+                    put(&store, &x.record).await;
+                }
+                bind(&store, &o, &m).await;
+                let scope = if at_self {
+                    BindingScope::SelfScope
+                } else {
+                    BindingScope::Federation
+                };
+                let what = ["infra:serve".to_owned()];
+                let d = owner_binding(&o.pen, &n.pen.iss, &what, &scope, 500).expect("binding");
+                let half = sign(&o, &d).await;
+                let binding = RowId::of_statement(&half).expect("row");
+                let end = if revoked {
+                    revoke_owner_binding(
+                        &o.pen,
+                        &KeyRevocation {
+                            revoked_key: &n.pen.iss,
+                            revoked_after_ms: None,
+                            placement: GrantPlacement::Federation,
+                            cites: &[],
+                            trusted_through: &[],
+                            asserted_at_ms: 9_000,
+                        },
+                        &binding.0,
+                    )
+                } else {
+                    claim_withdraw(&o.pen, &half, None, 9_000)
+                };
+                let end = sign(&o, &end.expect("the end")).await;
+                let rows = if end_first {
+                    [&end, &half]
+                } else {
+                    [&half, &end]
+                };
+                for st in rows {
+                    put(&store, st).await;
+                }
+                let dir = store.federation_directory();
+                let read = accord_owner_of(
+                    dir.as_ref(),
+                    &n.pen.iss,
+                    ciris_persist::ask::seats::Reader::Everyone,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{case}: nothing waits: {e:?}"));
+                assert!(
+                    read.owner.is_none() && read.live.is_empty(),
+                    "{case}: {read:?}"
+                );
+                let of_o = owned_nodes(dir.as_ref(), &o.pen.iss).await;
+                let of_o = of_o.unwrap_or_else(|e| panic!("{case}: O's nodes: {e:?}"));
+                let nodes: Vec<&str> = of_o.iter().map(|x| x.node.as_str()).collect();
+                assert_eq!(nodes, [m.pen.iss.as_str()], "{case}: O's other node");
+            }
+        }
+    }
+}
+
 /// v63.4.0 (CC 2.4.1.1: a revocation signed by any key but the key itself, or
 /// its owner under the binding, "revokes nothing: it concludes nothing"). A
 /// stranger revokes N and O and names a row nobody holds. How N's key stands,
@@ -407,6 +483,7 @@ both!(
     d_a_node_with_one_voice_only_is_unowned,
     no_concluded_is_unowned
 );
+both!(a_half_voiced_binding_that_is_ended, a_half_that_is_ended);
 both!(a_strangers_half_voiced_binding, stranger);
 both!(b_a_node_voiced_half_changes_nothing, node_voiced_half);
 both!(

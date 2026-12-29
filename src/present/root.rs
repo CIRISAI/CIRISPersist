@@ -18,24 +18,19 @@
 //! acceptance. Root answers come from the crate (`root::Root`,
 //! `RootReading`), never from Verify's `in_force`.
 //!
-//! ORDER RULES of 0.5.0 (Kernel, 2026-11-29; a crate gap, REMOVE AT THE 0.5.1
-//! PIN). `recovery_ok` compares `b.holders() == want.as_slice()` IN ORDER
-//! (`root.rs:559`, `563-564`), `want` being the predecessor's holders with the
-//! recovered key replaced in place. So:
-//! 1. `recovery()` is SORTED by holder key, everywhere.
-//! 2. `holders()` and `seats()` are in the WIRE ARRAY ORDER of the signed
-//!    payload, never re-sorted and never put through a set.
-//! 3. For a RECOVERY bundle, `holders()` and `seats()` are rebuilt from the
-//!    PREDECESSOR (new key in the old key's place); the predecessor is
-//!    supplied in [`BundleCtx::predecessor`], and a recovery without it is not
-//!    presentable. On a recovery bundle `recovery()` keys the recovering
-//!    holder's entry by the NEW key it seats, with the holder's NEXT
-//!    commitment (never the one this recovery spent); every other entry is
-//!    unchanged, keyed by the key it is seated at; and `recovery()`'s keys must
-//!    equal `holders()` (confirmed by Kernel; `root.rs:347-350`). A later
-//!    bundle carrying a SPENT commitment concludes nothing (`root.rs:634-638`),
-//!    which locks the lineage: tooling that builds bundles must check it;
-//!    presentation does not.
+//! HOLDERS (v63.9.0; Kernel WIRE_MAP G43; CC 2.6.1.11). The wire's `holders` are
+//! identity references; the crate reads one KEY per holder, the key of the record the
+//! bundle cites for them. Verify's reader has placed each holder at that key, so it is
+//! taken from there ([`BundleCtx::placed`]), and with it what moved since the bundles it
+//! extends: a holder whose key moved is a rotation (`rotates`), unless the bundle is that
+//! holder's recovery (`recovers`). Whether either counts is the crate's.
+//! 1. `recovery()` is sorted by holder key, everywhere.
+//! 2. `holders()` and `seats()` are in the order of the signed payload's arrays, never
+//!    re-sorted and never put through a set. `holders` is a set of identity references,
+//!    so a holder keeps their place when their key moves.
+//! 3. `recovery()` is keyed by the key each holder is seated at, so its keys are
+//!    `holders()`. A later bundle carrying a SPENT commitment concludes nothing, which
+//!    locks the lineage: tooling that builds bundles must check it; presentation does not.
 //! 4. `prev()` is `refs.prev` then `refs.further_prev`, wire order.
 //!
 //! CALLER DUTY (unresolved room): a root grant whose room is not resolved
@@ -64,6 +59,7 @@ use super::{k5, Id, Key, PRow, PVoice, Word};
 use crate::federation::edition2::names::{names_of, single, Name, RowId};
 use crate::federation::edition2::store::HeldObject;
 use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::genesis::GenesisPlacement;
 use ciris_verify_core::edition2::{identity_ref, is_identity_ref, Digest32};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,13 +134,6 @@ pub enum BundlePresentError {
     MissingStatementIat,
     /// A holder or a seat is not an identity reference.
     NotAnIdentityRef(String),
-    /// A recovery bundle presented without its predecessor
-    /// ([`BundleCtx::predecessor`]), or without the new key.
-    RecoveryNeedsPredecessor,
-    /// A recovery bundle without [`BundleCtx::recovery_new_key`].
-    RecoveryNeedsNewKey,
-    /// The supplied predecessor is not the bundle's `prev`.
-    PredecessorMismatch,
     /// The recovered holder is not a holder of the predecessor.
     RecoveredHolderUnknown,
 }
@@ -171,22 +160,49 @@ pub struct BundleVoice {
     pub statement_id: [u8; 32],
 }
 
-/// Facts a bundle needs from OTHER rows or objects, supplied by the caller.
+/// Where a bundle seats its holders, which its own payload does not say: it names them by
+/// identity, and cites a key record for each (CC 2.6.1.11). The default is a bundle whose
+/// every holder is seated at the key of their identity, as a first bundle's are.
 #[derive(Clone, Debug, Default)]
 pub struct BundleCtx {
-    /// For a `kid` that is a recovery key: the commitment digest of its key
-    /// set (Verify's `recovery_commitment`). Such a statement is presented
-    /// under [`commitment_key`], the spelling `recovery()` uses, so the crate
-    /// can compare them. A bundle whose lone voice is such a key IS a
-    /// recovery bundle (G31).
-    pub commitment_of_kid: BTreeMap<[u8; 32], Digest32>,
-    /// G31: the key of the holder's new signing-key record cited under
-    /// `refs.also.cites` that is not the `kid`'s. Read by a recovery bundle
-    /// only.
-    pub recovery_new_key: Option<Key>,
-    /// A recovery bundle's predecessor, already presented. Required for a
-    /// recovery bundle (order rule 3).
-    pub predecessor: Option<Box<PBundle>>,
+    /// The key each holder is seated at, by their identity reference. A holder not listed
+    /// is seated at their identity's own key.
+    pub seated: BTreeMap<Key, Key>,
+    /// The same of each bundle it extends, in the order it names them.
+    pub before: Vec<BTreeMap<Key, Key>>,
+    /// The holder whose lost key this bundle replaces (a recovery, CC 4.2.6), and the
+    /// commitment the bundle before it carries for them: their recovery key's, which signs
+    /// this one. The crate compares the two by their one spelling ([`commitment_key`]).
+    pub recovered: Option<(Key, Digest32)>,
+}
+
+impl BundleCtx {
+    /// From what Verify's reader placed: `bundle`, and `valid`, every valid bundle held.
+    #[must_use]
+    pub fn placed(bundle: &GenesisPlacement, valid: &[GenesisPlacement]) -> Self {
+        let seated = |b: &GenesisPlacement| -> BTreeMap<Key, Key> {
+            b.holders
+                .iter()
+                .map(|h| (h.identity_ref.clone(), identity_ref(&h.kid)))
+                .collect()
+        };
+        let before: Vec<&GenesisPlacement> = bundle
+            .prev
+            .iter()
+            .chain(&bundle.further_prev)
+            .filter_map(|id| valid.iter().find(|b| b.object_id == *id))
+            .collect();
+        let recovered = bundle.recovered.as_ref().and_then(|h| {
+            let was = before.first()?.holders.iter();
+            let was = was.clone().find(|x| x.identity_ref == *h)?;
+            Some((h.clone(), was.recovery_commitment))
+        });
+        Self {
+            seated: seated(bundle),
+            before: before.into_iter().map(seated).collect(),
+            recovered,
+        }
+    }
 }
 
 /// One held genesis bundle, as `root::RootBundle` (`WIRE_MAP.md` 7.10).
@@ -201,17 +217,15 @@ pub struct PBundle {
     charter: Word,
     duties: Vec<Word>,
     sub_delegation: Vec<Word>,
-    names: Vec<Id>,
     recovery: Vec<(Key, Key)>,
-    settles: Option<Id>,
     recovers: Option<(Key, Key)>,
+    /// Each holder whose key this bundle moves: (the key they had, the key now).
+    rotates: Vec<(Key, Key)>,
+    /// `charter.halt_fuse_secs` (CC 4.2.1.1); `None` where the charter states none.
+    halt_fuse_secs: Option<u64>,
     iat: u64,
     statements: Vec<(Key, u64)>,
     signer: Key,
-    /// The identity each holder slot stands for (the wire `holders` of the
-    /// first bundle of the lineage): `holders[i]` is the key now seated for
-    /// `identities[i]`, the same until a recovery replaces it.
-    identities: Vec<Key>,
     /// v63.3.0 (Kernel 0.8.0; CC 2.6.1.13) — `charter.suites`, `None` where
     /// the charter has no such member ([`suites_of`]).
     suites: Option<k5::suites::Suites>,
@@ -403,14 +417,15 @@ impl PBundle {
             Vec::new()
         };
         // order rule 2: wire array order
-        let mut holders = texts(payload.get_text("holders")).ok_or(E::Malformed("holders"))?;
-        let mut seats =
-            texts(payload.get_text("serve_nodes")).ok_or(E::Malformed("serve_nodes"))?;
-        for k in holders.iter().chain(seats.iter()) {
+        let identities = texts(payload.get_text("holders")).ok_or(E::Malformed("holders"))?;
+        let seats = texts(payload.get_text("serve_nodes")).ok_or(E::Malformed("serve_nodes"))?;
+        for k in identities.iter().chain(seats.iter()) {
             if !is_identity_ref(k) {
                 return Err(E::NotAnIdentityRef(k.clone()));
             }
         }
+        let seat_of = |h: &Key| ctx.seated.get(h).unwrap_or(h).clone();
+        let holders: Vec<Key> = identities.iter().map(seat_of).collect();
         // G30: holder -> the commitment digest, as a Key spelling
         let mut recovery: Vec<(Key, Key)> = Vec::new();
         for (k, v) in charter_v
@@ -422,72 +437,39 @@ impl PBundle {
                 .as_text()
                 .ok_or(E::Malformed("recovery_commitments key"))?;
             let d = hash_digest(v).ok_or(E::Malformed("recovery_commitments value"))?;
-            recovery.push((holder.to_owned(), commitment_key(&d)));
+            recovery.push((seat_of(&holder.to_owned()), commitment_key(&d)));
         }
-        // PROVISIONAL (WIRE_MAP N8/N9), dead at bd4337d (the bundle's refs
-        // are a closed map of prev, further_prev, also.cites): a settler
-        // names the sibling that stands under refs.target, and its other
-        // contested siblings under refs.also.cites.
-        let settles = single(&names, "target");
-        let sibs: Vec<Id> = if settles.is_some() {
-            names
-                .iter()
-                .filter(|n| n.role == "also:cites")
-                .map(|n| n.row)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let mut vs: Vec<&BundleVoice> = voices.iter().collect();
         vs.sort_by_key(|v| v.statement_id);
-        let spell = |kid: &[u8; 32]| match ctx.commitment_of_kid.get(kid) {
-            Some(d) => commitment_key(d),
-            None => identity_ref(kid),
+        // A recovery is signed by the holder's recovery key, which is known by its
+        // commitment alone.
+        let spell = |v: &BundleVoice| match &ctx.recovered {
+            Some((h, commitment)) if v.iss == *h => commitment_key(commitment),
+            _ => identity_ref(&v.kid),
         };
-        let statements: Vec<(Key, u64)> = vs.iter().map(|v| (spell(&v.kid), v.iat)).collect();
+        let statements: Vec<(Key, u64)> = vs.iter().map(|v| (spell(v), v.iat)).collect();
         let signer = statements[0].0.clone();
-        // G31: a lone voice under a recovery key, its iss the holder.
-        let mut identities = holders.clone();
-        let recovers = match vs.as_slice() {
-            [v] if ctx.commitment_of_kid.contains_key(&v.kid) && v.iss != identity_ref(&v.kid) => {
-                let new = ctx.recovery_new_key.clone().ok_or(E::RecoveryNeedsNewKey)?;
-                let p = ctx
-                    .predecessor
-                    .as_deref()
-                    .ok_or(E::RecoveryNeedsPredecessor)?;
-                if prev.len() != 1 || prev[0] != p.id {
-                    return Err(E::PredecessorMismatch);
-                }
-                // the holder's slot, by its identity; the key the PREDECESSOR
-                // seats there (the identity itself until a first recovery,
-                // then that recovery's new key) is what `recovers()` names
-                let idx = p
-                    .identities
-                    .iter()
-                    .position(|i| *i == v.iss)
-                    .ok_or(E::RecoveredHolderUnknown)?;
-                let seated = p.holders[idx].clone();
-                // order rule 3: the predecessor's order, the new key in the
-                // old key's place
-                holders = p.holders.clone();
-                holders[idx].clone_from(&new);
-                seats = p.seats.clone();
-                identities = p.identities.clone();
-                // the pairs are keyed by the key each holder is seated at
-                for (h, _) in &mut recovery {
-                    let Some(i) = p.identities.iter().position(|x| x == h) else {
-                        return Err(E::RecoveredHolderUnknown);
-                    };
-                    *h = if i == idx {
-                        new.clone()
-                    } else {
-                        p.holders[i].clone()
-                    };
-                }
-                Some((seated, new))
+        let recovers = match &ctx.recovered {
+            None => None,
+            Some((h, _)) => {
+                let had = ctx.before.first().and_then(|b| b.get(h));
+                Some((had.ok_or(E::RecoveredHolderUnknown)?.clone(), seat_of(h)))
             }
-            _ => None,
         };
+        // A key that a bundle it extends seats the holder at already is no new key: they moved
+        // to it there.
+        let moved_here = |h: &Key| {
+            let now = ctx.seated.get(h);
+            now.is_some() && ctx.before.iter().all(|b| b.get(h) != now)
+        };
+        let rotates: BTreeSet<(Key, Key)> = ctx
+            .before
+            .iter()
+            .flatten()
+            .filter(|(h, _)| ctx.recovered.as_ref().is_none_or(|(r, _)| r != *h))
+            .filter(|(h, _)| moved_here(h))
+            .map(|(h, had)| (had.clone(), seat_of(h)))
+            .collect();
         // order rule 1
         recovery.sort();
         Ok(Self {
@@ -500,14 +482,13 @@ impl PBundle {
             charter,
             duties,
             sub_delegation,
-            names: sibs,
             recovery,
-            settles,
             recovers,
+            rotates: rotates.into_iter().collect(),
+            halt_fuse_secs: charter_v.get_text("halt_fuse_secs").and_then(Value::as_u64),
             iat,
             statements,
             signer,
-            identities,
             suites,
         })
     }
@@ -554,19 +535,17 @@ impl k5::root::RootBundle for PBundle {
     fn suites(&self) -> Option<&k5::suites::Suites> {
         self.suites.as_ref()
     }
-    // PROVISIONAL (WIRE_MAP N8/N9)
-    fn names(&self) -> &[Id] {
-        &self.names
-    }
     fn recovery(&self) -> &[(Key, Key)] {
         &self.recovery
     }
-    // PROVISIONAL (WIRE_MAP N8/N9)
-    fn settles(&self) -> Option<&Id> {
-        self.settles.as_ref()
-    }
     fn recovers(&self) -> Option<(&Key, &Key)> {
         self.recovers.as_ref().map(|(a, b)| (a, b))
+    }
+    fn rotates(&self) -> &[(Key, Key)] {
+        &self.rotates
+    }
+    fn halt_fuse_secs(&self) -> Option<u64> {
+        self.halt_fuse_secs
     }
     fn iat(&self) -> u64 {
         self.iat

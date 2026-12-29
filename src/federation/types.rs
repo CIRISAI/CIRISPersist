@@ -4909,11 +4909,12 @@ pub struct ActiveHalt {
     pub active_halt_id: String,
     /// When the halt became active (the wall instant of receipt: a report).
     pub set_at: DateTime<Utc>,
-    /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the node's whole halt latch
-    /// (`ciris_verify_core::accord_halt_latch::HaltLatch`) as JSON: the
-    /// latched halt's counted `elapsed_ms` and the last monotonic checkpoint.
-    /// `None` on a row written before the latch was stored (or by the
-    /// earlier-form `set_active_halt` host verb): the door re-derives it.
+    /// v62.0.0 (HALT-235) — what this node has written down of the accord's
+    /// halts, as JSON (v63.9.0: [`crate::ask::halts::HaltNotes`]; before,
+    /// CIRISVerify's latch, which is read as well): each halt that latched here
+    /// with the time counted since. `None` on a row written before that was
+    /// stored (or by the earlier-form `set_active_halt` host verb): the door
+    /// reads the held rows again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latch_json: Option<String>,
 }

@@ -36,6 +36,7 @@ use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_verify_core::cde::{self, Value};
 use sha2::Digest as _;
+use std::collections::BTreeSet;
 use world::{person, put, sign, Person};
 
 fn t(x: &str) -> Value {
@@ -1121,6 +1122,38 @@ async fn one_more_row_that_names_it(dsn: &str) {
     );
 }
 
+/// The same large file posted twice, not sealed, is two streams over the same
+/// bytes with the same list: each is whole by itself, the end of one leaves the
+/// other whole, and the end of both leaves nothing.
+async fn the_same_file_twice(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let e = &s.b.engine;
+    let large = bytes_of("one public file ", 45_000);
+    let (one, two) = (stream_id(), stream_id());
+    let first = whole_file(&s, &s.a, &s.of_a, &one, &large, 2000).await;
+    let second = whole_file(&s, &s.m, &s.of_m, &two, &large, 2100).await;
+    for st in [&first, &second] {
+        let read = e.read_file(&id(st), &[]).await.expect("read");
+        assert_eq!(read.as_deref(), Some(&large[..]));
+    }
+    let plan = plan_file(&one, &large, 10_000, None).expect("plan");
+    let at = e
+        .file_blobs_of(&plan.manifest_sha256)
+        .await
+        .expect("places");
+    let rows: BTreeSet<RowId> = at.iter().map(|p| p.row).collect();
+    assert_eq!(rows, BTreeSet::from([id(&first), id(&second)]));
+
+    s.takes_back(&s.a, &s.of_a, &first, 2200).await;
+    e.withdrawal_sweep().await.expect("sweep");
+    assert!(s.is_whole(&second).await, "the other one stays whole");
+    s.takes_back(&s.m, &s.of_m, &second, 2300).await;
+    e.withdrawal_sweep().await.expect("sweep");
+    for d in [plan.manifest_sha256, sha(&plan.chunks[0])] {
+        assert!(e.file_bytes(&d).await.expect("read").is_none(), "gone");
+    }
+}
+
 /// The producer of a stream is the key that sealed it, also once that key has
 /// ended: its withdrawal takes the file.
 async fn its_key_has_ended(dsn: &str) {
@@ -1328,6 +1361,11 @@ both!(
     one_more_row_that_names_a_file_holds_nothing_up_sqlite,
     one_more_row_that_names_a_file_holds_nothing_up_postgres,
     one_more_row_that_names_it
+);
+both!(
+    the_same_file_twice_is_two_files_sqlite,
+    the_same_file_twice_is_two_files_postgres,
+    the_same_file_twice
 );
 both!(
     an_ended_keys_withdrawal_takes_its_file_sqlite,

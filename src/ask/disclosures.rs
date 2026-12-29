@@ -158,14 +158,27 @@ fn at_rest(e: impl std::fmt::Display) -> DisclosureError {
     DisclosureError::AtRest(e.to_string())
 }
 
-/// Whether a tombstone keeps the bytes `sha` back from the row `row`: a
-/// takedown's, a purge's, or the cut of this row's own withdrawal (v63.8.0:
-/// never of another's, [`crate::ask::takedown::withheld_from`]).
+/// Whether a tombstone on the bytes `sha` keeps them back from the row `row`: a
+/// purge's, or the cut of this row's own withdrawal (v63.8.0: never of another's,
+/// [`crate::ask::takedown::kept_back`]). What takes the row down whole is asked
+/// once for the row ([`is_down`]).
 async fn tombstoned<D>(dir: &D, row: &RowId, sha: &[u8; 32]) -> Result<bool, DisclosureError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(crate::ask::takedown::withheld_from(dir, row, sha)
+    Ok(crate::ask::takedown::kept_back(dir, row, sha)
+        .await?
+        .is_some())
+}
+
+/// v63.9.0 (CC 4.5.3) — whether the row `row`, of the payload `payload`, is taken
+/// down here ([`crate::ask::takedown::down`]): it then gives nobody any of its
+/// words, and none are taken in for it.
+async fn is_down<D>(dir: &D, row: &RowId, payload: &Value) -> Result<bool, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(crate::ask::takedown::down(dir, row, Some(payload))
         .await?
         .is_some())
 }
@@ -270,9 +283,10 @@ where
         return Ok(KeepOutcome::NoTier(scope));
     };
     let (mut stored, mut held, mut erased) = (Vec::new(), Vec::new(), Vec::new());
+    let down = is_down(dir, row, payload).await?;
     for d in &set.disclosures {
         let digest = digest_of(d);
-        if tombstoned(dir, row, &digest).await? {
+        if down || tombstoned(dir, row, &digest).await? {
             erased.push(digest);
             continue;
         }
@@ -365,18 +379,20 @@ where
 /// Which of the bytes at a row's digests are meant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Whose {
-    /// Whatever this node holds there: its own reading of its own store.
+    /// Whatever this node holds there.
     Held,
     /// Only what came to this node as the row's own content
-    /// ([`crate::ask::blobs::own_content`]): what a peer is given, and what a
-    /// cut deletes.
+    /// ([`crate::ask::blobs::own_content`]): what a peer is given, and a host
+    /// shows.
     Own,
+    /// The same, whatever keeps it back now: what an act marks and a cut deletes.
+    OwnToCut,
 }
 
 /// One disclosure's plain bytes for the row `row`, as this node holds them:
-/// `None` where a tombstone keeps them back from the row, nothing is held (or
-/// nothing of the row's own, `whose`), or what is held does not open to bytes
-/// of this digest.
+/// `None` where a tombstone keeps them back from the row (but for a cut), nothing
+/// is held (or nothing of the row's own, `whose`), or what is held does not open to
+/// bytes of this digest.
 async fn disclosure_bytes<D>(
     dir: &D,
     row: &RowId,
@@ -387,11 +403,12 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     use crate::federation::at_rest_cascade as arc;
-    if tombstoned(dir, row, digest).await? {
+    let heeds = whose != Whose::OwnToCut;
+    if heeds && tombstoned(dir, row, digest).await? {
         return Ok(None);
     }
     if let Some(BlobBody::Inline(b)) = dir.get_blob(digest).await? {
-        if whose == Whose::Own
+        if whose != Whose::Held
             && !crate::ask::blobs::own_content(dir, row, digest)
                 .await
                 .map_err(plane)?
@@ -403,8 +420,8 @@ where
     let Some(address) = dir.disclosure_seal_of(digest).await? else {
         return Ok(None);
     };
-    if tombstoned(dir, row, &address).await?
-        || (whose == Whose::Own
+    if (heeds && tombstoned(dir, row, &address).await?)
+        || (whose != Whose::Held
             && !crate::ask::blobs::own_content(dir, row, &address)
                 .await
                 .map_err(plane)?)
@@ -429,9 +446,9 @@ where
 }
 
 /// The disclosures held for the digests of `payload`, the row `row`'s (and
-/// those their disclosed values carry), skipping any a tombstone keeps back
-/// from it. This node's own reading: what a peer is given is
-/// [`own_disclosures`].
+/// those their disclosed values carry), whatever row they came with, skipping any a
+/// tombstone keeps back from it: for a rule that reads what the row's signature
+/// covers. What a peer is given and a host shows is [`own_disclosures`].
 pub(crate) async fn held_disclosures<D>(
     dir: &D,
     row: &RowId,
@@ -469,6 +486,9 @@ where
     let mut pending = erasable::digests(payload);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    if pending.is_empty() || (whose != Whose::OwnToCut && is_down(dir, row, payload).await?) {
+        return Ok(DisclosureSet { disclosures: out });
+    }
     while let Some(d) = pending.pop() {
         if !seen.insert(d) {
             continue;
@@ -492,7 +512,11 @@ where
 /// ([`erasable::opened`]). The local host's read of its own store, at every
 /// scope: a `self` / `family` row's disclosures are opened with this node's
 /// own at-rest key. Nothing here leaves the node; what a PEER is given is
-/// [`fetch`] / [`statement_for_peer`], which ask the audience.
+/// [`fetch`] / [`statement_for_peer`], which ask the audience. v63.9.0: of the
+/// words, both go by the row's own ([`crate::ask::blobs::own_content`]), so a row
+/// that merely states the digest of somebody else's is not shown with them. Nor is a
+/// small file that is taken down here shown with its bytes (CC 4.5.3): they are in the
+/// row, and are left out of it.
 ///
 /// A member whose disclosure this node does not hold, or whose tombstone
 /// stands, stays blind (its digest only): the caller reads it as absent.
@@ -511,10 +535,22 @@ where
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
     };
+    let in_row = payload.get_text("body").and_then(|b| b.get_text("bytes"));
+    let bare;
+    let payload = if in_row.is_some()
+        && crate::ask::takedown::withheld_row(dir, row)
+            .await?
+            .is_some()
+    {
+        bare = crate::ask::takedown::without_bytes(payload);
+        &bare
+    } else {
+        payload
+    };
     if !erasable::is_erasable(payload) {
         return Ok(Some(payload.clone()));
     }
-    let set = held_disclosures(dir, row, payload).await?;
+    let set = own_disclosures(dir, row, payload).await?;
     Ok(Some(erasable::opened(payload, &set.disclosures)))
 }
 
@@ -1393,6 +1429,145 @@ where
     }
 }
 
+/// v63.9.0 — the digests of the row `row`'s hidden members, those of its own
+/// disclosed values with them (a disclosed value may carry further ones).
+async fn every_digest<D>(
+    dir: &D,
+    row: &RowId,
+    payload: &Value,
+) -> Result<Vec<DisclosureDigest>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut digests = erasable::digests(payload);
+    digests.extend(
+        disclosures_of(dir, row, payload, Whose::OwnToCut)
+            .await?
+            .digests(),
+    );
+    digests.sort_unstable();
+    digests.dedup();
+    Ok(digests)
+}
+
+/// Every address `digests` are kept at: each itself, and the sealed envelope
+/// holding one.
+async fn addresses_at<D>(
+    dir: &D,
+    digests: &[DisclosureDigest],
+) -> Result<BTreeSet<[u8; 32]>, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
+    for d in digests {
+        if let Some(a) = dir.disclosure_seal_of(d).await? {
+            out.insert(a);
+        }
+    }
+    Ok(out)
+}
+
+/// v63.9.0 (CC 4.5.3) — **every address the row `row`'s words are kept at**, held
+/// or not, whatever keeps them back: what a takedown marks and cuts.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub(crate) async fn addresses_of<D>(
+    dir: &D,
+    row: &crate::present::PRow,
+) -> Result<BTreeSet<[u8; 32]>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Some(payload) = row.payload.as_ref() else {
+        return Ok(BTreeSet::new());
+    };
+    addresses_at(dir, &every_digest(dir, &row.id, payload).await?).await
+}
+
+/// v63.8.0 — **delete the row `row`'s words at `addresses`**: the digests are text
+/// the row's author typed, so what goes is what came to this node as the row's own
+/// content and no other row this node keeps was given too. How many are gone.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub(crate) async fn cut_words<D>(
+    dir: &D,
+    row: &RowId,
+    addresses: &BTreeSet<[u8; 32]>,
+    by: &crate::ask::blobs::Cutting<'_>,
+) -> Result<usize, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    use crate::ask::blobs::{also_anothers, own_content};
+    let mut cut = 0;
+    for a in addresses {
+        if dir.has_blob(a).await?
+            && own_content(dir, row, a).await.map_err(plane)?
+            && !also_anothers(dir, row, a, by).await.map_err(plane)?
+            && dir.delete_blob(a).await?
+        {
+            cut += 1;
+        }
+    }
+    Ok(cut)
+}
+
+/// v63.9.0 — **what the Kernel answers on a takedown** (CC 4.5.3;
+/// `erasure::may_erase`, `Act::Takedown`): may the notices in force `notices`
+/// erase what `node` holds of `row` on the bytes plane, another row that this node
+/// keeps having the same bytes or not (`kept_elsewhere`, CC 2.7.10)? A legal hold
+/// is not read here yet (CIRISPersist#1081).
+pub(crate) fn takedown_may_erase(
+    row: &crate::present::PRow,
+    notices: &[RowId],
+    node: &Key,
+    kept_elsewhere: bool,
+) -> erasure::Erase<RowId> {
+    let target = WRow {
+        id: row.id,
+        signer: row.signer.clone(),
+        subjects: Vec::new(),
+        head: None,
+        agent: false,
+        family: Some(crate::present::audience::registry_pattern(&row.family)),
+        selectors: crate::present::selectors::selectors_of(row),
+    };
+    let past = HeadPast {
+        head: None,
+        target: row.id,
+    };
+    // A takedown asks nothing of the parties: that is a withdrawal's.
+    let same = |a: &Key, b: &Key| a == b;
+    let no = |_: &Key| false;
+    let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+    let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
+    let not_kept = |_: &RowId| false;
+    let parties = withdraws::Parties {
+        not_affiliation: &no,
+        same_person: &same,
+        same_author: &same,
+        proxy_live: &no_row,
+        delegate_live: &no_row,
+        owner_recovery: &no_row,
+        owner_at_head: &no_owner,
+        competing: &no,
+        kept: &not_kept,
+    };
+    erasure::may_erase(
+        &target,
+        &erasure::Act::Takedown(notices),
+        erasure::Plane::Bytes,
+        &past,
+        &parties,
+        node,
+        false,
+        kept_elsewhere,
+    )
+}
+
 /// **Cut row `row`'s disclosures for the act `by`** (CC 2.6.1.10, CC 4.5.3):
 /// an admitted withdrawal of the row ([`cut_if_withdrawn`]), or a takedown or
 /// steward-purge notice that takes down the row's content (the takedown
@@ -1441,38 +1616,16 @@ where
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(Cut::Nothing);
     };
-    let payload = p.payload.as_ref();
-    let mut digests: Vec<DisclosureDigest> = payload.map(erasable::digests).unwrap_or_default();
+    let digests = match p.payload.as_ref() {
+        Some(payload) => every_digest(dir, row, payload).await?,
+        None => Vec::new(),
+    };
     if digests.is_empty() && !drop_row {
         return Ok(Cut::Nothing);
     }
-    if let Some(payload) = payload {
-        digests.extend(own_disclosures(dir, row, payload).await?.digests());
-    }
-    digests.sort_unstable();
-    digests.dedup();
-    // Every address: each digest, and the sealed envelope holding one.
-    let mut addresses: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
-    for d in &digests {
-        if let Some(a) = dir.disclosure_seal_of(d).await? {
-            addresses.insert(a);
-        }
-    }
-    // v63.8.0 — the digests are text the row's author typed. What is deleted is
-    // what came to this node as the row's own content, and no other row keeps;
-    // the tombstones bind this row alone ([`crate::ask::takedown`]), so they
-    // name every address, held or not.
-    let mut own: BTreeSet<[u8; 32]> = BTreeSet::new();
-    for a in &addresses {
-        use crate::ask::blobs::{also_anothers, own_content};
-        if own_content(dir, row, a).await.map_err(plane)?
-            && !also_anothers(dir, row, a, executed_by)
-                .await
-                .map_err(plane)?
-        {
-            own.insert(*a);
-        }
-    }
+    // The tombstones bind this row alone ([`crate::ask::takedown`]), so they name
+    // every address, held or not.
+    let addresses = addresses_at(dir, &digests).await?;
     let hexes: Vec<String> = addresses.iter().map(hex::encode).collect();
     // The header's notice names the act it executed, nothing else.
     let (act, notice, claimant, basis) = match by {
@@ -1536,12 +1689,8 @@ where
     // The tombstone first: a re-offer of the bytes is refused from here on,
     // and a fetch skips them even before they are deleted.
     dir.put_erasure_execution(&execution, &tombstones).await?;
-    let mut deleted = 0;
-    for a in &own {
-        if dir.delete_blob(a).await? {
-            deleted += 1;
-        }
-    }
+    let by_node = crate::ask::blobs::Cutting::alone(executed_by);
+    let deleted = cut_words(dir, row, &addresses, &by_node).await?;
     if drop_row {
         // The row goes whole and its kept set (CC 2.7.10) stays, as a
         // takedown's drop keeps it: the withdrawal still names a row the

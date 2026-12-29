@@ -975,6 +975,7 @@ async fn found(founders: &[&Person]) -> Result<Founded, Fail> {
         })
         .collect();
     let nonce = fresh();
+    let holder = [founders[0].pen.iss.as_str()];
     let f = setup(
         "found_room",
         found_room(
@@ -983,7 +984,7 @@ async fn found(founders: &[&Person]) -> Result<Founded, Fail> {
                 kind: GroupKind::Community,
                 name: "table",
                 founders: &fs,
-                duty_holders: &[],
+                duty_holders: &[("moderate", &holder)],
                 consensus_protocol: "majority",
                 founded_at_ms: 1_000,
                 nonce: &nonce,
