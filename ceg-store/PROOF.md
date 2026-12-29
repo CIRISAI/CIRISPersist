@@ -636,7 +636,7 @@ open whether an index is of this store. From the commit that brought this (betwe
 
 Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
 its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
-Since then a store that looks new is asked for four more notes and the log looks for `reserve` and makes it: 55 and 113 (from ea49cda8 on). The next open: 36 by the
+Since then a store that looks new is asked for four more notes, and its open looks for `reserve`, makes it, and looks how much of it arrived: 55 and 113. (0d58354a had 112, without that last look.) The next open: 36 by the
 look and 73. The two lost cases: 65,574 and 65,619; 65,572 and 65,609.
 
 ## The lock: how many reads may pass a change that waits (2026-12-29)
@@ -697,9 +697,20 @@ stop the log", names where it stops all the same). 64 KB, the file `reserve`, ar
 | The same asked of the store, and with messages coming all the while | `proof_reserve` (part E) | 168 rows, with messages and without |
 | The power goes at each step of cutting, giving back and filling | `log_reserve::a_power_cut_at_each_step_of_it`, `a_put_makes_it_whole_first`; `proof_reserve` | every disk opens without a word |
 
+**The rule, against which each new exception is measured: the reserve is spent only on what takes text away or gives room back in the same call, and on an open that
+could not be finished without it.** The second is the note that `tidy_facts` writes before whole segments go (`a_tidying_that_lets_nothing_go_takes_nothing`;
+`a_power_cut_while_a_tidying_uses_it`: 648 disks, each opens on the disk that is still full, and the next tidying finishes the work). The third is a segment that a
+power cut left half begun.
+
+**Found by that test, and repaired: a store that did not open on a full disk.** (1) The power went between the two copies of the note of the first
+segment, and the open had no room to write the second again. Now the copy that makes the file longer comes first. (2) The power went while the header of a
+new segment was on its way: 3 disks of 6,660, looked for with a mixed workload cut at every step. Now the open takes room from the reserve. `every_cut_opens_on_a_full_disk`:
+13,320 disks in a plain run, 14,600 and 13,736 with `SHIFT` 1 and 2, all open. A store that is not made yet needs room, and that is asked of the log alone here, not of the index.
+
 **What it does not do.**
 - It does not hold the room between the cut and the record. Another program can take it just then, or the index. Whoever writes a piece that was begun before asks
-  first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without); one write that is on its way in another thread just then can take some.
+  first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without). What is left of that limit: one write that is on its way in another thread at
+  that moment can take some. **What a host has to know:** after `Full` a begun piece goes on only once the reserve is whole, which `note_the_end`, a flush or any change that adds sees to.
 - **Erasing gives no room back.** It writes over old bytes and adds a record. Room comes back from `remove_piece`, from `tidy_facts` where whole old segments are
   needed no more, and from `tidy`, which first writes what is needed of a segment anew (up to 64 MB) and is refused on a full disk. `tidy_facts` works
   without a free byte: the note it needs is written with room from the reserve, which has it back in the same call. So on a disk that stays full the reserve makes some 150 to 400 erasures possible; it does not make room.

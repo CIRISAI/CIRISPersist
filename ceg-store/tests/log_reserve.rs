@@ -392,3 +392,122 @@ fn a_piece_that_was_begun_takes_nothing_from_erasures() {
     println!("{alone} erasures, and {beside} while pieces are written");
     assert_eq!(alone, beside);
 }
+
+/// A store that was never tidied, with whole segments of facts that nobody needs or with none, and not a free byte.
+fn never_tidied(some_can_go: bool) -> (SimFiles, Log<SimFiles>, Model) {
+    let files = SimFiles::new();
+    let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    for i in 0..12u32 {
+        let key = if some_can_go { name(i % 2, 3) } else { name(i, 3) };
+        let value = [&b"TEXT"[..], &[i as u8; 1000]].concat();
+        m.add(&log.change(&[Change { space: 1, key: &key, value: Some(&value) }], &|s, k| m.fact(s, k)).unwrap());
+    }
+    assert!(m.covers.1.segment > 2);
+    files.set_free(Some(0));
+    (files, log, m)
+}
+
+/// The reserve is spent on a tidying of facts only where whole segments go in the same call. Where none can go it is refused, and
+/// the reserve is as long as it was.
+#[test]
+fn a_tidying_that_lets_nothing_go_takes_nothing() {
+    let (files, mut log, m) = never_tidied(false);
+    let before = files.disk();
+    for _ in 0..2 {
+        assert!(matches!(log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false), Err(Error::Full)));
+    }
+    assert_eq!((log.is_stopped(), log.reserve()), (false, WHOLE));
+    assert!(files.disk() == before);
+}
+
+/// The first tidying of all without a free byte, and the power goes at each step: the cut of the reserve, the note, each segment that
+/// goes, the filling. The log opens and is sound with all that is needed, with the index and without, on a disk that is still full. There
+/// the next tidying finishes the work.
+#[test]
+fn a_power_cut_while_a_tidying_uses_it() {
+    let (files, log, m) = never_tidied(true);
+    let mut s = (log, m.clone());
+    let wanted = content(&s).unwrap();
+    let from = files.record().len();
+    let c = s.0.tidy_facts(m.covers.1, &|k, key| m.fact(k, key), false).unwrap();
+    c.iter().for_each(|c| s.1.add(c));
+    assert_eq!(s.0.reserve(), WHOLE);
+    assert!(content(&s).unwrap() == wanted);
+    let segments =
+        |disk: &ceg_store::sim::Disk| disk.0.iter().filter(|(n, f)| n.starts_with("own-0") && !f.is_empty()).count();
+    let (record, mut lengths) = (files.record(), std::collections::BTreeSet::new());
+    let (mut disks, mut steps) = (0, 0);
+    for cut in from..=record.len() {
+        for variant in 0..12 {
+            let disk = record.disk(cut, variant, &mut ceg_store::sim::Rng(cut as u64 * 31 + variant));
+            lengths.insert(disk.0["reserve"].len());
+            for index in [m.clone(), Model::default()] {
+                let files = SimFiles::from_disk(disk.clone(), false);
+                files.set_free(Some(0));
+                let (mut store, damage) = open(&files, SETTINGS, index).unwrap();
+                assert_eq!(damage, [], "cut after {}", cut - from);
+                assert!(content(&store).unwrap() == wanted, "cut after {}", cut - from);
+                // what is needed is in the last segments: so in the end no more than these are left
+                for _ in 0..4 {
+                    let (log, m) = &mut store;
+                    match log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false) {
+                        Ok(c) => c.iter().for_each(|c| m.add(c)),
+                        Err(e) => panic!("cut after {}, with {} left: {e}", cut - from, log.reserve()),
+                    }
+                    steps += 1;
+                }
+                assert!(segments(&files.disk()) <= 2, "cut after {}: {:?}", cut - from, files.disk().0.keys());
+                assert!(content(&store).unwrap() == wanted);
+                files.set_free(None);
+                store.0.note_the_end().unwrap();
+                assert_eq!(store.0.reserve(), WHOLE, "cut after {}", cut - from);
+                same(&made_again(&store.0).unwrap(), &store.1);
+                disks += 1;
+            }
+        }
+    }
+    println!("{disks} disks, {steps} tidyings, the reserve had these lengths: {lengths:?}");
+    assert!(disks > 500 && lengths.len() > 1);
+}
+
+/// A mixed workload is cut at each step, and then there is not a free byte: **the log opens all the same**, with its index and
+/// without, wherever the power went, and says of nothing that it is damaged. Only a store that is not made yet needs room.
+#[test]
+fn every_cut_opens_on_a_full_disk() {
+    let (mut disks, mut refused) = (0, std::collections::BTreeMap::new());
+    for seed in 0..6 {
+        let files = SimFiles::new();
+        let mut w = Work::new(files.clone(), SETTINGS, seed);
+        while w.marks.len() < 60 {
+            w.step().unwrap();
+        }
+        let record = files.record();
+        let made = w.marks[2].op;
+        for cut in made..=record.len() {
+            let mark = w.marks.iter().rev().find(|m| m.op <= cut).unwrap();
+            for variant in 0..4 {
+                let disk = record.disk(cut, variant, &mut ceg_store::sim::Rng(cut as u64 * 31 + variant));
+                for (index, m) in [("the index", mark.model.clone()), ("none", Model::default())] {
+                    let files = SimFiles::from_disk(disk.clone(), false);
+                    files.set_free(Some(0));
+                    disks += 1;
+                    let opened =
+                        Log::open(std::sync::Arc::new(files.clone()), SETTINGS, m.covers).and_then(|(log, o)| {
+                            let from = if o.index_fits { m.covers } else { Default::default() };
+                            log.walk(from, &TestRule, &mut |_| Ok(()))
+                        });
+                    let what = format!("seed {seed}, cut after {cut} of {}, disk {variant}, {index}", record.len());
+                    match opened {
+                        Ok(damage) => assert_eq!(damage, [], "{what}"),
+                        Err(e) => {
+                            let names: Vec<_> = disk.0.iter().map(|f| format!("{}={}", f.0, f.1.len())).collect();
+                            refused.entry(e.to_string()).or_insert((0, format!("{what}: {}", names.join(" ")))).0 += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{disks} disks");
+    assert!(refused.is_empty() && disks > 5000, "{refused:#?}");
+}

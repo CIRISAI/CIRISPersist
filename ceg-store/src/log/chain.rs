@@ -1212,8 +1212,10 @@ fn write_two<F: Files>(files: &F, name: &str, magic: [u8; 8], a: u32, b: u32) ->
     out.extend(b.to_le_bytes());
     out.extend(crc32fast::hash(&out).to_le_bytes());
     let f = make(files, name)?;
-    // one after the other: one of them is whole at any time
-    for at in [0, COPY as u64] {
+    // One after the other: one of them is whole at any time. In a file that is not so long yet the second place comes first: so if
+    // there is no room, that is before anything is said, and an open on a full disk can always write the other copy again.
+    let second = COPY as u64;
+    for at in if f.size()? < second + out.len() as u64 { [second, 0] } else { [0, second] } {
         f.write_at(&out, at)?;
         sync(&f)?;
     }

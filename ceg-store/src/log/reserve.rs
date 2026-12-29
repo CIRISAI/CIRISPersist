@@ -8,8 +8,11 @@
 //! whole, and is refused with [`Error::Full`] if there is no room for that. So nothing new is taken out of room that an erasure freed: a full
 //! disk takes nothing new until there is room, and erasing works. While it is whole that costs a look at a number in memory. It is
 //! filled at an open, in [`Log::note_the_end`], and at the end of what gives room back: a tidying, and a piece that is removed. A
-//! tidying neither needs it nor uses it, but for one thing: where whole segments of facts can go, and there is no room for the note that says so, that
-//! note is written with room from the reserve. What goes gives more back in the same call.
+//! tidying neither needs it nor uses it, but for the note below.
+//!
+//! **The rule: it is spent only on what takes text away or gives room back in the same call, and on an open that could not be finished
+//! without it.** The second is the note that says that whole segments of facts go: it is written with room from the reserve, and what goes gives
+//! more back. The third is a segment that a power cut left half begun: a store that does not open can erase nothing.
 //!
 //! **What is in it says nothing**, and so does its length: nothing is read from it, and any state of it that a power cut leaves
 //! is right. Its bytes are not zeros and not alike, for some file systems keep no blocks for such.
@@ -132,6 +135,17 @@ impl<F: Files> Log<F> {
         }
         done
     }
+}
+
+/// Give up a part of it before there is a log. False: there is nothing left.
+pub(super) fn give_room_to_open<F: Files>(files: &F) -> Result<bool> {
+    let Some(f) = files.open(RESERVE, false)? else { return Ok(false) };
+    let had = f.size()?;
+    if had > 0 {
+        f.truncate(had.saturating_sub(STEP))?;
+        f.sync()?;
+    }
+    Ok(had > 0)
 }
 
 /// Which log this is, for those who write pieces; and whether its reserve is not whole, for they do not ask the log.

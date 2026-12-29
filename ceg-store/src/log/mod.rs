@@ -572,13 +572,29 @@ impl<F: Files> Log<F> {
     }
 
     /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
-    /// say nothing any more and are written again, and a log that is begun anew. At most once, and only if there is
+    /// say nothing any more and are written again, and a log that is begun anew. Only if there is
     /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
     /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
     /// nothing was written over.
     ///
     /// [`Log::walk`] tells of the same once more, and of what this leaves as it is.
     pub fn open_saying(
+        files: Arc<F>,
+        settings: Settings,
+        covers: (Position, Position),
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
+    ) -> Result<(Self, Opening)> {
+        loop {
+            match Log::open_now(files.clone(), settings, covers, say) {
+                // A power cut can leave a segment half begun. On a full disk there is no room to finish that but in the reserve. What
+                // this open has done is no more than one that was cut short.
+                Err(Error::Full) if reserve::give_room_to_open(&*files)? => {}
+                opened => return opened,
+            }
+        }
+    }
+
+    fn open_now(
         files: Arc<F>,
         settings: Settings,
         covers: (Position, Position),
