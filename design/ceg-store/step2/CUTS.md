@@ -373,11 +373,24 @@ nowhere, and Edge only in tests. So on a node of that Server an author's own wit
   from every state. **Nothing says that some are left**: the news says at the start that the old key is there, and words whose key is not wrapped yet are an error. A host that sees `old_is_there` has to call `wrap_anew_from_old_masters`,
   which does no harm.
 
-So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
+### The other fifteen
+
+- `agent_record_read`, on a store that lost the key of the record: one write, the key kept for the next time, whole or not there; the record is read from every state (`a_record_is_read_for_the_first_time` in `tests/ceg_agent_cuts.rs`).
+- `owner_agent_record_read` and `owner_agent_records` on a device of the owner's: **they wrote nothing here**, for the key comes with the row that grants it. By reading they keep a key only where that row's own slot is missing.
+- 11 of the `mls_..` reads and `disclosures_wanted_since` were **not cut one by one**. Their writes are in one function, `disclosure_bytes`, which `row_payload_opened` and `mls_commit_head` ran: the content key where there never was one, and the note under which row old
+  bytes came. Each is one write that the next read makes again (read). The note was not brought about in a cut: it needs bytes of a version before 63.5.0, or a row that states somebody else's digest.
+
+So 9 of the 21 reads that write were cut, and with the 34 doors 43 of the 80 functions. The other 12 share the writes of one that was cut.
+
+### What step 3 should look at
+
+- **`evict` in `src/ask/tree_cache.rs` signs the node's "none" before it deletes the bytes.** A cut between leaves bytes of which the node says that it does not hold them, until the next eviction (`the_cache_of_file_lists`, run on the new store; the order is the same for
+  SQLite, read).
+- The signed row of a grant (5, 6), sealed bytes whose key was never kept (9), and the takedown that nobody closes (3).
 
 ## Not tested here
 
-- The other functions of the 80: the tables above. Of the reads that write, 15: 11 of the `mls_..`, `disclosures_wanted_since`, `agent_record_read`, `owner_agent_record_read`, `owner_agent_records`.
+- The other functions of the 80: the tables above. Of the reads that write, 12, which share the writes of one that was cut.
 - A panic or an error in a running process. That is the part "rows"'s test.
 - A full disk, a failed sync or a flipped bit under the backend. The store has tests for these, the backend has none with this harness.
 - `stamp_at_rest_grant`, `drop_edge`, the hints for a dial, `note_voice_proofs`: each makes one write (read). Proofs may be lost.
