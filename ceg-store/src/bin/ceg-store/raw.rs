@@ -64,6 +64,8 @@ pub enum What {
         start: u32,
         records: u32,
     },
+    /// Nothing can be read here any more. [`Segment::items`] gives it as a hole and not as a record.
+    WrittenOver,
     /// A sound record of a kind this tool does not know: a newer program wrote it.
     Other(u8),
 }
@@ -97,12 +99,24 @@ pub struct Record {
 
 pub enum Item {
     Record(Record),
-    /// Bytes in which there is no sound head. `zero`: there is nothing but zeros in them.
+    /// Bytes that are no record.
     Garbage {
         from: u32,
         to: u32,
-        zero: bool,
+        hole: Hole,
     },
+}
+
+/// What is in bytes that are no record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hole {
+    /// Something in which there is no sound head.
+    Unreadable,
+    /// Nothing but zeros, and nothing says that a store wrote them.
+    Zeros,
+    /// The record of kind 8: a store could not read what was here, or had to erase it unread. It wrote over it, and says so.
+    /// It is never counted among the records of a commit.
+    WrittenOver,
 }
 
 /// One segment, all of it in memory.
@@ -267,7 +281,13 @@ impl Segment {
             let from = at;
             if let Some(r) = self.record(salt, at) {
                 at += r.at.len as usize;
-                return Some(Item::Record(r));
+                let (from, to) = (from as u32, at as u32);
+                return Some(match (&r.what, r.body) {
+                    // only its head came to the disk, before what it was to write over
+                    (What::WrittenOver, Body::Damaged) => Item::Garbage { from, to, hole: Hole::Unreadable },
+                    (What::WrittenOver, _) => Item::Garbage { from, to, hole: Hole::WrittenOver },
+                    _ => Item::Record(r),
+                });
             }
             at += ALIGN;
             while at < self.bytes.len() && self.head(salt, at).is_none() {
@@ -275,7 +295,8 @@ impl Segment {
             }
             at = at.min(self.bytes.len());
             let zero = self.bytes.get(from..at).is_some_and(|b| b.iter().all(|b| *b == 0));
-            Some(Item::Garbage { from: from as u32, to: at as u32, zero })
+            let hole = if zero { Hole::Zeros } else { Hole::Unreadable };
+            Some(Item::Garbage { from: from as u32, to: at as u32, hole })
         })
     }
 
@@ -342,6 +363,7 @@ impl Segment {
             5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
             7 => What::End { start: f.u32()?, records: f.u32()? },
+            8 => What::WrittenOver,
             0 => return None,
             _ => What::Other(kind),
         })

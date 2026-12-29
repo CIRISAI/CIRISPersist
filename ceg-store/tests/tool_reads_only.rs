@@ -52,7 +52,7 @@ fn hurt(disk: &mut Disk, name: &str, hurt: Hurt, rng: &mut Rng) {
 }
 
 /// Stores as `tests/proof_hurt.rs` has them: many segments, one file for each log, and that with a piece begun. Then one
-/// whose power went in the middle of its work.
+/// whose power went in the middle of its work, and one that was damaged before.
 fn stores() -> Vec<Disk> {
     let make = |small: bool, unfinished: bool| {
         let (files, mut set) = (SimFiles::new(), settings());
@@ -75,7 +75,17 @@ fn stores() -> Vec<Disk> {
     let many = make(false, false);
     let record = many.record();
     let cut = record.disk(record.len() * 2 / 3, 5, &mut Rng(8));
-    vec![many.disk(), make(true, false).disk(), make(true, true).disk(), cut]
+    // one that was damaged and opened before: it has the record of kind 8 in both logs
+    let mut mended = many.disk();
+    mended.0.remove("index");
+    damage_first_records(mended.0.iter_mut().map(|(n, b)| (n, Arc::make_mut(b))), 2);
+    let files = SimFiles::from_disk(mended, false);
+    open_as(&files, 1, settings()).unwrap().0.close().unwrap();
+    let mended = files.disk();
+    for log in ["log-", "own-"] {
+        assert!(written_over(mended.0.iter().map(|(n, b)| (n, &**b)), log) > 0, "{log}");
+    }
+    vec![many.disk(), make(true, false).disk(), make(true, true).disk(), cut, mended]
 }
 
 fn hex(b: &[u8]) -> String {
