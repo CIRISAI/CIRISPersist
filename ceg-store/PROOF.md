@@ -607,11 +607,28 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
-**OPEN, and red: what a refused open found is told to nobody** (`what_a_refused_open_found_is_told_by_the_next`, ignored; measured on 4c3bada88). An open that is refused for want of
-room has mended the log already, and returns only the error. Of 1,626 refused opens (one workload, every 23rd cut, nine kinds of hurt, with the index and without) 754 were followed by an open that
-tells less than an open with room at once: a note that was hurt is not in `damage`, nor (2 cases, on a disk that keeps no syncs) that the log was begun anew; `cut` is 0 where bytes were cut off;
-`counts` is another; `index_broke` is `None`. **What is read, `facts_lost` and `statements_lost` were the same in all 1,626**, and each store opened when there was room. A second refused open loses no more than the first.
-How far it reaches: the run with FULL is not made, and only opens refused for want of room were asked, no other error.
+**What an open that did not succeed has found is told by the next one** (`what_a_refused_open_found_is_told_by_the_next`, on part D's ae98382b with its note `not-told`). One workload, 15 disks (one of them made: a segment was tidied,
+its new file is lost, the old one is back), 15 kinds of hurt, with the index, without, and with a new rule, syncs kept and not. After how many of the opens that did not succeed the next one told all that an open at once tells of the same disk:
+
+| How the open ended | Of these | told all, before the note (4c3bada8) | with it |
+|---|---|---|---|
+| no room, once; twice in a row; once and killed behind it | 648 each | 374 each | **648 each** |
+| no room, killed in it; the power went in it | 648; 648 | 488; 497 | 648; 648 |
+| room, killed in it; the power went in it | 1,236; 1,236 | 834; 807 | 1,232; 1,228 |
+| room, a sync failed; a write stopped half way | 430; 429 | 301 of 421; 298 of 394 | 428; 429 |
+
+The column before the note counts strictly. The last one counts as told what is known and counted by its name, each only where it can be: an open that was killed or had an error before there was a note does not say how much was cut off (47 times) nor why the index was given up (68);
+fewer losses counted than there are, but never none (70); a damage without its neighbours (8). After a refused open none of these was met. The names of lost facts and pieces that only the index had can be gone if it was torn off while it was made again
+(28), and `facts_lost` says so. How far it reaches: one place of each open was tried, chosen anew for each disk.
+
+**OPEN, and red: the 14 that are left are one fault** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`, ignored). What the log finds before it writes over it is in the note. What the walk finds on its way to the index is not. Once the
+index is safe the next open begins to read behind that, so a kill, a power cut or an error between there and the end of the open leaves a damage that nobody is told of. The smallest case: six statements, bytes of the third destroyed, no index; killed at each of the 134
+operations of the open that makes it again, the next open tells of no damage 19 times. `statements_lost` is true all the same: that something is lost is told, and not where. `check` was not asked.
+
+**OPEN, and red: a kill in an open can cost statements that are whole, and nothing says so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, ignored; the code of 4c3bada88). It takes three things at once: the
+last confirmed commit is damaged, behind it is the torn end of another one, and the process is killed between two operations of the open that cuts that end off. The end of a commit says that the one before it was confirmed,
+and the first open listens to it. It cuts it off before it has written that down. So the next one takes the damaged commit for a torn one, and cuts it off with the statements in it that are whole. On 67 made disks 24 of 5,349 opens after a kill did that.
+Without the torn end the same damage looks like a torn commit from the start, as long as the log's own word waits for its sync (up to 32 commits): that limit was known. With `vouch_safely` before the cut, in a copy, it was 0 of 5,416.
 
 **Which reads can say "the disk is full"** (4c3bada88). When the index waits for room, every question that needs it does: `statement`, `held`, `feed`, `newest`, `row`, `voices`, `rows_from`, `statements_from`,
 `namers`, `waiting`, `under`, `rows_under`, `room`, `facts`, `fact`, `pieces`, `has_piece`, `read_piece`, `losses`. `Store::read` with a place in hand works, but where that record is damaged (9 of 15); `trouble` always
