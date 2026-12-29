@@ -237,7 +237,7 @@ And for a chunked file, more:
 - While the bytes wait, a withdrawn row gives them to nobody. They stay in the store's file, and what was sealed stays sealed.
 - `discard_trace_blob` does not wait. It looks at the index, which a damaged row is still in.
 - **Not covered:** two rows had the same words, and the record of that is lost for the row that stays (`BLOBS_RECEIVED`). Then the withdrawal of the other one
-  deletes them (read). The count of `blob_received_under` tells.
+  deletes them (ran once, not kept as a test). Where the store says that facts were lost, the count of `blob_received_under` tells.
 
 Ran, through the engine: `tests/ceg_bytes_left.rs` (words with one row, with two, with a damaged one and each end of the wait; a file whose head is lost),
 `tests/ceg_damaged_row.rs` (part "rows"), `a_withdrawal_beside_a_file_whose_links_are_lost`. On the store alone: `a_delete_waits_for_a_damaged_row`,

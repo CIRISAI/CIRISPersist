@@ -65,7 +65,7 @@ const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
     (
         "BLACKHOLE",
-        "the operator says the rule again, or removes it",
+        "Engine::blackhole_upsert or Engine::blackhole_remove, with the identity: it is the key",
     ),
     ("BLOB", "the same bytes put again"),
     (
@@ -98,6 +98,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("blob_provenance", HoldsBack, No, "whose the bytes are is not known, and no claim and no key grant is made for them", Some("the same bytes put again")),
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
     ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
+    ("content sealed for the lost key pair", HoldsBack, No, "a peer still seals for the old pair, and it does not open", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("dag_chunks_of_manifest", HoldsBack, Partly, "a chunk is missing in the list; the manifest's own bytes say it", None),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
     ("dag_streams_naming", LetsThrough, Partly, "a kept file row that names a chunk is not found, and the chunk is deleted or not offered; the bytes of finished manifests say the stream", None),
@@ -108,7 +109,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
     ("fold_slot_held", LetsThrough, No, "bytes that were held back are served", None),
     ("fold_slot_rows", HoldsBack, No, "bytes that a concluded row allows are not served", None),
-    ("fold_state", HoldsBack, No, "a halt that was judged can be judged again", None),
+    ("fold_state", LetsThrough, No, "a halt that was judged can be judged again, and one whose signer has no seat any more does not halt", None),
     ("get_active_halt", LetsThrough, Partly, "a host does not see the halt; the doors read the held statements, and the node stays halted", None),
     ("get_at_rest_grant", HoldsBack, Partly, "sealed bytes stay shut for who had been given their key", Some("the grant offered again")),
     ("get_at_rest_grant_row", HoldsBack, Partly, "the same, asked with the row of the grant", Some("the grant offered again")),
@@ -141,7 +142,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("removal_acks_among", HoldsBack, No, "the device stays silent though its person has answered", Some("the person answers again")),
     ("remove_dial_hints", LetsThrough, No, "none was held, a person hears, though its text may be left in a damaged record", None),
     ("revocations_for_subject", LetsThrough, Partly, "a host does not see that a key is revoked; the doors read the held statements", Some("the revocation offered again")),
-    ("root_edges_carried", HoldsBack, No, "the node trusts fewer people by its root than it did", None),
+    ("root_edges_carried", HoldsBack, No, "an acceptance from before an upgrade does not attach its head any more: the node trusts less", None),
     ("stream_chunk_at", HoldsBack, Partly, "a chunk of a large file counts as not held", Some("the chunk offered again")),
     ("stream_chunks", HoldsBack, Partly, "a chunk is missing in the list, and a withdrawal leaves it in its file", Some("the chunk offered again")),
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
@@ -492,6 +493,13 @@ impl Absence {
         met.send(Signal::NewKey { what });
     }
 
+    /// The first of these keys was brought back.
+    pub(super) fn old_key_is_back(&self, what: &'static str) {
+        let mut met = self.met();
+        let new = met.new_keys.iter_mut().filter(|k| k.what == what);
+        new.for_each(|k| k.old_is_there = true);
+    }
+
     /// The store mended `what` by itself.
     pub(super) fn mended(&self, what: &'static str) {
         tracing::warn!(what, "ceg: mended");
@@ -517,7 +525,6 @@ impl Absence {
     ///
     /// # Errors
     /// Facts were lost.
-    #[allow(dead_code)] // until the first part calls it
     pub(crate) fn may_delete<E: super::BackendError>(&self, read: &'static str) -> Result<(), E> {
         if !self.0.lost {
             return Ok(());

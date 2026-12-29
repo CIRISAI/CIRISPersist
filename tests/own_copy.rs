@@ -876,10 +876,7 @@ async fn who_gets(sc: &Scene, row: &RowId, mark: &str) -> Vec<&'static str> {
 /// The rows that wait for the person's word, as the store lists them.
 #[cfg(feature = "ceg-under-test")]
 async fn to_ask(node: &ciris_persist::Engine) -> Vec<RowId> {
-    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
-        panic!("the CEG store")
-    };
-    let waiting = b.words_to_ask().await.expect("the list");
+    let waiting = node.words_to_ask().await.expect("the list");
     waiting.into_iter().map(|w| RowId(w.row)).collect()
 }
 
@@ -933,6 +930,10 @@ async fn after_a_loss(
         assert_eq!(scan.count(LATER.as_bytes()).await.1, 0, "the other is cut");
         assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "and this waits");
         assert_eq!(to_ask(node).await, [*row]);
+        // the host is told, and the sweep is among what did not go through
+        let news = node.store_news().unwrap();
+        assert_eq!(news.waiting[0].read, "purge_execution");
+        assert_eq!(news.unfinished[0].work, "withdrawal_sweep");
         assert!(who_gets(sc, row, mark).await.is_empty(), "to nobody");
     }
     let node = &sc.n.engine;
@@ -944,7 +945,7 @@ async fn after_a_loss(
     let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
         panic!("the CEG store")
     };
-    let left = b.erased_bytes_left().await.expect("read");
+    let left = node.erased_bytes_left().await.expect("read");
     assert_eq!(left.len(), usize::from(more));
     assert_eq!(scan.count(mark.as_bytes()).await.1, usize::from(more));
     for file in left {
