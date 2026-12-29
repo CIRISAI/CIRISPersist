@@ -357,7 +357,7 @@ async fn the_whole_log_of_statements_is_lost() {
             key.await.expect("the node goes on");
             if again == 1 {
                 let removed = engine.remove_files_set_aside(Which::Statements).await;
-                assert_eq!(removed.unwrap(), !gone, "{case}");
+                assert!(removed.unwrap(), "{case}: also where no file was left");
             }
         }
         let ceg = CegBackend::open(folder.path()).await.unwrap();

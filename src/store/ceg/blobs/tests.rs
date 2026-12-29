@@ -1914,12 +1914,12 @@ async fn how_long_a_delete_takes_after_a_loss() {
     }
 }
 
-/// What the flush of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
+/// What the note of a store that is left alone writes, by the statements that came since the last one. It prints and checks nothing;
 /// the numbers are in `STEP2.md`. By hand, on Linux.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement"]
-async fn how_much_a_flush_writes() {
+async fn how_much_the_note_writes() {
     let written = || -> u64 {
         let io = std::fs::read_to_string("/proc/self/io").unwrap();
         let line = io.lines().find_map(|l| l.strip_prefix("wchar: "));
@@ -1950,22 +1950,22 @@ async fn how_much_a_flush_writes() {
             held += part;
         }
         for burst in [1, 1, 1, 5, 5, 30, 30, 60] {
-            // the backend's own flush of what came before
+            // the backend's own note of what came before
             tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
             let before = written();
             put(held, burst).await;
             held += burst;
             let (put, start) = (written(), std::time::Instant::now());
-            below(&ceg, |s| s.flush()).await;
+            below(&ceg, |s| s.note_the_end()).await;
             let ms = start.elapsed().as_secs_f64() * 1e3;
             let index = std::fs::metadata(folder.path().join("index"))
                 .unwrap()
                 .len();
             println!(
-                "FLUSH {held} statements, index {} KB: burst of {burst}: put {} KB, flush {} KB in {ms:.1} ms",
+                "NOTE {held} statements, index {} KB: burst of {burst}: put {} KB, note {} bytes in {ms:.1} ms",
                 index / 1024,
                 (put - before) / 1024,
-                (written() - put) / 1024
+                written() - put
             );
         }
     }

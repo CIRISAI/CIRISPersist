@@ -134,7 +134,7 @@ pub struct News {
     /// run before is not counted.
     pub halts_in_force_anew: Vec<HaltInForceAnew>,
     /// **A whole log was lost and is begun anew**, now or at an earlier open: which one, what it means, and which files are set aside.
-    /// It is named until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
+    /// It is named at every open until somebody says that it is judged ([`crate::Engine::remove_files_set_aside`]), also where no file was left.
     pub logs_lost: Vec<LogLost>,
     /// How often the store's index broke since the open, why, and whether it was made again from the log. Where it could not be
     /// (`made_again: Some(false)`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
@@ -157,6 +157,9 @@ pub struct News {
     /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
     /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
     pub statements_lost: bool,
+    /// How many losses without a name that makes, of this device's records and of the statements, since the store was begun. They only grow, and
+    /// the same loss does not count twice: **more than you saw before means that something more was lost since.**
+    pub losses: ceg_store::store::Counts,
     /// **The keys this device made for itself that are missing.** What needs one gives an error until the host has decided
     /// ([`KEY_REMEDY`]); everything else goes on. [`crate::Engine::evidence_of_missing_keys`] has what there is to judge by.
     pub keys_missing: Vec<KeyMissing>,
@@ -416,7 +419,8 @@ impl CegBackend {
         self.open.store.absence().unfinished(work, left, first);
     }
 
-    /// Remove the files of a lost log that the store has set aside, for good. False: there are none.
+    /// The loss of this log is judged: it is named no longer, and the files that the store has set aside go, for good, if there are any. False:
+    /// no such loss is named.
     ///
     /// # Errors
     /// The store's; then some may be left, and the next open names them.

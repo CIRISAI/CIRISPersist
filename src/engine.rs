@@ -1499,8 +1499,9 @@ impl Engine {
         }
     }
 
-    /// **The host has looked at the files of a lost log that were set aside, and they go**, for good. [`Self::store_news`] names them in
-    /// `logs_lost`. They may hold text that no erasure reaches. `false`: there are none, as always on SQLite and Postgres.
+    /// **The host has judged the loss of a whole log**: it is named no longer in `logs_lost` of [`Self::store_news`], and the files that were set
+    /// aside go, for good, if any was left. They may hold text that no erasure reaches. `false`: no such loss is named, as always on SQLite
+    /// and Postgres.
     ///
     /// # Errors
     /// The store's; then some may be left, and the next open names them.

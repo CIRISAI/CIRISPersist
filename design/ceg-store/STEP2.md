@@ -209,9 +209,9 @@ tell, and this store's news says nothing of it.
 
 **A node starts also where a whole log is lost** (`begin_lost_anew` is on). The store sets the files of that log aside in its folder and begins it anew.
 `Signal::LogLost` and `News::logs_lost` say which log, which files, and what it means: with the statements every erasure is forgotten, so an erased
-statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. They stay until the host has looked and
-calls `Engine::remove_files_set_aside(log)`. **Known:** where no file of the log is left, none is set aside, and only the open that begins it anew says
-so (`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
+statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. Every open tells of the loss
+until the host calls `Engine::remove_files_set_aside(log)`, which says that it is judged and removes the files; also where no file of the log was left
+(`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
 
 **The index breaks while the node runs** (`News::index`, `Signal::IndexBroke`): the store makes it again from the log, and other calls wait meanwhile, some 13 seconds
 with 1,000,000 rows (part D's number). If that fails twice, whatever needs the index is an error, "the index is broken", and never "not there"; the rest
@@ -252,6 +252,7 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
 | `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
+| `losses` | how many losses without a name the store has counted, of records and of statements. More than seen before: something more was lost since |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
 | `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
 | `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
@@ -927,31 +928,24 @@ a caller cannot miss it. Many of them are among the 177 that step 5 takes out.
 The part "blobs" at bce0a2c7 (the slot of a blob, the symbols that a host seals) came in as one commit and not as a merge: sentences
 of `BLOBS.md` were taken out before it, on the lead's word.
 
-## A store that is left alone is flushed
+## A store that is left alone notes how far it goes
 
-What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind (part B's bound), and it
-has no clock. So the backend calls `Store::flush` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`), and at every orderly stop. The first
-write after a rest starts a thread, which ends with the flush, so a node at rest has none. While a node writes without a pause no flush comes from here. If
+What a call has confirmed is safe without it. But the store's own word of how far its logs go is up to 32 commits behind, and it has no clock. So the
+backend calls `Store::note_the_end` when nothing was written for 2 seconds (`QUIET` in `quiet.rs`); at an orderly stop it flushes, which does that too. The
+first write after a rest starts a thread, which ends with the note, so a node at rest has none. While a node writes without a pause none comes from here. If
 it fails, `News::unfinished` says so until one goes through.
 
-**What one costs.** 4 syncs, counted with `strace` on a store with one fact. The bytes, by `how_much_a_flush_writes` (`blobs/tests.rs`, by hand):
-
-| statements since the last flush | their own put | the flush, 100 held | the flush, 17,000 held (index 17 MB) |
-|---|---|---|---|
-| 1 | 3 KB | 73 KB | 113 KB |
-| 5 | 18 KB | 85 to 93 KB | 177 to 185 KB |
-| 30 | 112 KB | 101 to 105 KB | 469 to 477 KB |
-| 60 | 224 KB | 121 KB | 781 KB |
-
-1 to 5 ms each on this cloud machine, whose syncs are fast; not measured on a phone. The worst is a node that takes in one statement every two or three
-seconds, for each is a burst of its own: with 17,000 held some 4 GB a day would go to the disk, by calculation. Asked of the store: a call
-that brings up its own word alone, without the index.
+**What one costs:** two syncs, and 96 bytes where one of the two logs was written to, by `how_much_the_note_writes` (`blobs/tests.rs`, by hand): the same
+after a burst of 1, 5, 30 or 60 statements, with 100 held and with 17,000 (an index of 17 MB). 0.3 to 1.3 ms on this cloud machine, whose syncs are fast;
+not measured on a phone. Before the store had this call it was a flush of the index too: 73 KB for one statement with 100 held, 781 KB for 60 with
+17,000 held.
 
 Not on a store that leaves nothing behind, nor on the simulated disk of the power-cut tests, whose operations are counted.
 
 **What can wait is written then too** (`later.rs`). Some changes of facts may be lost in a crash, for they can be made again, and are not worth a
-sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this flush, or at
-the end; or by themselves when 4,096 wait. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
+sync: `store.later(..)`. They wait in memory and go with the next change of facts, whoever makes it, in the same commit; or before this note, or at
+the end; or by themselves when 4,096 wait. **That last one is the only case in which a read waits for a sync**: the one that proves the 4,096th statement since the
+last change of facts writes them all, in 4 commits. No read of the store sees them meanwhile: ask `store.waiting(space)` first and the store after it. For one key the
 last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
 lost.
 

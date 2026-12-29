@@ -72,6 +72,13 @@ impl Noted {
         self.later.of(space)
     }
 
+    /// The store's own, behind what waits: how far its logs go is noted, and the index is left alone.
+    pub(crate) fn note_the_end(&self) -> Result<()> {
+        let written = self.later.write(&self.store);
+        self.store.note_the_end()?;
+        written
+    }
+
     /// The store's own, behind what waits.
     pub(crate) fn flush(&self) -> Result<()> {
         let written = self.later.write(&self.store);
