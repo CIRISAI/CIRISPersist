@@ -16,7 +16,7 @@ use ciris_persist::federation::erasable;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use erase_scene::person;
-use file_scene::file;
+use file_scene::{file, takedown};
 use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 
@@ -191,4 +191,69 @@ async fn sealed_words_whose_key_was_never_kept() {
         1,
         "the withdrawal took those with a key"
     );
+}
+
+/// The row is withdrawn while its bytes come. The end of the door stores them, sees the withdrawal and deletes them; where the
+/// delete fails they stay, no peer is given them, and they go when the host says its keys.
+#[tokio::test]
+async fn a_withdrawal_while_the_bytes_come() {
+    use ciris_persist::ask::blobs::{may_serve, MayServe};
+    let a = person(0xF1, M).await;
+    let bytes = b"THE-FILE ".repeat(2000);
+    let f = file(&a, &bytes, false).await;
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let store = Store::new();
+    let e = store.open(0xF3).await;
+    put(&e, &f.known).await;
+    // else the withdrawal waits for the keys, and the end of the door keeps the bytes
+    let keys = e.set_local_device_keys(Default::default()).await;
+    keys.expect("the keys");
+    let begun = e.begin_blob(&f.id, &sha, bytes.len() as u64).await;
+    let Begun::Receiver(mut r) = begun.expect("asked") else {
+        panic!("not here yet");
+    };
+    let _ = r.write(&bytes).await.expect("taken");
+    let trigger = "CREATE TRIGGER cut BEFORE DELETE ON federation_blobs BEGIN SELECT RAISE(ABORT, 'cut here'); END";
+    sql(&store.path).execute_batch(trigger).expect("a trigger");
+    put(&e, std::slice::from_ref(&f.withdrawn)).await;
+    assert!(r.finish().await.is_err());
+    drop(e);
+    store.mend();
+    let e = store.open(0xF3).await;
+    assert_eq!(store.count("federation_blobs"), 1, "it was stored");
+    let dir = e.federation_directory();
+    let may = may_serve(dir.as_ref(), &a.pen.iss, &f.id, &sha).await;
+    assert_eq!(may.expect("asked"), MayServe::No);
+    let keys = e.set_local_device_keys(Default::default()).await;
+    keys.expect("the keys");
+    assert_eq!(store.count("federation_blobs"), 0);
+}
+
+/// The bytes are taken down while they come: the end of the door stores nothing, and after a start they are refused again.
+#[tokio::test]
+async fn a_takedown_while_the_bytes_come() {
+    let a = person(0xF1, M).await;
+    let bytes = b"THE-FILE ".repeat(2000);
+    let f = takedown(&a, &bytes).await;
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let store = Store::new();
+    let e = store.open(0xF3).await;
+    put(&e, &f.known).await;
+    let begun = e.begin_blob(&f.id, &sha, bytes.len() as u64).await;
+    let Begun::Receiver(mut r) = begun.expect("asked") else {
+        panic!("not here yet");
+    };
+    let _ = r.write(&bytes).await.expect("taken");
+    // the header and the tombstone are written, and the end of the purge is not
+    let trigger = "CREATE TRIGGER cut BEFORE UPDATE ON purge_executions BEGIN SELECT RAISE(ABORT, 'cut here'); END";
+    sql(&store.path).execute_batch(trigger).expect("a trigger");
+    assert!(e.takedown_tombstone(&f.act).await.is_err());
+    assert!(r.finish().await.is_err());
+    drop(e);
+    store.mend();
+    let e = store.open(0xF3).await;
+    assert_eq!(store.count("federation_blobs"), 0);
+    assert!(e.file_bytes(&sha).await.expect("asked").is_none());
+    assert_eq!(take(&e, &f.id, &bytes).await, ("send", false));
+    assert_eq!(store.count("federation_blobs"), 0);
 }

@@ -180,9 +180,9 @@ async fn it_goes_on_with_a_new_key() {
     let (store, b) = after(&l).await;
     let made = b.engine.make_new_content_keys().await.unwrap();
     assert_eq!(made.len(), 2);
-    let (bare, whole, ..) = note(&b, "WORDS AFTER THE LOSS", 3000).await;
+    let (after_it, whole, ..) = note(&b, "WORDS AFTER THE LOSS", 3000).await;
     b.engine.put_edition2_statement(&whole, None).await.unwrap();
-    assert_eq!(reads(&b, &bare, "WORDS AFTER THE LOSS").await, Ok(true));
+    assert_eq!(reads(&b, &after_it, "WORDS AFTER THE LOSS").await, Ok(true));
     let old = reads(&b, &l.note, OLD).await;
     assert!(!matches!(old, Ok(true)), "the old one opened");
     assert_eq!(reads(&b, &l.chat, PUBLIC).await, Ok(true));
@@ -215,8 +215,12 @@ async fn it_goes_on_with_a_new_key() {
     assert!(matches!(kept, KeepSealed::Kept { .. }), "{kept:?}");
     assert_eq!(reads(&b, &bare, "WORDS FROM A PEER").await, Ok(true));
 
-    // the old key comes back: the new one still counts
+    // the old key comes back: the new one still counts, and what the old one sealed opens again
+    assert!(!matches!(reads(&b, &l.note, OLD).await, Ok(true)));
     assert!(!b.engine.bring_back_content_master(&l.key).await.unwrap());
+    assert_eq!(reads(&b, &l.note, OLD).await, Ok(true));
+    assert_eq!(reads(&b, &after_it, "WORDS AFTER THE LOSS").await, Ok(true));
+    assert_eq!(b.engine.wrap_anew_from_old_masters().await.unwrap(), 0);
     assert_eq!(reads(&b, &bare, "WORDS FROM A PEER").await, Ok(true));
     assert!(store.news().new_keys[0].old_is_there, "and both are there");
 }

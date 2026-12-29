@@ -167,7 +167,7 @@ impl Subject for Beside {
         let (all, done, at) = (Mutex::default(), AtomicBool::new(false), AtomicU32::new(0));
         // an error of a thread beside is only right in a store with a fault
         let ends = |e: Error| match (e, s.is_stopped()) {
-            (_, true) | (Error::Io(_) | Error::Full, _) => {}
+            (_, true) | (Error::Io(_) | Error::Full | Error::IndexBroken, _) => {}
             (e, false) => panic!("an error with no reason: {e}"),
         };
         std::thread::scope(|scope| {

@@ -671,6 +671,20 @@ async fn what_is_served_of_damaged_facts() {
     ];
     let met = |k: &'static str| (k, 1 + usize::from(k == "AGENT_VIEWS"));
     assert_eq!(told, once.map(met));
+    // each answer that lacked one is counted by its read, once, though no facts are lost
+    for read in [
+        "agent_record_noted",
+        "agent_records_noted",
+        "agent_record_writers",
+        "agent_records_to_grant",
+        "agent_record_feed",
+        "agent_record_readers",
+        "agent_record_view",
+        "agent_record_origin",
+        "graph get_edges_for_node",
+    ] {
+        assert_eq!(new.absence().given(read), 1, "{read}");
+    }
     let mut anew = edge("tie", ("user/1", "user/2"), here, 1);
     anew.attributes = json!("Wombat");
     new.upsert_edge(anew, false).await.unwrap();

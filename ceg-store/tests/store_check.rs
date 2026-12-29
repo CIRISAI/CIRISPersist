@@ -7,7 +7,7 @@ use ceg_store::{
     index::{Commit, Index, Line, MemoryIndex, Table, Walk},
     log::Change,
     sim::{Rng, SimFiles},
-    store::{Checked, Settings, Store, Text},
+    store::{Broke, Checked, IndexNews, Settings, Store, Text},
     types::{At, Held, Id, Key, Number, Position, Put, Space},
     Error, Result,
 };
@@ -230,9 +230,10 @@ fn it_says_what_is_wrong_and_where() {
     s.put(&[put(5, 5, b"\0\0\0\0")]).unwrap();
 }
 
-/// The index gives an error or its engine panics: nobody takes that for "nothing found", and the store stops.
+/// The index gives an error or its engine panics: nobody takes that for "nothing found". The store goes on, and the next
+/// call that needs the index makes it again.
 #[test]
-fn an_index_that_breaks_off_stops_the_store() {
+fn an_index_that_breaks_off_is_made_again_by_the_next_call() {
     for how in [Does::Fails, Does::FailsLate, Does::Panics] {
         let (s, does, ..) = odd();
         *does.lock().unwrap() = how.clone();
@@ -240,14 +241,20 @@ fn an_index_that_breaks_off_stops_the_store() {
         assert!(!found.found_nothing() && found.answer.differences.is_empty());
         match (&how, &found.answer.broke_off) {
             (Does::Fails | Does::FailsLate, Some(Error::Damaged { at: 9, .. }))
-            | (Does::Panics, Some(Error::Stopped)) => {}
+            | (Does::Panics, Some(Error::IndexBroken)) => {}
             other => panic!("{other:?}"),
         }
-        assert!(s.is_stopped());
-        assert!(matches!(s.put(&[put(5, 5, b"\0\0\0\0")]), Err(Error::Stopped)));
-        assert!(matches!(s.check(), Err(Error::Stopped)));
-        // what was confirmed is still read
+        // a check changes nothing, so it does not make the index again either
+        assert!(matches!(s.check(), Err(Error::IndexBroken)) && s.index_news().is_empty() && !s.is_stopped());
+        *does.lock().unwrap() = Does::Right;
         assert!(matches!(s.statement(&id(101)).unwrap().unwrap().text, Text::Whole(_)));
+        let why = match how {
+            Does::Panics => Broke::Panicked,
+            _ => Broke::Damaged { file: "index".into(), at: 9 },
+        };
+        assert_eq!(s.index_news(), [IndexNews { why, made_again: true, before: 5, facts_lost: false }]);
+        s.put(&[put(5, 5, b"\0\0\0\0")]).unwrap();
+        assert!(s.check().unwrap().found_nothing() && s.feed(0, 9).unwrap().len() == 5);
     }
 }
 
@@ -442,7 +449,7 @@ fn it_writes_nothing_beside_changes_that_are_not_flushed() {
         let found = s.check().unwrap();
         if let Some(e) = &found.answer.broke_off {
             assert!(matches!(e, Error::Damaged { file, .. } if file == "index"), "{e}");
-            assert!(!found.found_nothing() && s.is_stopped());
+            assert!(!found.found_nothing() && !s.is_stopped());
             met += 1;
         }
         assert!(files.disk() == disk, "block {block}: it wrote something");
@@ -455,8 +462,8 @@ fn it_writes_nothing_beside_changes_that_are_not_flushed() {
     assert!(met > 5);
 }
 
-/// The engine panics in the middle, with changes that are not flushed. They are in the log, and the store that stopped then
-/// writes nothing any more, also when it goes.
+/// The engine panics in the middle, with changes that are not flushed. They are in the log, and an index that broke writes
+/// nothing any more, also when the store goes.
 #[test]
 #[cfg(feature = "redb")]
 fn after_a_panic_the_index_writes_nothing_when_it_goes() {
@@ -472,52 +479,10 @@ fn after_a_panic_the_index_writes_nothing_when_it_goes() {
     }
     *does.lock().unwrap() = Does::Panics;
     let disk = files.disk();
-    assert!(matches!(s.check().unwrap().answer.broke_off, Some(Error::Stopped)));
+    assert!(matches!(s.check().unwrap().answer.broke_off, Some(Error::IndexBroken)));
     assert!(files.disk() == disk);
     drop(s);
     assert!(files.disk() == disk, "the end of the store wrote something");
     let (s, _) = store_common::open(&files).unwrap();
     assert!(s.feed(0, 999).unwrap().len() == 200 && s.check().unwrap().found_nothing());
-}
-/// **What a damaged block of the index does to a store that runs, as the docs of `Store::check` say it.** Whoever meets it,
-/// the comparison or an ordinary read, the index answers nothing more and the store stops: redb gives no answer after one
-/// failed read. The log has everything, and opening makes the index again, but only once somebody has met the block there:
-/// after a comparison that can take one open more. Should this fail because a store goes on, the docs can promise more.
-#[test]
-#[cfg(feature = "redb")]
-fn a_damaged_index_stops_a_store_that_runs() {
-    const ROWS: u64 = 300;
-    let files = SimFiles::new();
-    let (s, _) = store_common::open(&files).unwrap();
-    for n in 0..ROWS {
-        s.put(&[put(n, n, b"\0\0\0\0")]).unwrap();
-    }
-    s.close().unwrap();
-    let whole = files.disk();
-    let held = |s: &Store<_, _, ByBytes>| (0..ROWS).filter(|n| s.held(&id(100 + n)).is_ok_and(|h| h.is_some())).count();
-    let mut opens = std::collections::BTreeMap::new();
-    for block in 2..40 {
-        for by_check in [true, false] {
-            let files = SimFiles::from_disk(whole.clone(), false);
-            let (s, opening) = store_common::open(&files).unwrap();
-            assert!(!opening.index_made_again && files.damage("index", block * 4096 + 99, 3));
-            let met = match by_check {
-                true => s.check().unwrap().answer.broke_off.is_some(),
-                false => held(&s) < ROWS as usize,
-            };
-            if !met {
-                continue;
-            }
-            assert!(s.is_stopped() && held(&s) == 0, "block {block}");
-            assert!(matches!(s.put(&[put(999, 999, b"\0\0\0\0")]), Err(Error::Stopped)));
-            drop(s);
-            let needed = (1..9).find(|_| {
-                store_common::open(&files)
-                    .is_ok_and(|(s, _)| held(&s) == ROWS as usize && s.check().unwrap().found_nothing())
-            });
-            *opens.entry((by_check, needed.expect("it never works again"))).or_insert(0) += 1;
-        }
-    }
-    println!("(met by a check, opens until all is there) → blocks: {opens:?}");
-    assert!(opens.keys().any(|k| k.0) && opens.keys().any(|k| !k.0));
 }
