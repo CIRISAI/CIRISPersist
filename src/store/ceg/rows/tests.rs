@@ -1,6 +1,7 @@
 //! The answers of this backend beside SQLite's, on the same statements put in the same order.
 //!
 //! Every read of `rows.rs` is asked of both after each group of changes. What was seen to fail is said at each test.
+use super::super::Failed;
 use super::*;
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::receipts::with_receipts;
@@ -686,6 +687,12 @@ async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
         drop_voices: vec![[42; 32]],
         ..GenesisWrite::default()
     };
+    // their proofs too: a waiting one, for nothing is written in between
+    for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+        let ids = [[42; 32], [43; 32]];
+        d.note_voice_proofs(&ids, "r").await.expect("note");
+        assert_eq!(d.voice_proofs("r").await.expect("proofs").len(), 2);
+    }
     both.sqlite
         .put_edition2_genesis(&write)
         .await
@@ -698,6 +705,9 @@ async fn a_genesis_is_written_and_drops_single_voices_as_sqlite_does() {
         .facts(spaces::RECEIPTS, &[], ALL)
         .unwrap();
     assert_eq!(facts, [[43u8; 32]]);
+    for d in [&both.sqlite as &dyn FederationDirectory, &both.ceg] {
+        assert_eq!(d.voice_proofs("r").await.expect("proofs"), [[43; 32]]);
+    }
     both.same().await;
 }
 
@@ -1708,6 +1718,106 @@ async fn proofs_are_kept_by_their_rules_and_go_with_the_statement() {
     both.erase(row).await;
     let left = both.ceg.voice_proofs("r2").await.expect("proofs");
     assert_eq!(left, both.sqlite.voice_proofs("r2").await.expect("proofs"));
+}
+
+/// A proof goes with its statement, whether it was written already or waits, and does not come back when the statement does.
+/// The same after an open whose index was made again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_that_comes_again_is_not_proven_by_an_old_proof() {
+    let folder = tempfile::tempdir().expect("folder");
+    let rows = [1, 2, 3].map(|n| decoded(&row(1, "chat:general", "S", n, vec![])));
+    let ids = rows.each_ref().map(|r| r.statement_id);
+    let sorted = |ids: &[[u8; 32]]| ids.iter().copied().collect::<BTreeSet<_>>();
+    let proven = async |ceg: &CegBackend, rules: &str| {
+        let all = ceg.voice_proofs(rules).await.expect("proofs");
+        all.into_iter().collect::<BTreeSet<_>>()
+    };
+    let erase = async |ceg: &CegBackend, r: &AdmittedRow| {
+        let row = r.row_id;
+        let gone = ceg.statements("test", move |s| {
+            Ok::<_, Failed<crate::store::Error>>(s.erase(&mut s.lock(), &row)?)
+        });
+        assert_eq!(gone.await.expect("erased"), 1);
+    };
+    let write_all = async |ceg: &CegBackend| {
+        // any commit of facts takes along what waits
+        ceg.removal_ack_put(&RowId([9; 32]), 1)
+            .await
+            .expect("a fact");
+    };
+
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    for r in &rows {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    ceg.note_voice_proofs(&ids, "r1").await.expect("note");
+    assert_eq!(proven(&ceg, "r1").await, sorted(&ids), "while they wait");
+    // the first goes while its proof waits, the second after it was written
+    erase(&ceg, &rows[0]).await;
+    assert_eq!(proven(&ceg, "r1").await, sorted(&ids[1..]));
+    write_all(&ceg).await;
+    assert_eq!(proven(&ceg, "r1").await, sorted(&ids[1..]));
+    erase(&ceg, &rows[1]).await;
+    assert_eq!(proven(&ceg, "r1").await, sorted(&ids[2..]));
+    for r in &rows[..2] {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    assert_eq!(
+        proven(&ceg, "r1").await,
+        sorted(&ids[2..]),
+        "they came again"
+    );
+
+    // under other rules a statement has its proof there alone; one that nobody proves again keeps the old one
+    ceg.note_voice_proofs(&ids[1..], "r1").await.expect("note");
+    write_all(&ceg).await;
+    ceg.note_voice_proofs(&ids[1..2], "r2").await.expect("note");
+    for written in [false, true] {
+        assert_eq!(
+            proven(&ceg, "r1").await,
+            sorted(&ids[2..]),
+            "written: {written}"
+        );
+        assert_eq!(
+            proven(&ceg, "r2").await,
+            sorted(&ids[1..2]),
+            "written: {written}"
+        );
+        write_all(&ceg).await;
+    }
+    drop(ceg);
+    std::fs::remove_file(folder.path().join("index")).expect("the index goes");
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    assert_eq!(proven(&ceg, "r1").await, sorted(&ids[2..]));
+    assert_eq!(proven(&ceg, "r2").await, sorted(&ids[1..2]));
+    // and an erasure finds the proof under whatever rules, though this process has noted none
+    erase(&ceg, &rows[1]).await;
+    erase(&ceg, &rows[2]).await;
+    for rules in ["r1", "r2"] {
+        assert!(proven(&ceg, rules).await.is_empty(), "{rules}");
+    }
+}
+
+/// A proof that was left behind, as by a note beside an erasure, goes when its statement comes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proof_left_behind_goes_when_its_statement_comes() {
+    let ceg = CegBackend::open_in_memory().await.expect("open");
+    let one = decoded(&row(1, "chat:general", "S", 1, vec![]));
+    let (id, of) = (one.statement_id, one.row_id);
+    let proven = async || ceg.voice_proofs("r1").await.expect("proofs");
+    ceg.note_voice_proofs(&[id], "r1").await.expect("note");
+    assert!(proven().await.is_empty(), "it is not held");
+    assert!(ceg.put_edition2_statement(&one).await.expect("put"));
+    ceg.note_voice_proofs(&[id], "r1").await.expect("note");
+    let left = ceg.statements("test", move |s| {
+        // the erasure of the store alone, as after a cut
+        s.store.erase(&of.0)?;
+        Ok::<_, Failed<crate::store::Error>>(())
+    });
+    left.await.expect("left");
+    assert_eq!(proven().await, [id], "it was left behind");
+    assert!(ceg.put_edition2_statement(&one).await.expect("put"));
+    assert!(proven().await.is_empty(), "it came anew");
 }
 
 /// The rule reads what somebody else wrote: it gives nothing for what it cannot read, and never panics.

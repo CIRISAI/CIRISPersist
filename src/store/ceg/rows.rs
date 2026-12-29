@@ -264,18 +264,11 @@ impl CegBackend {
         &self,
         rules: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
-        // the number is a hash of the rules' text
         let rules = number_of(&[rules]);
-        self.store("voice_proofs", move |store| {
-            let (mut proven, mut after) = (BTreeSet::new(), 0);
-            loop {
-                let page = store.proofs(rules, after, 16 * PART)?;
-                let Some(last) = page.last() else {
-                    return Ok(proven.into_iter().collect());
-                };
-                after = last.number;
-                proven.extend(page.iter().filter(|h| !h.erased).map(|h| h.statement));
-            }
+        let absence = self.absence();
+        self.statements("voice_proofs", move |s| {
+            absence.may_lack("voice_proofs");
+            Ok(s.proven_under(rules)?)
         })
         .await
     }
@@ -285,21 +278,11 @@ impl CegBackend {
         statement_ids: &[[u8; 32]],
         rules: &str,
     ) -> Result<(), crate::federation::Error> {
-        let (ids, rules) = (statement_ids.to_vec(), rules.to_owned());
-        self.store("note_voice_proofs", move |store| {
-            // the proof says under which rules, and nothing of the statement
-            let number = number_of(&[&rules]);
-            for part in ids.chunks(PART) {
-                let mut proofs = vec![];
-                for id in part {
-                    if let Some(held) = store.held(id)?.filter(|h| !h.erased) {
-                        proofs.push((held.number, number, rules.as_bytes()));
-                    }
-                }
-                store.set_proofs(&proofs)?;
-            }
-            Ok(())
-        })
+        let (ids, rules) = (statement_ids.to_vec(), number_of(&[rules]));
+        self.statements(
+            "note_voice_proofs",
+            move |s| Ok(s.note_proofs(&ids, rules)?),
+        )
         .await
     }
 

@@ -5,8 +5,8 @@
 mod store_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Which, PIECES},
-    sim::{Disk, Rng, SimFiles},
-    store::{Opening, Settings, Text},
+    sim::{Disk, Fault, Rng, SimFiles},
+    store::{Broke, Opening, Settings, Text},
     types::{Id, Put},
     Error, Result,
 };
@@ -971,4 +971,170 @@ fn after_so_many_losses_none_is_counted() {
             assert_eq!(files.disk().0["facts-lost"].len(), 24 + 8 * counted);
         }
     }
+}
+
+/// A note that says how far a log goes is written anew when it is lost. Lost again, it takes the word of something else with
+/// it, so that is another loss, and the next opens do not count it once more.
+#[test]
+fn a_note_that_is_lost_twice_counts_twice() {
+    let (disk, ..) = filled(settings(), true);
+    for note in ["newest-own", "confirmed"] {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        let counts = || {
+            let (s, opening) = open(&files).unwrap();
+            s.close().unwrap();
+            opening.counts.facts
+        };
+        let mut seen = counts();
+        assert_eq!(seen, 0);
+        for _ in 0..3 {
+            files.damage(note, 0, 3);
+            let len = files.disk().0[note].len();
+            (0..len as u64).step_by(16).for_each(|at| _ = files.damage(note, at + 1, 3));
+            if note == "confirmed" {
+                // one that covers all of the log says it too
+                ceg_store::files::Files::delete(&files, "index").unwrap();
+            }
+            let now = counts();
+            assert!(now > seen, "{note}: {now} after {seen}");
+            assert_eq!((counts(), counts()), (now, now), "{note}");
+            seen = now;
+        }
+    }
+}
+
+/// A log that was lost whole is told of at every open until that is judged, and counts once. The new one lost too is another
+/// loss, whether the first was judged or not.
+#[test]
+fn a_log_that_is_lost_whole_twice_counts_twice() {
+    for judged in [false, true] {
+        let (disk, ..) = filled(settings(), true);
+        let files = SimFiles::from_disk(disk, false);
+        let mut anew = settings();
+        anew.log.begin_lost_anew = true;
+        let mut seen = 0;
+        for salt in 21..24 {
+            for name in segments(&files) {
+                ceg_store::files::Files::delete(&files, &name).unwrap();
+            }
+            anew.log.salt = Some(salt);
+            let mut found = vec![];
+            for index in [true, true, false, false] {
+                if !index {
+                    ceg_store::files::Files::delete(&files, "index").unwrap();
+                }
+                let (s, opening) = open_as(&files, 1, anew).unwrap();
+                assert!(opening.damage.iter().any(|d| d.kind == Harm::BegunAnew), "{opening:?}");
+                s.change(&[change(b"after", Some(&[index as u8]))]).unwrap();
+                s.close().unwrap();
+                found.push(opening.counts.facts);
+            }
+            assert!(found[0] > seen, "{found:?} after {seen}");
+            // the names that went with the index may count more, once
+            assert_eq!(found[0], found[1]);
+            assert_eq!(found[2], found[3]);
+            seen = found[3];
+            if judged {
+                let (s, _) = open_as(&files, 1, anew).unwrap();
+                s.remove_aside(Which::Facts).unwrap();
+                s.close().unwrap();
+                let (_, opening) = open_as(&files, 1, anew).unwrap();
+                assert!(opening.damage.iter().all(|d| d.kind != Harm::BegunAnew) && opening.counts.facts == seen);
+            }
+        }
+    }
+}
+
+/// A commit that cannot write how far the log is confirmed is safe, and the door for losses says so until it is written.
+#[test]
+fn a_word_that_was_missed_is_told() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    s.change(&[change(b"a", Some(b"v"))]).unwrap();
+    assert_eq!(s.losses().unwrap(), Default::default());
+    // the write and the sync of the commit, and then this
+    files.fail_at(files.operations() + 2, Fault::ShortWrite);
+    s.change(&[change(b"b", Some(b"v"))]).unwrap();
+    let found = s.losses().unwrap();
+    assert!(found.words_missed == 1 && !found.facts_lost && found.damage.is_empty(), "{found:?}");
+    s.note_the_end().unwrap();
+    assert_eq!(s.losses().unwrap(), Default::default());
+}
+
+/// The store's own index counts as its own whichever of the files are lost that say which log it is of, all of them too. The
+/// facts begin far behind their first segment, so without the notes nobody finds them quickly.
+#[test]
+fn its_own_index_is_never_another_ones() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    while !segments(&files)[0].ends_with("30") {
+        s.change(&[change(&[9; 5], Some(&[1; 300]))]).unwrap();
+        s.flush().unwrap();
+        s.tidy_facts(false).unwrap();
+    }
+    s.close().unwrap();
+    let disk = files.disk();
+    let all = ["log-0", "own-first", "own-0", "confirmed", "newest-own", "newest-log"];
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    for set in 0..1u32 << all.len() {
+        let gone: Vec<_> = (0..all.len()).filter(|i| set >> i & 1 == 1).map(|i| all[i]).collect();
+        let mut disk = disk.clone();
+        disk.0.retain(|n, _| !gone.iter().any(|g| n.starts_with(g)));
+        let files = SimFiles::from_disk(disk, false);
+        let (_, opening) = open_as(&files, 1, anew).unwrap();
+        assert_eq!(opening.index_broke, None, "{gone:?}");
+        assert!(opening.facts_lost || !gone.contains(&"own-0"), "{gone:?}: {opening:?}");
+    }
+}
+
+/// The files of the facts are there and begin at the 30th; the statements and all that says where the facts begin are gone. That
+/// is no new store: it does not open by itself, and told to go on it has the facts. An index of another store in its folder is
+/// known for that.
+#[test]
+fn whole_facts_and_nothing_that_names_them() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let (s, _) = open(&files).unwrap();
+    while segments_of(&files)[0] < 30 {
+        s.change(&[change(&[9; 5], Some(&[1; 300]))]).unwrap();
+        s.flush().unwrap();
+        s.tidy_facts(false).unwrap();
+    }
+    s.close().unwrap();
+    let whole = files.disk();
+    let other = {
+        let files = SimFiles::new();
+        let mut set = settings();
+        set.log.salt = Some(99);
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        for n in 0..9u8 {
+            s.change(&[change(&[b'o', n], Some(&[n; 300]))]).unwrap();
+        }
+        s.close().unwrap();
+        files.disk().0["index"].clone()
+    };
+    let mut anew = settings();
+    (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    for newest in [true, false] {
+        for index in [None, Some(&other)] {
+            let what = format!("newest-log there {newest}, an index of another store {}", index.is_some());
+            let mut disk = whole.clone();
+            let gone = ["log-", "own-first", "confirmed", "newest-own", "index", "closed", "facts-", "statements-"];
+            disk.0.retain(|n, _| !gone.iter().any(|g| n.starts_with(g)) && (newest || n != "newest-log"));
+            disk.0.extend(index.map(|b| ("index".to_owned(), b.clone())));
+            let files = SimFiles::from_disk(disk, false);
+            assert!(matches!(open(&files).map(drop), Err(Error::Lost { .. })), "{what}");
+            let (s, opening) = open_as(&files, 1, anew).unwrap();
+            assert_eq!(opening.index_broke == Some(Broke::OtherLog), index.is_some(), "{what}: {opening:?}");
+            assert!(opening.statements_lost && !opening.damage.is_empty(), "{what}: {opening:?}");
+            assert_eq!(s.fact(1, &[9; 5]).unwrap().unwrap(), [1; 300], "{what}");
+            assert!((0..9u8).all(|n| s.fact(1, &[b'o', n]).unwrap().is_none()), "{what}: a name of the other store");
+        }
+    }
+}
+
+fn segments_of(files: &SimFiles) -> Vec<u32> {
+    files.disk().0.keys().filter_map(|n| n.strip_prefix("own-0")?.parse().ok()).collect()
 }

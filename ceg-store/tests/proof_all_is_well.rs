@@ -7,9 +7,9 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
-    log::Change,
+    log::{Change, Which},
     sim::{Disk, Rng, SimFiles},
-    store::{Settings, Text},
+    store::{Opening, Settings, Text},
     types::Put,
     Error,
 };
@@ -127,19 +127,23 @@ fn statements_that_are_lost_at_the_end_of_the_log_are_told_of() {
 }
 
 /// What is lost by an open of this disk: statements, facts, and whether it is told of.
-fn lost(whole: &Whole, disk: Disk, small: bool, place: &str) -> (usize, usize, bool, ceg_store::store::Opening) {
+fn lost(whole: &Whole, disk: Disk, small: bool, place: &str) -> (usize, usize, bool, Opening) {
     let files = SimFiles::from_disk(disk, false);
     let (s, opening) = open_as(&files, 1, set(small)).unwrap_or_else(|e| panic!("{place}: {e}"));
-    let gone = whole.statements.iter().filter(|(n, _)| s.statement(&id(*n)).unwrap().is_none()).count();
+    let missing: Vec<_> =
+        whole.statements.iter().map(|(n, _)| id(*n)).filter(|i| s.statement(i).unwrap().is_none()).collect();
+    let gone = missing.len();
     let facts = whole.facts.keys().filter(|k| matches!(s.fact(1, k), Ok(None))).count();
-    let told = (gone == 0 || !opening.damage.is_empty()) && (facts == 0 || opening.facts_lost);
+    // of the statements themselves: that something is damaged somewhere, as in the other log, says nothing of them
+    let named = |o: &Opening| missing.iter().all(|i| o.damage.iter().any(|d| d.statement == Some(*i)));
+    let says = |o: &Opening| (named(o) || o.statements_lost) && (facts == 0 || o.facts_lost);
+    let told = says(&opening);
     // the next open tells the same
     drop(s);
     let again = SimFiles::from_disk(without_index(files.disk()).disk(), false);
     let (_, second) = open_as(&again, 1, set(small)).unwrap_or_else(|e| panic!("{place}, again: {e}"));
     assert!(second.cut == 0, "{place}: the second open cuts off {}", second.cut);
-    // a note that was lost is told once, and what may be missing for it is written down
-    let still = (gone == 0 || !second.damage.is_empty() || second.statements_lost) && (facts == 0 || second.facts_lost);
+    let still = says(&second);
     (gone, facts, told && still, opening)
 }
 
@@ -167,6 +171,7 @@ const WORD: &str = "confirmed";
 #[test]
 fn the_word_of_what_is_confirmed_is_hurt_too() {
     let (mut disks, mut most, mut silent, mut rng) = (0, 0, BTreeMap::<String, u64>::new(), Rng(2));
+    let mut unknown = 0;
     let other = {
         let files = SimFiles::new();
         let mut set = set(true);
@@ -211,21 +216,43 @@ fn the_word_of_what_is_confirmed_is_hurt_too() {
                         most = gone + facts;
                     }
                 }
-                // and nobody is told of a loss where there is none
-                let quiet = opening.damage.is_empty() && !opening.facts_lost && opening.cut == 0;
-                // but where no word of a log is left and no index: its file may have ended later, and nobody knows
+                assert!(many > 0 || gone + facts == 0, "{place}: {opening:?}");
+                // Nobody is told of a loss in a log where there is none. But where no word of that log is left and no index, its
+                // file may have ended later, and nobody knows: that is told, of that log alone, also if nothing is missing.
                 let sound =
                     |b: &[u8], p: usize| b.get(p * 512..p * 512 + 32) == whole.disk.0[WORD].get(p * 512..p * 512 + 32);
                 let known = |of: usize| bytes.as_ref().is_some_and(|b| (of..of + 3).any(|p| sound(b, p)));
-                if known(0) && known(3) {
-                    assert!(many > 0 || quiet && gone + facts == 0, "{place}: {opening:?}");
-                } else {
-                    assert!(!quiet, "{place}: {opening:?}");
+                let logs = [
+                    ("log-0", 0, Which::Statements, opening.statements_lost),
+                    ("own-0", 3, Which::Facts, opening.facts_lost),
+                ];
+                for (this, of, which, is_lost) in logs {
+                    let of_this = |d: &&ceg_store::log::Damage| match (&d.statement, &d.fact) {
+                        (Some(_), _) => which == Which::Statements,
+                        (_, Some(_)) => which == Which::Facts,
+                        _ => d.may_hide() == Some(which),
+                    };
+                    let damage: Vec<_> = opening.damage.iter().filter(of_this).collect();
+                    let is_hurt = many > 0 && this == log;
+                    let word = damage.iter().filter(|d| d.file == WORD).count();
+                    assert_eq!(word, usize::from(!known(of)), "{place}, {this}: {opening:?}");
+                    match (known(of), is_hurt) {
+                        (true, false) => assert!(damage.is_empty() && !is_lost, "{place}, {this}: {opening:?}"),
+                        (false, false) => {
+                            assert!(damage.len() == 1 && is_lost, "{place}, {this}: {opening:?}");
+                            unknown += 1;
+                        }
+                        (false, true) => assert!(is_lost, "{place}, {this}: {opening:?}"),
+                        (true, true) => {}
+                    }
                 }
             }
         }
     }
     println!("{disks} disks; silent: {silent:?}, at most {most} things on one");
+    println!(
+        "  {unknown} times a log with nothing missing says that it may have lost something, for no word of it is left"
+    );
     assert!(disks > 4000 && silent.is_empty());
 }
 
@@ -248,7 +275,7 @@ fn a_power_cut_without_an_index_is_no_alarm() {
                     open(&files).unwrap_or_else(|e| panic!("seed {seed}, after {after}, {variant}: {e}"));
                 disks += 1;
                 cut += u64::from(opening.cut > 0);
-                if !opening.damage.is_empty() || opening.facts_lost {
+                if !opening.damage.is_empty() || opening.facts_lost || opening.statements_lost {
                     let what = format!(
                         "{:?} {}",
                         opening
@@ -265,6 +292,67 @@ fn a_power_cut_without_an_index_is_no_alarm() {
     }
     println!("{disks} disks, {cut} with something torn; alarms: {alarms:?}");
     assert!(cut > 20 && alarms.is_empty());
+}
+
+/// How far that word can be behind. After each commit the power goes and nothing arrives that waited for no sync; there is no
+/// index, and the end of the log is cut off just between two commits. How many commits can go without a word, with the words
+/// as they are, and with the best one hurt or the two best. After `note_the_end` it is none in all three.
+#[test]
+fn the_word_is_never_far_behind() {
+    let mut most = BTreeMap::<(&str, bool, usize), usize>::new();
+    for log in ["log-0", "own-0"] {
+        for noted in [false, true] {
+            let files = SimFiles::new();
+            let (s, _) = open_as(&files, 1, set(true)).unwrap();
+            for n in 0..100u64 {
+                match log {
+                    "log-0" => {
+                        let bytes = statement(&[1], &[2], 1, 1, &n.to_le_bytes());
+                        s.put(&[Put { statement: id(n), row: id(1000 + n), first_held: 1, bytes: &bytes }]).unwrap();
+                    }
+                    _ => {
+                        let key = n.to_be_bytes();
+                        s.change(&[Change { space: 1, key: &key, value: Some(&[1; 8]) }]).unwrap();
+                    }
+                }
+                if noted {
+                    s.note_the_end().unwrap();
+                }
+                let record = files.record();
+                let disk = without_index(record.disk(record.len(), 0, &mut Rng(1))).disk();
+                let name = disk.0.keys().rfind(|n| n.starts_with(log)).unwrap().clone();
+                let ends: Vec<usize> = std::iter::once(1024)
+                    .chain(raw_records(&name, &disk.0[&name]).iter().filter(|r| r.kind == 7).map(|r| r.to))
+                    .collect();
+                assert_eq!(ends.len() as u64, n + 2);
+                // the place in the file that each word of this log says, the best first
+                let first = if log == "log-0" { 0 } else { 3 };
+                let says = |p: usize| u32::from_le_bytes(disk.0[WORD][p * 512 + 16..][..4].try_into().unwrap());
+                let mut places = [first, first + 1, first + 2];
+                places.sort_by_key(|p| std::cmp::Reverse(says(*p)));
+                for hurt in 0..3 {
+                    let is_silent = |many: usize| {
+                        let mut disk = disk.clone();
+                        places[..hurt]
+                            .iter()
+                            .for_each(|p| Arc::make_mut(disk.0.get_mut(WORD).unwrap())[p * 512 + 14] ^= 4);
+                        Arc::make_mut(disk.0.get_mut(&name).unwrap()).truncate(ends[ends.len() - 1 - many]);
+                        let (_, o) = open_as(&SimFiles::from_disk(disk, false), 1, set(true)).unwrap();
+                        !(o.statements_lost || o.facts_lost)
+                    };
+                    let silent = (1..=(n as usize + 1).min(100)).take_while(|many| is_silent(*many)).count();
+                    let m = most.entry((log, noted, hurt)).or_default();
+                    *m = (*m).max(silent);
+                }
+            }
+        }
+    }
+    most.iter().for_each(|((log, noted, hurt), n)| {
+        println!("{log}, note_the_end after each commit: {noted}, the best {hurt} words hurt: at most {n} commits without a word");
+    });
+    for ((_, noted, hurt), n) in most {
+        assert!(if noted { n == 0 } else { n <= [31, 31, 63][hurt] });
+    }
 }
 
 /// **The limit that stays, counted and not asked**: the last words did not arrive before the power went, for they wait for no

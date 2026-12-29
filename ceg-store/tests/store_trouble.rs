@@ -789,13 +789,17 @@ mod no_sync {
         let files = SimFiles::new();
         let b = statement(&[2], &[4], 1, 1, b"text");
         let (s, _) = open_best(&files).unwrap();
-        (0..5).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+        (0..4).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+        s.close().unwrap();
+        let old_word = files.disk().0["confirmed"].clone();
+        let (s, _) = open_best(&files).unwrap();
+        s.put(&[put(4, 4, &b)]).unwrap();
         s.close().unwrap();
         let at = open_best(&copy(&files)).unwrap().0.newest().unwrap().unwrap().at;
         let mut disk = files.disk();
         Arc::make_mut(disk.0.get_mut("log-00000001").unwrap()).truncate(at.offset as usize);
-        // nor is there the log's own word of how far it is confirmed
-        assert!(disk.0.remove("confirmed").is_some());
+        // the log's own word of how far it is confirmed is an older one that came back, and that far it is all there
+        disk.0.insert("confirmed".into(), old_word);
         let files = SimFiles::from_disk(disk, false);
         for close in [false, true, false] {
             let (s, opening) = open_best(&files).unwrap();
