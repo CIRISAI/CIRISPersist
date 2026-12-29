@@ -24,6 +24,11 @@ pub const PLACE_TWICE: &str = "SQLite gives a place in the feed a second time, a
      statement was dropped and while the clock is not ahead of it; the new store does not. The \
      world ends there";
 
+/// The allowed difference after a kill that came at once, by name.
+pub const PROOF_WAITED: &str = "a proof that waited at the kill: the new store keeps a proof it \
+     has just made in memory until its next write, or for two quiet seconds, and a kill loses it; \
+     made again, it can come out otherwise. The world ends there";
+
 /// The places in the feed each side gave to statements, in order.
 ///
 /// A place is the clock (µs), or one past the last one. SQLite takes "the last

@@ -7,6 +7,7 @@ use super::side::Side;
 use super::world::Op;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ciris_persist::ask::seats;
+use ciris_persist::ask::voice_gate::PROOF_RULES;
 use ciris_persist::federation::edition2::contact::DialHints;
 use ciris_persist::federation::edition2::fixture_genesis::FAMILY_KEY_ID;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
@@ -84,7 +85,7 @@ async fn own(side: &Side, o: &Json) -> Ans {
 }
 
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 24] = [
     "dial_hints_for",
     "dial_hints",
     "symbol",
@@ -108,13 +109,16 @@ pub const NAMES: [&str; 23] = [
     "shut_out",
     "routes",
     "routes_to",
+    "voice_proofs",
 ];
 
 /// These never hold anything in a world of this test. A trace's blob would need a
 /// trace; the edges, a store carried over from an older version; the last two
 /// have no door any more that writes what they read. That both sides say "none"
 /// is all that is compared, and a planted difference cannot show.
-pub const ALWAYS_EMPTY: [&str; 4] = [
+pub const ALWAYS_EMPTY: [&str; 5] = [
+    // Not asked in a world.
+    "voice_proofs",
     "trace_id_of_blob",
     "root_edges",
     "settled_proposals",
@@ -175,6 +179,12 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             v
         })),
         "routes" => text(d.list_all_transport_destinations_unfolded().await),
+        // Asked by the test for itself: which statements a side has proven is no
+        // answer a host builds on, and may differ.
+        "voice_proofs" => match d.voice_proofs(PROOF_RULES).await {
+            Ok(v) => Ans::Ids(v.into_iter().map(RowId).collect()),
+            Err(why) => text(why),
+        },
         "routes_to" => text(d.list_transport_destinations_for_unfolded(&q.k[0]).await),
         "canonical_withdrawals" => text(d.list_canonical_withdrawals().await),
         other => panic!("no read is called {other}"),

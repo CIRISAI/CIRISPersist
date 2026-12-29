@@ -122,6 +122,11 @@ does not exist is an error, and every run prints what was left out and how often
 - A power cut. A kill of the process leaves what the system has already taken.
 - The engine's own doors hold their backend themselves, so a planted difference does not touch them.
 
+A kill comes three times of four when the store was left alone for longer than two seconds, and once at once. The new store keeps a
+proof it has just made in memory until its next write or for two quiet seconds. So after a kill at once a proof can be missing
+(`rules::PROOF_WAITED`). It is allowed and counted only for `load_row`, `person_directory` and `room`, only after such a kill, and
+only where side A has a proof that side B has not. The world ends there.
+
 ## After a loss of facts
 
 `no_answer_is_wrong_in_silence_after_a_loss` (feature `ceg`, ignored) is a group of worlds of its own. At a world's end

@@ -51,6 +51,9 @@ struct WorldClock {
     now_ms: AtomicI64,
     /// The latest instant ever set: the monotonic reading never goes back.
     most: AtomicI64,
+    /// What passed while the world stood still ([`quiet`]): for the monotonic
+    /// reading alone.
+    beside: AtomicI64,
 }
 
 impl Clock for WorldClock {
@@ -59,17 +62,19 @@ impl Clock for WorldClock {
             .expect("an instant of the world")
     }
     fn monotonic(&self) -> std::time::Duration {
-        let ms = self.most.load(Ordering::SeqCst);
+        let ms = self.most.load(Ordering::SeqCst) + self.beside.load(Ordering::SeqCst);
         std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0))
     }
 }
 
+static CLOCK: OnceLock<Arc<WorldClock>> = OnceLock::new();
+
 pub fn set_clock(now_ms: i64) {
-    static CLOCK: OnceLock<Arc<WorldClock>> = OnceLock::new();
     let c = CLOCK.get_or_init(|| {
         let c = Arc::new(WorldClock {
             now_ms: AtomicI64::new(0),
             most: AtomicI64::new(0),
+            beside: AtomicI64::new(0),
         });
         let seams = if std::env::var("BESIDE_POOL").is_ok() {
             HostSeams::native()
@@ -487,6 +492,8 @@ pub async fn serve(line: &mut TcpStream) {
                 Ans::Text(side.memory().to_string()).put(Duration::ZERO, &mut out);
             } else if let Some(keys) = keys_in(&v["device_keys"]) {
                 tell_keys(side.engine(), keys).await;
+            } else if v["quiet"].as_bool() == Some(true) {
+                quiet();
             } else if let Some(what) = v["itself"].as_str() {
                 itself(side, what).await.put(Duration::ZERO, &mut out);
             } else if let Some(rows) = v["word_for"].as_array() {
@@ -542,6 +549,18 @@ pub async fn serve(line: &mut TcpStream) {
         all.extend_from_slice(&out);
         send(line, &all).expect("the test listens");
     }
+}
+
+/// Leave the store alone for longer than the new store waits before it writes
+/// what it kept in memory. The thread that writes sleeps in real time and looks
+/// at the monotonic clock, so both have to pass; the hour of the world stands.
+fn quiet() {
+    CLOCK
+        .get()
+        .expect("the clock is set")
+        .beside
+        .fetch_add(3_000, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(2_600));
 }
 
 /// Keys in a message; `None` where it has none.

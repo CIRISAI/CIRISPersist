@@ -139,7 +139,11 @@ impl Totals {
             let n = self.hidden.get(&i.to_string()).copied().unwrap_or(0);
             println!("  not compared as a value, by right, {n} times: {field}. {why}");
         }
-        for name in [rules::AFTER_AN_OPEN, rules::PLACE_TWICE] {
+        for name in [
+            rules::AFTER_AN_OPEN,
+            rules::PLACE_TWICE,
+            rules::PROOF_WAITED,
+        ] {
             let n = self.allowed.get(name).copied().unwrap_or(0);
             println!("  allowed difference, {n} times: {name}");
         }

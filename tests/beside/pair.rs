@@ -1,7 +1,7 @@
 //! The two sides from the test's end: a process for each, and a line to it.
 
 use super::reads::{Ans, Read};
-use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE};
+use super::rules::{compare, Places, Verdict, ENDED, PLACE_TWICE, PROOF_WAITED};
 use super::run::{Setup, Stats};
 use super::side::{in_memory, receive, send};
 use super::world::{Op, Step};
@@ -182,6 +182,8 @@ pub struct Pair {
     places: Places,
     /// The allowed difference after which nothing more is compared.
     pub ended: bool,
+    /// A kill came at once.
+    at_once: bool,
 }
 
 impl Pair {
@@ -194,6 +196,7 @@ impl Pair {
             tell_keys: (!s.leave.has("step", "WithdrawalSweep")).then(|| s.keys.clone()),
             places: Places::default(),
             ended: false,
+            at_once: false,
         };
         for h in [&mut p.a, &mut p.b] {
             h.open(now_ms, s.genesis(), p.tell_keys.as_ref(), &Json::Null);
@@ -221,10 +224,43 @@ impl Pair {
         a.into_iter().zip(b).collect()
     }
 
+    /// Leave both stores alone for a while.
+    fn quiet(&mut self) {
+        let m = json!({ "quiet": true, "now_ms": self.now_ms });
+        self.a.tell(&m);
+        self.b.tell(&m);
+        self.a.hear(0);
+        self.b.hear(0);
+    }
+
+    /// Is this difference [`PROOF_WAITED`]? Only after a kill that came at once,
+    /// for one of the readings that rest on such a proof, and only where side A
+    /// has the proof of a statement that side B has not.
+    fn proof_waited(&mut self, name: &str, stats: &mut Stats) -> bool {
+        let rests = ["load_row", "person_directory", "room"].contains(&name);
+        if !self.at_once || !rests {
+            return false;
+        }
+        let q = super::reads::read("voice_proofs", &[], &[], &[]);
+        let m = json!({ "ask": [q.to_json()], "now_ms": self.now_ms });
+        let ((_, a), (_, b)) = self.both(&m, 1, stats).pop().expect("one answer");
+        let (Ans::Ids(a), Ans::Ids(b)) = (a, b) else {
+            return false;
+        };
+        a.iter().any(|p| !b.contains(p))
+    }
+
     /// Give the step to both.
     pub fn act(&mut self, s: &Step, stats: &mut Stats) -> (Ans, Ans, bool) {
         self.now_ms = s.now_ms;
         if s.op == Op::Kill {
+            // Three of four kills come when the store was left alone for a while;
+            // one comes at once: see `PROOF_WAITED`.
+            if s.n.is_multiple_of(4) {
+                self.at_once = true;
+            } else {
+                self.quiet();
+            }
             for h in [&mut self.a, &mut self.b] {
                 if in_memory(&h.url) {
                     continue;
@@ -268,6 +304,7 @@ impl Pair {
     /// again. An error if B does not open.
     #[cfg(feature = "ceg")]
     pub fn kill_and(&mut self, spoil: impl FnOnce(&str)) -> Result<(), String> {
+        self.quiet();
         let mut spoil = Some(spoil);
         for (is_b, h) in [(false, &mut self.a), (true, &mut self.b)] {
             h.tell(&json!({ "memory_please": true, "now_ms": self.now_ms }));
@@ -374,7 +411,14 @@ impl Pair {
                         *stats.by_kind.entry(kind).or_default() += 1;
                     }
                     Verdict::Allowed(name) => *stats.allowed.entry(name).or_default() += 1,
-                    Verdict::Differ => return Some((k * 500 + i, a, b)),
+                    Verdict::Differ => {
+                        if self.proof_waited(part[i].name, stats) {
+                            *stats.allowed.entry(PROOF_WAITED).or_default() += 1;
+                            self.ended = true;
+                            return None;
+                        }
+                        return Some((k * 500 + i, a, b));
+                    }
                 }
             }
         }
