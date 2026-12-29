@@ -145,7 +145,7 @@ pub struct Seen {
     files: Once<(RowId, RowId)>,
     streams: Once<String>,
     /// Who signed a receipt of custody.
-    custodians: Once<String>,
+    custodians: Once<(RowId, String)>,
     /// Key grants: the row, to whom, and `(room, minter, epoch)`.
     grants: Once<(RowId, String, Option<Mint>)>,
     /// MLS rows: `(room, family, row)`.
@@ -250,7 +250,9 @@ impl Seen {
         }
         self.statements.add(a.statement_id);
         if a.family.starts_with("custody") {
-            self.custodians.add(a.iss.clone());
+            if let Some(sha) = t.address.as_deref().and_then(rows_of_sha) {
+                self.custodians.add((sha, a.iss.clone()));
+            }
         }
         for d in digests(&a.payload) {
             self.digests.add(RowId(d));
@@ -703,8 +705,9 @@ impl Seen {
         // Half of the time as somebody who said that they hold a file: without
         // such a receipt nothing is offered.
         let holder = self.custodians.some(rng).filter(|_| rng.chance(50));
+        let sha = holder.map_or(sha, |h| h.0);
         let with = |mut q: Read| {
-            q.k.extend(holder.cloned());
+            q.k.extend(holder.map(|h| h.1.clone()));
             q
         };
         Some(match rng.below(7) {
@@ -943,7 +946,7 @@ impl Seen {
     }
 
     #[cfg(feature = "ceg")]
-    pub fn custodians(&self) -> impl Iterator<Item = &String> {
+    pub fn custodians(&self) -> impl Iterator<Item = &(RowId, String)> {
         self.custodians.all.iter()
     }
 

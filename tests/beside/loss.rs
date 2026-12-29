@@ -483,14 +483,18 @@ pub struct Kept {
 }
 
 /// The questions of the three gates about one address, for every key.
-fn at_the_gates(seen: &Seen, sha: RowId, rows: &[RowId]) -> Vec<Read> {
+fn at_the_gates(pair: &mut Pair, seen: &Seen, sha: RowId, rows: &[RowId]) -> Vec<Read> {
     let mut all = Vec::new();
+    // Of the streams those that name the address on either side.
+    let (a, b, _) = pair.ask_with_news(&read("streams_naming", &[sha], &[], &[]));
+    let names = |x: &Ans, s: &str| matches!(x, Ans::Text(t) if t.contains(s));
+    let streams = seen.streams().filter(|s| names(&a, s) || names(&b, s));
+    let streams: Vec<&String> = streams.collect();
     for key in seen.keys() {
-        // Whoever signed a receipt may offer; the last twelve of them.
-        let by: Vec<&String> = seen.custodians().collect();
-        for me in by.iter().rev().take(12) {
+        // Whoever signed a receipt for it may offer.
+        for (_, me) in seen.custodians().filter(|c| c.0 == sha) {
             all.push(read("may_offer_blob", &[sha], &[key, me], &[]));
-            for s in seen.streams() {
+            for s in &streams {
                 all.push(read("may_offer_file_blob", &[sha], &[key, s, me], &[]));
             }
         }
@@ -518,22 +522,20 @@ fn ask_for_kept_bytes(pair: &mut Pair, seen: &Seen) -> Kept {
         }
     }
     // The control: do these gates ever say yes in this world?
-    if !kept.is_empty() {
-        for (sha, rows) in both.into_iter().take(6) {
-            for q in at_the_gates(seen, sha, &rows) {
-                let (a, _, _) = pair.ask_with_news(&q);
-                k.control.0 += 1;
-                k.control.1 += u64::from(offers(&a));
-                if let Ans::Text(said) = &a {
-                    let short: String = said.chars().take(60).collect();
-                    *k.control_said.entry((q.name, short)).or_default() += 1;
-                }
+    for (sha, rows) in both.into_iter().take(12) {
+        for q in at_the_gates(pair, seen, sha, &rows) {
+            let (a, _, _) = pair.ask_with_news(&q);
+            k.control.0 += 1;
+            k.control.1 += u64::from(offers(&a));
+            if let Ans::Text(said) = &a {
+                let short: String = said.chars().take(60).collect();
+                *k.control_said.entry((q.name, short)).or_default() += 1;
             }
         }
     }
     for (sha, rows) in kept {
         k.addresses.push(sha.hex());
-        for q in at_the_gates(seen, sha, &rows) {
+        for q in at_the_gates(pair, seen, sha, &rows) {
             let (a, b, _) = pair.ask_with_news(&q);
             k.asked += 1;
             let Ans::Text(said) = &b else { continue };
