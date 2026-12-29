@@ -22,6 +22,7 @@
 //! | `rest.rs` | everything else |
 //! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
+//! | `copy.rs` | the store while an older one is being moved into it (step 4) |
 //! | `lost.rs` | what is lost or damaged, and how a host hears of it |
 //! | `noted.rs` | the store, where a damaged fact that is met is counted |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
@@ -39,6 +40,7 @@
 //!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
+pub(crate) mod copy;
 mod files;
 mod footprint;
 #[cfg(feature = "ceg-under-test")]
@@ -220,7 +222,9 @@ impl OpenStore {
             ..Default::default()
         };
         let index = || settings.open_index(for_index);
-        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
+        let files = Arc::new(files);
+        let (store, found) = CegStore::open(files.clone(), index, CegRule, settings, folder)?;
+        copy::refuse_a_copy(&store, &files)?;
         // before anybody has the store, and this before the others
         // a new key is the first thing a host hears of
         sealed::at_open(&store, store.absence())?;

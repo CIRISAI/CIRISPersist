@@ -4,7 +4,7 @@ The design, with the lead's decisions of 2026-12-29 in it (section 8). It moves 
 
 **How to read a claim.** "Ran" means that a script or test in `measure/` showed it. "Read" means read in the code and not run. A claim without a
 mark is read. Line numbers are of 6e032ead (`ceg-store/s2-on-639`, on `v63.9.0-kernel16` at 82beaad3). The store crate is that of `ceg-store/step1`
-at 03ab3d0d. 63.9.0 has no tag yet, so every list here has to be made again on the tag; `measure/tables.py` fails if a migration brings a new table.
+at 03ab3d0d. `v63.9.0` is 240124d0. Its tree is that of 82beaad3, and `measure/tables.py` ran against the tag's migrations: 152 tables, every one in the list.
 
 ## In short
 
@@ -125,8 +125,8 @@ is not found by its name. One such place is known: the two ledgers, `cirisnode_c
 
 ## 2. The order
 
-The host calls one door, for example `move_store(old address, new folder, how to tell)`, at each start and before it opens an engine. It answers which address to open. After the move the call is one short look.
-The new folder lies beside the old file, for example `<old file>.ceg`.
+The host calls one door, `store::moving::over::move_store`, at each start and before it opens an engine. It answers which store to open. After the move the call is one short look.
+The new folder is always `<old file>.ceg`, so that whoever opens the old file finds a copy beside it.
 
 **A rehearsal** is the same call with "do not mark": steps 0 to 6, then the copy is wiped. The answer says what a real move would have done: the counts, what would stop it, the room, the times, and each difference as a hash and a length. A node can be tried with it without risk.
 
@@ -136,13 +136,16 @@ The new folder lies beside the old file, for example `<old file>.ceg`.
 | 1 | open the old file with 63.9.0's own code, which brings it to V320, and close it | the old file, as every start does |
 | 2 | take the old file for this process alone (`locking_mode = EXCLUSIVE`, then a write transaction that writes nothing), and keep it to the end | nothing |
 | 3 | count all 152 tables, check the old file, measure the room (section 5). Any "no" ends here | nothing |
-| 4 | make the new folder and take its lock; the note "a copy, not in use": the first commit in it | the new folder |
+| 4 | make the new folder and take its lock; the file `copy` in it, before anything else: "a copy, not in use" | the new folder |
 | 5 | the content master; statements in batches of 256; pieces, each batch with its facts; the other facts by 1,000 | the new folder |
 | 6 | close the new store and open it again; compare (section 3) | nothing |
 | 7 | **the mark** in the old file: one commit with `synchronous = FULL`, then a checkpoint. **This is the moment of the change** | the old file |
-| 8 | the note "in use" into the new store | the new folder |
+| 8 | the note "in use" into the new store, then the file `copy` goes | the new folder |
 | 9 | empty the old file (section 4) | the old file |
-| 10 | the note "the old file is empty" | the new folder |
+| 10 | a line 9001 behind the mark: "emptied" | the old file |
+
+**Why "a copy" is a file and not a record of the store.** A copy that was wiped in part, or is damaged, does not open as a store any more, and has to say all the same what it is. The wipe takes this file last. After the change the note "in use" counts for more than the file, since a deleted file can be back after a power cut.
+A folder without the file and with something in it is a store of its own: the move never wipes it.
 
 **The mark** is a line in `refinery_schema_history` with a version that no release has, for example 9000, `moved_to_the_ceg_store`. 63.9.0 stops at it: "migration V9000__moved_to_the_ceg_store is missing from the filesystem", and its tables are as before (ran; the rule is `plan`, `src/store/migration_runner.rs:273`).
 So no earlier Persist takes the emptied file for a new node and makes itself a new content key. It has to be in the old file and not in the new store: were the new store the one to say it, an older release started after the change would go on with the old file, and there would be two truths.
@@ -171,6 +174,8 @@ So no earlier Persist takes the emptied file for a new node and makes itself a n
 **Postgres:** this moves an SQLite store only. An agent on Postgres goes to SQLite first (#1390).
 
 The backend's own open refuses a folder with the note "a copy", so a host that opens the new address too early gets an error and not half a store.
+
+**The settings of the copy** are its own: `flush_every` 4, which is 1,024 rows, and 8 MB of cache. `flush_every` counts puts and not rows, so its default would leave up to 16,128 rows for an open after a kill (part C). The node opens the store with its own settings.
 
 **Going on after a stop.** How far the copy is stands in the copy itself, and no counter can disagree with it: a statement is there if its id is held with the same first-held time, a piece if it is held, a fact if its value is the same. The next call walks the old store in the same order and writes what is missing. Statements
 that are there must be a beginning of the list. If not, or if the copy has anything that the old store has not, the copy is wiped and the move begins anew.
@@ -224,6 +229,8 @@ wrongly where only a chain of two such names tells. A switch asks all rows, for 
 
 **Layer 3: the readings above the store.** Those of `src/ask`, `src/present` and the engine (`room`, `may_receive`, `person_keys` and the rest) get everything from the reads of layer 2, the clock and the caller. If layer 2 is equal they must be. They are asked as a second look, with one fixed time: each that takes one argument for
 every argument, `may_receive` for each row with its author, its recipient and the members of its room. All pairs would be the rows times the people. How long this takes is not measured. It is in the product and on. It is measured at both sizes before anybody proposes a switch. A switch would be the host's, and the answer then says what was not compared.
+
+**A limit of layers 2 and 3:** they ask two backends of the same commit. A mistake in code that both share gives the same wrong answer on both sides and is not seen.
 
 **What counts as the same:** the whole answer with its order, an error with its text. Two exceptions, each with its own test:
 
@@ -294,7 +301,7 @@ If the emptying fails for good (a bad disk), the node serves from the new store,
 ## 5. The three shapes
 
 **A phone** (17,000 rows, no folder for temporary files, a read-only root). Everything lies in the old file's folder: the file, its write-ahead file, the new folder. The move's connection sets `temp_store = MEMORY`, sorts ids only, and builds no index. The new store makes no temporary file. In memory are the ids and times, about 100 bytes for
-each statement, a batch, and 1 MB of cache for the index. An app can be killed at any moment, so a batch is short (256 rows took 18 to 28 ms here).
+each statement, a batch, and the cache of the index: 8 MB for the copy, since a small one makes the index write many times as much to the flash, and 1 MB for the node after it (part C's measurement). An app can be killed at any moment, so a batch is short (256 rows took 18 to 28 ms here).
 
 **100,000 rows.** As above, 100 s here with the emptying. The call tells the host how far it is after each batch, by the step, the count and the whole.
 

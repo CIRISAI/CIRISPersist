@@ -8,7 +8,6 @@
 //! - **It says names of tables and numbers, never what is in a row.**
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -98,6 +97,8 @@ pub enum Stop {
     InUse(Group),
     /// There are rows, and the host has not said whether it uses the group.
     NotSaid(Group, u64),
+    /// The code that moves this table is not written yet.
+    NotBuilt(&'static str, u64),
     /// Too little room.
     NoRoom,
     /// The system does not say how much is free.
@@ -152,7 +153,7 @@ fn beside(path: &Path, end: &str) -> PathBuf {
 }
 
 /// Is something in the write-ahead file, which a read of the database alone would not see?
-fn has_wal(path: &Path) -> std::io::Result<bool> {
+pub(super) fn has_wal(path: &Path) -> std::io::Result<bool> {
     match std::fs::metadata(beside(path, "-wal")) {
         Ok(m) => Ok(m.len() > 0),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -183,13 +184,19 @@ fn open(path: &Path, untouched: bool) -> Result<Connection, Error> {
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let c = Connection::open_with_flags(name, flags)?;
-    c.busy_timeout(Duration::from_secs(5))?;
-    c.execute_batch("PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;")?;
+    // by PRAGMA: the function for it does not link with the SQLite of Apple's systems (`sqlite_erasure_floor.rs`)
+    c.execute_batch(
+        "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
+    )?;
     Ok(c)
 }
 
 fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
-    let c = open(path, untouched)?;
+    count(&open(path, untouched)?, path, uses)
+}
+
+/// The same on a connection that is there.
+pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Error> {
     let number = |sql: &str| -> rusqlite::Result<u64> {
         let n: Option<i64> = c.query_row(sql, [], |r| r.get(0))?;
         Ok(n.unwrap_or(0).unsigned_abs())
@@ -214,7 +221,8 @@ fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
 
     let (mut tables, mut missing, mut stops) = (vec![], vec![], vec![]);
     match version {
-        MARK => stops.push(Stop::Moved),
+        // with the mark, or a line behind it
+        MARK.. => stops.push(Stop::Moved),
         FROM => {}
         other => stops.push(Stop::Version(other)),
     }
@@ -288,7 +296,7 @@ fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
     let free = folder.parent().and_then(free_in);
     match free {
         // what is moved already needs no room
-        _ if version == MARK => {}
+        _ if version >= MARK => {}
         None => stops.push(Stop::RoomUnknown),
         Some(free) if free < need => stops.push(Stop::NoRoom),
         Some(_) => {}
@@ -346,6 +354,9 @@ impl fmt::Display for Stop {
                 "{}: {n} rows. The host has to say whether it still uses them",
                 g.name()
             ),
+            Self::NotBuilt(t, n) => {
+                write!(f, "{t}: {n} rows, and the code that moves them is not written yet")
+            }
             Self::NoRoom => write!(f, "too little room"),
             Self::RoomUnknown => write!(f, "the system does not say how much room is free"),
         }

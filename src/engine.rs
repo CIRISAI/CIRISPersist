@@ -10388,6 +10388,18 @@ async fn build_backend(
                     .strip_prefix("sqlite:///")
                     .or_else(|| dsn.strip_prefix("sqlite://"))
                     .unwrap_or(dsn);
+                // CIRISPersist#1389, step 4 — a copy that a move left unfinished goes before the
+                // store is used again: what is erased from now on must not stay in it.
+                #[cfg(feature = "ceg")]
+                {
+                    let path = std::path::PathBuf::from(path);
+                    crate::host::rt::dispatch_blocking(move || {
+                        crate::store::moving::over::before_it_is_used(&path)
+                    })
+                    .await
+                    .map_err(|e| StoreError::Backend(format!("a move of this store: {e}")))
+                    .map_err(EngineError::Store)?;
+                }
                 SqliteBackend::open_on_host(path, host)
                     .await
                     .map_err(EngineError::Store)?

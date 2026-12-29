@@ -1,0 +1,556 @@
+//! Moving an SQLite store over (CIRISPersist#1389, step 4): which store is in use, the copy, the mark, the emptying, and a kill at every step.
+#![cfg(all(feature = "ceg-under-test", feature = "host"))]
+
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::federation::edition2::index_reads::RowSelector;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts::with_receipts;
+use ciris_persist::federation::edition2::store::put_row_sqlite;
+use ciris_persist::federation::FederationDirectory;
+use ciris_persist::store::moving::look::{look, Stop, Uses};
+use ciris_persist::store::moving::over::{
+    before_it_is_used, folder_of, move_store, At, How, Outcome, Refused,
+};
+use ciris_persist::store::{ceg::CegBackend, sqlite::SqliteBackend, Backend};
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::{row_ref, sign_row_statement};
+use rusqlite::Connection;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Is in the bytes of each statement.
+const WORD: &[u8] = b"SOMEBODYS-WORDS";
+/// Three batches, the last one not full.
+const ROWS: u64 = 600;
+
+fn t(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn receipt(n: u8) -> Vec<u8> {
+    let proofs = Value::Array(vec![Value::Bytes(vec![n])]);
+    let vdp = Value::Map(vec![(Value::int(-1), proofs)]);
+    cde::encode(&Value::Tag(
+        18,
+        Box::new(Value::Array(vec![
+            Value::Bytes(vec![0xa0]),
+            Value::Map(vec![(Value::int(396), vdp)]),
+            Value::Null,
+            Value::Bytes(vec![n; 64]),
+        ])),
+    ))
+}
+
+/// Statement `n` by one of three keys, which names the one before it.
+fn statement(n: u64, before: Option<RowId>) -> Vec<u8> {
+    let k = (n % 3) as u8;
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[k + 1; 32], &[k + 9; 32]);
+    let mut p = vec![
+        (t("asserted_at"), Value::Uint(1_000 + n)),
+        (t("author"), t("me")),
+        (t("words"), Value::Bytes(WORD.repeat(8))),
+    ];
+    if let Some(before) = before {
+        p.push((
+            t("refs"),
+            Value::Map(vec![(t("target"), row_ref(&before.0))]),
+        ));
+    }
+    let family = ["chat:a", "chat:b"][n as usize % 2];
+    let sub = format!("sub-{}", n % 7);
+    sign_row_statement(&key, "me", &sub, "scores", family, &Value::Map(p), vec![]).expect("sign")
+}
+
+async fn empty_store(home: &Path) -> PathBuf {
+    let path = home.join("old.db");
+    let b = SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("open");
+    b.run_migrations().await.expect("migrate");
+    path
+}
+
+/// A store of [`ROWS`] statements, some with receipts that came later, and one dropped.
+async fn old_store(home: &Path) -> PathBuf {
+    let path = empty_store(home).await;
+    let mut ids: Vec<RowId> = vec![];
+    {
+        let mut c = Connection::open(&path).expect("open");
+        let tx = c.transaction().expect("begin");
+        for n in 0..ROWS {
+            let row = decode_statement(&statement(n, ids.last().copied())).expect("decode");
+            assert!(put_row_sqlite(&tx, &row).expect("put"));
+            ids.push(row.row_id);
+        }
+        for table in ["ceg_statements", "ceg_row_names"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE row_id = ?1"),
+                [&ids[77].0[..]],
+            )
+            .expect("drop");
+        }
+        tx.commit().expect("commit");
+    }
+    let b = SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("open");
+    for n in [3usize, 300, 599] {
+        let held = b.edition2_voices(&ids[n]).await.expect("voices").remove(0);
+        let more = with_receipts(&held, &[receipt(n as u8)]).expect("receipts");
+        let row = decode_statement(&more).expect("decode");
+        assert!(!b.put_edition2_statement(&row).await.expect("merge"));
+    }
+    path
+}
+
+/// What a store answers: the feed with its cursors, and each row by several ways.
+async fn answers(d: &dyn FederationDirectory) -> Vec<String> {
+    let mut out = vec![];
+    let mut after = None;
+    loop {
+        let page = d
+            .edition2_statements_since(after.as_ref(), 97)
+            .await
+            .expect("feed");
+        let Some(last) = page.last() else { break };
+        after = Some(last.cursor);
+        for s in &page {
+            let row = decode_statement(&s.bytes).expect("decode").row_id;
+            out.push(format!(
+                "{:?} {} {:?} {:?}",
+                s.cursor,
+                hex::encode(&s.bytes),
+                d.edition2_first_held_each(&row).await.expect("held"),
+                d.edition2_rows_naming(&row, "target").await.expect("names"),
+            ));
+        }
+    }
+    for n in 0..7 {
+        let sub = RowSelector::Sub(format!("sub-{n}"));
+        out.push(format!(
+            "{:?}",
+            d.edition2_rows_where(&sub).await.expect("where")
+        ));
+    }
+    out.push(format!(
+        "{:?}",
+        d.edition2_rows_of_family("chat:a").await.expect("family")
+    ));
+    out
+}
+
+async fn of_old(path: &Path) -> Vec<String> {
+    let b = SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("the old store opens");
+    b.run_migrations().await.expect("migrations");
+    answers(&b).await
+}
+
+async fn of_new(path: &Path) -> Vec<String> {
+    answers(
+        &CegBackend::open(folder_of(path))
+            .await
+            .expect("the new store opens"),
+    )
+    .await
+}
+
+fn go(_: At) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+fn moves(path: &Path) -> Result<Outcome, Refused> {
+    move_store(path, &How::default(), &mut go)
+}
+
+fn moved(path: &Path) -> Outcome {
+    Outcome::New {
+        folder: folder_of(path),
+        old_still_holds: None,
+    }
+}
+
+fn is_in(folder: &Path, word: &[u8]) -> bool {
+    std::fs::read_dir(folder).expect("list").any(|e| {
+        let p = e.expect("entry").path();
+        if p.is_dir() {
+            is_in(&p, word)
+        } else {
+            let bytes = std::fs::read(p).expect("read");
+            bytes.windows(word.len()).any(|w| w == word)
+        }
+    })
+}
+
+/// No text is in the old file or beside it.
+fn is_emptied(path: &Path) {
+    for end in ["", "-wal", "-shm"] {
+        let file = PathBuf::from(format!("{}{end}", path.display()));
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !bytes.windows(WORD.len()).any(|w| w == WORD),
+            "a text is in {file:?}"
+        );
+    }
+    assert!(std::fs::metadata(path).expect("it is there").len() < 3_000_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    assert!(before.len() > ROWS as usize);
+    assert!(is_in(home.path(), WORD));
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+    is_emptied(&path);
+    // it is said again, and changes nothing
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+    // the release that it follows does not take the old file for a new node
+    let old = SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("open");
+    let said = old.run_migrations().await.expect_err("refused").to_string();
+    assert!(said.contains("moved_to_the_ceg_store"), "{said}");
+    drop(old);
+    // and without the old file the new store is in use
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rehearsal_leaves_everything_as_it_was() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    let how = How {
+        rehearse: true,
+        ..How::default()
+    };
+    match move_store(&path, &how, &mut go).expect("rehearsed") {
+        Outcome::Rehearsed { statements, look } => {
+            assert_eq!(statements, ROWS - 1);
+            assert_eq!(look.stops, []);
+        }
+        other => panic!("{other:?}"),
+    }
+    let left: Vec<_> = std::fs::read_dir(folder_of(&path))
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+    assert_eq!(of_old(&path).await, before);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+}
+
+/// Each line of the table "which store is in use" (MOVE.md, section 2).
+#[tokio::test(flavor = "multi_thread")]
+async fn which_store_is_in_use() {
+    // nothing there, a new node
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = home.path().join("old.db");
+    assert_eq!(moves(&path).expect("fresh"), Outcome::Fresh);
+    before_it_is_used(&path).expect("nothing in the way");
+
+    // the old one with a copy: the copy is no store to open, and goes when the old one is used
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    let folder = folder_of(&path);
+    let mut first = |at| match at {
+        At::Statements(256, _) => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    };
+    let stopped = move_store(&path, &How::default(), &mut first);
+    assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+    assert!(is_in(&folder, WORD));
+    let e = CegBackend::open(&folder)
+        .await
+        .err()
+        .expect("a copy is refused");
+    assert!(e.to_string().contains("not moved to its end"), "{e}");
+    before_it_is_used(&path).expect("wiped");
+    assert!(!is_in(&folder, WORD));
+    assert_eq!(of_old(&path).await, before);
+
+    // the old file is gone and there is only a copy
+    let _ = move_store(&path, &How::default(), &mut first);
+    let away = home.path().join("away.db");
+    std::fs::rename(&path, &away).expect("away");
+    assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
+    std::fs::rename(&away, &path).expect("back");
+
+    // moved, and then an old file is put back
+    std::fs::copy(&path, &away).expect("a copy of the old file");
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    let emptied = home.path().join("emptied.db");
+    std::fs::rename(&path, &emptied).expect("away");
+    std::fs::copy(&away, &path).expect("put back");
+    assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
+    // the same where a power cut brought back the mark of the copy
+    std::fs::write(folder.join("copy"), b"").expect("mark");
+    assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
+    assert!(matches!(before_it_is_used(&path), Err(Refused::Unclear(_))));
+    assert_eq!(of_new(&path).await, before, "nothing of it was wiped");
+
+    // the mark, and no new store
+    std::fs::rename(&emptied, &path).expect("back");
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert!(!folder.join("copy").exists());
+    std::fs::rename(&folder, home.path().join("gone")).expect("away");
+    assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_move_goes_on_and_a_copy_of_another_state_does_not() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    let mut seen = vec![];
+    let mut stop_at = |n: u64| {
+        let r = move_store(&path, &How::default(), &mut |at| {
+            if let At::Statements(have, _) = at {
+                seen.push(have);
+                if have >= n {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        assert!(matches!(r, Err(Refused::Stopped)), "{r:?}");
+    };
+    stop_at(1);
+    stop_at(300);
+    assert_eq!(seen, [256, 512], "it went on where it was");
+
+    // a program that knows nothing of a move used the old store and dropped a row that the copy has
+    let c = Connection::open(&path).expect("open");
+    let (gone, bytes): (Vec<u8>, Vec<u8>) = c
+        .query_row(
+            "SELECT row_id, bytes FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET 9",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("one");
+    for table in ["ceg_statements", "ceg_row_names"] {
+        c.execute(&format!("DELETE FROM {table} WHERE row_id = ?1"), [&gone])
+            .expect("drop");
+    }
+    drop(c);
+    let signature = &bytes[bytes.len() - 64..];
+    assert!(is_in(&folder_of(&path), signature));
+    let now = of_old(&path).await;
+    assert_ne!(now, before);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert!(
+        !is_in(home.path(), signature),
+        "what was dropped is in a file"
+    );
+    assert_eq!(of_new(&path).await, now);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_statement_stops_it_and_the_old_store_stays() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let c = Connection::open(&path).expect("open");
+    let id: Vec<u8> = c
+        .query_row(
+            "SELECT statement_id FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET 400",
+            [],
+            |r| r.get(0),
+        )
+        .expect("one");
+    let mut bytes: Vec<u8> = c
+        .query_row(
+            "SELECT bytes FROM ceg_statements WHERE statement_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .expect("bytes");
+    let at = bytes
+        .windows(WORD.len())
+        .position(|w| w == WORD)
+        .expect("the word");
+    bytes[at] ^= 1;
+    c.execute(
+        "UPDATE ceg_statements SET bytes = ?1 WHERE statement_id = ?2",
+        (&bytes, &id),
+    )
+    .expect("damage");
+    drop(c);
+    match moves(&path) {
+        Err(Refused::Damaged("ceg_statements", which)) => assert_eq!(which, hex::encode(&id)),
+        other => panic!("{other:?}"),
+    }
+    assert!(!is_in(&folder_of(&path), WORD), "the copy is left");
+    let l = look(&path, &Uses::default()).expect("look");
+    assert_eq!(l.stops, [], "nothing was marked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_else_has_it() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let other = Connection::open(&path).expect("open");
+    let _: i64 = other
+        .query_row("SELECT count(*) FROM ceg_statements", [], |r| r.get(0))
+        .expect("read");
+    assert!(matches!(moves(&path), Err(Refused::InUse)));
+    assert!(!folder_of(&path).exists(), "something was made");
+    drop(other);
+    // while it runs nobody else reads or writes, and a second move is told so
+    let mut asked = 0;
+    let done = move_store(&path, &How::default(), &mut |_| {
+        if asked == 0 {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch("PRAGMA busy_timeout = 0").expect("pragma");
+            assert!(
+                c.execute("DELETE FROM ceg_statements", []).is_err(),
+                "an erasure was confirmed"
+            );
+            drop(c);
+            assert!(matches!(moves(&path), Err(Refused::InUse)));
+            assert!(matches!(before_it_is_used(&path), Err(Refused::InUse)));
+        }
+        asked += 1;
+        ControlFlow::Continue(())
+    });
+    assert_eq!(done.expect("moved"), moved(&path));
+    assert!(asked > 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_built_yet_stops_it() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let c = Connection::open(&path).expect("open");
+    c.execute(
+        "INSERT INTO local_removal_acks VALUES (zeroblob(32), 1)",
+        [],
+    )
+    .expect("a fact");
+    drop(c);
+    match moves(&path) {
+        Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::NotBuilt("local_removal_acks", 1)]),
+        other => panic!("{other:?}"),
+    }
+    assert!(!folder_of(&path).exists(), "something was made");
+}
+
+/// Text in pages that were free before `secure_delete` was set, and a table of a group that stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_free_pages_are_written_over_and_what_stays_is_there() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let c = Connection::open(&path).expect("open");
+    c.execute_batch(
+        "PRAGMA secure_delete = OFF; CREATE TABLE t (a); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
+         INSERT INTO t SELECT 'SOMEBODYS-WORDS' || i || hex(zeroblob(1000)) FROM n; \
+         DROP TABLE t; \
+         INSERT INTO cirislens_revoked_service_tokens VALUES ('a token', 'x', 'y', 'z'); \
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .expect("fill");
+    let free: i64 = c
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .expect("free");
+    assert!(free > 1000);
+    drop(c);
+    let how = How {
+        uses: Uses {
+            used: vec![],
+            not_used: vec![ciris_persist::store::moving::tables::Group::TokenRevocations],
+        },
+        rehearse: false,
+    };
+    assert_eq!(
+        move_store(&path, &how, &mut go).expect("moved"),
+        moved(&path)
+    );
+    is_emptied(&path);
+    let c = Connection::open(&path).expect("open");
+    let stays: String = c
+        .query_row(
+            "SELECT token_hash FROM cirislens_revoked_service_tokens",
+            [],
+            |r| r.get(0),
+        )
+        .expect("it stays");
+    assert_eq!(stays, "a token");
+}
+
+/// Run by [`a_kill_at_every_step`] in a process of its own.
+#[test]
+#[ignore = "a child of another test"]
+fn child() {
+    let path = std::env::var("CIRIS_MOVE_CHILD").expect("called by its parent");
+    let path = Path::new(&path);
+    assert_eq!(moves(path).expect("moved"), moved(path));
+}
+
+/// The process ends itself at each step in turn. Then exactly one store is in use, it has every answer, and the next call ends the move.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_at_every_step() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let first = old_store(home.path()).await;
+    let before = of_old(&first).await;
+    let workers = 4;
+    let all = (0..workers).map(|w| {
+        let (first, before) = (first.clone(), before.clone());
+        tokio::spawn(async move {
+            let (mut n, mut in_old, mut in_new) = (w + 1, 0, 0);
+            loop {
+                let home = tempfile::tempdir().expect("tempdir");
+                let path = home.path().join("old.db");
+                std::fs::copy(&first, &path).expect("copy");
+                let ended = Command::new(std::env::current_exe().expect("this program"))
+                    .args(["--ignored", "--exact", "child"])
+                    .env("CIRIS_MOVE_CHILD", &path)
+                    .env("CIRIS_MOVE_DIES_AT", n.to_string())
+                    .output()
+                    .expect("a child");
+                if ended.status.success() {
+                    assert!(n > 20, "it had only {n} steps");
+                    return (n, in_old, in_new);
+                }
+                let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+                assert!(!said.contains("FAILED"), "step {n}: {said}");
+                let l = look(&path, &Uses::default()).expect("look");
+                if l.stops.contains(&Stop::Moved) {
+                    in_new += 1;
+                } else if n % 2 == 0 {
+                    // the old store is used first
+                    in_old += 1;
+                    before_it_is_used(&path).expect("used");
+                    assert!(
+                        !is_in(&folder_of(&path), WORD),
+                        "step {n}: the copy has texts"
+                    );
+                    assert_eq!(of_old(&path).await, before, "step {n}");
+                } else {
+                    in_old += 1;
+                }
+                assert_eq!(moves(&path).expect("it goes on"), moved(&path), "step {n}");
+                assert_eq!(of_new(&path).await, before, "step {n}");
+                is_emptied(&path);
+                n += workers;
+            }
+        })
+    });
+    let mut most = 0;
+    let (mut old, mut new) = (0, 0);
+    for w in all.collect::<Vec<_>>() {
+        let (n, in_old, in_new) = w.await.expect("a worker");
+        most = most.max(n);
+        old += in_old;
+        new += in_new;
+    }
+    println!("{old} kills before the change and {new} after it");
+    assert!(old >= 5 && new >= 20, "{old} {new}, {most}");
+}

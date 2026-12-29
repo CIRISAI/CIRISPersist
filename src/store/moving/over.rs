@@ -1,0 +1,477 @@
+//! **Move an SQLite store into the CEG store**, one way, going on where it was stopped (`design/ceg-store/step4/MOVE.md`).
+//!
+//! The host calls [`move_store`] at its start, before it opens an engine, and opens what the answer says. The old store is in use until one
+//! commit writes the mark into it. All is compared before that. The new store is in the folder [`folder_of`] beside the old file.
+//!
+//! **So far it moves statements only.** A store with a row in any other table that has to be moved is refused ([`Stop::NotBuilt`]).
+use std::fmt;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use ceg_store::files::mover::wipe_folder;
+
+use super::look::{look, Look, Stop, Uses};
+use super::old::{Known, Old};
+use super::tables::Class;
+use crate::federation::edition2::receipts::statement_id_of;
+use crate::store::ceg::copy::{is_marked, Copy, Moved, PLACES};
+
+/// So many statements are one batch.
+const BATCH: usize = 256;
+
+/// How the host wants it.
+#[derive(Clone, Debug, Default)]
+pub struct How {
+    /// What it says of the tables that stay in the old file.
+    pub uses: Uses,
+    /// Do all but the change, then wipe the copy: a rehearsal.
+    pub rehearse: bool,
+}
+
+/// Where the move is. The host is told after each batch, and can stop it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// So many statements of so many are in the new store.
+    Statements(u64, u64),
+    /// So many of so many were compared.
+    Compared(u64, u64),
+    /// The old file is being emptied. It cannot be stopped any more, only be cut off and gone on with.
+    Emptying,
+}
+
+/// Which store to open now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// There is no older store at this path and no folder: a new node.
+    Fresh,
+    /// The new store in this folder is in use.
+    New {
+        /// The folder.
+        folder: PathBuf,
+        /// **The old file could not be emptied, and still holds texts.** Why. The next call tries again.
+        old_still_holds: Option<String>,
+    },
+    /// A rehearsal went through. The old store is in use, and nothing of the copy is left.
+    Rehearsed {
+        /// What was looked at before.
+        look: Box<Look>,
+        /// How many statements were moved and compared.
+        statements: u64,
+    },
+}
+
+/// Why the old store stays the one in use, or why no store can be said to be in use.
+#[derive(Debug)]
+pub enum Refused {
+    /// Something would stop a move. Nothing was written.
+    Stops(Box<Look>),
+    /// Another process has the old file open, or a move of it is running.
+    InUse,
+    /// The host stopped it. What is there of the copy stays, and the next call goes on.
+    Stopped,
+    /// The new store's volume became full. The copy was wiped.
+    Full,
+    /// The old store is damaged: the table, and the key in hex where one is known. Nothing was changed in it.
+    Damaged(&'static str, String),
+    /// The new store does not answer as the old one: what was asked, and about what. The copy was wiped.
+    Differs(&'static str, String),
+    /// Which store is in use cannot be said. Neither is to be opened before somebody has looked.
+    Unclear(&'static str),
+    /// SQLite's error.
+    Sqlite(rusqlite::Error),
+    /// The new store's.
+    Store(ceg_store::Error),
+    /// The look's.
+    Look(super::look::Error),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stops(look) => {
+                write!(f, "it would stop at:")?;
+                look.stops.iter().try_for_each(|s| write!(f, " {s};"))
+            }
+            Self::InUse => f.write_str("another process has the old store open, or is moving it"),
+            Self::Stopped => f.write_str("the host stopped it. The next call goes on"),
+            Self::Full => {
+                f.write_str("the disk is full. The copy was taken away and the old store is in use")
+            }
+            Self::Damaged(table, key) => {
+                write!(
+                    f,
+                    "the old store is damaged in {table} {key}. It stays in use as it is"
+                )
+            }
+            Self::Differs(what, about) => {
+                write!(f, "the new store answers {what} otherwise about {about}. The old store stays in use")
+            }
+            Self::Unclear(why) => write!(f, "it cannot be said which store is in use: {why}"),
+            Self::Sqlite(e) => write!(f, "the old store: {e}"),
+            Self::Store(e) => write!(f, "the new store: {e}"),
+            Self::Look(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<rusqlite::Error> for Refused {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+impl From<ceg_store::Error> for Refused {
+    fn from(e: ceg_store::Error) -> Self {
+        match e {
+            ceg_store::Error::Full => Self::Full,
+            ceg_store::Error::Locked => Self::InUse,
+            e => Self::Store(e),
+        }
+    }
+}
+impl From<super::look::Error> for Refused {
+    fn from(e: super::look::Error) -> Self {
+        Self::Look(e)
+    }
+}
+
+/// The folder of the new store, beside the old file.
+#[must_use]
+pub fn folder_of(old: &Path) -> PathBuf {
+    let mut name = old.as_os_str().to_owned();
+    name.push(".ceg");
+    name.into()
+}
+
+/// What is in the new store's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Folder {
+    /// It is not there, or has nothing in it but a lock.
+    Nothing,
+    /// A copy, whole or in part.
+    Copy,
+    /// A store that says of itself that it is no copy, or says nothing.
+    Store,
+}
+
+fn folder(folder: &Path) -> Result<Folder, Refused> {
+    if is_marked(folder) {
+        return Ok(Folder::Copy);
+    }
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Folder::Nothing),
+        Err(e) => return Err(ceg_store::Error::Io(e).into()),
+    };
+    for entry in entries {
+        let entry = entry.map_err(ceg_store::Error::Io)?;
+        // a wiped store leaves its lock and the empty folders of its pieces
+        if entry.file_name() != "lock" && entry.file_name() != "bytes" {
+            return Ok(Folder::Store);
+        }
+    }
+    Ok(Folder::Nothing)
+}
+
+/// **Move the store at `old`**, or go on with a move, or say that it was moved. It blocks; `tell` hears of each batch.
+///
+/// # Errors
+/// [`Refused`]. After every one but `Unclear` the old store is in use, and nothing was deleted from it.
+pub fn move_store(
+    old: &Path,
+    how: &How,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<Outcome, Refused> {
+    let new = folder_of(old);
+    let there = folder(&new)?;
+    if !old.is_file() {
+        return match there {
+            Folder::Nothing => Ok(Outcome::Fresh),
+            Folder::Store => Ok(Outcome::New {
+                folder: new,
+                old_still_holds: None,
+            }),
+            // the change was made if the copy says so: a power cut can bring its mark back
+            Folder::Copy if Copy::open_as_it_is(&new)?.is_in_use()? => finish(None, new, tell),
+            Folder::Copy => Err(Refused::Unclear(
+                "the old store is gone, and the new one was not moved to its end",
+            )),
+        };
+    }
+    // nothing that can be seen without the lock is believed later, but this needs none and writes nothing
+    let seen = look(old, &how.uses);
+    if let Ok(seen) = &seen {
+        let old_one = |s: &Stop| matches!(s, Stop::Version(_));
+        // an older store is brought to V320 by its own open first, as at every start
+        if seen.stops.iter().any(old_one) {
+            return Err(Refused::Stops(Box::new(seen.clone())));
+        }
+    }
+    let held = Old::take(old)?;
+    if held.is_marked()? {
+        return match there {
+            Folder::Nothing => Err(Refused::Unclear(
+                "the old store says that it was moved, and there is no new one",
+            )),
+            Folder::Copy | Folder::Store => finish(Some(held), new, tell),
+        };
+    }
+    match there {
+        Folder::Store => {
+            return Err(Refused::Unclear(
+                "the old store was not moved, and beside it is a store that is no copy of it",
+            ))
+        }
+        Folder::Copy if says_in_use(&new) => return Err(Refused::Unclear(PUT_BACK)),
+        _ => {}
+    }
+    let seen = held_look(&held, how, there == Folder::Copy)?;
+    match fill(&held, &new, tell) {
+        Ok(statements) if how.rehearse => {
+            wipe_folder(&new)?;
+            Ok(Outcome::Rehearsed {
+                look: Box::new(seen),
+                statements,
+            })
+        }
+        Ok(_) => {
+            point();
+            held.mark()?;
+            point();
+            finish(Some(held), new, tell)
+        }
+        // the copy is as far as it is, and the next call goes on
+        Err(Refused::Stopped) => Err(Refused::Stopped),
+        Err(e) => {
+            // whatever it was, the old store goes on, and no text stays beside it
+            wipe_folder(&new)?;
+            Err(e)
+        }
+    }
+}
+
+const PUT_BACK: &str =
+    "the old store was not moved, and the new one says that it is in use: was an old file put back?";
+
+/// Whether a folder with the mark of a copy says that it is in use. One that does not open is no store in use: a copy that was wiped in part.
+fn says_in_use(new: &Path) -> bool {
+    Copy::open_as_it_is(new)
+        .and_then(|c| c.is_in_use())
+        .unwrap_or(false)
+}
+
+/// The count again, now that nobody else has the file.
+fn held_look(held: &Old, how: &How, goes_on: bool) -> Result<Look, Refused> {
+    let mut seen = held.look(&how.uses)?;
+    for (table, class, rows) in &seen.tables {
+        if *class == Class::Facts && *rows > 0 {
+            seen.stops.push(Stop::NotBuilt(table, *rows));
+        }
+    }
+    if goes_on {
+        // a part of the copy has its room already. A disk that is too full for the rest says so later
+        seen.stops.retain(|s| !matches!(s, Stop::NoRoom));
+    }
+    if !seen.stops.is_empty() {
+        return Err(Refused::Stops(Box::new(seen)));
+    }
+    if !held.is_sound()? {
+        return Err(Refused::Damaged("the database file", String::new()));
+    }
+    Ok(seen)
+}
+
+/// Make the copy, or the rest of it, and compare all of it. How many statements it has.
+fn fill(
+    held: &Old,
+    new: &Path,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<u64, Refused> {
+    let all = held.statements()?;
+    if !all.windows(2).all(|w| w[0].first_held <= w[1].first_held) {
+        return Err(Refused::Damaged("ceg_statements", "their order".into()));
+    }
+    let copy = match go_on(new, &all) {
+        Ok((copy, done)) => {
+            copy_rest(held, &copy, &all, done, tell)?;
+            copy
+        }
+        // it is of another state of the old store, or damaged. It is no truth yet, so it is made anew
+        Err(Refused::Full) => return Err(Refused::Full),
+        Err(Refused::InUse) => return Err(Refused::InUse),
+        Err(_) => {
+            wipe_folder(new)?;
+            let copy = Copy::open(new)?;
+            copy_rest(held, &copy, &all, 0, tell)?;
+            copy
+        }
+    };
+    copy.close()?;
+    point();
+    compare(held, new, &all, tell)?;
+    Ok(all.len() as u64)
+}
+
+/// Open the copy, and find how much of the list it has: the first so many, and no more.
+fn go_on(new: &Path, all: &[Known]) -> Result<(Copy, usize), Refused> {
+    let copy = Copy::open(new)?;
+    let (live, erased, _) = copy.counts()?;
+    let done = usize::try_from(live).unwrap_or(usize::MAX);
+    let fits = erased == 0
+        && done <= all.len()
+        && match done.checked_sub(1) {
+            None => true,
+            Some(last) => copy.newest()? == Some(all[last].first_held),
+        };
+    for k in all.iter().take(if fits { done } else { 0 }) {
+        if copy.held(&k.statement)? != Some(k.first_held) {
+            return Err(Refused::Differs("held", hex::encode(k.statement)));
+        }
+    }
+    if fits {
+        Ok((copy, done))
+    } else {
+        Err(Refused::Differs("the count", String::new()))
+    }
+}
+
+fn copy_rest(
+    held: &Old,
+    copy: &Copy,
+    all: &[Known],
+    mut done: usize,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<(), Refused> {
+    let whole = all.len() as u64;
+    for part in all[done..].chunks(BATCH) {
+        let batch: Vec<Moved> = part
+            .iter()
+            .map(|k| read(held, k))
+            .collect::<Result<_, _>>()?;
+        copy.put(&batch)?;
+        point();
+        done += part.len();
+        if tell(At::Statements(done as u64, whole)).is_break() {
+            return Err(Refused::Stopped);
+        }
+    }
+    Ok(())
+}
+
+/// A statement of the old store, whose bytes have to be those of its id.
+fn read(held: &Old, k: &Known) -> Result<Moved, Refused> {
+    let m = held.with_bytes(k)?;
+    let row_fits = match crate::ask::rows::decode_statement(&m.bytes) {
+        Ok(row) => row.row_id.0 == k.row,
+        // a signed object is no row. Its id was looked at when it was held
+        Err(_) => true,
+    };
+    if statement_id_of(&m.bytes) != Some(k.statement) || !row_fits {
+        return Err(Refused::Damaged("ceg_statements", hex::encode(k.statement)));
+    }
+    Ok(m)
+}
+
+/// Every line both ways, on the new store opened anew.
+fn compare(
+    held: &Old,
+    new: &Path,
+    all: &[Known],
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<(), Refused> {
+    let copy = Copy::open(new)?;
+    let whole = all.len() as u64;
+    for (n, k) in all.iter().enumerate() {
+        if !copy.has(&read(held, k)?)? {
+            return Err(Refused::Differs("statement", hex::encode(k.statement)));
+        }
+        let n = n as u64 + 1;
+        if (n % 4096 == 0 || n == whole) && tell(At::Compared(n, whole)).is_break() {
+            return Err(Refused::Stopped);
+        }
+    }
+    // and nothing that the old store does not have
+    let (live, erased, facts) = copy.counts()?;
+    if (live, erased) != (whole, 0) {
+        return Err(Refused::Differs("the count of", "statements".into()));
+    }
+    let places = all.iter().filter(|k| k.place != k.first_held).count() as u64;
+    let expected = (places > 0).then_some((PLACES, places));
+    if !facts.into_iter().eq(expected) {
+        return Err(Refused::Differs("the count of", "facts".into()));
+    }
+    copy.close()?;
+    point();
+    Ok(())
+}
+
+/// The change was made: say so in the new store, and empty the old file.
+fn finish(
+    held: Option<Old>,
+    new: PathBuf,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<Outcome, Refused> {
+    if is_marked(&new) {
+        let copy = Copy::open_as_it_is(&new)?;
+        copy.use_it()?;
+        copy.close()?;
+    }
+    point();
+    let mut old_still_holds = None;
+    if let Some(held) = held {
+        let mut empty = || -> rusqlite::Result<()> {
+            if !held.is_emptied()? {
+                let _ = tell(At::Emptying);
+                held.empty(&mut point)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = empty() {
+            tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
+            old_still_holds = Some(e.to_string());
+        }
+    }
+    Ok(Outcome::New {
+        folder: new,
+        old_still_holds,
+    })
+}
+
+/// **Before the old store at `old` is opened for use**: a copy that is not in use goes, with every text in it. An error where the store was moved, or where
+/// a move is running.
+///
+/// # Errors
+/// The old store must not be used, or the copy could not be wiped.
+pub fn before_it_is_used(old: &Path) -> Result<(), Refused> {
+    let new = folder_of(old);
+    if !is_marked(&new) || !old.is_file() {
+        return Ok(());
+    }
+    let held = Old::take(old)?;
+    if held.is_marked()? || says_in_use(&new) {
+        return Err(Refused::Unclear(
+            "it was moved, or is being moved. Call the move again, and open what it says",
+        ));
+    }
+    wipe_folder(&new)?;
+    Ok(())
+}
+
+/// A place where a test can end the process: `CIRIS_MOVE_DIES_AT=<n>` ends it at the n-th.
+#[cfg(feature = "ceg-under-test")]
+fn point() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static AT: AtomicU64 = AtomicU64::new(0);
+    let n = AT.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Some(dies) = std::env::var("CIRIS_MOVE_DIES_AT")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        if n == dies {
+            std::process::abort();
+        }
+    }
+}
+#[cfg(not(feature = "ceg-under-test"))]
+fn point() {}
