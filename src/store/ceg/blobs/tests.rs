@@ -2165,6 +2165,37 @@ fn unsure(ceg: &CegBackend) -> u64 {
     ceg.news().answers.iter().map(|a| a.given).sum()
 }
 
+/// A stream's row, its files and the places of its chunks each say its name. Any one of them is enough, and with none left nobody
+/// knows it.
+#[tokio::test]
+async fn a_stream_has_its_name_from_any_fact_that_is_left() {
+    const NAME: &str = "s-0";
+    let says = [
+        spaces::STREAM,
+        spaces::DAG_OF_STREAM,
+        spaces::STREAM_OF_CHUNK,
+    ];
+    for left in says.iter().map(Some).chain([None]) {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        for stream in ["s-1", NAME] {
+            let mut chunks = planned_chunks(&mut Rng(5));
+            chunks.binding = None;
+            chunks.stream_id = stream.into();
+            ceg.store_planned_chunk_batch(chunks).await.unwrap();
+        }
+        ceg.store_planned_dag(planned_dag(0, NAME)).await.unwrap();
+        for space in says {
+            assert!(!below(&ceg, move |s| under(s, space, &[])).await.is_empty());
+            if Some(&space) != left {
+                forget(&ceg, space, &[]).await;
+            }
+        }
+        let name = below(&ceg, |s| super::name_of(s, &hash(NAME))).await;
+        assert_eq!(name.as_deref(), left.map(|_| NAME), "{left:?}");
+    }
+}
+
 /// The links and places of a chunk are lost, one after the other. As long as a manifest is held that lists it, both reads
 /// still know the file. Outside the state nobody looks.
 #[cfg(feature = "ceg-under-test")]
