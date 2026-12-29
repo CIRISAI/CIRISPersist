@@ -6,7 +6,8 @@
 Made after `proof_breakages.py`, whose words it uses: it works in a git worktree of HEAD that it makes in that folder. Each
 line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and if one fails
 there nothing is broken at all. With `SHIFT=1` before it the tests have other workloads: what is seen only without rests on luck. A breakage that no longer fits the code is told
-of before any is run, and has to be written anew. All of them take about half an hour.
+of before any is run, and has to be written anew; the others are tried. A mistake is found if each of its tests saw it. The last line
+counts them all, and unless all were found the script ends with an error. All of them take about half an hour.
 It builds in that folder too, whatever CARGO_TARGET_DIR says, and removes the folder at its end, also after an error or Ctrl-C.
 """
 import atexit
@@ -291,8 +292,24 @@ M = [
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+planted = len(chosen)
+for name, file in unfit:
+    print("DOES NOT FIT", name, file, sep=" | ", flush=True)
+chosen = [m for m in chosen if m[0] not in {name for name, _ in unfit}]
+state = {"found": 0, "not found": 0, "did not run or build": 0}
+
+
+def end():
+    """The last line, whatever came before: every mistake is in one of its numbers."""
+    not_fit = planted - len(chosen)
+    not_run = planted - not_fit - sum(state.values())
+    print(f"{planted} planted, {state['found']} found, {state['not found']} not found, {not_fit} that did not fit,",
+          f"{state['did not run or build']} that did not build or whose test did not run, {not_run} not run", flush=True)
+    sys.exit(0 if state["found"] == planted else 1)
+
+
 bad = 0
 
 
@@ -316,12 +333,14 @@ for test, env, which in [t for _, _, tests in chosen for t in tests]:
             bad += 1
 print(sum(sound.values()), "of", len(sound), "tests pass on the sound code", flush=True)
 if bad:
-    sys.exit("nothing was broken: first the sound code has to pass")
+    print("nothing was broken: first the sound code has to pass", flush=True)
+    end()
 for name, eds, tests in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in eds:
         s = open(f"{W}/{f}").read()
         open(f"{W}/{f}", "w").write(s.replace(a, b))
+    all_said = []
     for test, env, which in tests:
         started = time.time()
         code, out = run(test, env, which)
@@ -334,7 +353,9 @@ for name, eds, tests in chosen:
             said = "NOT FOUND"
         else:
             said = "NO TEST RAN"
-        bad += said != "SEEN TO FAIL"
+        all_said.append(said)
         what = env.get("PARTS", which)
         print(said, name, test, what, (why or [""])[0][:330], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-sys.exit(1 if bad else 0)
+    others = [s for s in all_said if s != "SEEN TO FAIL"]
+    state["found" if not others else "not found" if "NOT FOUND" in others else "did not run or build"] += 1
+end()

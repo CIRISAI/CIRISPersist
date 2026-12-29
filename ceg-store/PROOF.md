@@ -578,8 +578,11 @@ Shown on the simulated disk (`index_full`, `index_rule`), not on a real volume. 
 - **A write of the index that finds no room costs nothing.** With 0 bytes free `open_again` has the same file back at its last flush, all answers
   and the proofs right; with room it takes the rest and is flushed, the same object, nothing deleted. Four sizes of the cache, 12 disks each. Before
   that the store deleted the sound index with its proofs. With 1,000,000 rows (1.1 GB) opening again took 1 to 700 ms, and making it again takes 13 s.
-- **A new version of the rule** with 0 bytes free: the new index takes the room that the old one gives back, and on 199 of 216 stores of 1 to 10,000 rows that was enough.
-  On the other 17 it was 4 to 20 KB too little, for a close cuts the end off the file; see 3 below.
+- **A new version of the rule** with 0 bytes free: the new index takes the room that the old one gives back, and that is enough for about five
+  sizes of store in six: 2,506 of 3,000 (part D, every number of rows from 1 to 3,000, put by the hundred, small segments). The other 494 lie in bands: 201 to 214 rows, 595 to 636,
+  1,568 to 1,700, 1,801 to 1,905, 2,001 to 2,200. Why bands: redb makes its file longer in steps that about double (39, 71, 275, 547 blocks of 4 KB), and a close cuts
+  a few free blocks off the last step. Where the new index ends on the same step as the old one it needs that step whole, and 4 to 40 KB are missing. The open says how much it needs, and with
+  that it opens; see 3 below.
 - A sound index is no longer refused when the sums of a second new group of 4 MB find no room (1 of 700 amounts of room; only where all sums are compared at an open).
 
 What it does **not** do:
