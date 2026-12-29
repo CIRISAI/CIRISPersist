@@ -1,0 +1,21 @@
+# What `../MOVE.md` measured
+
+All stores are made here, with random or numbered rows.
+
+| file | what it shows | how to run it |
+|---|---|---|
+| `tables.py` | every table of the migrations is in one list of the move | `python3 tables.py` |
+| `erased_text.py` | where SQLite keeps deleted text; what an exclusive lock keeps out | `python3 erased_text.py` |
+| `free_pages.py` | free pages from before `secure_delete`, and how they are written over | `python3 free_pages.py` |
+| `move_measure.rs` | statements moved, and every read of the store compared; a mark that shuts 63.9.0 out | below |
+| `empty.py` | the moved tables of an old file emptied in small steps | `python3 empty.py old.db`, with the file that `KEEP` left. **It empties that file** |
+
+    cp design/ceg-store/step4/measure/move_measure.rs tests/
+    export AT=/a/folder CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0
+    F="sqlite test-anchor ceg ceg-under-test"
+    ROWS=17000 KEEP=/a/folder/old.db cargo test --features "$F" --test move_measure how_long -- --ignored --nocapture
+    cargo test --features "$F" --test move_measure a_mark -- --ignored --nocapture
+
+`move_measure.rs` puts the statements with a rule of its own that has about as many keys as Persist's, for that one is
+private. The store is then opened as Persist's backend, which makes the index again with the real rule, and all reads are
+asked of that.
