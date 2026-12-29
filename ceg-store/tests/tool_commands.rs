@@ -813,7 +813,15 @@ fn a_note_that_is_one_behind() {
         note.resize(512, 0);
         note.extend(first);
         files.insert("newest-log".into(), note);
-        files.get_mut("log-00000004").unwrap().truncate(1024 + more);
+        // nothing was confirmed in the new one
+        let segment = files.get_mut("log-00000004").unwrap();
+        segment.truncate(1024 + more);
+        let mut word = [&b"cegsures"[..], &0u32.to_le_bytes(), &4u32.to_le_bytes(), &1024u32.to_le_bytes()].concat();
+        word.extend(&segment[24..32]);
+        word.extend(crc32fast::hash(&word).to_le_bytes());
+        for place in files.get_mut("confirmed").unwrap()[..1536].chunks_mut(512) {
+            place[..word.len()].copy_from_slice(&word);
+        }
         files.remove("index");
         Folder::of(&files).run("check", &[])
     };
@@ -838,6 +846,8 @@ fn segments_behind_the_end_of_the_log() {
     assert!(last > 12, "{last}");
     files.remove("newest-log").unwrap();
     files.remove("index").unwrap();
+    // that log's words of how far it was confirmed
+    files.get_mut("confirmed").unwrap()[..1536].fill(0);
     (2..last).for_each(|n| _ = files.remove(&format!("log-{n:08}")).unwrap());
     let name = format!("log-{last:08}");
     // what a power cut leaves of a segment that was never finished, and files that are none

@@ -89,13 +89,14 @@
 //!
 //! - **A commit is one write and one sync**, and is confirmed after the sync. The next one is written only
 //!   then. So at open: whatever is damaged before a whole commit was confirmed, is kept and is reported;
-//!   what follows the last whole commit was never confirmed, and is cut off.
+//!   what follows the last whole commit was never confirmed, and is cut off, but for what `confirmed` or the index
+//!   says: see "Up to where it is confirmed".
 //! - **An open is the same the second time.** Two things would be lost to the next open, so the log itself is made
 //!   to say them. A last segment with more than a header, and without a sound one, is damaged and not half begun:
 //!   it stays as it is, and the log goes on in a new one. If the first header of all is the damaged one, the
 //!   other log's says the salt. Before the first commit of facts goes an empty one of statements, if that log has
-//!   none: so a header alone and no log of facts is a first open that was cut short. And if the last commit is
-//!   damaged and only the index says that it was confirmed, an empty commit goes behind it.
+//!   none: so a header alone and no log of facts is a first open that was cut short. And what only
+//!   the index knows to be confirmed is noted in `confirmed` too.
 //! - **What a commit asks for beside itself is done before the next commit**: overwriting an erased body
 //!   or a replaced value, removing a file. So at open it is enough to do it again for the last commit, and
 //!   only if the index has not seen that one, as it is told after all is done.
@@ -142,9 +143,8 @@
 //!
 //! A segment that lost its end: the next one says how long it was, or it does itself once it was tidied. A
 //! segment that is gone, between others or at the end: `newest-log` and `newest-own` say which one is the newest.
-//! The end of the last one, if the index has seen more. `own-first`, which is found again, and the two notes, which
-//! are written again. **Not told of**, for nothing says that it was there: whole commits at the end of the last
-//! segment when the index is gone too, and both logs with all else. And if such a note is lost with segments: those at
+//! The end of the last one, if the index has seen more or `confirmed` says so. `own-first`, which is found again, and the
+//! two notes, which are written again. **Not told of**, for nothing says that it was there: both logs with all else. And if such a note is lost with segments: those at
 //! the end, and what is behind 8 in a row. The file of a piece that is gone is told of by whoever reads the piece.
 //!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
@@ -174,6 +174,29 @@
 //! its header, for a log is lost only if none of its headers is sound. If that note is lost, the
 //! first segment of a log begun anew still says that it is one (its "where the segment before it ended" is 0xffffffff),
 //! and the note is written again.
+//!
+//! # Up to where it is confirmed
+//!
+//! A commit that is damaged at the end of the log looks like one that was never finished. The index knows better, if it is
+//! there. So after each commit's sync the log notes in the file `confirmed` how far it goes now:
+//!
+//! ```text
+//! "cegsures" · kind u32 (0 statements, 1 own facts) · segment u32 · offset u32 · salt u64 · crc u32 of the 28 bytes before
+//! ```
+//!
+//! Three times for each log, 512 bytes apart. The commits write the last two in turn, **without a sync**, as
+//! that would cost as much as the commit. The first is there from the beginning, and an open writes it anew, with a sync of
+//! its own, if none of the three says where the log ends. So a power cut leaves one of them, also if it tears two. So it is never ahead of what was
+//! confirmed, and may be behind if the power goes. At open:
+//!
+//! - nothing before that place, or before the one that the index covers, is cut off: it stays, and each walk tells of
+//!   what is damaged there. If the file ends before it, the log goes on in a new segment, whose header says so for ever;
+//! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves;
+//! - if no such word is sound, nobody knows, and nothing is cut off.
+//!
+//! **What is left:** a commit that was confirmed in the last seconds before the power went, so that its word did not
+//! arrive, and that is then damaged too, without an index that has it. It is cut off in silence. Where syncs are not kept the
+//! word may arrive and the commit not: then something that was confirmed is lost, and the walk says so.
 //!
 //! # What no erasure would reach
 //!
@@ -382,6 +405,21 @@ impl Damage {
     fn of(kind: Harm, file: String, at: u64, len: u64) -> Self {
         Damage { kind, file, at, len, statement: None, fact: None, between: Between::default() }
     }
+
+    /// Of which log something may be lost by this that it does not name. `None`: it names what it is about, or nothing is
+    /// lost by it.
+    ///
+    /// **So a caller can tell a list of lost facts that is complete from one that is not**: if no damage of a walk
+    /// from the beginning gives `Which::Facts` here, each lost fact is in the [`Damage::fact`] of one of them, and one that is
+    /// neither found nor named was never there or was deleted. If one does, nobody knows which are lost. The same
+    /// holds for the statements and [`Damage::statement`].
+    pub fn may_hide(&self) -> Option<Which> {
+        if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE {
+            return None;
+        }
+        let of_facts = self.file.starts_with("own-") || self.file == "newest-own";
+        Some(if of_facts { Which::Facts } else { Which::Statements })
+    }
 }
 
 /// What opening a log found.
@@ -390,7 +428,8 @@ pub struct Opening {
     /// Whether the positions the index covers are places in this log. If not, the index is not of this
     /// log, or the log has lost its end: reset the index and walk from the beginning.
     pub index_fits: bool,
-    /// Bytes cut off after the last whole commit.
+    /// Bytes cut off after the last whole commit, of which nothing says that they were confirmed: what a power cut
+    /// leaves. Anything else that is damaged there stays, and the walk tells of it.
     pub cut: u64,
 }
 
@@ -476,10 +515,12 @@ impl<F: Files> Log<F> {
             noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
         }
         let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
+        noted |= a.is_sure();
         // Both logs are begun before anything is written to either, the statements' first, and that one has a commit
         // before the first of the facts. So with its header alone and no other log, nothing was ever in that one.
         let new = !noted && !a.has_some();
         let mut b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
+        let new = new && !b.is_sure();
         let (salt_a, salt_b) = (a.salt, b.salt);
         a.salt_from(&*files, salt_b, last.copy)?;
         b.salt_from(&*files, salt_a, None)?;

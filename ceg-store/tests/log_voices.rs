@@ -130,15 +130,25 @@ fn only_what_is_lost_is_said_again() {
     let (files, mut s) = four(1);
     let e = s.1.rows[&4].clone();
     let at = s.1.covers.0;
+    let before = files.image()["confirmed"].clone();
     s.1.add(&s.0.erase_voice(&ROW, 4, e.at, &TestRule).unwrap());
     drop(s);
     let mut image = files.image();
     assert_eq!(records(&image), 2);
     image.get_mut(&format!("log-{:08}", at.segment)).unwrap()[at.offset as usize + 50] ^= 1;
-    let files = Mem::from(image);
-    let (s, _) = open(&files, SETTINGS, Model::default()).unwrap();
-    assert!(s.1.erased.iter().eq([&2, &4]));
-    assert_eq!(records(&files.image()), 2);
+    // The log has noted that it was confirmed: it stays as it is. Without that word the voices say it, too.
+    for (words, records_then) in [(true, 1), (false, 2)] {
+        let mut image = image.clone();
+        if !words {
+            image.insert("confirmed".into(), before.clone());
+        }
+        let files = Mem::from(image);
+        for _ in 0..2 {
+            let (s, _) = open(&files, SETTINGS, Model::default()).unwrap();
+            assert!(s.1.erased.iter().eq([&2, &4]));
+            assert_eq!(records(&files.image()), records_then);
+        }
+    }
 }
 
 /// A row is erased, the record of that is damaged, and so is one of its voices with its mark. Nobody can say of that

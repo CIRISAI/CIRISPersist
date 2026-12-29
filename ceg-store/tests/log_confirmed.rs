@@ -1,0 +1,173 @@
+//! How far a log was confirmed is noted beside it. So what is damaged at its end is told of and not cut off as if it had
+//! never been confirmed, also without an index; and what a power cut left of a commit is cut off without a word.
+mod log_common;
+use ceg_store::{
+    log::{Change, Damage, Harm, Settings, Which},
+    types::Put,
+    Error,
+};
+use log_common::*;
+
+const WORD: Settings = Settings { begin_lost_anew: true, ..SETTINGS };
+
+fn text(i: u8) -> Vec<u8> {
+    [&[0; 11][..], format!("the text of row {i:03}").as_bytes(), &[i; 200]].concat()
+}
+
+fn put((log, m): &mut Store<Mem>, i: u8) {
+    let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &text(i) };
+    m.add(&log.put(&[put], &TestRule).unwrap());
+}
+
+fn change((log, m): &mut Store<Mem>, key: u8, value: Option<&[u8]>) {
+    let c = log.change(&[Change { space: 1, key: &[key], value }], &|s, k| m.fact(s, k)).unwrap();
+    m.add(&c);
+}
+
+/// Statements, one of them erased; and facts: written once, written anew, deleted.
+fn made() -> (Mem, Content) {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 1..6 {
+        put(&mut s, i);
+        change(&mut s, i, Some(&[i; 90]));
+    }
+    s.1.add(&s.0.erase(&[2; 32], &s.1.voices(&[2; 32]), &TestRule).unwrap());
+    change(&mut s, 1, Some(b"anew"));
+    change(&mut s, 2, None);
+    change(&mut s, 3, Some(b"anew"));
+    put(&mut s, 6);
+    change(&mut s, 6, Some(b"the last one"));
+    let all = content(&s).unwrap();
+    (files, all)
+}
+
+/// Everything that was there is read as it was, or it is named, or something is told that does not name all.
+fn nothing_is_lost_in_silence(all: &Content, s: &Store<Mem>, damage: &[Damage], what: &str) {
+    let hides = |log| damage.iter().any(|d| d.may_hide() == Some(log));
+    for ((space, key), value) in &all.facts {
+        let is = s.1.facts.get(&(*space, key.clone())).map(|at| s.0.fact(*at, *space, key));
+        if !matches!(&is, Some(Ok(v)) if v == value) {
+            let named = damage.iter().any(|d| d.fact.as_ref() == Some(&(*space, key.clone())));
+            assert!(
+                named || hides(Which::Facts),
+                "{what}: nobody says that {key:?} is lost, it is {is:?}; {damage:#?}"
+            );
+            assert!(!matches!(is, Some(Ok(_))), "{what}: another value of {key:?}");
+        }
+    }
+    for e in all.rows.values() {
+        let is = s.1.rows.values().find(|now| now.statement == e.0).map(|now| s.0.statement(now.at, &e.0));
+        if !matches!(&is, Some(Ok(t)) if t.bytes == e.4) {
+            let named = damage.iter().any(|d| d.statement == Some(e.0));
+            assert!(named || hides(Which::Statements), "{what}: nobody says that {} is lost; {damage:#?}", e.0[0]);
+        }
+    }
+}
+
+/// One file is damaged in one stretch, from any place to any other, and there is no index. The first open says it and so does
+/// the next.
+#[test]
+fn every_stretch_of_the_last_segment() {
+    let (files, all) = made();
+    let whole = files.image();
+    let mut cut_off = 0;
+    for name in ["own-00000001", "log-00000001"] {
+        let size = whole[name].len();
+        let steps: Vec<_> = (0..size).step_by(48).chain([size]).collect();
+        for (i, from) in steps.iter().enumerate() {
+            for to in &steps[i + 1..] {
+                for how in ["zeros", "bytes", "gone"] {
+                    let mut image = whole.clone();
+                    let f = image.get_mut(name).unwrap();
+                    match how {
+                        "gone" if *to < size => continue,
+                        "gone" => f.truncate(*from),
+                        "zeros" => f[*from..*to].fill(0),
+                        _ => f[*from..*to].iter_mut().enumerate().for_each(|(i, b)| *b ^= (i * 31 + 7) as u8 | 1),
+                    }
+                    let files = Mem::from(image);
+                    for open_no in 1..3 {
+                        let what = format!("{name} {from}..{to} {how}, open {open_no}");
+                        let (s, damage) =
+                            open(&files, WORD, Model::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        nothing_is_lost_in_silence(&all, &s, &damage, &what);
+                        cut_off += usize::from(damage.is_empty());
+                        // a log begun anew is told of once: there the store writes it down
+                        if damage.iter().any(|d| d.kind == Harm::BegunAnew) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("nothing was lost, and nothing told: {cut_off}");
+}
+
+/// An ordinary power cut leaves a part of a commit behind that word, and with no index that is cut off without a word. If
+/// the word itself is gone too, nobody knows: then it stays and is told of. A bit in one of its places says a little less.
+#[test]
+fn the_word_and_a_half_commit() {
+    let (files, all) = made();
+    let whole = files.image();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    change(&mut s, 9, Some(&[9; 900]));
+    drop(s);
+    let name = "own-00000001";
+    let (before, after) = (whole[name].len(), files.image()[name].len());
+    assert!(after > before + 900);
+    let mut half = whole.clone();
+    half.insert(name.into(), files.image()[name][..after - 100].to_vec());
+
+    let (s, damage) = open(&Mem::from(half.clone()), SETTINGS, Model::default()).unwrap();
+    assert!(damage.is_empty() && content(&s).unwrap() == all, "{damage:?}");
+    for at in (0..6).map(|i| i * 512) {
+        let mut image = half.clone();
+        image.get_mut("confirmed").unwrap()[at + 9] ^= 1;
+        let (s, damage) = open(&Mem::from(image), SETTINGS, Model::default()).unwrap();
+        assert!(damage.is_empty() && content(&s).unwrap() == all, "{at}: {damage:?}");
+    }
+    half.remove("confirmed");
+    let files = Mem::from(half);
+    for _ in 0..2 {
+        let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert!(damage.iter().any(|d| d.may_hide().is_some() || d.fact.is_some()), "{damage:?}");
+        assert!(all.facts.keys().all(|k| s.1.facts.contains_key(k)));
+        assert!(files.image()[name].len() >= after - 100, "it was cut off");
+    }
+}
+
+/// That word alone says that there was a log, and so does it for one of the two. It counts for the log it was
+/// written for, and for no other.
+#[test]
+fn the_word_of_a_log_that_is_lost() {
+    let whole = made().0.image();
+    let only = |keep: &dyn Fn(&str) -> bool| -> Image {
+        whole.iter().filter(|f| keep(f.0)).map(|(n, f)| (n.clone(), f.clone())).collect()
+    };
+    let e = open(&Mem::from(only(&|n| n == "confirmed")), SETTINGS, Model::default()).map(drop);
+    assert!(matches!(e, Err(Error::Lost { log: Which::Statements })), "{e:?}");
+    // of the facts, beside a log of statements that has only its header
+    let mut image = only(&|n| ["confirmed", "log-00000001"].contains(&n));
+    image.get_mut("log-00000001").unwrap().truncate(1024);
+    image.get_mut("confirmed").unwrap()[..1536].fill(0);
+    let e = open(&Mem::from(image), SETTINGS, Model::default()).map(drop);
+    assert!(matches!(e, Err(Error::Lost { log: Which::Facts })), "{e:?}");
+
+    let files = Mem::from(only(&|n| !n.starts_with("own-") && n != "newest-own"));
+    let word = Settings { salt: Some(0x77), ..WORD };
+    let mut s = open(&files, word, Model::default()).unwrap().0;
+    change(&mut s, 1, Some(b"new"));
+    drop(s);
+    // one of the old words is still there
+    let mut image = files.image();
+    let place = [2048, 2560].into_iter().max_by_key(|at| whole["confirmed"][at + 16..at + 20].to_vec());
+    let old = &whole["confirmed"][place.unwrap()..][..32];
+    assert!(old[..8] == *b"cegsures" && old[17] > 4, "{old:?}");
+    image.get_mut("confirmed").unwrap()[2560..2592].copy_from_slice(old);
+    for image in [files.image(), image] {
+        let (s, damage) = open(&Mem::from(image), word, Model::default()).unwrap();
+        assert!(damage.is_empty() && s.1.facts.len() == 1, "{damage:?}");
+    }
+}

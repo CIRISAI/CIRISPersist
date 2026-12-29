@@ -154,7 +154,8 @@ fn no_fact_is_missing_without_a_word() {
                 }
                 println!("closed {close}, with its index {index}: {n:?}");
                 assert!(
-                    n.lost > if index { 10 } else { 100 } && n.damaged_and_not_lost > if index { 50 } else { 5 },
+                    n.lost > [100, 10, 1][usize::from(index) + usize::from(index && close)]
+                        && n.damaged_and_not_lost > if index { 50 } else { 5 },
                     "{n:?}"
                 );
                 // each fact here had an older value, which says that something newer is lost

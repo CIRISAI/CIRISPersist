@@ -68,6 +68,8 @@ pub(super) struct Place {
     lowest: u32,
     /// What is there of those: the files of a log that was lost, each with its length.
     pub aside: Vec<Aside>,
+    /// What is noted of how far logs of this kind were confirmed.
+    sure: Vec<Sure>,
 }
 
 impl Place {
@@ -78,7 +80,8 @@ impl Place {
             read_first(files, kind, hint, newest, new && !is_said(files, newest))?;
         let there = |n: u32| Ok::<_, Error>(find(files, kind, n, copy)?.is_some());
         let mut last = if hint >= first && there(hint)? { hint } else { first - 1 };
-        last = last.max(newest.unwrap_or(0));
+        let sure = read_sure(files, kind)?;
+        last = last.max(newest.or(sure.iter().map(|s| s.2.segment).max()).unwrap_or(0));
         'up: loop {
             for n in last.saturating_add(1)..=last.saturating_add(GAP) {
                 if there(n)? {
@@ -89,7 +92,7 @@ impl Place {
             break;
         }
         let mut p =
-            Place { kind, first, last, size: 0, is_there: false, newest, both, salt: None, mend, lowest, aside };
+            Place { kind, first, last, size: 0, is_there: false, newest, both, salt: None, mend, lowest, aside, sure };
         for n in (first..=last).rev() {
             let Some(s) = find(files, kind, n, copy)? else { continue };
             p.is_there = true;
@@ -107,6 +110,11 @@ impl Place {
     /// Whether anything was ever written behind the first header of all.
     pub fn has_some(&self) -> bool {
         self.last > 1 || self.size > HEADER
+    }
+
+    /// Whether a commit of such a log was ever noted to be confirmed.
+    pub fn is_sure(&self) -> bool {
+        self.sure.iter().any(|s| s.2 > Position { segment: 1, offset: HEADER })
     }
 
     /// Nothing is there: it is begun at its beginning.
@@ -281,6 +289,10 @@ pub(super) struct Chain<F: Files> {
     pub last: u32,
     pub len: u32,
     pub next: Number,
+    /// The file that says how far it is confirmed. `None`: there was no room to make it.
+    sure: Option<F::File>,
+    /// In which of its places that was said last.
+    turn: usize,
     /// See [`Chain::append`].
     pub intact: bool,
 }
@@ -349,7 +361,12 @@ impl<F: Files> Chain<F> {
         let mut aside = place.aside.clone();
         let lowest = (!aside.is_empty()).then_some(place.lowest);
         let shared = Shared::new(files, kind, place.salt.unwrap_or(new_salt), Ends { first, last, len: HEADER }, copy);
-        let mut c = Chain { shared: Arc::new(shared), size, first, lowest, last, len: HEADER, next: 1, intact: false };
+        let sure = make(&*shared.files, SURE).ok();
+        let shared = Arc::new(shared);
+        let mut c = Chain { shared, size, first, lowest, last, len: HEADER, next: 1, sure, turn: 0, intact: false };
+        let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
+        c.turn = sure.map_or(0, |s| s.0);
+        let noted = sure.map(|s| s.2);
         if place.salt.is_none() {
             let n = last.checked_add(1).ok_or(Error::Full)?;
             if place.is_there {
@@ -362,6 +379,8 @@ impl<F: Files> Chain<F> {
                 write_first(&*c.files, kind, true, c.lowest.unwrap_or(first), n)?;
             }
             c.begin(n, if n > 1 { BEGUN_ANEW } else { 0 })?;
+            // so a log that has no such word has lost it
+            c.vouch_safely()?;
             let opened = Opened {
                 covers_ok: covers_nothing,
                 lost,
@@ -389,7 +408,10 @@ impl<F: Files> Chain<F> {
         };
         if covers.segment > last {
             lost.push(Damage::of(Harm::Segment, name(kind, covers.segment, 0), 0, 0));
-        } else if covers.segment == last && covers.offset > s.size {
+        } else if covers.segment == last
+            && covers.offset > s.size
+            && !noted.is_some_and(|p| p.segment == last && p.offset > s.size)
+        {
             let (file, at, len) = (s.name.clone(), s.size.into(), (covers.offset - s.size).into());
             lost.push(Damage::of(Harm::End, file, at, len));
         }
@@ -398,13 +420,21 @@ impl<F: Files> Chain<F> {
         let here = covers_ok && covers.segment == last;
         let covered = if here && covers.offset > HEADER { c.end_before(&s, covers.offset)? } else { None };
         let from = if covered.is_some() { covers.offset } else { HEADER };
-        let floor = if here { covers.offset } else { HEADER };
+        let all = s.size.max(HEADER).next_multiple_of(ALIGN as u32);
+        // The index may be gone, or behind; the log's own word says the same. If that is lost too, nobody can say that any of
+        // this was not confirmed: all of it stays, and the walk tells what is damaged there.
+        let sure = match noted {
+            Some(p) if p.segment == last && s.header.is_none_or(|h| h.end == 0) => p.offset,
+            Some(_) => HEADER,
+            None => all,
+        };
+        let floor = sure.min(all).max(if here { covers.offset } else { HEADER });
         let seal = c.seal(last);
         let mut t = scan::tail(&s.file, seal, from, floor, s.size)?;
-        if t.end < s.size {
+        if t.end < s.size || t.last.is_none() {
             // a wrong bit on the way here must not cost a commit that is there
             let again = scan::tail(&s.file, seal, from, floor, s.size)?;
-            if again.end > t.end {
+            if again.end > t.end || t.last.is_none() {
                 t = again;
             }
         }
@@ -412,7 +442,7 @@ impl<F: Files> Chain<F> {
         // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
-        let ruin = s.header.is_none() && t.end == HEADER;
+        let ruin = s.header.is_none() && t.last.is_none() && (t.end == HEADER || !here);
         // The next number is after all that an open shows, in a whole commit or not, and after those that may have
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
@@ -476,18 +506,13 @@ impl<F: Files> Chain<F> {
             found.extend(c.last_erasure(if covers_ok { covers } else { Position::default() })?);
         }
         c.publish();
-        if ruin {
-            c.begin(last.checked_add(1).ok_or(Error::Full)?, s.size)?;
-        } else if here && t.last.is_none() && covers.offset > HEADER {
-            // If the last commit is damaged, only the index says that it was confirmed. An empty one behind it
-            // says so too, also when the index is gone.
-            let whole = match covered {
-                Some((start, _)) => scan::tail(&s.file, seal, start, HEADER, covers.offset)?.end == covers.offset,
-                None => false,
-            };
-            if !whole {
-                c.append(&[])?;
-            }
+        if ruin || sure > all {
+            // the next segment says where this one ended, so every open finds what it has lost
+            c.begin(last.checked_add(1).ok_or(Error::Full)?, sure.max(s.size))?;
+        }
+        // also of what only the index knew: whoever opens this without it finds the same
+        if noted != Some(c.end()) {
+            c.vouch_safely()?;
         }
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found, aside }))
     }
@@ -706,8 +731,40 @@ impl<F: Files> Chain<F> {
         s.file.sync()?;
         self.len += b.len() as u32;
         self.next = next;
+        self.vouch();
         self.publish();
         Ok(at)
+    }
+
+    /// Note that all up to the end is confirmed. This is not synced and may arrive later or never, so it costs nearly
+    /// nothing; and it is no error if it cannot be written, for the commit is safe already.
+    fn vouch(&mut self) {
+        // in turn: if one is torn the other says a little less
+        self.turn = self.turn % (SURE_PLACES - 1) + 1;
+        _ = self.vouch_at(self.turn);
+    }
+
+    fn vouch_at(&self, place: usize) -> Result<()> {
+        let (Some(f), end) = (&self.sure, self.end()) else { return Ok(()) };
+        let mut b = SURE_MAGIC.to_vec();
+        for n in [self.kind as u32, end.segment, end.offset] {
+            b.extend(n.to_le_bytes());
+        }
+        b.extend(self.salt.to_le_bytes());
+        b.extend(crc32fast::hash(&b).to_le_bytes());
+        f.write_at(&b, sure_at(self.kind, place))
+    }
+
+    /// The same, and it is safe when this returns, whatever comes to the others: one of the two is whole at any time.
+    fn vouch_safely(&mut self) -> Result<()> {
+        self.vouch();
+        let Some(f) = &self.sure else { return Ok(()) };
+        f.sync()?;
+        match self.vouch_at(0) {
+            // on a full disk the log can still be read
+            Err(Error::Full) => Ok(()),
+            done => done.and_then(|()| f.sync()),
+        }
     }
 
     /// What is at a place where `is` should be.
@@ -955,6 +1012,39 @@ pub(super) fn read_newest<F: Files>(files: &F, kind: Kind) -> Result<(Option<u32
     let f = files.open(newest(kind), false)?;
     let (found, both) = read_two(f.as_ref(), NEWEST_MAGIC, &|a, n| a == kind as u32 && n > 0)?;
     Ok((found.map(|(n, _)| n), both))
+}
+
+/// How far each log was confirmed: see "Up to where it is confirmed" in the log's own words.
+pub(super) const SURE: &str = "confirmed";
+const SURE_MAGIC: [u8; 8] = *b"cegsures";
+const SURE_LEN: usize = 32;
+/// The first of its places is written with a sync, and only by an open that finds none of them right; the others in turn,
+/// without one.
+const SURE_PLACES: usize = 3;
+
+/// One word of how far a log was confirmed: in which of the places, of a log with which salt, and how far.
+type Sure = (usize, u64, Position);
+
+fn read_sure<F: Files>(files: &F, kind: Kind) -> Result<Vec<Sure>> {
+    let mut found = vec![];
+    let Some(f) = files.open(SURE, false)? else { return Ok(found) };
+    for i in (0..SURE_PLACES).chain(0..SURE_PLACES) {
+        let mut b = [0; SURE_LEN];
+        let n = f.read_at(&mut b, sure_at(kind, i))?;
+        let mut r = Bytes(b.get(..n).unwrap_or_default());
+        let mut word = || {
+            let is = r.array()? == SURE_MAGIC && r.u32()? == kind as u32;
+            let (segment, offset, salt, crc) = (r.u32()?, r.u32()?, r.u64()?, r.u32()?);
+            let is = is && crc == crc32fast::hash(&b[..SURE_LEN - 4]) && segment > 0 && offset >= HEADER;
+            is.then_some((i, salt, Position { segment, offset }))
+        };
+        found.extend(word().filter(|w| !found.contains(w)));
+    }
+    Ok(found)
+}
+
+fn sure_at(kind: Kind, place: usize) -> u64 {
+    ((kind as usize * SURE_PLACES + place) * COPY) as u64
 }
 
 /// Two numbers with a checksum, twice, in two sectors.
