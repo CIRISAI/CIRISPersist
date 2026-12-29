@@ -416,9 +416,8 @@ Nor can a stub, once the text is gone.
 - `purge_delete_tombstoned_statements`: one `erase`.
 - `drop_held_row` **is not mended by either order.** Its door asks the fold record whether the row is held. If that
   goes first, a cut leaves a statement that the sweep never finds again. If the text goes first, the sweep skips the
-  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. **Decided: it stays "not
-  yet".** Only `lapse_short_counted_rows` calls it, and nothing calls that. A note that an open finishes was
-  planned here and is in this file's history (78c5275); part "erase" found a case in which it loses a fold record.
+  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. The part "erase" has written it
+  since, with a note of the voices to go that the open or the same call finishes (`ERASE.md`). Section 15 has it with panics.
 
 **A stub beside a row that is still held** is new: SQLite never shows it. It lasts from the first commit to the
 second, or after a cut until the call comes again. It changes no answer: each of the six readers of a stub asks for
@@ -705,9 +704,9 @@ is known. The same writes are made again in that order on SQLite, and **every an
 
 | test | what it does |
 |---|---|
-| `writes_from_many_threads_are_as_in_one_order` | 8 threads, 250 writes each, of 36 kinds in every group, on six things. Twice |
-| `writes_that_always_meet_are_as_in_one_order` | 23 runs with a few kinds each on two things (keys: five). Every six writes all threads stop, every read is compared, and they begin on new things |
-| `a_panic_behind_every_step_is_mended_by_the_same_call` | the eight writes of `SCENES`, a panic behind each of their 26 steps; all reads and writes of eleven kinds on other things; the same call again. Then every fact, piece and read is as after a whole call |
+| `writes_from_many_threads_are_as_in_one_order` | 8 threads, 250 writes each, of 37 kinds in every group, on six things. Twice |
+| `writes_that_always_meet_are_as_in_one_order` | 24 runs with a few kinds each on two things (keys: five). Every six writes all threads stop, every read is compared, and they begin on new things |
+| `a_panic_behind_every_step_is_mended_by_the_same_call` | the nine writes of `SCENES`, a panic behind each of their 30 steps; all reads and writes of eleven kinds on other things; the same call again. Then every fact, piece and read is as after a whole call |
 | `another_write_meets_a_drop_that_was_cut` | the row is put again and not dropped again. It gets no old receipts |
 | `panics_among_threads_are_mended` | 6 threads, 1,000 writes each on things of their own, and about 100 planted panics among them. Each makes its call again and has in the end what SQLite has |
 
@@ -724,7 +723,7 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 
 | the mistake | found by |
 |---|---|
-| a write takes no lock (each of the 35 functions) | 34 by the count of the locks; `store_planned_blob` already by a read that finds a row without bytes |
+| a write takes no lock (each of the 35 functions there were; `drop_held_row` came later and was not tried) | 34 by the count of the locks; `store_planned_blob` already by a read that finds a row without bytes |
 | the same, but the count is deceived, so that only the comparison with SQLite can tell | 34 of 35, four of them not in every run, for it is chance who meets whom. Not `removal_ack_put`: it keeps the first time, and nothing reads that time |
 | the lock let go and taken again between the look and the change | two locks in one call |
 | a read of voices takes the lock | the count |
@@ -734,6 +733,7 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 | the facts of a blob before its bytes; the text of a row erased before its stub is kept | the panic tests |
 | old receipts are kept for a statement that is put again | `another_write_meets_a_drop_that_was_cut` |
 | a read of bytes that are gone does not look again | the reader of bytes, with a pause between the row and its bytes |
+| `drop_held_row`: the fold record goes before the text | the panic tests |
 | the note of a delete is cleared and the bytes stay | not here. `a_delete_that_panicked` of the part "blobs" |
 
 **The price.** How long a small write (one fact) waits while other threads write without a pause. Median, 95th of 100, largest, of 400; the second of two runs. Four
