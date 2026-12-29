@@ -787,7 +787,7 @@ Run, `tests/halt_lost.rs`, each case on a store that was closed and opened again
 | the statement is damaged **and** the latch is lost | **no: the node goes on** | that those reads may have lacked something, and `damaged_statements()` says that it was a halt |
 
 **Every question about the accord applies a held halt that it can judge**, `accord_history` too, for it asks `halt_in_force` (run on SQLite and on this
-store, `tests/halt_history.rs`, as the first read after the loss). It can judge one whose signer has a seat in the bundle in force, or one with the record that
+store, twice and apart from each other; the test is `tests/halt_history.rs` of "keys and fold"). It can judge one whose signer has a seat in the bundle in force, or one with the record that
 it was judged. It writes the latch, the fuse begins at that read, and the halt stands after a start. So a halt that was held and never judged is applied by the
 first question. The two cases with "the node goes on" are not applied by it, on either store.
 
