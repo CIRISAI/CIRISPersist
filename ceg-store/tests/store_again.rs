@@ -85,6 +85,13 @@ impl<I: Index> Index for Breaks<I> {
         self.call()?;
         self.0.flush()
     }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.call()?;
+        self.0.tie(log)
+    }
     fn reset(&mut self, rule: u64) -> Result<()> {
         self.2.store(false, Ordering::SeqCst);
         self.call()?;
