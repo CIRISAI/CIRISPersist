@@ -756,11 +756,18 @@ impl<F: Files> Chain<F> {
     /// Write one commit and sync it. Where its records are.
     ///
     /// If there is no room, what arrived of it is cut off again, and if that succeeds `intact` says that the
-    /// chain is as it was before: it would be sound to go on.
+    /// chain is as it was before: the log goes on then.
     pub fn append(&mut self, new: &[New]) -> Result<Vec<At>> {
         self.intact = false;
+        let (last, len) = (self.last, self.len);
         let at = self.append_now(new);
         if matches!(at, Err(Error::Full)) {
+            if self.last > last {
+                // the segment that was begun for it goes too, or the log would end where no commit does
+                self.close(self.last);
+                (self.last, self.len) = (last, len);
+                self.publish();
+            }
             self.intact = self.back().is_ok();
         }
         at
@@ -773,10 +780,15 @@ impl<F: Files> Chain<F> {
 
     /// Take back a write that did not fit: a commit's, or the header of the segment it was to be in.
     fn back(&self) -> Result<()> {
-        if let Some(next) = self.last.checked_add(1) {
-            // first, or it would be missed
-            self.note(self.last)?;
-            remove(&*self.files, &name(self.kind, next, 0))?;
+        let next = self.last.checked_add(1).map(|n| name(self.kind, n, 0));
+        if let Some(next) = next {
+            if self.files.open(&next, false)?.is_some() {
+                // First, or it would be missed. Some file systems need room to write over it too.
+                if read_newest(&*self.files, self.kind)?.0 != Some(self.last) {
+                    self.note(self.last)?;
+                }
+                remove(&*self.files, &next)?;
+            }
         }
         let s = self.segment(self.last)?;
         s.file.truncate(self.len.into())?;
@@ -1035,8 +1047,14 @@ impl<F: Files> Chain<F> {
 
     /// Delete every segment before `first`. Nothing in them is needed any more, and the index has all of
     /// what took their place.
+    ///
+    /// `intact` after an error: there was no room to say so, and none of them is deleted. That is as if the power had gone just
+    /// then, for whether the note arrived or not, all of them may go.
     pub fn drop_before(&mut self, first: u32) -> Result<()> {
-        write_first(&*self.files, self.kind, self.lowest.is_some(), self.lowest.unwrap_or(self.first), first)?;
+        let noted =
+            write_first(&*self.files, self.kind, self.lowest.is_some(), self.lowest.unwrap_or(self.first), first);
+        self.intact = noted.is_err();
+        noted?;
         self.set_first(first);
         for n in self.first..first {
             remove(&*self.files, &name(self.kind, n, 0))?;

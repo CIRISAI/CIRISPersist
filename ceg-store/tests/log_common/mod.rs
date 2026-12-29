@@ -54,6 +54,8 @@ pub enum Op {
 pub enum Fault {
     /// From this operation on nothing grows.
     Full,
+    /// And nothing is written over what is there either: some file systems need room for that too.
+    FullForAll,
     /// This write stops in the middle.
     ShortWrite,
     /// This sync fails, and what it should have made safe is lost.
@@ -115,7 +117,7 @@ impl State {
             return false;
         }
         self.count += 1;
-        let hit = if f == Fault::Full { self.count > n } else { self.count == n + 1 };
+        let hit = if matches!(f, Fault::Full | Fault::FullForAll) { self.count > n } else { self.count == n + 1 };
         self.hit |= hit;
         hit
     }
@@ -183,7 +185,7 @@ impl File for MemFile {
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
         let mut s = self.0 .0.lock().unwrap();
         let grows = at as usize + buf.len() > s.files[&self.1].len();
-        let (short, full) = (s.now(Fault::ShortWrite), grows && s.now(Fault::Full));
+        let (short, full) = (s.now(Fault::ShortWrite), grows && s.now(Fault::Full) || s.now(Fault::FullForAll));
         let buf = if short || full { &buf[..buf.len() / 2] } else { buf };
         write(s.files.get_mut(&self.1).unwrap(), at as usize, buf);
         s.trace.push(Op::Write(self.1.clone(), at, Arc::new(buf.to_vec())));
@@ -610,6 +612,11 @@ impl<F: TestDisk> Work<'_, F> {
         self.flushed = self.marks.len() - 1;
     }
 
+    /// The last step was refused and has changed nothing.
+    pub fn undone(&mut self) {
+        self.now = self.marks.last().unwrap().content.clone();
+    }
+
     /// The content the last step was to lead to.
     pub fn wanted(&self) -> &Content {
         &self.now
@@ -775,12 +782,17 @@ impl<F: TestDisk> Work<'_, F> {
                     }
                     return Ok("drop a tidying");
                 }
-                Some(mut t) => match t.step()? {
-                    true => {
+                Some(mut t) => match t.step() {
+                    // as the store does: the new file goes at once
+                    Err(e) => {
+                        _ = log.give_up_tidy(t);
+                        return Err(e);
+                    }
+                    Ok(true) => {
                         self.tidying = Some(t);
                         return Ok("tidying step");
                     }
-                    false => match log.finish_tidy(&mut t)? {
+                    Ok(false) => match log.finish_tidy(&mut t)? {
                         Some(c) => ("finish tidying", c),
                         None => return Ok("nothing"),
                     },

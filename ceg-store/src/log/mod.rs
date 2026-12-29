@@ -102,6 +102,12 @@
 //!   only if the index has not seen that one, as it is told after all is done.
 //! - **A sync that failed** may leave bytes that can be read and are not on the disk. The log stops
 //!   ([`Error::Stopped`]), and the next open writes the last commit once more before it is believed.
+//! - **A full disk does not stop the log.** What did not fit of a commit is cut off again, a segment that was begun for it
+//!   goes too, and that is synced: then the log is as it was, the change is refused with [`Error::Full`], and the next one is
+//!   taken once there is room. Ask [`Log::is_stopped`]. **It stops all the same** where that cutting off fails; where the commit was made and what
+//!   follows it found no room: overwriting an erased or replaced text, or an old file's end (only on file systems that need
+//!   room to write over old bytes); and in [`Log::begin_piece`] and [`Log::put_piece`] where a piece's name just fit, its file did not, and the word that takes the
+//!   name back does not either, for the index was not told of that name.
 //! - **Tidying** writes the segment under its other name while the log goes on with the old one. Which
 //!   file that is stands in `tidying` before it is begun. Its header is written last, after a sync, so a file
 //!   with a header is whole. The log's word that it is done (kind 6) makes it the segment, and the old file is
@@ -773,9 +779,14 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
-    /// Any error after writing began stops the log: what the disk holds is not known.
+    /// An error after writing began stops the log: what the disk holds is not known. But not where there was no room for a
+    /// commit and all of it was taken back: then the log is as it was before, and takes the next change once there is room.
+    ///
+    /// That is asked right after the commit, and once: whoever gives an error on to another `or_stop` stops the log there.
+    /// So does all that fails behind a commit.
     fn or_stop<T>(&mut self, r: Result<T>) -> Result<T> {
-        self.stopped |= r.is_err();
+        let undone = std::mem::take(&mut self.statements.intact) | std::mem::take(&mut self.own.intact);
+        self.stopped |= r.is_err() && !(undone && matches!(r, Err(Error::Full)));
         r
     }
 
@@ -900,12 +911,6 @@ impl<F: Files> Log<F> {
     }
 
     fn change_any(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
-        self.change_or_make_room(changes, current, false)
-    }
-
-    /// With `room_can_be_made`, `Error::Full` does not stop the log if nothing is left of what was tried: the
-    /// caller frees something and tries again.
-    fn change_or_make_room(&mut self, changes: &[Change], current: Current, room_can_be_made: bool) -> Result<Commit> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
@@ -939,13 +944,8 @@ impl<F: Files> Log<F> {
             EMPTY => self.statements.append(&[]),
             _ => Ok(vec![]),
         };
-        let begun = first.is_ok();
-        let at = match first.and_then(|_| self.append_facts(&new)) {
-            Err(Error::Full) if room_can_be_made && if begun { self.own.intact } else { self.statements.intact } => {
-                return Err(Error::Full)
-            }
-            at => at.and_then(|at| self.wipe_facts(&old).map(|()| at)),
-        };
+        let at = first.and_then(|_| self.append_facts(&new));
+        let at = at.and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {
             What::Put { space, key, .. } => Some(Fact::Put(space, key, at)),

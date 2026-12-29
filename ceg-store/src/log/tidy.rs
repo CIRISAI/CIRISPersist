@@ -742,7 +742,14 @@ impl<F: Files> Log<F> {
         let moved = std::mem::take(&mut held.state.moved);
         drop(held);
         let done = done.and_then(|_| self.settle_copy(segment, generation, true));
-        self.or_stop(done)?;
+        if let Err(e) = self.or_stop(done) {
+            if !self.stopped {
+                // There was no room for the commit. The new file is whole, and what is erased from now on is not overwritten in
+                // it, so it goes now. If it does not, that stops the log.
+                _ = self.drop_copy();
+            }
+            return Err(e);
+        }
         self.tidying = None;
         Ok(Some(Commit { moved: moved.into_iter().map(|m| (m.number, m.to)).collect(), ..self.commit() }))
     }
