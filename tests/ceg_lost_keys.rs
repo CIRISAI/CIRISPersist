@@ -440,6 +440,12 @@ async fn the_state_of_rooms_says_why_it_does_not_open() {
         assert_eq!(engine.store_news().unwrap().new_keys[0].made, *made);
         assert!(untouched());
         let other = folder.path().join("new.db");
-        engine.open_mls_state(other).await.expect("a new file");
+        engine.open_mls_state(&other).await.expect("a new file");
+        // the old master is brought back beside the new one: each file opens with its own
+        assert!(!engine.bring_back_content_master(&row).await.unwrap());
+        let (kept, _) = engine.open_mls_state(&rooms).await.expect("the old key");
+        let group = kept.get("mls", b"group").await.unwrap();
+        assert_eq!(group.as_deref(), Some(&b"epoch"[..]), "{how}");
+        engine.open_mls_state(&other).await.expect("the new key");
     }
 }

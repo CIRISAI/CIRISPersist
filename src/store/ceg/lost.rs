@@ -197,6 +197,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("where the key may be lost it gives an error of its own, and never none", &[
         "bring_back_content_master", "load_content_kem_private_halves", "load_or_init_content_kem_identity",
         "load_or_init_content_master", "load_or_init_content_master_row", "make_new_content_keys", "pair",
+        "wrap_anew_from_old_masters",
     ]),
     ("it looks for what was lost or damaged", &[
         "evidence_of_missing_keys",
@@ -318,7 +319,8 @@ pub struct NewKey {
     /// When it was made.
     pub made: DateTime<Utc>,
     /// An older one is there too and can be read: somebody brought it back, or a fault that made it unreadable has gone. The new
-    /// one is the one in use, and what was sealed under the older one stays shut.
+    /// one is the one in use. What the older one sealed opens again after `Engine::wrap_anew_from_old_masters`, which bringing it
+    /// back does by itself.
     pub old_is_there: bool,
     /// What it means.
     pub because: &'static str,
@@ -328,8 +330,7 @@ pub struct NewKey {
 const NEW_KEYS: &[(&str, &str)] = &[
     (
         MASTER,
-        "private words, files and the kept state of rooms from before are unreadable for good, unless the old key was the \
-         hardware's, which is the same again",
+        "private words, files and the kept state of rooms from before are shut until the old key is brought back",
     ),
     (
         KEM,
