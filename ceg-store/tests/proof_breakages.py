@@ -5,7 +5,7 @@
 
 It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
 it. The one about a full disk needs FULL_DIR, a volume of 8 to 24 MB. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it
-does not compile). A breakage that no longer fits the code is told of before any is run, and has to be written anew.
+does not compile). Each test is run on the sound code first, for one that fails there says nothing. A breakage that no longer fits the code is told of before any is run, and has to be written anew.
 Remove the folder with `git worktree remove --force <folder>`.
 """
 import os
@@ -54,18 +54,18 @@ M=[
 ('a body is not checked, where syncs are not kept',[(R,"filter(|b| crc32fast::hash(b) == crc)","filter(|b| crc32fast::hash(b) == crc || !b.is_empty())")],[('proof_best_effort',{},'where_syncs')]),
 ('X1 an interrupted step is not finished, nor a tidying settled',[(L,"        let fits = log.settle(&mut last, &a.last)?;\n        log.finish(&a.last)?;\n        log.finish(&b.last)?;\n","        let fits = true;\n")],cuts('a tidying copies','a tidying ends','Tidy')),
 ('X2 header not synced',[(C,"        file.write_at(&header.encode(), 0)?;\n        file.sync()?;","        file.write_at(&header.encode(), 0)?;")],[('proof_cuts',{'PARTS':'a new fact'},'')]),
-('R1 a panic in a change is passed over',[(ST,"        let w = self.log.write().map_err(|_| {\n            self.stopped.store(true, Ordering::Release);\n            Error::Stopped\n        })?;","        let w = self.log.write().unwrap_or_else(PoisonError::into_inner);")],[('proof_rest',{},'panics')]),
+('R1 a panic in a change is passed over',[(ST,"        let w = self.log.write().map_err(|_| {\n            self.stopped.store(true, Ordering::Release);\n            Error::Stopped\n        })?;","        let w = self.log.write().unwrap_or_else(std::sync::PoisonError::into_inner);")],[('proof_rest',{},'panics')]),
 ('R2 an index that is being made says it covers all',[(ST,"                (before.covers, before.covers_facts) = (commit.covers, commit.covers_facts);\n                return Ok(());\n            }\n            add(index, before)?;","                (before.covers, before.covers_facts) = (commit.covers, commit.covers_facts);\n                return Ok(());\n            }\n            (before.covers, before.covers_facts) = log.covers();\n            add(index, before)?;")],[('proof_rest',{},'large')]),
 ('R3 what an erased row was read as is lost',[('src/log/walk.rs',"kept.and_then(|b| record::decode_reading(&b)).unwrap_or_else(","kept.map(|_| Reading::default()).unwrap_or_else(")],[('proof_rest',{},'new_rule')]),
 ('P1 an erasure leaves the proof',[(I,"                proofs.remove(&numbered(&[], number)[..])?;\n","")],[('proof_rest',{},'proofs_after'),('proof_cuts',{'PARTS':'Proof,Erase'},'a_cut_in')]),
 ('P2 proofs are kept one commit each',[(RD,"            self.alter(|index| index.set_proofs(proofs))?;","            for p in proofs { self.alter(|index| { index.set_proofs(&[*p])?; index.flush() })?; }")],[('proof_rest',{},'proofs_after'),('proof_cuts',{'PARTS':'Proof'},'a_cut_in')]),
 ('P3 the list by rules has all',[(I,"let under = proof.value().starts_with(&rules.to_be_bytes());","let under = rules > 0 || proof.value().is_empty();")],[('proof_rest',{},'proofs_after')]),
 ('P4 a flush after proofs does nothing',[(I,"        self.unsafe_yet.store(true, Ordering::Release);\n        Ok(())\n    }\n\n    fn proofs_under","        Ok(())\n    }\n\n    fn proofs_under")],[('proof_rest',{},'proofs_after')]),
-('V1 only one copy goes',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().filter(|v| !v.erased).take(1)")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
-('V2 the newest copy goes first',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().rev().filter(|v| !v.erased)")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
+('V1 only one copy goes',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().filter(|v| !v.erased).take(1)")],[('proof_rest',{},'there_twice')]),
+('V2 the newest copy goes first',[(RD,"self.copies(statement)?.iter().filter(|v| !v.erased)","self.copies(statement)?.iter().rev().filter(|v| !v.erased)")],[('proof_rest',{},'there_twice')]),
 ('V3 the whole row goes',[(RD,"let erased = w.log.erase_voice(&v.row, v.number, v.at, &self.rule);","let places: Vec<At> = self.voices(&v.row)?.iter().map(|v| v.at).collect(); let erased = w.log.erase(&v.row, &places, &self.rule);")],[('proof_rest',{},'there_twice'),('proof_cuts',{'PARTS':'EraseVoice'},'a_cut_in')]),
 ('F1 facts_lost is never said',[(ST,"        if opening.facts_lost {\n            opening.unrecorded","        opening.facts_lost = false;\n        if opening.facts_lost {\n            opening.unrecorded")],[('proof_hurt',{},'after_a_small')]),
-('F2 a change of many is two commits',[(RD,"        let changed = w.log.change(changes, &|space, key| self.at(space, key));","        let changes = if changes.len() > 1000 { let (a, b) = changes.split_at(1000); let c = w.log.change(a, &|space, key| self.at(space, key))?; self.tell(&mut w, &c)?; b } else { changes };\n        let changed = w.log.change(changes, &|space, key| self.at(space, key));")],[('proof_rest',{},'thousands')]),
+('F2 a change of many is two commits',[(RD,"            let changed = w.log.change(changes, &|space, key| self.at(space, key));","            let changes = if changes.len() > 1000 { let (a, b) = changes.split_at(1000); let c = w.log.change(a, &|space, key| self.at(space, key))?; self.tell(w, &c)?; b } else { changes };\n            let changed = w.log.change(changes, &|space, key| self.at(space, key));")],[('proof_rest',{},'thousands')]),
 ('U1 unrecorded files are not told of at a later open',[(ST,"        if opening.facts_lost {\n            opening.unrecorded = store.unrecorded();","        if opening.facts_lost && !opening.damage.is_empty() && opening.index_made_again {\n            opening.unrecorded = store.unrecorded();")],[('proof_hurt',{},'after_a_small')]),
 ('N1 a loss is not written down before the log mends what tells it',[(ST,"            lost::say(&**files, lost::what_to_say(d))?;","            let _ = (files, d);")],[('proof_hurt',{},'a_cut_in_the_open')]),
 ('Z1 the search of an erasure does not see zeros',[(T,"                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => gone = true,","                Item::Garbage { hole: Hole::Blank | Hole::Zeros, .. } => {}")],[('proof_hurt',{},'an_erasure_that')]),
@@ -94,8 +94,34 @@ chosen = [m for m in M if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
 if unfit or not chosen:
     sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+
+
+def run(test, env, which):
+    """Whether it went well, what it panicked with, and what the compiler said."""
+    shutil.rmtree(TOP + "-rows", ignore_errors=True)
+    if os.path.exists(TOP + "-rows.made"):
+        os.remove(TOP + "-rows.made")
+    args = which.split() if "--" in which else [*which.split(), "--"]
+    o = subprocess.run(["cargo", "test", "--test", test, *args, "--nocapture"], cwd=W, env={**os.environ, **env},
+                       capture_output=True, text=True)
+    out = o.stdout + o.stderr
+    ran = re.search(r"test result: ok\. [1-9]", out)
+    return o.returncode == 0 and ran, re.findall(r"panicked at [^\n]*\n([^\n]*)", out), out
+
+
+# What fails on the sound code too says nothing of a breakage. Each test is run on it once, before the first that needs it.
+sound = {}
 bad = 0
 for name, eds, tests in chosen:
+    for test, env, which in tests:
+        key = (test, *env.items(), which)
+        if env.get("FULL_DIR") == "" or key in sound:
+            continue
+        subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
+        sound[key], why, out = run(test, env, which)
+        if not sound[key]:
+            said = (why or re.findall(r"^error(?:\[|: ).*", out, re.M) or ["no test ran"])[0][:330]
+            print("FAILS ON SOUND CODE", test, env.get("PARTS", which), said, sep=" | ", flush=True)
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in eds:
         s = open(f"{W}/{f}").read()
@@ -105,18 +131,17 @@ for name, eds, tests in chosen:
             print("NOT TRIED, no FULL_DIR |", name, flush=True)
             bad += 1
             continue
-        shutil.rmtree(TOP + "-rows", ignore_errors=True)
+        if not sound[(test, *env.items(), which)]:
+            print("SAYS NOTHING, fails on sound code too", name, test, env.get("PARTS", which), sep=" | ", flush=True)
+            bad += 1
+            continue
         started = time.time()
-        args = which.split() if "--" in which else [*which.split(), "--"]
-        o = subprocess.run(["cargo", "test", "--test", test, *args, "--nocapture"], cwd=W, env={**os.environ, **env},
-                           capture_output=True, text=True)
-        out = o.stdout + o.stderr
-        why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
-        if o.returncode and why:
+        well, why, out = run(test, env, which)
+        if not well and why:
             said = "SEEN TO FAIL"
-        elif o.returncode:
+        elif not well and re.search(r"^error(?:\[|: (?!test))", out, re.M):
             said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
-        elif re.search(r"test result: ok\. [1-9]", out):
+        elif well:
             said = "NOT FOUND"
         else:
             said = "NO TEST RAN"
