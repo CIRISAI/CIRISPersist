@@ -187,7 +187,7 @@ fn look(ceg: &CegBackend, reads: Reads) -> Result<Look, String> {
         for sha in store.pieces(&[0; 32], usize::MAX)? {
             let len = store.piece_len(&sha)?.unwrap_or(0) as usize;
             let bytes = store.read_piece(&sha, 0, len)?;
-            let bytes = bytes.map_or("MISSING".into(), |b| hex::encode(b));
+            let bytes = bytes.map_or("MISSING".into(), hex::encode);
             lines.push(format!("piece {} {bytes}", hex::encode(sha)));
         }
         Ok(())
@@ -278,6 +278,17 @@ struct Tally {
     wrong: Mutex<Vec<String>>,
 }
 
+/// The disk of a machine with Linux. By hand, with `CIRIS_CUTS_DISK`: `back`, where a deleted file may be back after a cut,
+/// and `by-file`, where a name is safe when its file was synced, as Windows is taken to be.
+fn new_disk() -> SimFiles {
+    match std::env::var("CIRIS_CUTS_DISK").as_deref() {
+        Ok("back") => SimFiles::new(),
+        Ok("by-file") => SimFiles::new().names_by_file(),
+        Ok(other) => panic!("no such disk: {other}"),
+        Err(_) => SimFiles::new().deletes_are_safe(),
+    }
+}
+
 /// The states after each step, and where in the record each one ends.
 struct Model<'a> {
     of: &'a Sequence,
@@ -292,7 +303,7 @@ fn open(disk: &SimFiles) -> Result<CegBackend, String> {
 
 impl<'a> Model<'a> {
     fn new(of: &'a Sequence) -> Self {
-        let files = SimFiles::new().deletes_are_safe();
+        let files = new_disk();
         let ceg = open(&files).unwrap();
         let mut ends = vec![files.operations() as usize];
         let mut running = vec![look(&ceg, of.reads).unwrap()];
@@ -300,8 +311,7 @@ impl<'a> Model<'a> {
             let said = (step.call)(&ceg);
             said.unwrap_or_else(|e| panic!("{}, {}: {e}", of.name, step.name));
             ends.push(files.operations() as usize);
-            running.push(look(&ceg, of.reads).unwrap());
-            // at once, and not only behind an open that puts it right
+            // at once: before an open puts it right, or a read, for `has_blob` ends a delete that was cut
             let left = left_in(&files.disk(), &step.gone.iter().collect::<Vec<_>>());
             assert!(
                 left.is_none(),
@@ -309,6 +319,7 @@ impl<'a> Model<'a> {
                 of.name,
                 step.name
             );
+            running.push(look(&ceg, of.reads).unwrap());
         }
         let record = files.record();
         // what an open finds behind each step, with everything synced: what a cut store has to be like
