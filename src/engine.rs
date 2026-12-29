@@ -6463,6 +6463,13 @@ impl Engine {
     /// `Refused { accord_root_not_held }`, the cursor advances, and the
     /// feed's first such position is kept for [`Self::accord_rescan_needed`].
     ///
+    /// `offered_row_id` is compared with the bytes; the STATEMENT id is not, and
+    /// several statements can be voices of one row. A caller that asked a peer
+    /// for one statement compares it itself, with
+    /// [`statement_id_of`](crate::federation::edition2::receipts::statement_id_of)
+    /// over the bytes that came. (`ask::admit::ids_of` is for rows alone: it has
+    /// no answer for a voice of a genesis bundle, which peers serve too.)
+    ///
     /// # Errors
     /// As the replicated door; a feed field empty or too long.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -6508,6 +6515,13 @@ impl Engine {
     /// statement presents in `sd_claims` is kept when that peer is in the
     /// row's audience ([`crate::ask::disclosures::keep_set`]); a withdrawal
     /// it carries cuts as on every admission.
+    ///
+    /// `offered_row_id` is compared with the bytes; the STATEMENT id is not, and
+    /// several statements can be voices of one row. A caller that asked a peer
+    /// for one statement compares it itself, with
+    /// [`statement_id_of`](crate::federation::edition2::receipts::statement_id_of)
+    /// over the bytes that came. (`ask::admit::ids_of` is for rows alone: it has
+    /// no answer for a voice of a genesis bundle, which peers serve too.)
     ///
     /// # Errors
     /// As the replicated door.
@@ -6701,6 +6715,13 @@ impl Engine {
     /// without a feed position: the replicated statement door
     /// ([`apply_replicated_statement`](crate::federation::edition2::ingest::apply_replicated_statement))
     /// under this Engine's bytes plane (the PyO3 feed method's door).
+    ///
+    /// `offered_row_id` is compared with the bytes; the STATEMENT id is not, and
+    /// several statements can be voices of one row. A caller that asked a peer
+    /// for one statement compares it itself, with
+    /// [`statement_id_of`](crate::federation::edition2::receipts::statement_id_of)
+    /// over the bytes that came. (`ask::admit::ids_of` is for rows alone: it has
+    /// no answer for a voice of a genesis bundle, which peers serve too.)
     ///
     /// # Errors
     /// As the replicated door.
