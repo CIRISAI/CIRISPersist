@@ -6,10 +6,12 @@ use std::sync::{Mutex, PoisonError};
 
 use super::facts::{first_under, hash, links_of, or_passed_over, sha_at, under, Sha};
 use super::{from_manifests, has_bytes_without_a_row, is_held, notices_of, work, Done};
+use crate::federation::edition2::store::ROW_TYP;
 use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
 use crate::federation::BlobError;
 use crate::store::ceg::held::Statements;
 use crate::store::ceg::lost::Absence;
+use crate::store::ceg::rule::typ_of;
 use crate::store::ceg::{erase, spaces, CegBackend, Failed};
 
 /// Why bytes that were to go are still in a file.
@@ -21,6 +23,12 @@ pub enum WhyLeft {
     AFileMayNeedThem {
         /// The manifest's hash.
         manifest: [u8; 32],
+    },
+    /// This held row states their digest and has no record that it had them. Facts were lost and nobody knows which, so the
+    /// record may be one of them. **A row that only quotes the digest looks the same.**
+    ItsRecordMayBeLost {
+        /// The row.
+        row: [u8; 32],
     },
     /// They are of this stream, and the head that says whose it is may be lost.
     NobodyKnowsWhoseStream {
@@ -71,6 +79,9 @@ impl Waits {
             WhyLeft::ADamagedRowMayNeedThem { .. } => {
                 "withdrawn words left: a damaged row may still need them"
             }
+            WhyLeft::ItsRecordMayBeLost { .. } => {
+                "words left: another row states their digest, and its record may be lost"
+            }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
                 "bytes of a stream left: whose it is may be lost"
             }
@@ -83,15 +94,18 @@ impl Waits {
 
 /// What these bytes have to wait for, and with them the children that a delete of a root takes along.
 fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
+    let mut withdrawn = BTreeSet::new();
     for notice in notices_of(s.store, sha)? {
         // A header that is lost or cannot be read says nothing, and then the bytes stay.
-        let basis = erase::basis_of(s.store, &notice).map_err(|e| match e {
+        let header = erase::header_of(s.store, &notice).map_err(|e| match e {
             Failed::Store(e) => Failed::Store(e),
             Failed::Own(e) => BlobError::Backend(e.to_string()).into(),
         })?;
-        if basis.is_some_and(|b| b != WITHDRAWAL_DESCENT_BASIS) {
+        let Some(header) = header else { continue };
+        if header.legal_basis != WITHDRAWAL_DESCENT_BASIS {
             return Ok(None);
         }
+        withdrawn.extend(target_of(&header.notice_jcs));
     }
     let mut going = vec![*sha];
     for k in under(s.store, spaces::ROOT_CHILD, sha)? {
@@ -103,6 +117,9 @@ fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
         if let Some(row) = s.damaged_row_that_needs(one)? {
             return Ok(Some(WhyLeft::ADamagedRowMayNeedThem { row: row.0 }));
         }
+    }
+    if let Some(why) = another_row(s, absence, sha, &withdrawn)? {
+        return Ok(Some(why));
     }
     if !absence.sure() && is_held(s.store, sha)? {
         let listed = from_manifests::that_list(s.store, sha)?;
@@ -118,7 +135,9 @@ fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
         }
         streams.extend(links_of(s.store, sha)?.into_iter().map(|l| l.2));
         for stream in streams {
-            if first_under(s.store, spaces::STREAM_HEAD, &hash(&stream))?.is_none() {
+            let of = hash(&stream);
+            let there = first_under(s.store, spaces::STREAM_HEAD, &of)?.is_some();
+            if !there {
                 return Ok(Some(WhyLeft::NobodyKnowsWhoseStream { stream }));
             }
         }
@@ -126,9 +145,65 @@ fn why(s: &Statements, absence: &Absence, sha: &Sha) -> Done<Option<WhyLeft>> {
     Ok(None)
 }
 
+/// The row that a withdrawal's header is about, as `src/ask/disclosures.rs` writes it.
+fn target_of(notice: &str) -> Option<Sha> {
+    let notice: serde_json::Value = serde_json::from_str(notice).ok()?;
+    let mut row = Sha::default();
+    hex::decode_to_slice(notice.get("target")?.as_str()?, &mut row).ok()?;
+    Some(row)
+}
+
+/// Where facts were lost: a held row that may have had these words too, though no record says so. Not a row whose words are
+/// withdrawn, by its header.
+///
+/// A lost record whose key the index still has is no such case: it is in the list of the rows that had the words. **Where nobody knows
+/// the key, each held row counts that has the digest in it and no record**, and to find one this reads every held statement.
+fn another_row(
+    s: &Statements,
+    absence: &Absence,
+    sha: &Sha,
+    withdrawn: &BTreeSet<Sha>,
+) -> Done<Option<WhyLeft>> {
+    if absence.sure() {
+        return Ok(None);
+    }
+    // a sealed copy is at an address of its own, and its seal says of which words it is
+    let mut digests = BTreeSet::from([*sha]);
+    for k in under(s.store, spaces::SEAL_AT, sha)? {
+        digests.insert(sha_at(&k, 32)?);
+    }
+    let mut known = withdrawn.clone();
+    for k in under(s.store, spaces::BLOBS_RECEIVED, sha)? {
+        known.insert(sha_at(&k, 32)?);
+    }
+    let mut after = 0;
+    loop {
+        let page = s.store.feed(after, 256)?;
+        let Some(last) = page.last() else {
+            return Ok(None);
+        };
+        after = last.number;
+        for held in page {
+            if held.erased || known.contains(&held.row) {
+                continue;
+            }
+            let Some(bytes) = s.statement(&held.statement)? else {
+                continue;
+            };
+            let has_one = bytes
+                .windows(32)
+                .any(|w| Sha::try_from(w).is_ok_and(|w| digests.contains(&w)));
+            if has_one && typ_of(&bytes).is_none_or(|t| t == ROW_TYP) {
+                return Ok(Some(WhyLeft::ItsRecordMayBeLost { row: held.row }));
+            }
+        }
+    }
+}
+
 impl CegBackend {
     /// **Bytes that were to go and are still in a file**, each once, with why, and with what ends the wait. No bytes are lost by it.
-    /// Ask it when the store's news has something in `waiting`, or has lost records, and not at each turn: it looks at every blob.
+    /// Ask it when the store's news has something in `waiting`, or has lost records, and not at each turn: it looks at every blob, and
+    /// where nobody knows which facts were lost it reads every held statement for each that a tombstone names.
     ///
     /// A wait ends by itself where the damaged row is offered again and can be read: the next
     /// [`Engine::withdrawal_sweep`](crate::Engine::withdrawal_sweep) knows then whether that row needs the bytes, and takes them if
@@ -205,6 +280,9 @@ impl BytesLeft {
             }
             WhyLeft::AFileMayNeedThem { .. } => {
                 "judge whether the file of this manifest is still wanted, then Engine::delete_bytes_left with this hash"
+            }
+            WhyLeft::ItsRecordMayBeLost { .. } => {
+                "this row offered again with its words, and they are its; or judge that it never had them, then Engine::delete_bytes_left with this hash"
             }
             WhyLeft::NobodyKnowsWhoseStream { .. } => {
                 "judge whose file it is. If it is to stay: Engine::delete_bytes_left with the hash of its manifest alone, and the manifest offered again with its head, which is not taken in while that is held. If not: with each hash"
