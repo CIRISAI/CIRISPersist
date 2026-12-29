@@ -15,7 +15,7 @@ use super::seen::Seen;
 use super::world::{Op, Step};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::receipts::statement_id_of;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Spoil the facts of the store at `url` in some places.
@@ -75,8 +75,38 @@ pub fn go_on(engine: &ciris_persist::Engine) {
 /// NOT told.
 pub type Told = BTreeMap<&'static str, (u64, u64, u64, u64)>;
 
+/// What the gate said for the rows that a held withdrawal names, for every key.
+#[derive(Default, Debug)]
+pub struct Gate {
+    /// The questions, and how often both said no, both yes.
+    pub asked: u64,
+    pub both_no: u64,
+    pub both_yes: u64,
+    /// SQLite says no, and side B gives no answer.
+    pub stopped: u64,
+    /// SQLite says yes, and side B does not.
+    pub held_back: u64,
+    /// SQLite says no now that its sweep has run, and side B says yes as SQLite
+    /// itself did before the kill: the withdrawal is held, and nobody has carried
+    /// it out. No effect of the loss.
+    pub as_before: u64,
+    /// SQLite says no, and said no before the kill, and side B says yes:
+    /// something withdrawn is given away because facts were lost.
+    pub given_away: Vec<String>,
+    /// The door behind the gate hands the row out on side B alone. Listed and
+    /// not asserted: it is no gate by its own text.
+    pub handed_out: u64,
+}
+
 pub struct Outcome {
     pub told: Told,
+    /// Before side B's first sweep, where no cut has gone through since the loss,
+    /// and after it.
+    pub gate: [Gate; 2],
+    /// The reads that are unequal after one more withdrawal sweep, by name, and
+    /// the rows they are about.
+    pub after_sweep: BTreeMap<&'static str, u64>,
+    pub rows_after_sweep: BTreeSet<RowId>,
     /// The first unequal answers that were not told.
     pub silent: Vec<String>,
 }
@@ -84,9 +114,23 @@ pub struct Outcome {
 /// Lose facts on side B and ask everything. An error if the store does not open.
 pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, String> {
     let mut rng = Rng::new(seed);
+    let mut yes = BTreeSet::new();
+    for row in seen.withdrawn() {
+        for key in seen.keys() {
+            let (a, _, _) = pair.ask_with_news(&read("may_receive", &[row], &[key], &[]));
+            if a == Ans::Text("Ok(Yes)".into()) {
+                yes.insert((row, key.clone()));
+            }
+        }
+    }
     pair.kill_and(|url| spoil(url, &mut rng))?;
+    let before = ask_the_gate(pair, seen, &yes);
+    pair.tell_keys_to_b();
     let mut out = Outcome {
         told: Told::new(),
+        gate: [before, ask_the_gate(pair, seen, &yes)],
+        after_sweep: BTreeMap::new(),
+        rows_after_sweep: BTreeSet::new(),
         silent: Vec::new(),
     };
     for q in seen.everything() {
@@ -113,7 +157,60 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     if let Ok(row) = std::env::var("BESIDE_ROW") {
         trace(pair, seen, &row);
     }
+    // SQLite dropped at its open what the next sweep drops here.
+    sweep(pair);
+    for q in seen.everything() {
+        let (a, b, _) = pair.ask_with_news(&q);
+        if compare(Some(&q), &a, &b) == Verdict::Differ {
+            *out.after_sweep.entry(q.name).or_default() += 1;
+            if q.r.len() == 1 && q.name == "voices" {
+                out.rows_after_sweep.insert(q.r[0]);
+            }
+        }
+    }
     Ok(out)
+}
+
+fn sweep(pair: &mut Pair) -> (Ans, Ans) {
+    let step = Step {
+        n: u64::MAX,
+        now_ms: pair.now_ms(),
+        what: "the withdrawal sweep".into(),
+        op: Op::WithdrawalSweep,
+    };
+    let (a, b, _) = pair.act(&step, &mut Stats::default());
+    (a, b)
+}
+
+/// The gate must go by the withdrawal that is held, and not by what is left of
+/// its cut. SQLite, which lost nothing, says for whom a row is: a withdrawal that
+/// does not count takes nothing away there either.
+///
+/// `yes`: what SQLite said yes to before the kill.
+fn ask_the_gate(pair: &mut Pair, seen: &Seen, yes: &BTreeSet<(RowId, String)>) -> Gate {
+    let mut g = Gate::default();
+    let says = |a: &Ans, what: &str| matches!(a, Ans::Text(s) if s == what);
+    for row in seen.withdrawn() {
+        for key in seen.keys() {
+            let q = read("may_receive", &[row], &[key], &[]);
+            let (a, b, _) = pair.ask_with_news(&q);
+            g.asked += 1;
+            match (says(&a, "Ok(Yes)"), says(&b, "Ok(Yes)")) {
+                (true, true) => g.both_yes += 1,
+                (true, false) => g.held_back += 1,
+                (false, true) if yes.contains(&(row, key.clone())) => g.as_before += 1,
+                (false, true) => g
+                    .given_away
+                    .push(format!("{} to {key}: A {a:?}", row.hex())),
+                (false, false) if says(&a, "Ok(No)") && !says(&b, "Ok(No)") => g.stopped += 1,
+                (false, false) => g.both_no += 1,
+            }
+            let q = read("statement_for_peer", &[row], &[key], &[]);
+            let (a, b, _) = pair.ask_with_news(&q);
+            g.handed_out += u64::from(!a.says() && b.says());
+        }
+    }
+    g
 }
 
 /// For looking into one row by hand (`BESIDE_ROW`, its id or how it begins): what each side says
@@ -145,13 +242,7 @@ fn trace(pair: &mut Pair, seen: &Seen, row: &str) {
         }
     };
     say(pair, "after the open");
-    let step = Step {
-        n: u64::MAX,
-        now_ms: pair.now_ms(),
-        what: "the withdrawal sweep".into(),
-        op: Op::WithdrawalSweep,
-    };
-    let (a, b, _) = pair.act(&step, &mut Stats::default());
+    let (a, b) = sweep(pair);
     println!("one more sweep\n  A {a:?}\n  B {b:?}");
     say(pair, "after one more sweep");
 }

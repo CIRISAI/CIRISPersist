@@ -106,6 +106,10 @@ pub enum Kind {
     /// (These reads do not pass the wrapper. It proves that a run makes the
     /// read, and that the read then has something to say.)
     Answer(String),
+    /// The gate goes by the tombstones of a withdrawal's cut alone: a row that is
+    /// held and has none is for everybody. For the worlds that lose facts
+    /// (`loss.rs`), so it is not in [`Plant::all`].
+    GateByTombstones,
     /// After a step that kept bytes the store loses them.
     Lose(String),
 }
@@ -144,6 +148,7 @@ impl Plant {
                 Kind::Answer(of.to_owned())
             }
             "answer" => Kind::Answer(known(&bytes::NAMES)?),
+            "gate-by-tombstones" => Kind::GateByTombstones,
             "lose" => Kind::Lose(known(&BRING)?),
             _ => return Err(format!("no such plant: {s:?}")),
         };
@@ -166,6 +171,7 @@ impl Plant {
             Kind::BeginsAnew => "begins-anew".to_owned(),
             Kind::OldToken => "old-token".to_owned(),
             Kind::Answer(q) => format!("answer:{q}"),
+            Kind::GateByTombstones => "gate-by-tombstones".to_owned(),
             Kind::Lose(k) => format!("lose:{k}"),
         };
         if self.rare {

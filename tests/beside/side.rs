@@ -7,7 +7,7 @@
 //! ([`serve`]); the test talks to it ([`super::pair`]).
 
 use super::bytes;
-use super::planted::{Plant, Planted};
+use super::planted::{Kind, Plant, Planted};
 use super::reads::{ask, Ans, Read};
 use super::roots;
 use super::rules::TOKEN_TWICE;
@@ -171,6 +171,13 @@ fn node_signer() -> Arc<LocalSigner> {
     ))
 }
 
+async fn tell_no_keys(engine: &Engine) {
+    engine
+        .set_local_device_keys(BTreeSet::new())
+        .await
+        .unwrap_or_else(|e| panic!("device keys: {e}"));
+}
+
 impl Side {
     pub async fn open(url: &str, plant: Option<Plant>, genesis: bool, tell_keys: bool) -> Side {
         let mut s = Side {
@@ -220,10 +227,7 @@ impl Side {
         // (It runs the withdrawal sweep: a run that leaves the sweep out leaves
         // this out.)
         if self.tell_keys {
-            engine
-                .set_local_device_keys(BTreeSet::new())
-                .await
-                .unwrap_or_else(|e| panic!("device keys: {e}"));
+            tell_no_keys(&engine).await;
         }
         let raw = engine.federation_directory();
         self.dir = Some(match &self.plant {
@@ -263,6 +267,18 @@ impl Side {
             None => "the first of this open".to_owned(),
             Some(w) => format!("{:?}", moved(&w, &g)),
         }
+    }
+
+    /// For the plant `GateByTombstones`: would such a gate give this row?
+    async fn gives_by_tombstones(&self, q: &Read) -> bool {
+        let planted = self.plant.as_ref().map(|p| &p.kind);
+        if planted != Some(&Kind::GateByTombstones) || q.name != "may_receive" {
+            return false;
+        }
+        let row = &q.r[0];
+        let held = self.dir().edition2_voices(row).await;
+        let cut = self.dir().purge_tombstoned("attestation", &row.hex()).await;
+        held.is_ok_and(|v| !v.is_empty()) && !matches!(cut, Ok(Some(_)))
     }
 
     /// What the store tells its host of itself, as text; nothing for SQLite.
@@ -457,6 +473,8 @@ pub async fn serve(line: &mut TcpStream) {
             let side = side.as_mut().expect("the store is open");
             if v["memory_please"].as_bool() == Some(true) {
                 Ans::Text(side.memory().to_string()).put(Duration::ZERO, &mut out);
+            } else if v["device_keys"].as_bool() == Some(true) {
+                tell_no_keys(side.engine()).await;
             } else if v["opened"].as_bool() == Some(true) {
                 side.opens += 1;
                 side.tokens.get_mut().expect("no panic").last = None;
@@ -480,6 +498,10 @@ pub async fn serve(line: &mut TcpStream) {
                     if side.plant.as_ref().is_some_and(|p| p.spoils(&q, &a)) {
                         side.fired.fetch_add(1, Ordering::Relaxed);
                         a = Ans::Text("another answer".into());
+                    }
+                    if news && side.gives_by_tombstones(&q).await {
+                        side.fired.fetch_add(1, Ordering::Relaxed);
+                        a = Ans::Text("Ok(Yes)".into());
                     }
                     a.put(t.elapsed(), &mut out);
                     if news {

@@ -123,6 +123,11 @@ loses nothing. Then every read is asked once. An answer that is not SQLite's mus
 (`Engine::store_news`) moved with it, or the answer itself names the loss or the damage. Otherwise the test fails, and
 prints one example for each read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400). It does not pass yet.
 
+It also asks the gate (`may_receive`) for every key about every row that a held withdrawal names, before side B's first
+sweep and after it. Nothing may be given away that SQLite refused before the kill. What SQLite itself gave until its sweep
+ran is counted apart. The plant `gate-by-tombstones` proves the check. After one more sweep it prints what is still unequal.
+With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer from what is left.
+
 ## The planted differences
 
 Each sits in a wrapper around side B (`planted.rs`), which hands on every function of the trait that SQLite

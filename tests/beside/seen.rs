@@ -150,6 +150,7 @@ pub struct Seen {
     /// Rows of builds and of file trees.
     builds: Once<RowId>,
     trees: Once<RowId>,
+    withdrawn: Once<RowId>,
     /// The accord was invoked.
     accord: bool,
     /// Nodes of the graph and their scopes.
@@ -245,6 +246,9 @@ impl Seen {
         }
         self.about.add((a.family.clone(), a.sub.clone()));
         for n in &a.names {
+            if a.row_type == "withdraws" && n.role == "target" {
+                self.withdrawn.add(n.row);
+            }
             self.named.add(n.row);
             self.roles.add((n.row, n.role.clone()));
         }
@@ -813,6 +817,12 @@ impl Seen {
     #[cfg(feature = "ceg")]
     pub fn keys(&self) -> impl Iterator<Item = &String> {
         self.keys.all.iter()
+    }
+
+    /// The rows that a withdrawal names as its target.
+    #[cfg(feature = "ceg")]
+    pub fn withdrawn(&self) -> BTreeSet<RowId> {
+        self.withdrawn.all.iter().copied().collect()
     }
 
     /// The rows seen so far.

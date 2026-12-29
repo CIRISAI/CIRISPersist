@@ -550,7 +550,30 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 Ok(None) => println!("seed {seed}: ended early"),
                 Ok(Some(Err(why))) => silent.push(format!("seed {seed}: {why}")),
                 Ok(Some(Ok(o))) => {
+                    for (g, when) in o.gate.iter().zip(["before", "after"]) {
+                        println!(
+                            "  the gate {when} the sweep, for withdrawn rows: {} asked, {} no and \
+                             {} yes on both, {} stopped, {} held back, {} as before the kill, {} GIVEN AWAY; the door \
+                             behind it hands out {}",
+                            g.asked,
+                            g.both_no,
+                            g.both_yes,
+                            g.stopped,
+                            g.held_back,
+                            g.as_before,
+                            g.given_away.len(),
+                            g.handed_out
+                        );
+                        let gave = g.given_away.iter().take(3);
+                        gave.clone().for_each(|t| println!("  GIVEN AWAY {t}"));
+                        silent.extend(gave.map(|t| format!("seed {seed}: GIVEN AWAY {t}")));
+                    }
+                    println!(
+                        "  after one more sweep: unequal {:?}; rows {:?}",
+                        o.after_sweep, o.rows_after_sweep
+                    );
                     println!("seed {seed}: {} unequal and not told", o.silent.len());
+                    o.silent.iter().for_each(|t| println!("  NOT TOLD {t}"));
                     silent.extend(o.silent.iter().map(|t| format!("seed {seed}: {t}")));
                     for (name, n) in o.told {
                         let e = told.entry(name).or_default();

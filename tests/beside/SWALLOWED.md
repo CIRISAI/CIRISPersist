@@ -3,7 +3,7 @@
 Made by `python3 tests/beside/swallowed.py`. It lists and judges nothing: what the script takes, and what it misses, is in
 its first lines.
 
-## Without a word: 89 places in 30 files
+## Without a word: 100 places in 33 files
 
 | place | in | the call whose error is swallowed | how |
 |---|---|---|---|
@@ -25,6 +25,9 @@ its first lines.
 | src/engine.rs:4157 | `resolve_minter_sentinels_at_boot` | `local_derived_key_id` | `.ok()` |
 | src/engine.rs:4898 | `refuse_withdrawn_bytes` | `local_derived_key_id` | `.unwrap_or_default()` |
 | src/engine.rs:5191 | `before_tree_blob_is_taken` | `local_derived_key_id` | `.unwrap_or_default()` |
+| src/engine.rs:7405 | `after_admission` | `Self::voice_proven` | `matches!(.., Ok(..))` |
+| src/engine.rs:7414 | `after_admission` | `crate::ask::admit::voice_is_proven` | `matches!(.., Ok(..))` |
+| src/engine.rs:7483 | `drain_awaiting` | `Self::voice_proven` | `matches!(.., Ok(..))` |
 | src/engine.rs:7642 | `after_admission_content_grants` | `crate::ask::rows::load_row` | `let Ok(..) else` |
 | src/engine.rs:7743 | `after_late_list` | `local_derived_key_id` | `.unwrap_or_default()` |
 | src/engine.rs:7747 | `after_late_list` | `crate::ask::rows::load_row` | `let Ok(..) else` |
@@ -55,12 +58,15 @@ its first lines.
 | src/engine/silence_doors.rs:291 | `acknowledge_removal_request` | `local_derived_key_id` | `if let Ok(..)` |
 | src/engine/silence_doors.rs:332 | `emit_held_back_grants` | `local_derived_key_id` | `let Ok(..) else` |
 | src/ask/admit.rs:922 | `judge` | `crate::ask::rows::Scan::kept` | `if let Ok(..)` |
+| src/ask/admit.rs:2211 | `is_concluded` | `crate::ask::seats::occurrence_concluded` | `matches!(.., Ok(..))` |
 | src/ask/admit.rs:2470 | `held_for_identity` | `judge` | `if let Ok(..)` |
 | src/ask/arriving.rs:100 | `settled` | `holds` | `.is_ok()` |
 | src/ask/audience.rs:1077 | `may_receive_read` | `room_in` | `Err(_) => {` |
 | src/ask/audience.rs:1190 | `seated_at_row` | `crate::ask::seats::concluded_room_with` | `Err(_) => {}` |
 | src/ask/audience.rs:1596 | `in_room_bindings` | `crate::ask::seats::concluded_room` | `Err(_) => return Ok(Vec::new()),` |
 | src/ask/audience.rs:1639 | `in_room_bindings` | `crate::ask::seats::owner_reading_leaving_out` | `Err(_) => return Ok(Vec::new()),` |
+| src/ask/concluded.rs:40 | `is_concluded` | `crate::ask::seats::occurrence_concluded` | `matches!(.., Ok(..))` |
+| src/ask/content_grants.rs:986 | `project_grant_row` | `crate::ask::key_grants::grant_reading_of` | `matches!(.., Ok(..))` |
 | src/ask/content_grants.rs:1048 | `late_list_of_target` | `rows::load_row` | `if let Ok(..)` |
 | src/ask/hello.rs:334 | `owner_binding_set` | `crate::ask::audience::not_by_room_keys` | `Err(_) => Vec::new(),` |
 | src/ask/key_grants/whole_room.rs:209 | `grantable_all` | `seats::presented_for_grant` | `Err(_) => (None, None),` |
@@ -76,6 +82,7 @@ its first lines.
 | src/ask/quarantine.rs:124 | `withheld_read` | `super::moderation::lone_act_in_force` | `Err(_) => {}` |
 | src/ask/quarantine.rs:136 | `withheld_read` | `seats::concluded_room_with` | `Err(_) => return Ok(Withheld::Waits(*row)),` |
 | src/ask/reads.rs:1105 | `reexamine_lane` | `rows::key_lane_of` | `Err(_) => {` |
+| src/ask/replies.rs:174 | `invitee_signed` | `seats::key_of_voice_at_row` | `matches!(.., Ok(..))` |
 | src/ask/replies.rs:179 | `invitee_signed` | `seats::devices_of_read` | `Err(_) => Vec::new(),` |
 | src/ask/replies.rs:197 | `invitee_signed` | `rows::load_row` | `if let Ok(..)` |
 | src/ask/replies.rs:218 | `invitee_signed` | `seats::key_ends_of` | `Err(_) => {}` |
@@ -96,6 +103,10 @@ its first lines.
 | src/ask/seats.rs:6473 | `occurrence_voice_is_keys` | `rows::load_row` | `if let Ok(..)` |
 | src/ask/seats.rs:6989 | `answers_for` | `crate::ask::accord_root::owner_of` | `Err(_) => {` |
 | src/ask/steward.rs:342 | `execute` | `rows::load_row` | `.unwrap_or(..)` |
+| src/ask/takedown.rs:397 | `notice_stands` | `members_report_state` | `matches!(.., Ok(..))` |
+| src/ask/takedown.rs:403 | `notice_stands` | `seats::takedown_reading` | `matches!(.., Ok(..))` |
+| src/ask/takedown.rs:1202 | `sweep` | `notice_facts` | `matches!(.., Ok(..))` |
+| src/ask/withdrawals.rs:259 | `held_proof_of_iss` | `crate::ask::admit::recheck` | `matches!(.., Ok(..))` |
 
 ## Logged, and the caller goes on: 23 places in 5 files
 

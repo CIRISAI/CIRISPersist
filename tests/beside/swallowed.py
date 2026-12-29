@@ -4,7 +4,7 @@
     python3 tests/beside/swallowed.py [folder or file ...] > tests/beside/SWALLOWED.md
 
 It reads text, not types: it takes an `.await` whose `Result` is turned into a value (`.ok()`, `.unwrap_or...`,
-`.is_ok...`, `.map_or...`), a `let Ok(..) = .. else`, an `if let Ok(..)`, and a match arm `Err(_) =>`. So it also lists calls
+`.is_ok...`, `.map_or...`), a `let Ok(..) = .. else`, a `matches!(.., Ok(..))`, an `if let Ok(..)`, and a match arm `Err(_) =>`. So it also lists calls
 that read no store. It misses an error that is thrown away later than at the call: a result kept in a variable first (as
 in `Engine::cut_disclosures_of_withdrawn_inner`), or in a function that is not async. It judges nothing.
 """
@@ -102,13 +102,16 @@ for f in files:
         else:
             start = max(text.rfind(";", 0, a), text.rfind("}", 0, a), text.rfind("{", 0, a))
             line = text[start + 1:a]
+            m = [k for k in re.finditer(r"\bmatches!\s*\(", text[max(0, a - 700):a])]
+            if m and ";" not in text[max(0, a - 700) + m[-1].end():a] and re.match(r"\.\s*await\s*,\s*(Ok|Err)\b", tail):
+                how = "matches!(.., " + re.match(r"\.\s*await\s*,\s*(\w+)", tail)[1] + "(..))"
             # `let Ok(X { .. }) = f().await else {`: the pattern may have braces of its own.
             back = text[max(0, a - 700):a]
             k = max(back.rfind("let Ok("), back.rfind("let Ok ("))
             if k >= 0 and ";" not in back[k:]:
                 if re.match(r"\.\s*await\s*else\b", tail):
                     how = "let Ok(..) else"
-                elif re.match(r"\.\s*await\s*\{", tail) or re.match(r"\.\s*await\s*&&", tail):
+                elif not how and re.match(r"\.\s*await\s*\{", tail) or re.match(r"\.\s*await\s*&&", tail):
                     how = "if let Ok(..)"
             elif re.search(r"\bmatch\s", line) and re.match(r"\.\s*await\s*\{", tail):
                 # the arms of this match

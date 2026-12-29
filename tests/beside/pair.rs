@@ -273,7 +273,8 @@ impl Pair {
                 spoil(&h.url);
             }
             h.proc = Proc::start();
-            h.open(self.now_ms, self.genesis, self.tell_keys, &memory);
+            // Side B is not told its device keys yet, for that runs the sweep.
+            h.open(self.now_ms, self.genesis, self.tell_keys && !is_b, &memory);
             if h.gone {
                 return Err(format!("{} does not open", h.url));
             }
@@ -285,6 +286,14 @@ impl Pair {
         self.a.hear(0);
         self.b.hear(0);
         Ok(())
+    }
+
+    /// Tell side B its device keys, which runs its withdrawal sweep.
+    #[cfg(feature = "ceg")]
+    pub fn tell_keys_to_b(&mut self) {
+        self.b
+            .tell(&json!({ "device_keys": true, "now_ms": self.now_ms }));
+        self.b.hear(0);
     }
 
     /// Ask both `q`; the answers, and whether B's news of its store moved with
