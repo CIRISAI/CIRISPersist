@@ -359,7 +359,8 @@ mending the fact is whole, the news does not name it any more, and the count sta
 To end that needs a door that drops one damaged record by its key, for whoever has judged it. There is none, and none is designed yet.
 
 **After a change of owner** (ran). A full sync takes the former owner's nodes out by their notes, and only by those it can read. A damaged one is not written anew either, for the rows of the former owner's time are not
-opened any more. So **the node stays in the graph, and the sync counts nothing as failed**. The agent can neither put nor forget it: both are errors. The host can delete it from the graph alone, and it stays away.
+opened any more. So **the node stays in the graph, and the sync counts nothing as failed**. The agent can neither put nor forget it: both are errors. The host can delete it from the graph alone, and it stays away. The news says that beside the damaged note.
+**For step 3:** the sync could take out what it shows and cannot read the note of; the store cannot know whose it was.
 
 **What rests on "there is none" and deletes for good:** none of this part's reads (read: the callers in `ask::agent_records` and `engine::agent_doors`, and for the hints and the group of `DOORS-2.md` the doors themselves). A version
 that is missing lets another stay that would have been withdrawn, not the other way round.
@@ -394,7 +395,15 @@ A node, an edge and a record are found here by a hash with the content master in
 - **After `make_new_content_keys` the old nodes are not found any more, and they are still there** (ran). `get_node` says none. `agent_graph_forget_node` says that there was none, and the node's words stay in the store in clear. A sync says
   `failed: 0` and shows nothing again, for the versions' own keys were sealed under the old master.
 - **SQLite does not have this** (ran, `a_new_content_master_hides_no_node`): ids stand in clear there, a new master hides no node, and what is forgotten goes.
-- With the old master brought back all is found again (read: the hash is the same).
+- With the old master brought back, and no new one ordered, all is found again (read: the hash is the same).
 
-**Proposal, not built.** Nodes and edges carry their scope and id in their value. So one pass can put each under its new key, with no need of the old one: when `make_new_content_keys` or `bring_back_content_master` has changed the master,
-in one `change`. A damaged one cannot be read and would go, and be told. It belongs to section 5's decision that the key has the master in it, and that was the lead's.
+**Written, and called by nobody yet:** `rename_all` in `graph.rs` and in `agent_records.rs`. `make_new_content_keys` is to call both, under its lock, **before** it writes the new master's record; part S puts the call in. Tried with
+that call in place (`after_new_content_keys_the_agent_has_its_graph`, ignored until then).
+
+- **No old key is needed**: nodes and edges have their scope and id in the value, and a note has the agent and the record's name.
+- **A cut in the middle harms nothing.** The names are made from the values, whatever name a fact has. The master is still missing then, so the host orders again, and all is renamed again (ran). So it need not be one change: 256 nodes or
+  edges go together, and each record of an agent is one change.
+- **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
+  key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
+- The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
+- A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.

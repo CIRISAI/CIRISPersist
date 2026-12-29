@@ -60,7 +60,7 @@ pub type Remedy = Option<&'static str>;
 /// What mends a damaged record of a kind. A kind that is not here has no remedy that is known.
 const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_FEED", "Engine::agent_graph_sync(true)"),
-    ("AGENT_NOTES", "Engine::agent_graph_sync(true)"),
+    ("AGENT_NOTES", "Engine::agent_graph_sync(true). A node of a former owner may stay in the graph all the same: the host deletes it from the graph (GraphService::delete_node), and it stays away"),
     ("AGENT_ORIGIN", "Engine::agent_graph_sync(true)"),
     ("AGENT_VIEWS", "Engine::agent_graph_put_node, the node again as it is"),
     ("ATTESTATIONS", "Engine::record_equivocations"),
