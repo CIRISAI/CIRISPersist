@@ -3357,6 +3357,22 @@ in three sets of features (with `ceg ceg-under-test`, with `ceg`, without `ceg`)
 (482 functions wanted, 0 new, 0 twice). Named to Edge at 04:20 UTC. The comparison builds the next
 named commit, not this one, since nine reads still answer in silence on it.
 
+**The delete that waits is built for bytes** (part "blobs", 8d52cb4f on `ceg-store/s2-blobs`; its own
+tests green, 11 planted mistakes caught; the whole suite not run on it). Withdrawn words wait for a
+damaged row; a takedown or a purge goes through; a header that is lost or damaged says nothing and
+the bytes stay. Three ends of the wait, run through the engine: judged; the row comes again and has
+them; it comes again withdrawn too, and they go. One list of bytes that were left, and one call
+that carries a judgement out and takes only what is in the list. Found by asking of each read "does
+its none delete?": the head of a stream says whose the file is, and with that one record lost a
+stranger's row that names the stream could, once withdrawn, delete the producer's file; that waits
+now too. **That question becomes a column of the table for every part.**
+**Decided for a lost record that a row received its words:** the delete waits where the store has
+the names of its lost facts and this record is among them, and also where facts are lost that no
+index can name and a held, whole row states the digest without a record; with the names known and
+this record not among them, and with no loss said, it deletes as today. The cost taken: in the
+state that cannot name its losses, a stranger who quotes a digest holds a deletion up; the words go
+to nobody meanwhile, are listed, and are counted under a name of their own.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
