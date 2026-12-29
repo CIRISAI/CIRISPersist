@@ -4284,6 +4284,64 @@ that. Edge calls the first on every row it takes in.
 **Still to come into step1 before the fork runs one commit:** part B's hash (the mend above,
 four new tests, part E's narrower line), part D's three additions, part E's push.
 
+## Three pull requests are open; step1 has the listing of a folder that looks new (15:10 UTC)
+
+**Open against `main`:**
+
+- CIRISAI/CIRISPersist#1406, the doors for Edge, head 30acacc5: every check of the CI passed,
+  no conflict. It waits for a review and the owner's merge.
+- CIRISAI/CIRISPersist#1407, 126 uncalled functions, head 61d3b543: every Linux, Android and
+  wasm check passed. Two macOS jobs got no runner from GitHub and were cancelled; they are run
+  again once. Step 5a on this code, Postgres on empty databases: the library 1,284 of 1,284,
+  the test-anchor files 412 of 412.
+- CIRISAI/CIRISPersist#1408, `room_tips_of` over the kept rows, head f4ad7cb7; its CI runs.
+  Asked again in a room of 3,000: 62 ms before and 2.7 ms now where the member wrote 400,
+  439 ms and 20 ms where the member wrote all. The issue's mark of 1 ms is not reached; that
+  needs the answer itself kept for the room, a later part of step 3.
+- The review bot of the repository reviewed #1408 (no finding) and met its limit of use on the
+  other two.
+
+**Next pull requests, in this order:**
+
+- After #1406: the docs for the statement id, a test of the scene, and the cut of a withdrawn
+  file boxed inside its door (its future was 28,888 bytes under the device's keys, 184 now).
+  Branch `ceg-store/statement-id-named`, 6d735446.
+- After #1407: step 3's part A, branch `ceg-store/s3-part-a` at 1f1d73b5, made by the lead from
+  four commits of `ceg-store/s3-kernel` on top of #1407's head; its tree is the one step 3's
+  suite runs on. And 30 Python doors that nothing calls, branch `ceg-store/s5-python-doors`:
+  of 71 without a caller 41 stay (a document, the agent's coming use, the package's own
+  exports, doors newer than v63.0.0).
+
+**Step1, each merge after the lead's whole check:**
+
+- ec56dcdb: part B's 9c2ecbcb, a new store is made in milliseconds again. 532 passed.
+- 13906640 and 6d6e1d23: part D's 61698a36 (words that were missed, a log begun anew and a
+  lost note are counted; a fault in the count mended) and part E's a9c62aea (the lists of a
+  copied folder compared too: 0 silent of 28,320 and of 14,400). 536 passed.
+- this merge: part B's 13a8c8d8, a folder with later segments is no new store. 538 passed,
+  0 failed, 27 ignored. 1,012,032 bytes, 36,544 left.
+- Part B's planted mistakes on 9c2ecbcb gave no result (its disk was full and the script went
+  on); they run again on 13a8c8d8, 70 of them. Its 44,656 disks without syncs: 0 wrong.
+
+**Still to come into step1 before the fork runs one commit:** part D's decision for a folder
+where only a note of the store is left; then everybody's planted mistakes on that one commit.
+
+**Decided:**
+
+- A fact that nothing reads once #1407 is in is moved all the same (step 4). Four kinds of reads
+  go with #1407; the move compares those facts line by line instead, over every space by a loop.
+- "Erase"'s helper for a device's own reading stays one way for every store: five engine doors
+  get one allocation more on SQLite and Postgres. Condition: the whole SQLite suite and the
+  test-anchor files on Postgres run on the commit part S names.
+- The order of two halts in `halt_id` is not kept when an error passes between a door's question
+  and its write: accepted as a limit, with a test that the node stays halted by the other.
+- "Beside" makes leaf vouches for its worlds by hand, so that a Welcome's and a Commit's yes are
+  compared with vouched leaves and with a vouch that has ended.
+
+**For step 5, later:** `ci.yml`, `.config/nextest.toml` and `scripts/ci_feature_matrix.py` name
+tests of `substrate_machine`; the file is gone since the v62 work, and nothing answers to the
+filter.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
