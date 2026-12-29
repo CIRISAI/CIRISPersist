@@ -3373,6 +3373,8 @@ this record not among them, and with no loss said, it deletes as today. The cost
 state that cannot name its losses, a stranger who quotes a digest holds a deletion up; the words go
 to nobody meanwhile, are listed, and are counted under a name of their own.
 
+**WITHDRAWN the same hour, by the owner's word (below): the store makes no replacement key by
+itself.** What follows is kept as the record of what was decided first.
 **A damaged content master is treated like a lost one** (decided by the lead 2026-12-29, 04:25 UTC;
 the owner's word on new keys is still asked for, and one switch turns both). With the names of lost
 facts taken along, a lost master is now most often a record that is known and reads "damaged", not
@@ -3383,6 +3385,58 @@ signal first, the news telling "not found" from "there and cannot be read", the 
 Conditions: the record is read a second time from the file before "damaged" is believed; if an
 older master reads whole again at a later open, the news says so at every open until somebody
 acts; tests through the engine for the master and the pair.
+
+### The owner: a lost master key is the app's decision; two merges; 63.9.0 is pushed as a branch (2026-12-29, 05:05 UTC)
+
+**The owner's words, 2026-12-29:** "My concern with your question is it should be an app decision.
+Perhaps the key needs to be inserted?" and "How often would JUST that be lost vs other records? Is
+this a data loss or data tampering probability?" **So, for a content master (and the pair under it)
+that is lost or damaged:**
+1. The store makes no replacement key by itself. A node that never sealed anything and has no loss
+   said still gets its first master as today.
+2. It keeps serving all that does not need the key, and says so: the signal first, then the news.
+3. What needs the key answers an error of its own kind that says why and what the host can do.
+4. The host decides, by doors of the engine: put the old key back from a copy it kept, or order a
+   new one. With a new one, what was sealed before stays closed and the room state is joined again.
+5. The news carries what tells an accident from a hand, since a checksum cannot: whether the master
+   is the only fact found lost or one of many, where its record lies and whether its neighbours are
+   sound, and the kind of the damage.
+As read in the source: the store makes the master itself at the first use, from the device's
+hardware root where one is reachable, else a software key written into the store's own table; no
+door hands a copy out, and the docs say there is no seed file and no third root. With a hardware
+root a lost record loses nothing (read, not run). With a software key there is nothing to put back
+unless a copy was kept; a root that the host supplies would be a change to that design, the
+owner's. Asked of part S, not built: the cost of keeping the master's record at two places.
+
+**Merged and checked by the lead, both pushed:**
+- **Part C's c59b2949, the index's two heads** (`step1` at 007e410d): 428 passed, 0 failed, 22
+  ignored; 955,080 bytes. Both heads get the same state at every flush; a panic of redb at the open
+  ends as an index made again; redb is pinned exactly. Part C measured 957,400 bytes on the same
+  code; the two measures are being reconciled. A named limit: the index alone, on a volume that
+  keeps few syncs, 823,899 disks with a damaged head: 0 wrong indexes, 1 panic in closing (a
+  smaller run before: 1 wrong index in 16,806). Accepted only if the store gives no wrong answer
+  there; part E runs those disks through the store.
+- **Part D's 953effed, the index made again in a running store**, on top: **435 passed, 0 failed,
+  23 ignored; the planted mistakes; clippy in four sets; the Mac; fmt; docs; 973,320 bytes, 75,256
+  left.** By part D: each of 509 calls of the index broken once by an error and once by a panic; a
+  change that meets a broken index under 2,046 power cuts and 2,016 disk errors is there once or
+  not at all, and there if it was confirmed; 11 breaks on purpose, 9 seen, one a precaution taken
+  out, one not seen and written down. A making takes 0.2 s for 20,000 rows and 13.1 s for
+  1,000,000; changes and the reads that need the index wait that long. It cost 18,224 bytes where
+  4,000 to 7,000 were guessed; reads are asked again too (about 5,100 of it), kept on purpose.
+  **From now on a part measures with a trial before it names a number.**
+**Left for step 1:** part B's four (the walk, the lost fact named without an index, the lost log set
+aside, the torn mark); the tie of the index to its log; the note for lost statements and the door
+for all losses. The lead plans with 35,000 to 40,000 bytes left at the end.
+
+**Persist 63.9.0 is pushed as the branch `v63.9.0-kernel16`** (82beaad3: two commits on `v63.8.0`,
+127 files, the Kernel pinned at kernel-v0.16.2; not tagged, and the owner says one more change is
+coming). Merged on paper by the lead, nothing built: `ceg-store/doors-a` merges without a conflict;
+`ceg-store/step2` conflicts in two files (`src/engine.rs`, `tests/ask_moderation.rs`); the store's
+traits gain one function, `streams_of_manifest`, with one migration on the SQLite side. A new part,
+"on 63.9" (`ceg-store/s2-on-639`), makes the merge as a trial, writes that function for the new
+backend, runs both suites and reads whether 63.9.0 answers the Kernel's 22 new trait methods.
+`ceg-store/step2` itself stays on `v63.8.0` until the tag or the owner's word.
 
 ## The way to a tag
 

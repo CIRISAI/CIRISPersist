@@ -31,6 +31,9 @@ pub enum Error {
     Newer,
     /// The store was stopped by an earlier error and must be opened again.
     Stopped,
+    /// The index is broken and could not be made again from the log, twice. What does not need it goes on, and nothing that was
+    /// confirmed is lost. See `Store::index_try_again`.
+    IndexBroken,
     /// The caller asked for something that cannot be: a record too large, a key too long.
     Invalid(&'static str),
 }
@@ -51,6 +54,7 @@ impl fmt::Display for Error {
             }
             Error::Newer => f.write_str("the store was written by a newer program"),
             Error::Stopped => f.write_str("the store was stopped by an earlier error"),
+            Error::IndexBroken => f.write_str("the index is broken and could not be made again"),
             Error::Invalid(what) => write!(f, "not possible: {what}"),
         }
     }
