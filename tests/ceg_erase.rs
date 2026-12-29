@@ -1259,6 +1259,102 @@ mod ceg {
         places
     }
 
+    /// One commit writes a header and its tombstones. **Can one be lost without the other?** Each block of 512 bytes of that
+    /// commit is zeroed in turn, and the store opened: with its index, which still knows each key, and without, where it is
+    /// made again from the log. How often each came is printed, since it tells how real the case is.
+    #[cfg(feature = "ceg-under-test")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_header_and_its_tombstones_can_be_lost_apart() {
+        use super::*;
+        use sha2::{Digest as _, Sha256};
+        use std::collections::BTreeMap;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let d = CegBackend::open(&path).await.expect("open");
+        let segment = || {
+            let names = std::fs::read_dir(&path).expect("folder");
+            let names = names.map(|e| e.expect("entry").path());
+            let last = names.filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("own-0")
+            });
+            last.max().expect("a segment of facts")
+        };
+        let long = || std::fs::metadata(segment()).expect("length").len();
+        let file = segment();
+        let named = |i: u64| format!("a record {i}");
+        // as a steward's purge: a header with the notice's text, and twenty records
+        let mut bounds = Vec::new();
+        for n in [1, 2, 3] {
+            bounds.push(long());
+            let h = PurgeExecution {
+                notice_jcs: "x".repeat(8000),
+                ..header(n, 20)
+            };
+            let all: Vec<_> = (0..20)
+                .map(|i| tomb(n, i, PurgePlane::Blob, &named(i)))
+                .collect();
+            d.purge_put_execution(&h, &all).await.expect("put");
+        }
+        assert_eq!(segment(), file, "all in one file");
+        std::mem::drop(d);
+        // under which key it stands that this record is taken down by notice 2
+        let key = |i: u64| {
+            let mut h = Sha256::new();
+            for part in ["blob", &named(i)] {
+                h.update((part.len() as u64).to_be_bytes());
+                h.update(part);
+            }
+            [&h.finalize()[..], &[2; 32]].concat()
+        };
+        let mut seen: BTreeMap<(bool, &str), usize> = BTreeMap::new();
+        for index in [true, false] {
+            for at in (bounds[1] / 512 * 512..bounds[2]).step_by(512) {
+                let hurt = home.path().join(format!("{index}-{at}"));
+                copy(&path, &hurt);
+                let of_facts = hurt.join(file.file_name().expect("name"));
+                let mut all = std::fs::read(&of_facts).expect("read");
+                all.iter_mut()
+                    .skip(at as usize)
+                    .take(512)
+                    .for_each(|b| *b = 0);
+                std::fs::write(&of_facts, all).expect("write");
+                if !index {
+                    std::fs::remove_file(hurt.join("index")).expect("the index");
+                }
+                let d = CegBackend::open(&hurt).await.expect("open");
+                let below = d.for_tests();
+                // a fact that says "damaged" is there
+                let header = !matches!(below.fact("PURGE_NOTICES", &[2; 32]).await, Ok(None));
+                let mut tombstones = 0;
+                for i in 0..20 {
+                    let there = below.fact("TOMBSTONED", &key(i)).await;
+                    tombstones += u64::from(!matches!(there, Ok(None)));
+                }
+                let what = match (header, tombstones) {
+                    (true, 20) => "all there",
+                    (true, _) => "the header alone is left, or with some",
+                    (false, 0) => "all lost",
+                    (false, _) => "tombstones without their header",
+                };
+                *seen.entry((index, what)).or_default() += 1;
+                // the news has the worst case, and the store itself says that it lost something
+                if header && tombstones < 20 {
+                    assert!(!below.absence_is_sure(), "{index} {at}");
+                }
+                std::mem::drop(d);
+                std::fs::remove_dir_all(&hurt).expect("remove");
+            }
+        }
+        println!("{seen:#?}");
+        assert!(seen
+            .keys()
+            .all(|(index, what)| !index || *what == "all there"));
+        assert!(seen.contains_key(&(false, "the header alone is left, or with some")));
+    }
+
     /// A fact that is damaged is not "none": who reads it hears of the damage.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_damaged_fact_is_never_none() {
@@ -1285,6 +1381,14 @@ mod ceg {
             )];
             d.purge_put_execution(&h, &t).await.expect("put");
         }
+        // of a withdrawal's cut one tombstone of two is there
+        let cut = PurgeExecution {
+            legal_basis: "withdrawal_descent".into(),
+            ..header(8, 2)
+        };
+        d.put_erasure_execution(&cut, &[tomb(8, 0, PurgePlane::Blob, "c")])
+            .await
+            .expect("put");
         d.put_erasure_execution(&header(3, 1), &[tomb(3, 0, PurgePlane::Blob, "b")])
             .await
             .expect("put");
@@ -1310,6 +1414,22 @@ mod ceg {
         assert!(header_of(&d, 2).await.is_some());
         assert_eq!(records_of(&d, 3).await.len(), 1);
         assert_eq!(notices(&d, "trace", record).await, [hx(2)]);
+
+        // What a host should look at: the damaged header, and the cut that lacks one. A damaged tombstone is there.
+        use ciris_persist::store::ceg::{PurgeRemedy, PurgeTrouble};
+        let look = d.purges_to_look_at().await.expect("read");
+        let look: Vec<_> = look
+            .iter()
+            .map(|p| (hex::encode(p.notice), p.trouble, p.remedy))
+            .collect();
+        let lacks = PurgeTrouble::TombstonesMissing { said: 2, held: 1 };
+        assert_eq!(
+            look,
+            [
+                (hx(1), PurgeTrouble::HeaderDamaged, PurgeRemedy::NoDoorToday),
+                (hx(8), lacks, PurgeRemedy::TheWithdrawalHolds)
+            ]
+        );
 
         // A damaged stub does not keep its row alive: the row is held again and dropped again, with a stub made anew.
         assert_eq!(put(&d, &statement(1, 1, &[])).await, row);

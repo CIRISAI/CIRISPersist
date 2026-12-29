@@ -71,6 +71,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble};
 use files::{HostFiles, TemporaryFolder};
 use rule::CegRule;
 
