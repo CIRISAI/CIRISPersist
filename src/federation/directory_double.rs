@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 129 delegations, generated. Every one: fault first, then delegate.
+// 135 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -571,6 +571,15 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.execute_attestation_query(q).await
     }
+    async fn family_roster_signers(
+        &self,
+        family_key_id: &str,
+    ) -> Result<CommunityRosterSigners, Error> {
+        if let Some(e) = self.faulted("family_roster_signers") {
+            return Err(e);
+        }
+        self.inner.family_roster_signers(family_key_id).await
+    }
     async fn first_row_stating(
         &self,
         digest: &[u8; 32],
@@ -671,6 +680,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.held_blob_is_a_disclosure(sha256).await
+    }
+    async fn last_witness_epoch_for_peer(&self, peer_id: &str) -> Result<Option<u64>, Error> {
+        if let Some(e) = self.faulted("last_witness_epoch_for_peer") {
+            return Err(e);
+        }
+        self.inner.last_witness_epoch_for_peer(peer_id).await
     }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         if let Some(e) = self.faulted("list_announced_peers") {
@@ -827,6 +842,17 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .list_held_fountain_content(publisher_key_id)
+            .await
+    }
+    async fn list_identity_occurrence_history_by_occurrence(
+        &self,
+        occurrence_key_id: &str,
+    ) -> Result<Vec<types::OccurrenceAssertion>, Error> {
+        if let Some(e) = self.faulted("list_identity_occurrence_history_by_occurrence") {
+            return Err(e);
+        }
+        self.inner
+            .list_identity_occurrence_history_by_occurrence(occurrence_key_id)
             .await
     }
     async fn list_identity_occurrence_revocations_for(
@@ -1026,6 +1052,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_targeted_by_dimension_prefix(cohort_scopes, cohort_target, dimension_prefix)
             .await
     }
+    async fn list_wholeness_witnesses_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Vec<crate::witness::StoredWitness>, Error> {
+        if let Some(e) = self.faulted("list_wholeness_witnesses_for_peer") {
+            return Err(e);
+        }
+        self.inner.list_wholeness_witnesses_for_peer(peer_id).await
+    }
     async fn list_widening_candidates(
         &self,
         after_attestation_id: Option<&str>,
@@ -1066,6 +1101,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.lookup_public_key(key_id).await
+    }
+    async fn lookup_signed_community(
+        &self,
+        community_key_id: &str,
+    ) -> Result<Option<SignedCommunity>, Error> {
+        if let Some(e) = self.faulted("lookup_signed_community") {
+            return Err(e);
+        }
+        self.inner.lookup_signed_community(community_key_id).await
     }
     async fn note_accord_skip(
         &self,
@@ -1298,6 +1342,29 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.put_revocation(revocation).await
+    }
+    async fn put_wholeness_witness(
+        &self,
+        witness: &ciris_verify_core::substrate::WholenessWitness,
+        signature: &crate::verify::sig19::Sig19,
+        pqc_key_id: &str,
+        ed25519_pubkey_b64: &str,
+        ml_dsa_65_pubkey_b64: Option<&str>,
+        disclosed_leaves: Option<&[Vec<u8>]>,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("put_wholeness_witness") {
+            return Err(e);
+        }
+        self.inner
+            .put_wholeness_witness(
+                witness,
+                signature,
+                pqc_key_id,
+                ed25519_pubkey_b64,
+                ml_dsa_65_pubkey_b64,
+                disclosed_leaves,
+            )
+            .await
     }
     async fn recheck_attestation(&self, row: &Attestation) -> Result<(), Error> {
         if let Some(e) = self.faulted("recheck_attestation") {

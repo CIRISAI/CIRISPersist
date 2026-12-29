@@ -8,6 +8,7 @@ trait	put_attestation	exempt	-	a retired stub (always `Unsupported`, writes noth
 trait	put_public_key	exempt	-	a retired stub (always `Unsupported`, writes nothing); stays only for `apply_replicated_key_record`'s default body and the operational seed helpers; goes with them
 trait	put_revocation	exempt	-	a retired stub (always `Unsupported`, writes nothing); stays only because the edition-2 revocation family (`edition2/typed.rs`) still calls it; goes with its re-source
 trait	put_signed_transport_destination	exempt	-	a retired stub (always `Unsupported`, writes nothing): no object is verified or written
+trait	put_wholeness_witness	composite	federation/evidence_admit.rs::put_wholeness_witness_planned > witness/admit.rs::admit_witness	CC 6.1 object: ONE composite over its 6.1 preimage (Sig19); a lone half / the bound-hybrid pair refused by name
 trait	widen_audience	exempt	-	the widening of a row this node holds: it reads the prior and ends in a named Unsupported (the authored put is deleted at v63.0.0); no object is verified or written
 pyo3	agent_graph_put_edge	exempt	-	a producer: takes an unsigned edge of the agent's own graph, stores it and signs the engine's own edition-2 row of it; no signed object is admitted
 pyo3	agent_graph_put_node	exempt	-	a producer: takes an unsigned node of the agent's own graph, stores it and signs the engine's own edition-2 row of it; no signed object is admitted

@@ -3922,6 +3922,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    async fn withdraws_admission_depth(
+        &self,
+        attestation_id: &str,
+    ) -> Result<Option<usize>, crate::federation::Error> {
+        let id = attestation_id.to_owned();
+        self.read(move |conn| {
+            conn.query_row(
+                "SELECT depth FROM federation_withdraws_admission_depths WHERE attestation_id = ?1",
+                rusqlite::params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .await
+        .map(|d| d.and_then(|d| usize::try_from(d).ok()))
+        .map_err(|e| crate::federation::Error::Backend(format!("withdraws_admission_depth: {e}")))
+    }
+
     fn node_key_id(&self) -> Option<String> {
         self.node_key_id.read().expect("node_key_id lock").clone()
     }
@@ -4750,6 +4768,63 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
+    async fn list_identity_occurrence_history_by_occurrence(
+        &self,
+        occurrence_key_id: &str,
+    ) -> Result<Vec<crate::federation::OccurrenceAssertion>, crate::federation::Error> {
+        #[cfg(test)]
+        self.test_hooks
+            .fail_if_armed("list_identity_occurrence_history_by_occurrence")?;
+        let key = occurrence_key_id.to_owned();
+        let raw = self
+            .read(
+                move |conn| -> Result<
+                    Vec<(String, String, String, Option<String>, String)>,
+                    rusqlite::Error,
+                > {
+                    let mut stmt = conn.prepare(
+                        "SELECT identity_key_id, occurrence_key_id, asserted_at, valid_until, \
+                            attesting_key_id \
+                         FROM federation_identity_occurrence_history \
+                         WHERE occurrence_key_id = ?1",
+                    )?;
+                    let rows = stmt.query_map([&key], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?;
+                    rows.collect()
+                },
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!(
+                    "list_identity_occurrence_history_by_occurrence: {e}"
+                ))
+            })?;
+        let parse_history_instant = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .map_err(|e| {
+                    crate::federation::Error::Backend(format!(
+                        "occurrence history: instant {s:?}: {e}"
+                    ))
+                })
+        };
+        let mut out = raw
+            .into_iter()
+            .map(|(identity, occurrence, asserted, valid, attesting)| {
+                Ok(crate::federation::OccurrenceAssertion {
+                    identity_key_id: identity,
+                    occurrence_key_id: occurrence,
+                    asserted_at: parse_history_instant(&asserted)?,
+                    valid_until: valid.as_deref().map(parse_history_instant).transpose()?,
+                    attesting_key_id: (!attesting.is_empty()).then_some(attesting),
+                })
+            })
+            .collect::<Result<Vec<_>, crate::federation::Error>>()?;
+        crate::federation::sort_occurrence_history(&mut out);
+        Ok(out)
+    }
+
     async fn lookup_identity_for_occurrence(
         &self,
         occurrence_key_id: &str,
@@ -4838,6 +4913,25 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("list_families_for_member: {e}")))
+    }
+
+    async fn lookup_signed_community(
+        &self,
+        community_key_id: &str,
+    ) -> Result<Option<crate::federation::SignedCommunity>, crate::federation::Error> {
+        // v50.0.0 (CIRISPersist#926) — the point twin of the signed since-read.
+        let id = community_key_id.to_owned();
+        self.read(move |conn| {
+            conn.query_row(
+                "SELECT * FROM federation_communities WHERE community_key_id = ?1 \
+                   AND authority_key_id IS NOT NULL AND authority_key_id <> ''",
+                [&id],
+                sqlite_row_to_signed_community,
+            )
+            .optional()
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("lookup signed community: {e}")))
     }
 
     async fn lookup_community(
@@ -5232,9 +5326,182 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
 
+    async fn family_roster_signers(
+        &self,
+        family_key_id: &str,
+    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
+        // v62.0.0 (wave GC3; CC 2.7.3) — a roster read (see
+        // `community_roster_signers`).
+        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(
+            family_key_id,
+        ));
+        let key = family_key_id.to_owned();
+        let out = self
+            .read(
+                move |conn| -> Result<
+                    Option<crate::federation::CommunityRosterSigners>,
+                    rusqlite::Error,
+                > {
+                    use rusqlite::OptionalExtension;
+                    let Some(record_authority_key_id) = conn
+                        .query_row(
+                            "SELECT authority_key_id FROM federation_families \
+                             WHERE family_key_id = ?1",
+                            [&key],
+                            |r| r.get::<_, Option<String>>(0),
+                        )
+                        .optional()?
+                    else {
+                        return Ok(None);
+                    };
+                    let roster_event_signers = |sql: &str| -> Result<
+                        Vec<crate::federation::RosterEventSigner>,
+                        rusqlite::Error,
+                    > {
+                        let mut stmt = conn.prepare(sql)?;
+                        let rows = stmt.query_map([&key], |r| {
+                            let at: String = r.get(1)?;
+                            Ok(crate::federation::RosterEventSigner {
+                                member_key_id: r.get(0)?,
+                                effective_at: parse_rfc3339(&at),
+                                authority_key_id: r.get(2)?,
+                                cosigner_key_ids: sqlite_roster_cosignatures(r)?
+                                    .into_iter()
+                                    .map(|c| c.authority_key_id)
+                                    .collect(),
+                            })
+                        })?;
+                        rows.collect()
+                    };
+                    let widening_signers = roster_event_signers(
+                        "SELECT member_key_id, effective_at, authority_key_id, cosignatures \
+                         FROM federation_family_membership_widenings \
+                         WHERE family_key_id = ?1",
+                    )?;
+                    let revocation_signers = roster_event_signers(
+                        "SELECT removed_identity_key_id, effective_at, authority_key_id, \
+                            cosignatures \
+                         FROM federation_family_membership_revocations \
+                         WHERE family_key_id = ?1",
+                    )?;
+                    Ok(Some(crate::federation::CommunityRosterSigners {
+                        record_authority_key_id,
+                        widening_signers,
+                        revocation_signers,
+                    }))
+                },
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("family_roster_signers: {e}"))
+            })?;
+        // v62.0.0 (wave GC3; G0 ruling 4) — NOT marked: `canonical_community`
+        // swallows this `InvalidArgument` (a birth being judged has no stored
+        // family yet), so a hold here would leak onto an unrelated row. The
+        // read above is declared; a caller that propagates it (federation/mod.rs
+        // roster folds) is where the hold belongs (found, not done: GC7).
+        out.ok_or_else(|| {
+            crate::federation::Error::InvalidArgument(format!(
+                "family_roster_signers names unknown family_key_id {family_key_id:?}"
+            ))
+        })
+    }
+
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
 
     // ── Shared-instance leases (CIRISPersist#210) ──────────────────
+
+    async fn try_acquire_shared_instance(
+        &self,
+        instance_name: &str,
+        owner_pid: i32,
+        owner_hostname: &str,
+        stale_after: Option<std::time::Duration>,
+    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
+        let now = crate::host::clock::now();
+        let stale = stale_after.unwrap_or(crate::federation::shared_instance::DEFAULT_STALE_AFTER);
+        // Fixed Micros+Z format on every write AND the threshold so the
+        // staleness check is a plain TEXT `<` (lexical == chronological
+        // only with one consistent format; every row here is written by
+        // these methods, so the invariant holds).
+        let now_s = now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let threshold_s = crate::federation::shared_instance::staleness_threshold(now, stale)
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let name = instance_name.to_owned();
+        let host = owner_hostname.to_owned();
+        self.write(
+            move |conn| -> Result<Option<crate::federation::SharedInstanceLease>, rusqlite::Error> {
+                // Insert fresh, or steal iff the incumbent's heartbeat is
+                // stale. SQLite serializes writers, so the race is naturally
+                // single-winner; the WHERE makes a live incumbent a 0-row
+                // no-op. `execute` returns rows-affected: >0 = we own it.
+                let affected = conn.execute(
+                    "INSERT INTO shared_instance_leases \
+                    (instance_name, owner_pid, owner_hostname, acquired_at, \
+                     last_heartbeat_at, lease_version) \
+                 VALUES (?1, ?2, ?3, ?4, ?4, 1) \
+                 ON CONFLICT(instance_name) DO UPDATE SET \
+                    owner_pid = excluded.owner_pid, \
+                    owner_hostname = excluded.owner_hostname, \
+                    acquired_at = excluded.acquired_at, \
+                    last_heartbeat_at = excluded.last_heartbeat_at, \
+                    lease_version = shared_instance_leases.lease_version + 1 \
+                 WHERE shared_instance_leases.last_heartbeat_at < ?5",
+                    rusqlite::params![name, i64::from(owner_pid), host, now_s, threshold_s],
+                )?;
+                if affected == 0 {
+                    return Ok(None); // a live owner holds it
+                }
+                let lease = conn.query_row(
+                    "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
+                    last_heartbeat_at, lease_version \
+                 FROM shared_instance_leases WHERE instance_name = ?1",
+                    [&name],
+                    sqlite_row_to_shared_instance_lease,
+                )?;
+                Ok(Some(lease))
+            },
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("try_acquire_shared_instance: {e}")))
+    }
+
+    async fn heartbeat_shared_instance(
+        &self,
+        lease: &crate::federation::SharedInstanceLease,
+    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
+        let now_s = crate::host::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let lease = lease.clone();
+        self.write(
+            move |conn| -> Result<Option<crate::federation::SharedInstanceLease>, rusqlite::Error> {
+                // Refresh only if we're still the current owner (match on
+                // version + pid). 0 rows = our lease was stolen or is gone.
+                let affected = conn.execute(
+                    "UPDATE shared_instance_leases SET last_heartbeat_at = ?1 \
+                 WHERE instance_name = ?2 AND lease_version = ?3 AND owner_pid = ?4",
+                    rusqlite::params![
+                        now_s,
+                        lease.instance_name,
+                        lease.lease_version,
+                        i64::from(lease.owner_pid),
+                    ],
+                )?;
+                if affected == 0 {
+                    return Ok(None); // demoted — sibling took over
+                }
+                let updated = conn.query_row(
+                    "SELECT instance_name, owner_pid, owner_hostname, acquired_at, \
+                    last_heartbeat_at, lease_version \
+                 FROM shared_instance_leases WHERE instance_name = ?1",
+                    [&lease.instance_name],
+                    sqlite_row_to_shared_instance_lease,
+                )?;
+                Ok(Some(updated))
+            },
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("heartbeat_shared_instance: {e}")))
+    }
 
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 
@@ -5385,6 +5652,98 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     }
 
     // ─── v8.2.0 (CEG 1.0-RC11 §19.1) — WholenessWitness corpus. ─────
+
+    async fn put_wholeness_witness(
+        &self,
+        witness: &ciris_verify_core::substrate::WholenessWitness,
+        signature: &crate::verify::sig19::Sig19,
+        pqc_key_id: &str,
+        ed25519_pubkey_b64: &str,
+        ml_dsa_65_pubkey_b64: Option<&str>,
+        disclosed_leaves: Option<&[Vec<u8>]>,
+    ) -> Result<(), crate::federation::Error> {
+        crate::federation::evidence_admit::put_wholeness_witness_planned(
+            self,
+            witness,
+            signature,
+            pqc_key_id,
+            ed25519_pubkey_b64,
+            ml_dsa_65_pubkey_b64,
+            disclosed_leaves,
+        )
+        .await
+    }
+
+    async fn list_wholeness_witnesses_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Vec<crate::witness::StoredWitness>, crate::federation::Error> {
+        let peer_id = peer_id.to_owned();
+        self.read(
+            move |conn| -> Result<Vec<crate::witness::StoredWitness>, rusqlite::Error> {
+                let mut stmt = conn.prepare(
+                "SELECT peer_id, epoch_id, observed_at_unix_ms, claim_namespaces, merkle_root, \
+                    leaf_count, witness_version, signature, signature_ml_dsa_65, pqc_key_id \
+                 FROM wholeness_witness_corpus WHERE peer_id = ?1 \
+                 ORDER BY observed_at_unix_ms DESC, epoch_id DESC",
+            )?;
+                let rows = stmt
+                    .query_map(rusqlite::params![peer_id], |row| {
+                        let claim_namespaces_text: String = row.get(3)?;
+                        let claim_namespaces: Vec<String> =
+                            serde_json::from_str(&claim_namespaces_text).map_err(|e| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    3,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(e),
+                                )
+                            })?;
+                        let epoch_id: i64 = row.get(1)?;
+                        let observed: i64 = row.get(2)?;
+                        let leaf_count: i64 = row.get(5)?;
+                        let witness_version: i64 = row.get(6)?;
+                        Ok(crate::witness::StoredWitness {
+                            peer_id: row.get(0)?,
+                            epoch_id: epoch_id as u64,
+                            claim_namespaces,
+                            merkle_root_hex: row.get(4)?,
+                            leaf_count: leaf_count as u32,
+                            observed_at_unix_ms: observed as u64,
+                            witness_version: witness_version as u16,
+                            signature: row.get(7)?,
+                            signature_ml_dsa_65: row.get(8)?,
+                            pqc_key_id: row.get(9)?,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            },
+        )
+        .await
+        .map_err(|e| {
+            crate::federation::Error::Backend(format!("list_wholeness_witnesses_for_peer: {e}"))
+        })
+    }
+
+    async fn last_witness_epoch_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Option<u64>, crate::federation::Error> {
+        let peer_id = peer_id.to_owned();
+        self.read(move |conn| -> Result<Option<u64>, rusqlite::Error> {
+            let max: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(epoch_id) FROM wholeness_witness_corpus WHERE peer_id = ?1",
+                    rusqlite::params![peer_id],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            Ok(max.map(|v| v as u64))
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("last_witness_epoch_for_peer: {e}")))
+    }
 
     async fn list_consent_revocations(
         &self,
@@ -6422,7 +6781,348 @@ impl crate::federation::BlobStorage for SqliteBackend {
         Ok(out)
     }
 
+    // ── v9.0.0 G5 (CC 4.4.3.2.1 / 4.4.3.2.2) community DEK cascade ──
+    // #848 (BLOB_REPLICATION.md §11, §16) — every floor here is keyed on the
+    // MINTER: an epoch belongs to the occurrence whose cascade minted it, so
+    // `(community, epoch)` names nothing without `minter_key_id`.
+    async fn community_dek_current_epoch(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let community = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let epoch = self
+            .read(move |conn| -> Result<Option<i64>, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT epoch FROM federation_community_dek_epoch \
+                     WHERE community_key_id = ?1 AND minter_key_id = ?2",
+                    rusqlite::params![community, minter],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_current_epoch: {e}"))
+            })?;
+        Ok(epoch.unwrap_or(0).max(0) as u64)
+    }
+
+    async fn community_dek_bump_epoch(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let community = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let new_epoch = self
+            .write(move |conn| -> Result<i64, rusqlite::Error> {
+                // Upsert: epoch 0 → first bump yields 1; subsequent bumps +1.
+                conn.execute(
+                    "INSERT INTO federation_community_dek_epoch \
+                        (community_key_id, minter_key_id, epoch, rotated_at) \
+                     VALUES (?1, ?2, 1, strftime('%Y-%m-%d %H:%M:%f', 'now')) \
+                     ON CONFLICT (community_key_id, minter_key_id) DO UPDATE SET \
+                        epoch = epoch + 1, rotated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')",
+                    rusqlite::params![community, minter],
+                )?;
+                conn.query_row(
+                    "SELECT epoch FROM federation_community_dek_epoch \
+                     WHERE community_key_id = ?1 AND minter_key_id = ?2",
+                    rusqlite::params![community, minter],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_bump_epoch: {e}"))
+            })?;
+        Ok(new_epoch.max(0) as u64)
+    }
+
+    async fn community_dek_put_member_grant(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        member_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let community = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = epoch as i64;
+        let member = member_key_id.to_owned();
+        let alg = wrap_algorithm.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let inserted = self
+            .write(move |conn| -> Result<usize, rusqlite::Error> {
+                conn.execute(
+                    "INSERT INTO federation_community_dek_member_grants (\
+                        community_key_id, minter_key_id, epoch, member_key_id, wrap_algorithm, wrapped_dek\
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT (community_key_id, minter_key_id, epoch, member_key_id) DO NOTHING",
+                    rusqlite::params![community, minter, ep, member, alg, wrapped],
+                )
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_put_member_grant: {e}"
+                ))
+            })?;
+        Ok(inserted > 0)
+    }
+
+    async fn community_dek_put_member_grants(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        wraps: &[crate::federation::GrantWrap],
+    ) -> Result<usize, crate::federation::BlobError> {
+        let community = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = epoch as i64;
+        let wraps = wraps.to_vec();
+        self.write(move |conn| -> Result<usize, rusqlite::Error> {
+            // #848 (§13) — ONE transaction, a UNION: every row is
+            // `DO NOTHING` on the key, so nothing already admitted is
+            // touched and a re-applied set writes zero rows.
+            let tx = write_tx(conn)?;
+            let mut inserted = 0usize;
+            for w in &wraps {
+                inserted += tx.execute(
+                    "INSERT INTO federation_community_dek_member_grants (\
+                        community_key_id, minter_key_id, epoch, member_key_id, wrap_algorithm, wrapped_dek\
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT (community_key_id, minter_key_id, epoch, member_key_id) DO NOTHING",
+                    rusqlite::params![
+                        community,
+                        minter,
+                        ep,
+                        w.recipient_key_id,
+                        w.wrap_algorithm,
+                        w.wrapped_dek
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(inserted)
+        })
+        .await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("community_dek_put_member_grants: {e}"))
+        })
+    }
+
     // ── v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168) ─────────
+
+    async fn community_dek_has_member_grant(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        member_key_id: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let community = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = epoch as i64;
+        let member = member_key_id.to_owned();
+        let found = self
+            .read(move |conn| -> Result<bool, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT 1 FROM federation_community_dek_member_grants \
+                     WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3 \
+                       AND member_key_id = ?4",
+                    rusqlite::params![community, minter, ep, member],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map(|o| o.is_some())
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_has_member_grant: {e}"
+                ))
+            })?;
+        Ok(found)
+    }
+
+    async fn community_dek_key_state(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<Option<crate::federation::DekKeyState>, crate::federation::BlobError> {
+        let comm = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let raw = self
+            .read(move |conn| -> Result<Option<String>, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT key_state FROM federation_community_dek \
+                     WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3",
+                    rusqlite::params![comm, minter, ep],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_key_state: {e}"))
+            })?;
+        raw.map(|s| crate::federation::DekKeyState::parse_str(&s))
+            .transpose()
+    }
+
+    async fn community_dek_set_key_state(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        state: crate::federation::DekKeyState,
+    ) -> Result<(), crate::federation::BlobError> {
+        use crate::federation::DekKeyState;
+        let comm = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let token = state.as_str();
+        let destroying = state == DekKeyState::Destroyed;
+        let enabling = state == DekKeyState::Enabled;
+        let applied = self.write_erasing(move |conn| -> Result<bool, rusqlite::Error> {
+            let tx = write_tx(conn)?;
+            let n = if destroying {
+                // v43.0.0 (§11.4) — DESTROY IS ONE STATEMENT, CONDITIONED ON
+                // ZERO BOUND OBJECTS, AND IT DELETES THE KEY. The NOT EXISTS
+                // is what makes bind-vs-destroy mutually exclusive by
+                // statement: a bind that committed first makes this UPDATE
+                // match zero rows, and this UPDATE committing first makes the
+                // bind's own EXISTS(enabled) fail. No lock spans a
+                // check/seal/bind sequence because the check IS the write.
+                // #833 (I31) — "bound" means a LIVE binding: one the sweep
+                // kept as an eviction record is not an object. This is the
+                // same predicate as `community_dek_epoch_object_count`; the
+                // count is the friendly message, this statement is the guard.
+                // #848 — all of it on the MINTER's `(community, minter, epoch)`.
+                tx.execute(
+                    "UPDATE federation_community_dek \
+                        SET key_state = 'destroyed', wrapped_dek = NULL \
+                      WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3 \
+                        AND key_state <> 'destroyed' \
+                        AND epoch <> COALESCE((SELECT epoch FROM federation_community_dek_epoch \
+                                                WHERE community_key_id = ?1 AND minter_key_id = ?2), 0) \
+                        AND NOT EXISTS ( \
+                            SELECT 1 FROM federation_community_blob_epoch \
+                             WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3 \
+                               AND evicted_at IS NULL)",
+                    rusqlite::params![comm, minter, ep],
+                )?
+            } else {
+                tx.execute(
+                    "UPDATE federation_community_dek SET key_state = ?4 \
+                      WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3 \
+                        AND key_state <> 'destroyed' \
+                        AND (?5 OR epoch <> COALESCE((SELECT epoch FROM federation_community_dek_epoch \
+                                                       WHERE community_key_id = ?1 AND minter_key_id = ?2), 0))",
+                    rusqlite::params![comm, minter, ep, token, enabling],
+                )?
+            };
+            if n == 0 {
+                tx.rollback()?;
+                return Ok(false);
+            }
+            if destroying {
+                // Every wrap goes with the state, in the same transaction.
+                // #848 (I67) — this is the ONE production DELETE on the grant
+                // table: the epoch-destroy sweep. Nothing else un-grants.
+                tx.execute(
+                    "DELETE FROM federation_community_dek_member_grants \
+                      WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3",
+                    rusqlite::params![comm, minter, ep],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        }).await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("community_dek_set_key_state: {e}"))
+        })?;
+        if applied {
+            return Ok(());
+        }
+        // Zero rows: say which of the causes, for the caller.
+        let current_epoch = self
+            .community_dek_current_epoch(community_key_id, minter_key_id)
+            .await?;
+        match self
+            .community_dek_key_state(community_key_id, minter_key_id, epoch)
+            .await?
+        {
+            None => Err(crate::federation::BlobError::InvalidArgument(format!(
+                "no community DEK at ({community_key_id:?}, minter {minter_key_id:?}, epoch {epoch})"
+            ))),
+            Some(DekKeyState::Destroyed) => {
+                Err(crate::federation::BlobError::InvalidArgument(format!(
+                    "community {community_key_id:?} epoch {epoch} is destroyed; the key \
+                     material is gone and no state transition brings it back"
+                )))
+            }
+            Some(_) if !enabling && epoch == current_epoch => {
+                Err(crate::federation::BlobError::InvalidArgument(format!(
+                    "refusing to move community {community_key_id:?} epoch {epoch} to \
+                     {state:?}: it is the CURRENT epoch — rotate first \
+                     (BLOB_ENCRYPTION_AT_REST.md §11.4)"
+                )))
+            }
+            Some(_) if destroying => {
+                let n = self
+                    .community_dek_epoch_object_count(community_key_id, minter_key_id, epoch)
+                    .await?;
+                Err(crate::federation::BlobError::InvalidArgument(format!(
+                    "refusing to destroy community {community_key_id:?} epoch {epoch}: {n} \
+                     object(s) on this node are still sealed under it. Destroying the DEK \
+                     would ORPHAN them, not erase them — re-seal or evict first \
+                     (BLOB_ENCRYPTION_AT_REST.md §11.4)"
+                )))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    async fn community_dek_epoch_object_count(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let comm = community_key_id.to_owned();
+        let minter = minter_key_id.to_owned();
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let n = self
+            .read(move |conn| -> Result<i64, rusqlite::Error> {
+                // Served by V145's federation_community_blob_epoch_by_community_epoch.
+                // #833 (I31) — a binding the sweep kept as an eviction record is
+                // not an object; only live bindings hold the count above zero.
+                conn.query_row(
+                    "SELECT COUNT(*) FROM federation_community_blob_epoch \
+                     WHERE community_key_id = ?1 AND minter_key_id = ?2 AND epoch = ?3 \
+                       AND evicted_at IS NULL",
+                    rusqlite::params![comm, minter, ep],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_epoch_object_count: {e}"
+                ))
+            })?;
+
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
 
     async fn community_dek_set_retain_past_epochs(
         &self,
@@ -6450,6 +7150,35 @@ impl crate::federation::BlobStorage for SqliteBackend {
                 "community_dek_set_retain_past_epochs: {e}"
             ))
         })
+    }
+
+    /// v46.3.0 (#884, FSD/SELF_COLLECTIVE_TRANSFER.md §3 R4) — the minter of
+    /// the bytes: the community binding's, else the content-axis key-grant
+    /// row's attester (v55.0.0, #989).
+    async fn minter_of_blob(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        if let Some((_c, minter, _e)) = self.community_dek_blob_epoch(at_rest_sha256).await? {
+            return Ok(Some(minter));
+        }
+        let hex = hex::encode(at_rest_sha256);
+        // v55.0.0 (#989) — the content-axis key-grant ROW's sealer (a
+        // `scores` row on `key_grant:content:v1`); a retired SET is not read.
+        let ty = crate::federation::key_grant::KEY_GRANT_CONTENT_DIMENSION.to_owned();
+        self.read(move |conn| -> Result<Option<String>, rusqlite::Error> {
+            conn.query_row(
+                "SELECT attesting_key_id FROM federation_attestations \
+                  WHERE attestation_type = 'scores' AND dimension = ?1 \
+                    AND json_extract(attestation_envelope, '$.at_rest_sha256') = ?2 \
+                  ORDER BY asserted_at ASC LIMIT 1",
+                rusqlite::params![ty, hex],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("minter_of_blob: {e}")))
     }
 
     /// v46.0.0 (#876, FSD/EPOCH_MINTER.md §2) — the derivation input: the
@@ -6482,6 +7211,151 @@ impl crate::federation::BlobStorage for SqliteBackend {
         .map_err(|e| {
             crate::federation::BlobError::Backend(format!("community_dek_minters_granting: {e}"))
         })
+    }
+
+    /// v50.0.0 (#916, FSD/SECOND_DEVICE.md §3) — what a member holds: the
+    /// DISTINCT `(minter, epoch)` pairs of the community on which any of the
+    /// member's occurrences holds a grant, ordered.
+    async fn community_dek_member_grant_epochs(
+        &self,
+        community_key_id: &str,
+        member_key_ids: &[String],
+    ) -> Result<Vec<(String, u64)>, crate::federation::BlobError> {
+        if member_key_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let c = community_key_id.to_owned();
+        let members = member_key_ids.to_vec();
+        self.read(move |conn| -> Result<Vec<(String, u64)>, rusqlite::Error> {
+            let placeholders = (0..members.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT DISTINCT minter_key_id, epoch FROM federation_community_dek_member_grants \
+                  WHERE community_key_id = ?1 AND member_key_id IN ({placeholders}) \
+                  ORDER BY minter_key_id ASC, epoch ASC"
+            ))?;
+            let mut params: Vec<&dyn rusqlite::ToSql> = vec![&c];
+            params.extend(members.iter().map(|m| m as &dyn rusqlite::ToSql));
+            let rows: Result<Vec<(String, u64)>, rusqlite::Error> = stmt
+                .query_map(params.as_slice(), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+                })?
+                .collect();
+            rows
+        })
+        .await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("community_dek_member_grant_epochs: {e}"))
+        })
+    }
+
+    /// v46.0.0 (#876, FSD/EPOCH_MINTER.md §3) — the repair. A binding whose
+    /// recorded minter holds neither DEK state nor a grant at this
+    /// `(community, epoch)` is STRANDED — it can never authorize anyone —
+    /// and rebinds onto the minter that just proved it holds the epoch. A
+    /// row whose minter DOES hold state is left alone.
+    ///
+    /// #1271 — and only onto a minter that acts for the row's
+    /// author: the one body both backends run.
+    async fn rebind_stranded_blob_epochs(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<usize, crate::federation::BlobError> {
+        crate::federation::epoch_minter::rebind_stranded_for_authors(
+            self,
+            community_key_id,
+            minter_key_id,
+            epoch,
+        )
+        .await
+    }
+
+    /// #1271 — the stranded rows at `(community, epoch)` with
+    /// their authors. The v46 stranded predicate, unchanged, as a SELECT.
+    async fn list_stranded_blob_epochs(
+        &self,
+        community_key_id: &str,
+        epoch: u64,
+    ) -> Result<Vec<crate::federation::blobs::StrandedBlobEpoch>, crate::federation::BlobError>
+    {
+        type StrandedRow = (Vec<u8>, String, Option<String>);
+        let (c, e) = (community_key_id.to_owned(), epoch as i64);
+        let rows = self
+            .read(move |conn| -> Result<Vec<StrandedRow>, rusqlite::Error> {
+                let mut stmt = conn.prepare(
+                    "SELECT be.at_rest_sha256, be.minter_key_id, b.author_key_id \
+                           FROM federation_community_blob_epoch be \
+                           LEFT JOIN federation_blobs b ON b.sha256 = be.at_rest_sha256 \
+                          WHERE be.community_key_id = ?1 AND be.epoch = ?2 \
+                            AND NOT EXISTS (SELECT 1 FROM federation_community_dek d \
+                                             WHERE d.community_key_id = be.community_key_id \
+                                               AND d.minter_key_id = be.minter_key_id \
+                                               AND d.epoch = be.epoch) \
+                            AND NOT EXISTS (SELECT 1 FROM federation_community_dek_member_grants g \
+                                             WHERE g.community_key_id = be.community_key_id \
+                                               AND g.minter_key_id = be.minter_key_id \
+                                               AND g.epoch = be.epoch) \
+                          ORDER BY be.at_rest_sha256 ASC",
+                )?;
+                let rows: Result<Vec<_>, rusqlite::Error> = stmt
+                    .query_map(rusqlite::params![c, e], |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    })?
+                    .collect();
+                rows
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("list_stranded_blob_epochs: {e}"))
+            })?;
+        rows.into_iter()
+            .map(|(sha, minter, author)| {
+                let sha: [u8; 32] = sha.as_slice().try_into().map_err(|_| {
+                    crate::federation::BlobError::Backend(format!(
+                        "list_stranded_blob_epochs: at_rest_sha256 is {} bytes, not 32",
+                        sha.len()
+                    ))
+                })?;
+                Ok((sha, minter, author))
+            })
+            .collect()
+    }
+
+    /// #1271 — re-point one binding, compare-and-set on the
+    /// recorded minter. One guarded UPDATE on the writer.
+    async fn rebind_blob_epoch_minter_cas(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        expected_minter_key_id: &str,
+        new_minter_key_id: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let (sha, old, new) = (
+            at_rest_sha256.to_vec(),
+            expected_minter_key_id.to_owned(),
+            new_minter_key_id.to_owned(),
+        );
+        let n = self
+            .write(move |conn| -> Result<usize, rusqlite::Error> {
+                conn.execute(
+                    "UPDATE federation_community_blob_epoch \
+                        SET minter_key_id = ?3 \
+                      WHERE at_rest_sha256 = ?1 AND minter_key_id = ?2",
+                    rusqlite::params![sha, old, new],
+                )
+            })
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("rebind_blob_epoch_minter_cas: {e}"))
+            })?;
+        Ok(n == 1)
     }
 
     async fn community_dek_blob_epoch(
@@ -6819,6 +7693,27 @@ impl crate::federation::BlobStorage for SqliteBackend {
     // every chunk row the manifest names is read in the SAME transaction that
     // writes the manifest row, so the row lands only over a whole DAG.
 
+    async fn seal_stream_with_scope(
+        &self,
+        stream_id: &str,
+        spec: crate::federation::ManifestRowSpec,
+        media_type: Option<&str>,
+        cohort_scope: &str,
+        floor: crate::federation::StorageFloor,
+        binding: Option<crate::federation::EpochBinding>,
+    ) -> Result<(), crate::federation::BlobError> {
+        crate::federation::blob_admit::seal_stream_planned(
+            self,
+            stream_id,
+            spec,
+            media_type,
+            cohort_scope,
+            floor,
+            binding,
+        )
+        .await
+    }
+
     async fn stream_chunks(
         &self,
         stream_id: &str,
@@ -7013,6 +7908,106 @@ impl crate::federation::BlobStorage for SqliteBackend {
             .collect()
     }
 
+    async fn promote_adopted_manifest_to_dag(
+        &self,
+        sha256: &[u8; 32],
+        stream_id: &str,
+        expected_chunk_count: u64,
+    ) -> Result<bool, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        let expected = i64::try_from(expected_chunk_count).unwrap_or(i64::MAX);
+        let sha_vec = sha256.to_vec();
+        let sha_hex = hex::encode(sha256);
+        let stream = stream_id.to_owned();
+        let now_iso = crate::host::clock::now().to_rfc3339();
+        enum Promote {
+            Done,
+            Already,
+            NoRow,
+            NotInline(String),
+            Plaintext,
+            StreamCount(i64),
+        }
+        let outcome = self
+            .write(move |conn| -> Result<Promote, rusqlite::Error> {
+                let tx = write_tx(conn)?;
+                let row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT storage_kind, crypto_tier FROM federation_blobs WHERE sha256 = ?1",
+                        rusqlite::params![sha_vec],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((kind, tier)) = row else {
+                    return Ok(Promote::NoRow);
+                };
+                if kind == "chunk_dag" {
+                    // v53.1.0 (#979) — a DAG promoted or sealed before V176
+                    // gains its chunk relation when a viewer promotes it again
+                    // and the stream still holds exactly its chunks.
+                    let count: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM federation_stream_chunks WHERE stream_id = ?1",
+                        rusqlite::params![stream],
+                        |r| r.get(0),
+                    )?;
+                    if count == expected {
+                        sqlite_link_dag_chunks(&tx, &sha_vec, &stream)?;
+                        tx.commit()?;
+                    }
+                    return Ok(Promote::Already);
+                }
+                if kind != "inline" {
+                    return Ok(Promote::NotInline(kind));
+                }
+                if tier == crate::federation::types::cohort_scope::CryptoTier::Plaintext.as_str() {
+                    return Ok(Promote::Plaintext);
+                }
+                // §12.3 carried across nodes: the manifest names N chunks; the
+                // adopted stream must hold exactly N before the row becomes a DAG.
+                let count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM federation_stream_chunks WHERE stream_id = ?1",
+                    rusqlite::params![stream],
+                    |r| r.get(0),
+                )?;
+                if count != expected {
+                    return Ok(Promote::StreamCount(count));
+                }
+                tx.execute(
+                    "UPDATE federation_blobs SET storage_kind = 'chunk_dag' WHERE sha256 = ?1",
+                    rusqlite::params![sha_vec],
+                )?;
+                // v53.1.0 (#979) — the orchestration opened this manifest and
+                // checked each chunk it names against these rows.
+                sqlite_link_dag_chunks(&tx, &sha_vec, &stream)?;
+                tx.execute(
+                    "UPDATE federation_stream_chunks SET sealed_at = ?2 WHERE stream_id = ?1",
+                    rusqlite::params![stream, now_iso],
+                )?;
+                tx.commit()?;
+                Ok(Promote::Done)
+            })
+            .await
+            .map_err(|e| BlobError::Backend(format!("promote_adopted_manifest_to_dag tx: {e}")))?;
+        match outcome {
+            Promote::Done => Ok(true),
+            Promote::Already => Ok(false),
+            Promote::NoRow => Err(BlobError::NotHeld {
+                sha256_hex: sha_hex,
+            }),
+            Promote::NotInline(kind) => Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex} is a {kind:?} row: only an adopted inline envelope is promoted"
+            ))),
+            Promote::Plaintext => Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex} is recorded at the plaintext tier: a plaintext DAG is stored \
+                 through put_blob_chunks, never promoted"
+            ))),
+            Promote::StreamCount(count) => Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex}: stream {stream_id} holds {count} chunk row(s) but the manifest \
+                 names {expected_chunk_count}; adopt every chunk at (stream_id, seq) first"
+            ))),
+        }
+    }
+
     async fn blob_provenance(
         &self,
         sha256: &[u8; 32],
@@ -7096,6 +8091,156 @@ impl crate::federation::BlobStorage for SqliteBackend {
             })
         })
         .transpose()
+    }
+
+    async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
+        let cap = self.inline_bytes_cap();
+        let now_iso = crate::host::clock::now().to_rfc3339();
+        let stream_id_owned = stream_id.to_string();
+        // All DB work inside one closure / one txn.
+        let manifest_sha = self
+            .write(
+                move |conn| -> Result<[u8; 32], crate::federation::BlobError> {
+                    let tx = write_tx(conn).map_err(|e| {
+                        crate::federation::BlobError::Backend(format!("seal_stream tx: {e}"))
+                    })?;
+
+                    // 0. #837 (§12.9) — the commons seal writes a FEDERATION
+                    //    manifest; a stream whose row says otherwise is not its
+                    //    to seal.
+                    let stream_cohort: Option<String> = tx
+                        .query_row(
+                            "SELECT cohort_scope FROM federation_streams WHERE stream_id = ?1",
+                            rusqlite::params![stream_id_owned],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| {
+                            crate::federation::BlobError::Backend(format!(
+                                "seal_stream stream row: {e}"
+                            ))
+                        })?;
+                    if let Some(c) = stream_cohort {
+                        if c != crate::federation::types::cohort_scope::FEDERATION {
+                            return Err(crate::federation::BlobError::InvalidArgument(format!(
+                                "seal_stream: stream {stream_id_owned} belongs to cohort {c:?}; \
+                                 the commons seal writes a federation manifest — seal it through \
+                                 seal_stream_scoped (BLOB_ENCRYPTION_AT_REST.md §12.9, I41)"
+                            )));
+                        }
+                    }
+
+                    // 1. Read the seq-ordered chunk index, joined to each chunk
+                    //    ROW's recorded tier (#832 §12.3 / I32 — the commons seal
+                    //    refuses a sealed chunk row; the helper checks).
+                    let chunk_rows: Vec<(
+                        [u8; 32],
+                        i64,
+                        crate::federation::types::cohort_scope::CryptoTier,
+                    )> = {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT c.chunk_sha, c.size_bytes, b.crypto_tier \
+                           FROM federation_stream_chunks c \
+                           JOIN federation_blobs b ON b.sha256 = c.chunk_sha \
+                          WHERE c.stream_id = ?1 \
+                          ORDER BY c.seq ASC",
+                            )
+                            .map_err(|e| {
+                                crate::federation::BlobError::Backend(format!(
+                                    "seal_stream prepare: {e}"
+                                ))
+                            })?;
+                        let rows = stmt
+                            .query_map(rusqlite::params![stream_id_owned], |r| {
+                                let sha_vec: Vec<u8> = r.get(0)?;
+                                let size: i64 = r.get(1)?;
+                                let tier: String = r.get(2)?;
+                                Ok((sha_vec, size, tier))
+                            })
+                            .map_err(|e| {
+                                crate::federation::BlobError::Backend(format!(
+                                    "seal_stream query: {e}"
+                                ))
+                            })?;
+                        let mut out = Vec::new();
+                        for r in rows {
+                            let (sha_vec, size, tier) = r.map_err(|e| {
+                                crate::federation::BlobError::Backend(format!(
+                                    "seal_stream row: {e}"
+                                ))
+                            })?;
+                            if sha_vec.len() != 32 {
+                                return Err(crate::federation::BlobError::Backend(format!(
+                                    "seal_stream: chunk_sha is {} bytes, expected 32",
+                                    sha_vec.len()
+                                )));
+                            }
+                            let mut sha = [0u8; 32];
+                            sha.copy_from_slice(&sha_vec);
+                            let tier =
+                                crate::federation::types::cohort_scope::CryptoTier::parse_str(
+                                    &tier,
+                                )
+                                .ok_or_else(|| {
+                                    crate::federation::BlobError::Backend(format!(
+                                        "seal_stream: chunk row carries unknown tier {tier:?}"
+                                    ))
+                                })?;
+                            out.push((sha, size, tier));
+                        }
+                        out
+                    };
+
+                    // 2. Build the sealed manifest + chunk_dag manifest row
+                    //    (empty stream → InvalidArgument inside the helper).
+                    let (_manifest, manifest_row) =
+                        crate::federation::blobs::prepare_sealed_manifest_row(
+                            &stream_id_owned,
+                            &chunk_rows,
+                            cap,
+                        )?;
+
+                    // 3. Write ONLY the manifest row (chunk rows already exist).
+                    let manifest_sha_vec = manifest_row.sha256.to_vec();
+                    tx.execute(
+                        "INSERT INTO federation_blobs (\
+                    sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type, \
+                    last_accessed_at, access_count\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, 0) \
+                 ON CONFLICT (sha256) DO NOTHING",
+                        rusqlite::params![
+                            manifest_sha_vec,
+                            manifest_row.storage_kind,
+                            manifest_row.bytes_inline,
+                            manifest_row.external_ref,
+                            manifest_row.size_bytes,
+                            now_iso,
+                        ],
+                    )
+                    .map_err(|e| {
+                        crate::federation::BlobError::Backend(format!(
+                            "seal_stream manifest insert: {e}"
+                        ))
+                    })?;
+
+                    // 4. Stamp sealed_at on the index rows (informational).
+                    tx.execute(
+                        "UPDATE federation_stream_chunks SET sealed_at = ?2 WHERE stream_id = ?1",
+                        rusqlite::params![stream_id_owned, now_iso],
+                    )
+                    .map_err(|e| {
+                        crate::federation::BlobError::Backend(format!("seal_stream sealed_at: {e}"))
+                    })?;
+
+                    tx.commit().map_err(|e| {
+                        crate::federation::BlobError::Backend(format!("seal_stream commit: {e}"))
+                    })?;
+                    Ok(manifest_row.sha256)
+                },
+            )
+            .await?;
+        Ok(manifest_sha)
     }
 
     async fn latest_stream_sth(
@@ -8186,6 +9331,24 @@ impl SqliteBackend {
         .map_err(|e| crate::federation::BlobError::Backend(format!("delete_blob: {e}")))
         .map(|n| n > 0)
     }
+}
+
+/// v53.1.0 (CIRISPersist#979, CC 2.3) — relate `manifest_sha` to every chunk
+/// row of `stream_id`, inside the caller's transaction. Called only where the
+/// manifest becomes a `chunk_dag` over exactly those rows (the seal, the
+/// promote of an adopted manifest), so the relation is persist's own state,
+/// never an author's claim. Idempotent.
+fn sqlite_link_dag_chunks(
+    tx: &rusqlite::Transaction<'_>,
+    manifest_sha: &[u8],
+    stream_id: &str,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        "INSERT INTO federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
+         SELECT ?1, seq, chunk_sha, stream_id FROM federation_stream_chunks WHERE stream_id = ?2 \
+         ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
+        rusqlite::params![manifest_sha, stream_id],
+    )
 }
 
 // ─── BlackholeRules impl (v3.2.0, CIRISPersist#120) ────────────────
@@ -11368,6 +12531,21 @@ fn sqlite_row_to_location_proof(
         attestation_evidence: row.get("attestation_evidence")?,
         withdrawn_at: withdrawn_at.as_deref().map(parse_rfc3339),
         persist_row_hash: row.get("persist_row_hash")?,
+    })
+}
+
+fn sqlite_row_to_shared_instance_lease(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<crate::federation::SharedInstanceLease> {
+    let acquired_at: String = row.get("acquired_at")?;
+    let last_heartbeat_at: String = row.get("last_heartbeat_at")?;
+    Ok(crate::federation::SharedInstanceLease {
+        instance_name: row.get("instance_name")?,
+        owner_pid: row.get("owner_pid")?,
+        owner_hostname: row.get("owner_hostname")?,
+        acquired_at: parse_rfc3339(&acquired_at),
+        last_heartbeat_at: parse_rfc3339(&last_heartbeat_at),
+        lease_version: row.get("lease_version")?,
     })
 }
 
@@ -17765,6 +18943,145 @@ impl crate::federation::blob_admit::BlobWriteStore for SqliteBackend {
         })
         .await
     }
+
+    async fn store_planned_seal(
+        &self,
+        planned: crate::federation::blob_admit::PlannedSeal,
+    ) -> Result<crate::federation::blob_admit::SealWrite, crate::federation::BlobError> {
+        use crate::federation::blob_admit::SealWrite;
+        let now_iso = crate::host::clock::now().to_rfc3339();
+        self.write(move |conn| -> Result<SealWrite, rusqlite::Error> {
+            let p = &planned;
+            let tx = write_tx(conn)?;
+            // #954 — an abandoned stream is never sealed.
+            let abandoned: bool = tx
+                .query_row(
+                    "SELECT abandoned_at IS NOT NULL FROM federation_streams WHERE stream_id = ?1",
+                    rusqlite::params![p.stream_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if abandoned {
+                return Ok(SealWrite::Abandoned);
+            }
+            // §12.3 — the stream must still hold the chunks the manifest was
+            // built over.
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM federation_stream_chunks WHERE stream_id = ?1",
+                rusqlite::params![p.stream_id],
+                |r| r.get(0),
+            )?;
+            if count != p.expected_chunks {
+                return Ok(SealWrite::StreamMoved(count));
+            }
+            let sha_vec = p.spec.sha256.to_vec();
+            let group = &p.spec.group_key_id;
+            // #846 (§5) — the manifest's author is the stream's owner, read in
+            // this transaction (NULL for an unclaimed stream).
+            tx.execute(
+                "INSERT INTO federation_blobs (\
+                    sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type, \
+                    last_accessed_at, access_count, cohort_scope, crypto_tier, author_key_id, \
+                    group_key_id\
+                 ) VALUES (?1, 'chunk_dag', ?2, NULL, ?3, ?4, ?5, 0, ?6, ?7, \
+                           (SELECT owner_key_id FROM federation_streams WHERE stream_id = ?8), \
+                           ?9) \
+                 ON CONFLICT (sha256) DO NOTHING",
+                rusqlite::params![
+                    sha_vec,
+                    p.spec.body,
+                    p.size_bytes,
+                    p.media_type,
+                    now_iso,
+                    p.cohort_scope,
+                    p.tier,
+                    p.stream_id,
+                    group
+                ],
+            )?;
+            if let Some(b) = &p.binding {
+                let ep = i64::try_from(b.epoch).unwrap_or(i64::MAX);
+                // #848 — current-and-enabled against the MINTER's own state.
+                let n = tx.execute(
+                    "INSERT INTO federation_community_blob_epoch \
+                        (at_rest_sha256, community_key_id, minter_key_id, epoch) \
+                     SELECT ?1, ?2, ?3, ?4 \
+                      WHERE EXISTS (SELECT 1 FROM federation_community_dek \
+                                     WHERE community_key_id = ?2 AND minter_key_id = ?3 AND epoch = ?4 \
+                                       AND key_state = 'enabled') \
+                       AND ?4 = COALESCE((SELECT epoch FROM federation_community_dek_epoch \
+                                           WHERE community_key_id = ?2 AND minter_key_id = ?3), 0) \
+                     ON CONFLICT (at_rest_sha256) DO NOTHING",
+                    rusqlite::params![sha_vec, b.community_key_id, b.minter_key_id, ep],
+                )?;
+                let already: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM federation_community_blob_epoch \
+                                    WHERE at_rest_sha256 = ?1 AND community_key_id = ?2 \
+                                      AND minter_key_id = ?3 AND epoch = ?4)",
+                    rusqlite::params![sha_vec, b.community_key_id, b.minter_key_id, ep],
+                    |r| r.get(0),
+                )?;
+                if n == 0 && !already {
+                    return Ok(SealWrite::EpochMoved);
+                }
+            }
+            // #954 — a v3 root's children, one transaction with the root.
+            for c in &p.spec.children {
+                let child_sha = c.sha256.to_vec();
+                tx.execute(
+                    "INSERT INTO federation_blobs (\
+                        sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type, \
+                        last_accessed_at, access_count, cohort_scope, crypto_tier, author_key_id, \
+                        group_key_id\
+                     ) VALUES (?1, 'inline', ?2, NULL, ?3, NULL, ?4, 0, ?5, ?6, \
+                               (SELECT owner_key_id FROM federation_streams WHERE stream_id = ?7), \
+                               ?8) \
+                     ON CONFLICT (sha256) DO NOTHING",
+                    rusqlite::params![
+                        child_sha,
+                        c.body,
+                        i64::try_from(c.body.len()).unwrap_or(i64::MAX),
+                        now_iso,
+                        p.cohort_scope,
+                        p.tier,
+                        p.stream_id,
+                        group
+                    ],
+                )?;
+                if let Some(b) = &p.binding {
+                    let ep = i64::try_from(b.epoch).unwrap_or(i64::MAX);
+                    tx.execute(
+                        "INSERT INTO federation_community_blob_epoch \
+                            (at_rest_sha256, community_key_id, minter_key_id, epoch) \
+                         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (at_rest_sha256) DO NOTHING",
+                        rusqlite::params![child_sha, b.community_key_id, b.minter_key_id, ep],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO federation_manifest_children (root_sha256, child_index, child_sha256) \
+                     VALUES (?1, ?2, ?3) ON CONFLICT (root_sha256, child_index) DO NOTHING",
+                    rusqlite::params![
+                        sha_vec,
+                        i64::try_from(c.index).unwrap_or(i64::MAX),
+                        child_sha
+                    ],
+                )?;
+            }
+            // v53.1.0 (#979) — the manifest's chunks, from the stream's own rows.
+            sqlite_link_dag_chunks(&tx, &sha_vec, &p.stream_id)?;
+            tx.execute(
+                "UPDATE federation_stream_chunks SET sealed_at = ?2 WHERE stream_id = ?1",
+                rusqlite::params![p.stream_id, now_iso],
+            )?;
+            tx.commit()?;
+            Ok(SealWrite::Sealed)
+        })
+        .await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("seal_stream_with_scope tx: {e}"))
+        })
+    }
 }
 
 /// v61 (CIRISPersist#934) — Codex r2 on #1065: a DAG manifest's chunk
@@ -18258,6 +19575,59 @@ impl crate::federation::family_admit::FamilyStore for SqliteBackend {
             )),
         })?;
         Ok(())
+    }
+}
+
+/// v61 (CIRISPersist#934) — the location proof, touch claim and wholeness
+/// witness executor on sqlite. Storage only: the decisions are
+/// `federation::evidence_admit`'s.
+#[async_trait::async_trait]
+impl crate::federation::evidence_admit::EvidenceStore for SqliteBackend {
+    async fn store_planned_witness(
+        &self,
+        planned: crate::federation::evidence_admit::PlannedWitness,
+    ) -> Result<(), crate::federation::Error> {
+        let claim_namespaces = planned.claim_namespaces.to_string();
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            let w = &planned.stored;
+            let tx = write_tx(conn)?;
+            // Idempotent on (peer_id, epoch_id, observed_at_unix_ms).
+            tx.execute(
+                "INSERT INTO wholeness_witness_corpus \
+                 (peer_id, epoch_id, observed_at_unix_ms, claim_namespaces, merkle_root, \
+                  leaf_count, witness_version, signature, signature_ml_dsa_65, pqc_key_id, \
+                  admitted_at) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) \
+                 ON CONFLICT (peer_id, epoch_id, observed_at_unix_ms) DO NOTHING",
+                rusqlite::params![
+                    w.peer_id,
+                    planned.epoch_id,
+                    planned.observed_at_unix_ms,
+                    claim_namespaces,
+                    w.merkle_root_hex,
+                    i64::from(w.leaf_count),
+                    i64::from(w.witness_version),
+                    w.signature,
+                    w.signature_ml_dsa_65,
+                    w.pqc_key_id,
+                    planned.admitted_at.to_rfc3339(),
+                ],
+            )?;
+            // Prune to the newest K by observed_at.
+            tx.execute(
+                "DELETE FROM wholeness_witness_corpus \
+                 WHERE peer_id = ?1 AND observed_at_unix_ms IN ( \
+                   SELECT observed_at_unix_ms FROM ( \
+                     SELECT observed_at_unix_ms, ROW_NUMBER() OVER ( \
+                       ORDER BY observed_at_unix_ms DESC, epoch_id DESC) AS rn \
+                     FROM wholeness_witness_corpus WHERE peer_id = ?1 \
+                   ) WHERE rn > ?2 )",
+                rusqlite::params![w.peer_id, planned.keep],
+            )?;
+            tx.commit()
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("put_wholeness_witness: {e}")))
     }
 }
 

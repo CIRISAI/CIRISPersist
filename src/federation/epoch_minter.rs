@@ -92,7 +92,7 @@ where
 /// `author_key_id`?** The minter IS the author, or names it among its
 /// [`principals_of`](super::self_collective::principals_of). The one
 /// predicate the derivation ([`resolve`]) and the repair
-/// (`rebind_stranded_for_authors`) ask, so the two cannot disagree on
+/// ([`rebind_stranded_for_authors`]) ask, so the two cannot disagree on
 /// whose epoch a row belongs to.
 pub(crate) async fn acts_for_author<B>(
     backend: &B,
@@ -114,6 +114,56 @@ where
             .iter()
             .any(|p| p == author_key_id),
     )
+}
+
+/// CIRISPersist#1271 (`FSD/EPOCH_MINTER.md` §3) — **the repair,
+/// author-checked.** The body of
+/// [`BlobStorage::rebind_stranded_blob_epochs`] on every backend: rebind a
+/// STRANDED binding at `(community_key_id, epoch)` onto `minter_key_id` only
+/// when that minter acts for THAT ROW's author ([`acts_for_author`]).
+///
+/// v46's repair rebound every stranded row at the community and epoch onto
+/// whichever minter's set was admitted next. In a room each member node
+/// mints its own epoch, so "a set at this epoch landed" says nothing about
+/// whose bytes a row holds; the next set to land claimed rows another member
+/// sealed. A row whose author is unknown (`None`: pre-V144, or the
+/// signer-less commons door) is not rebound — nothing proves the minter's
+/// claim to it — and stays for the read-side heal, where AEAD decides.
+///
+/// Each rebind is a compare-and-set on the row's recorded minter
+/// ([`BlobStorage::rebind_blob_epoch_minter_cas`]), so a row another writer
+/// re-pointed between the list and the update is left as that writer left
+/// it. The stranded predicate itself is SQL on both backends
+/// ([`BlobStorage::list_stranded_blob_epochs`]).
+pub async fn rebind_stranded_for_authors<B>(
+    backend: &B,
+    community_key_id: &str,
+    minter_key_id: &str,
+    epoch: u64,
+) -> Result<usize, BlobError>
+where
+    B: BlobStorage + FederationDirectory + Sync + ?Sized,
+{
+    let mut rebound = 0usize;
+    for (sha, recorded, author) in backend
+        .list_stranded_blob_epochs(community_key_id, epoch)
+        .await?
+    {
+        if recorded == minter_key_id {
+            continue;
+        }
+        let Some(author) = author else { continue };
+        if !acts_for_author(backend, minter_key_id, &author).await? {
+            continue;
+        }
+        if backend
+            .rebind_blob_epoch_minter_cas(&sha, &recorded, minter_key_id)
+            .await?
+        {
+            rebound += 1;
+        }
+    }
+    Ok(rebound)
 }
 
 #[cfg(test)]

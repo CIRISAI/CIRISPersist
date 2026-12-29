@@ -632,6 +632,12 @@ pub(crate) trait BlobWriteStore: BlobFloorStore {
     /// manifest names as stored, re-ask the manifest's and every chunk's
     /// tombstone, then insert the manifest row and its chunk relation.
     async fn store_planned_dag_over_held(&self, planned: PlannedDag) -> Result<(), BlobError>;
+
+    /// In ONE transaction: refuse an abandoned stream, refuse a stream that
+    /// moved under the seal, insert the root (and its binding, current and
+    /// enabled), the v3 children, the chunk relation; stamp the stream
+    /// sealed.
+    async fn store_planned_seal(&self, planned: PlannedSeal) -> Result<SealWrite, BlobError>;
 }
 
 /// One `federation_blobs` row a write door admitted.
@@ -703,6 +709,40 @@ impl PlannedDag {
     }
 }
 
+/// A stream seal the plan admitted.
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedSeal {
+    /// The stream.
+    pub(crate) stream_id: String,
+    /// The root manifest row.
+    pub(crate) spec: blobs::ManifestRowSpec,
+    /// Its `size_bytes`.
+    pub(crate) size_bytes: i64,
+    /// The chunk count the manifest was built over.
+    pub(crate) expected_chunks: i64,
+    /// `media_type`.
+    pub(crate) media_type: Option<String>,
+    /// `cohort_scope`.
+    pub(crate) cohort_scope: String,
+    /// `crypto_tier`.
+    pub(crate) tier: String,
+    /// The binding (current and enabled, the minter's own state).
+    pub(crate) binding: Option<EpochBinding>,
+}
+
+/// What the seal's transaction found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SealWrite {
+    /// Sealed.
+    Sealed,
+    /// #954 — the stream was abandoned.
+    Abandoned,
+    /// §12.3 — the stream holds this many chunks, not the manifest's.
+    StreamMoved(i64),
+    /// The binding's epoch is no longer the minter's current enabled one.
+    EpochMoved,
+}
+
 /// A single-row body's stored columns: `(storage_kind, bytes_inline,
 /// external_ref, size_bytes)`.
 type BodyColumns = (String, Option<Vec<u8>>, Option<String>, i64);
@@ -749,6 +789,73 @@ pub(crate) fn held_dag_chunk_verdict(
 ) -> Result<(), BlobError> {
     blobs::check_held_dag_chunk(idx, chunk_sha, size, held)?;
     Ok(())
+}
+
+/// The door: every backend's `seal_stream_with_scope`. The root and every v3
+/// child within the cap and hashing to its address, before the transaction.
+pub(crate) async fn seal_stream_planned<D: BlobWriteStore>(
+    dir: &D,
+    stream_id: &str,
+    spec: blobs::ManifestRowSpec,
+    media_type: Option<&str>,
+    cohort_scope: &str,
+    floor: StorageFloor,
+    binding: Option<EpochBinding>,
+) -> Result<(), BlobError> {
+    floor.check_scope(cohort_scope)?;
+    let cap = dir.inline_bytes_cap();
+    let fits = |sha: &[u8; 32], body: &[u8]| -> Result<(), BlobError> {
+        if body.len() > cap {
+            return Err(BlobError::InlineSizeExceeded {
+                size: body.len(),
+                cap,
+            });
+        }
+        blobs::verify_inline_hash(sha, body)
+    };
+    fits(&spec.sha256, &spec.body)?;
+    let size_bytes = i64::try_from(spec.size_bytes).map_err(|_| {
+        BlobError::InvalidArgument("seal_stream_with_scope: size_bytes exceeds i64".into())
+    })?;
+    for c in &spec.children {
+        fits(&c.sha256, &c.body)?;
+    }
+    let expected_chunks = i64::try_from(spec.expected_chunk_count).unwrap_or(i64::MAX);
+    let expected_count = spec.expected_chunk_count;
+    let written = dir
+        .store_planned_seal(PlannedSeal {
+            stream_id: stream_id.to_owned(),
+            spec,
+            size_bytes,
+            expected_chunks,
+            media_type: media_type.map(str::to_owned),
+            cohort_scope: cohort_scope.to_owned(),
+            tier: floor.tier().as_str().to_owned(),
+            binding: binding.clone(),
+        })
+        .await?;
+    // v62.0.0 (T2-fix8; lead's GC7 ruling) — this node's OWN seal of its
+    // own stream (LOCAL: the producer re-seals). Every arm is a refusal, not
+    // a fold hold: the seal runs outside any fold attempt, and no blocker
+    // here is released by another row's arrival.
+    match written {
+        SealWrite::Sealed => Ok(()),
+        SealWrite::Abandoned => Err(blobs::stream_abandoned_refusal(stream_id)),
+        // §12.3 — the manifest describes a stream that no longer exists:
+        // refused, never truncated.
+        SealWrite::StreamMoved(count) => Err(BlobError::InvalidArgument(format!(
+            "seal_stream_with_scope: stream {stream_id} has {count} chunk(s) but the manifest \
+             was built over {expected_count}; the stream moved under the seal — list it again \
+             (BLOB_ENCRYPTION_AT_REST.md §12.3)"
+        ))),
+        SealWrite::EpochMoved => {
+            let b = binding.expect("EpochMoved only arises with a binding");
+            Err(BlobError::EpochNotCurrent {
+                community_key_id: b.community_key_id.clone(),
+                epoch: b.epoch,
+            })
+        }
+    }
 }
 
 /// **I3916** (wave GC7; T2-fix8 per the lead's GC7 ruling): the chunk

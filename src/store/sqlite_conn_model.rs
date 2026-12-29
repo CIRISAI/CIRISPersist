@@ -584,6 +584,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_blob", ConnClass::Write),
     ("store_planned_dag", ConnClass::Write),
     ("store_planned_dag_over_held", ConnClass::Write),
+    ("store_planned_seal", ConnClass::Write),
     ("sqlite_insert_dag_links", ConnClass::HelperWrite),
     // v61 (CIRISPersist#934, S4a) — the blob plane's executor.
     ("store_planned_chunk_batch", ConnClass::Write),
@@ -608,6 +609,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v61.1.0 (CIRISPersist#1163, #1190) — the narrowed serve-stream page.
     ("read_serve_stream_page", ConnClass::Read),
     ("read_attestations", ConnClass::Read),
+    ("store_planned_witness", ConnClass::Write),
     // #846 (§6.1) — the adopt floor: row + declared binding + holder claim in
     // one transaction.
     ("aggregate_audit_chain", ConnClass::Read),
@@ -640,9 +642,18 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("claim_pending_outbound", ConnClass::Write),
     ("clear_active_halt", ConnClass::Write),
     ("community_dek_blob_epoch", ConnClass::Read),
+    ("community_dek_bump_epoch", ConnClass::Write),
+    ("community_dek_current_epoch", ConnClass::Read),
+    ("community_dek_epoch_object_count", ConnClass::Read),
     ("community_dek_evict_epoch_objects", ConnClass::Write),
+    ("community_dek_has_member_grant", ConnClass::Read),
+    ("community_dek_key_state", ConnClass::Read),
+    ("community_dek_put_member_grant", ConnClass::Write),
+    ("community_dek_put_member_grants", ConnClass::Write),
+    ("community_dek_set_key_state", ConnClass::Write),
     ("community_dek_set_retain_past_epochs", ConnClass::Write),
     // v49.0.0 (#910) — the family twin.
+    ("family_roster_signers", ConnClass::Read),
     ("conn_handle", ConnClass::Door),
     ("conscience_override_rates", ConnClass::Read),
     ("corpus_shape", ConnClass::Read),
@@ -682,9 +693,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_trace_summary", ConnClass::Read),
     ("has_blob", ConnClass::Write),
     ("hash_chain_gaps", ConnClass::Read),
+    ("heartbeat_shared_instance", ConnClass::Write),
     ("index_stored_record", ConnClass::Write),
     ("insert_trace_events_batch", ConnClass::Write),
     ("insert_trace_llm_calls_batch", ConnClass::Write),
+    ("last_witness_epoch_for_peer", ConnClass::Read),
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
     ("list_announced_peers", ConnClass::Read),
@@ -717,9 +730,19 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v46.0.0 (#876) — the derivation input is a plain SELECT on the reader
     // path; the repair is a single guarded UPDATE on the writer's.
     ("community_dek_minters_granting", ConnClass::Read),
+    // v50.0.0 (#916) — what a member holds: a plain SELECT on the reader path.
+    ("community_dek_member_grant_epochs", ConnClass::Read),
+    // #1271 — `rebind_stranded_blob_epochs` no longer touches a
+    // connection: it runs the shared author-checked repair
+    // (`epoch_minter::rebind_stranded_for_authors`), which lists the
+    // stranded rows (a plain SELECT on the reader path) and re-points each
+    // with one guarded compare-and-set UPDATE on the writer's.
+    ("list_stranded_blob_epochs", ConnClass::Read),
+    ("rebind_blob_epoch_minter_cas", ConnClass::Write),
     // v46.3.0 (#884) — the content-axis half of `minter_of_blob` is one
     // SELECT on the reader path (the community half delegates to
     // `community_dek_blob_epoch`, itself Read).
+    ("minter_of_blob", ConnClass::Read),
     ("read_consent_revocation_candidates", ConnClass::Read),
     ("list_stored_delivery_receipts_for", ConnClass::Read),
     ("list_families_for_member", ConnClass::Read),
@@ -760,6 +783,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_signed_transport_destinations_for", ConnClass::Read),
     ("list_tasks", ConnClass::Read),
     ("list_trace_summaries", ConnClass::Read),
+    ("list_wholeness_witnesses_for_peer", ConnClass::Read),
     ("list_widening_candidates", ConnClass::Read),
     ("load_content_kem_private_halves", ConnClass::Read),
     ("load_or_init_content_kem_identity", ConnClass::Write),
@@ -778,8 +802,14 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v52.0.0 (#930) — the V161 append, a free fn over the writer's
     // transaction, called from both occurrence doors.
     ("sqlite_append_occurrence_history", ConnClass::HelperWrite),
+    // v52.0.0 (#930) — the occurrence history (V161), read by the node-bearing fold.
+    (
+        "list_identity_occurrence_history_by_occurrence",
+        ConnClass::Read,
+    ),
     ("lookup_public_key", ConnClass::Read),
     ("lookup_role_withdrawal", ConnClass::Read),
+    ("lookup_signed_community", ConnClass::Read),
     // v51.0.0 (CIRISPersist#938) — the witness plane (V159).
     ("lookup_signed_record_by_content_hash", ConnClass::Read),
     ("mark_ack_received", ConnClass::Write),
@@ -802,6 +832,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // #957 — one item's append, a free fn over the writer's savepoint.
     ("sqlite_append_chunk_item", ConnClass::HelperWrite),
     ("repair_minter_sentinel", ConnClass::Write),
+    // v51.3.0 (#947) — the sealed-DAG promotion: one write transaction.
+    ("promote_adopted_manifest_to_dag", ConnClass::Write),
     ("blob_first_seen_ms", ConnClass::Read),
     ("blob_head", ConnClass::Read),
     ("stream_chunks", ConnClass::Read),
@@ -812,6 +844,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // transaction, and the test seam that edits the rows (a write door).
     ("dag_manifests_of_chunk", ConnClass::Read),
     ("dag_streams_naming", ConnClass::Read),
+    ("sqlite_link_dag_chunks", ConnClass::HelperWrite),
     ("test_dag_link", ConnClass::Write),
     // v62.0.0 (HEAD-6/HEAD-7) — the re-ack sweep's claim window.
     ("held_blob_claim_window", ConnClass::Read),
@@ -850,6 +883,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_calibration_bundle", ConnClass::Write),
     ("put_edge_detection_event", ConnClass::Write),
     ("put_installed_storage_budget", ConnClass::Write),
+    // v50.0.0 (#928, V157) — the recorded admission depth of a `withdraws`.
+    ("withdraws_admission_depth", ConnClass::Read),
     ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
@@ -867,6 +902,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("migrate_in_pieces", ConnClass::HelperWrite),
     ("is_applied", ConnClass::HelperRead),
     ("scoring_ingest_watermark_ms", ConnClass::Read),
+    ("seal_stream", ConnClass::Write),
     ("set_active_halt", ConnClass::Write),
     ("store_planned_consent_role", ConnClass::Write),
     ("sqlite_load_stream_chunk_hashes", ConnClass::HelperRead),
@@ -992,6 +1028,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("sweep_expired_claims", ConnClass::Write),
     ("sweep_ttl_expired", ConnClass::Write),
     ("temporal_drift", ConnClass::Read),
+    ("try_acquire_shared_instance", ConnClass::Write),
     ("write", ConnClass::Door),
     // v62.0.5 — the erasure write: `self.write(` owing the WAL truncation
     // (`store::sqlite_erasure_floor`).
@@ -1810,14 +1847,16 @@ mod witnesses {
             backend.run_migrations().await.unwrap();
             point_read(&backend).await;
             // A write, too — the dispatcher is one function for both.
-            let made = backend
-                .write(|conn| {
-                    conn.execute_batch("CREATE TABLE t829_no_runtime (n INTEGER NOT NULL)")?;
-                    conn.execute("INSERT INTO t829_no_runtime (n) VALUES (1)", [])
-                })
-                .await
-                .expect("write with no runtime");
-            assert_eq!(made, 1, "the row is written");
+            let lease = FederationDirectory::try_acquire_shared_instance(
+                &backend,
+                "reticulum:829",
+                std::process::id() as i32,
+                "no-runtime-host",
+                None,
+            )
+            .await
+            .expect("write with no runtime");
+            assert!(lease.is_some(), "first acquire wins");
         });
     }
 
@@ -1991,17 +2030,23 @@ mod witnesses {
             .await
             .unwrap();
         assert_eq!(mode, "wal", "readers must see the WAL the writer set");
-        backend
-            .write(|conn| conn.execute_batch("CREATE TABLE t829_seen (n INTEGER NOT NULL)"))
+        for i in 0..20 {
+            let lease = FederationDirectory::try_acquire_shared_instance(
+                &backend,
+                &format!("instance-{i}"),
+                std::process::id() as i32,
+                "vis-host",
+                None,
+            )
             .await
             .unwrap();
-        for i in 0..20 {
-            backend
-                .write(move |conn| conn.execute("INSERT INTO t829_seen (n) VALUES (?1)", [i]))
-                .await
-                .unwrap();
+            assert!(lease.is_some());
             let count: i64 = backend
-                .read(|conn| conn.query_row("SELECT COUNT(*) FROM t829_seen", [], |r| r.get(0)))
+                .read(|conn| {
+                    conn.query_row("SELECT COUNT(*) FROM shared_instance_leases", [], |r| {
+                        r.get(0)
+                    })
+                })
                 .await
                 .unwrap();
             assert_eq!(count, i + 1, "reader saw a stale snapshot after write {i}");

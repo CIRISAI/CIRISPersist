@@ -68,6 +68,11 @@ pub(crate) mod consent_admit;
 /// `DirectoryStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod directory_admit;
+/// v61 (CIRISPersist#934, S4a) — the wholeness witness door, decided once,
+/// with the per-backend
+/// `EvidenceStore` executor.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) mod evidence_admit;
 /// v61 (CIRISPersist#934, S4b) — the family doors, decided once, with the
 /// per-backend `FamilyStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -667,6 +672,20 @@ pub use types::{
     FamilyMembershipWidening, ServedFamilyMembershipWidening, SignedFamilyMembershipWidening,
 };
 pub use types::{GroupSupersedeProof, RosterCosignature, RosterEventSigner};
+
+/// v52.0.0 (CIRISPersist#930) — the ONE order every backend returns the
+/// occurrence history in: `(asserted_at, identity_key_id, attesting_key_id)`
+/// ascending, a trusted-local row (`None`) first among equals. Sorted on the
+/// parsed instant, never on a stored text spelling.
+pub fn sort_occurrence_history(rows: &mut [OccurrenceAssertion]) {
+    rows.sort_by(|a, b| {
+        (a.asserted_at, &a.identity_key_id, &a.attesting_key_id).cmp(&(
+            b.asserted_at,
+            &b.identity_key_id,
+            &b.attesting_key_id,
+        ))
+    });
+}
 
 /// v49.0.0 (CIRISPersist#908) — substantive: every signer is known to the room
 /// and the room's `consensus_protocol` is not met by them.
@@ -1996,6 +2015,19 @@ pub trait FederationDirectory: Send + Sync {
         topology::DEFAULT_DELEGATION_DEPTH
     }
 
+    /// v50.0.0 (CIRISPersist#928, review H2, V157) — the depth a stored
+    /// `withdraws` was admitted under, as recorded at admission. `None` when
+    /// nothing was recorded: a row stored before V157 (backfilled with 16) or
+    /// by a door that records nothing, which the read-time re-derivation takes
+    /// as the 16 ceiling — the only depth such a row can have been admitted at.
+    async fn withdraws_admission_depth(
+        &self,
+        attestation_id: &str,
+    ) -> Result<Option<usize>, Error> {
+        let _ = attestation_id;
+        Ok(None)
+    }
+
     /// v13.0.1 (CIRISPersist#375) — the **upgrade-aware, `owner_of`-gated
     /// Key-plane apply** for anti-entropy replication, dyn-dispatchable.
     ///
@@ -2698,6 +2730,18 @@ pub trait FederationDirectory: Send + Sync {
         occurrence_key_id: &str,
     ) -> Result<Vec<IdentityOccurrence>, Error>;
 
+    /// v52.0.0 (CIRISPersist#930) — EVERY admitted assertion binding
+    /// `occurrence_key_id`, under any identity, from the append-only history
+    /// (V161): renewals, re-signings and assertions older than the stored row
+    /// included. Ordered `(asserted_at, identity_key_id, attesting_key_id)`
+    /// ascending on every backend, a trusted-local row (`None`) first among
+    /// equals. The node-bearing fold reads this, never the current-state
+    /// row, so an earlier verdict cannot move.
+    async fn list_identity_occurrence_history_by_occurrence(
+        &self,
+        occurrence_key_id: &str,
+    ) -> Result<Vec<types::OccurrenceAssertion>, Error>;
+
     /// v3.12.0 — reverse lookup: which identity does this
     /// `occurrence_key_id` speak for? Returns `None` if the key is
     /// not bound as an occurrence.
@@ -2864,6 +2908,22 @@ pub trait FederationDirectory: Send + Sync {
     /// `None` if absent. Structural mirror of [`Self::lookup_family`].
     async fn lookup_community(&self, community_key_id: &str) -> Result<Option<Community>, Error>;
 
+    /// v50.0.0 (CIRISPersist#926) — one community's SIGNED row as this node
+    /// stores it (authority signature, co-signatures, supersede proof), by
+    /// point read. `None` when absent or stored unsigned. The trust-root reads
+    /// ([`canonical_community`]) re-derive the accord quorum from it. Default
+    /// `Unsupported`; every real backend overrides (a caller falls back to the
+    /// signed since-plane).
+    async fn lookup_signed_community(
+        &self,
+        community_key_id: &str,
+    ) -> Result<Option<SignedCommunity>, Error> {
+        let _ = community_key_id;
+        Err(Error::Unsupported {
+            method: "lookup_signed_community",
+        })
+    }
+
     /// v4.0 — list every community that `member_identity_key_id`
     /// belongs to. Structural mirror of
     /// [`Self::list_families_for_member`]; the §4.3 community-scope
@@ -2990,6 +3050,23 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<IdentityOccurrenceRevocation>, Error>;
+
+    /// v49.0.0 (CIRISPersist#910) — the signer of the family's record and of
+    /// every stored family widening and revocation: what
+    /// [`authorized_family_roster_at`] needs to judge standing. The same
+    /// [`CommunityRosterSigners`] shape a room answers with (one shape of
+    /// roster plane, one shape of signers). [`Error::InvalidArgument`] for an
+    /// unknown family. Default `Unsupported`, so every fold over an
+    /// implementor without it fails secure.
+    async fn family_roster_signers(
+        &self,
+        family_key_id: &str,
+    ) -> Result<CommunityRosterSigners, Error> {
+        let _ = family_key_id;
+        Err(Error::Unsupported {
+            method: "family_roster_signers",
+        })
+    }
 
     /// v4.8.0 — all community-membership revocations for
     /// `community_key_id`.
@@ -3961,6 +4038,39 @@ pub trait FederationDirectory: Send + Sync {
     // haven't been ported yet compile cleanly. The real backends
     // (memory, postgres, sqlite) override every method.
 
+    /// Insert a new peer row. Atomically:
+    /// 1. Inserts a minimal `federation_keys` identity row carrying
+    ///    `key_id`, `pubkey_ed25519_base64`, `identity_type`.
+    /// 2. Inserts the sibling `federation_peer_metadata` row with
+    ///    default `trust = TrustClass::Untrusted` + the supplied
+    ///    `transport_identity`.
+    ///
+    /// Both writes happen in a single transaction; either both land
+    /// or neither does.
+    ///
+    /// Errors:
+    /// - [`Error::Conflict`] when `key_id` already exists with
+    ///   different content.
+    /// - [`Error::InvalidArgument`] when `key_id` /
+    ///   `pubkey_ed25519_base64` / `identity_type` are empty.
+    async fn add_peer_record(
+        &self,
+        key_id: &str,
+        pubkey_ed25519_base64: &str,
+        identity_type: &str,
+        transport_identity: Option<String>,
+    ) -> Result<(), Error> {
+        let _ = (
+            key_id,
+            pubkey_ed25519_base64,
+            identity_type,
+            transport_identity,
+        );
+        Err(Error::Backend(
+            "add_peer_record not implemented for this backend".into(),
+        ))
+    }
+
     /// Remove a peer row. Two modes:
     /// - `hard = false` (recommended): marks
     ///   `federation_peer_metadata.removed_at = NOW()`; subsequent
@@ -3998,6 +4108,58 @@ pub trait FederationDirectory: Send + Sync {
     //
     // Cross-process leader election for a named singleton (the RNS
     // shared-instance owner). See [`shared_instance`] for the model.
+
+    /// Try to become the owner of `instance_name`. Atomic across racing
+    /// siblings — exactly one wins.
+    ///
+    /// - `Ok(Some(lease))` — won. The caller is now the server: hold the
+    ///   lease and call [`heartbeat_shared_instance`](Self::heartbeat_shared_instance)
+    ///   periodically. Won either because no row existed, or the prior
+    ///   owner's heartbeat aged past `stale_after` (a dead owner is
+    ///   stolen; `lease_version` increments so the demoted owner detects
+    ///   the takeover on its next heartbeat).
+    /// - `Ok(None)` — a *live* owner already holds it. The caller is a
+    ///   client; use `lookup_shared_instance_lease`
+    ///   to find who to dial.
+    /// - `Err(_)` — transport failure (DB unreachable etc.).
+    ///
+    /// `stale_after` defaults to
+    /// [`shared_instance::DEFAULT_STALE_AFTER`] (30s) when `None`. The
+    /// staleness threshold is computed client-side so the new row's
+    /// timestamps and the staleness comparison share one clock.
+    async fn try_acquire_shared_instance(
+        &self,
+        instance_name: &str,
+        owner_pid: i32,
+        owner_hostname: &str,
+        stale_after: Option<std::time::Duration>,
+    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
+        let _ = (instance_name, owner_pid, owner_hostname, stale_after);
+        Err(Error::Backend(
+            "try_acquire_shared_instance not implemented for this backend".into(),
+        ))
+    }
+
+    /// Refresh the lease's `last_heartbeat_at`. The owner calls this on a
+    /// timer (e.g. every 10s against a 30s `stale_after`).
+    ///
+    /// - `Ok(Some(lease))` — heartbeat landed; the caller is still owner
+    ///   (returned lease carries the refreshed `last_heartbeat_at`).
+    /// - `Ok(None)` — the lease was **stolen** (a stale window elapsed
+    ///   while the owner was paused and a sibling took over; the stored
+    ///   row's `lease_version`/owner no longer matches the held lease, or
+    ///   the row is gone). Treat as a demotion: stop owning, become a
+    ///   client, reconnect to the new owner.
+    /// - `Err(_)` — transport failure.
+    async fn heartbeat_shared_instance(
+        &self,
+        lease: &shared_instance::SharedInstanceLease,
+    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
+        let _ = lease;
+        Err(Error::Backend(
+            "heartbeat_shared_instance not implemented for this backend".into(),
+        ))
+    }
 
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 
@@ -4159,6 +4321,116 @@ pub trait FederationDirectory: Send + Sync {
     }
 
     // ── §19.1 WholenessWitness corpus (CIRISPersist#228 items 1–2) ──
+
+    /// v8.2.0 (CEG 1.0-RC11 §19.1 / N3 / RC8) — admit a WholenessWitness
+    /// to the corpus, **PQC-verified-BEFORE-persist**. Runs the full
+    /// [`crate::witness::admit_witness`] gate (hybrid-PQC over the §19.1
+    /// canonical preimage + the WW-2 namespace guard + the optional
+    /// leaf/root recompute) BEFORE any row is durable; on any failure
+    /// NOTHING is written (verify-before-mutation, AV-9). A
+    /// classical-only / missing-ML-DSA-65 witness is the §19.0 hard cut
+    /// ([`Error::WitnessAdmit`] with the `witness_admit_hybrid_required`
+    /// token) — store-then-quarantine is non-conformant.
+    ///
+    /// `disclosed_leaves`, when `Some`, are re-hashed and the resulting
+    /// root must equal `witness.merkle_root`. The producer keys
+    /// (`ed25519_pubkey_b64` / `ml_dsa_65_pubkey_b64`) are the signing
+    /// peer's verifying keys.
+    ///
+    /// On success the corpus is pruned to the last
+    /// [`WITNESS_CORPUS_K`](crate::witness::WITNESS_CORPUS_K) witnesses
+    /// for the peer (by `observed_at_unix_ms`). Idempotent on
+    /// `(peer_id, epoch_id, observed_at_unix_ms)`.
+    #[allow(clippy::too_many_arguments)]
+    async fn put_wholeness_witness(
+        &self,
+        witness: &ciris_verify_core::substrate::WholenessWitness,
+        signature: &crate::verify::sig19::Sig19,
+        pqc_key_id: &str,
+        ed25519_pubkey_b64: &str,
+        ml_dsa_65_pubkey_b64: Option<&str>,
+        disclosed_leaves: Option<&[Vec<u8>]>,
+    ) -> Result<(), Error> {
+        let _ = (
+            witness,
+            signature,
+            pqc_key_id,
+            ed25519_pubkey_b64,
+            ml_dsa_65_pubkey_b64,
+            disclosed_leaves,
+        );
+        Err(Error::Unsupported {
+            method: "put_wholeness_witness",
+        })
+    }
+
+    /// v8.2.0 (§19.1) — the verified witnesses currently stored for
+    /// `peer_id`, newest first (by `observed_at_unix_ms`). Capped at the
+    /// last-K the corpus retains. Every row already passed the ingest
+    /// gate (no in-band `verified` flag — F-5).
+    async fn list_wholeness_witnesses_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Vec<crate::witness::StoredWitness>, Error> {
+        let _ = peer_id;
+        Err(Error::Unsupported {
+            method: "list_wholeness_witnesses_for_peer",
+        })
+    }
+
+    /// v8.2.0 (§19.1 N4 anti-rollback / eclipse guard) — the highest
+    /// `epoch_id` persist has accepted from `peer_id`, or `None` if it
+    /// has never accepted a witness from the peer. Feeds
+    /// [`crate::witness::accept_if_monotonic`] so a stale/replayed epoch
+    /// is rejected before a peer's witness is acted on as newer.
+    async fn last_witness_epoch_for_peer(&self, peer_id: &str) -> Result<Option<u64>, Error> {
+        let _ = peer_id;
+        Err(Error::Unsupported {
+            method: "last_witness_epoch_for_peer",
+        })
+    }
+
+    /// v8.2.0 (§19.1 N4 / WW→§10.1.6 subordination, CIRISPersist#228
+    /// item 2) — classify the **verified** corpus set for `peer_id` and
+    /// take the §19.1 action. Default impl composing
+    /// [`list_wholeness_witnesses_for_peer`](Self::list_wholeness_witnesses_for_peer),
+    /// [`crate::witness::classify_stored`], and (on equivocation)
+    /// [`record_hard_case`](Self::record_hard_case):
+    ///
+    /// - **Equivocation** → emit a `hard_case:witness_equivocation` per
+    ///   proof (idempotent) and RETAIN the pair; NEVER reconcile (N4,
+    ///   non-repudiable). Returns
+    ///   [`WitnessReconcileAction::Equivocation`].
+    /// - **Divergent** → returns
+    ///   [`WitnessReconcileAction::TriggerQuorumMerge`]. The witness is a
+    ///   divergence DETECTOR: the caller fulfils the directive by
+    ///   re-running the EXISTING §10.1.6 quorum-merge resolver
+    ///   (the `revision` anti-rollback for `revocation`; a licence's
+    ///   status is the `licensure` fold's) over the stored rows. The witness root NEVER enters that
+    ///   resolution — there is no "reconstitute from any fragment" path,
+    ///   so a revoked key cannot be resurrected.
+    /// - **Consistent** → [`WitnessReconcileAction::NoAction`].
+    ///
+    /// This method classifies + surfaces; it deliberately does NOT call
+    /// the merge itself (the witness must not decide it). `now` stamps an
+    /// emitted equivocation event.
+    async fn reconcile_peer_witnesses(
+        &self,
+        peer_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::witness::WitnessReconcileAction, Error> {
+        let stored = self.list_wholeness_witnesses_for_peer(peer_id).await?;
+        let action = crate::witness::classify_stored(&stored)?;
+        if let crate::witness::WitnessReconcileAction::Equivocation(proofs) = &action {
+            for proof in proofs {
+                // Retain + surface; NEVER reconcile (N4). Idempotent on
+                // the deterministic event_id.
+                self.record_hard_case(crate::witness::equivocation_hard_case(proof, &stored, now))
+                    .await?;
+            }
+        }
+        Ok(action)
+    }
 
     /// Subject-side revocations (consent observability scan, §8.1.11.3 /
     /// §10.1.3) — every `consent:state:revoked` attestation plus every

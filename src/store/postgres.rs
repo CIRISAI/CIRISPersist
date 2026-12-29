@@ -1209,6 +1209,178 @@ impl crate::federation::blob_admit::BlobWriteStore for PostgresBackend {
         pg_insert_dag_links(&tx, &planned).await?;
         tx.commit().await.map_err(be("commit"))
     }
+
+    async fn store_planned_seal(
+        &self,
+        planned: crate::federation::blob_admit::PlannedSeal,
+    ) -> Result<crate::federation::blob_admit::SealWrite, crate::federation::BlobError> {
+        use crate::federation::blob_admit::SealWrite;
+        use crate::federation::BlobError;
+        let be = |what: &'static str| {
+            move |e: tokio_postgres::Error| {
+                BlobError::Backend(format!("seal_stream_with_scope {what}: {e}"))
+            }
+        };
+        let p = &planned;
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| BlobError::Backend(e.to_string()))?;
+        let tx = client.transaction().await.map_err(be("begin tx"))?;
+        if let Some(b) = &p.binding {
+            lock_community_tx(&tx, &b.community_key_id).await?;
+        }
+        // #954 — an abandoned stream is never sealed.
+        let abandoned = tx
+            .query_opt(
+                "SELECT (abandoned_at IS NOT NULL) AS a FROM cirislens.federation_streams \
+                  WHERE stream_id = $1",
+                &[&p.stream_id],
+            )
+            .await
+            .map_err(be("head"))?
+            .map(|r| r.safe_get_with::<bool, _, _, _>("a", BlobError::Backend))
+            .transpose()?
+            .unwrap_or(false);
+        if abandoned {
+            let _ = tx.rollback().await;
+            return Ok(SealWrite::Abandoned);
+        }
+        // §12.3 — the stream must still hold the chunks the manifest was
+        // built over.
+        let count: i64 = tx
+            .query_one(
+                "SELECT COUNT(*) AS n FROM cirislens.federation_stream_chunks WHERE stream_id = $1",
+                &[&p.stream_id],
+            )
+            .await
+            .map_err(be("count"))?
+            .safe_get_with("n", BlobError::Backend)?;
+        if count != p.expected_chunks {
+            let _ = tx.rollback().await;
+            return Ok(SealWrite::StreamMoved(count));
+        }
+        let sha_vec = p.spec.sha256.to_vec();
+        let group = &p.spec.group_key_id;
+        // #846 (§5) — the manifest's author is the stream's owner, read in
+        // this transaction (NULL for an unclaimed stream).
+        tx.execute(
+            "INSERT INTO cirislens.federation_blobs (\
+                sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type, \
+                cohort_scope, crypto_tier, author_key_id, group_key_id\
+             ) VALUES ($1, 'chunk_dag', $2, NULL, $3, $4, $5, $6, \
+                       (SELECT owner_key_id FROM cirislens.federation_streams WHERE stream_id = $7), \
+                       $8) \
+             ON CONFLICT (sha256) DO NOTHING",
+            &[
+                &sha_vec,
+                &p.spec.body,
+                &p.size_bytes,
+                &p.media_type,
+                &p.cohort_scope,
+                &p.tier,
+                &p.stream_id,
+                group,
+            ],
+        )
+        .await
+        .map_err(be("manifest insert"))?;
+        if let Some(b) = &p.binding {
+            let ep = i64::try_from(b.epoch).unwrap_or(i64::MAX);
+            // #848 — current-and-enabled against the MINTER's own state.
+            let n = tx
+                .execute(
+                    "INSERT INTO cirislens.federation_community_blob_epoch \
+                        (at_rest_sha256, community_key_id, minter_key_id, epoch) \
+                     SELECT $1, $2, $3, $4 \
+                      WHERE EXISTS (SELECT 1 FROM cirislens.federation_community_dek \
+                                     WHERE community_key_id = $2 AND minter_key_id = $3 AND epoch = $4 \
+                                       AND key_state = 'enabled') \
+                        AND $4 = COALESCE((SELECT epoch FROM cirislens.federation_community_dek_epoch \
+                                            WHERE community_key_id = $2 AND minter_key_id = $3), 0) \
+                     ON CONFLICT (at_rest_sha256) DO NOTHING",
+                    &[&sha_vec, &b.community_key_id, &b.minter_key_id, &ep],
+                )
+                .await
+                .map_err(be("bind"))?;
+            let already: bool = tx
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM cirislens.federation_community_blob_epoch \
+                                    WHERE at_rest_sha256 = $1 AND community_key_id = $2 \
+                                      AND minter_key_id = $3 AND epoch = $4) AS b",
+                    &[&sha_vec, &b.community_key_id, &b.minter_key_id, &ep],
+                )
+                .await
+                .map_err(be("bind check"))?
+                .safe_get_with("b", BlobError::Backend)?;
+            if n == 0 && !already {
+                let _ = tx.rollback().await;
+                return Ok(SealWrite::EpochMoved);
+            }
+        }
+        // #954 — a v3 root's children, one transaction with the root.
+        for c in &p.spec.children {
+            let child_sha = c.sha256.to_vec();
+            let len = i64::try_from(c.body.len()).unwrap_or(i64::MAX);
+            let idx = i64::try_from(c.index).unwrap_or(i64::MAX);
+            tx.execute(
+                "INSERT INTO cirislens.federation_blobs (\
+                    sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type, \
+                    cohort_scope, crypto_tier, author_key_id, group_key_id\
+                 ) VALUES ($1, 'inline', $2, NULL, $3, NULL, $4, $5, \
+                           (SELECT owner_key_id FROM cirislens.federation_streams WHERE stream_id = $6), \
+                           $7) \
+                 ON CONFLICT (sha256) DO NOTHING",
+                &[
+                    &child_sha,
+                    &c.body,
+                    &len,
+                    &p.cohort_scope,
+                    &p.tier,
+                    &p.stream_id,
+                    group,
+                ],
+            )
+            .await
+            .map_err(be("child insert"))?;
+            if let Some(b) = &p.binding {
+                let ep = i64::try_from(b.epoch).unwrap_or(i64::MAX);
+                tx.execute(
+                    "INSERT INTO cirislens.federation_community_blob_epoch \
+                        (at_rest_sha256, community_key_id, minter_key_id, epoch) \
+                     VALUES ($1, $2, $3, $4) ON CONFLICT (at_rest_sha256) DO NOTHING",
+                    &[&child_sha, &b.community_key_id, &b.minter_key_id, &ep],
+                )
+                .await
+                .map_err(be("child bind"))?;
+            }
+            tx.execute(
+                "INSERT INTO cirislens.federation_manifest_children \
+                    (root_sha256, child_index, child_sha256) VALUES ($1, $2, $3) \
+                 ON CONFLICT (root_sha256, child_index) DO NOTHING",
+                &[&sha_vec, &idx, &child_sha],
+            )
+            .await
+            .map_err(be("child relation"))?;
+        }
+        // v53.1.0 (#979) — the manifest's chunks, from the stream's own rows.
+        tx.execute(
+            "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
+             SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
+            &[&sha_vec, &p.stream_id],
+        )
+        .await
+        .map_err(be("dag chunk links"))?;
+        tx.execute(
+            "UPDATE cirislens.federation_stream_chunks SET sealed_at = NOW() WHERE stream_id = $1",
+            &[&p.stream_id],
+        )
+        .await
+        .map_err(be("sealed_at"))?;
+        tx.commit().await.map_err(be("commit"))?;
+        Ok(SealWrite::Sealed)
+    }
 }
 
 /// v61 (CIRISPersist#934) — Codex r2 on #1065: a DAG manifest's chunk
@@ -1673,6 +1845,71 @@ impl crate::federation::family_admit::FamilyStore for PostgresBackend {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("commit tx: {e}")))?;
         Ok(())
+    }
+}
+
+/// v61 (CIRISPersist#934) — the location proof, touch claim and wholeness
+/// witness executor on postgres. Storage only: the decisions are
+/// `federation::evidence_admit`'s.
+#[async_trait::async_trait]
+impl crate::federation::evidence_admit::EvidenceStore for PostgresBackend {
+    async fn store_planned_witness(
+        &self,
+        planned: crate::federation::evidence_admit::PlannedWitness,
+    ) -> Result<(), crate::federation::Error> {
+        use crate::federation::Error;
+        let w = &planned.stored;
+        let leaf_count = i64::from(w.leaf_count);
+        let witness_version = i32::from(w.witness_version);
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| Error::Backend(format!("begin witness tx: {e}")))?;
+        // Idempotent on (peer_id, epoch_id, observed_at_unix_ms); `admitted_at`
+        // is the door's receipt instant, as on sqlite.
+        tx.execute(
+            "INSERT INTO cirislens.wholeness_witness_corpus \
+             (peer_id, epoch_id, observed_at_unix_ms, claim_namespaces, merkle_root, \
+              leaf_count, witness_version, signature, signature_ml_dsa_65, pqc_key_id, \
+              admitted_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
+             ON CONFLICT (peer_id, epoch_id, observed_at_unix_ms) DO NOTHING",
+            &[
+                &w.peer_id,
+                &planned.epoch_id,
+                &planned.observed_at_unix_ms,
+                &planned.claim_namespaces,
+                &w.merkle_root_hex,
+                &leaf_count,
+                &witness_version,
+                &w.signature,
+                &w.signature_ml_dsa_65,
+                &w.pqc_key_id,
+                &planned.admitted_at,
+            ],
+        )
+        .await
+        .map_err(|e| Error::Backend(format!("insert wholeness_witness_corpus: {e}")))?;
+        // Prune to the newest K by observed_at.
+        tx.execute(
+            "DELETE FROM cirislens.wholeness_witness_corpus \
+             WHERE peer_id = $1 AND (epoch_id, observed_at_unix_ms) IN ( \
+               SELECT epoch_id, observed_at_unix_ms FROM ( \
+                 SELECT epoch_id, observed_at_unix_ms, ROW_NUMBER() OVER ( \
+                   ORDER BY observed_at_unix_ms DESC, epoch_id DESC) AS rn \
+                 FROM cirislens.wholeness_witness_corpus WHERE peer_id = $1 \
+               ) ranked WHERE ranked.rn > $2 )",
+            &[&w.peer_id, &planned.keep],
+        )
+        .await
+        .map_err(|e| Error::Backend(format!("prune wholeness_witness_corpus: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| Error::Backend(format!("commit witness tx: {e}")))
     }
 }
 
@@ -7381,6 +7618,31 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    async fn withdraws_admission_depth(
+        &self,
+        attestation_id: &str,
+    ) -> Result<Option<usize>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT depth FROM cirislens.federation_withdraws_admission_depths \
+                 WHERE attestation_id = $1",
+                &[&attestation_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("withdraws_admission_depth: {e}"))
+            })?;
+        row.map(|r| {
+            r.safe_get_with::<i32, _, _, _>("depth", crate::federation::Error::Backend)
+                .map(|d| usize::try_from(d).unwrap_or(crate::federation::MAX_DELEGATION_DEPTH))
+        })
+        .transpose()
+    }
+
     fn node_key_id(&self) -> Option<String> {
         self.node_key_id.read().expect("node_key_id lock").clone()
     }
@@ -8220,6 +8482,49 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .collect()
     }
 
+    async fn list_identity_occurrence_history_by_occurrence(
+        &self,
+        occurrence_key_id: &str,
+    ) -> Result<Vec<crate::federation::OccurrenceAssertion>, crate::federation::Error> {
+        #[cfg(test)]
+        self.test_hooks
+            .fail_if_armed("list_identity_occurrence_history_by_occurrence")?;
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let rows = client
+            .query(
+                "SELECT identity_key_id, occurrence_key_id, asserted_at, valid_until, \
+                    attesting_key_id \
+                 FROM cirislens.federation_identity_occurrence_history \
+                 WHERE occurrence_key_id = $1",
+                &[&occurrence_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!(
+                    "list_identity_occurrence_history_by_occurrence: {e}"
+                ))
+            })?;
+        let mk = crate::federation::Error::Backend;
+        let mut out = rows
+            .iter()
+            .map(|r| {
+                let attesting: String = r.safe_get_with("attesting_key_id", mk)?;
+                Ok(crate::federation::OccurrenceAssertion {
+                    identity_key_id: r.safe_get_with("identity_key_id", mk)?,
+                    occurrence_key_id: r.safe_get_with("occurrence_key_id", mk)?,
+                    asserted_at: r.safe_get_with("asserted_at", mk)?,
+                    valid_until: r.safe_get_with("valid_until", mk)?,
+                    attesting_key_id: (!attesting.is_empty()).then_some(attesting),
+                })
+            })
+            .collect::<Result<Vec<_>, crate::federation::Error>>()?;
+        crate::federation::sort_occurrence_history(&mut out);
+        Ok(out)
+    }
+
     async fn lookup_identity_for_occurrence(
         &self,
         occurrence_key_id: &str,
@@ -8304,6 +8609,28 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("list_families_for_member: {e}"))
             })?;
         rows.into_iter().map(pg_row_to_family).collect()
+    }
+
+    async fn lookup_signed_community(
+        &self,
+        community_key_id: &str,
+    ) -> Result<Option<crate::federation::SignedCommunity>, crate::federation::Error> {
+        // v50.0.0 (CIRISPersist#926) — the point twin of the signed since-read.
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_opt(
+                "SELECT * FROM cirislens.federation_communities WHERE community_key_id = $1 \
+                   AND authority_key_id IS NOT NULL AND authority_key_id <> ''",
+                &[&community_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("lookup signed community: {e}"))
+            })?;
+        row.map(pg_row_to_signed_community).transpose()
     }
 
     async fn lookup_community(
@@ -8746,9 +9073,174 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .collect()
     }
 
+    async fn family_roster_signers(
+        &self,
+        family_key_id: &str,
+    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("family_roster_signers: {e}"))
+        };
+        // v62.0.0 (wave GC4; CC 2.7.3) — a fold counting this family's
+        // roster signers read every row about the family: one that lands or
+        // is withdrawn re-folds it.
+        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(
+            family_key_id,
+        ));
+        let Some(record) = client
+            .query_opt(
+                "SELECT authority_key_id FROM cirislens.federation_families \
+                 WHERE family_key_id = $1",
+                &[&family_key_id],
+            )
+            .await
+            .map_err(be)?
+        else {
+            // v62.0.0 (wave GC4; G0 ruling 4) — declare-only: callers judging
+            // a family BIRTH swallow this error, so it carries no fold mark
+            // (the read of `key:<family_key_id>` above re-folds a reader).
+            return Err(crate::federation::Error::InvalidArgument(format!(
+                "family_roster_signers names unknown family_key_id {family_key_id:?}"
+            )));
+        };
+        let mk_err = crate::federation::Error::Backend;
+        let record_authority_key_id: Option<String> =
+            record.safe_get_with("authority_key_id", mk_err)?;
+        let roster_event_signers = |rows: Vec<tokio_postgres::Row>| -> Result<
+            Vec<crate::federation::RosterEventSigner>,
+            crate::federation::Error,
+        > {
+            rows.into_iter()
+                .map(|r| {
+                    Ok(crate::federation::RosterEventSigner {
+                        member_key_id: r.safe_get_with("member_key_id", mk_err)?,
+                        effective_at: r.safe_get_with("effective_at", mk_err)?,
+                        authority_key_id: r.safe_get_with("authority_key_id", mk_err)?,
+                        cosigner_key_ids: pg_roster_cosignatures(&r)?
+                            .into_iter()
+                            .map(|c| c.authority_key_id)
+                            .collect(),
+                    })
+                })
+                .collect()
+        };
+        let widening_signers = roster_event_signers(
+            client
+                .query(
+                    "SELECT member_key_id, effective_at, authority_key_id, cosignatures \
+                     FROM cirislens.federation_family_membership_widenings \
+                     WHERE family_key_id = $1",
+                    &[&family_key_id],
+                )
+                .await
+                .map_err(be)?,
+        )?;
+        let revocation_signers = roster_event_signers(
+            client
+                .query(
+                    "SELECT removed_identity_key_id AS member_key_id, effective_at, \
+                        authority_key_id, cosignatures \
+                     FROM cirislens.federation_family_membership_revocations \
+                     WHERE family_key_id = $1",
+                    &[&family_key_id],
+                )
+                .await
+                .map_err(be)?,
+        )?;
+        Ok(crate::federation::CommunityRosterSigners {
+            record_authority_key_id,
+            widening_signers,
+            revocation_signers,
+        })
+    }
+
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
 
     // ── Shared-instance leases (CIRISPersist#210) ──────────────────
+
+    async fn try_acquire_shared_instance(
+        &self,
+        instance_name: &str,
+        owner_pid: i32,
+        owner_hostname: &str,
+        stale_after: Option<std::time::Duration>,
+    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
+        let now = crate::host::clock::now();
+        let stale = stale_after.unwrap_or(crate::federation::shared_instance::DEFAULT_STALE_AFTER);
+        let threshold = crate::federation::shared_instance::staleness_threshold(now, stale);
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        // Single-statement atomic election: insert fresh, or steal iff the
+        // incumbent's heartbeat is stale. A live incumbent fails the DO
+        // UPDATE WHERE → 0 rows → RETURNING empty → we lost. Two racers:
+        // the first writes a fresh heartbeat, the second's WHERE then sees
+        // it as live → exactly one winner.
+        let row = client
+            .query_opt(
+                "INSERT INTO cirislens.shared_instance_leases \
+                    (instance_name, owner_pid, owner_hostname, acquired_at, \
+                     last_heartbeat_at, lease_version) \
+                 VALUES ($1, $2, $3, $4, $4, 1) \
+                 ON CONFLICT (instance_name) DO UPDATE SET \
+                    owner_pid = EXCLUDED.owner_pid, \
+                    owner_hostname = EXCLUDED.owner_hostname, \
+                    acquired_at = EXCLUDED.acquired_at, \
+                    last_heartbeat_at = EXCLUDED.last_heartbeat_at, \
+                    lease_version = shared_instance_leases.lease_version + 1 \
+                 WHERE shared_instance_leases.last_heartbeat_at < $5 \
+                 RETURNING instance_name, owner_pid, owner_hostname, acquired_at, \
+                    last_heartbeat_at, lease_version",
+                &[
+                    &instance_name,
+                    &owner_pid,
+                    &owner_hostname,
+                    &now,
+                    &threshold,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("try_acquire_shared_instance: {e}"))
+            })?;
+        row.map(pg_row_to_shared_instance_lease).transpose()
+    }
+
+    async fn heartbeat_shared_instance(
+        &self,
+        lease: &crate::federation::SharedInstanceLease,
+    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
+        let now = crate::host::clock::now();
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        // Refresh only if WE are still the current owner — match on
+        // (instance, lease_version, pid). If the lease was stolen the
+        // version/pid moved on → 0 rows → None (demotion signal).
+        let row = client
+            .query_opt(
+                "UPDATE cirislens.shared_instance_leases SET last_heartbeat_at = $1 \
+                 WHERE instance_name = $2 AND lease_version = $3 AND owner_pid = $4 \
+                 RETURNING instance_name, owner_pid, owner_hostname, acquired_at, \
+                    last_heartbeat_at, lease_version",
+                &[
+                    &now,
+                    &lease.instance_name,
+                    &lease.lease_version,
+                    &lease.owner_pid,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("heartbeat_shared_instance: {e}"))
+            })?;
+        row.map(pg_row_to_shared_instance_lease).transpose()
+    }
 
     // ── transport_destination (CIRISPersist#183, CEG §5.6.8.8.1) ───
 
@@ -8892,6 +9384,123 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     }
 
     // ─── v8.2.0 (CEG 1.0-RC11 §19.1) — WholenessWitness corpus. ─────
+
+    async fn put_wholeness_witness(
+        &self,
+        witness: &ciris_verify_core::substrate::WholenessWitness,
+        signature: &crate::verify::sig19::Sig19,
+        pqc_key_id: &str,
+        ed25519_pubkey_b64: &str,
+        ml_dsa_65_pubkey_b64: Option<&str>,
+        disclosed_leaves: Option<&[Vec<u8>]>,
+    ) -> Result<(), crate::federation::Error> {
+        crate::federation::evidence_admit::put_wholeness_witness_planned(
+            self,
+            witness,
+            signature,
+            pqc_key_id,
+            ed25519_pubkey_b64,
+            ml_dsa_65_pubkey_b64,
+            disclosed_leaves,
+        )
+        .await
+    }
+
+    async fn list_wholeness_witnesses_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Vec<crate::witness::StoredWitness>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let rows = client
+            .query(
+                "SELECT peer_id, epoch_id, observed_at_unix_ms, claim_namespaces, merkle_root, \
+                    leaf_count, witness_version, signature, signature_ml_dsa_65, pqc_key_id \
+                 FROM cirislens.wholeness_witness_corpus WHERE peer_id = $1 \
+                 ORDER BY observed_at_unix_ms DESC, epoch_id DESC",
+                &[&peer_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("list_wholeness_witnesses_for_peer: {e}"))
+            })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let peer_id: String =
+                row.safe_get_with("peer_id", crate::federation::Error::Backend)?;
+            let epoch_id: i64 = row.safe_get_with("epoch_id", crate::federation::Error::Backend)?;
+            let observed: i64 =
+                row.safe_get_with("observed_at_unix_ms", crate::federation::Error::Backend)?;
+            let claim_namespaces_json: serde_json::Value =
+                row.safe_get_with("claim_namespaces", crate::federation::Error::Backend)?;
+            let claim_namespaces: Vec<String> = serde_json::from_value(claim_namespaces_json)
+                .map_err(|e| {
+                    crate::federation::Error::Backend(format!("deserialize claim_namespaces: {e}"))
+                })?;
+            let merkle_root_hex: String =
+                row.safe_get_with("merkle_root", crate::federation::Error::Backend)?;
+            let leaf_count: i64 =
+                row.safe_get_with("leaf_count", crate::federation::Error::Backend)?;
+            let witness_version: i32 =
+                row.safe_get_with("witness_version", crate::federation::Error::Backend)?;
+            let signature: String =
+                row.safe_get_with("signature", crate::federation::Error::Backend)?;
+            let signature_ml_dsa_65: String =
+                row.safe_get_with("signature_ml_dsa_65", crate::federation::Error::Backend)?;
+            let pqc_key_id: String =
+                row.safe_get_with("pqc_key_id", crate::federation::Error::Backend)?;
+            out.push(crate::witness::StoredWitness {
+                peer_id,
+                epoch_id: u64::try_from(epoch_id).map_err(|_| {
+                    crate::federation::Error::Backend("witness epoch_id out of u64 range".into())
+                })?,
+                claim_namespaces,
+                merkle_root_hex,
+                leaf_count: u32::try_from(leaf_count).map_err(|_| {
+                    crate::federation::Error::Backend("witness leaf_count out of u32 range".into())
+                })?,
+                observed_at_unix_ms: u64::try_from(observed).map_err(|_| {
+                    crate::federation::Error::Backend("witness observed_at out of u64 range".into())
+                })?,
+                witness_version: u16::try_from(witness_version).map_err(|_| {
+                    crate::federation::Error::Backend("witness_version out of u16 range".into())
+                })?,
+                signature,
+                signature_ml_dsa_65,
+                pqc_key_id,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn last_witness_epoch_for_peer(
+        &self,
+        peer_id: &str,
+    ) -> Result<Option<u64>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let row = client
+            .query_one(
+                "SELECT MAX(epoch_id) AS max_epoch FROM cirislens.wholeness_witness_corpus \
+                 WHERE peer_id = $1",
+                &[&peer_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("last_witness_epoch_for_peer: {e}"))
+            })?;
+        let max: Option<i64> = row.safe_get_with("max_epoch", crate::federation::Error::Backend)?;
+        max.map(|v| {
+            u64::try_from(v).map_err(|_| {
+                crate::federation::Error::Backend("witness epoch_id out of u64 range".into())
+            })
+        })
+        .transpose()
+    }
 
     async fn list_consent_revocations(
         &self,
@@ -9984,7 +10593,365 @@ impl crate::federation::BlobStorage for PostgresBackend {
             .collect()
     }
 
+    // ── v9.0.0 G5 (CC 4.4.3.2.1 / 4.4.3.2.2) community DEK cascade ──
+    // #848 (BLOB_REPLICATION.md §11, §16) — every floor here is keyed on the
+    // MINTER: an epoch belongs to the occurrence whose cascade minted it, so
+    // `(community, epoch)` names nothing without `minter_key_id`.
+    async fn community_dek_current_epoch(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT epoch FROM cirislens.federation_community_dek_epoch \
+                 WHERE community_key_id = $1 AND minter_key_id = $2",
+                &[&community_key_id, &minter_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_current_epoch: {e}"))
+            })?;
+        match row {
+            None => Ok(0),
+            Some(r) => {
+                let epoch: i64 = r.safe_get_with("epoch", crate::federation::BlobError::Backend)?;
+                Ok(epoch.max(0) as u64)
+            }
+        }
+    }
+
+    async fn community_dek_bump_epoch(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("bump tx: {e}")))?;
+        lock_community_tx(&tx, community_key_id).await?;
+        // Upsert: epoch 0 → first bump yields 1; subsequent bumps +1. The
+        // RETURNING gives the post-bump epoch atomically.
+        let row = tx
+            .query_one(
+                "INSERT INTO cirislens.federation_community_dek_epoch \
+                    (community_key_id, minter_key_id, epoch, rotated_at) \
+                 VALUES ($1, $2, 1, NOW()) \
+                 ON CONFLICT (community_key_id, minter_key_id) DO UPDATE SET \
+                    epoch = cirislens.federation_community_dek_epoch.epoch + 1, \
+                    rotated_at = NOW() \
+                 RETURNING epoch",
+                &[&community_key_id, &minter_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_bump_epoch: {e}"))
+            })?;
+        let epoch: i64 = row.safe_get_with("epoch", crate::federation::BlobError::Backend)?;
+        tx.commit()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("bump commit: {e}")))?;
+        Ok(epoch.max(0) as u64)
+    }
+
+    async fn community_dek_put_member_grant(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        member_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = epoch as i64;
+        let inserted = client
+            .execute(
+                "INSERT INTO cirislens.federation_community_dek_member_grants (\
+                    community_key_id, minter_key_id, epoch, member_key_id, wrap_algorithm, wrapped_dek\
+                 ) VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT (community_key_id, minter_key_id, epoch, member_key_id) DO NOTHING",
+                &[
+                    &community_key_id,
+                    &minter_key_id,
+                    &ep,
+                    &member_key_id,
+                    &wrap_algorithm,
+                    &wrapped_dek,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_put_member_grant: {e}"
+                ))
+            })?;
+        Ok(inserted > 0)
+    }
+
+    async fn community_dek_put_member_grants(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        wraps: &[crate::federation::GrantWrap],
+    ) -> Result<usize, crate::federation::BlobError> {
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = epoch as i64;
+        // #848 (§13) — ONE transaction, a UNION: `DO NOTHING` per row, so
+        // nothing already admitted is touched and a re-applied set writes
+        // zero rows.
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("grants tx: {e}")))?;
+        let mut inserted = 0usize;
+        for w in wraps {
+            inserted += tx
+                .execute(
+                    "INSERT INTO cirislens.federation_community_dek_member_grants (\
+                        community_key_id, minter_key_id, epoch, member_key_id, wrap_algorithm, wrapped_dek\
+                     ) VALUES ($1, $2, $3, $4, $5, $6) \
+                     ON CONFLICT (community_key_id, minter_key_id, epoch, member_key_id) DO NOTHING",
+                    &[
+                        &community_key_id,
+                        &minter_key_id,
+                        &ep,
+                        &w.recipient_key_id,
+                        &w.wrap_algorithm,
+                        &w.wrapped_dek,
+                    ],
+                )
+                .await
+                .map_err(|e| {
+                    crate::federation::BlobError::Backend(format!(
+                        "community_dek_put_member_grants: {e}"
+                    ))
+                })? as usize;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("grants commit: {e}")))?;
+        Ok(inserted)
+    }
+
     // ── v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168) ─────────
+
+    async fn community_dek_has_member_grant(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        member_key_id: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = epoch as i64;
+        let row = client
+            .query_opt(
+                "SELECT 1 FROM cirislens.federation_community_dek_member_grants \
+                 WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
+                   AND member_key_id = $4",
+                &[&community_key_id, &minter_key_id, &ep, &member_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_has_member_grant: {e}"
+                ))
+            })?;
+        Ok(row.is_some())
+    }
+
+    async fn community_dek_key_state(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<Option<crate::federation::DekKeyState>, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let row = client
+            .query_opt(
+                "SELECT key_state FROM cirislens.federation_community_dek \
+                 WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3",
+                &[&community_key_id, &minter_key_id, &ep],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("community_dek_key_state: {e}"))
+            })?;
+        match row {
+            None => Ok(None),
+            Some(r) => {
+                let raw: String = r.safe_get_with::<String, _, _, _>(
+                    "key_state",
+                    crate::federation::BlobError::Backend,
+                )?;
+                crate::federation::DekKeyState::parse_str(&raw).map(Some)
+            }
+        }
+    }
+
+    async fn community_dek_set_key_state(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+        state: crate::federation::DekKeyState,
+    ) -> Result<(), crate::federation::BlobError> {
+        use crate::federation::DekKeyState;
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        let destroying = state == DekKeyState::Destroyed;
+        let enabling = state == DekKeyState::Enabled;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("set_key_state tx: {e}")))?;
+        lock_community_tx(&tx, community_key_id).await?;
+        // v43.0.0 (§11.4) — see the SQLite twin: destroy is one conditional
+        // statement that also deletes the key; bind's EXISTS(enabled) is the
+        // other half of the exclusion. #848 — on the MINTER's epoch.
+        let n = if destroying {
+            tx.execute(
+                "UPDATE cirislens.federation_community_dek \
+                    SET key_state = 'destroyed', wrapped_dek = NULL \
+                  WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
+                    AND key_state <> 'destroyed' \
+                    AND epoch <> COALESCE((SELECT epoch FROM cirislens.federation_community_dek_epoch \
+                                            WHERE community_key_id = $1 AND minter_key_id = $2), 0) \
+                    AND NOT EXISTS ( \
+                        SELECT 1 FROM cirislens.federation_community_blob_epoch \
+                         WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
+                           AND evicted_at IS NULL)",
+                &[&community_key_id, &minter_key_id, &ep],
+            )
+            .await
+        } else {
+            let token = state.as_str();
+            tx.execute(
+                "UPDATE cirislens.federation_community_dek SET key_state = $4 \
+                  WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
+                    AND key_state <> 'destroyed' \
+                    AND ($5 OR epoch <> COALESCE((SELECT epoch FROM cirislens.federation_community_dek_epoch \
+                                                   WHERE community_key_id = $1 AND minter_key_id = $2), 0))",
+                &[&community_key_id, &minter_key_id, &ep, &token, &enabling],
+            )
+            .await
+        }
+        .map_err(|e| crate::federation::BlobError::Backend(format!("set_key_state: {e}")))?;
+        if n == 0 {
+            let _ = tx.rollback().await;
+            let current_epoch = self
+                .community_dek_current_epoch(community_key_id, minter_key_id)
+                .await?;
+            return match self
+                .community_dek_key_state(community_key_id, minter_key_id, epoch)
+                .await?
+            {
+                None => Err(crate::federation::BlobError::InvalidArgument(format!(
+                    "no community DEK at ({community_key_id:?}, minter {minter_key_id:?}, epoch {epoch})"
+                ))),
+                Some(DekKeyState::Destroyed) => {
+                    Err(crate::federation::BlobError::InvalidArgument(format!(
+                        "community {community_key_id:?} epoch {epoch} is destroyed; the key \
+                         material is gone and no state transition brings it back"
+                    )))
+                }
+                Some(_) if !enabling && epoch == current_epoch => {
+                    Err(crate::federation::BlobError::InvalidArgument(format!(
+                        "refusing to move community {community_key_id:?} epoch {epoch} to \
+                         {state:?}: it is the CURRENT epoch — rotate first \
+                         (BLOB_ENCRYPTION_AT_REST.md §11.4)"
+                    )))
+                }
+                Some(_) if destroying => {
+                    let n = self
+                        .community_dek_epoch_object_count(community_key_id, minter_key_id, epoch)
+                        .await?;
+                    Err(crate::federation::BlobError::InvalidArgument(format!(
+                        "refusing to destroy community {community_key_id:?} epoch {epoch}: {n} \
+                         object(s) on this node are still sealed under it. Destroying the DEK \
+                         would ORPHAN them, not erase them — re-seal or evict first \
+                         (BLOB_ENCRYPTION_AT_REST.md §11.4)"
+                    )))
+                }
+                Some(_) => Ok(()),
+            };
+        }
+        if destroying {
+            // #848 (I67) — the ONE production DELETE on the grant table: the
+            // epoch-destroy path. Nothing else un-grants.
+            tx.execute(
+                "DELETE FROM cirislens.federation_community_dek_member_grants \
+                  WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3",
+                &[&community_key_id, &minter_key_id, &ep],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("destroy: delete grants: {e}"))
+            })?;
+        }
+        tx.commit().await.map_err(|e| {
+            crate::federation::BlobError::Backend(format!("set_key_state commit: {e}"))
+        })
+    }
+
+    async fn community_dek_epoch_object_count(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<u64, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
+        // Served by V145's federation_community_blob_epoch_by_community_epoch.
+        // #833 (I31) — a binding the sweep kept as an eviction record is not
+        // an object; only live bindings hold the count above zero.
+        let row = client
+            .query_one(
+                "SELECT COUNT(*)::bigint AS n FROM cirislens.federation_community_blob_epoch \
+                 WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
+                   AND evicted_at IS NULL",
+                &[&community_key_id, &minter_key_id, &ep],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_epoch_object_count: {e}"
+                ))
+            })?;
+        let n: i64 =
+            row.safe_get_with::<i64, _, _, _>("n", crate::federation::BlobError::Backend)?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
 
     async fn community_dek_set_retain_past_epochs(
         &self,
@@ -10013,6 +10980,38 @@ impl crate::federation::BlobStorage for PostgresBackend {
                 ))
             })?;
         Ok(())
+    }
+
+    /// v46.3.0 (#884, FSD/SELF_COLLECTIVE_TRANSFER.md §3 R4) — the sqlite
+    /// twin: the community binding's minter, else the content-axis key-grant
+    /// row's attester (v55.0.0, #989).
+    async fn minter_of_blob(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::BlobError> {
+        if let Some((_c, minter, _e)) = self.community_dek_blob_epoch(at_rest_sha256).await? {
+            return Ok(Some(minter));
+        }
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let hex = hex::encode(at_rest_sha256);
+        // v55.0.0 (#989) — the content-axis key-grant ROW's sealer; a
+        // retired SET is not read.
+        let ty = crate::federation::key_grant::KEY_GRANT_CONTENT_DIMENSION;
+        let row = client
+            .query_opt(
+                "SELECT attesting_key_id FROM cirislens.federation_attestations \
+                  WHERE attestation_type = 'scores' AND dimension = $1 \
+                    AND attestation_envelope::jsonb->>'at_rest_sha256' = $2 \
+                  ORDER BY asserted_at ASC LIMIT 1",
+                &[&ty, &hex],
+            )
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("minter_of_blob: {e}")))?;
+        row.map(|r| r.safe_get_with("attesting_key_id", crate::federation::BlobError::Backend))
+            .transpose()
     }
 
     /// v46.0.0 (#876, FSD/EPOCH_MINTER.md §2) — the sqlite twin: the
@@ -10048,6 +11047,147 @@ impl crate::federation::BlobStorage for PostgresBackend {
         rows.iter()
             .map(|r| r.safe_get_with("minter_key_id", crate::federation::BlobError::Backend))
             .collect()
+    }
+
+    /// v50.0.0 (#916, FSD/SECOND_DEVICE.md §3) — the postgres twin: what a
+    /// member holds, DISTINCT `(minter, epoch)` ordered.
+    async fn community_dek_member_grant_epochs(
+        &self,
+        community_key_id: &str,
+        member_key_ids: &[String],
+    ) -> Result<Vec<(String, u64)>, crate::federation::BlobError> {
+        if member_key_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT minter_key_id, epoch \
+                   FROM cirislens.federation_community_dek_member_grants \
+                  WHERE community_key_id = $1 AND member_key_id = ANY($2) \
+                  ORDER BY minter_key_id ASC, epoch ASC",
+                &[&community_key_id, &member_key_ids],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!(
+                    "community_dek_member_grant_epochs: {e}"
+                ))
+            })?;
+        rows.iter()
+            .map(|r| {
+                let minter: String =
+                    r.safe_get_with("minter_key_id", crate::federation::BlobError::Backend)?;
+                let epoch: i64 = r.safe_get_with("epoch", crate::federation::BlobError::Backend)?;
+                Ok((minter, epoch.max(0) as u64))
+            })
+            .collect()
+    }
+
+    /// v46.0.0 (#876, FSD/EPOCH_MINTER.md §3) — the postgres twin of the
+    /// repair: rebind only the STRANDED rows (recorded minter holds neither
+    /// DEK state nor a grant at this community and epoch).
+    ///
+    /// #1271 — and only onto a minter that acts for the row's
+    /// author: the one body both backends run.
+    async fn rebind_stranded_blob_epochs(
+        &self,
+        community_key_id: &str,
+        minter_key_id: &str,
+        epoch: u64,
+    ) -> Result<usize, crate::federation::BlobError> {
+        crate::federation::epoch_minter::rebind_stranded_for_authors(
+            self,
+            community_key_id,
+            minter_key_id,
+            epoch,
+        )
+        .await
+    }
+
+    /// #1271 — the postgres twin: the stranded rows at
+    /// `(community, epoch)` with their authors, the v46 predicate as a SELECT.
+    async fn list_stranded_blob_epochs(
+        &self,
+        community_key_id: &str,
+        epoch: u64,
+    ) -> Result<Vec<crate::federation::blobs::StrandedBlobEpoch>, crate::federation::BlobError>
+    {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let e = i64::try_from(epoch).map_err(|_| {
+            crate::federation::BlobError::InvalidArgument("epoch exceeds i64".into())
+        })?;
+        let rows = client
+            .query(
+                "SELECT be.at_rest_sha256, be.minter_key_id, b.author_key_id \
+                   FROM cirislens.federation_community_blob_epoch be \
+                   LEFT JOIN cirislens.federation_blobs b ON b.sha256 = be.at_rest_sha256 \
+                  WHERE be.community_key_id = $1 AND be.epoch = $2 \
+                    AND NOT EXISTS (SELECT 1 FROM cirislens.federation_community_dek d \
+                                     WHERE d.community_key_id = be.community_key_id \
+                                       AND d.minter_key_id = be.minter_key_id \
+                                       AND d.epoch = be.epoch) \
+                    AND NOT EXISTS (SELECT 1 FROM cirislens.federation_community_dek_member_grants g \
+                                     WHERE g.community_key_id = be.community_key_id \
+                                       AND g.minter_key_id = be.minter_key_id \
+                                       AND g.epoch = be.epoch) \
+                  ORDER BY be.at_rest_sha256 ASC",
+                &[&community_key_id, &e],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("list_stranded_blob_epochs: {e}"))
+            })?;
+        rows.iter()
+            .map(|r| {
+                let sha: Vec<u8> =
+                    r.safe_get_with("at_rest_sha256", crate::federation::BlobError::Backend)?;
+                let sha: [u8; 32] = sha.as_slice().try_into().map_err(|_| {
+                    crate::federation::BlobError::Backend(format!(
+                        "list_stranded_blob_epochs: at_rest_sha256 is {} bytes, not 32",
+                        sha.len()
+                    ))
+                })?;
+                let minter: String =
+                    r.safe_get_with("minter_key_id", crate::federation::BlobError::Backend)?;
+                let author: Option<String> =
+                    r.safe_get_with("author_key_id", crate::federation::BlobError::Backend)?;
+                Ok((sha, minter, author))
+            })
+            .collect()
+    }
+
+    /// #1271 — the postgres twin: re-point one binding,
+    /// compare-and-set on the recorded minter.
+    async fn rebind_blob_epoch_minter_cas(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        expected_minter_key_id: &str,
+        new_minter_key_id: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha = at_rest_sha256.as_slice();
+        let n = client
+            .execute(
+                "UPDATE cirislens.federation_community_blob_epoch \
+                    SET minter_key_id = $3 \
+                  WHERE at_rest_sha256 = $1 AND minter_key_id = $2",
+                &[&sha, &expected_minter_key_id, &new_minter_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("rebind_blob_epoch_minter_cas: {e}"))
+            })?;
+        Ok(n == 1)
     }
 
     async fn community_dek_blob_epoch(
@@ -10416,6 +11556,27 @@ impl crate::federation::BlobStorage for PostgresBackend {
     // every chunk row the manifest names is read (FOR SHARE, so a concurrent
     // delete waits) in the SAME transaction that writes the manifest row.
 
+    async fn seal_stream_with_scope(
+        &self,
+        stream_id: &str,
+        spec: crate::federation::ManifestRowSpec,
+        media_type: Option<&str>,
+        cohort_scope: &str,
+        floor: crate::federation::StorageFloor,
+        binding: Option<crate::federation::EpochBinding>,
+    ) -> Result<(), crate::federation::BlobError> {
+        crate::federation::blob_admit::seal_stream_planned(
+            self,
+            stream_id,
+            spec,
+            media_type,
+            cohort_scope,
+            floor,
+            binding,
+        )
+        .await
+    }
+
     async fn stream_chunks(
         &self,
         stream_id: &str,
@@ -10590,6 +11751,129 @@ impl crate::federation::BlobStorage for PostgresBackend {
             .collect()
     }
 
+    async fn promote_adopted_manifest_to_dag(
+        &self,
+        sha256: &[u8; 32],
+        stream_id: &str,
+        expected_chunk_count: u64,
+    ) -> Result<bool, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        let expected = i64::try_from(expected_chunk_count).unwrap_or(i64::MAX);
+        let sha_vec = sha256.to_vec();
+        let sha_hex = hex::encode(sha256);
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| BlobError::Backend(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| BlobError::Backend(format!("begin tx: {e}")))?;
+        let row = tx
+            .query_opt(
+                "SELECT storage_kind, crypto_tier FROM cirislens.federation_blobs \
+                 WHERE sha256 = $1 FOR UPDATE",
+                &[&sha_vec],
+            )
+            .await
+            .map_err(|e| BlobError::Backend(format!("promote_adopted_manifest_to_dag row: {e}")))?;
+        let Some(row) = row else {
+            let _ = tx.rollback().await;
+            return Err(BlobError::NotHeld {
+                sha256_hex: sha_hex,
+            });
+        };
+        let kind: String = row.safe_get_with("storage_kind", BlobError::Backend)?;
+        let tier: String = row.safe_get_with("crypto_tier", BlobError::Backend)?;
+        if kind == "chunk_dag" {
+            // v53.1.0 (#979) — a DAG from before V176 gains its chunk relation
+            // when a viewer promotes it again and the stream still holds
+            // exactly its chunks.
+            let n: i64 = tx
+                .query_one(
+                    "SELECT COUNT(*) AS n FROM cirislens.federation_stream_chunks WHERE stream_id = $1",
+                    &[&stream_id],
+                )
+                .await
+                .map_err(|e| BlobError::Backend(format!("promote backfill count: {e}")))?
+                .safe_get_with("n", BlobError::Backend)?;
+            if n == expected {
+                tx.execute(
+                    "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
+             SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
+                    &[&sha_vec, &stream_id],
+                )
+                .await
+                .map_err(|e| BlobError::Backend(format!("promote backfill links: {e}")))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| BlobError::Backend(format!("promote backfill commit: {e}")))?;
+            } else {
+                let _ = tx.rollback().await;
+            }
+            return Ok(false);
+        }
+        if kind != "inline" {
+            let _ = tx.rollback().await;
+            return Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex} is a {kind:?} row: only an adopted inline envelope is promoted"
+            )));
+        }
+        if tier == crate::federation::types::cohort_scope::CryptoTier::Plaintext.as_str() {
+            let _ = tx.rollback().await;
+            return Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex} is recorded at the plaintext tier: a plaintext DAG is stored \
+                 through put_blob_chunks, never promoted"
+            )));
+        }
+        // §12.3 carried across nodes: the manifest names N chunks; the adopted
+        // stream must hold exactly N before the row becomes a DAG.
+        let count_row = tx
+            .query_one(
+                "SELECT COUNT(*) AS n FROM cirislens.federation_stream_chunks WHERE stream_id = $1",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| {
+                BlobError::Backend(format!("promote_adopted_manifest_to_dag count: {e}"))
+            })?;
+        let count: i64 = count_row.safe_get_with("n", BlobError::Backend)?;
+        if count != expected {
+            let _ = tx.rollback().await;
+            return Err(BlobError::InvalidArgument(format!(
+                "blob {sha_hex}: stream {stream_id} holds {count} chunk row(s) but the manifest \
+                 names {expected_chunk_count}; adopt every chunk at (stream_id, seq) first"
+            )));
+        }
+        tx.execute(
+            "UPDATE cirislens.federation_blobs SET storage_kind = 'chunk_dag' WHERE sha256 = $1",
+            &[&sha_vec],
+        )
+        .await
+        .map_err(|e| BlobError::Backend(format!("promote_adopted_manifest_to_dag update: {e}")))?;
+        // v53.1.0 (#979) — the orchestration opened this manifest and checked
+        // each chunk it names against these rows.
+        tx.execute(
+            "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
+             SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
+            &[&sha_vec, &stream_id],
+        )
+        .await
+        .map_err(|e| BlobError::Backend(format!("promote dag chunk links: {e}")))?;
+        tx.execute(
+            "UPDATE cirislens.federation_stream_chunks SET sealed_at = NOW() WHERE stream_id = $1",
+            &[&stream_id],
+        )
+        .await
+        .map_err(|e| BlobError::Backend(format!("promote_adopted_manifest_to_dag seal: {e}")))?;
+        tx.commit().await.map_err(|e| {
+            BlobError::Backend(format!("promote_adopted_manifest_to_dag commit: {e}"))
+        })?;
+        Ok(true)
+    }
+
     async fn blob_provenance(
         &self,
         sha256: &[u8; 32],
@@ -10681,6 +11965,131 @@ impl crate::federation::BlobStorage for PostgresBackend {
             cohort_scope,
             size_bytes: size.max(0) as u64,
         }))
+    }
+
+    async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
+        let cap = self.inline_bytes_cap();
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("begin tx: {e}")))?;
+
+        // 0. #837 (§12.9) — the commons seal writes a FEDERATION manifest; a
+        //    stream whose row says otherwise is not its to seal.
+        let stream_row = tx
+            .query_opt(
+                "SELECT cohort_scope FROM cirislens.federation_streams WHERE stream_id = $1",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("seal_stream stream row: {e}"))
+            })?;
+        if let Some(r) = stream_row {
+            let c: String =
+                r.safe_get_with("cohort_scope", crate::federation::BlobError::Backend)?;
+            if c != crate::federation::types::cohort_scope::FEDERATION {
+                let _ = tx.rollback().await;
+                return Err(crate::federation::BlobError::InvalidArgument(format!(
+                    "seal_stream: stream {stream_id} belongs to cohort {c:?}; the commons seal \
+                     writes a federation manifest — seal it through seal_stream_scoped \
+                     (BLOB_ENCRYPTION_AT_REST.md §12.9, I41)"
+                )));
+            }
+        }
+
+        // 1. Read the seq-ordered chunk index for the stream, joined to
+        //    each chunk ROW's recorded tier (#832 §12.3 / I32 — the commons
+        //    seal refuses a sealed chunk row; the helper checks).
+        let index_rows = tx
+            .query(
+                "SELECT c.chunk_sha, c.size_bytes, b.crypto_tier \
+                   FROM cirislens.federation_stream_chunks c \
+                   JOIN cirislens.federation_blobs b ON b.sha256 = c.chunk_sha \
+                  WHERE c.stream_id = $1 \
+                  ORDER BY c.seq ASC",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("seal_stream index read: {e}"))
+            })?;
+        let mut chunk_rows: Vec<(
+            [u8; 32],
+            i64,
+            crate::federation::types::cohort_scope::CryptoTier,
+        )> = Vec::with_capacity(index_rows.len());
+        for r in &index_rows {
+            let sha_vec: Vec<u8> =
+                r.safe_get_with("chunk_sha", crate::federation::BlobError::Backend)?;
+            if sha_vec.len() != 32 {
+                return Err(crate::federation::BlobError::Backend(format!(
+                    "seal_stream: chunk_sha is {} bytes, expected 32",
+                    sha_vec.len()
+                )));
+            }
+            let mut sha = [0u8; 32];
+            sha.copy_from_slice(&sha_vec);
+            let size: i64 = r.safe_get_with("size_bytes", crate::federation::BlobError::Backend)?;
+            let tier: String =
+                r.safe_get_with("crypto_tier", crate::federation::BlobError::Backend)?;
+            let tier = crate::federation::types::cohort_scope::CryptoTier::parse_str(&tier)
+                .ok_or_else(|| {
+                    crate::federation::BlobError::Backend(format!(
+                        "seal_stream: chunk row carries unknown tier {tier:?}"
+                    ))
+                })?;
+            chunk_rows.push((sha, size, tier));
+        }
+
+        // 2. Build the sealed manifest + the chunk_dag manifest row.
+        //    (Empty stream → InvalidArgument inside the helper.)
+        let (_manifest, manifest_row) =
+            crate::federation::blobs::prepare_sealed_manifest_row(stream_id, &chunk_rows, cap)?;
+
+        // 3. Write ONLY the manifest row (the chunk rows already exist —
+        //    put_blob_chunk inserted them; seal does not re-insert).
+        let manifest_sha_vec = manifest_row.sha256.to_vec();
+        let media_type_null: Option<String> = None;
+        tx.execute(
+            "INSERT INTO cirislens.federation_blobs (\
+                sha256, storage_kind, bytes_inline, external_ref, size_bytes, media_type\
+             ) VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (sha256) DO NOTHING",
+            &[
+                &manifest_sha_vec,
+                &manifest_row.storage_kind,
+                &manifest_row.bytes_inline,
+                &manifest_row.external_ref,
+                &manifest_row.size_bytes,
+                &media_type_null,
+            ],
+        )
+        .await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("seal_stream manifest insert: {e}"))
+        })?;
+
+        // 4. Stamp sealed_at on the stream's index rows (informational).
+        tx.execute(
+            "UPDATE cirislens.federation_stream_chunks \
+                SET sealed_at = NOW() \
+              WHERE stream_id = $1",
+            &[&stream_id],
+        )
+        .await
+        .map_err(|e| {
+            crate::federation::BlobError::Backend(format!("seal_stream sealed_at: {e}"))
+        })?;
+
+        tx.commit().await.map_err(|e| {
+            crate::federation::BlobError::Backend(format!("seal_stream commit: {e}"))
+        })?;
+        Ok(manifest_row.sha256)
     }
 
     async fn latest_stream_sth(
@@ -14842,6 +16251,20 @@ fn pg_row_to_location_proof(
         attestation_evidence: row.safe_get_with("attestation_evidence", mk_err)?,
         withdrawn_at: row.safe_get_with("withdrawn_at", mk_err)?,
         persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
+    })
+}
+
+fn pg_row_to_shared_instance_lease(
+    row: tokio_postgres::Row,
+) -> Result<crate::federation::SharedInstanceLease, crate::federation::Error> {
+    let mk_err = crate::federation::Error::Backend;
+    Ok(crate::federation::SharedInstanceLease {
+        instance_name: row.safe_get_with("instance_name", mk_err)?,
+        owner_pid: row.safe_get_with("owner_pid", mk_err)?,
+        owner_hostname: row.safe_get_with("owner_hostname", mk_err)?,
+        acquired_at: row.safe_get_with("acquired_at", mk_err)?,
+        last_heartbeat_at: row.safe_get_with("last_heartbeat_at", mk_err)?,
+        lease_version: row.safe_get_with("lease_version", mk_err)?,
     })
 }
 

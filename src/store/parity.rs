@@ -214,6 +214,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("adopt_sealed_blob_planned", Class::Plan),
     ("put_blob_chunks_planned", Class::Plan),
     ("put_dag_manifest_over_held_planned", Class::Plan),
+    ("seal_stream_planned", Class::Plan),
     // The DAG finalize's held-chunk verdict, re-asked by the executor inside its transaction for each named chunk.
     ("held_dag_chunk_verdict", Class::Plan),
     // The byte writes' tombstone pre-read (same-file helper of every byte plan).
@@ -224,6 +225,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // The byte executors (storage only; compared across backends as the `BlobWriteStore` trait).
     ("store_planned_blob", Class::Plumbing),
     ("store_planned_dag_over_held", Class::Plumbing),
+    ("store_planned_seal", Class::Plumbing),
     ("sqlite_insert_dag_links", Class::Plumbing),
     ("pg_insert_dag_links", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
@@ -288,9 +290,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("audit_event", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
     ("put_location_proof_planned", Class::Plan),
-    // The executors (storage only; compared across backends as the `EvidenceStore` trait): each fails only on the store's terms, and reports what it found for the plan to judge (`HeldRow`, a held proof, an advanced floor).
-    ("store_planned_touch_claim", Class::Plumbing),
-    ("store_planned_touch_claim_local", Class::Plumbing),
+    // v62.0.0 (v62 P5b) — the node-local touch write (no object, unsigned).
+    ("put_wholeness_witness_planned", Class::Plan),
     // v58.0.0 (CIRISPersist#991) — the key plane. The revocation door is one
     // shared plan; every key-plane write keeps its row with it in the same
     // transaction (storage, Plumbing: the row is a pure function of the record
@@ -360,6 +361,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // projection is a same-file helper (Delegates).
     ("from_attestation", Class::Gate),
     ("may_issue_grant_for", Class::Gate),
+    ("community_dek_put_member_grants", Class::Plumbing),
+    ("rebind_stranded_blob_epochs", Class::Plumbing),
     ("put_at_rest_grants", Class::Plumbing),
     ("project_pending_content_grants", Class::Delegates),
     ("project_if_key_grant_row", Class::Plan),
@@ -975,11 +978,24 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // silently re-permitted sealing under a rotated-past epoch. The refusal is
     // what keeps a row-mapping failure from becoming a permission decision.
     ("parse_str", Class::Plumbing),
+    // v43.0.0 (BLOB_ENCRYPTION_AT_REST.md §11.4) — the community-DEK
+    // key-state door. PLUMBING, all three, and the reason is the same: the
+    // REFUSAL in `community_dek_set_key_state` is the conditional UPDATE
+    // itself (`… AND NOT EXISTS (bound objects)`), which is a statement, not
+    // a call. These reads run only AFTER that statement matched zero rows,
+    // to tell the caller WHICH of three causes applied; they decide nothing.
+    // `rollback` is the driver undoing the no-op transaction.
+    ("community_dek_key_state", Class::Plumbing),
+    ("community_dek_epoch_object_count", Class::Plumbing),
     ("rollback", Class::Plumbing),
     // v43.0.0 second pass — `check_scope` IS a refusal (I25: the floor refuses
     // a self-contradicting row) and both backends call it first, so it
     // contributes its name and the sequences must agree on it.
     ("check_scope", Class::Gate),
+    // `community_dek_current_epoch` in the key-state door only names WHICH
+    // cause a zero-row UPDATE had (the predicate itself is in the statement,
+    // I20); in the cascade it is the read the seal is keyed on.
+    ("community_dek_current_epoch", Class::Plumbing),
     // The eviction's `withdraws` goes through ONE shared helper in blobs.rs;
     // its gates are the put-gate's and identical on both backends because
     // there is one helper. Propagated (I18) rather than swallowed, so it now
@@ -1159,6 +1175,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // row fails verification, the incoming passes, same pubkeys and claim, a
     // permitted signer, neither side role-gated; refuses with `Conflict`.
     ("prepare_invalid_replace", Class::Gate),
+    ("prepare_sealed_manifest_row", Class::Plumbing),
     // #846 — the chunk floor's one body; the write door and the adopt door
     // both run its sequence.
     // v52.0.0 (CIRISPersist#957) — the chunk floor, batched: the single floor
@@ -1226,6 +1243,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // the seal / promote transaction. It refuses nothing about the caller's
     // input (the seal and the promote checked the rows before calling it); it
     // fails only on the database's own terms.
+    ("sqlite_link_dag_chunks", Class::Plumbing),
     ("sqlite_next_key_serve_position", Class::Plumbing),
     ("sqlite_next_plane_position", Class::Plumbing),
     ("sqlite_project_attestation_subjects", Class::Delegates),
@@ -1483,7 +1501,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 14] = [
+    const TRAITS: [(&str, &str); 15] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1502,6 +1520,7 @@ mod tests {
         // v61 (CIRISPersist#934, S4a) — the Backend trait's erasure and fountain doors, and the gated directory reads.
         ("BackendStore", "src/store/backend_plan.rs"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
+        ("EvidenceStore", "src/federation/evidence_admit.rs"),
         ("FederationDirectory", "src/federation/mod.rs"),
         ("BlobStorage", "src/federation/blobs.rs"),
         ("Backend", "src/store/backend.rs"),
@@ -1522,7 +1541,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 53] = [
+    const SHARED_PLANS: [(&str, &str); 55] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1571,6 +1590,7 @@ mod tests {
             "src/federation/blob_admit.rs",
             "put_dag_manifest_over_held_planned",
         ),
+        ("src/federation/blob_admit.rs", "seal_stream_planned"),
         ("src/federation/blob_admit.rs", "held_dag_chunk_verdict"),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
         ("src/federation/blob_admit.rs", "put_blob_chunk_planned"),
@@ -1638,6 +1658,10 @@ mod tests {
         (
             "src/federation/evidence_admit.rs",
             "put_location_proof_planned",
+        ),
+        (
+            "src/federation/evidence_admit.rs",
+            "put_wholeness_witness_planned",
         ),
         // v60.0.0 (CIRISPersist#934 step 4) — the consent writes, the #1105
         // family-scoped holdings read (its family gate), and the key-grant
@@ -1730,7 +1754,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 32] = [
+    const SHARED_DOORS: [(&str, &str, &str); 35] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1774,6 +1798,11 @@ mod tests {
             "put_dag_manifest_over_held",
             "put_dag_manifest_over_held_planned",
         ),
+        (
+            "BlobStorage",
+            "seal_stream_with_scope",
+            "seal_stream_planned",
+        ),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
         (
             "BlobStorage",
@@ -1797,6 +1826,11 @@ mod tests {
             "put_delivery_receipt_planned",
         ),
         // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
+        (
+            "FederationDirectory",
+            "add_peer_record",
+            "add_peer_record_planned",
+        ),
         (
             "FederationDirectory",
             "purge_put_execution",
@@ -1833,6 +1867,11 @@ mod tests {
             "FederationDirectory",
             "put_location_proof",
             "put_location_proof_planned",
+        ),
+        (
+            "FederationDirectory",
+            "put_wholeness_witness",
+            "put_wholeness_witness_planned",
         ),
         // v60.0.0 (CIRISPersist#934 step 4) — the consent writes.
         (

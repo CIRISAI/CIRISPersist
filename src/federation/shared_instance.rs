@@ -14,14 +14,17 @@
 //! (`SELECT * FROM shared_instance_leases`), and every consumer already
 //! talks to persist (no new IPC channel).
 //!
-//! The election is a TTL lease: a process `try_acquire`s a named
+//! The election is a TTL lease: a process [`try_acquire`]s a named
 //! instance; the winner becomes the server and
-//! `heartbeat`s on a timer; if the owner pauses/crashes past the
+//! [`heartbeat`]s on a timer; if the owner pauses/crashes past the
 //! staleness window, a sibling steals the lease (and the original owner
 //! learns it was demoted when its next heartbeat returns `None`). The
 //! atomicity that makes "exactly one winner" hold lives in the backends'
-//! single-statement upsert — see `FederationDirectory::try_acquire_shared_instance`.
+//! single-statement upsert — see [`FederationDirectory::try_acquire_shared_instance`].
 //!
+//! [`try_acquire`]: crate::federation::FederationDirectory::try_acquire_shared_instance
+//! [`heartbeat`]: crate::federation::FederationDirectory::heartbeat_shared_instance
+//! [`FederationDirectory::try_acquire_shared_instance`]: crate::federation::FederationDirectory::try_acquire_shared_instance
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -39,7 +42,7 @@ pub const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(30);
 ///
 /// Serde-serializable so it round-trips the FFI boundary as JSON; the
 /// owning process holds the returned value and passes it back to
-/// `heartbeat`
+/// [`heartbeat`](crate::federation::FederationDirectory::heartbeat_shared_instance)
 /// / `release`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedInstanceLease {
@@ -60,4 +63,13 @@ pub struct SharedInstanceLease {
     /// row's version has moved past ours, our lease was stolen while we
     /// were paused and we must demote to client.
     pub lease_version: i64,
+}
+
+/// The instant before which a `last_heartbeat_at` counts as stale. The
+/// caller computes this client-side (= `now - stale_after`) and passes it
+/// to the backend so the new row's timestamps and the staleness
+/// comparison share one clock — no server/client clock-skew in the race.
+#[must_use]
+pub fn staleness_threshold(now: DateTime<Utc>, stale_after: Duration) -> DateTime<Utc> {
+    now - chrono::Duration::from_std(stale_after).unwrap_or_else(|_| chrono::Duration::seconds(30))
 }
