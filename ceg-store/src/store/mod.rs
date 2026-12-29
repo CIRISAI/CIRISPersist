@@ -222,8 +222,10 @@ pub struct Opening {
     /// - the note how far the facts go, if it is lost: nothing says what there was behind that place;
     /// - the facts begun anew ([`log::Settings::begin_lost_anew`]): what the index knew is named, and there may have been more.
     ///
-    /// An index says nothing of which log it is of. One of another store, copied into this folder, gives names that never
-    /// were here, if this log has lost something: they read "damaged".
+    /// An index says which log it was made from, and nothing is taken from one of another store ([`Broke::OtherLog`]). A
+    /// limit: where nothing of either log can be read, an index of another store would still give false names. And if
+    /// the facts are lost whole and begun anew, and later the statements too, the store's own index looks like another
+    /// one's. Then the names are lost, and this has been true since the first of the two.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -345,7 +347,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         log::refuse_newer(&*log_files)?;
         let mended = distrust(&*files, &log_files, settings.log, &rule)?;
         let mut index = index()?;
-        let (a, b, version) = index.covers();
+        let (mut a, mut b, version) = index.covers();
+        let nothing = <(Position, Position)>::default();
+        let (salts, tied) = (log::salts(&*log_files)?, Some(index.tied_to()));
+        // An index of another store says nothing about this log: not how far it goes, and not which facts were lost. Where
+        // nothing of either log can be read nobody can tell, and it may be the only one that has the names.
+        let is_ours = salts == (None, None) || tied == salts.0 || tied == salts.1;
+        let is_other = !is_ours && (a, b) != nothing;
+        if is_other {
+            (a, b) = nothing;
+        }
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
         let index_broke = index.thrown_away().map(|e| match e {
             // so an index says that its engine panicked
@@ -354,11 +365,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         });
         let mut opening = Opening { cut: found.cut, index_broke, aside: log.aside().to_vec(), ..Opening::default() };
 
+        if is_other {
+            opening.index_broke = Some(Broke::OtherLog);
+        }
+        let salt = log.salts().0;
         let mut from = (a, b);
-        let nothing = <(Position, Position)>::default();
         // before the index is told of anything: once it covers a place, no open tells of damage there
         let covered = (b != nothing.1).then_some(b);
-        let fits = found.index_fits && version == rule.version();
+        let fits = !is_other && found.index_fits && version == rule.version();
         let mut news = lost::news(&log, a, covered, !fits)?;
         news.statements |= mended.iter().any(lost::hides_statements);
         news.lost |= mended.iter().any(lost::is_of_facts) || lost::were_dropped(&*files, (a, b, version))?;
@@ -371,6 +385,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
             walked = again::caught(|| {
+                if tied != Some(salt) {
+                    index.tie(salt)?;
+                }
                 let walked = follow(&log, &mut index, &rule, from)?;
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
@@ -393,6 +410,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 let mut make = || {
                     again::caught(|| {
                         index.reset(rule.version())?;
+                        index.tie(salt)?;
                         let mut walked = follow(&log, &mut index, &rule, from)?;
                         if !names.is_empty() {
                             name_again(&log, &mut index, &names, &mut walked)?;

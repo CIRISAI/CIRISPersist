@@ -53,6 +53,8 @@ pub enum Broke {
     Panicked,
     /// It gave another error, or answered nothing any more.
     Stopped,
+    /// Nothing broke: it was made from the log of another store. Nothing was taken from it.
+    OtherLog,
 }
 
 /// The index broke while the store ran.
@@ -235,6 +237,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             #[cfg(feature = "check")]
             index.leave_file(false);
             index.reset(self.rule.version())?;
+            index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
             follow(&w.log, index, &self.rule, Default::default())?;
             index.flush()

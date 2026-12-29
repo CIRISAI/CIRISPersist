@@ -468,6 +468,112 @@ fn an_index_of_another_log() {
     assert_eq!(lists(&s).unwrap(), lists(&again).unwrap());
 }
 
+/// The index of a store with more in it, copied into one with less, or the other way: it is told, and nothing is taken from
+/// it, neither names nor how far the log goes, also where this log has lost facts. Then the names are lost, for the right
+/// index is gone.
+#[cfg(feature = "redb")]
+#[test]
+fn an_index_that_was_copied_in() {
+    use ceg_store::store::Broke;
+    let made = |salt: u64, n: u64, hurt: bool| {
+        let files = SimFiles::new();
+        let mut settings = settings();
+        settings.log.salt = Some(salt);
+        let (s, _) = Store::open(Arc::new(files.clone()), || engine(&files), ByBytes(1), settings).unwrap();
+        for i in 0..n {
+            s.put(&[put(i, i, &statement(&[2], &[4], 1, 1, &[salt as u8; 200]))]).unwrap();
+            s.change(&[Change { space: 1, key: &[salt as u8, i as u8], value: Some(&[1; 200]) }]).unwrap();
+        }
+        s.close().unwrap();
+        let mut disk = files.disk();
+        if hurt {
+            let own: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+            disk.0.remove(&own[1]);
+        }
+        disk
+    };
+    for (n, other) in [(30, 100), (100, 30), (60, 60), (100, 0)] {
+        for hurt in [false, true] {
+            let what = format!("{n} and {other}, hurt: {hurt}");
+            let mut disk = made(1, n, hurt);
+            let right = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            assert_eq!((right.1.index_broke, right.1.facts_lost), (None, false), "{what}");
+            disk.0.remove("index");
+            let without = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            disk.0.insert("index".into(), made(2, other, false).0["index"].clone());
+            let files = SimFiles::from_disk(disk, false);
+            let (s, opening) = open(&files).unwrap();
+            assert_eq!(opening.index_broke, Some(Broke::OtherLog), "{what}");
+            assert_eq!((opening.index_made_again, opening.facts_lost), (true, hurt), "{what}: {:?}", opening.damage);
+            assert_eq!(opening.damage, without.1.damage, "{what}");
+            assert_eq!(lists(&s).unwrap(), lists(&without.0).unwrap(), "{what}");
+            for i in 0..other {
+                assert!(matches!(s.fact(1, &[2, i as u8]), Ok(None)), "{what}: a name of the other store");
+            }
+            s.close().unwrap();
+            let (_, opening) = open(&files).unwrap();
+            assert_eq!((opening.index_made_again, opening.index_broke), (false, None), "{what}: the second open");
+        }
+    }
+}
+
+/// Logs that are lost whole and begun anew have other salts. While one of the two still says the old one, or nothing says any,
+/// the index is this store's and gives the names of the lost facts.
+#[cfg(feature = "redb")]
+#[test]
+fn an_index_whose_logs_are_lost() {
+    use ceg_store::store::Broke;
+    let opened = |files: &SimFiles, salt: u64| {
+        let mut settings = settings();
+        (settings.log.salt, settings.log.begin_lost_anew) = (Some(salt), true);
+        Store::open(Arc::new(files.clone()), || engine(files), ByBytes(1), settings).unwrap()
+    };
+    let without = |files: &SimFiles, log: &str| {
+        let mut disk = files.disk();
+        disk.0.retain(|name, _| !name.starts_with(log));
+        SimFiles::from_disk(disk, false)
+    };
+    let begun = || {
+        let files = SimFiles::new();
+        let (s, _) = opened(&files, 1);
+        (0..9).for_each(|n| _ = s.put(&[put(n, n, &statement(&[2], &[4], 1, 1, b"text"))]).unwrap());
+        (0..9).for_each(|n| s.change(&[Change { space: 1, key: &[n], value: Some(b"v") }]).unwrap());
+        s.close().unwrap();
+        files
+    };
+    let named = |s: &Sim| (0..9).filter(|n| matches!(s.fact(1, &[*n]), Err(Error::Damaged { .. }))).count();
+
+    // both at once
+    let files = without(&without(&begun(), "log-0"), "own-0");
+    let (s, opening) = opened(&files, 2);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    s.close().unwrap();
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.index_made_again), (9, None, false));
+
+    // the statements, later the facts
+    let files = without(&begun(), "log-0");
+    let (s, opening) = opened(&files, 2);
+    assert_eq!((s.facts(1, b"", 99).unwrap().len(), opening.index_broke, opening.facts_lost), (9, None, false));
+    assert!(opening.statements_lost);
+    s.close().unwrap();
+    let files = without(&files, "own-0");
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    assert!(opening.statements_lost, "of the open before: no file of that log is left to say so");
+
+    // the facts, later the statements: the limit that the docs name
+    drop(s);
+    let files = without(&begun(), "own-0");
+    let (s, opening) = opened(&files, 2);
+    assert!(!opening.statements_lost);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (9, None, true));
+    s.close().unwrap();
+    let files = without(&files, "log-0");
+    let (s, opening) = opened(&files, 3);
+    assert_eq!((named(&s), opening.index_broke, opening.facts_lost), (0, Some(Broke::OtherLog), true));
+}
+
 /// An open says why the index that was there was of no use, and nothing if there is nothing to say.
 #[cfg(feature = "redb")]
 #[test]
