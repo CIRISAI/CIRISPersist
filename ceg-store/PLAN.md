@@ -4735,6 +4735,101 @@ not any row of its room.
 E 64 of 65. The one not found (Z4) was a test gone blind, not a fault of the store: it rested
 on one chosen workload that no longer held the case. Mended on `ceg-store/e-proof`.
 
+## The reserve belongs to erasures; what the recheck of the 126 gave (20:10 UTC)
+
+### The full disk: where the round stands
+
+- **Part E's three tests are green without a demand changed**, first on 96119d02 in a scratch merge: 2,809
+  operations with 2,749 refusals; the long form with 12 workloads, 16,711 operations and 16,339 refusals;
+  8,088 disks of a power cut; a volume that is really full, in three sizes.
+- **Part B, 0d58354a** (on 7fd41462, with part D's 2fc00d3f): `begin_piece` hands over what is in the log
+  together with the error, so the index is always told; `remove_piece` frees the file first only where the
+  piece is of 2 KB or more; `tidy_facts` no longer stops the log; "full" out of a sync still stops it. And
+  the reserve: a file `reserve` of 64 KB, written and synced, of which only an erasure, an erased voice, a
+  deleted fact and `remove_piece` may cut 8 KB and try again. `log_opens` counts with it: a new store 55 by
+  the look and 112 by its open, the next 36 and 73. Not merged: its suite, size, cuts and plants were stopped
+  for the change below.
+- **Part E tested the reserve from what is promised** (`tests/proof_reserve.rs`, 23b958d9 and 7889d86e on
+  `ceg-store/e-proof`, asked of the store with its index). What holds, without a free byte: 169 rows of two
+  voices, 233 single voices, 409 facts and all 60 small pieces erased, then the next refused whole; a put, a
+  new fact, a mixed change and a new piece refused with the reserve at its length; the erased text in no
+  file; 4,740 disks of a cut at every step; somebody else taking the room at 268 places; tmpfs and ext4 with
+  256 rows.
+- **What did not hold: the case it is built for.** A phone with a full disk keeps getting messages. An
+  erasure cut 8 KB and used some 200 bytes, and the next messages took the rest:
+
+  | messages that keep coming | erasures until refused | messages taken meanwhile |
+  |---|---|---|
+  | none | 169 | 0 |
+  | of 60 bytes | 8 | 202 |
+  | of 600 bytes | 15 | 63 |
+  | of 4,000 bytes | 49 | 8 |
+
+- **The rule, decided by the lead: the reserve belongs to erasures, also indirectly.**
+  1. A change that adds (a put, a new fact, a new piece, the adding half of a mixed change) first makes the
+     reserve whole if it is not. Without room for that it is refused with "the disk is full" and nothing of
+     it is written.
+  2. An erasure that cut the reserve gives back what its record did not use, once the record is safe.
+  3. `tidy` and `tidy_facts` neither need the reserve whole nor use it: they are what brings room back
+     (part B's decision, taken).
+
+  So the promise is one sentence: a full disk takes no new message until there is room, and erasing works.
+  What follows from it and goes into PROOF.md: where the reserve is not whole, a disk with less than 64 KB
+  free refuses also a message of 60 bytes, while the system says that there is some room. The store says how
+  many bytes are missing. Another app can still take the room between the cut and the record.
+- **The measure is part E's, red on 0d58354a:** `messages_that_keep_coming_take_nothing_from_erasures`
+  (exactly as many erasures as with none coming, and not one message taken; today 27, 22 and 21 against 169)
+  and `what_adds_makes_the_reserve_whole_first` (the reserve at 40 KB and 10 KB free: a message, a fact, a
+  piece and a mixed change refused; with room the reserve's file is written before the change's own record).
+- **Part D's side is pushed** on `ceg-store/d-store`, with 0d58354a, part C's b55083e4 and part E's 505f9c66
+  in it. A full disk does not cost the index: it is opened again and told the rest, the proofs of the last
+  flush are kept, no try is used up. Where the rest does not fit the cache nothing is deleted; what needs the
+  index says `Error::Full`, never "not held"; `Store::read` with a known place goes on; the index is back at
+  the next call with room. `Store::trouble()` gives `stopped`, `no_index`, `room_at_least`, `no_room` and
+  `reserve`, and never waits. `Error::NoRoomForIndex { at_least }` where an open cannot make the index. A new
+  rule on a disk without a free byte started, from 3 to 3,000 rows. What still stops the store: every error
+  that is not "full"; "full" out of a sync; and, by reading only, the word `facts-moving` at an open that has
+  no room for the index.
+- **`SHIFT`** moves every seed of the tests by one number (505f9c66). All of `store_*` goes through that one
+  place, but `store_mover` and the measurements. The plants run once plain and once with `SHIFT=1`.
+- **From here:** part B pushes the rule with its tests red first; part D takes it in and runs the suite and
+  all plants, plain and shifted; the lead merges the four parts, runs the whole check and names the hash.
+
+### Step 5: what the recheck of the 126 gave for our own work
+
+- **The Python doors: 29 go, 42 stay, of 71.** CIRISLens calls one of the thirty that were to go,
+  `list_tasks`. `ceg-store/s5-python-doors` begins after #1407 is merged.
+- **The new store has the same three switches with half their pair** (`put_scope_blob` written and
+  `evict_scope_blobs` "not yet"; `KEEP_EPOCHS` written and its one reader among the 126; a matcher kept that
+  only `screen_inline_body` asked). They go in both stores at once, after the merge of #1407. The fact space
+  53 is not used again.
+- **For the Server's adoption of the new store**, into the issue that goes with step 2's pull request:
+  1. the older reads of a person's devices (`list_identity_occurrences_active` and its family) answer "not
+     yet" there. CIRISServer's `signer_acts_for` uses them at six places; `signer_is_owner` beside it already
+     asks `ask::seats::person_of_key`. The six move the same way. Inside Persist two live places ask the old
+     reads, both in the trace ingest (`human_of`, `writer_principal`); the difference to decide is that the
+     newer reading gives nothing where there is not exactly one person, and the old one falls back to the key
+     itself;
+  2. `Engine::takedown_sweep` has to run on a tick: the new store tries a purge that failed again there, and
+     makes a damaged record of a takedown again at the first sweep after a start. The Server tracks the port
+     of takedown in CIRISServer#1035 and #910;
+  3. lens-core's retention calls `delete_traces_older_than`, which is an error on the new store;
+  4. still to follow: what the Server's maintenance tick (`src/store_maintenance.rs`) gets on the new store.
+- What else the recheck lists goes to the owner by the lead. What is posted on #1407 is decided there.
+
+### Edge
+
+The order of its two questions stays: "may this peer have the row" first, "is the blob held" last. With the
+other order a peer that may not have a row could tell from the answer when this node holds its blob. The
+repeats of "wait, not held" are met in Edge's wire: the answer is kept by peer, row and blob, and given again
+without asking the store until this node holds the blob or a short time has passed. That needs nothing from
+Persist. Edge measures its chunked test once more with a store in a file; a node in the field has a file.
+
+### The three pull requests at 20:09 UTC
+
+#1406, #1407 and #1408 are open, green and clean at 30acacc5, 61d3b543 and f4ad7cb7. The reviewer merges the
+three after CIRISServer 0.7.11 is tagged. Nothing is pushed to them.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
