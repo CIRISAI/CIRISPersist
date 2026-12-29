@@ -116,7 +116,14 @@ impl Engine {
         keys: BTreeSet<Key>,
     ) -> Result<super::WithdrawalSweep, Error> {
         if let Ok(mut g) = self.local_device_keys.write() {
-            *g = Some(keys);
+            *g = Some(keys.clone());
+        }
+        // The CEG store asks whose device this is where a person's word may be lost.
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            let mut keys = keys;
+            keys.extend(self.local_derived_key_id().await.ok());
+            b.set_device_keys(keys);
         }
         self.withdrawal_sweep().await
     }
