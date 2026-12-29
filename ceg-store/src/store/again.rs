@@ -20,7 +20,7 @@ use super::{follow, lost, lost_names, name_again, write_down, LogFiles, Store, W
 use crate::{
     files::Files,
     index::Index,
-    log::Log,
+    log::{Log, RESERVE_WHOLE},
     types::{Number, Position, Rule},
     Error, Result,
 };
@@ -103,9 +103,13 @@ pub struct Trouble {
     /// So often the index found no room for a flush since this store was opened, and went on from its file. Nothing was
     /// lost but proofs that were set since the flush before.
     pub no_room: u32,
-    /// So many bytes are kept back for erasures, so that one finds room for its record on a full disk. 0: they were used, or
-    /// there was no room for them; they come back when there is.
+    /// So many bytes are kept back for erasures, so that one finds room for its record on a full disk. They were used, or there
+    /// was no room for them, if this is less than [`crate::log::RESERVE_WHOLE`]; they come back when there is.
     pub reserve: u64,
+    /// So many bytes are missing from it, as the last change found it. While there is no room for them whatever adds something is
+    /// refused with `Error::Full`, also what would fit itself, and erasing goes on. That is the log's want of room, and
+    /// `no_index` with `room_at_least` is the index's: either can be there without the other.
+    pub reserve_missing: u64,
 }
 
 #[derive(Default)]
@@ -228,11 +232,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             match f(&mut w) {
                 Err(Error::IndexBroken) => self.make_again(&mut w, &mut full)?,
                 done => {
-                    self.reserve.store(w.log.reserve(), Ordering::Relaxed);
+                    self.look_at_reserve(&w);
                     return done;
                 }
             }
         }
+    }
+
+    /// For [`Store::trouble`], which does not wait for the log.
+    pub(super) fn look_at_reserve(&self, w: &Writer<F>) {
+        self.reserve.store(w.log.reserve(), Ordering::Relaxed);
     }
 
     /// Make the index again if it is broken. When this returns it is mended, or this is `Error::IndexBroken`.
@@ -381,12 +390,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let is_broken = self.broken.is.load(Ordering::Acquire);
         let index = state.why.clone().filter(|_| is_broken).map(|why| Halt { why, before: state.since });
         let room_at_least = if state.waits && state.unmade { state.needs } else { 0 };
+        let reserve = self.reserve.load(Ordering::Relaxed);
         Trouble {
             stopped: state.stopped.clone(),
             no_index: index,
             room_at_least,
             no_room: state.no_room,
-            reserve: self.reserve.load(Ordering::Relaxed),
+            reserve,
+            reserve_missing: RESERVE_WHOLE.saturating_sub(reserve),
         }
     }
 
