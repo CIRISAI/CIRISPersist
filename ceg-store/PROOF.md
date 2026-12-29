@@ -429,6 +429,8 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   change to the harness that is not kept): the open told of damage on all 1,466. What did arrive is shown. What did not arrive reads
   "damaged" where its head is whole, else it is not there; on 103 of the disks a statement whose erasure did not arrive is whole again,
   and on 22 a fact has its value from before. A caller who put statements together and may find some of them alone has to ask for all of them.
+  **On files that keep their syncs neither happens**: 296,379 disks of cuts and errors of the disk in the round on 75546726 (`proof_cuts`, `proof_index`,
+  `proof_beside`, `proof_broken`), 0 with half a commit and 0 with an erasure undone.
 - **A volume that does one sync of 2, 3, 5 or 9** (`proof_few_syncs`): the store is closed and the power goes, half of the time with a wrong
   bit in a head of the index too. What really happened is the judge, for the index can know more than a log that lost records.
   The limit that stays: **files that say `Synced` and lie.** How far it reaches, ten workloads on 1ba1cdf6, about 8,600 disks: on 17 the
