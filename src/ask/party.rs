@@ -498,7 +498,23 @@ fn first_held(r: &crate::present::PRow) -> Option<i64> {
     r.voices.iter().filter_map(|v| v.first_held_us).min()
 }
 
+/// Over the rows kept for the store ([`super::rows::held`]): a row read once is not read
+/// again until it changes. Outside of it every row of the member was read, decoded and
+/// looked up anew at each question.
 async fn room_tips<D>(
+    dir: &D,
+    room: &str,
+    member: &Key,
+    before: Option<i64>,
+) -> Result<RoomTips, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    super::rows::held(dir, Box::pin(room_tips_read(dir, room, member, before))).await
+}
+
+/// [`room_tips`], read now.
+async fn room_tips_read<D>(
     dir: &D,
     room: &str,
     member: &Key,
