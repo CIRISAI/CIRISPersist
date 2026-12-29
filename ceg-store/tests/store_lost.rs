@@ -82,6 +82,8 @@ fn all_losses(s: &Sim, files: &SimFiles, opening: &Opening) {
     assert!(before == files.disk(), "it writes");
     assert!(!found.no_index && s.index_news().is_empty());
     assert_eq!((found.facts_lost, found.statements_lost), (opening.facts_lost, opening.statements_lost));
+    assert_eq!((found.counts.facts > 0, found.counts.statements > 0), (found.facts_lost, found.statements_lost));
+    assert_eq!(found.counts, opening.counts);
     for d in &opening.damage {
         let mended = matches!(d.kind, Harm::Note | Harm::BegunAnew);
         // with an index the open has not read what stands next to it
@@ -839,4 +841,66 @@ fn what_was_put_again_or_erased_is_no_loss() {
     s.erase(&id(n + 1)).unwrap();
     assert_eq!(lost(&s), before[2..]);
     assert!(!s.losses().unwrap().damage.is_empty(), "the place is still damaged");
+}
+
+/// The same loss is one, however often it is found and whatever becomes of the index. The next one counts more.
+#[test]
+fn a_second_loss_is_told_apart_from_the_first() {
+    let gone = |files: &SimFiles, name: &str| ceg_store::files::Files::delete(files, name).unwrap();
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    // so that there are statements to lose, too
+    let (s, _) = open(&files).unwrap();
+    (0..40).for_each(|n| _ = s.put(&[numbered(n + 10)]).unwrap());
+    s.close().unwrap();
+    let counts = |rule| open_as(&files, rule, settings()).unwrap().1.counts;
+    assert_eq!(counts(1), Default::default());
+    // as often as it likes: the index goes, there is a new rule, nothing happens
+    let stays = || {
+        let now = counts(1);
+        for rule in [1, 2, 2, 1] {
+            assert_eq!(counts(rule), now);
+            gone(&files, "index");
+            assert_eq!(counts(rule), now);
+        }
+        now
+    };
+    let own = segments(&files);
+    let mut seen = stays();
+    let statements: Vec<String> = files.disk().0.keys().filter(|n| n.starts_with("log-0")).cloned().collect();
+    for n in [1, 2] {
+        gone(&files, "index");
+        gone(&files, &own[n]);
+        let now = stays();
+        assert!(now.facts > seen.facts && now.statements == seen.statements, "{seen:?} {now:?}");
+        gone(&files, &statements[n]);
+        gone(&files, "index");
+        seen = stays();
+        assert!(seen.statements > now.statements && seen.facts == now.facts, "{now:?} {seen:?}");
+    }
+}
+
+/// What a tidying gave up only the index names. It is lost when that goes, each time once.
+#[test]
+fn names_that_go_with_the_index_count() {
+    let (disk, ..) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk, false);
+    let mut seen = 0;
+    for _ in 0..2 {
+        let first = segments(&files)[0].clone();
+        ceg_store::files::Files::delete(&files, &first).unwrap();
+        let (s, opening) = open(&files).unwrap();
+        assert_eq!(opening.counts.facts, seen, "the index has the names");
+        while segments(&files)[0] == first || s.losses().unwrap().damage.iter().any(|d| d.file == first) {
+            s.tidy_facts(true).unwrap();
+        }
+        s.close().unwrap();
+        assert_eq!(open(&files).unwrap().1.counts.facts, seen);
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        let now = open(&files).unwrap().1.counts.facts;
+        assert!(now > seen, "{now} after {seen}");
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        assert_eq!(open(&files).unwrap().1.counts.facts, now);
+        seen = now;
+    }
 }

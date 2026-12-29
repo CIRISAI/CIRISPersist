@@ -30,6 +30,8 @@ pub struct Losses {
     pub statements_lost: bool,
     /// The same of the facts: [`super::Opening::facts_lost`].
     pub facts_lost: bool,
+    /// How many losses that makes: [`super::Opening::counts`].
+    pub counts: lost::Counts,
 }
 
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
@@ -91,8 +93,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 }
             }
         }
-        found.statements_lost = lost::is_said(&*self.files, lost::STATEMENTS)?;
-        found.facts_lost = lost::is_said(&*self.files, lost::LOST)?;
+        found.counts = lost::counts(&*self.files)?;
+        (found.statements_lost, found.facts_lost) = (found.counts.statements > 0, found.counts.facts > 0);
         found.damage = damage;
         Ok(found)
     }
