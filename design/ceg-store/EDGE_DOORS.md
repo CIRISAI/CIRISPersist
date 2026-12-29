@@ -66,7 +66,7 @@ It refuses what is sure for **any** bytes of that id and length, and it says whe
 | `Refused(NotNamed)` | The file does not name this id. Drop it from this row's pull. |
 | `Refused(OtherLength)` | This id has another length, by the manifest or by the blob that is here. Whoever declared this one is wrong. |
 | `Err(Store(InlineSizeExceeded))` | Longer than this store keeps (`inline_bytes_cap`). Do not try again. |
-| any other `Err` | A read failed here, or a blob that is here was refused by `put_file_bytes` (a takedown, `row_withdrawn`). It says nothing about the sender. |
+| any other `Err` | A read failed here, or the file is refused: a takedown (`purge_tombstoned`), or `row_withdrawn` for a file kept as one blob. It says nothing about the sender. |
 
 - **Without a manifest nothing is gathered.** Until it is held, nothing says that the id is the file's, so
   anybody could fill this node's memory. And gathering would save a pull only if the manifest came while the
@@ -77,7 +77,12 @@ It refuses what is sure for **any** bytes of that id and length, and it says whe
   one limit they have is the cap on one blob. A host reads the pressure itself.
 - For `Here` with a file kept as one blob, `put_file_bytes` is asked with the bytes that are held. So this row
   is recorded as one the bytes came under, as if they had been sent.
-- A chunk that is held for another file, or at one of its two positions, is not `Here`. It is received.
+- A chunk that is held for another file, or at one of its two positions, is not `Here`. It is received. That is so
+  too when the same public file is posted twice: the two files share one manifest, and each has its own stream and
+  its own places.
+- **A file that is taken down** (CC 4.5.3) is an `Err` with the token `purge_tombstoned`, as `put_file_chunk` and
+  `put_file_bytes` say it, and never `Here` or `NoManifest`: not while its bytes are still held, and not after the
+  takedown took its manifest. Stop asking for it. For a blob that is not here, `finish` says it.
 - For a file kept as one blob it does not compare `declared` with the row's `size`, because `put_file_bytes`
   goes by the digest alone. Edge may leave a blob alone whose declared length is not the row's `size`.
 - For such a file it does not say that the row is withdrawn when the bytes are not here: the author's own node
@@ -115,8 +120,8 @@ and proven four times.
   not read through yet. Each change makes a new state, and several open stores share these places.
 - Pushed out means slower, never wrong: the rows are read again. A state is asked for by the store's own token,
   which moves in the same write as any change of a statement.
-- Nothing kept from before a takedown is trusted after it. `begin_blob` does not decide about a takedown; `finish`
-  asks again without the kept rows, and asks for the takedown in the store's own write.
+- Nothing kept from before a takedown is trusted after it. `finish` asks again without the kept rows, and a mark on
+  the chunk is looked for in the store's own write.
 
 | answer | meaning |
 |---|---|
@@ -173,6 +178,9 @@ door does not ask.
 `blob_len` is the length of the whole blob, in every answer. So the first read says what to declare to the peer.
 
 - `None` in the middle of a blob: it was cut since the last read. Stop sending.
+- **It does not know of a takedown.** While the bytes are held it gives them, as `blob` does, also for a file that is
+  taken down and whose bytes `file_chunk` and `file_bytes` no longer give. The gate knows it, and answers
+  `taken_down`: ask it before the first part.
 - The bytes are not hashed on the way out, as `blob` does not hash them.
 - On SQLite each call writes a counter. Edge may read larger parts and cut them into records itself.
 
@@ -188,12 +196,6 @@ A chunked file is cut by `cut_withdrawn_file_chunks`, not by `cut_withdrawn_file
 `cut_withdrawn_file_blob` gives the answer of today's call of `ask::blobs::cut_if_withdrawn`: it knows the keys of
 this device only where the caller runs in their scope (`ask::own_copy::with_device_keys`), and outside it the
 author's withdrawal waits and nothing is cut. `cut_withdrawn_file_chunks` sets that scope itself.
-
-## A fault of today's store that Edge can meet
-
-Two public files with the very same bytes, cut into chunks alike, have the same manifest. The store keeps a
-manifest for the first stream only: for the second file `put_file_manifest` answers `Stored`, `file_manifest`
-finds nothing, and `begin_blob` says `NoManifest` each time. It was so before these doors.
 
 ## What changes inside in step 3
 
