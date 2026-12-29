@@ -73,7 +73,8 @@
 //! **An error of the index does not stop the store**, nor does a panic of its engine: the index is only a cache, and the call
 //! that met it makes it again from the log and is then answered (`again.rs`). Everybody else waits meanwhile, as long as
 //! reading the whole log takes: 0.2 s for 20,000 statements of 600 bytes, 2.2 s for 200,000, 13 s for 1,000,000
-//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it. If it fails twice in a row, what
+//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it, from before it begins.
+//! A making flushes the index: `flush_every` counts from there. If it fails twice in a row, what
 //! needs the index gives `Error::IndexBroken` until the host says [`Store::index_try_again`], and the rest goes on.
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.

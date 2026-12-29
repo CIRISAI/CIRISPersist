@@ -60,9 +60,9 @@ pub enum Broke {
 pub struct IndexNews {
     /// Why.
     pub why: Broke,
-    /// It was made again. False: that failed.
-    pub made_again: bool,
-    /// The number that the next statement was to get then. The store has no clock.
+    /// `None`: it is being made again just now, and whoever needs it waits. Else whether that went well.
+    pub made_again: Option<bool>,
+    /// The number that the next statement was to get then: at most so many rows are read again. The store has no clock.
     pub before: Number,
     /// The log of facts has lost records, and the names of those went with this index: see [`super::Opening::facts_lost`],
     /// which every later open says.
@@ -193,26 +193,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     return Err(Error::IndexBroken);
                 }
                 state.times += 1;
+                // told before it begins, for it can take long
+                let why = state.why.clone().unwrap_or(Broke::Stopped);
+                state.news.push(IndexNews { why, made_again: None, before: w.log.next_number(), facts_lost: false });
             }
-            // what it alone could name is gone with it
-            let mut news = lost::news(&w.log, &self.rule, None, true)?;
-            lost_names(&*self.files, &*index, None, &mut news)?;
-            write_down(&*self.files, &news)?;
-            lost::mend(&w.log, &self.rule, &news)?;
-            let made = caught(|| {
-                #[cfg(feature = "check")]
-                index.leave_file(false);
-                index.reset(self.rule.version())?;
-                // The files of pieces that are being written are among the loose ones: none is removed.
-                follow(&w.log, &mut *index, &self.rule, Default::default())?;
-                index.flush()
-            });
+            let mut facts_lost = false;
+            let made = self.make_once(w, &mut index, &mut facts_lost);
             let mut state = self.broken();
-            let why_now = state.why.take().unwrap_or(Broke::Stopped);
-            let before = w.log.next_number();
-            state.news.push(IndexNews { why: why_now, made_again: made.is_ok(), before, facts_lost: news.lost });
-            match made {
+            if let Some(news) = state.news.last_mut() {
+                (news.made_again, news.facts_lost) = (Some(matches!(made, Ok(Ok(())))), facts_lost);
+            }
+            match made? {
                 Ok(()) => {
+                    state.why = None;
                     (w.since, w.flushed) = (0, w.log.covers());
                     self.broken.is.store(false, Ordering::Release);
                 }
@@ -222,6 +215,24 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         Ok(())
     }
 
+    /// The outer error is not the index's.
+    fn make_once(&self, w: &Writer<F>, index: &mut I, facts_lost: &mut bool) -> Result<Result<()>> {
+        // what it alone could name is gone with it
+        let mut news = lost::news(&w.log, &self.rule, None, true)?;
+        lost_names(&*self.files, &*index, None, &mut news)?;
+        *facts_lost = news.lost;
+        write_down(&*self.files, &news)?;
+        lost::mend(&w.log, &self.rule, &news)?;
+        Ok(caught(|| {
+            #[cfg(feature = "check")]
+            index.leave_file(false);
+            index.reset(self.rule.version())?;
+            // The files of pieces that are being written are among the loose ones: none is removed.
+            follow(&w.log, index, &self.rule, Default::default())?;
+            index.flush()
+        }))
+    }
+
     /// The index was flushed in the ordinary way: it works.
     pub(super) fn index_works(&self) {
         self.broken().times = 0;
@@ -229,6 +240,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// How often the index broke since this store was opened, why, and whether it was made again. The oldest first. It is kept
     /// in memory only.
+    ///
+    /// This never waits for a making. So while a call takes long another thread learns here that the index is being made
+    /// again (the last one has `made_again: None`), and of how many rows at most. What an **open** makes again is told of only in
+    /// [`super::Opening`], when it is done: until then there is no store to ask.
     pub fn index_news(&self) -> Vec<IndexNews> {
         self.broken().news.clone()
     }
