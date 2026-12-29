@@ -584,7 +584,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_signed_destination", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the byte writes' executor.
     ("store_planned_blob", ConnClass::Write),
-    ("store_planned_announcement", ConnClass::Write),
     ("store_planned_dag", ConnClass::Write),
     ("store_planned_dag_over_held", ConnClass::Write),
     ("sqlite_insert_dag_links", ConnClass::HelperWrite),
@@ -637,7 +636,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("blackhole_remove", ConnClass::Write),
     ("blackhole_upsert", ConnClass::Write),
     ("blob_cohort_scope", ConnClass::Read),
-    ("blob_crypto_tier", ConnClass::Read),
     // #846 (§5) — the row's author / cohort / community, columns only.
     ("blob_provenance", ConnClass::Read),
     ("cancel_outbound", ConnClass::Write),
@@ -659,7 +657,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("enqueue_outbound", ConnClass::Write),
     ("evict_fountain_content_hard_delete", ConnClass::Write),
     ("evict_fountain_content_to_tier", ConnClass::Write),
-    ("evict_scope_blobs", ConnClass::Write),
     ("execute_attestation_query", ConnClass::Read),
     ("factor_rollup_present", ConnClass::Read),
     ("fetch_trace_events_page", ConnClass::Read),
@@ -750,7 +747,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_local_tier_attestations", ConnClass::Read),
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
-    ("list_scope_blob_symbols", ConnClass::Write),
     (
         "list_signed_community_membership_revocations_since",
         ConnClass::Read,
@@ -817,13 +813,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // #957 — one item's append, a free fn over the writer's savepoint.
     ("sqlite_append_chunk_item", ConnClass::HelperWrite),
     ("repair_minter_sentinel", ConnClass::Write),
-    // v51.3.0 (#947) — the sealed-DAG promotion: one write transaction.
-    ("promote_adopted_manifest_to_dag", ConnClass::Write),
-    // v52.0.0 (CIRISPersist#954) — the nested manifest's relation and the
-    // abandoned stream.
-    ("manifest_children", ConnClass::Read),
-    ("record_manifest_child", ConnClass::Write),
-    ("abandon_stream_floor", ConnClass::Write),
     ("blob_first_seen_ms", ConnClass::Read),
     ("blob_head", ConnClass::Read),
     ("stream_chunks", ConnClass::Read),
@@ -834,21 +823,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // transaction, and the test seam that edits the rows (a write door).
     ("dag_manifests_of_chunk", ConnClass::Read),
     ("dag_streams_naming", ConnClass::Read),
-    ("dag_chunks_of_manifest", ConnClass::Read),
-    ("sqlite_link_dag_chunks", ConnClass::HelperWrite),
     ("test_dag_link", ConnClass::Write),
-    // v54.0.0 (#994) — the V176 backfill: the candidate list, the exact
-    // check-and-link in one transaction, and the stream-row test seam.
-    ("list_unlinked_chunk_dags", ConnClass::Read),
     // v62.0.0 (HEAD-6/HEAD-7) — the re-ack sweep's claim window.
     ("held_blob_claim_window", ConnClass::Read),
-    ("link_dag_chunks_if_exact", ConnClass::Write),
     ("test_drop_stream_chunk_row", ConnClass::Write),
-    // v54.0.0 (#994, Codex on PR #1050) — the V185 resume cursor.
-    ("dag_link_backfill_cursor", ConnClass::Read),
-    ("set_dag_link_backfill_cursor", ConnClass::Write),
-    // v54.0.0 (#995 row 4, V184) — the rooms of a shared plaintext blob.
-    ("blob_associations", ConnClass::Read),
     // v54.0.0 (#996) — the outbound queue's status-grouped COUNT.
     ("outbound_counts", ConnClass::Read),
     // v54.1.0 (CIRISPersist#1046) — the steward purge plane (V187): the

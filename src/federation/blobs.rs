@@ -1084,7 +1084,7 @@ pub fn manifest_child_record_outcome(
     }
 }
 
-/// v52.0.0 (#954) — what [`BlobStorage::abandon_stream_floor`] did.
+/// v52.0.0 (#954) — what `BlobStorage::abandon_stream_floor` did.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AbandonFloorReport {
     /// The stream was already abandoned; nothing was done.
@@ -1559,47 +1559,6 @@ pub trait BlobStorage: Send + Sync {
     /// [`DEFAULT_INLINE_BYTES_CAP`].
     fn inline_bytes_cap(&self) -> usize;
 
-    /// v62.0.0 (E8-fix2; the I27 / I28 regression of d5b39133) — **the
-    /// sealed-floor announce of a row a cascade already stored**: §11.5 / I28,
-    /// it never stores; I27, a community-DEK announce takes the community's
-    /// serialization boundary. One transaction re-asks that the row is held
-    /// (and, for `CommunityDek`, bound), under the bound community's lock,
-    /// and names `author_key_id` on a row the cascade could not attribute.
-    /// The holding claim is the caller's edition-2 `custody` statement,
-    /// emitted after this returns
-    /// ([`put_blob_signing_at`](Self::put_blob_signing_at)).
-    ///
-    /// # Errors
-    /// [`BlobError::NotHeld`] when the row is not held (or a community-DEK row
-    /// is not bound); storage faults.
-    fn announce_held_blob(
-        &self,
-        sha256: &[u8; 32],
-        author_key_id: &str,
-        floor: StorageFloor,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v51.3.0 (CIRISPersist#947) — **promote an ADOPTED sealed manifest row
-    /// to a `chunk_dag`.** [`adopt_sealed_blob_at`](Self::adopt_sealed_blob_at)
-    /// stores every received envelope as `inline` (it never opens one, I45),
-    /// so a sealed manifest adopted on a second device read back as the
-    /// manifest JSON. This is the storage half of the fix. In ONE transaction:
-    /// refuse unless the row is held `inline` at a sealed tier and
-    /// `stream_id` has exactly `expected_chunk_count` chunk rows; then flip
-    /// `storage_kind` to `chunk_dag` and stamp the stream's chunks sealed —
-    /// the shape `seal_stream_with_scope`
-    /// writes at the origin (`size_bytes` stays the envelope's length, as
-    /// there). `Ok(false)` when the row is already a `chunk_dag` (idempotent).
-    /// The opened manifest's chunk list is checked by the orchestration
-    /// (`chunk_dag_cascade::orchestrate::promote_adopted_manifest_to_dag`),
-    /// its only caller; this floor sees no plaintext.
-    fn promote_adopted_manifest_to_dag(
-        &self,
-        sha256: &[u8; 32],
-        stream_id: &str,
-        expected_chunk_count: u64,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
     /// #846 (§5, I49) — the row's PROVENANCE, for the proxy classification:
     /// its `author_key_id` (NULL = unknown), the cohort it was stored under,
     /// and the community its epoch binding names, or `None` if absent.
@@ -1609,17 +1568,6 @@ pub trait BlobStorage: Send + Sync {
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<BlobProvenanceRow>, BlobError>> + Send;
 
-    /// v54.0.0 (CIRISPersist#995 row 4, V184) — **every room a PLAINTEXT
-    /// blob was written into**: `(cohort_scope, group)` per write, sorted;
-    /// `group` is `None` for a write that named none (the commons). Shared
-    /// plaintext is one row whose provenance columns name its FIRST writer;
-    /// this is the set custody and durability resolve against. Empty for a
-    /// sealed row (its room is its DEK binding) and for an absent one.
-    fn blob_associations(
-        &self,
-        sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(String, Option<String>)>, BlobError>> + Send;
-
     /// v43.0.0 (§11.1) — the `cohort_scope` recorded when the blob was
     /// stored (provenance: the cohort the write NAMED), or `None` if the blob
     /// is absent.
@@ -1627,17 +1575,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<String>, BlobError>> + Send;
-
-    /// v43.0.0 (§11.1) — **the row is the authority on its tier.** The
-    /// `crypto_tier` the write door RESOLVED (directory included) and
-    /// recorded, or `None` if the blob is absent. Reads dispatch on this —
-    /// never on the bytes, never on a re-derivation from the scope (I2, I15).
-    fn blob_crypto_tier(
-        &self,
-        sha256: &[u8; 32],
-    ) -> impl Future<
-        Output = Result<Option<crate::federation::types::cohort_scope::CryptoTier>, BlobError>,
-    > + Send;
 
     /// v43.0.0 (§11.5, I19) — delete a blob row **and its epoch binding** in
     /// one transaction. `Ok(false)` if no blob row existed. The floor every
@@ -1652,46 +1589,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// v52.0.0 (CIRISPersist#954) — the children a v3 root names on this
-    /// node, as `(index, child_sha)` in index order, from
-    /// `federation_manifest_children`. Empty for any other row. Read without
-    /// opening anything (I45): what eviction and serving walk. v55.0.0
-    /// (CIRISPersist#1058): the relation rows outlive an evicted root (the
-    /// purge plane walks child -> root), so this answers only a HELD root's
-    /// HELD children.
-    fn manifest_children(
-        &self,
-        root_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(u64, [u8; 32])>, BlobError>> + Send;
-
-    /// v52.0.0 (#954) — record that the held inline row `child_sha256` is
-    /// child `index` of the held root `root_sha256` (the adopt side of a v3
-    /// pull; the seal floor writes its own relation). Refuses by name if
-    /// either row is not held, or if `(root, index)` already names another
-    /// child. Idempotent for the same child.
-    fn record_manifest_child(
-        &self,
-        root_sha256: &[u8; 32],
-        index: u64,
-        child_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v52.0.0 (#954) — **the abandon floor.** In one transaction: refuse a
-    /// stream `owner_key_id` does not own ([`BlobError::InvalidArgument`],
-    /// `stream_not_owned`) or one already sealed (`stream_sealed`); answer an
-    /// already-abandoned stream with `already: true` and nothing done;
-    /// otherwise stamp `federation_streams.abandoned_at`, delete the stream's
-    /// index rows, and evict each chunk row at a SEALED tier (with its grants
-    /// and epoch binding — per-chunk content, never shared). A plaintext
-    /// chunk's bytes stay (content-addressed, possibly shared); only its
-    /// index row goes. After this, the chunk floor and the seal refuse the
-    /// stream (`stream_abandoned`).
-    fn abandon_stream_floor(
-        &self,
-        stream_id: &str,
-        owner_key_id: &str,
-    ) -> impl Future<Output = Result<AbandonFloorReport, BlobError>> + Send;
 
     /// #832 (§12.5, I37) — **the live-stream handle.** Every index row for
     /// `stream_id` in `seq` order, each joined to its chunk row's recorded
@@ -1724,28 +1621,6 @@ pub trait BlobStorage: Send + Sync {
         chunk_sha: &[u8; 32],
     ) -> impl Future<Output = Result<Vec<(String, StreamChunkRef)>, BlobError>> + Send;
 
-    /// v53.1.0 (CIRISPersist#979) — **the chunks of a sealed manifest**, from
-    /// the V176 relation persist wrote at the seal or the promote:
-    /// `(seq, chunk_sha)` in seq order, terminators included. Empty for a
-    /// manifest with no relation (a whole blob, or a DAG from before V176
-    /// that no viewer has promoted again). The rows outlive an eviction of the
-    /// bytes, as the at-rest grants do.
-    fn dag_chunks_of_manifest(
-        &self,
-        manifest_sha: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(u64, [u8; 32])>, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994) — up to `limit` `chunk_dag` manifests with
-    /// NO V176 relation, in sha order after `after`: the DAGs sealed or
-    /// promoted before v53.1.0 that the backfill sweep
-    /// ([`backfill_dag_chunk_links`](crate::federation::chunk_dag_cascade::orchestrate::backfill_dag_chunk_links))
-    /// works through.
-    fn list_unlinked_chunk_dags(
-        &self,
-        after: Option<[u8; 32]>,
-        limit: u32,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
-
     /// v62.0.0 (HEAD-6, bounded by HEAD-7; Constitution, head cases (3)) —
     /// **one window of the claim backlog**: the next `limit` blobs this node
     /// stores (`federation_blobs`, sha order after `after`), each with
@@ -1764,33 +1639,6 @@ pub trait BlobStorage: Send + Sync {
         limit: u32,
         holder: &str,
     ) -> impl Future<Output = Result<Vec<([u8; 32], bool)>, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994) — write the V176 relation of `manifest_sha`
-    /// IFF the stream `stream_id` holds EXACTLY `chunks` (the manifest's own
-    /// `(seq, sha)` list): the same rows, at the same seqs, with the same shas,
-    /// and nothing else. Checked and written in one transaction. `Ok(false)`,
-    /// nothing written, when the stream no longer matches. Idempotent.
-    fn link_dag_chunks_if_exact(
-        &self,
-        manifest_sha: &[u8; 32],
-        stream_id: &str,
-        chunks: &[(u64, [u8; 32])],
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994, Codex on PR #1050) — the sha the last
-    /// capped backfill pass stopped after (V185), or `None` to start from
-    /// the lowest sha. The pass resumes here and wraps around, so a capped
-    /// prefix of unlinkable manifests cannot hold the rest back.
-    fn dag_link_backfill_cursor(
-        &self,
-    ) -> impl Future<Output = Result<Option<[u8; 32]>, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994, Codex on PR #1050) — record where the next
-    /// backfill pass resumes (`None`: from the lowest sha).
-    fn set_dag_link_backfill_cursor(
-        &self,
-        after: Option<[u8; 32]>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
 
     // ── v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168) ─────────
 
@@ -1892,84 +1740,6 @@ pub trait BlobStorage: Send + Sync {
     /// Existence check. Cheaper than [`get_blob`](BlobStorage::get_blob)
     /// — does not pull the body column.
     fn has_blob(&self, sha256: &[u8; 32]) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// v3.6.0 (CIRISPersist#134) / v43.0.0 (§11.2 (5), I21) — **the
-    /// perceptual-hash screen, ONE shared function.** Inline-only (architect
-    /// §6.5); External bodies have nothing to hash. The default backend impl
-    /// of [`perceptual_hash_matcher`](Self::perceptual_hash_matcher) returns
-    /// `None`, so this is a no-op unless operator config installed a matcher.
-    ///
-    /// Called by the commons floor on plaintext bytes, and by
-    /// [`orchestrate::put_blob_scoped`](crate::federation::at_rest_cascade::orchestrate::put_blob_scoped)
-    /// on the PLAINTEXT before an encrypted tier seals it — so every write
-    /// is screened exactly once, and never on ciphertext.
-    fn screen_inline_body<'s>(
-        &'s self,
-        sha256: &'s [u8; 32],
-        body: &'s [u8],
-    ) -> impl Future<Output = Result<(), BlobError>> + Send + 's
-    where
-        Self: Sync,
-    {
-        async move {
-            // v3.6.0 (CIRISPersist#134) — perceptual-hash hook runs
-            // BEFORE the sign / commit. Inline-only (architect §6.5);
-            // External bodies have nothing to hash here. Default
-            // backend impl returns None so the hook is a no-op unless
-            // operator-config has installed a matcher.
-            if let Some(matcher) = self.perceptual_hash_matcher() {
-                let inline_bytes = body;
-                match matcher.check(sha256, inline_bytes).await {
-                    Ok(crate::federation::HashMatchResult::Match {
-                        database,
-                        score,
-                        threshold,
-                    }) => match matcher.on_match_policy() {
-                        crate::federation::OnMatchPolicy::Refuse
-                        | crate::federation::OnMatchPolicy::ReportThenRefuse => {
-                            return Err(BlobError::HashMatchedKnownBad {
-                                database,
-                                score,
-                                threshold,
-                            });
-                        }
-                        crate::federation::OnMatchPolicy::AlertOnly => {
-                            tracing::warn!(
-                                database = ?database,
-                                score,
-                                threshold,
-                                sha256_prefix = &hex::encode(sha256)[..16],
-                                "ciris-persist v3.6.0 perceptual_hash matcher hit (alert-only)"
-                            );
-                        }
-                    },
-                    Ok(crate::federation::HashMatchResult::NoMatch) => {}
-                    Err(crate::federation::HashMatchError::Unreachable(detail)) => {
-                        match matcher.matcher_unreachable_policy() {
-                            crate::federation::MatcherUnreachablePolicy::FailClosed => {
-                                return Err(BlobError::Backend(format!(
-                                    "perceptual_hash matcher unreachable (fail-closed): {detail}"
-                                )));
-                            }
-                            crate::federation::MatcherUnreachablePolicy::FailOpen => {
-                                tracing::warn!(
-                                    detail = %detail,
-                                    sha256_prefix = &hex::encode(sha256)[..16],
-                                    "ciris-persist v3.6.0 perceptual_hash matcher unreachable (fail-open)"
-                                );
-                            }
-                        }
-                    }
-                    Err(crate::federation::HashMatchError::InputMalformed(detail)) => {
-                        return Err(BlobError::InvalidArgument(format!(
-                            "perceptual_hash matcher rejected body: {detail}"
-                        )));
-                    }
-                }
-            }
-            Ok(())
-        }
-    }
 
     /// v3.6.0 (CIRISPersist#134) — perceptual-hash matcher hook.
     /// Default `None` (no hook installed). Backends override with an
@@ -2316,31 +2086,6 @@ pub trait BlobStorage: Send + Sync {
         record_id: [u8; 32],
         symbol_index: u16,
     ) -> impl Future<Output = Result<Option<ScopeBlobSymbol>, BlobError>> + Send;
-
-    /// v9.1.0 (FSD §2.4) — list every stored symbol for `record_id`,
-    /// ordered by `symbol_index` ASC. Empty vec if the record has no
-    /// symbols. Bumps `last_accessed_at` on the returned rows (RaptorQ
-    /// reassembly reads the whole record at once, so the read keeps all of
-    /// the record's symbols fresh together).
-    fn list_scope_blob_symbols(
-        &self,
-        record_id: [u8; 32],
-    ) -> impl Future<Output = Result<Vec<ScopeBlobSymbol>, BlobError>> + Send;
-
-    /// v9.1.0 (CC 1.2, FSD §2.4) — capacity-bound LRU eviction for the
-    /// scope-blob store: while the row count exceeds `max_symbols`, delete
-    /// the coldest (oldest `last_accessed_at`) symbols first, returning the
-    /// number of symbols deleted.
-    ///
-    /// Mirrors the `federation_blobs` eviction discipline (the
-    /// `(last_accessed_at ASC)` index walk) but with NO trust-weighting and
-    /// NO decay scoring — pure LRU + capacity, per #243 §1. The disk-pressure
-    /// / capacity sweeper drives this the same way it drives the
-    /// federation_blobs sweep (see module docs).
-    fn evict_scope_blobs(
-        &self,
-        max_symbols: u64,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
 }
 
 /// v3.5.0 (CIRISPersist#125) — outcome of
