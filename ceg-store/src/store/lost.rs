@@ -14,10 +14,9 @@ use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Log},
-    types::{At, Position, Rule, Space},
+    types::{At, Position, Rule},
     Error, Result,
 };
-use std::collections::HashSet;
 
 /// That one of them is there says it, whatever is in it: a wrong bit takes nothing away.
 pub(super) const LOST: &str = "facts-lost";
@@ -66,9 +65,9 @@ pub(super) struct News {
     damaged: bool,
     from: Position,
     /// Where the log still has a fact whose key can be read.
-    read: HashSet<(u32, u32)>,
+    read: Vec<(u32, u32)>,
     /// What was deleted after the place that the index covers.
-    deleted: HashSet<(Space, Vec<u8>)>,
+    deleted: Vec<Fact>,
 }
 
 /// It only looks: what cannot be read is written over by the walk that comes after this, and by then the store has
@@ -84,21 +83,21 @@ pub(super) fn news<F: Files>(log: &Log<F>, rule: &dyn Rule, covered: Option<Posi
     let damage = log.look_through((log.covers().0, from), rule, &mut |commit| {
         for fact in commit.facts {
             match fact {
-                Fact::Put(_, _, at) => _ = news.read.insert((at.segment, at.offset)),
-                Fact::Deleted(space, key) if covered.is_some_and(|c| commit.covers_facts > c) => {
-                    news.deleted.insert((space, key));
-                }
+                Fact::Put(_, _, at) => news.read.push((at.segment, at.offset)),
+                deleted if covered.is_some_and(|c| commit.covers_facts > c) => news.deleted.push(deleted),
                 Fact::Deleted(..) => {}
             }
         }
         Ok(())
     })?;
+    // the log was read from its beginning to its end
+    debug_assert!(news.read.is_sorted());
     // the log ends before what the index has seen: what came after that is gone too, and it has not seen that
     news.lost = covered.is_some_and(|c| log.covers().1 < c);
     for d in damage.iter().filter(|d| is_of_facts(d)) {
         let segment = d.file.strip_prefix("own-").and_then(|n| n.parse::<u32>().ok());
         let at = u32::try_from(d.at).unwrap_or(u32::MAX);
-        if segment.is_some_and(|n| news.read.contains(&(n, at))) {
+        if segment.is_some_and(|n| news.read.binary_search(&(n, at)).is_ok()) {
             continue;
         }
         news.any = true;
@@ -132,8 +131,9 @@ pub(super) fn mend<F: Files>(log: &Log<F>, rule: &dyn Rule, news: &News) -> Resu
 pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
-        let is_there = news.read.contains(&(at.segment, at.offset));
-        if !is_there && !news.deleted.contains(&(space, key.to_vec())) {
+        let is_there = news.read.binary_search(&(at.segment, at.offset)).is_ok();
+        let deleted = |d: &Fact| matches!(d, Fact::Deleted(s, k) if *s == space && k[..] == *key);
+        if !is_there && !news.deleted.iter().any(deleted) {
             // its place says nothing any more: something else may come to lie there
             names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }
