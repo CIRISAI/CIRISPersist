@@ -2989,6 +2989,28 @@ answers built in, so today's Persist compiles against 0.16.2 without answering t
 Kernel's words every community then reads as locked. The 12 errors of the trial build do not show
 it. It is for whoever brings Persist to Kernel 0.16; the page lists every ask of that kind.
 
+**The power cut in the last door groups, and in the open that finds a loss** (part "keys and fold",
+c55b9e81, run): 13 more doors, each cut on a store where all is well and on one that lost facts of
+its own, 1,908 disks, both stores coming to the same ends. And the open that finds the loss, cut
+behind each operation: 16,272 disks; no cut makes the store say later that nothing is lost. 37 of
+the 80 doors are cut now. **What stays half done for good, in code that every store shares** (run
+on the new store; on SQLite read, being run): a device is added and the power goes between the wrap
+of a note's key and the signed row of the grant: nothing signs that row any more, so the device gets
+the note from this node and other nodes do not hear of the grant. A device that was asked to leave
+holds its grants back in memory until its person answers; any start before the answer loses them.
+One mend would serve both, a sweep that signs a row for each wrap this node made and no row names;
+it is written as a proposal and not built, since it is not step 2's. Harmless: a half login stays
+beside the new one; a line in the file cache's list whose bytes are gone.
+
+**The first answer of the part "kernel"** (c69968f on `ceg-store/s3-kernel`; the calls from the
+compiler's data, the rows read from the source). What Persist reads today when nothing is kept
+ready: every ask about a room first reads every roster row of every room to find the founding row,
+then every delegation, membership and objection row of every room to find those that name the room
+only in their payload; nearly all of moderation, MLS, a room's file heads, consent to send, routes
+and two scorings read a summary of every held row; and what a member who left still has in a room
+is found by all that member wrote in each content family, in every room. This is what step 3,
+"rooms kept ready", takes away.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
