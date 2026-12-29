@@ -7,8 +7,9 @@ It writes all mistakes of a set into the source, each behind the variable PLANT,
 each. It ends with the names of those that NO test found, and with a failure if there is one, or if the tests fail with no mistake planted. The
 source is put back at the end. CARGO_TARGET_DIR must name a folder of its own. SQLite.
 
-A mistake is written into the text of the source. Where that text is gone, the script says so and stops: then the mistake has to be written anew
-and seen to fail again. It is not left out in silence.
+A mistake is written into the text of the source. Where that text is gone the mistake DOES NOT FIT: it is named, the others are tried all the
+same, and the script ends with a failure. Then the mistake has to be written anew and seen to fail again. The last line counts them:
+"16 planted, 16 found, 0 that did not fit, 0 not run".
 """
 import os, re, subprocess, sys
 
@@ -101,18 +102,20 @@ def main():
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("the checkout has changes in it")
     head = git("rev-parse", "HEAD").strip()
+    plants, unfit, tried, missed = which["plants"], [], [], []
+    clean = ["nothing ran"]
     try:
         for name, path, old, new in which["edits"]:
             path = os.path.join(folder, path)
             text = open(path).read()
             if old is None:
                 text = SPECIAL[name](text)
-                if text is None:
-                    sys.exit("the text of the mistake '%s' is not in %s any more: write it anew" % (name, path))
-            elif text.count(old) < 1:
-                sys.exit("the text of the mistake '%s' is not in %s any more: write it anew" % (name, path))
             else:
-                text = text.replace(old, new.replace("%s", on(name)), 1)
+                text = text.replace(old, new.replace("%s", on(name)), 1) if old in text else None
+            if text is None:
+                print("%-14s DOES NOT FIT: its text is not in %s any more" % (name, path), flush=True)
+                unfit.append(name)
+                continue
             open(path, "w").write(text)
         cargo = ["cargo", "test", "--features", "sqlite test-anchor", "--no-fail-fast"]
         for t in which["tests"]:
@@ -137,16 +140,18 @@ def main():
         print("no mistake planted:", "%d tests, all pass" % ran if not clean else "FAILED, and counts for nothing below: " + ", ".join(clean), flush=True)
         if not ran:
             sys.exit("no test ran")
-        missed = []
-        for p in which["plants"]:
+        for p in [p for p in plants if p not in unfit]:
             red = [t for t in found_by(p)[0] if t not in clean]
             print("%-14s %s" % (p, ", ".join(red) if red else "NOT FOUND"), flush=True)
+            tried.append(p)
             if not red:
                 missed.append(p)
         print("not found:", ", ".join(missed) if missed else "none")
-        sys.exit(1 if missed or clean else 0)
     finally:
         git("checkout", "--", "src")
+        print("%d planted, %d found, %d that did not fit, %d not run"
+              % (len(plants), len(tried) - len(missed), len(unfit), len(plants) - len(tried) - len(unfit)), flush=True)
+    sys.exit(1 if missed or clean or len(tried) < len(plants) else 0)
 
 
 if __name__ == "__main__":
