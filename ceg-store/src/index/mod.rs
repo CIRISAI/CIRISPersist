@@ -210,6 +210,14 @@ pub trait Index: Send {
     /// made again from the log has no `Line::ByRow` for a statement that was erased.
     #[cfg(feature = "check")]
     fn lines(&self, table: Table, f: &mut dyn FnMut(Line) -> Walk) -> Result<()>;
+    /// While `leave` is true the index changes nothing in its file: not to make room in its cache, and not when it
+    /// finds the file damaged. It answers as ever, and stops at the damage as ever; the file is then emptied by whoever
+    /// opens it next and reads the damage. A `flush` meanwhile is `Error::Invalid`. Whoever sets it keeps every
+    /// change out. After an error, or a panic of the engine, leave it set: closing the index writes too.
+    #[cfg(feature = "check")]
+    fn leave_file(&self, leave: bool) {
+        let _ = leave;
+    }
     /// Table 8, space, key → place in the log: this device's own facts.
     fn fact(&self, space: Space, key: &[u8]) -> Result<Option<crate::types::At>>;
     /// Table 8 again: the keys of a space from `from` on, in order.
