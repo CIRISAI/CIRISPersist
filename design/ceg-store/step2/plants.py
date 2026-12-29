@@ -2,6 +2,7 @@
 """The planted mistakes of the shell: each has to make a test fail. Run on every commit that is named for a merge or a tag.
 
     plants.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those plants.
+    plants.py places                     builds nothing: does each plant still have its place? After every change of the code.
 
 It builds in a folder of its own, `target/plants`, and removes it: a library with a plant in it, left where others build, makes a sound suite
 red, and a sound one left there makes a plant read as NOT FOUND.
@@ -65,8 +66,8 @@ PLANTS = [
     ("a change of facts does not ask for a note", QUIET, [("noted.rs", "        let done = self.later.with(&self.store, changes);\n        self.quiet.wrote();", "        let done = self.later.with(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
     ("the note is counted and not done", QUIET, [("quiet.rs", "                let done = open.store.note_the_end();", "                let done = if IF { Ok(()) } else { open.store.note_the_end() };")]),
     ("what waits goes with nobody's change", LATER, [("noted.rs", "let done = self.later.with(&self.store, changes);", "let done = if IF { self.store.change(changes) } else { self.later.with(&self.store, changes) };")]),
-    ("what waits is not written at the end", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.flush()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.flush()?;")]),
-    ("what waits is not written when the store is left alone", LATER, [("noted.rs", "let written = self.later.write(&self.store);\n        self.store.note_the_end()?;", "let written = if IF { Ok(()) } else { self.later.write(&self.store) };\n        self.store.note_the_end()?;")]),
+    ("what waits is not written at the end", LATER, [("noted.rs", "let written = self.heard(self.later.write(&self.store));\n        self.heard(self.store.flush())?;", "let written = if IF { Ok(()) } else { self.heard(self.later.write(&self.store)) };\n        self.heard(self.store.flush())?;")]),
+    ("what waits is not written when the store is left alone", LATER, [("noted.rs", "let written = self.heard(self.later.write(&self.store));\n        self.heard(self.store.note_the_end())?;", "let written = if IF { Ok(()) } else { self.heard(self.later.write(&self.store)) };\n        self.heard(self.store.note_the_end())?;")]),
     ("nobody hears that something waits", LATER, [("noted.rs", "let done = self.later.add(&self.store, changes);\n        self.quiet.wrote();", "let done = self.later.add(&self.store, changes);\n        if !IF { self.quiet.wrote(); }")]),
     ("many go on waiting", LATER, [("later.rs", "if waiting.len() < MANY {", "if waiting.len() < MANY || IF {")]),
     ("an older word that waits comes after a newer one", LATER, [("later.rs", "    over(waiting, with);\n", "    if !IF { over(waiting, with); }\n")]),
@@ -76,6 +77,8 @@ PLANTS = [
     ("the lock is let go before a write", LATER, [("later.rs", "        match write_some(store, &mut waiting, changes) {", "        if IF {\n            let mut mine = std::mem::take(&mut *waiting);\n            drop(waiting);\n            return write_some(store, &mut mine, changes);\n        }\n        match write_some(store, &mut waiting, changes) {")]),
     ("deleting traces by age says that all are gone", "test(ceg::not_kept) or binary(ceg_shell)", [("rest.rs", "        limit_of(max_rows)?;\n        // Not 0", "        limit_of(max_rows)?;\n        if IF { return Ok(0); }\n        // Not 0")]),
     ("an archive that is not there is given", "test(ceg::not_kept) or binary(ceg_shell)", [("audit.rs", "        // not the empty archive that SQLite", "        if IF { return Ok(crate::retention::ArchiveHandle { archive_id: uuid::Uuid::nil(), from_ts, to_ts, rows_archived: 0, chain_anchor: [0; 32] }); }\n        // not the empty archive that SQLite")]),
+    ("that the store takes no writes is not told", "test(a_store_that_takes_no_writes)", [("lost.rs", "        met.stopped = Some(StoppedForWrites { since, why });", "        met.stopped = Some(StoppedForWrites { since, why }).filter(|_| !IF);")]),
+    ("why the store takes no writes is not told", "test(a_store_that_takes_no_writes)", [("noted.rs", "                self.absence.stopped(Some(e));", "                if !IF { self.absence.stopped(Some(e)); }")]),
     ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
     ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
 ]
@@ -85,6 +88,10 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     features, only = sys.argv[1], sys.argv[2:]
+    if features == "places":
+        gone = [n for n, _, edits in PLANTS if any(open(os.path.join(ROOT, SRC, f)).read().count(t) != 1 for f, t, _ in edits)]
+        print(f"{len(PLANTS)} plants, {len(gone)} without a place", *gone, sep="\n  ")
+        sys.exit(bool(gone))
     unknown = set(only) - {p[0] for p in PLANTS}
     if unknown:
         sys.exit(f"no such plant: {sorted(unknown)}")

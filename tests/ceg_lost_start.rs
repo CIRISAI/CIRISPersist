@@ -723,7 +723,8 @@ async fn lost_records_and_a_full_disk_stop_no_start() {
         assert!(refused.is_err(), "{case}: there is no room");
         files.set_free(None);
         let without_a_new_start = tests.put_fact("DEVICE", b"d", b"4").await;
-        println!("ROOM AGAIN, {case}: {without_a_new_start:?}");
+        // KNOWN until the store goes on after a full disk by itself (step 1): then this is taken
+        assert!(without_a_new_start.is_err(), "{case}");
         drop(engine);
         let engine = start_at(&address, 0x64).await;
         if case != "found now" {
@@ -733,4 +734,63 @@ async fn lost_records_and_a_full_disk_stop_no_start() {
         tests.put_fact("DEVICE", b"c", b"3").await.expect(case);
         on_sim::take_disk(&name);
     }
+}
+
+/// **A sync fails, and the store takes no writes any more until it is opened anew.** The host hears it, with the time and with what the store
+/// said; the news and the list of all that is lost have it as long as it is so; reads go on. After a new start it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_takes_no_writes_says_so() {
+    use ceg_store::sim::{Fault, SimFiles};
+    use ciris_persist::store::ceg::Signal;
+    let files = SimFiles::new().deletes_are_safe();
+    on_sim::put_disk("no-writes", &files);
+    let engine = start_at("ceg://no-writes", 0x64).await;
+    let tests = ceg_of(&engine).for_tests();
+    tests.put_fact("DEVICE", b"a", b"1").await.unwrap();
+    let news = engine.store_news().unwrap();
+    assert!(
+        news.stopped_for_writes.is_none() && news.is_well(),
+        "{news:?}"
+    );
+    let mut signals = engine.store_signals().unwrap();
+    assert!(signals.try_recv().is_err());
+
+    let before = chrono::Utc::now();
+    // whichever operation of the next write is its sync
+    for at in 0..8 {
+        files.fail_at(files.operations() + at, Fault::Sync);
+    }
+    let failed = tests.put_fact("DEVICE", b"b", b"2").await.unwrap_err();
+    files.heal();
+    assert_eq!(signals.try_recv(), Ok(Signal::StoppedForWrites));
+    let stopped = engine.store_news().unwrap().stopped_for_writes;
+    let stopped = stopped.expect("told");
+    assert!(before <= stopped.since && stopped.since <= chrono::Utc::now());
+    let failed = failed.to_string();
+    assert!(failed.contains(&stopped.why), "{failed}: {}", stopped.why);
+
+    // another write says something else, and what is told stays
+    let again = tests.put_fact("DEVICE", b"c", b"3").await.unwrap_err();
+    assert!(
+        again.to_string().contains("stopped by an earlier error"),
+        "{again}"
+    );
+    let news = engine.store_news().unwrap();
+    assert!(!news.is_well());
+    assert_eq!(news.stopped_for_writes.as_ref(), Some(&stopped));
+    let all = engine.everything_lost().await.unwrap().unwrap();
+    assert_eq!(all.stopped_for_writes, Some(stopped));
+    assert!(signals.try_recv().is_err(), "once");
+    let a = tests.fact("DEVICE", b"a").await.unwrap();
+    assert_eq!(a.as_deref(), Some(&b"1"[..]), "reads go on");
+    drop(engine);
+
+    let engine = start_at("ceg://no-writes", 0x64).await;
+    assert!(engine.store_news().unwrap().stopped_for_writes.is_none());
+    let tests = ceg_of(&engine).for_tests();
+    tests
+        .put_fact("DEVICE", b"c", b"3")
+        .await
+        .expect("a new start");
+    on_sim::take_disk("no-writes");
 }

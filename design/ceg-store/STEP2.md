@@ -233,6 +233,7 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 |---|---|
 | `LogLost { log }` | a whole log was lost and is begun anew |
 | `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
+| `StoppedForWrites` | the store takes no writes any more until the node is started anew; reads go on |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
 | `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
@@ -254,7 +255,8 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `statements_lost` | signed statements were lost, and nobody can name them. It stays, like `records_lost` |
 | `losses` | how many losses without a name the store has counted, of records and of statements. More than seen before: something more was lost since |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
-| `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
+| `stopped_for_writes` | an error of the disk left the store not knowing what the disk holds: since when, and what it said. Also in `Engine::everything_lost()` |
+| `index`, `index_broken_since`, `index_broke_at_open` | what the index met while the node ran; since when it is broken or being made; and why this open made it again |
 | `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |

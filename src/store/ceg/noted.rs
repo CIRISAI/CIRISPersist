@@ -50,6 +50,16 @@ impl Noted {
         &self.absence
     }
 
+    /// If a write failed and the store has stopped by it, that is told with the store's own word for it.
+    fn heard<T>(&self, done: Result<T>) -> Result<T> {
+        if let Err(e) = &done {
+            if self.store.is_stopped() && !matches!(e, Error::Stopped) {
+                self.absence.stopped(Some(e));
+            }
+        }
+        done
+    }
+
     /// Its flush when it is left alone.
     pub(super) fn quiet(&self) -> &Quiet {
         &self.quiet
@@ -63,7 +73,7 @@ impl Noted {
     pub(crate) fn later(&self, changes: &[Change]) -> Result<()> {
         let done = self.later.add(&self.store, changes);
         self.quiet.wrote();
-        done
+        self.heard(done)
     }
 
     /// The keys of this space that wait, and whether each is to be there. **Ask this first and [`Self::facts`] after it**: one that is
@@ -74,15 +84,15 @@ impl Noted {
 
     /// The store's own, behind what waits: how far its logs go is noted, and the index is left alone.
     pub(crate) fn note_the_end(&self) -> Result<()> {
-        let written = self.later.write(&self.store);
-        self.store.note_the_end()?;
+        let written = self.heard(self.later.write(&self.store));
+        self.heard(self.store.note_the_end())?;
         written
     }
 
     /// The store's own, behind what waits.
     pub(crate) fn flush(&self) -> Result<()> {
-        let written = self.later.write(&self.store);
-        self.store.flush()?;
+        let written = self.heard(self.later.write(&self.store));
+        self.heard(self.store.flush())?;
         written
     }
 
@@ -90,7 +100,7 @@ impl Noted {
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
         let done = self.later.with(&self.store, changes);
         self.quiet.wrote();
-        done?;
+        self.heard(done)?;
         self.absence.written(changes);
         Ok(())
     }
@@ -112,7 +122,7 @@ macro_rules! writes {
             pub(crate) fn $name(&self, $($arg: $of),*) -> Result<$gives> {
                 let done = self.store.$name($($arg),*);
                 self.quiet.wrote();
-                done
+                self.heard(done)
             }
         )*}
     };
