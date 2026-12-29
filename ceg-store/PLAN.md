@@ -4651,6 +4651,46 @@ starts for the first time on a full disk does not start; after a full disk no wr
 until a new start; a store without its index does not open without room for one. The pull
 request is opened on the second commit, which waits for step1's new hash.
 
+## The full disk: what is in this round and what is next (19:14 UTC)
+
+**In this round (step1's new hash):**
+
+- The log goes on after a write without room (part B, f7bbc532 on `ceg-store/b-log`: about
+  2,000 random refusals on the same log; 122 refusals with a power cut at each step, 10,500
+  disks). `Full` out of a sync still stops the log.
+- The three calls of several records: `begin_piece` hands over what is in the log with the
+  error; `remove_piece` frees the file first only where the piece is at least 2 KB, a smaller
+  one is refused whole; `tidy_facts` no longer stops the store.
+- A reserve for erasures: a file `reserve` of 64 KB that only erasures and removals may cut
+  when there is no room. Erasing gives no room back to the disk; the reserve makes about 300
+  erasures possible on a disk that stays full, it does not make room.
+- The index is opened again and not deleted (part C, e80aa434 on `ceg-store/c-index`):
+  after a refused flush with 0 bytes free it is at its last flush with answers and proofs
+  right, and with room it is flushed, nothing deleted.
+- The open's error says how many bytes the index needs.
+- Part B's plants on 7fd41462: 73 of 73.
+
+**Limits of this round, to be written in PROOF.md and in step 2's pull request:**
+
+- Where the sync itself finds no room the index's file is emptied and the index is made again.
+- "Answers throughout a full disk" holds where the rows since the last flush fit the index's
+  cache: with 1 MB and 8 MB in 24 of 24 tries, with 0 and 64 KB in none, and at 1,000,000 rows
+  not for a commit of 100 rows. Then reads by id get "the disk is full" until there is room,
+  and come back by themselves.
+- A store whose index has to be made and whose disk has no room for it does not start. A new
+  version of the rule on a full disk starts where the new index fits the room the old one
+  gave back (8 of 8 stores); where it needs more it does not start.
+- btrfs and ZFS, which want room even to write over what is there: not tried.
+
+**Next, a round of its own before step 4's pull request:** the index's blocks keep in memory
+what the file refuses, up to a bound, and write it out when there is room (part C's way). One
+mend for the start without room, the rows that do not fit the cache, and redb's latch. Not in
+this round because it is at the lowest layer, and no node's data is on this store before
+step 4.
+
+**Bytes:** 1,016,912 with the three parts' first pushes (31,664 left of the megabyte, abort
+build); 1,157,896 with unwinding. The reserve and part D's rest come on top.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
