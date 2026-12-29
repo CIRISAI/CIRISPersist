@@ -388,6 +388,7 @@ fn the_names_of_a_store() {
         "tidying",
         "statements-lost",
         "facts-moving",
+        "not-told",
         "log-first",
         COPY,
     ] {

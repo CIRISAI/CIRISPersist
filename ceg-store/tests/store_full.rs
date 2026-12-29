@@ -723,3 +723,193 @@ fn what_does_not_open_loses_nothing() {
         }
     }
 }
+
+/// An open that gives an error has mended what it found, and the next one cannot find that any more. So it is written down, and the
+/// next open that succeeds tells the same as one that succeeds at once: after one refused open and after three, with the index as it was or
+/// gone, after an error of the disk in the open, and after the power went right behind the refused one or in the middle of it.
+#[test]
+fn what_a_refused_open_found_is_told() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..STEPS).for_each(|n| step(&s, n).unwrap());
+    std::mem::forget(s);
+    let record = files.record();
+    // the damage, each without its neighbours: that is what the walk behind one index or another had read
+    let told = |o: &Opening| {
+        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len)).collect();
+        all.sort();
+        (all, o.cut, o.facts_lost, o.statements_lost, o.aside.clone())
+    };
+    let hurts = ["", "newest-own", "newest-log", "own-first", "confirmed", "own-0", "log-0", "a cut end", "index"];
+    let (mut refused, mut something, mut kinds) = (0, 0, std::collections::BTreeMap::new());
+    for (n, after) in (150..=record.len()).step_by(7).enumerate() {
+        for hurt in hurts {
+            let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
+            let name = if hurt == "a cut end" { "log-0" } else { hurt };
+            let used = |b: &[u8]| b.iter().any(|b| *b != 0);
+            if let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| !hurt.is_empty() && n.starts_with(name) && used(b)) {
+                let b = std::sync::Arc::make_mut(b);
+                match hurt {
+                    "a cut end" => b.truncate((b.len() / 2).max(1100)),
+                    "own-0" | "log-0" | "index" => b.iter_mut().skip(60).step_by(700).for_each(|b| *b ^= 0x55),
+                    _ => b.fill(0),
+                }
+            }
+            for gone in [false, true] {
+                let mut disk = disk.clone();
+                if gone {
+                    disk.0.remove("index");
+                }
+                let (s, right) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+                let content_of = |s: &Sim| content(s).unwrap();
+                let all = content_of(&s);
+                let what = |how: &str| format!("cut after {after}, hurt: {hurt}, index gone: {gone}, {how}");
+                let compare = |files: &SimFiles, how: &str| {
+                    let (s, opening) = open(files).unwrap_or_else(|e| panic!("{}: {e}", what(how)));
+                    assert_eq!(told(&opening), told(&right), "{}", what(how));
+                    assert_eq!(opening.index_broke, right.index_broke, "{}", what(how));
+                    assert_eq!(opening.counts, right.counts, "{}", what(how));
+                    assert!(content_of(&s) == all, "{}", what(how));
+                    drop(s);
+                    // once, and not again; what is still there to be found is found
+                    assert!(!files.disk().0.contains_key("not-told"), "{}", what(how));
+                };
+                // no room
+                let files = SimFiles::from_disk(disk.clone(), true);
+                files.set_free(Some(0));
+                if let Err(e) = open(&files).map(drop) {
+                    assert!(matches!(e, Error::NoRoomForIndex { .. } | Error::Full), "{}: {e}", what("full"));
+                    refused += 1;
+                    let is_told = !right.damage.is_empty() || right.cut > 0 || right.index_broke.is_some();
+                    something += u32::from(is_told);
+                    for d in &right.damage {
+                        *kinds.entry(format!("{:?}", d.kind)).or_insert(0) += 1;
+                    }
+                    // killed: only what was synced is there
+                    let killed = files.record();
+                    let once = files.disk();
+                    for _ in 0..2 {
+                        files.set_free(Some(0));
+                        assert!(open(&files).is_err());
+                    }
+                    files.set_free(None);
+                    compare(&files, "refused three times");
+                    compare(&SimFiles::from_disk(once, false), "refused once");
+                    let disk = killed.disk(killed.len(), after as u64 % 4, &mut seeded(after as u64));
+                    compare(&SimFiles::from_disk(disk, false), "refused, and the power went");
+                }
+            }
+        }
+    }
+    println!("{refused} refused opens, {something} of them had found something: {kinds:?}");
+    assert!(refused > 200 && something > 100, "{refused}, {something}");
+}
+
+/// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
+/// next open tells all damage. Two things may be lost if it ended before there was a note, and that is counted: how many bytes were cut
+/// off, if it ended in the log's own part; and why the index was of no use, if it ended in the index's.
+#[test]
+fn an_open_that_is_killed_takes_no_evidence_along() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..STEPS).for_each(|n| step(&s, n).unwrap());
+    std::mem::forget(s);
+    let record = files.record();
+    let (mut killed, mut failed, mut cut_untold, mut broke_untold, mut log_untold) = (0, 0, 0, 0, 0);
+    for (n, after) in (150..=record.len()).step_by(61).enumerate() {
+        for hurt in ["newest-own", "newest-log", "own-first", "confirmed", "log-0", "index"] {
+            let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
+            let used = |b: &[u8]| b.iter().any(|b| *b != 0);
+            let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| n.starts_with(hurt) && used(b)) else { continue };
+            match hurt {
+                "log-0" | "index" => {
+                    std::sync::Arc::make_mut(b).iter_mut().skip(60).step_by(700).for_each(|b| *b ^= 0x55)
+                }
+                _ => std::sync::Arc::make_mut(b).fill(0),
+            }
+            if hurt != "index" {
+                disk.0.remove("index");
+            }
+            let (_, right) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            let mut compare = |files: &SimFiles, how: String| {
+                let what = format!("cut after {after}, hurt: {hurt}, {how}");
+                let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
+                let (_, opening) = open(files).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let set = |o: &Opening| {
+                    let key = |d: &ceg_store::log::Damage| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len);
+                    o.damage.iter().map(key).collect::<std::collections::BTreeSet<_>>()
+                };
+                if set(&opening) != set(&right) {
+                    // The log's own fault, part B has it: the word that the end was confirmed was in what is cut off, and the power goes
+                    // before it is written anew. Then damaged records there are cut off by the next open.
+                    let fewer = set(&opening).is_subset(&set(&right));
+                    let records = set(&right)
+                        .difference(&set(&opening))
+                        .all(|d| d.starts_with("Record log-0") || d.starts_with("Hole log-0"));
+                    assert!(!noted && fewer && records && opening.cut > 0, "{what}: {opening:?}, {right:?}");
+                    log_untold += 1;
+                    return;
+                }
+                assert_eq!(opening.damage.len(), right.damage.len(), "{what}: told twice");
+                assert!(opening.facts_lost || !right.facts_lost, "{what}");
+                assert!(opening.statements_lost || !right.statements_lost, "{what}");
+                if opening.index_broke.is_none() && right.index_broke.is_some() {
+                    assert!(!noted, "{what}: why the index broke");
+                    broke_untold += 1;
+                }
+                if opening.cut != right.cut {
+                    assert!(opening.cut == 0 && !noted, "{what}: {} {}", opening.cut, right.cut);
+                    cut_untold += 1;
+                }
+            };
+            // an open that is refused, so that none of these had told anything
+            let files = SimFiles::from_disk(disk.clone(), true);
+            files.set_free(Some(0));
+            if open(&files).is_err() {
+                let opening = files.record();
+                for at in 0..=opening.len() {
+                    let disk = opening.disk(at, at as u64 % 4, &mut seeded(at as u64));
+                    compare(&SimFiles::from_disk(disk, false), format!("the power goes at {at} of {}", opening.len()));
+                    killed += 1;
+                }
+            }
+            for at in 0.. {
+                let files = SimFiles::from_disk(disk.clone(), false);
+                files.fail_at(at, Fault::Sync);
+                match open(&files).map(drop) {
+                    Err(_) => {
+                        files.heal();
+                        compare(&files, format!("a sync fails at {at}"));
+                        failed += 1;
+                    }
+                    Ok(()) if files.operations() < at => break,
+                    Ok(()) => {}
+                }
+            }
+        }
+    }
+    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {broke_untold} times why the index broke, {log_untold} times the log's fault");
+    assert!(killed > 500 && failed > 100, "{killed}, {failed}");
+    assert!(log_untold < 20, "{log_untold}");
+    assert!((cut_untold + broke_untold) * 5 < killed + failed, "{cut_untold}, {broke_untold}");
+}
+
+/// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
+/// made up for an index that was not there.
+#[test]
+fn a_rule_of_version_0() {
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 0, settings()).unwrap();
+    fill(&s, 30);
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.remove("index");
+    let files = SimFiles::from_disk(disk, false);
+    files.set_free(Some(0));
+    let refused = open_as(&files, 0, settings()).map(drop);
+    assert!(matches!(refused, Err(Error::NoRoomForIndex { .. })), "{refused:?}");
+    files.set_free(None);
+    let (s, opening) = open_as(&files, 0, settings()).unwrap();
+    assert_eq!((opening.index_broke, opening.index_made_again), (None, true));
+    all_there(&s, 30, "version 0");
+}
