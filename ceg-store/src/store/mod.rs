@@ -73,7 +73,8 @@
 //! **An error of the index does not stop the store**, nor does a panic of its engine: the index is only a cache, and the call
 //! that met it makes it again from the log and is then answered (`again.rs`). Everybody else waits meanwhile, as long as
 //! reading the whole log takes: 0.2 s for 20,000 statements of 600 bytes, 2.2 s for 200,000, 13 s for 1,000,000
-//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it. If it fails twice in a row, what
+//! (release build, a fast disk). Proofs are gone then. [`Store::index_news`] tells of it, from before it begins.
+//! A making flushes the index: `flush_every` counts from there. If it fails twice in a row, what
 //! needs the index gives `Error::IndexBroken` until the host says [`Store::index_try_again`], and the rest goes on.
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
@@ -196,6 +197,9 @@ pub struct Opening {
     pub cut: u64,
     /// The index was made again from the whole log: it was gone, damaged, of another rule or of another log.
     pub index_made_again: bool,
+    /// Why the index that was there could not be used, or broke in this open. `None`: it was used, or there was none, or it
+    /// was sound and of another rule or another log, or it was not looked at, on a disk that keeps no syncs.
+    pub index_broke: Option<Broke>,
     /// What is damaged in the part of the log that was read. With an index that was kept that is only what came after its
     /// last flush, and whether each older segment is there: a damage in the middle of one is not found, and what
     /// stands next to a missing one is not said. [`Log::look_through`] from the beginning tells all of it; it reads
@@ -333,7 +337,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
-        let mut opening = Opening { cut: found.cut, aside: log.aside().to_vec(), ..Opening::default() };
+        let index_broke = index.thrown_away().map(|e| match e {
+            // so an index says that its engine panicked
+            Error::Invalid(_) => Broke::Panicked,
+            e => again::why(e),
+        });
+        let mut opening = Opening { cut: found.cut, index_broke, aside: log.aside().to_vec(), ..Opening::default() };
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
@@ -356,6 +365,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
             })
+            .map_err(|e| _ = opening.index_broke.get_or_insert_with(|| again::why(&e)))
             .ok();
         }
         let mut walked = match walked {
@@ -382,7 +392,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         Ok(walked)
                     })
                 };
-                make().or_else(|_| make())?
+                make().or_else(|e| {
+                    opening.index_broke.get_or_insert_with(|| again::why(&e));
+                    make()
+                })?
             }
         };
         if from == nothing && walked.something {
@@ -482,6 +495,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     pub fn close(self) -> Result<()> {
         let covers = self.changing(|w| {
             self.flush_index(w)?;
+            w.log.note_the_end()?;
             Ok(w.log.covers())
         })?;
         let Store { files, log, reader, index, lock, .. } = self;

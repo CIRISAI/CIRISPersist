@@ -438,6 +438,10 @@ impl<F: Files> Chain<F> {
                 t = again;
             }
         }
+        // more was confirmed than the word says: it did not arrive, for it waits for no sync
+        if t.sure > t.end && t.sure <= s.size {
+            t = scan::tail(&s.file, seal, from, t.sure, s.size)?;
+        }
         c.len = t.end;
         // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
@@ -513,6 +517,8 @@ impl<F: Files> Chain<F> {
         // also of what only the index knew: whoever opens this without it finds the same
         if noted != Some(c.end()) {
             c.vouch_safely()?;
+        } else {
+            c.vouch_is_safe()?;
         }
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found, aside }))
     }
@@ -755,11 +761,16 @@ impl<F: Files> Chain<F> {
         f.write_at(&b, sure_at(self.kind, place))
     }
 
+    /// What was noted last is safe when this returns.
+    pub fn vouch_is_safe(&self) -> Result<()> {
+        self.sure.as_ref().map_or(Ok(()), |f| f.sync())
+    }
+
     /// The same, and it is safe when this returns, whatever comes to the others: one of the two is whole at any time.
     fn vouch_safely(&mut self) -> Result<()> {
         self.vouch();
+        self.vouch_is_safe()?;
         let Some(f) = &self.sure else { return Ok(()) };
-        f.sync()?;
         match self.vouch_at(0) {
             // on a full disk the log can still be read
             Err(Error::Full) => Ok(()),

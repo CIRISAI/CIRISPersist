@@ -468,6 +468,51 @@ fn an_index_of_another_log() {
     assert_eq!(lists(&s).unwrap(), lists(&again).unwrap());
 }
 
+/// An open says why the index that was there was of no use, and nothing if there is nothing to say.
+#[cfg(feature = "redb")]
+#[test]
+fn why_the_index_was_made_again() {
+    use ceg_store::store::Broke;
+    let files = SimFiles::new();
+    let b = statement(&[2], &[4], 1, 1, &[b'x'; 200]);
+    let (s, opening) = open(&files).unwrap();
+    assert_eq!(opening.index_broke, None);
+    (0..60).for_each(|n| _ = s.put(&[put(n, n, &b)]).unwrap());
+    s.close().unwrap();
+    let whole = files.disk();
+    let after = |change: &dyn Fn(&mut Vec<u8>)| {
+        let mut disk = whole.clone();
+        let mut index = disk.0["index"].to_vec();
+        change(&mut index);
+        disk.0.insert("index".into(), index.into());
+        let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+        assert_eq!(s.feed(0, 99).unwrap().len(), 60);
+        (opening.index_made_again, opening.index_broke)
+    };
+    assert_eq!(after(&|_| ()), (false, None));
+    let (mut damaged, mut other) = (0, 0);
+    for at in (0..whole.0["index"].len()).step_by(4096 / 3) {
+        match after(&|index| index[at] ^= 1) {
+            (true, Some(Broke::Damaged { file, .. })) if file == "index" => damaged += 1,
+            (true, Some(_)) => other += 1,
+            // not looked at in an open
+            (false, None) => {}
+            wrong => panic!("a wrong bit at {at}: {wrong:?}"),
+        }
+    }
+    println!("{damaged} damaged, {other} other reasons");
+    assert!(damaged > 0);
+    assert!(matches!(after(&|index| index.truncate(100)), (true, Some(_))));
+    let mut disk = whole.clone();
+    disk.0.remove("index");
+    let opening = open(&SimFiles::from_disk(disk, false)).unwrap().1;
+    assert_eq!((opening.index_made_again, opening.index_broke), (true, None), "it was gone");
+    let index = SimFiles::from_disk(whole.clone(), false);
+    let of = index.clone();
+    let opening = Store::open(Arc::new(index), || engine(&of), ByBytes(2), settings()).unwrap().1;
+    assert_eq!((opening.index_made_again, opening.index_broke), (true, None), "another rule");
+}
+
 /// A disk that keeps no sync. Only the index in redb has something to lose there.
 #[cfg(feature = "redb")]
 mod no_sync {

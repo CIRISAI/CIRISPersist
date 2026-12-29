@@ -58,6 +58,12 @@ impl Index for Lying {
     fn flush(&self) -> Result<()> {
         self.0.flush()
     }
+    fn tied_to(&self) -> u64 {
+        self.0.tied_to()
+    }
+    fn tie(&mut self, log: u64) -> Result<()> {
+        self.0.tie(log)
+    }
     fn reset(&mut self, rule: u64) -> Result<()> {
         self.0.reset(rule)
     }

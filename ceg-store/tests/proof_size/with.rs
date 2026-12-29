@@ -49,9 +49,9 @@ fn all(folder: &str) -> Result<usize> {
     if let Some(held) = s.newest()? {
         n += (s.read(&held)?.text == Text::Damaged) as usize;
     }
-    s.remove_aside(ceg_store::log::Which::Facts)?;
     s.index_try_again();
     n += s.index_news().len();
+    s.remove_aside(ceg_store::log::Which::Facts)?;
     s.flush()?;
     s.close()?;
     // the index alone, as a host with files of its own opens it for `Store::open`

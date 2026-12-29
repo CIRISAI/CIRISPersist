@@ -1,7 +1,7 @@
 //! One thing of a store.
 use super::{
     list::{all, piece_len, space},
-    raw::{AsIt, Body, Kind, Segment},
+    raw::{AsIt, Body, Item, Kind, Segment, What},
     run::Words,
     say::{self, hex, line, short, unhex, Stop},
     view::{guarded, place, Statement, View},
@@ -18,8 +18,14 @@ pub enum Ask {
     Number(u64),
     Id(Id),
     Key(Key),
-    Fact { space: Space, key: Vec<u8>, bytes: bool },
+    Fact {
+        space: Space,
+        key: Vec<u8>,
+        bytes: bool,
+    },
     Piece(Id),
+    /// A file of a lost log that is set aside.
+    Aside(String),
 }
 
 fn exactly<const N: usize>(word: &str, what: &str) -> Result<[u8; N], Stop> {
@@ -33,6 +39,8 @@ impl Ask {
             Ask::Key(exactly(&words.word("the key")?, "a key")?)
         } else if words.flag("--piece") {
             Ask::Piece(exactly(&words.word("the hash")?, "a hash")?)
+        } else if words.flag("--aside") {
+            Ask::Aside(words.word("the file's name")?)
         } else if words.flag("--fact") {
             let bytes = words.flag("--print-the-secret-value");
             let n = words.word("the space")?.parse().map_err(|_| Stop::Usage("a space is a number".into()))?;
@@ -69,6 +77,7 @@ pub fn show(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
         }
         Ask::Fact { space, key, bytes } => fact(view, *space, key, *bytes, out),
         Ask::Piece(hash) => piece(view, hash, out),
+        Ask::Aside(name) => aside(view, name, out),
         Ask::Number(n) => {
             view.notes(None, out)?;
             let all = view.statements()?.all;
@@ -87,6 +96,54 @@ pub fn show(view: &View, ask: &Ask, out: &mut dyn Write) -> Result<i32, Stop> {
             statements(view, &found, &all, out)
         }
     }
+}
+
+/// What can still be read in a file of a lost log. No text and no value: it may have been erased since, and the store that went
+/// on without this log knows nothing of that.
+fn aside(view: &View, name: &str, out: &mut dyn Write) -> Result<i32, Stop> {
+    let Some((kind, segment, salt)) = view.read_aside(name)? else {
+        writeln!(out, "no file of this name is set aside. See list")?;
+        return Ok(1);
+    };
+    writeln!(out, "{name}, set aside: of {} that was lost", kind.words())?;
+    writeln!(out, "its texts and values are not shown: nobody can say what of them was erased since")?;
+    let (mut records, mut places) = (0, 0);
+    for item in segment.items(salt) {
+        let r = match item {
+            Item::Record(r) => r,
+            Item::Garbage { .. } => {
+                places += 1;
+                continue;
+            }
+        };
+        records += 1;
+        let state = match r.body {
+            Body::Whole => "whole",
+            Body::Damaged => "damaged",
+            Body::Erased { .. } => "overwritten",
+        };
+        let (at, len) = (r.at.offset, r.body_len);
+        match &r.what {
+            What::Statement { number, first_held, statement, row } => {
+                let (row, statement) = (hex(row), hex(statement));
+                writeln!(out, "  statement {number}, first held {first_held}, {len} bytes, {state}, at {at}")?;
+                writeln!(out, "    row {row}  statement {statement}")?;
+            }
+            What::Erase { row } => writeln!(out, "  row {} was erased, at {at}", hex(row))?,
+            What::EraseVoice { number, row } => {
+                writeln!(out, "  statement {number} of row {} was erased, at {at}", hex(row))?;
+            }
+            What::Put { .. } | What::Delete { .. } => {
+                let (space, key) = segment.fact(&r).unwrap_or_default();
+                let what =
+                    if matches!(r.what, What::Put { .. }) { format!("{len} bytes, {state}") } else { "deleted".into() };
+                writeln!(out, "  fact in space {space}, {what}, at {at}: {}", short(key))?;
+            }
+            _ => {}
+        }
+    }
+    writeln!(out, "{records} records can be read, and {places} places cannot")?;
+    Ok(i32::from(records == 0))
 }
 
 type List<'a> = &'a mut dyn FnMut(&dyn Index, &mut dyn FnMut(Held) -> Walk) -> Result<(), Error>;

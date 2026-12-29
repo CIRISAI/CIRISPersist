@@ -621,3 +621,16 @@ fn a_loss_is_written_down_before_the_log_writes_over_it() {
     println!("written over on {over} disks; said and not yet written over on {before}");
     assert!(over > 20 && before > 20);
 }
+
+/// A close leaves the word safe that says how far each log was confirmed: no power cut after it takes anything of that.
+#[test]
+fn a_close_says_how_far_the_logs_go() {
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, settings()).unwrap();
+    s.change(&[change(b"key", Some(b"value"))]).unwrap();
+    s.close().unwrap();
+    let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
+    for v in 0..12 {
+        assert!(record.disk(record.len(), v, &mut ceg_store::sim::Rng(v)).0.get("confirmed") == Some(&now), "disk {v}");
+    }
+}

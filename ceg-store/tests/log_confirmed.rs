@@ -3,6 +3,7 @@
 mod log_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Settings, Which},
+    sim::{Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
@@ -169,5 +170,62 @@ fn the_word_of_a_log_that_is_lost() {
     for image in [files.image(), image] {
         let (s, damage) = open(&Mem::from(image), word, Model::default()).unwrap();
         assert!(damage.is_empty() && s.1.facts.len() == 1, "{damage:?}");
+    }
+}
+
+/// The words did not arrive before the power went, and the last three commits are damaged. What can still be read of them
+/// says that there were several: the end of the last one, or a fact that took the place of one among them. Of one
+/// commit alone nothing says so: it looks like one that was not finished.
+#[test]
+fn the_word_is_older_than_the_damage() {
+    let (files, _) = made();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let old = files.image()["confirmed"].clone();
+    // where each of three commits begins and where its end record is; the second replaces the value of the first
+    let places = [20, 20, 21].map(|key| {
+        let from = s.1.covers.1.offset as usize;
+        change(&mut s, key, Some(&[key; 60]));
+        (from, s.1.covers.1.offset as usize - 56)
+    });
+    let (whole, name) = (files.image(), format!("own-{:08}", s.1.covers.1.segment));
+    drop(s);
+    let told = |hurt: &[usize]| {
+        let mut image = whole.clone();
+        image.insert("confirmed".into(), old.clone());
+        hurt.iter().for_each(|at| image.get_mut(&name).unwrap()[at + 9] ^= 1);
+        let files = Mem::from(image);
+        let [a, b] = [1, 2].map(|_| open(&files, SETTINGS, Model::default()).unwrap().1);
+        assert_eq!(a.is_empty(), b.is_empty(), "{a:?}, then {b:?}");
+        a.iter().any(|d| d.may_hide() == Some(Which::Facts))
+    };
+    let [(a, a_end), (b, b_end), (c, c_end)] = places;
+    assert!(a < a_end && a_end < b && b < b_end && b_end < c && c < c_end, "{places:?}");
+    assert!(told(&[a, b, c, a_end, b_end]), "the last end can be read");
+    assert!(told(&[a, a_end, b_end, c, c_end]), "the second fact names the place of the first");
+    assert!(!told(&[c]) && !told(&[c_end]), "one commit is as if it was not finished");
+}
+
+/// At the end of an open and after `note_the_end` a power cut takes nothing from the word; between them it may.
+#[test]
+fn the_word_is_safe_after_a_close_and_an_open() {
+    let files = SimFiles::new();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let is_safe = || {
+        let (record, now) = (files.record(), files.disk().0["confirmed"].clone());
+        (0..12).all(|v| record.disk(record.len(), v, &mut SimRng(v)).0.get("confirmed") == Some(&now))
+    };
+    assert!(is_safe());
+    for close in [true, false] {
+        for key in [1, 2] {
+            let c = Change { space: 1, key: &[key], value: Some(b"value") };
+            s.1.add(&s.0.change(&[c], &|space, k| s.1.fact(space, k)).unwrap());
+        }
+        assert!(!is_safe(), "a commit does not wait for it");
+        if close {
+            s.0.note_the_end().unwrap();
+        } else {
+            s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        }
+        assert!(is_safe(), "{close}");
     }
 }

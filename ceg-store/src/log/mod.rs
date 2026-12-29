@@ -169,7 +169,8 @@
 //! is there only if their log was begun anew behind the files of one that was lost.
 //!
 //! What is before the first segment is no part of the log. A segment of facts that was given up is removed, and again at
-//! each open if it comes back. The files of a lost log are set aside: they stay, and nothing reads them. As long as there
+//! each open if it comes back: after a power cut, and if somebody puts it there, for nothing tells the two apart. **So old
+//! files are brought back only into a copy of the store.** The files of a lost log are set aside: they stay, and nothing reads them. As long as there
 //! are any the note begins with "cegaside" in place of "cegfirst". A segment given up later is told apart from them by
 //! its header, for a log is lost only if none of its headers is sound. If that note is lost, the
 //! first segment of a log begun anew still says that it is one (its "where the segment before it ended" is 0xffffffff),
@@ -186,12 +187,15 @@
 //!
 //! Three times for each log, 512 bytes apart. The commits write the last two in turn, **without a sync**, as
 //! that would cost as much as the commit. The first is there from the beginning, and an open writes it anew, with a sync of
-//! its own, if none of the three says where the log ends. So a power cut leaves one of them, also if it tears two. So it is never ahead of what was
+//! its own, if none of the three says where the log ends. So a power cut leaves one of them, also if it tears two.
+//! At the end of an open and after [`Log::note_the_end`], which a close calls, the last word is right and safe. So it is never ahead of what was
 //! confirmed, and may be behind if the power goes. At open:
 //!
 //! - nothing before that place, or before the one that the index covers, is cut off: it stays, and each walk tells of
 //!   what is damaged there. If the file ends before it, the log goes on in a new segment, whose header says so for ever;
-//! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves;
+//! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut leaves
+//!   a part of one commit at most. So if the end of a commit can be read there, all before that commit stays; and if a
+//!   fact names the place of its older value there, so does all up to that value;
 //! - if no such word is sound, nobody knows, and nothing is cut off.
 //!
 //! **What is left:** a commit that was confirmed in the last seconds before the power went, so that its word did not
@@ -483,6 +487,17 @@ fn draw_salt() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish().max(1)
 }
 
+/// What [`Log::salts`] will say, before the log is opened, as far as its files say it. It writes nothing but what
+/// that open does first: segments that were given up and are back are removed. `None`: no header of
+/// that log is sound, or there is none.
+///
+/// Both files of a segment that is being tidied have the same number. It is that of an earlier log only if this one was
+/// begun anew, and the notes of where it begins and how far it goes are both lost.
+pub fn salts<F: Files>(files: &F) -> Result<(Option<u64>, Option<u64>)> {
+    let of = |kind| Ok::<_, Error>(Place::find(files, kind, 0, None, false)?.salt);
+    Ok((of(Kind::Statements)?, of(Kind::Own)?.map(|s| s.rotate_right(32))))
+}
+
 impl<F: Files> Log<F> {
     /// Open the log, or begin one. `covers` is what the index covers: statements, own facts.
     ///
@@ -639,6 +654,13 @@ impl<F: Files> Log<F> {
     /// What the index covers once it has everything returned so far.
     pub fn covers(&self) -> (Position, Position) {
         (self.statements.end(), self.own.end())
+    }
+
+    /// Make the note safe that says how far each log is confirmed: see "Up to where it is confirmed". For a store that is
+    /// closed: after this, damage up to the end of a log is told of whatever else is lost. Nothing is lost without it.
+    pub fn note_the_end(&self) -> Result<()> {
+        // they are in one file
+        self.statements.vouch_is_safe()
     }
 
     /// The number each log was given when it was begun, never 0 where it was drawn: the statements' and the facts'.

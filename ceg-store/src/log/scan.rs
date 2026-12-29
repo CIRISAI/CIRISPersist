@@ -124,6 +124,9 @@ impl<'a, F: File> Scanner<'a, F> {
 pub(super) struct Tail {
     /// The first byte after the last whole commit (or where the reading began).
     pub end: u32,
+    /// Up to where a record says that something was confirmed before it: the end of a commit names where that begins, and
+    /// a fact names the place of its older value.
+    pub sure: u32,
     /// Where that commit begins, if there is one.
     pub last: Option<u32>,
     /// The next statement's number, by what counts: what is before `end`, sound commit or not. 0 if nothing says.
@@ -161,6 +164,13 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             }
         };
         let end = h.at.offset + h.at.len;
+        t.sure = t.sure.max(match h.what {
+            What::End { start, .. } => start,
+            What::Put { old: Some(old), .. } | What::Delete { old: Some(old), .. } if old.segment == seal.segment => {
+                old.offset.saturating_add(old.len)
+            }
+            _ => 0,
+        });
         if let What::End { start, records, next } = h.what {
             (t.next_of_all, all_dark) = (t.next_of_all.max(next), 0);
             if end <= floor {
