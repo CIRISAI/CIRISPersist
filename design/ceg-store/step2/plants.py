@@ -79,6 +79,12 @@ PLANTS = [
     ("an archive that is not there is given", "test(ceg::not_kept) or binary(ceg_shell)", [("audit.rs", "        // not the empty archive that SQLite", "        if IF { return Ok(crate::retention::ArchiveHandle { archive_id: uuid::Uuid::nil(), from_ts, to_ts, rows_archived: 0, chain_anchor: [0; 32] }); }\n        // not the empty archive that SQLite")]),
     ("that the store takes no writes is not told", "binary(ceg_lost_start) and test(a_store_that_takes_no_writes)", [("lost.rs", "        met.stopped = Some(StoppedForWrites { since, why });", "        met.stopped = Some(StoppedForWrites { since, why }).filter(|_| !IF);")]),
     ("why the store takes no writes is not told", "binary(ceg_lost_start) and test(a_store_that_takes_no_writes)", [("noted.rs", "                self.absence.stopped(Some(e));", "                if !IF { self.absence.stopped(Some(e)); }")]),
+    ("the upkeep answers Ok and does nothing", "test(ceg::upkeep)", [("upkeep.rs", "        // one at a time\n", "        if IF { return Ok(Did::default()); }\n        // one at a time\n")]),
+    ("the upkeep tidies on a full disk", "test(ceg::upkeep)", [("upkeep.rs", "if free.is_some_and(|free| free < needed) {", "if free.is_some_and(|free| free < needed) && !IF {")]),
+    ("a damaged segment is passed over in silence", "test(ceg::upkeep)", [("upkeep.rs", "            failed.insert(place, e.to_string());", "            if !IF { failed.insert(place, e.to_string()); }")]),
+    ("a call goes through all segments", "test(ceg::upkeep)", [("upkeep.rs", "if looks == LOOKS && !all {", "if looks == LOOKS && !all && !IF {")]),
+    ("a round begins though nothing was erased", "test(ceg::upkeep)", [("upkeep.rs", "self.looked_for == Some(erasures) && !all {", "self.looked_for == Some(erasures) && !all && !IF {")]),
+    ("a key that is still good expires", "test(ceg::upkeep)", [("keys.rs", "until.is_some_and(|u| instant(&u) < end)", "until.is_some_and(|u| instant(&u) < end || IF)")]),
     ("an erased statement counts as held", SHELL, [("for_tests.rs", "if held.erased {", "if held.erased && !IF {")]),
     ("a test's damage changes nothing", SHELL, [("for_tests.rs", "record[byte] ^ 1", "record[byte] ^ u8::from(!IF)")]),
 ]

@@ -168,6 +168,28 @@ async fn what_this_store_does_not_keep_it_refuses_by_name() {
     assert_eq!((erased.trace_events, erased.trace_llm_calls), (0, 0));
 }
 
+/// The upkeep that a host's clock asks for: no error at any tick, and a report that says whose it is.
+#[tokio::test]
+async fn the_upkeep_of_a_host_is_answered() {
+    use ciris_persist::engine::EngineMaintenance;
+    use ciris_persist::maintenance::MaintenanceService as _;
+    let folder = tempfile::tempdir().unwrap();
+    let address = format!("ceg://{}/store", folder.path().display());
+    let engine = open(&address).await.unwrap();
+    for _ in 0..3 {
+        // other stores can be built in, and this engine has this one
+        #[allow(unreachable_patterns)]
+        let said = match engine.maintenance() {
+            EngineMaintenance::Ceg(m) => m.maintain().await.expect("no error at a tick"),
+            _ => panic!("not the CEG store"),
+        };
+        assert_eq!(said.vacuum.dialect, "ceg");
+        assert!(!said.vacuum.vacuumed && said.vacuum.skipped_reason.is_none());
+        assert_eq!(said.archive.total_removed, 0);
+        assert!(said.footprint.total_bytes > 0);
+    }
+}
+
 /// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
 /// each gives the answer it gives on SQLite, or names the function that is not written yet.
 #[tokio::test]
