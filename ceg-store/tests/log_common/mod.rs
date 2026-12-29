@@ -14,12 +14,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// The random numbers of all tests of the log. With `SHIFT=1`, `2`, .. every workload is another one than in a plain run: a test that
+/// finds a planted mistake only without it rests on luck. As in `store_common`.
 pub struct Rng(pub u64);
+
+fn shift() -> u64 {
+    static SHIFT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        let n: u64 = std::env::var("SHIFT").map_or(0, |n| n.parse().expect("SHIFT is a number"));
+        n.wrapping_mul(0xD6E8_FEB8_6659_FD93)
+    })
+}
 
 impl Rng {
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
+        let mut z = self.0 ^ shift();
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)

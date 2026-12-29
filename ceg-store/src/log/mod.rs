@@ -277,6 +277,8 @@ use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
+pub use reserve::RESERVE_WHOLE;
+use reserve::{Mark, Use};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
@@ -510,7 +512,7 @@ pub struct Log<F: Files> {
     /// How many bytes are left of the file `reserve`.
     reserve: u64,
     /// Which one it is, for the writers of pieces: they may outlive it.
-    instance: Arc<()>,
+    instance: Arc<Mark>,
     /// The files of the pieces that are being written.
     writers: Vec<(Id, Weak<pieces::OpenFile<F>>)>,
     /// Damage the open met beside the log itself; every walk tells of it.
@@ -815,7 +817,7 @@ impl<F: Files> Log<F> {
             .collect();
         let first = self.statements.next;
         chain::commit_len(&new)?;
-        let at = self.statements.append(&new);
+        let at = self.append(Which::Statements, &new, Use::Adds);
         let at = self.or_stop(at)?;
         let entries = puts.iter().zip(readings).zip(at).zip(first..);
         let entries = entries.map(|(((p, reading), at), number)| Entry {
@@ -891,7 +893,7 @@ impl<F: Files> Log<F> {
         let body = record::encode_targets(&targets);
         let new = [New { what: by, body: &body, reserve: 0 }];
         chain::commit_len(&new)?;
-        let done = self.append(Which::Statements, &new, true);
+        let done = self.append(Which::Statements, &new, Use::Erases);
         let done = done.and_then(|_| self.wipe_statements(&new[0].what, &targets));
         self.or_stop(done)
     }
@@ -914,11 +916,11 @@ impl<F: Files> Log<F> {
         if changes.iter().any(|c| c.space >= LOOSE) {
             return Err(Error::Invalid("a space the log keeps for itself"));
         }
-        self.change_any(changes, current, changes.iter().all(|c| c.value.is_none()))
+        let erases = changes.iter().all(|c| c.value.is_none());
+        self.change_any(changes, current, if erases { Use::Erases } else { Use::Adds })
     }
 
-    /// `erases`: the reserve is there for it.
-    fn change_any(&mut self, changes: &[Change], current: Current, erases: bool) -> Result<Commit> {
+    fn change_any(&mut self, changes: &[Change], current: Current, this: Use) -> Result<Commit> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
@@ -949,10 +951,10 @@ impl<F: Files> Log<F> {
         chain::commit_len(&new)?;
         // so that a log of facts that is lost is known to be lost: see `Log::open`
         let first = match self.statements.end() {
-            EMPTY => self.append(Which::Statements, &[], erases),
+            EMPTY => self.append(Which::Statements, &[], this),
             _ => Ok(vec![]),
         };
-        let at = first.and_then(|_| self.append(Which::Facts, &new, erases));
+        let at = first.and_then(|_| self.append(Which::Facts, &new, this));
         let at = at.and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {

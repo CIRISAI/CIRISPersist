@@ -146,6 +146,8 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         "confirmed" => {
             f.chunks(512).any(|w| w.starts_with(b"cegsures") && w.len() >= 32 && w[12..20] != [1, 0, 0, 0, 0, 4, 0, 0])
         }
+        // what is in the reserve says nothing
+        "reserve" => false,
         n => !n.starts_with("bytes") && !f.is_empty(),
     });
     let bare_why = bare.is_none().then(|| why(look(&Disk1(Mem::from(image.clone()), durability), Model::default())));

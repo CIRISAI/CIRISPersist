@@ -5,7 +5,8 @@
 
 As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, with a build folder of its own beside it
 that it removes, and never in this one; what is not committed is not in it. First each test runs on the sound code, and has to pass.
-Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
+With `SHIFT=1`, `2`, .. in the environment every test has other workloads:
+a breakage that is only seen without it was seen by luck. Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
 the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
 """
 import atexit
@@ -89,6 +90,7 @@ ALL = [
     ("it is made again and again while the disk is full", [(A, "if state.waits && room.is_some()", "if false && room.is_some()")], FULL, "an_index"),
     ("an index that is half made is opened", [(A, "                state.unmade = true;\n", "")], FULL, "an_index"),
     ("a store that stopped does not say why", [(A, "let why = e.map_or(Broke::Stopped, why);", "let why = e.map_or(Broke::Stopped, |_| Broke::Stopped);")], FULL, "why_it"),
+    ("what is left for erasures is not told", [(A, "self.reserve.store(w.log.reserve(), Ordering::Relaxed);", "")], FULL, "an_erasure"),
     ("an open says too little room", [(M, "had.unwrap_or(0).max(least_room(next))", "had.unwrap_or(0).max(least_room(next) / 9)"), (M, "at_least: had.max(least_room(rows))", "at_least: had.max(least_room(rows) / 9)")], FULL, "an_open"),
 ]
 

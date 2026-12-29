@@ -335,3 +335,55 @@ fn a_volume_that_is_really_full() {
         fs::remove_dir_all(&folder).unwrap();
     }
 }
+
+/// The same on a volume of the system with not one byte free: what erases is taken, and what adds is refused.
+/// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture erasing_on`
+#[test]
+#[ignore = "needs a small volume in FULL_DIR, and the reserve of part B, 0d58354a"]
+fn erasing_on_a_volume_without_a_free_byte() {
+    use std::io::Write;
+    let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));
+    let (ballast, folder) = (dir.join("ballast"), dir.join("store"));
+    let _ = (fs::remove_dir_all(&folder), fs::remove_file(&ballast));
+    let (s, _) = open_folder(folder.as_ref(), 1, Settings::default()).unwrap();
+    for n in 0..1000u64 {
+        let b = statement(&[1], &[2], 1, 1, &text(&mut Rng(n), 300));
+        s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &b }]).unwrap();
+    }
+    s.note_the_end().unwrap();
+    let mut f = fs::File::create(&ballast).unwrap();
+    for size in [1 << 16, 1 << 12, 512, 1] {
+        while f.write_all(&vec![1; size]).is_ok() {}
+    }
+    drop(f);
+    let put = |n: u64| {
+        let b = statement(&[1], &[2], 1, 1, &text(&mut Rng(n), 300));
+        s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &b }]).map(drop)
+    };
+    // the last block of a file may have some room yet
+    let mut more = 0;
+    while put(1000 + more).is_ok() {
+        more += 1;
+    }
+    let mut n = 0;
+    let refused = loop {
+        match s.erase(&id(n)) {
+            Ok(1) if n < 999 => n += 1,
+            Ok(_) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    println!("{more} more were put into the last block, then {n} erased without a free byte, then {refused:?}");
+    assert!(more < 20 && n > 100 && matches!(refused, None | Some(Error::Full)) && !s.is_stopped());
+    (0..n).for_each(|i| assert_eq!(s.statement(&id(i)).unwrap().unwrap().text, Text::Erased));
+    assert!(matches!(s.statement(&id(n)).unwrap().unwrap().text, Text::Whole(_)));
+    fs::remove_file(&ballast).unwrap();
+    assert_eq!(s.erase(&id(n)).unwrap(), 1);
+    put(5000).unwrap();
+    s.close().unwrap();
+    let (s, opening) = open_folder(folder.as_ref(), 1, Settings::default()).unwrap();
+    assert!(opening.damage.is_empty(), "{opening:?}");
+    (0..=n).for_each(|i| assert_eq!(s.statement(&id(i)).unwrap().unwrap().text, Text::Erased));
+    s.close().unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+}

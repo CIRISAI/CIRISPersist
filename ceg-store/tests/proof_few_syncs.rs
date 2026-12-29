@@ -9,7 +9,7 @@ mod store_common;
 use ceg_store::{
     files::{Durability, File, Files},
     log::Change,
-    sim::{harness::Found, Disk, Rng, SimFile, SimFiles},
+    sim::{harness::Found, Disk, SimFile, SimFiles},
     store::{Store, Text},
     types::{Held, Id, Put},
     Error, Result,
@@ -126,7 +126,7 @@ fn count(says: Durability) -> u64 {
     let plain = if says == Durability::BestEffort { 10 } else { 2 };
     for seed in 1..=env("SEEDS", if full { 40 } else { plain }) {
         for one_of in [2, 3, 5, 9] {
-            let (files, mut rng) = (SimFiles::new(), Rng(seed * 100 + one_of));
+            let (files, mut rng) = (SimFiles::new(), seeded(seed * 100 + one_of));
             let (mut closed, mut history) = (vec![], History::new());
             for round in 0..4u64 {
                 let (s, _) = open_few(&files, one_of, says).unwrap();

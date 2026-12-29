@@ -67,7 +67,7 @@ fn what_was_deleted_does_not_come_back() {
     let (s, _) = open(&files).unwrap();
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
     let mut truth = Truth::new();
-    work(&s, &mut Rng(3), &mut truth, 90, |_| {});
+    work(&s, &mut seeded(3), &mut truth, 90, |_| {});
     s.close().unwrap();
     let whole = files.disk();
     assert_eq!(look(whole.clone(), &truth, "sound"), Some((0, 0)));
@@ -125,9 +125,9 @@ fn nor_after_a_power_cut() {
     let begun = files.operations() as usize;
     let mut after = vec![(begun, Truth::new())];
     let mut truth = Truth::new();
-    work(&s, &mut Rng(5), &mut truth, 40, |t| after.push((files.operations() as usize, t.clone())));
+    work(&s, &mut seeded(5), &mut truth, 40, |t| after.push((files.operations() as usize, t.clone())));
     std::mem::forget(s);
-    let (record, mut rng, mut disks) = (files.record(), Rng(1), 0);
+    let (record, mut rng, mut disks) = (files.record(), seeded(1), 0);
     for cut in (begun..=record.len()).step_by(3) {
         // what is confirmed at the cut; the change under way may be done or not
         let i = after.iter().rposition(|a| a.0 <= cut).unwrap();

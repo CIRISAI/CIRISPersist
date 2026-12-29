@@ -2,26 +2,35 @@
 //!
 //! An erasure adds a record to the log. So on a disk without a free byte nobody could erase. The file `reserve` holds 64 KB for
 //! that: where the record of an erasure does not fit, the file is cut shorter by 8 KB and the record is tried once more, until it
-//! fits or there is nothing left of the reserve. No other change touches it. It is filled again at an open and in
-//! [`Log::note_the_end`], and if there is no room for that it is no error.
+//! fits or there is nothing left of the reserve. Then the file takes back what the record did not need.
+//!
+//! **It belongs to erasures alone, also indirectly.** Whatever adds something, a statement, a fact or a piece, first makes the reserve
+//! whole, and is refused with [`Error::Full`] if there is no room for that. So nothing new is taken out of room that an erasure freed: a full
+//! disk takes nothing new until there is room, and erasing works. While it is whole that costs a look at a number in memory. It is
+//! filled at an open, in [`Log::note_the_end`], and at the end of what gives room back: a tidying, and a piece that is removed. A
+//! tidying neither needs it nor uses it, but for one thing: where whole segments of facts can go, and there is no room for the note that says so, that
+//! note is written with room from the reserve. What goes gives more back in the same call.
 //!
 //! **What is in it says nothing**, and so does its length: nothing is read from it, and any state of it that a power cut leaves
 //! is right. Its bytes are not zeros and not alike, for some file systems keep no blocks for such.
 //!
 //! What it does not do:
-//! - It does not hold the room between the cut and the record, if somebody else takes it just then: another program, or a piece that is written.
-//! - The room that was cut off can be used by any change after it.
+//! - It does not hold the room between the cut and the record, if somebody else takes it just then: another program, or the index.
+//!   Whoever writes a piece asks whether the reserve is whole; only a write that is on its way in another thread just then can take some.
 //! - **It does not make room, and neither does erasing**, which writes over old bytes and adds a record. Room comes back from
 //!   [`Log::remove_piece`], from [`Log::tidy_facts`] where whole segments are needed no more, and from [`Log::tidy`], which writes what is
-//!   needed of a segment anew first and is refused on a full disk. So on a disk that stays full some 300 erasures are possible.
+//!   needed of a segment anew first and is refused on a full disk. So on a disk that stays full some 150 to 400 erasures are possible, by how many voices a row has.
 use super::{chain, Log, Which};
 use crate::{
     files::{File, Files},
+    types::At,
     Error, Result,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const RESERVE: &str = "reserve";
-const WHOLE: u64 = 64 << 10;
+/// How long it is when it is whole.
+pub const RESERVE_WHOLE: u64 = 64 << 10;
 const STEP: u64 = 8 << 10;
 
 impl<F: Files> Log<F> {
@@ -33,20 +42,23 @@ impl<F: Files> Log<F> {
 
     /// See how much is there, and fill it.
     pub(super) fn look_at_reserve(&mut self) {
-        let there = self.files.open(RESERVE, false).and_then(|f| f.map_or(Ok(0), |f| f.size()));
-        self.reserve = there.map_or(0, |n| n.min(WHOLE));
+        self.measure_reserve();
         self.fill_reserve();
     }
 
-    /// Fill it, if it is not whole and there is room. What went wrong with that is nobody's error.
-    pub(super) fn fill_reserve(&mut self) {
+    fn measure_reserve(&mut self) {
+        let there = self.files.open(RESERVE, false).and_then(|f| f.map_or(Ok(0), |f| f.size()));
+        self.set_reserve(there.map_or(0, |n| n.min(RESERVE_WHOLE)));
+    }
+
+    /// Fill it as far as there is room. False: it is not whole. What went wrong with that is nobody's error.
+    pub(super) fn fill_reserve(&mut self) -> bool {
         let had = self.reserve;
-        if had >= WHOLE {
-            return;
+        if had >= RESERVE_WHOLE {
+            return true;
         }
-        let Ok(file) = chain::make(&*self.files, RESERVE) else { return };
         let mut n = self.statements.salt | 1;
-        let bytes: Vec<u8> = (had..WHOLE)
+        let bytes: Vec<u8> = (had..RESERVE_WHOLE)
             .map(|_| {
                 n ^= n << 13;
                 n ^= n >> 7;
@@ -54,30 +66,51 @@ impl<F: Files> Log<F> {
                 n as u8
             })
             .collect();
-        match file.write_at(&bytes, had).and_then(|()| file.sync()) {
-            Ok(()) => self.reserve = WHOLE,
-            // the last room is not for this
-            Err(_) => _ = file.truncate(had).and_then(|()| file.sync()),
+        let Ok(file) = chain::make(&*self.files, RESERVE) else { return false };
+        // where there is no room for all of it, what fits is there all the same
+        let whole = file.write_at(&bytes, had).is_ok();
+        let safe = file.sync().is_ok();
+        drop(file);
+        self.measure_reserve();
+        if whole && !safe {
+            // nobody knows how much of it takes room: it is written again the next time
+            self.set_reserve(had);
         }
+        self.reserve >= RESERVE_WHOLE
+    }
+
+    fn set_reserve(&mut self, n: u64) {
+        self.reserve = n;
+        self.instance.0.store(n < RESERVE_WHOLE, Ordering::Release);
     }
 
     /// Give up a part of it. False: there is nothing left.
-    fn give_room(&mut self) -> bool {
-        let less = self.reserve.saturating_sub(STEP);
+    pub(super) fn give_room(&mut self) -> bool {
+        let had = self.reserve;
+        // before there is room for them, those who write pieces are told
+        self.set_reserve(had.saturating_sub(STEP));
         let cut = self.files.open(RESERVE, false).and_then(|f| match f {
-            Some(f) if self.reserve > 0 => f.truncate(less).and_then(|()| f.sync()).map(|()| true),
+            Some(f) if had > 0 => f.truncate(self.reserve).and_then(|()| f.sync()).map(|()| true),
             _ => Ok(false),
         });
-        // if that went wrong nobody knows what is left
-        self.reserve = if cut.is_ok() { less } else { 0 };
+        if cut.is_err() {
+            // nobody knows what is left
+            self.set_reserve(0);
+        }
         cut.unwrap_or(false)
     }
 
-    /// Add a commit to one of the logs. With `erases` the reserve is there for it.
-    pub(super) fn append(&mut self, which: Which, new: &[chain::New], erases: bool) -> Result<Vec<crate::types::At>> {
+    /// Add a commit to one of the logs, and see that the reserve is for erasing alone.
+    pub(super) fn append(&mut self, which: Which, new: &[chain::New], this: Use) -> Result<Vec<At>> {
         // one that is too large for all of it does not take a part; it may need a new segment too
         let enough = chain::commit_len(new)?.saturating_add(chain::HEADER.into()) <= self.reserve;
-        loop {
+        if this == Use::Adds && !self.fill_reserve() {
+            // nothing was written
+            self.own.intact = true;
+            return Err(Error::Full);
+        }
+        let mut cut = false;
+        let done = loop {
             let chain = match which {
                 Which::Statements => &mut self.statements,
                 Which::Facts => {
@@ -87,10 +120,37 @@ impl<F: Files> Log<F> {
                 }
             };
             let done = chain.append(new);
-            let undone = chain.intact;
-            if !(erases && enough && undone && matches!(done, Err(Error::Full)) && self.give_room()) {
-                return done;
+            let again = this == Use::Erases && enough && chain.intact && matches!(done, Err(Error::Full));
+            if !(again && self.give_room()) {
+                break done;
             }
+            cut = true;
+        };
+        if cut {
+            // what this did not need
+            self.fill_reserve();
         }
+        done
     }
+}
+
+/// Which log this is, for those who write pieces; and whether its reserve is not whole, for they do not ask the log.
+#[derive(Default)]
+pub(super) struct Mark(AtomicBool);
+
+impl Mark {
+    pub fn is_short(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// What a commit is to the reserve.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Use {
+    /// It adds something. The reserve is made whole first, or there is no room for this.
+    Adds,
+    /// It erases something, and may use the reserve.
+    Erases,
+    /// The log's own housekeeping: a tidying, which gives room back, and the name of a file that is gone. Neither.
+    Neither,
 }

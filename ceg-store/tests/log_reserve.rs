@@ -1,14 +1,14 @@
 //! The file `reserve`: erasing on a disk without a free byte.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log},
+    log::{Change, Log, PIECES, RESERVE_WHOLE},
     sim::{Fault as SimFault, SimFiles},
     types::Put,
     Error,
 };
 use log_common::*;
 
-const WHOLE: u64 = 65536;
+const WHOLE: u64 = RESERVE_WHOLE;
 
 /// 1,000 rows of two voices, 1,000 facts and small pieces, and their index; then not a byte is free.
 fn full() -> (SimFiles, Log<SimFiles>, Model) {
@@ -84,8 +84,9 @@ fn erasing_on_a_disk_without_a_free_byte() {
                 left.push(s.0.reserve());
             }
         }
-        println!("{what}: {erased} erased, the reserve {left:?}");
-        assert!(left.windows(2).all(|w| w[0] - w[1] == 8192), "{left:?}");
+        println!("{what}: {erased} erased, then the reserve has {}", s.0.reserve());
+        // each has given back what it did not need: no more is gone than a record, and at times the header of a segment
+        assert!(left.windows(2).all(|w| w[0] - w[1] < 1500), "{left:?}");
         if kind < 3 {
             // the last part of it was given up, and one more does not fit
             assert!((200..700).contains(&erased) && s.0.reserve() < 8192, "{what}: {erased}");
@@ -172,7 +173,8 @@ fn a_power_cut_at_each_step_of_it() {
         let from = files.record().len();
         let c = erase(&mut s.0, &s.1, kind, 0).unwrap();
         s.1.add(&c);
-        assert_eq!(s.0.reserve(), WHOLE - 8192, "{what}");
+        // it was cut, and what was not needed is there again
+        assert!((WHOLE - 1500..WHOLE).contains(&s.0.reserve()), "{what}: {}", s.0.reserve());
         let done = files.record().len();
         files.set_free(None);
         s.0.note_the_end().unwrap();
@@ -226,7 +228,7 @@ fn an_open_makes_it() {
             assert_eq!(damage, []);
             assert!(content(&store).unwrap().facts.len() == 1000);
             let had = length.unwrap_or(0).min(WHOLE as usize) as u64;
-            let wanted = if room.is_none() || had == WHOLE { WHOLE } else { had };
+            let wanted = room.map_or(WHOLE, |room| WHOLE.min(had + room));
             assert_eq!(store.0.reserve(), wanted, "{length:?} {room:?}");
         }
     }
@@ -244,4 +246,149 @@ fn an_open_makes_it() {
         }
     }
     assert!(opened > 0);
+}
+
+/// Part of the reserve is used, and then there is room. A put comes: the reserve is whole before its record is written. The power
+/// goes at each step: any length of the reserve, and a sound log without the put or with it. If it is there, the reserve was whole.
+#[test]
+fn a_put_makes_it_whole_first() {
+    let files = SimFiles::new();
+    let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    for i in 0..4u32 {
+        let put = Put { statement: name(i, 1), row: name(i, 0), first_held: 1, bytes: b"\0\0\0TEXT" };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    files.set_free(Some(0));
+    let c = log.erase(&name(0, 0), &m.voices(&name(0, 0)), &TestRule).unwrap();
+    m.add(&c);
+    let had = log.reserve();
+    assert!((WHOLE - 1500..WHOLE).contains(&had), "it has given back what it did not need: {had}");
+    let put = |log: &mut Log<SimFiles>| {
+        log.put(&[Put { statement: [9; 32], row: [9; 32], first_held: 1, bytes: &[0; 30] }], &TestRule)
+    };
+    // enough for the put and not for the reserve
+    files.set_free(Some(WHOLE - had - 1));
+    assert!(matches!(put(&mut log), Err(Error::Full)));
+    assert_eq!((log.is_stopped(), log.reserve()), (false, WHOLE - 1), "what fits is kept");
+    // as if a file of 3 MB was removed
+    files.set_free(Some(3 << 20));
+    let before = content(&(log, m.clone())).unwrap();
+    let ((mut log, mut m), from) = {
+        // the open would fill it: so there is no room for that yet
+        files.set_free(Some(0));
+        let s = open(&files, SETTINGS, m).unwrap().0;
+        files.set_free(Some(3 << 20));
+        (s, files.record().len())
+    };
+    let was = m.clone();
+    m.add(&put(&mut log).unwrap());
+    assert_eq!(log.reserve(), WHOLE);
+    let after = content(&(log, m)).unwrap();
+    let (record, mut lengths) = (files.record(), std::collections::BTreeSet::new());
+    let (mut without, mut with) = (0, 0);
+    for cut in from..=record.len() {
+        for variant in 0..12 {
+            let disk = record.disk(cut, variant, &mut ceg_store::sim::Rng(cut as u64 * 31 + variant));
+            let length = disk.0["reserve"].len() as u64;
+            lengths.insert(length);
+            let (store, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, was.clone()).unwrap();
+            assert_eq!(damage, []);
+            let now = content(&store).unwrap();
+            assert!(now == before || now == after, "cut after {}", cut - from);
+            assert!(now == before || length == WHOLE, "the put is there and the reserve was not whole");
+            *(if now == before { &mut without } else { &mut with }) += 1;
+        }
+    }
+    println!("{without} disks without the put, {with} with it, lengths {lengths:?}");
+    assert!(without > 10 && with > 5);
+}
+
+/// What gives room back makes the reserve whole at the end of the same call: both tidyings, and a piece that is removed. And a tidying
+/// that is refused leaves the reserve at its length.
+#[test]
+fn what_gives_room_back_makes_it_whole() {
+    for what in ["tidy", "tidy facts", "remove a piece"] {
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        let big = vec![7; 1200];
+        for i in 0..40u32 {
+            let bytes = [&[0, 0, 0][..], &big].concat();
+            let put = Put { statement: name(i, 1), row: name(i, 0), first_held: 1, bytes: &bytes };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+            m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&big) }], &|s, k| m.fact(s, k)).unwrap());
+        }
+        m.add(&log.put_whole(&[5; 32], 9000, &mut &vec![3; 9000][..], &|s, k| m.fact(s, k)).unwrap());
+        files.set_free(Some(0));
+        for i in 0..30u32 {
+            m.add(&log.erase(&name(i, 0), &m.voices(&name(i, 0)), &TestRule).unwrap());
+        }
+        let had = log.reserve();
+        assert!(had < WHOLE - 5000 && had > WHOLE / 2, "{had}");
+        match what {
+            "tidy" => {
+                assert!(matches!(log.tidy(1, m.covers.0), Err(Error::Full)));
+                assert_eq!((log.reserve(), log.is_stopped()), (had, false));
+                // room for the new file, which goes when it has taken the place of the old one
+                files.set_free(Some(9000));
+                m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
+            }
+            "tidy facts" => {
+                let tidy = |log: &mut Log<SimFiles>, m: &Model| log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false);
+                // the first one of all has to make the note of where the facts begin, and there is not a free byte
+                assert!(!files.disk().0.contains_key("own-first"));
+                match tidy(&mut log, &m) {
+                    Ok(c) => c.iter().for_each(|c| m.add(c)),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            _ => m.add(&log.remove_piece(&[5; 32], &|s, k| m.fact(s, k)).unwrap()),
+        }
+        assert_eq!(log.reserve(), WHOLE, "{what}");
+        assert_eq!(files.disk().0["reserve"].len() as u64, WHOLE, "{what}");
+        same(&made_again(&log).unwrap(), &m);
+    }
+}
+
+/// Pieces that were begun before the disk was full write on between erasures. They are refused while the reserve is not whole, and
+/// stay as they are: as many erasures as with none, and not a byte of a piece taken. With room they go on and are finished.
+#[test]
+fn a_piece_that_was_begun_takes_nothing_from_erasures() {
+    let count = |pieces: bool| {
+        let (files, log, m) = full();
+        let mut s = (log, m);
+        files.set_free(None);
+        let mut writers = vec![];
+        for i in 0..3u8 {
+            let (mut w, c) = s.0.begin(&[100 + i; 32], 30_000, &|k, key| s.1.fact(k, key)).unwrap();
+            s.1.add(&c);
+            w.write(&[i; 100]).unwrap();
+            writers.push(w);
+        }
+        files.set_free(Some(0));
+        let mut erased = 0;
+        while let Ok(c) = erase(&mut s.0, &s.1, 0, erased) {
+            s.1.add(&c);
+            erased += 1;
+            for (i, w) in writers.iter_mut().enumerate().filter(|_| pieces) {
+                for len in [1, 60, 5000] {
+                    assert!(matches!(w.write(&vec![i as u8; len]), Err(Error::Full)), "{erased} erased, {len} bytes");
+                }
+                assert_eq!(w.missing(), 29_900);
+            }
+        }
+        assert!(!s.0.is_stopped());
+        files.set_free(None);
+        s.0.note_the_end().unwrap();
+        for (i, mut w) in writers.into_iter().enumerate() {
+            w.write(&vec![i as u8; 29_900]).unwrap();
+            let c = s.0.finish_piece(&mut w, &|k, key| s.1.fact(k, key)).unwrap();
+            s.1.add(&c);
+            let at = s.1.fact(PIECES, &[100 + i as u8; 32]).unwrap().unwrap();
+            assert_eq!(s.0.read_piece(at, &[100 + i as u8; 32], 0, 30_000).unwrap(), vec![i as u8; 30_000]);
+        }
+        erased
+    };
+    let (alone, beside) = (count(false), count(true));
+    println!("{alone} erasures, and {beside} while pieces are written");
+    assert_eq!(alone, beside);
 }

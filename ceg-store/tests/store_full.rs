@@ -4,15 +4,15 @@
 mod store_common;
 use ceg_store::{
     log::Change,
-    sim::{Fault, Rng, SimFiles},
-    store::{Broke, Opening, Settings, Text},
+    sim::{Fault, SimFiles},
+    store::{Broke, Opening, Settings, Text, Trouble},
     types::{Id, Put},
     Error, Result,
 };
 use store_common::*;
 
 fn row(n: u64) -> Vec<u8> {
-    statement(&[1], &[2], 1, 1, &text(&mut Rng(n), 600))
+    statement(&[1], &[2], 1, 1, &text(&mut seeded(n), 600))
 }
 
 fn put(s: &Sim, n: u64) -> Result<()> {
@@ -114,7 +114,7 @@ const STEPS: u64 = 60;
 
 /// Every kind of change there is.
 fn step(s: &Sim, n: u64) -> Result<()> {
-    let bytes = statement(&[1], &[2], 1, 1, &text(&mut Rng(n), 200 + n * 13 % 900));
+    let bytes = statement(&[1], &[2], 1, 1, &text(&mut seeded(n), 200 + n * 13 % 900));
     let row = |n: u64| Put { statement: id(n), row: id(1000 + n), first_held: 1, bytes: &bytes };
     match n % 10 {
         0 | 1 | 2 | 5 => s.put(&[row(n), row(500 + n)]).map(drop),
@@ -178,7 +178,7 @@ fn full_from_each_operation_on() {
         let record = files.record();
         for variant in 0..3 {
             for index in [true, false] {
-                let mut disk = record.disk(record.len(), variant, &mut Rng(variant + at));
+                let mut disk = record.disk(record.len(), variant, &mut seeded(variant + at));
                 if !index {
                     disk.0.remove("index");
                 }
@@ -237,7 +237,7 @@ fn why_it_stopped() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     (0..3).for_each(|n| put(&s, n).unwrap());
-    assert_eq!(s.trouble(), Default::default());
+    assert_eq!(s.trouble(), Trouble { reserve: 65_536, ..Trouble::default() });
     files.fail_at(files.operations(), Fault::Sync);
     assert!(matches!(put(&s, 3), Err(Error::Io(_))));
     let stopped = s.trouble().stopped.unwrap();
@@ -339,4 +339,32 @@ fn where_the_rest_does_not_fit_nobody_gets_a_wrong_answer() {
     }
     println!("{waited} times the index waited for room, {unflushed} times a flush was refused");
     assert!(waited > 5 && unflushed > 5, "{waited}, {unflushed}");
+}
+
+/// On a disk without a free byte rows are still erased, each for good, until what is kept back for that is used up; how much is
+/// left can be asked. With room again it is whole again.
+#[test]
+fn an_erasure_finds_room_on_a_full_disk() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..40).for_each(|n| put(&s, n).unwrap());
+    let whole = s.trouble().reserve;
+    assert_eq!(whole, 65_536);
+    files.set_free(Some(0));
+    assert!(matches!(put(&s, 40), Err(Error::Full)));
+    for n in 0..30 {
+        assert_eq!(s.erase(&id(9000 + n)).unwrap(), 1);
+        assert_eq!(s.statement(&id(n)).unwrap().unwrap().text, Text::Erased);
+        assert!(
+            !files.disk().0.values().any(|b| b.windows(99).any(|w| w == &row(n)[200..299])),
+            "{n}: the text is there"
+        );
+    }
+    let found = s.trouble();
+    assert!(found.reserve < whole && found.stopped.is_none() && found.no_index.is_none(), "{found:?}");
+    files.set_free(Some(1 << 30));
+    put(&s, 40).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.trouble().reserve, whole);
+    assert!(s.check().unwrap().found_nothing());
 }

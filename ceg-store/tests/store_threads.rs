@@ -253,7 +253,7 @@ type Changes = Vec<Change>;
 
 impl Work {
     fn new(seed: u64) -> Self {
-        Work { truth: Truth::default(), rng: Rng(seed) }
+        Work { truth: Truth::default(), rng: seeded(seed) }
     }
 
     fn put(&mut self, s: &S, how_many: u64, begin: &mut dyn FnMut(&Truth, Doubt, Changes)) -> Result<()> {
@@ -594,7 +594,7 @@ fn at_every_moment_of_a_change() {
         for (at, item, answer) in &news {
             while (replay.done() as u64) < *at && replay.step() {}
             for variant in 0..4 {
-                let files = SimFiles::from_disk(replay.disk(variant, &mut Rng(variant)), false);
+                let files = SimFiles::from_disk(replay.disk(variant, &mut seeded(variant)), false);
                 let (s, _) = open(&files).unwrap();
                 assert_eq!(ask(&s, item), *answer, "seed {seed}: {item:?} was seen at operation {at} and is not safe");
             }
@@ -781,7 +781,7 @@ fn readers_do_not_keep_a_writer_out() {
         for (t, reads) in reads.iter().enumerate() {
             let (s, done) = (&s, &done);
             scope.spawn(move || {
-                let mut rng = Rng(t as u64);
+                let mut rng = seeded(t as u64);
                 // they stop in the end, so that a writer that is kept out is told of
                 while !done.load(Ordering::Acquire) && begun.elapsed() < 4 * TOO_LONG {
                     let row = id(rng.below(IDS));
@@ -1068,7 +1068,7 @@ fn long_reads_of_bytes() -> Vec<String> {
         let mut settings = settings();
         settings.log.statements = 8 << 20;
         let s = open_with(&Watched::new(&SimFiles::new()), settings).unwrap();
-        let mut rng = Rng(3);
+        let mut rng = seeded(3);
         let (long, short) = (statement(&[], &[], 0, 0, &text(&mut rng, 2 << 20)), statement(&[], &[], 0, 0, b"short"));
         s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &long }]).unwrap();
         s.put_piece(&id(1), long.len() as u64, &mut &long[..]).unwrap();
@@ -1141,7 +1141,7 @@ fn everything_at_once() {
     let mut settings = settings();
     settings.log.statements = 64 << 10;
     let s = open_with(&files, settings).unwrap();
-    let mut rng = Rng(4);
+    let mut rng = seeded(4);
     let texts: Vec<Vec<u8>> = (0..1800).map(|n| statement(&[], &[n as u8 % 5], 1, 1, &text(&mut rng, 24))).collect();
     let row = |n: usize| id((n % 300) as u64);
     let (done, tidied) = (AtomicBool::new(false), AtomicUsize::new(0));
@@ -1177,7 +1177,7 @@ fn everything_at_once() {
         for t in 0..2 {
             let (s, texts, erased, done) = (&s, &texts, &erased, &done);
             scope.spawn(move || {
-                let mut rng = Rng(70 + t);
+                let mut rng = seeded(70 + t);
                 while !done.load(Ordering::Acquire) {
                     let gone = erased.lock().unwrap().clone();
                     for h in s.feed(rng.below(1800), 40).unwrap() {

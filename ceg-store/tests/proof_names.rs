@@ -6,7 +6,7 @@ mod store_common;
 use ceg_store::{
     index::{Commit, Fact as Line, Index, MemoryIndex},
     log::{Change, Log},
-    sim::{Disk, Rng, SimFiles},
+    sim::{Disk, SimFiles},
     store::Store,
     types::At,
     Error,
@@ -20,7 +20,7 @@ type Facts = BTreeMap<Vec<u8>, Vec<u8>>;
 fn filled(seed: u64) -> (Disk, Facts) {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let (mut truth, mut rng) = (Facts::new(), Rng(seed));
+    let (mut truth, mut rng) = (Facts::new(), seeded(seed));
     for n in 0..18u8 {
         let (key, value) = (vec![b'k', n % 13], text(&mut rng, 700));
         s.change(&[Change { space: 1, key: &key, value: Some(&value) }]).unwrap();
@@ -52,7 +52,7 @@ fn look(s: &Sim, truth: &Facts, lost: &dyn Fn(&[u8]) -> bool, place: &str) -> us
 #[test]
 fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
     let full = std::env::var("FULL").is_ok();
-    let (mut rng, mut disks, mut moving, mut named, mut said) = (Rng(1), 0, 0, 0, 0);
+    let (mut rng, mut disks, mut moving, mut named, mut said) = (seeded(1), 0, 0, 0, 0);
     for seed in 0..if full { 6 } else { 1 } {
         let (whole, truth) = filled(seed);
         let own: Vec<&String> = whole.0.keys().filter(|n| n.starts_with("own-0")).collect();
