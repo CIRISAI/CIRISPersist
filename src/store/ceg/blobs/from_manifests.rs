@@ -98,7 +98,7 @@ pub(super) fn streams_that_are_left(store: &CegStore, sha: &Sha) -> Result<BTree
 }
 
 /// By the links of it that are left: each names its stream.
-fn by_links(store: &CegStore, manifest: &Sha) -> Result<BTreeSet<String>> {
+pub(super) fn by_links(store: &CegStore, manifest: &Sha) -> Result<BTreeSet<String>> {
     let mut streams = BTreeSet::new();
     for k in under(store, spaces::DAG_CHUNK, manifest)? {
         if let Some(link) = left(store.fact(spaces::DAG_CHUNK, &k))? {

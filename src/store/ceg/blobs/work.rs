@@ -4,10 +4,10 @@ use std::collections::{BTreeSet, HashMap};
 
 use ceg_store::{Error, Result};
 
-use super::facts::*;
+use super::{facts::*, Done};
 use crate::store::ceg::held::{Lock, Statements};
 use crate::store::ceg::lost::Absence;
-use crate::store::ceg::{spaces, CegStore};
+use crate::store::ceg::{spaces, BackendError, CegStore};
 
 /// Before a change of facts about bytes: finish what the notes in `BLOB_GOING` ask for, and take them away with that
 /// change. There is seldom one: a delete leaves its own, which says nothing more once the piece has gone, and one stays
@@ -43,8 +43,16 @@ pub(super) fn row_of(store: &CegStore, sha: &Sha) -> Result<Option<BlobRow>> {
     get(store, spaces::BLOB, sha)
 }
 
-/// `len` bytes from `from` on of a blob whose row was just read. `None`: it was deleted since.
-pub(super) fn read(s: &Statements, sha: &Sha, from: u64, len: u64) -> Result<Option<Vec<u8>>> {
+/// `len` bytes from `from` on of a blob whose row was just read. `None`: it was deleted since. The error
+/// where the row is held and the bytes are not found: their record is lost, and their file may be whole (`News::bytes_without_record`).
+pub(super) fn read<E: BackendError>(
+    s: &Statements,
+    absence: &Absence,
+    counted: impl Fn(),
+    sha: &Sha,
+    from: u64,
+    len: u64,
+) -> Done<Option<Vec<u8>>, E> {
     let store = s.store;
     let len = usize::try_from(len).map_err(|_| Error::Invalid("a blob longer than memory"))?;
     if let Some(it) = store.read_piece(sha, from, len)? {
@@ -56,7 +64,12 @@ pub(super) fn read(s: &Statements, sha: &Sha, from: u64, len: u64) -> Result<Opt
     }
     match store.read_piece(sha, from, len)? {
         Some(it) => Ok(Some(it)),
-        None => Err(Error::Invalid("a blob whose bytes are gone")),
+        None => {
+            counted();
+            let lost = if absence.sure() { "" } else { "records lost: " };
+            let why = format!("ceg: {lost}the bytes of {} are not found", hex::encode(sha));
+            Err(E::backend(why).into())
+        }
     }
 }
 
@@ -100,7 +113,16 @@ impl<'a> Write<'a> {
 
     /// Keep a blob, if it is not held: the first write of a blob decides its row.
     pub fn blob(&mut self, b: NewBlob<'_>) -> Result<()> {
-        if self.new.contains_key(&b.sha) || is_held(self.store, &b.sha)? {
+        if self.new.contains_key(&b.sha) {
+            return Ok(());
+        }
+        if is_held(self.store, &b.sha)? {
+            // The row of bytes that are kept here, and the store's record of them is lost: they are put again.
+            let here = row_of(self.store, &b.sha);
+            let here = or_passed_over(here)?.is_some_and(|r| r.piece.is_some());
+            if here && b.bytes.is_some() && !self.store.has_piece(&b.sha)? {
+                self.new.insert(b.sha, b.bytes);
+            }
             return Ok(());
         }
         let row = BlobRow {
