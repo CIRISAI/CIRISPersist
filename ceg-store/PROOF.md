@@ -709,11 +709,14 @@ new segment was on its way: 3 disks of 6,660, looked for with a mixed workload c
 
 **What it does not do.**
 - It does not hold the room between the cut and the record. Another program can take it just then, or the index. Whoever writes a piece that was begun before asks
-  first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without). What is left of that limit: one write that is on its way in another thread at
-  that moment can take some. **What a host has to know:** after `Full` a begun piece goes on only once the reserve is whole, which `note_the_end`, a flush or any change that adds sees to.
+  first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without). What is left of that limit: a write to a begun piece that was let through before an
+  erasure cut the reserve can take its own bytes of the freed room, once for each writer at that moment; the erasure is not refused for it while there is reserve left
+  (part E forced it: 12 of 12 overtaken so, 777 bytes each, every erasure taken). **What a host has to know:** after `Full` a begun piece goes on only once the reserve is whole, which `note_the_end`, a flush or any change that adds sees to.
 - **Erasing gives no room back.** It writes over old bytes and adds a record. Room comes back from `remove_piece`, from `tidy_facts` where whole old segments are
   needed no more, and from `tidy`, which first writes what is needed of a segment anew (up to 64 MB) and is refused on a full disk. `tidy_facts` works
   without a free byte: the note it needs is written with room from the reserve, which has it back in the same call. So on a disk that stays full the reserve makes some 150 to 400 erasures possible; it does not make room.
-- The simulator counts single bytes. A real file system gives whole blocks.
+- The simulator counts single bytes, and a real file system gives whole blocks. There 64 KB were good for so many erasures of a row of 300 bytes, with messages coming and
+  without, not one of them taken (`proof_system::erasing_on_a_volume_without_a_free_byte`; part E's runs): **on ext4 with blocks of 4 KB 202 to 256, mostly 256**; on
+  ext4 with 1 KB 252; on tmpfs with 4 KB 293.
 
 Five of the tests of `log_reserve` were written after the code: planted mistakes show that they can fail. Part E's six, and those of the tidying and of the pieces, were seen red before.
