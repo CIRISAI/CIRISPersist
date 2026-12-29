@@ -910,7 +910,21 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
 ) -> Result<Seen> {
     let found = content(&store)?;
     // every entry of every table by the rule; and what a store made from this disk without its index says
+    // and it only reads, but for the pages of a small cache that the index writes: what is asked after it is asked of
+    // the disk that the open has left
+    let but_the_index = |mut disk: Disk| {
+        disk.0.remove("index");
+        disk
+    };
+    let before = but_the_index(files.disk());
     let checked = store.check()?;
+    if but_the_index(files.disk()) != before {
+        return Err(Error::Invalid("Store::check has written to a file"));
+    }
+    // the index gave an error and the store has stopped: that error is why the next call fails
+    if let Some(Error::Damaged { file, at }) = &checked.answer.broke_off {
+        return Err(Error::Damaged { file: file.clone(), at: *at });
+    }
     let index_right = checked.found_nothing() && index_is_right(&store, files.disk(), settings)?;
     proofs_are_right(&store)?;
     let (new, bytes) = (id(u64::MAX), statement(&[1], &[2], 1, 1, b"a new row"));
@@ -947,4 +961,101 @@ pub fn look_at<F: Files, I: ceg_store::index::Index>(
         there &= store.row(row)?.iter().all(|v| v.text == Text::Erased);
     }
     Ok(Seen { found, index_right, takes_a_new_row: there })
+}
+
+/// A record that this file finds in the bytes of a segment by itself, by what is written at the top of `src/log/mod.rs`
+/// and with none of the store's code: a second reader.
+pub struct Raw {
+    pub kind: u8,
+    pub from: usize,
+    pub to: usize,
+    pub fields: Vec<u8>,
+    /// The body, if it is whole and was not overwritten.
+    pub body: Option<Vec<u8>>,
+}
+
+/// Every record with a sound head in this file, a segment of a log of [`settings`], whatever lies between them.
+pub fn raw_records(name: &str, file: &[u8]) -> Vec<Raw> {
+    let segment: u32 = name[4..12].parse().unwrap();
+    // the facts have the salt with its halves changed
+    let salt = if name.starts_with("own-") { 7u64 << 32 } else { 7 };
+    let word = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?) as usize);
+    let sound = |at: usize| -> Option<Raw> {
+        let (len, head, body, crc, own) =
+            (word(at + 4)?, word(at + 8)?, word(at + 12)?, word(at + 16)?, word(at + 20)?);
+        let whole = file.get(at..at.checked_add(len)?)?;
+        let head = whole.get(..head).filter(|h| h.len() >= 40 && h[0] == 0xCE)?;
+        let mut c = crc32fast::Hasher::new();
+        let place = [&salt.to_le_bytes()[..], &segment.to_le_bytes(), &(at as u32).to_le_bytes()];
+        place.into_iter().chain([&head[..20], &head[40..]]).for_each(|b| c.update(b));
+        if c.finalize() as usize != own {
+            return None;
+        }
+        let live = head[24..40].iter().all(|b| *b == 0);
+        let body = whole.get(head.len()..head.len() + body).filter(|b| live && crc32fast::hash(b) as usize == crc);
+        Some(Raw { kind: head[1], from: at, to: at + len, fields: head[40..].to_vec(), body: body.map(<[u8]>::to_vec) })
+    };
+    let (mut all, mut at) = (vec![], 1024);
+    while at < file.len() {
+        match sound(at) {
+            Some(r) => {
+                at = r.to;
+                all.push(r);
+            }
+            None => at += 8,
+        }
+    }
+    all
+}
+
+/// What is wholly on the disk that an open found is shown, or was erased: each statement whose record is whole, in a segment
+/// with one file. And what the open cut off had no whole commit in it. How many statements were asked for.
+pub fn nothing_on_the_disk_is_passed_over<F: Files, I: ceg_store::index::Index>(
+    store: &Store<F, I, ByBytes>,
+    before: &Disk,
+    after: &Disk,
+) -> std::result::Result<u64, String> {
+    let number = |n: &str| n.strip_prefix("log-").and_then(|n| n.trim_end_matches("-b").parse::<u32>().ok());
+    let logs: Vec<_> = before.0.iter().filter_map(|(n, b)| Some((n, number(n)?, raw_records(n, b)))).collect();
+    // an erasure, wherever it is, may have reached any statement of its row
+    let (mut rows, mut numbers) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for r in logs.iter().flat_map(|l| &l.2) {
+        match r.kind {
+            4 => _ = rows.insert(r.fields[..32].to_vec()),
+            5 => _ = numbers.insert(r.fields[..8].to_vec()),
+            _ => {}
+        }
+    }
+    let mut asked = 0;
+    for (name, n, records) in logs.iter().filter(|l| logs.iter().filter(|o| o.1 == l.1).count() == 1) {
+        let kept = after.0.get(*name).map_or(0, |b| b.len());
+        for (i, r) in records.iter().enumerate() {
+            // the end of a commit, which says where it begins and how many records it has
+            if r.kind == 7 && r.to > kept {
+                let part = |at: usize| u32::from_le_bytes(r.fields[at..at + 4].try_into().unwrap()) as usize;
+                let (start, many) = (part(0), part(4));
+                let of_it = &records[i.saturating_sub(many)..i];
+                let ends =
+                    of_it.windows(2).all(|w| w[0].to == w[1].from) && of_it.last().is_some_and(|l| l.to == r.from);
+                if of_it.len() == many && ends && of_it[0].from == start && of_it.iter().all(|r| r.body.is_some()) {
+                    return Err(format!("a whole commit at {start} of {name} was cut off, at {kept}"));
+                }
+            }
+            let (1, Some(body)) = (r.kind, &r.body) else { continue };
+            if r.to > kept || rows.contains(&r.fields[48..80]) || numbers.contains(&r.fields[..8]) {
+                continue;
+            }
+            asked += 1;
+            let id: Id = r.fields[16..48].try_into().unwrap();
+            let of_row = store.row(&r.fields[48..80].try_into().unwrap()).map_err(|e| e.to_string())?;
+            if !of_row.iter().any(|v| matches!(&v.text, Text::Whole(b) if b == body)) {
+                let is = store.statement(&id).map(|v| v.map(|v| matches!(v.text, Text::Erased)));
+                return Err(format!(
+                    "the statement at {} of {name} (segment {n}) is whole and not shown: {is:?}",
+                    r.from
+                ));
+            }
+        }
+    }
+    Ok(asked)
 }
