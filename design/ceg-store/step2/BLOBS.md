@@ -211,11 +211,17 @@ And for a chunked file, more:
   that a delete was carried out.
 - **A withdrawal, and a second file with the same chunk** (decided by the lead). A withdrawal asks whether another file has the chunk, and a lost link would
   say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
-  look for the chunk in its list (`blobs/from_manifests.rs`). The chunk stays as long as the second file's manifest is held and
-  something still says of which stream it is: the manifest itself (a sealed one), a link of any of its chunks, or the stream's own list.
-  Where nothing does, the chunk is deleted, and the answer was counted: a withdrawal has to take bytes away, and the second file can be fetched
-  again. A place that is read so has the manifest's epoch, or 0. It costs a read of every manifest for each chunk, in this state only.
-  Ran, both halves, with a real withdrawal: `a_withdrawal_beside_a_file_whose_links_are_lost`.
+  look for the chunk in its list (`blobs/from_manifests.rs`). It costs a read of every manifest for each chunk, in this state only. A place that
+  is read so has the manifest's epoch, or 0.
+
+  | what is left of the second file | the chunk |
+  |---|---|
+  | its manifest, and its stream is known: the manifest says it (a sealed one), or a link of any of its chunks, or the stream's own list | stays: the withdrawal hears that another file has it |
+  | its manifest, and nothing says of which stream it is | **waits**: `delete_blob` leaves it, answers "nothing deleted", and counts "a chunk left that a held file may still need". Such a manifest is a public file's, for a sealed one names its stream |
+  | nothing | goes. Nobody can know, and only the read's own count tells |
+
+  A takedown that names the chunk itself takes it in every case. Ran, all three, with a real withdrawal:
+  `a_withdrawal_beside_a_file_whose_links_are_lost`.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside

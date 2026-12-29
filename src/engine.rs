@@ -8236,8 +8236,11 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
-                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
-                    .await
+                let kept =
+                    crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                        .await?;
+                b.note_not_opened(&kept).await;
+                Ok(kept)
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {

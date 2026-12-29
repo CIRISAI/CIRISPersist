@@ -470,6 +470,19 @@ impl CegBackend {
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
             let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
+            // **Where facts were lost a chunk waits that a file may need**: a manifest that is held lists it, and nothing says
+            // any more of which stream that manifest is, so whoever deletes could not be told. Not so where a takedown names
+            // the chunk itself. The bytes stay, and the answer is that nothing was deleted.
+            let waits = !absence.sure()
+                && is_held(s.store, &sha)?
+                && notices_of(s.store, &sha)?.is_empty()
+                && from_manifests::that_list(s.store, &sha)?
+                    .iter()
+                    .any(|listed| listed.stream.is_none());
+            if waits {
+                _ = absence.may_delete::<BlobError>("a chunk left that a held file may still need");
+                return Ok(false);
+            }
             Ok(work::delete(s.store, &alone, &sha)? || said)
         })
         .await

@@ -160,6 +160,46 @@ async fn what_is_there_is_not_made_anew() {
     assert_eq!(new_keys(&ceg), [(KEM, false)]);
 }
 
+/// Two losses, and the clock goes back between them. The key that was made last counts, also when the one before it is restored:
+/// what was sealed since is sealed under the last.
+#[cfg(feature = "test-anchor")]
+#[tokio::test]
+async fn the_newest_key_counts_whatever_the_clock_says() {
+    use ciris_persist::federation::edition2::genesis::import_baked_genesis;
+    use ciris_persist::host::clock::{install, uninstall, Clock};
+    struct Early;
+    impl Clock for Early {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            chrono::Utc::now() - chrono::Duration::hours(5)
+        }
+        fn monotonic(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    lost(folder.path(), &["CONTENT_MASTER"]).await;
+    let ceg = open(folder.path()).await;
+    let second = ceg.load_or_init_content_master().await.unwrap();
+    // the node takes something in
+    import_baked_genesis(&ceg).await.expect("statements");
+    let t = ceg.for_tests();
+    let at = t.fact_keys("CONTENT_MASTER").await.unwrap().remove(0);
+    let value = t.fact("CONTENT_MASTER", &at).await.unwrap().unwrap();
+    t.delete_fact("CONTENT_MASTER", &at).await.unwrap();
+    install(std::sync::Arc::new(Early));
+    let third = ceg.load_or_init_content_master().await.unwrap();
+    uninstall();
+    if third == second {
+        return; // the hardware's
+    }
+    t.put_fact("CONTENT_MASTER", &at, &value).await.unwrap();
+    assert_eq!(t.fact_keys("CONTENT_MASTER").await.unwrap().len(), 2);
+    assert!(ceg.load_or_init_content_master().await.unwrap() == third);
+    drop(ceg);
+    let ceg = open(folder.path()).await;
+    assert!(ceg.load_or_init_content_master().await.unwrap() == third);
+}
+
 /// The kept state of rooms (`Engine::open_mls_state`) is a file of its own and not in this store. With a new master its open is
 /// refused and never says "there is no such room"; and the file is not touched.
 #[cfg(feature = "encrypted-kv")]
@@ -197,12 +237,24 @@ async fn the_state_of_rooms_is_refused_and_not_empty() {
     let BackendDispatch::Ceg(ceg) = engine.backend() else {
         panic!("not the CEG store")
     };
+    let whole = std::fs::read(&rooms).expect("the file");
     let opened = engine.open_mls_state(&rooms).await;
     if ceg.load_or_init_content_master().await.unwrap() == before {
         assert!(opened.is_ok(), "the hardware's key is the same again");
         return;
     }
-    assert!(opened.is_err());
+    let why = opened.err().expect("refused").to_string();
+    println!("a host gets: {why}");
+    assert!(
+        why.contains("passphrase") || why.contains("custody"),
+        "{why}"
+    );
+    assert!(
+        std::fs::read(&rooms).expect("the file") == whole,
+        "nothing is written"
+    );
+    let new = engine.store_news().unwrap().new_keys;
+    assert_eq!((new.len(), new[0].what), (1, MASTER), "the news says why");
     // with the old master in use again it is all there
     let t = ceg.for_tests();
     for key in t.fact_keys("CONTENT_MASTER").await.unwrap() {

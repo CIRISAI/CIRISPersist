@@ -65,7 +65,7 @@ const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
     (
         "BLACKHOLE",
-        "the operator says the rule again, or removes it",
+        "Engine::blackhole_upsert or Engine::blackhole_remove, with the identity: it is the key",
     ),
     ("BLOB", "the same bytes put again"),
     (
@@ -94,6 +94,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("blackhole_list", LetsThrough, No, "a node that was shut out is let in", Some("Engine::blackhole_upsert")),
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
     ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
+    ("content sealed for the lost key pair", HoldsBack, No, "a peer still seals for the old pair, and it does not open", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
     ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked", None),
     ("dial_hints_for", Hint, No, "a node is not dialled by its code", Some("Engine::record_dial_hints, with the code shown again")),
@@ -478,6 +479,13 @@ impl Absence {
         met.send(Signal::NewKey { what });
     }
 
+    /// The first of these keys was brought back.
+    pub(super) fn old_key_is_back(&self, what: &'static str) {
+        let mut met = self.met();
+        let new = met.new_keys.iter_mut().filter(|k| k.what == what);
+        new.for_each(|k| k.old_is_there = true);
+    }
+
     /// The store mended `what` by itself.
     pub(super) fn mended(&self, what: &'static str) {
         tracing::warn!(what, "ceg: mended");
@@ -503,7 +511,6 @@ impl Absence {
     ///
     /// # Errors
     /// Facts were lost.
-    #[allow(dead_code)] // until the first part calls it
     pub(crate) fn may_delete<E: super::BackendError>(&self, read: &'static str) -> Result<(), E> {
         if !self.0.lost {
             return Ok(());

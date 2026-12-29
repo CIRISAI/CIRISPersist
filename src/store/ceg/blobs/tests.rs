@@ -1622,6 +1622,21 @@ async fn a_lost_link_is_read_from_the_manifest() {
     assert_eq!(manifests(&ceg).await, both);
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1)]);
+    // A delete now leaves a chunk that this file may need, and says so by a name of its own. Not so where every manifest
+    // that lists the chunk is known by its stream: then whoever deletes was told.
+    ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+    let waiting = || ceg.news().waiting.first().map_or(0, |w| w.times);
+    assert!(ceg.delete_blob(&sha(&body(1))).await.unwrap());
+    assert_eq!(waiting(), 0, "only s-0 has it");
+    for n in 1..=2 {
+        assert!(!ceg.delete_blob(&chunk).await.unwrap(), "it waits");
+        assert_eq!(waiting(), n);
+        assert!(ceg.get_blob(&chunk).await.unwrap().is_some());
+    }
+    // a takedown that names the chunk itself takes it all the same
+    take_down(&ceg, &chunk).await;
+    assert!(as_a_purge_does(&ceg, &chunk).await);
+    assert_eq!(files_with(folder.path(), &body(2)), 0);
     // and nothing of it
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
