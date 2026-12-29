@@ -89,6 +89,11 @@ struct Book {
 }
 
 impl Ledger {
+    /// One for work that is done without the harness.
+    pub fn of(files: &SimFiles) -> Self {
+        Self::new(files)
+    }
+
     fn new(files: &SimFiles) -> Self {
         Ledger { files: files.clone(), book: Default::default() }
     }
@@ -107,6 +112,15 @@ impl Ledger {
     pub fn confirm(&self) {
         let at = self.files.operations();
         self.book().confirmed.push(at);
+    }
+
+    /// The store has refused the commit that was begun last, as on a full disk, and goes on: nothing of it may ever be there, at
+    /// no moment since it began. What it would have done is a name or a value that was never put.
+    pub fn refused(&self) {
+        let mut book = self.book();
+        if book.begun.len() > book.confirmed.len() {
+            book.begun.pop();
+        }
     }
 
     /// Commit `n`, counted from 1, can be seen by a reader, or was confirmed: whichever comes first counts. For work

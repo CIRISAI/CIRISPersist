@@ -452,6 +452,8 @@ pub struct Run<'a, P: Place = SimFiles> {
     ledger: Option<&'a Ledger>,
     rng: Rng,
     pub long: bool,
+    /// A disk that is full refuses a change and no more: the ledger is told that it was refused, and the work goes on.
+    pub goes_on: bool,
     steps: usize,
     /// How often each kind did something, and segments that were tidied and began. The ledger is told of the same
     /// names as parts of the work.
@@ -471,6 +473,7 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             ledger,
             rng: Rng(seed),
             long: false,
+            goes_on: false,
             steps: 0,
             did,
         })
@@ -485,7 +488,11 @@ impl<'a, P: Place + Clone> Run<'a, P> {
         if let Some(l) = self.ledger {
             l.begin(changes);
         }
-        let done = f(self.store())?;
+        let done = f(self.store());
+        if let (Err(Error::Full), true, Some(l)) = (&done, self.goes_on, self.ledger) {
+            l.refused();
+        }
+        let done = done?;
         if let Some(l) = self.ledger {
             l.confirm();
         }
@@ -494,6 +501,16 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             f(&self.truth);
         }
         Ok(done)
+    }
+
+    /// Whether there is a store: a close that failed has none.
+    pub fn is_open(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Open it again after an open or a close that failed.
+    pub fn open_again(&mut self) -> Result<Opening> {
+        self.again(false, 1, |_| Ok(()))
     }
 
     /// The operations since `from` did this.
