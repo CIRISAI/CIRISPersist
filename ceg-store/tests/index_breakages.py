@@ -4,7 +4,8 @@
     python3 tests/index_breakages.py <a folder that does not exist> [part of a name ..]
 
 Made after `proof_breakages.py`, whose words it uses: it works in a git worktree of HEAD that it makes in that folder. Each
-line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. A breakage that no longer fits the code is told
+line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and what fails there
+counts for nothing. A breakage that no longer fits the code is told
 of before any is run, and has to be written anew. All of them take about half an hour.
 Remove the folder with `git worktree remove --force <folder>`.
 """
@@ -67,10 +68,10 @@ M = [
      [('src/index/blocks.rs', '        drop(state);\n        self.sync_file()?;\n        // a reader', '        let synced = self.file.sync();\n        drop(state);\n        synced?;\n        // a reader')],
      [('index_threads', {}, 'reads_do')]),
     ('damage during the last sync is not seen by it',
-     [('src/index/blocks.rs', '            // the same once more\n            self.state()?;\n', '')],
+     [('src/index/blocks.rs', '            // the same once more\n            self.state().map(drop)?;\n', '')],
      [('lib', {}, 'damage_during')]),
     ('damage during a sync is not seen by it',
-     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);'), ('src/index/blocks.rs', '            // the same once more\n            self.state()?;\n', '')],
+     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);'), ('src/index/blocks.rs', '            // the same once more\n            self.state().map(drop)?;\n', '')],
      [('lib', {}, 'damage_during')]),
     ('a second flush does not wait',
      [('src/index/in_redb.rs', '                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;\n                self.unsafe_yet.store(false, Ordering::Release);', '                self.unsafe_yet.store(false, Ordering::Release);\n                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;')],
@@ -236,7 +237,7 @@ M = [
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('an index goes on inside a tidied segment',
      [('src/log/chain.rs', '&& (p.offset == HEADER || !tidied)', '&& (p.offset == HEADER || !tidied || tidied)')],
-     [('index_older', {}, 'an_index'), ('proof_copied', {}, 'an_index')]),
+     [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('an old word counts for a file that is not whole',
      [('src/log/tidy.rs', '&& new == Some(true)))\n                });', '))\n                });')],
      [('index_older', {}, 'old_word')]),
@@ -259,6 +260,27 @@ unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").r
 if unfit or not chosen:
     sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
 bad = 0
+
+
+def run(test, env, which):
+    args = which.split() if "--" in which else [*which.split(), "--"]
+    target = ["--lib"] if test == "lib" else ["--test", test]
+    o = subprocess.run(["cargo", "test", *target, *args, "--nocapture"], cwd=W, env={**os.environ, **env},
+                       capture_output=True, text=True)
+    return o.returncode, o.stdout + o.stderr
+
+
+# What fails on the sound code says nothing about a breakage.
+sound = {}
+for test, env, which in [t for _, _, tests in chosen for t in tests]:
+    key = (test, *env.items(), which)
+    if key not in sound:
+        code, out = run(test, env, which)
+        sound[key] = code == 0 and re.search(r"test result: ok\. [1-9]", out) is not None
+        if not sound[key]:
+            print("FAILS ON THE SOUND CODE", *key, sep=" | ", flush=True)
+            bad += 1
+print(sum(sound.values()), "of", len(sound), "tests pass on the sound code", flush=True)
 for name, eds, tests in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in eds:
@@ -266,14 +288,13 @@ for name, eds, tests in chosen:
         open(f"{W}/{f}", "w").write(s.replace(a, b))
     for test, env, which in tests:
         started = time.time()
-        args = which.split() if "--" in which else [*which.split(), "--"]
-        o = subprocess.run(["cargo", "test", *(["--lib"] if test == "lib" else ["--test", test]), *args, "--nocapture"], cwd=W, env={**os.environ, **env},
-                           capture_output=True, text=True)
-        out = o.stdout + o.stderr
+        code, out = run(test, env, which)
         why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
-        if o.returncode and (why or "test result: FAILED" in out):
+        if not sound[(test, *env.items(), which)]:
+            said = "COUNTS FOR NOTHING, fails on the sound code"
+        elif code and (why or "test result: FAILED" in out):
             said = "SEEN TO FAIL"
-        elif o.returncode:
+        elif code:
             said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
         elif re.search(r"test result: ok\. [1-9]", out):
             said = "NOT FOUND"

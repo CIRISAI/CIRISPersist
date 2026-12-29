@@ -401,7 +401,7 @@ impl<F: File> Blocks<F> {
             drop(state);
             self.sync_file()?;
             // the same once more
-            self.state()?;
+            self.state().map(drop)?;
         }
         Ok(())
     }
