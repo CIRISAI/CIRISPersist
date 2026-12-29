@@ -523,7 +523,13 @@ fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
     for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
         used |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
     }
-    Ok(!used)
+    // With all of those lost the folder still shows later segments. The first of each log says nothing: a first open that was
+    // cut short leaves it. A host that cannot list its files does without this.
+    let later = |name: &String| {
+        let number = name.strip_prefix("log-").or(name.strip_prefix("own-"));
+        number.and_then(|n| n.get(..8)?.parse::<u32>().ok()).is_some_and(|n| n > 1)
+    };
+    Ok(!used && !files.names("")?.is_some_and(|names| names.iter().any(later)))
 }
 
 /// What [`Log::salts`] will say, before the log is opened, as far as its files say it. It writes nothing but what

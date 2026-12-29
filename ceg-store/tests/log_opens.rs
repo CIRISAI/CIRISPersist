@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::{salts, Change, Which},
+    log::{salts, Change, Settings, Which},
     types::Put,
     Error, Result,
 };
@@ -108,4 +108,36 @@ fn a_used_store_that_lost_where_its_facts_begin() {
     assert!(matches!(e, Err(Error::Lost { log: Which::Facts })), "{e:?}");
     println!("and with no file of the facts: {look} and {}", files.opens());
     assert!(look >= MANY);
+}
+
+/// All is lost but some later segments of one log, whole, in the folder: every other file, and the index. That is no new store.
+#[test]
+fn later_segments_and_nothing_else() {
+    let files = Mem::default();
+    let small = Settings { statements: 1400, ..SETTINGS };
+    let (mut log, mut m) = open(&files, small, Model::default()).unwrap().0;
+    for i in 0..60u8 {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[0; 300] };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+        m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&[i; 500]) }], &|s, k| m.fact(s, k)).unwrap());
+        if let Some(c) = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap() {
+            m.add(&c);
+        }
+    }
+    drop(log);
+    let word = Settings { begin_lost_anew: true, ..small };
+    for kept in ["own-", "log-"] {
+        let mut image = files.image();
+        let later = |n: &str| n.strip_prefix(kept).and_then(|n| n[..8.min(n.len())].parse::<u32>().ok()) > Some(9);
+        image.retain(|name, _| later(name));
+        assert!(!image.is_empty(), "{kept}");
+        let files = Mem::from(image);
+        let e = open(&files, small, Model::default()).map(drop);
+        assert!(matches!(e, Err(Error::Lost { .. })), "{kept}: {e:?}");
+        let (s, damage) = open(&files, word, Model::default()).unwrap();
+        assert!(!damage.is_empty());
+        if kept == "own-" {
+            assert_eq!(s.0.fact(s.1.facts[&(1, b"k".to_vec())], 1, b"k").unwrap(), [59; 500]);
+        }
+    }
 }
