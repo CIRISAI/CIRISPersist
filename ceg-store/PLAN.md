@@ -2178,6 +2178,16 @@ the store's locks.
   would do harm: the manifest deleted and every chunk left on the disk (read, not run). We found no
   text for the rule in the Kernel's wire map or in Persist's code; the Constitution was not searched.
 
+- **Two functions of `edition2` that nothing calls** (found by part S from the compiler's list of
+  calls; the lead searched the tag's `src` and found the same; only read, nothing run). In v63.8.0
+  `occurrence::withdraw_proposal` and `typed::put_revocation_statement` are private and have no
+  caller. The compiler does not say so, because the crate has allowed dead code since v62.0.0 ("the
+  old model's deletion left helpers nothing reaches; they are removed in v62.1"). A comment in
+  `ingest.rs` still names the first as the door that judges the withdrawal of an eviction. **Not
+  established:** whether the withdrawal of an open proposal to evict is judged somewhere else today.
+  Three functions of the store are reached only through these two, so the new backend does not write
+  them. This is `edition2`'s and the owner's; nothing here changes it.
+
 ### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
 
 **The full proof run is not started.** Part E's case for a segment that is gone found a fault in the
