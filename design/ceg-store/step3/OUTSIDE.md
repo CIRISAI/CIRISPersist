@@ -5,6 +5,61 @@ CIRISPersist#1389, step 3. Asked by the lead after #1408. **READ, by a script ov
 A read door (`rows::held`) keeps a row that was read, for the next question. Outside of one a row is read, decoded and looked up at each question.
 Of 244 public async doors of `Engine`, **127** can come to a row (`rows::load_row`) or to the proof of a voice on some way that no read door covers.
 
+## First on the list: the file path
+
+Edge timed its file path against Persist's doors (one run, four tests on four cores, SQLite, one machine; Edge's figures, not checked here). Its reading: about 750 of 1,000 gate calls in a run repeat an answer that cannot have changed.
+
+| Edge's name | calls | mean time |
+|---|---|---|
+| `may_receive_blob` | 406, of them 331 the same `sender_no_receipt` | 1.6 s |
+| `may_serve_blob` | 412 repeats of `blob_not_held` | not given |
+| `owed_blobs` | 188 | 1.4 s |
+
+Only `may_receive_blob` is a name in Persist. The other two, and the word `blob_not_held`, are Edge's, so they stand for one or more of Persist's doors; which ones is asked. Below, Persist's own doors are named: `may_receive_blob`, `may_receive_file_blob`, `may_offer_file_blob`, `may_serve`, `owed_files`.
+
+**All of this section is READ in `v63.9.0`. Nothing was run.** Whether the time is work or waiting is not known before it is measured.
+
+### What a gate call does
+
+1. No read door covers a gate for blobs. Each call reads its rows from the store again.
+2. For a **chunk**, the call first reads the whole manifest of the file, parses it and works out its tree again over every chunk (`chunks::manifest_of_stream`). So one call costs more in a file of more chunks, though it asks for one.
+3. **On SQLite that read is a write.** The manifest is read with `get_blob`, which counts each read in the row (`access_count`) in a transaction on the one writing connection (`sqlite.rs`, `get_blob`). So the gate for a chunk waits for every write, the chunks that are being stored among them, and other gate calls wait for it. The readers do not help there.
+4. Then the file rows at the digest or the stream, every receipt for the digest, for each receipt its withdrawals, the takedowns of each file row, the owners and keys of both sides.
+
+A store in memory has no readers at all: there every call waits for one connection.
+
+### What can change the answer
+
+| | `may_receive_blob`, `may_receive_file_blob` | `may_offer_file_blob`, `may_serve` | `owed_files` |
+|---|---|---|---|
+| a receipt for this digest, or a withdrawal of one | yes: this is what ends `sender_no_receipt` | `may_offer_file_blob` | a `none` of this node's own, or a later `here` |
+| a file row that names the digest or the stream | yes | yes | any new file row |
+| a withdrawal of the file row | yes | yes | yes |
+| a takedown, a purge, a mark on the bytes | yes | yes | yes |
+| a quarantine | no | `may_offer_file_blob` | no |
+| the room's members and keys; the node's owner; the person's keys | of the sender and of this node | of the peer and of this node | of this node, for its own `none` |
+| **facts that are no row**: the manifest, the head of the stream | for a chunk | for a chunk | yes |
+| the bytes themselves, and under which row they came | no | yes | yes |
+| the clock | a withdrawal is checked again as of now | the same | the same |
+| what the caller says of the link | part of the question | part of the question | `limit`, `max_size`, `after` |
+
+### Is "dropped when that room gets a row" enough?
+
+**No. It misses changes, and it drops too much.**
+
+- **It misses.** The manifest, the head and the bytes are no rows. A root's purge, a binding of the node to its owner, or a new key of a person need not be a row of that room. A file outside any room has no room to wait for.
+- **It drops too much, and most during a pull.** A receipt for a file of a room stands in that room, and there is one for each stored object. So a node that signs one for each chunk puts one row into the room for each chunk, and each would end every kept answer of the file.
+
+So a file's own changes count. Part A's rule already gives that for rows: the gate asks for the receipts **at this digest**, and only a receipt at that digest answers it. The same is wanted for facts: a change of the bytes or the manifest of **this** digest or stream, not "some fact changed", for in a pull some fact changes with every chunk.
+
+One thing stands in the way on SQLite: a write ends a reading that is being kept (part A). A gate that reads the manifest with `get_blob` writes, so its answer could never be kept. Point 3 above comes before any keeping.
+
+### To be measured before anything is built
+
+On `v63.9.0`, SQLite in a file, with a room and files of the sizes in Edge's tests: one call alone and the same call with three others at once, in turn. The time of each call is split into waiting for the writing connection, waiting for a reader, and the rest. The same for a small file and for a chunk of a large one, and once with a store in memory.
+
+## The other doors
+
 **How to read the list.** The script goes by names, so it is a list to look at and not a finding for each line. A door can be on it for one small row beside a large reading that is covered.
 A door that writes is on it as well: what it stores must not be read back from kept rows, so a read door round the whole of it would be wrong. Calls through a trait or a macro can be missed.
 
