@@ -202,7 +202,8 @@
 //! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut
 //!   leaves a part of one commit at most. So if the end of a commit can be read there, all before that commit stays;
 //!   and if a fact names the place of its older value there, so does all up to that value;
-//! - if no such word is sound, nobody knows, and nothing is cut off.
+//! - if no such word is sound, nobody knows, and nothing is cut off. That the words are lost is told as any note that is
+//!   lost, for the file may have ended later; and they are written again.
 //!
 //! **What is left:** commits that were confirmed so shortly before the power went that their words did not arrive, and
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
@@ -434,7 +435,10 @@ impl Damage {
         if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE {
             return None;
         }
-        let of_facts = self.file.starts_with("own-") || self.file == "newest-own";
+        let of_facts = self.file.starts_with("own-")
+            || self.file == "newest-own"
+            // one file for both: the places of the facts are the second half
+            || self.file == chain::SURE && self.at > 0;
         Some(if of_facts { Which::Facts } else { Which::Statements })
     }
 }
@@ -573,7 +577,8 @@ impl<F: Files> Log<F> {
             }
         }
         last.only_from(a.first);
-        let lost: Vec<_> = last.damage.iter().cloned().chain(a.lost_notes()).chain(b.lost_notes()).collect();
+        let lost: Vec<_> =
+            last.damage.iter().cloned().chain(a.lost_notes(covers.0)).chain(b.lost_notes(covers.1)).collect();
         if !lost.is_empty() {
             say(&lost)?;
         }
@@ -682,6 +687,9 @@ impl<F: Files> Log<F> {
     /// closed: after this, damage up to the end of a log is told of whatever else is lost. Nothing is lost without it.
     pub fn note_the_end(&mut self) -> Result<()> {
         self.ready()?;
+        if self.statements.is_noted() && self.own.is_noted() {
+            return Ok(());
+        }
         for first in [false, true] {
             self.statements.vouch_everywhere(first)?;
             self.own.vouch_everywhere(first)?;

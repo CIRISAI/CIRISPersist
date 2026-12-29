@@ -512,12 +512,21 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Make the index safe as it is now, and the note of how far the log is confirmed. Nothing is lost without it: opening
     /// reads the log again from the index's last flush. After this, damage to anything confirmed so far is told of whatever
-    /// else is lost: a host that has a clock may call it when nothing was written for a while.
+    /// else is lost, as after [`Store::note_the_end`], which costs less.
     pub fn flush(&self) -> Result<()> {
         self.changing(|w| {
             self.flush_index(w)?;
             w.log.note_the_end()
         })
+    }
+
+    /// Note how far the log is confirmed, and leave the index alone: two syncs of one small file, and nothing if that is
+    /// noted already. A commit writes this note too, but does not wait for it, so it can be behind by up to 32 commits.
+    ///
+    /// **This is a duty of the host**, for the store has no clock: call this, or [`Store::flush`], a short while after
+    /// the last change. After it nothing is behind, and damage to anything confirmed so far is told of also without the index.
+    pub fn note_the_end(&self) -> Result<()> {
+        self.changing(|w| w.log.note_the_end())
     }
 
     /// Close the store: flush the index and let the lock go. Dropping the store without this loses nothing,

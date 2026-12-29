@@ -268,6 +268,27 @@ fn a_word_that_is_not_written() {
     assert_eq!(missed, [0, 1, 0]);
 }
 
+/// All three places of a log are hurt, and its file ends just behind a commit. It may have ended later, so that the words are
+/// lost is told, of that log; not if the index has all of the file, for then nobody doubts.
+#[test]
+fn no_word_is_left_and_nothing_is_damaged() {
+    let (files, _) = made();
+    let s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let index = s.1.clone();
+    drop(s);
+    for (from, which) in [(0, Which::Statements), (1536, Which::Facts)] {
+        let mut image = files.image();
+        (0..3).for_each(|i| image.get_mut("confirmed").unwrap()[from + i * 512 + 14] ^= 4);
+        let (_, damage) = open(&Mem::from(image.clone()), SETTINGS, index.clone()).unwrap();
+        assert!(damage.is_empty(), "{damage:?}");
+        let files = Mem::from(image);
+        let (_, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!(damage.iter().map(|d| (&*d.file, d.may_hide())).collect::<Vec<_>>(), [("confirmed", Some(which))]);
+        // they are written again: the store has said it by now
+        assert!(open(&files, SETTINGS, Model::default()).unwrap().1.is_empty());
+    }
+}
+
 /// At the end of an open and after `note_the_end` a power cut takes nothing from the word; between them it may.
 #[test]
 fn the_word_is_safe_after_a_close_and_an_open() {
@@ -408,6 +429,40 @@ fn the_only_sound_word_is_not_risked() {
         let record = files.record();
         for after in 0..=record.len() {
             assert!(!untouched(&record, after).is_empty(), "place {left} is left, after {after}");
+        }
+    }
+}
+
+/// The last segment has lost its header, and the end of its only commit is damaged: an erasure that was not carried out. The
+/// first open finishes it, and not only the second.
+#[test]
+fn an_erasure_in_a_segment_without_a_header() {
+    let files = Mem::default();
+    let small = Settings { statements: 1400, ..SETTINGS };
+    let mut s = open(&files, small, Model::default()).unwrap().0;
+    (1..4).for_each(|i| put(&mut s, i));
+    let (before, index) = (files.image(), s.1.clone());
+    s.1.add(&s.0.erase(&[2; 32], &s.1.voices(&[2; 32]), &TestRule).unwrap());
+    let at = s.1.covers.0;
+    drop(s);
+    let last = format!("log-{:08}", at.segment);
+    assert!(!before.contains_key(&last), "the erasure is not alone in its segment");
+    let mut image = files.image();
+    for (name, f) in before.iter().filter(|f| f.0.starts_with("log-0")) {
+        image.insert(name.clone(), f.clone());
+    }
+    image.insert("confirmed".into(), before["confirmed"].clone());
+    let f = image.get_mut(&last).unwrap();
+    f[..1024].fill(0);
+    let end = f.len();
+    f[end - 10] ^= 1;
+    for index in [index, Model::default()] {
+        let files = Mem::from(image.clone());
+        for time in 0..2 {
+            let (s, _) = open(&files, small, if time == 0 { index.clone() } else { Model::default() }).unwrap();
+            assert!(s.1.erased.contains(&2), "open {time}");
+            let there = files.image().values().any(|f| f.windows(19).any(|w| w == b"the text of row 002"));
+            assert!(!there, "open {time}: the text is there");
         }
     }
 }

@@ -166,11 +166,16 @@ impl Place {
     }
 
     /// The notes of this chain that say nothing any more. An open writes them again.
-    pub fn lost_notes(&self) -> Vec<Damage> {
+    pub fn lost_notes(&self, covers: Position) -> Vec<Damage> {
         let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
         let first = self.mend.then(|| first_note(self.kind));
         let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
-        notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0)).collect()
+        let notes = notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0));
+        // nothing says then whether the last segment has lost its end, but an index that covers just all of it
+        let is_all = covers == Position { segment: self.last, offset: self.size };
+        let no_word = self.has_some() && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
+        let len = (SURE_PLACES * COPY) as u64;
+        notes.chain(no_word.then(|| Damage::of(Harm::Note, SURE.into(), sure_at(self.kind, 0), len))).collect()
     }
 
     /// What to say of a chain of which nothing can be read.
@@ -378,7 +383,7 @@ impl<F: Files> Chain<F> {
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
         // the notes that are lost are written again: this one here, and that of the newest segment below
-        let mut lost = place.lost_notes();
+        let mut lost = place.lost_notes(covers);
         if place.mend {
             write_first(&*files, kind, place.anew, place.lowest, first)?;
         }
@@ -490,6 +495,10 @@ impl<F: Files> Chain<F> {
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
         let ruin = s.header.is_none() && t.last.is_none() && (t.end == HEADER || !here);
+        if ruin {
+            // all of it stays, so what it asks for is looked for in all of it
+            c.len = s.size;
+        }
         // The next number is after all that an open shows, in a whole commit or not, and after those that may have
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
@@ -819,10 +828,15 @@ impl<F: Files> Chain<F> {
         self.sure.as_ref().map_or(Ok(()), |f| f.sync())
     }
 
+    /// Whether all three places say where it ends, and are safe.
+    pub fn is_noted(&self) -> bool {
+        self.everywhere == Some(self.end())
+    }
+
     /// The same word in all three places: whichever is hurt later, the others say it too. In two calls, and with a sync
     /// after each, so that one is whole at any time.
     pub fn vouch_everywhere(&mut self, last: bool) -> Result<()> {
-        if self.everywhere == Some(self.end()) {
+        if self.is_noted() {
             return Ok(());
         }
         let places = if last { 2..3 } else { 0..2 };
@@ -844,7 +858,7 @@ impl<F: Files> Chain<F> {
     }
 
     fn vouch_safely(&mut self) -> Result<()> {
-        if self.everywhere == Some(self.end()) {
+        if self.is_noted() {
             return self.vouch_is_safe();
         }
         self.vouch_everywhere(false)?;

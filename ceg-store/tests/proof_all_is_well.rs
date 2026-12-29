@@ -164,7 +164,6 @@ const WORD: &str = "confirmed";
 /// The file that says how far each log is confirmed is hurt too, in one place of it, in two, in all, or it is gone, or is that of
 /// another store. The store was closed, so every loss is told of.
 #[test]
-#[ignore = "d44c7a14: an old first place is believed when the two others are hurt, and up to 14 commits are lost without a word"]
 fn the_word_of_what_is_confirmed_is_hurt_too() {
     let (mut disks, mut most, mut silent, mut rng) = (0, 0, BTreeMap::<String, u64>::new(), Rng(2));
     let other = {
@@ -213,7 +212,15 @@ fn the_word_of_what_is_confirmed_is_hurt_too() {
                 }
                 // and nobody is told of a loss where there is none
                 let quiet = opening.damage.is_empty() && !opening.facts_lost && opening.cut == 0;
-                assert!(many > 0 || quiet && gone + facts == 0, "{place}: {opening:?}");
+                // but where no word of a log is left and no index: its file may have ended later, and nobody knows
+                let sound =
+                    |b: &[u8], p: usize| b.get(p * 512..p * 512 + 32) == whole.disk.0[WORD].get(p * 512..p * 512 + 32);
+                let known = |of: usize| bytes.as_ref().is_some_and(|b| (of..of + 3).any(|p| sound(b, p)));
+                if known(0) && known(3) {
+                    assert!(many > 0 || quiet && gone + facts == 0, "{place}: {opening:?}");
+                } else {
+                    assert!(!quiet, "{place}: {opening:?}");
+                }
             }
         }
     }

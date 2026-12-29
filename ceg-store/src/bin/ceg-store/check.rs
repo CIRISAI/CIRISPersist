@@ -89,6 +89,9 @@ impl Faults {
             _ if [OWN_FIRST.0, LOG_FIRST.0].contains(&&*d.file) => {
                 "it does not say which segment of its log is the first: what is there says it".into()
             }
+            _ if d.file == "confirmed" => {
+                format!("no sound word of how far this log goes, so it may have lost its end ({NO_SYNCS})")
+            }
             _ if d.file == TIDYING.0 => "no sound note of the last tidying, and a segment with two files".into(),
             _ if NEWEST.iter().any(|n| n.0 == d.file) => {
                 format!("no sound note of the newest segment of this log ({NO_SYNCS})")
