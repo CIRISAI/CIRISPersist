@@ -1385,3 +1385,165 @@ fn the_store_has_said_that_facts_were_lost() {
     let check = lost.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "{check:?}");
 }
+
+/// The place of a record by a byte in it: the last head before that. Its head is found by its first two bytes and its place.
+fn head_before(b: &[u8], at: usize, kind: u8) -> usize {
+    (1024..=at).rev().find(|i| i % 8 == 0 && b[*i] == 0xCE && b[i + 1] == kind).unwrap()
+}
+
+/// Damage the head of the record that has this in it, and open the store: it writes over what it cannot read, by a record
+/// of kind 8. Gives the folder, and where that is.
+fn written_over(folder: &Folder, name: &str, kind: u8, what: &[u8]) -> (Folder, usize) {
+    let mut files = folder.files();
+    let b = files.get_mut(name).unwrap();
+    let at = head_before(b, find(b, what), kind);
+    b[at + 9] ^= 1;
+    // without the index the open reads all of the log
+    files.remove("index");
+    let before = Folder::of(&files);
+    let check = before.run("check", &[]);
+    let told = format!("DAMAGED {name} at {at}, ");
+    let line = check.out.lines().find(|l| l.starts_with(&told)).unwrap_or_else(|| panic!("{told}: {check:?}"));
+    assert!(line.ends_with("no record can be read here. A store that reads this writes over it"), "{line}");
+    let after = close(&before, open(&before));
+    let b = after.read(name);
+    assert_eq!((b[at], b[at + 1]), (0xCE, 8), "the store wrote no record of kind 8");
+    (after, at)
+}
+
+const WRITTEN_OVER: &str = "nothing can be read here. What was here was damaged or erased, and a store wrote over it";
+
+/// What a store writes over a place it cannot read is told as that, at its place, in either log.
+#[test]
+fn a_place_that_was_written_over() {
+    let sound = closed();
+    let whole = sound.run("export", &[]).out;
+    // a statement alone in its commit
+    let (folder, at) = written_over(&sound, "log-00000002", 1, &[0xFF; 300]);
+    let check = folder.run("check", &[]);
+    let told = format!("DAMAGED log-00000002 at {at}, ");
+    let line = check.out.lines().find(|l| l.starts_with(&told)).unwrap();
+    assert!(check.code == 1 && line.ends_with(WRITTEN_OVER), "{check:?}");
+    assert!(check.out.contains("of them 4 statements") && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    let list = folder.run("list", &[]);
+    assert!(list.out.contains("damaged: 0 statements, and 1 places in which nothing can be read"), "{list:?}");
+    let export = folder.run("export", &[]);
+    assert!(export.code == 1 && export.out.ends_with("\"damaged\":0,\"unreadable_places\":1}\n"), "{export:?}");
+    let (all, left) = (read_export(&whole).unwrap().lines, read_export(&export.out).unwrap().lines);
+    assert_eq!(left, all.into_iter().filter(|l| l.number != 4).collect::<Vec<_>>());
+
+    // a fact
+    let (folder, at) = written_over(&sound, "own-00000001", 2, SECRET);
+    let check = folder.run("check", &[]);
+    let told = format!("DAMAGED own-00000001 at {at}, ");
+    assert!(check.out.lines().any(|l| l.starts_with(&told) && l.ends_with(WRITTEN_OVER)), "{check:?}");
+    assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    let list = folder.run("list", &[]);
+    let line = list.out.lines().find(|l| l.starts_with("  own-00000001")).unwrap();
+    assert!(line.ends_with(" 0 values in it, and 1 places in which nothing can be read"), "{list:?}");
+    assert_eq!(folder.run("export", &[]).out, whole);
+
+    // the same bytes as zeros, which no store wrote
+    let mut files = sound.files();
+    let b = files.get_mut("log-00000002").unwrap();
+    let at = head_before(b, find(b, &[0xFF; 300]), 1);
+    let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    b[at..at + len].fill(0);
+    let check = Folder::of(&files).run("check", &[]);
+    let told = format!(
+        "DAMAGED log-00000002 at {at}, {len} bytes: no record, only zeros, and no store says that it wrote them: what was \
+         here is lost\n"
+    );
+    assert!(check.code == 1 && check.out.contains(&told), "{check:?}");
+}
+
+/// Inside a commit it is none of its records, before a tidying and after it. Then only its head is left.
+#[test]
+fn a_place_that_was_written_over_inside_a_commit() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    let bytes = |n: u8| [n; 90];
+    let texts = [bytes(1), bytes(2), bytes(3)];
+    let puts = texts.iter().enumerate();
+    let puts: Vec<_> = puts
+        .map(|(i, bytes)| Put { statement: id(11 + i as u64), row: id(1 + i as u64), first_held: 1, bytes })
+        .collect();
+    store.put(&puts).unwrap();
+    // so that the first segment is not the last one
+    for n in 20..26 {
+        put(&store, n, n, &[n as u8; 700]);
+    }
+    let sound = close(&folder, store);
+    let (folder, at) = written_over(&sound, "log-00000001", 1, &texts[1]);
+    let only_that = |folder: &Folder, name: &str, at: usize, len: usize| {
+        let check = folder.run("check", &[]);
+        let told = format!("DAMAGED {name} at {at}, {len} bytes: {WRITTEN_OVER}\nNOT SOUND: 1 faults\n");
+        assert!(check.code == 1 && check.out.ends_with(&told), "{told}: {check:?}");
+        let export = folder.run("export", &[]);
+        assert!(export.out.ends_with("\"damaged\":0,\"unreadable_places\":1}\n"), "{export:?}");
+    };
+    let b = folder.read("log-00000001");
+    let len = |b: &[u8], at: usize| u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    assert!(len(&b, at) > 40);
+    only_that(&folder, "log-00000001", at, len(&b, at));
+
+    // Its head alone came to the disk, before what it was to write over: that is still there to be read by hand
+    let mut files = folder.files();
+    files.get_mut("log-00000001").unwrap()[at + 60] = 2;
+    let check = Folder::of(&files).run("check", &[]);
+    assert!(check.out.contains("no record can be read here. A store that reads this writes over it\n"), "{check:?}");
+
+    // A count that is wrong is still seen. Where one is lost a commit may have less records than it says, never more; and
+    // where nothing is lost, or that was before the commit, there are as many as it says, and none before them
+    const COUNT: &str = "the end of a commit that had another number of records";
+    let heads = |b: &[u8], kind: u8| {
+        let all = (1024..b.len()).step_by(8).filter(|i| b[*i] == 0xCE && b[i + 1] == kind);
+        all.collect::<Vec<_>>()
+    };
+    let (sound, hole) = (sound.files(), folder.files());
+    let (first, second) = (heads(&sound["log-00000001"], 1)[0], at);
+    let third = heads(&sound["log-00000001"], 1)[2];
+    for (files, start, records, right) in [
+        (&hole, first, 3, true),
+        (&hole, first, 2, true),
+        (&hole, first, 1, false),
+        (&hole, third, 1, true),
+        (&hole, third, 2, false),
+        (&sound, first, 3, true),
+        (&sound, first, 2, false),
+        (&sound, first, 4, false),
+        (&sound, second, 2, false),
+    ] {
+        let mut files = files.clone();
+        let b = files.get_mut("log-00000001").unwrap();
+        let end = heads(b, 7)[0];
+        assert_eq!((b[end + 40..end + 44].to_vec(), b[end + 44]), ((first as u32).to_le_bytes().to_vec(), 3));
+        b[end + 40..end + 44].copy_from_slice(&(start as u32).to_le_bytes());
+        b[end + 44] = records;
+        seal(b, 1, end);
+        let check = Folder::of(&files).run("check", &[]);
+        assert_eq!(!check.out.contains(COUNT), right, "{start} {records}: {check:?}");
+    }
+
+    // tidied, with a row erased so that there is something to gain
+    let store = open(&folder);
+    store.erase(&id(1)).unwrap();
+    assert!(store.tidy(1).unwrap());
+    let folder = close(&folder, store);
+    let b = folder.read("log-00000001-b");
+    let at = (1024..b.len()).step_by(8).find(|i| b[*i] == 0xCE && b[i + 1] == 8).unwrap();
+    assert_eq!(len(&b, at), 40);
+    only_that(&folder, "log-00000001-b", at, 40);
+}
+
+/// Put a right checksum on the head of a record of statements. The salt of these stores is 7.
+fn seal(b: &mut [u8], segment: u32, at: usize) {
+    let head = u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()) as usize;
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&7u64.to_le_bytes());
+    crc.update(&segment.to_le_bytes());
+    crc.update(&(at as u32).to_le_bytes());
+    crc.update(&b[at..at + 20]);
+    crc.update(&b[at + 40..at + head]);
+    b[at + 20..at + 24].copy_from_slice(&crc.finalize().to_le_bytes());
+}
