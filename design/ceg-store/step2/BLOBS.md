@@ -192,6 +192,7 @@ And for a chunked file, more:
 | what is known | there is no row, so no blob: a file is left over | the row may only be lost, and the takedown's window may be open | the delete was decided and written down |
 | what it does | takes the lock, looks again, removes the file | **takes nothing** | takes the lock, looks again, removes the file |
 | what it says | no | yes while there are bytes in a file, then no | no |
+| if the disk takes no write | no; the next upkeep or the next open removes the file, and the news tell of it until then | the same as with room | as in the first column |
 
 - **Why "yes" in the middle.** Whoever carries a takedown to its end asks `has_blob` first and calls the delete only after a "yes". That comes after the
   window, and only if the takedown stands. The delete then removes the bytes, and counts them (`blobs_evicted`). The store may

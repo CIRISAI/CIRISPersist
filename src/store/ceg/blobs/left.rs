@@ -14,7 +14,7 @@ use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
 use crate::federation::BlobError;
 use crate::store::ceg::held::Statements;
 use crate::store::ceg::lost::Absence;
-use crate::store::ceg::{erase, spaces, CegBackend, Failed};
+use crate::store::ceg::{disk_takes_none, erase, spaces, CegBackend, CegStore, Failed};
 
 /// Why bytes that were to go are still in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +72,8 @@ pub struct BytesLeft {
 pub(in crate::store::ceg) struct Waits {
     /// What a delete was asked for since the open and left.
     asked: Mutex<BTreeSet<Sha>>,
+    /// Bytes without a row that were to go when somebody asked for them, and the disk took no write.
+    later: Mutex<BTreeSet<Sha>>,
     stated: OnceLock<Stated>,
 }
 
@@ -100,7 +102,45 @@ fn file_in_chunks(row: &AdmittedRow) -> Option<(u64, String)> {
     Some((body.get_text("size")?.as_u64()?, stream))
 }
 
+/// The name in `News::unfinished`.
+const GO_LATER: &str = "taking away bytes that a takedown names";
+
 impl Waits {
+    fn later(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
+        self.later.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// These bytes have no row and were to go. They go with the next upkeep, and the host is told until then.
+    pub(super) fn go_later(&self, store: &CegStore, sha: Sha) {
+        let mut later = self.later();
+        later.insert(sha);
+        let left = later.len() as u64;
+        store.absence().unfinished(GO_LATER, left, None);
+    }
+
+    /// Take away what [`Self::go_later`] noted, but for what is held again by now, or named by nothing any more.
+    pub(in crate::store::ceg) fn go_now(&self, s: &Statements) -> Done<()> {
+        let all = self.later().clone();
+        if all.is_empty() {
+            return Ok(());
+        }
+        let store = s.store;
+        for sha in all {
+            let _alone = s.lock();
+            let to_go = !notices_of(store, &sha)?.is_empty() || work::is_going(store, &sha)?;
+            if to_go && !is_held(store, &sha)? {
+                match store.remove_piece(&sha) {
+                    Err(e) if disk_takes_none(&e) => break,
+                    done => _ = done?,
+                }
+            }
+            self.later().remove(&sha);
+        }
+        let left = self.later().len() as u64;
+        store.absence().unfinished(GO_LATER, left, None);
+        Ok(())
+    }
+
     fn asked(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
