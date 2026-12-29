@@ -185,7 +185,7 @@ type Done<T> = std::result::Result<T, Fault>;
 pub struct RedbIndex<F: Files> {
     files: F,
     cache: usize,
-    /// `None` only when a `reset` or an `open_again` failed half way.
+    /// `None` only when a `reset` or an `open_again` failed half way, or an open found no room to begin one.
     db: Option<Database>,
     meta: Meta,
     /// Something was added since the last flush.
@@ -198,6 +198,9 @@ pub struct RedbIndex<F: Files> {
 impl<F: Files> RedbIndex<F> {
     /// Open the index, or begin a new one if it is not there or does not open. Nothing is repaired: the log
     /// has all of it. The caller compares `covers` with its log and its rule.
+    ///
+    /// No room to begin one is no error here: that is an index that covers nothing, under rule 0, and is stopped, and its `reset` says
+    /// [`Error::Full`] until there is room. [`Index::thrown_away`] says as ever why the old one was not used.
     pub fn open(files: F) -> Result<Self> {
         Self::open_with_cache(files, CACHE)
     }
@@ -222,23 +225,19 @@ impl<F: Files> RedbIndex<F> {
         let leave = Leave::default();
         let mut thrown_away = None;
         let (db, meta) = match Self::existing(&files, cache, &leave) {
-            Ok(Some(it)) => it,
+            Ok(Some((db, meta))) => (Some(db), meta),
             // the two states of "not usable": there is no index yet, or this one is of no use
             not => {
                 thrown_away = not.err();
-                Self::fresh(&files, cache, &leave, 0)?
+                match Self::fresh(&files, cache, &leave, 0) {
+                    // no error of opening: it covers nothing, says why the old one was not used, and `reset` says `Full`
+                    Err(Error::Full) => (None, Meta::default()),
+                    made => made.map(|(db, meta)| (Some(db), meta))?,
+                }
             }
         };
-        Ok(RedbIndex {
-            files,
-            cache,
-            db: Some(db),
-            meta,
-            unsafe_yet: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            leave,
-            thrown_away,
-        })
+        let stopped = AtomicBool::new(db.is_none());
+        Ok(RedbIndex { files, cache, db, meta, unsafe_yet: AtomicBool::new(false), stopped, leave, thrown_away })
     }
 
     fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
@@ -302,7 +301,12 @@ impl<F: Files> RedbIndex<F> {
             t.commit()?;
             Ok(db)
         };
-        Ok((make().map_err(|e| e.0)?, meta))
+        let made = make();
+        if made.is_err() {
+            // else the next open takes what was begun for an index that broke
+            let _ = files.delete(FILE);
+        }
+        Ok((made.map_err(|e| e.0)?, meta))
     }
 
     /// redb writes when it is closed, and can panic there too if it is broken. That is of no use to anybody: nothing
