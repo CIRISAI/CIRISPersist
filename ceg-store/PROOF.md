@@ -434,7 +434,7 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   has, and would show the id of an erased row without its text, until the index is made again. This counts disks, not how often it happens. `Store::check` finds the
   index wrong on all 17. With forty workloads,
   217,688 disks: 309 such mixes, `Store::check` finds each; no list lacks a whole row on any; on 23 more something that the log has is not there with the
-  index, and in the six that were looked at the open told of damage. Files that say `BestEffort`, 220,512 disks: none of all that.
+  index, and in the six that were looked at the open told of damage; the other 17 were not looked at. Files that say `BestEffort`, 220,512 disks: none of all that.
 - **A whole statement called "damaged" because the index is gone** (f78a9b2f; `proof_broken::a_whole_statement_is_not_called_damaged_...`, ignored;
   met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
   before a tidying: `Store::read` says "damaged", as its words say. How far it reaches: every statement of a tidied segment, 5 of 12
