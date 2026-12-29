@@ -7,7 +7,7 @@
 mod store_common;
 use ceg_store::{
     sim::{
-        harness::{power_cuts_in, Ledger, Plan, Seen, Subject},
+        harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
         Fault, SimFiles,
     },
     types::Put,
@@ -234,4 +234,103 @@ fn at_every_operation_a_full_disk_refuses_and_no_more() {
     println!("{tried} operations, {refused} refusals");
     all.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
     assert!(refused > 1000 && all.is_empty());
+}
+
+/// The power goes, and there is not one byte free when the store is opened again. It opens and has everything, or it says that
+/// there is no room for its index, which has to be made then; nothing else. With room it opens in any case.
+struct OpenedFull {
+    work: Work,
+    /// What the open on the full disk gave, and what a read did there.
+    gave: Mutex<BTreeMap<String, (u64, String)>>,
+    /// The index is gone too, on every other disk.
+    without_index: bool,
+}
+
+impl OpenedFull {
+    fn say(&self, what: &str, files: &SimFiles) {
+        let mut gave = self.gave.lock().unwrap();
+        let of = gave.entry(what.to_owned()).or_insert_with(|| {
+            let files = files.disk().0.iter().map(|f| format!("{} {}", f.0, f.1.len())).collect::<Vec<_>>();
+            (0, files.join(", "))
+        });
+        of.0 += 1;
+    }
+    fn on_the_full_disk(&self, store: &Sim) -> Result<&'static str> {
+        let was = (content(store)?, lists(store)?);
+        // what is refused there changes nothing
+        let new = Put { statement: id(1 << 55), row: id(1 << 55), first_held: 1, bytes: &[0; 60] };
+        let said = match store.put(&[new]) {
+            Err(Error::Full) if !store.is_stopped() => "opens",
+            Err(Error::Full) => "opens, and a put stops it",
+            Err(e) => return Err(e),
+            Ok(_) => "opens, and takes a put",
+        };
+        match said != "opens" || was == (content(store)?, lists(store)?) {
+            true => Ok(said),
+            false => Err(Error::Invalid("a refused put has changed something")),
+        }
+    }
+}
+
+impl Subject for OpenedFull {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        if self.without_index {
+            ceg_store::files::Files::delete(files, "index")?;
+        }
+        let was = SimFiles::from_disk(files.disk(), false);
+        files.set_free(Some(0));
+        match self.work.open(files) {
+            Ok(store) => {
+                // what the open has cut off gave some room
+                files.set_free(Some(0));
+                match self.on_the_full_disk(&store) {
+                    Ok(said) => self.say(said, &was),
+                    Err(e) => self.say(&format!("opens, and then: {e}"), &was),
+                }
+                files.set_free(None);
+                Ok(store)
+            }
+            Err(e) => {
+                let kind = format!("{e:?}");
+                // more than the header of a segment: something was put
+                let of_a_log = |n: &str| n.starts_with("log-0") || n.starts_with("own-0");
+                let begun = was.disk().0.iter().any(|f| of_a_log(f.0) && f.1.len() > 1024);
+                let what = match kind.as_str() {
+                    k if k.starts_with("NoRoomForIndex") => "no room for the index",
+                    "Full" if !begun => "a new store has no room to begin",
+                    k => k,
+                };
+                self.say(what, &was);
+                files.set_free(None);
+                self.work.open(files)
+            }
+        }
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        self.work.work(files, ledger)
+    }
+    fn look(&self, store: Sim, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
+        self.work.look(store, files, names)
+    }
+}
+
+#[test]
+#[ignore = "needs part B's 1b6cf9e1: take this off with it"]
+fn after_every_cut_it_opens_on_a_full_disk() {
+    let full = std::env::var("FULL").is_ok();
+    for seed in 1..=if full { 12 } else { 1 } {
+        for without_index in [false, true] {
+            let subject = OpenedFull { work: Work::strict(seed, STEPS), gave: Default::default(), without_index };
+            let r = power_cuts(&subject, Plan { seed, disks: 1, cut_the_opening: full }).unwrap();
+            let gave = subject.gave.into_inner().unwrap();
+            println!("seed {seed}, the index gone {without_index}: {r}");
+            gave.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
+            assert!(r.clean(), "seed {seed}, the index gone {without_index}: {r}");
+            let known = |what: &String| {
+                ["opens", "no room for the index", "a new store has no room to begin"].contains(&what.as_str())
+            };
+            assert!(gave.keys().all(known), "{:?}", gave.keys());
+        }
+    }
 }

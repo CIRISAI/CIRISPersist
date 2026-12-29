@@ -569,6 +569,11 @@ A piece that was begun before the disk was full takes nothing either. **The limi
 erasure cuts the reserve. Made to happen 12 times out of 12: the write takes its own bytes of that room, 777 here, and no more; the erasure is taken all the same, and
 nothing else is wrong (`a_write_on_its_way_takes_no_more_than_its_own_bytes`).
 
+**After a power cut, and without a free byte** (1b6cf9e1, `after_every_cut_it_opens_on_a_full_disk`): four workloads cut after every operation, 62,420 disks, half of them with the
+index gone too. Each opens there and has everything, or says that there is no room for its index, or is a new store in which nothing was ever put and which has no room to
+begin; and each opens with room. With the index in place there was no room for it only at cuts in the making of an index and before its first flush, the first five
+commits of a store. The same on real volumes, 135 disks laid into a folder that was filled then: 117 open and 18 have no room for the index, on tmpfs and on ext4 alike.
+
 ## Repaired: a wrong bit in a head of the index's file
 
 Found on 41d1b3f1, repaired in 06a45424: both places get the head of redb's next commit before a flush is done, so the other head is
