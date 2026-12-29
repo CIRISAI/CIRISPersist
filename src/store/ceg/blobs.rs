@@ -4,6 +4,7 @@ use super::{not_yet, CegBackend};
 
 // inside: the facts and their keys; writing, deleting and what an open does
 pub(super) mod facts;
+mod from_manifests;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -107,6 +108,40 @@ fn chunk_at(
         crypto_tier: tier_of(function, &row.tier)?,
         cohort_scope: row.scope,
     }))
+}
+
+/// Where facts were lost: the places of this chunk that no fact says any more and a manifest does. The epoch is the
+/// manifest's, or 0 where it states none.
+fn places_that_were_lost(
+    store: &CegStore,
+    sha: &Sha,
+    places: &mut Vec<(String, StreamChunkRef)>,
+) -> Done<()> {
+    let Some(row) = work::row_of(store, sha)? else {
+        return Ok(());
+    };
+    let tier = tier_of("stream_positions_of_chunk", &row.tier)?;
+    for listed in from_manifests::that_list(store, sha)? {
+        let Some(stream) = listed.stream else {
+            continue;
+        };
+        for (seq, chunk) in listed.places {
+            if places.iter().any(|(s, at)| *s == stream && at.seq == seq) {
+                continue;
+            }
+            let at = StreamChunkRef {
+                seq,
+                chunk_sha: *sha,
+                epoch: chunk.epoch.unwrap_or(0),
+                size_bytes: row.size.max(0) as u64,
+                plaintext_size: u64::from(chunk.size),
+                crypto_tier: tier,
+                cohort_scope: row.scope.clone(),
+            };
+            places.push((stream.clone(), at));
+        }
+    }
+    Ok(())
 }
 
 /// The key of a stream's head. The number runs down, so that the newest head comes first.
@@ -377,6 +412,10 @@ impl CegBackend {
             // asked before bytes are deleted, and a list does not show what it lacks
             absence.may_lack("dag_manifests_of_chunk");
             let mut manifests = BTreeSet::new();
+            if !absence.sure() {
+                let listed = from_manifests::that_list(store, &sha)?;
+                manifests.extend(listed.into_iter().map(|l| l.manifest));
+            }
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
                 manifests.insert(sha_at(&k, 32)?);
@@ -672,6 +711,9 @@ impl CegBackend {
                 let (id, seq) = (sha_at(&k, 32)?, facts::number_of(&k)?);
                 let at = chunk_at(store, "stream_positions_of_chunk", &id, seq)?;
                 places.extend(at.filter(|at| at.chunk_sha == sha).map(|at| (stream, at)));
+            }
+            if !absence.sure() {
+                places_that_were_lost(store, &sha, &mut places)?;
             }
             places.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
             Ok(places)

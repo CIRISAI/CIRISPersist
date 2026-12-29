@@ -828,19 +828,19 @@ async fn after_a_loss(
         let lost = below.delete_fact("BLOBS_RECEIVED", &came).await;
         lost.expect("now it is");
     }
+    assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "before the sweep");
     let swept = node.set_local_device_keys(BTreeSet::new()).await;
-    assert!(swept.expect("the sweep").failed > 0);
+    let swept = swept.expect("the sweep");
+    // it answers from what is left, and each answer that may be wrong is counted
+    assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
     for read in [
         "purge_execution",
         "purge_tombstone_notices",
         "blob_received_under",
     ] {
-        // each of the three is needed: until then a later sweep does no better
-        let swept = node.withdrawal_sweep().await.expect("sweep");
-        assert!(swept.failed > 0 && swept.settled == 0, "{read}: {swept:?}");
-        assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "before {read}");
-        below.let_go_on(read);
+        assert!(below.may_have_lacked(read) > 0, "{read}");
     }
+    assert_eq!(b.news().unfinished, []);
     // Without that record nobody knows that the words were this row's, so the sweep does not delete them. It says "settled"
     // all the same. They are withheld, and the store's news names the file.
     usize::from(more)
