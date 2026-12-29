@@ -115,7 +115,8 @@ pub enum Outcome {
         statements: u64,
         /// The damaged rows that were left out, as the host had said.
         without: Vec<Broken>,
-        /// Whether a power cut can bring nothing of the copy back. False on a volume that does not keep syncs.
+        /// Whether nothing of the copy can come back, and what stood beside the old file (`-wal`, `-shm`) was written over. False on a volume that does not
+        /// keep syncs.
         wiped_for_good: bool,
     },
 }
@@ -293,7 +294,11 @@ pub fn move_store(
     let seen = held_look(&held, &new, how, there == Folder::Copy)?;
     match fill(&held, &new, &how.without, tell) {
         Ok((statements, without)) if how.rehearse => {
-            let wiped = wipe(&new)?;
+            let mut wiped = wipe(&new)?;
+            if let Err(e) = held.wipe_beside() {
+                tracing::warn!(error = %e, "what stands beside the old store could not be written over");
+                wiped = false;
+            }
             Ok(Outcome::Rehearsed {
                 look: Box::new(seen),
                 statements,
@@ -579,7 +584,7 @@ fn finish(
     let (mut old_still_holds, mut left) = (None, vec![]);
     if let Some(held) = held {
         let mut empty = || -> Result<(), Refused> {
-            held.wipe_shm().map_err(ceg_store::Error::from)?;
+            held.wipe_beside()?;
             let goes = |(_, class, _): &(_, Class, _)| how.uses.deletes(*class);
             // also later, when the host says that what it kept is to go
             if !held.is_emptied()? || held.left()?.iter().any(goes) {
@@ -644,7 +649,7 @@ fn wipe(new: &Path) -> Result<bool, Refused> {
 
 /// A place where a test can end the process (`CIRIS_MOVE_DIES_AT=<n>` ends it at the n-th), or look.
 #[cfg(feature = "ceg-under-test")]
-fn point(name: &'static str) {
+pub(super) fn point(name: &'static str) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static AT: AtomicU64 = AtomicU64::new(0);
     let n = AT.fetch_add(1, Ordering::Relaxed) + 1;
@@ -659,7 +664,7 @@ fn point(name: &'static str) {
     });
 }
 #[cfg(not(feature = "ceg-under-test"))]
-fn point(_: &'static str) {}
+pub(super) fn point(_: &'static str) {}
 
 #[cfg(feature = "ceg-under-test")]
 type Looks = Box<dyn FnMut(&'static str)>;

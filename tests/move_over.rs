@@ -26,6 +26,7 @@ use rusqlite::Connection;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 /// Is in the bytes of each statement.
@@ -213,6 +214,70 @@ fn is_emptied(path: &Path) {
     assert!(std::fs::metadata(path).expect("it is there").len() < 3_000_000);
 }
 
+/// SQLite only cuts its write-ahead file, and what was in it stays on the disk. So the file must be nothing but zeros just before. How often it was.
+fn the_wal_is_zeros_before_it_is_cut(path: &Path) -> Arc<AtomicUsize> {
+    let (times, wal) = (
+        Arc::new(AtomicUsize::new(0)),
+        format!("{}-wal", path.display()),
+    );
+    let seen = times.clone();
+    at_each_point(move |name| {
+        if name == "the write-ahead file is zeros" {
+            let bytes = std::fs::read(&wal).expect("read");
+            assert!(!bytes.is_empty() && bytes.iter().all(|b| *b == 0));
+            seen.fetch_add(1, Relaxed);
+        }
+    });
+    times
+}
+
+/// A store as a killed node leaves it: the newest statement is in the write-ahead file, and a reader left the other file. The look names both, and a
+/// rehearsal writes over them and changes no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rehearsal_writes_over_what_stands_beside_the_old_store() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let killed = home.path().join("killed.db");
+    let beside = |end: &str| PathBuf::from(format!("{}{end}", killed.display()));
+    let before = {
+        let node = SqliteBackend::open(path.display().to_string())
+            .await
+            .expect("open");
+        let one = decode_statement(&statement(ROWS + 1, None)).expect("decode");
+        assert!(node.put_edition2_statement(&one).await.expect("put"));
+        for end in ["", "-wal"] {
+            std::fs::copy(format!("{}{end}", path.display()), beside(end)).expect("copy");
+        }
+        answers(&node).await
+    };
+    std::fs::write(beside("-shm"), WORD.repeat(3000)).expect("write");
+    let wal = std::fs::read(beside("-wal")).expect("read");
+    assert!(wal.windows(WORD.len()).any(|w| w == WORD));
+    let l = look(&killed, &Uses::default()).expect("look");
+    assert_eq!(l.beside_bytes, [wal.len() as u64, 45_000]);
+    assert!(l.to_string().contains("beside it -shm, 45000 bytes"), "{l}");
+    let how = How {
+        rehearse: true,
+        ..How::default()
+    };
+    let zeros = the_wal_is_zeros_before_it_is_cut(&killed);
+    let done = move_store(&killed, &how, &mut go).expect("rehearsed");
+    at_each_point(|_| ());
+    assert!(matches!(
+        done,
+        Outcome::Rehearsed {
+            wiped_for_good: true,
+            ..
+        }
+    ));
+    assert_eq!(zeros.load(Relaxed), 1);
+    assert!(!beside("-shm").exists());
+    assert_eq!(std::fs::metadata(beside("-wal")).map_or(0, |m| m.len()), 0);
+    let l = look(&killed, &Uses::default()).expect("look");
+    assert_eq!((l.beside_bytes, l.stops), ([0, 0], vec![]));
+    assert_eq!(of_old(&killed).await, before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -220,7 +285,11 @@ async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
     let before = of_old(&path).await;
     assert!(before.len() > ROWS as usize);
     assert!(is_in(home.path(), WORD));
+    let zeros = the_wal_is_zeros_before_it_is_cut(&path);
     assert_eq!(moves(&path).expect("moved"), moved(&path));
+    at_each_point(|_| ());
+    // the mark, and each step of the emptying that writes
+    assert!(zeros.load(Relaxed) > 10);
     assert_eq!(of_new(&path).await, before);
     is_emptied(&path);
     // a reader after a power cut can leave a piece of its memory there
@@ -947,7 +1016,14 @@ fn moves_it_and_says_how_long() {
 fn child() {
     let path = std::env::var("CIRIS_MOVE_CHILD").expect("called by its parent");
     let path = Path::new(&path);
-    assert_eq!(moves(path).expect("moved"), moved(path));
+    let how = How {
+        rehearse: std::env::var("CIRIS_MOVE_REHEARSE").is_ok(),
+        ..How::default()
+    };
+    match move_store(path, &how, &mut go).expect("moved") {
+        Outcome::Rehearsed { .. } if how.rehearse => {}
+        done => assert_eq!(done, moved(path)),
+    }
 }
 
 /// The process is killed from outside, at any time. The tries are spread over the time that a whole move takes.
@@ -1046,19 +1122,24 @@ async fn power_cuts_in_all_files() {
     let first = PathBuf::from(var("CIRIS_MOVE_IN")).join("old.db");
     let every: usize = var("CIRIS_MOVE_EVERY").parse().expect("a number");
     let trace = std::fs::read(var("CIRIS_MOVE_TRACE")).expect("the record");
-    let before = of_old(&first).await;
     let (mut disk, mut names) = (
         std::collections::BTreeMap::<String, OnDisk>::new(),
         Vec::<String>::new(),
     );
-    disk.insert(
-        "/old.db".into(),
-        OnDisk {
-            safe: Arc::new(std::fs::read(&first).expect("read")),
-            pending: vec![],
-            synced: true,
-        },
-    );
+    // as a killed node left it, before anybody opens it
+    for name in ["/old.db", "/old.db-wal"] {
+        let bytes = std::fs::read(first.with_file_name(&name[1..])).expect("read");
+        assert!(!bytes.is_empty(), "{name}");
+        disk.insert(
+            name.into(),
+            OnDisk {
+                safe: Arc::new(bytes),
+                pending: vec![],
+                synced: true,
+            },
+        );
+    }
+    let before = of_old(&first).await;
     let (mut ops, mut disks, mut p, mut n) = (vec![], vec![], 0, 0);
     while p < trace.len() {
         let num = |at: usize, len: usize| {
@@ -1119,8 +1200,8 @@ async fn power_cuts_in_all_files() {
         tasks.push(tokio::spawn(async move {
             let mut marked = 0;
             for (n, disk) in part {
-                // nothing of what was not safe, all of it, or some of it and torn
-                let variant = n % 5;
+                // nothing of what was not safe, all of it, some of it and torn, or the newest alone
+                let variant = n / every % 6;
                 let mut rng = Rng(n as u64);
                 let home = tempfile::tempdir().expect("tempdir");
                 for (name, f) in disk.iter().filter(|(_, f)| variant != 0 || f.synced) {
@@ -1128,6 +1209,12 @@ async fn power_cuts_in_all_files() {
                     for o in &f.pending {
                         match (variant, rng.next() % 4) {
                             (0, _) => {}
+                            // a disk writes in any order: only the newest arrived
+                            (5, _) => {
+                                if Some(o) == f.pending.last() {
+                                    apply(&mut img, &ops[*o], None);
+                                }
+                            }
                             (1, _) | (_, 0 | 1) => apply(&mut img, &ops[*o], None),
                             (_, 2) => apply(&mut img, &ops[*o], Some(&mut rng)),
                             _ => {}
@@ -1142,7 +1229,7 @@ async fn power_cuts_in_all_files() {
                 let l = look(&path, &Uses::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
                 if l.stops.contains(&Stop::Moved) {
                     marked += 1;
-                } else if n % 2 == 0 {
+                } else if n / every % 4 != 3 {
                     before_it_is_used(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
                     assert_eq!(of_old(&path).await, before, "{what}");
                 }

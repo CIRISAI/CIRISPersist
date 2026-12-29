@@ -6,7 +6,7 @@ use ceg_store::types::Id;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use super::look::{beside, count, Look, Uses, MARK};
-use super::over::Refused;
+use super::over::{point, Refused};
 use super::tables::{Class, Holds, TABLES};
 use crate::store::ceg::copy::Moved;
 
@@ -16,6 +16,8 @@ const EMPTIED: i32 = MARK + 1;
 
 /// So many lines are deleted at once while the file is emptied, so that the write-ahead file stays small.
 const LINES: usize = 500;
+/// The head of a write-ahead file.
+const WAL_HEAD: u64 = 32;
 /// So many bytes of zeros are written at once over free pages.
 const ZEROS: i64 = 1 << 18;
 
@@ -37,6 +39,26 @@ pub(super) struct Known {
     pub(super) row: Id,
     pub(super) first_held: i64,
     pub(super) place: i64,
+}
+
+/// Write zeros over this file, the first `head` bytes before the others. Each is synced. How long it is, if it is there.
+fn with_zeros(path: &Path, head: u64) -> Result<Option<u64>, Refused> {
+    let zeros = || -> std::io::Result<Option<u64>> {
+        let mut file = match std::fs::OpenOptions::new().write(true).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let len = file.metadata()?.len();
+        for part in [head.min(len), len.saturating_sub(head)] {
+            if part > 0 {
+                std::io::copy(&mut std::io::repeat(0).take(part), &mut file)?;
+                file.sync_all()?;
+            }
+        }
+        Ok(Some(len))
+    };
+    Ok(zeros().map_err(ceg_store::Error::from)?)
 }
 
 impl Old {
@@ -81,25 +103,52 @@ impl Old {
         self.c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
     }
 
-    fn line(&self, version: i32, name: &str) -> Sql<()> {
+    fn line(&self, version: i32, name: &str) -> Sql<usize> {
         self.c.execute(
             &format!("INSERT INTO {HISTORY} (version, name, applied_on, checksum) VALUES (?1, ?2, ?3, '0')"),
             rusqlite::params![version, name, crate::host::clock::now().to_rfc3339()],
-        )?;
+        )
+    }
+
+    /// **The moment of the change.** It is safe when the line is written: an error behind it says that the change was made.
+    pub(super) fn mark(&self) -> Result<(), Refused> {
+        self.line(MARK, "moved_to_the_ceg_store")?;
         self.cut_wal()
+            .map_err(|e| Refused::AfterTheChange(Box::new(e)))
     }
 
-    /// **The moment of the change.** It is safe when this returns.
-    pub(super) fn mark(&self) -> Sql<()> {
-        self.line(MARK, "moved_to_the_ceg_store")
+    /// Bring what is in the write-ahead file into the database, **write zeros over it**, and cut it to nothing. SQLite only cuts it, and then what was in it
+    /// stays on the disk where nobody sees it.
+    fn cut_wal(&self) -> Result<(), Refused> {
+        let checkpoint = |kind: &str| -> Result<(), Refused> {
+            let sql = format!("PRAGMA wal_checkpoint({kind})");
+            let busy: i64 = self.c.query_row(&sql, [], |r| r.get(0))?;
+            // nobody else has the file
+            if busy == 0 {
+                Ok(())
+            } else {
+                Err(Refused::InUse)
+            }
+        };
+        // all of it is in the database now, and synced, so nothing in the file is needed any more
+        checkpoint("RESTART")?;
+        // The head first, and for good. Without a head the file counts as empty; with one, a file that is zeros from the middle on would bring back
+        // the older pages of its beginning.
+        if with_zeros(&beside(&self.path, "-wal"), WAL_HEAD)? > Some(0) {
+            point("the write-ahead file is zeros");
+        }
+        checkpoint("TRUNCATE")
     }
 
-    /// Bring what is in the write-ahead file into the database, and cut it to nothing.
-    fn cut_wal(&self) -> Sql<()> {
-        let busy: i64 = self
-            .c
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        debug_assert_eq!(busy, 0, "nobody else has the file");
+    /// Take away what stands beside the file: the write-ahead file, and the `-shm` file that a reader left. **That can hold a piece of the memory of the
+    /// process that read**: where the first frame of the write-ahead file is not whole after a power cut, SQLite copies a block into it that it never cleared
+    /// (`walIndexRecover`). Nobody uses it now, for the index of this connection is in memory and no other gets in.
+    pub(super) fn wipe_beside(&self) -> Result<(), Refused> {
+        self.cut_wal()?;
+        let shm = beside(&self.path, "-shm");
+        if with_zeros(&shm, 0)?.is_some() {
+            std::fs::remove_file(shm).map_err(ceg_store::Error::from)?;
+        }
         Ok(())
     }
 
@@ -132,26 +181,9 @@ impl Old {
         })
     }
 
-    /// Wipe the `-shm` file that a reader left. **It can hold a piece of the memory of the process that read**: where the first frame of the write-ahead file is
-    /// not whole after a power cut, SQLite copies a block into it that it never cleared (`walIndexRecover`). Nobody uses the file now, for the index of this
-    /// connection is in memory and no other gets in.
-    pub(super) fn wipe_shm(&self) -> std::io::Result<()> {
-        let path = beside(&self.path, "-shm");
-        let mut file = match std::fs::OpenOptions::new().write(true).open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let len = file.metadata()?.len();
-        std::io::copy(&mut std::io::repeat(0).take(len), &mut file)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::remove_file(path)
-    }
-
     /// Take what was moved out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
     /// was stopped. `step` is called between two of them.
-    pub(super) fn empty(&self, uses: &Uses, step: &mut dyn FnMut()) -> Sql<()> {
+    pub(super) fn empty(&self, uses: &Uses, step: &mut dyn FnMut()) -> Result<(), Refused> {
         let names = |sql: &str| -> Sql<Vec<String>> {
             self.c.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
         };
@@ -228,6 +260,7 @@ impl Old {
         step();
         if !self.is_emptied()? {
             self.line(EMPTIED, "emptied_of_what_was_moved")?;
+            self.cut_wal()?;
         }
         Ok(())
     }

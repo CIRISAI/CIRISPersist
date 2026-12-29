@@ -161,6 +161,8 @@ pub struct Look {
     pub blob_bytes: u64,
     /// The length of the database file.
     pub file_bytes: u64,
+    /// The lengths of the files beside it, `-wal` and `-shm`, before this look opened it. Both can hold texts, and a move writes over them.
+    pub beside_bytes: [u64; 2],
     /// What a move needs beside the old file.
     pub need: u64,
     /// What is free there, if the system says.
@@ -177,14 +179,25 @@ pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
     if !path.is_file() {
         return Err(Error::NotThere);
     }
+    let beside_bytes = beside_bytes(path);
+    let with = |seen: Result<Look, Error>| {
+        seen.map(|seen| Look {
+            beside_bytes,
+            ..seen
+        })
+    };
     // a file without a write-ahead file is whole in itself, until somebody opens it
     if !has_wal(path)? {
         let seen = read(path, uses, true);
         if !has_wal(path)? {
-            return seen;
+            return with(seen);
         }
     }
-    read(path, uses, false)
+    with(read(path, uses, false))
+}
+
+fn beside_bytes(path: &Path) -> [u64; 2] {
+    ["-wal", "-shm"].map(|end| std::fs::metadata(beside(path, end)).map_or(0, |m| m.len()))
 }
 
 pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
@@ -358,6 +371,7 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         statement_bytes,
         blob_bytes,
         file_bytes: std::fs::metadata(path)?.len(),
+        beside_bytes: beside_bytes(path),
         need,
         free,
         stops,
@@ -432,6 +446,11 @@ impl fmt::Display for Look {
             ("of an earlier form", |c| matches!(c, Class::Earlier { .. })),
         ];
         writeln!(f, "V{}, a file of {} bytes", self.version, self.file_bytes)?;
+        for (end, bytes) in ["-wal", "-shm"].into_iter().zip(self.beside_bytes) {
+            if bytes > 0 {
+                writeln!(f, "beside it {end}, {bytes} bytes: a move writes over it")?;
+            }
+        }
         for (title, which) in parts {
             let of: Vec<_> = self.tables.iter().filter(|t| which(t.1)).collect();
             let rows: u64 = of.iter().map(|t| t.2).sum();
