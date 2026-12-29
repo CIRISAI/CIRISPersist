@@ -449,7 +449,7 @@ Open: which groups the Server and the Agent in use still call, and what the Serv
 - **Damage of the old file itself** (`Refused::FileDamaged`, by SQLite's `quick_check`, which also sees a row against the rules of its table) stops the move, and there is no going on, for no row can be named. The old store stays in use.
 - **A kill from outside** at 40 times spread over a whole move (`a_kill_from_outside`): 14 before the mark, 24 behind it, 2 too late.
 - 12 mistakes were planted in these last parts. Ten were seen at once. A name of a row that is erased meanwhile, left in a stopped copy, and only the first name written down were not; the test has both now. A mark that is not synced is seen by `power_cuts.sh` only, which the ordinary run does not have.
-- **Not tried yet:** a host that keeps the engine open on the old store in the same process.
+- **A host that still has the old store open** in the same process gets "in use", goes on with it, and can move it when it has closed it (`the_host_itself_has_it_open`). For async code the door is `move_store_async`.
 
 **The phone's shape and 100,000 statements** (`measure/phone.sh`: the root read-only, no folder for temporary files, one small volume. The volume was in memory, and Persist itself was not optimised; so this shows that it works and what memory it takes, and says little of a phone's time):
 

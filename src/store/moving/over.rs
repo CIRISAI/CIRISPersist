@@ -327,6 +327,19 @@ fn says_in_use(new: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// [`move_store`] for a host in async code. It runs among the blocking work, and `tell` is called there. If this future is dropped the move goes on to its
+/// end; `tell` is the way to stop it.
+///
+/// # Errors
+/// As [`move_store`].
+pub async fn move_store_async(
+    old: PathBuf,
+    how: How,
+    mut tell: impl FnMut(At) -> ControlFlow<()> + Send + 'static,
+) -> Result<Outcome, Refused> {
+    crate::host::rt::dispatch_blocking(move || move_store(&old, &how, &mut tell)).await
+}
+
 /// The count again, now that nobody else has the file.
 fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<Look, Refused> {
     let mut seen = held.look(&how.uses)?;

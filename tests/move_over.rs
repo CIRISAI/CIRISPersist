@@ -11,8 +11,8 @@ use ciris_persist::federation::FederationDirectory;
 use ciris_persist::store::ceg::on_sim::{put_disk, take_disk};
 use ciris_persist::store::moving::look::{look, Left, Stop, Uses};
 use ciris_persist::store::moving::over::{
-    at_each_point, before_it_is_used, folder_of, move_store, At, Broken, How, Kind, Outcome,
-    Refused,
+    at_each_point, before_it_is_used, folder_of, move_store, move_store_async, At, Broken, How,
+    Kind, Outcome, Refused,
 };
 use ciris_persist::store::moving::tables::Group;
 use ciris_persist::store::{
@@ -583,6 +583,30 @@ async fn somebody_else_has_it() {
     });
     assert_eq!(done.expect("moved"), moved(&path));
     assert!(asked > 3);
+}
+
+/// A host that still has the old store open, here as a node has it, with its readers. It is told so, and goes on with it; when it has closed the store it can move it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_itself_has_it_open() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    let before = of_old(&path).await;
+    let node = SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("open");
+    assert_eq!(answers(&node).await, before);
+    let moves = || move_store_async(path.clone(), How::default(), |_| ControlFlow::Continue(()));
+    let said = moves().await;
+    assert!(matches!(said, Err(Refused::InUse)), "{said:?}");
+    assert!(!folder_of(&path).exists(), "something was made");
+    // it reads and writes as before
+    assert_eq!(answers(&node).await, before);
+    let one = decode_statement(&statement(ROWS + 1, None)).expect("decode");
+    assert!(node.put_edition2_statement(&one).await.expect("put"));
+    let before = answers(&node).await;
+    drop(node);
+    assert_eq!(moves().await.expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
