@@ -2961,6 +2961,25 @@ passes alone on both stores eight times of eight. It says nothing about speed, t
 records or a power cut. **The paired run for tag A is two measures** (Edge's point): Persist's own
 numbers are the door alone; CI's table is the whole doors path against the whole adopt path.
 
+**The repair of the two heads, decided (part C; built as 06a45424, not merged until four tests are
+changed).** The cause is narrower than the lead read it: the engine writes over blocks only after it
+has gone over to its next commit. So: when it goes over, both places get that head, and the second
+copy is synced before the flush goes on; an open that finds two different heads makes them the same
+first. Whichever head is damaged, the other is the same state. A damaged head then costs nothing
+that was flushed. **The price: one more sync in each flush**, three for two (a flush of 5 commits
+here: 1.15 to 1.28 ms against 1.05 to 1.18 ms; a phone not measured). Part E's test with its full
+round: 75,504 opens, nothing wrong. Part C's own test: 6,280 of 16,758 opens wrong before, none of
+17,214 now. It rests on syncs being kept and on one bit of the engine's own head; a test fails if a
+later version moves that bit. Conditions set: what happens on a volume that keeps no syncs (counted,
+and a named limit if an abort is still possible there); the engine's version pinned exactly; a
+panic of the engine at an open caught and told.
+
+**The first find of the part "kernel"** (read): four questions that Kernel 0.16.2 puts to Persist
+(`room_locked`, `election_counts`, `election_stands` and `family_lone_stands` of `CutSpec`) have
+answers built in, so today's Persist compiles against 0.16.2 without answering them, and by the
+Kernel's words every community then reads as locked. The 12 errors of the trial build do not show
+it. It is for whoever brings Persist to Kernel 0.16; the page lists every ask of that kind.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
