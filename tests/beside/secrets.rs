@@ -36,12 +36,19 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             Err(why) => return text(why),
         }
     }
+    // Or that no Commit's tree has a leaf. My worlds have no leaf vouches, so
+    // only then a Commit stands and a Welcome counts.
+    if group.is_some() && q.n.first() == Some(&1) {
+        keys.clear();
+    }
     let state = MlsState {
         trees: q.r.iter().map(|c| (*c, keys.clone())).collect(),
         vouches: BTreeSet::new(),
     };
     let trees = Trees::Stated(&state);
-    let me = &keys[..keys.len().min(1)];
+    // The reader: the first key named with the room.
+    let me: Vec<String> = q.k.iter().skip(1).take(1).cloned().collect();
+    let me = &me[..];
     let room = || seats::group_id32(&q.k[0]).expect("a group id");
     match q.name {
         "grant_reading" => text(key_grants::grant_reading(d, &q.r[0]).await),

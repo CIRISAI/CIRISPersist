@@ -169,7 +169,9 @@ impl Ans {
         let mut names = Vec::new();
         for w in s.split_inclusive(['(', ')', ' ', '{', '[', '"', ',']) {
             let name = w.trim_end_matches(['(', ')', ' ', '{', '[', '"', ',']);
-            if name.starts_with(|c: char| c.is_ascii_digit()) {
+            // A number, or an id cut short.
+            let id = name.len() == 12 && name.chars().all(|c| c.is_ascii_hexdigit());
+            if id || name.starts_with(|c: char| c.is_ascii_digit()) {
                 break;
             }
             if !name.is_empty() && !name.contains(':') {

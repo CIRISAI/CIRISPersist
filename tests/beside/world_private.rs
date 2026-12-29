@@ -16,6 +16,7 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::federation::edition2::group_id::derive_group_id;
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::room::seat_commitment;
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
 
@@ -469,7 +470,17 @@ impl World {
         at: RowId,
     ) {
         let member = self.actors[to].pen.iss.clone();
-        let message = self.rng.bytes(80);
+        // In the form of a sealed Welcome (its key's share, its words); nobody
+        // can open it. One in ten is in no form.
+        let sealed = Value::Array(vec![
+            Value::Bytes(self.rng.bytes(1_120)),
+            Value::Bytes(self.rng.bytes(80)),
+        ]);
+        let message = if self.rng.chance(10) {
+            self.rng.bytes(80)
+        } else {
+            cde::encode(&sealed)
+        };
         let d = welcome(
             pen,
             &WelcomeFacts {

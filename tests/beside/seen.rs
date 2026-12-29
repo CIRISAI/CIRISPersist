@@ -380,6 +380,16 @@ impl Seen {
             }
             _ => {}
         }
+        // An MLS row: what the group makes of it.
+        if let Some((room, _, _)) = self.mls.all.iter().rev().find(|m| m.2 == id) {
+            let names: &[&'static str] = match fam {
+                f if f.contains("welcome") => &["mls_welcome_counts"],
+                f if f.contains("commit") => &["mls_branch_standing", "mls_commit_head"],
+                f if f.contains("package") => &["mls_package_servable", "mls_package_spent_by"],
+                _ => &[],
+            };
+            out.extend(names.iter().map(|n| self.of_mls(n, room, Some(id))));
+        }
         // Of the costly ones, some.
         let mut costly = vec![
             read("held_reason", &[id], &[], &[]),
@@ -660,7 +670,9 @@ impl Seen {
         let mut k = vec![room];
         let of_room = self.mls_by.all.iter().filter(|m| m.0 == room);
         k.extend(of_room.take(8).map(|m| m.1.as_str()));
-        read(name, &r, &k, &[])
+        // For half of the rows the trees are said to be empty.
+        let empty = r.first().is_some_and(|r| r.0[31] % 2 == 1);
+        read(name, &r, &k, &[u64::from(empty)])
     }
 
     /// One read about key grants or an MLS group.
@@ -710,16 +722,25 @@ impl Seen {
             q.k.extend(holder.map(|h| h.1.clone()));
             q
         };
+        let from = |mut q: Read| {
+            if let Some((_, who)) = holder {
+                let me = std::mem::replace(&mut q.k[0], who.clone());
+                q.k.push(me);
+            }
+            q
+        };
         Some(match rng.below(7) {
             0 => with(read("may_offer_blob", &[sha], &[&peer], &[])),
-            1 => with(read("may_receive_blob", &[sha], &[&peer], &[])),
+            // The sender has to have said that they hold it, so here the one
+            // who signed is the peer.
+            1 => from(read("may_receive_blob", &[sha], &[&peer], &[])),
             2 => {
                 let s = self.streams.some(rng)?;
                 with(read("may_offer_file_blob", &[sha], &[&peer, s], &[]))
             }
             3 => {
                 let s = self.streams.some(rng)?;
-                with(read("may_receive_file_blob", &[sha], &[&peer, s], &[]))
+                from(read("may_receive_file_blob", &[sha], &[&peer, s], &[]))
             }
             4 => read("may_serve", &[row, sha], &[&peer], &[]),
             5 => read("file_received_by", &[row], &[], &[]),

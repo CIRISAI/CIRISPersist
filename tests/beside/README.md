@@ -65,6 +65,13 @@ of each side.
 A `mark` step keeps the generation and the place in the feed. Its answer is the whole feed since the last
 mark.
 
+**What a run counts of its answers.** With `BESIDE_TELL` a run prints for each read how often BOTH sides gave each kind of answer,
+and for the reads that say whether somebody may have or do something (`reads::GATES`) how often both said yes, no, wait or gave an
+error. A gate whose yes never came is named as not compared.
+
+For half of the questions about an MLS group the reader says that no Commit's tree has a leaf. The worlds have no leaf vouches
+(`mls:leaf_vouch`), so only then a Commit stands and a Welcome counts. What a vouch does to those answers is not compared.
+
 ## What is not compared as it stands, and what is allowed
 
 The lead of the work decided these. Every run prints each by name with how often it was met.

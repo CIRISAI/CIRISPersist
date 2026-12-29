@@ -96,9 +96,9 @@ impl Totals {
                     continue;
                 };
                 let has = |w: &[&str]| kind.split(' ').any(|k| w.contains(&k));
-                let which = if has(&["Waiting", "Wait"]) {
+                let which = if has(&["Waiting", "Wait", "Waits"]) {
                     2
-                } else if kind.starts_with("Err") {
+                } else if !kind.starts_with("Ok") {
                     3
                 } else if has(&["No", "Refuse", "None", "false", "none", "Undecided"]) {
                     1
