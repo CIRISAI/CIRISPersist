@@ -376,6 +376,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_versions(&self, agent: &str, name: &NameKey) -> Result<Vec<Note>, Error> {
         let (prefix, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_versions", move |store| {
+            super::own_keys::all_named(store)?.map_err(Error::Backend)?;
             absence.may_lack("agent_record_versions");
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &prefix)?;
             // A damaged one is an error here: it may be a forgetting, and without it an older version would count again. So it
@@ -498,6 +499,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_view(&self, agent: &str, name: &NameKey) -> Result<Option<View>, Error> {
         let (at, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_view", move |store| {
+            super::own_keys::all_named(store)?.map_err(Error::Backend)?;
             let view = get::<Shown>(store, spaces::AGENT_VIEWS, &at);
             // An error would keep the agent from changing the node and from forgetting it, for nothing writes a view
             // without reading it first. That another agent forgot the record is known without the value.
@@ -564,6 +566,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_records_forgotten_beside(&self, agent: &str) -> Result<Vec<NameKey>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_records_forgotten_beside", move |store| {
+            super::own_keys::all_named(store)?.map_err(Error::Backend)?;
             absence.may_lack("agent_records_forgotten_beside");
             let keys = under(store, spaces::AGENT_BESIDE, &agent)?;
             Ok(keys.iter().map(|k| sha_at(k, 32)).collect::<Kept<_>>()?)

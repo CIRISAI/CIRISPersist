@@ -288,7 +288,12 @@ impl CegBackend {
     async fn keyed(&self) -> Result<Keyed, Error> {
         let master = self.load_or_init_content_master().await;
         let failed = |e| Error::Backend(format!("ceg: the key of the graph's names: {e}"));
-        Ok(Keyed(master.map_err(failed)?))
+        let keyed = Keyed(master.map_err(failed)?);
+        self.store("the names of the graph", |store| {
+            Ok(super::own_keys::all_named(store)?.map_err(Error::Backend)?)
+        })
+        .await?;
+        Ok(keyed)
     }
 }
 

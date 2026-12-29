@@ -396,15 +396,18 @@ A node, an edge and a record are found here by a hash with the content master in
   one said that there was none, and its words stayed in clear (ran, before it was written). SQLite never had this: ids stand in clear there (ran, `a_new_content_master_hides_no_node`).
 
 - **No old key is needed**: nodes and edges have their scope and id in the value, and a note has the agent and the record's name.
-- **It is many commits, and a cut between any two harms nothing** (ran: `all_names_are_made_anew` in `tests/ceg_agent_cuts.rs`, the disk cut behind every operation, 8 states between on 432 disks; once with 262 nodes, 71 states
-  between on 4,794). 256 nodes or edges are one commit, and each record of an agent is one. The new master is kept last. So "some names old, some new" is only there while **no** master counts: the next open reads nothing by name,
-  and says that the key is missing. Then every way out makes all names again from the values, whatever name a fact has: the host orders new keys again, or brings the old master back, also where its record reads whole again by itself.
-  In that last case the host has to call `bring_back_content_master` once; until then some nodes are not found.
+- **It is many commits, and a cut between any two harms nothing** (ran: `all_names_are_made_anew` in `tests/ceg_agent_cuts.rs`, the disk cut behind every operation, 9 states between on 444 disks). 256 nodes or edges are one commit, and each record of an agent is one. The new master is kept last. Every way out makes all names again from the values, whatever name a fact has: the host orders new
+  keys again, or brings the old master back.
+- **That it is under way is a fact, `NAMES_UNDER_WAY`.** It is the first commit, before the first name, and it is taken away in the write that keeps the master. It is there for the one case in which a master counts and some names are not its own: the order was
+  cut, and then the old master's record reads whole again by itself. While it stands:
+  - an open says `Signal::Unfinished` with the work "the names under a content key", and `News::unfinished` names it with the two calls that end it, `make_new_content_keys` and `bring_back_content_master`;
+  - every read by a name is an error that says the same, and never "none" (`get_node`, the edges, a record's versions and view, the full sync), and no verb of the graph writes;
+  - either call makes the names under the master that counts, and takes the fact away. `make_new_content_keys` then makes no key, and answers with an empty list. (All ran: the same test, and `an_open_tells_of_names_that_are_half_made` in `tests/ceg_agent_damage.rs`.)
 - **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
   key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
 - The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
 - **What `agent_graph_sync(true)` finds after new keys, and the old master is not back:** the records and what is shown of them. It opens no version, neither its own nor another place's, until their keys are given for the new pair.
   **With the old master back** beside the new one it opens all again, the forgettings without a name too (ran, `with_the_old_master_back_the_versions_are_open`).
 - **How long:** 100,000 nodes of 300 bytes and 10,000 edges in 6.5 to 6.9 seconds with optimisation (three runs), 14.5 without, on this machine. The files grew from 97 to 171 MB until a tidying. Writers wait for that time, readers do not.
-  **The host orders the new keys, and so chooses the moment.** Where all names are right already nothing is written.
+  **The host orders the new keys, and so chooses the moment.** Where all names are right already, only `NAMES_UNDER_WAY` is written and taken away.
 - A damaged node or edge keeps its old name: no call finds it, and the news names it. A damaged note is tried again by each full sync.
