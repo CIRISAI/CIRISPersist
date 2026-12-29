@@ -888,7 +888,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("withdraws_admission_depth", ConnClass::Read),
     ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
+    // CIRISPersist#1389 — `read` and `write` say what a reading that is being noted asks,
+    // and go through these two, which alone lock the writer.
+    ("read_asked", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
+    ("read_fact", ConnClass::Read),
     ("read_measured", ConnClass::Read),
     ("read_pool_handle", ConnClass::Door),
     ("rebuild_signed_wire_index", ConnClass::Write),
@@ -1031,6 +1035,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("temporal_drift", ConnClass::Read),
     ("try_acquire_shared_instance", ConnClass::Write),
     ("write", ConnClass::Door),
+    ("write_beside", ConnClass::Door),
     // v62.0.5 — the erasure write: `self.write(` owing the WAL truncation
     // (`store::sqlite_erasure_floor`).
     ("write_erasing", ConnClass::Write),
@@ -1174,6 +1179,11 @@ mod gate {
         "tx: &rusqlite::Transaction",
         "self.read(",
         "self.read_measured(",
+        // CIRISPersist#1389 — the read door that says what is asked, and the write door
+        // for what no reading asks.
+        "self.read_asked(",
+        "self.read_fact(",
+        "self.write_beside(",
         "self.write(",
         // v62.0.5 — the erasure write reaches the writer through `self.write(`.
         "self.write_erasing(",
@@ -1186,14 +1196,34 @@ mod gate {
     /// free async fns that take the backend say `backend`).
     /// `read_measured` (CIRISPersist#1014) is `read` plus the decoded-envelope
     /// byte count; it reaches the reader through `self.read(` and is filed `Read`.
-    const DOOR_READ: &[&str] = &["self.read(", "self.read_measured(", "backend.read("];
+    /// `read_asked` and `read_fact` (CIRISPersist#1389) say beside it what is asked.
+    const DOOR_READ: &[&str] = &[
+        "self.read(",
+        "self.read_asked(",
+        "self.read_fact(",
+        "self.read_measured(",
+        "backend.read(",
+    ];
     /// The write door, likewise.
     /// `write_erasing` (v62.0.5) is `write` owing the store its WAL
     /// truncation; it reaches the writer through `self.write(` and is filed
     /// `Write`.
-    const DOOR_WRITE: &[&str] = &["self.write(", "self.write_erasing(", "backend.write("];
+    /// `write_beside` (CIRISPersist#1389) is `write` of what no reading asks for.
+    const DOOR_WRITE: &[&str] = &[
+        "self.write(",
+        "self.write_beside(",
+        "self.write_erasing(",
+        "backend.write(",
+    ];
     /// The fixed set of `Door`-class fns (FSD §5).
-    const DOORS: &[&str] = &["read", "write", "conn_handle", "read_pool_handle"];
+    const DOORS: &[&str] = &[
+        "read",
+        "read_asked",
+        "write",
+        "write_beside",
+        "conn_handle",
+        "read_pool_handle",
+    ];
 
     /// The tokens that mean "this body writes". Case-sensitive on purpose:
     /// the SQL in this file is upper-case, the enum values that share a
@@ -1231,6 +1261,7 @@ mod gate {
         "conn.lock()",
         "conn_handle()",
         "self.write(",
+        "self.write_beside(",
         "self.write_erasing(",
         "backend.write(",
     ];
@@ -1427,7 +1458,7 @@ mod gate {
         let blanked = crate::store::pool_checkout_gate::blank(code);
         let bytes = blanked.as_bytes();
         let mut out = Vec::new();
-        for door in [".read(", ".read_measured("] {
+        for door in [".read(", ".read_asked(", ".read_fact(", ".read_measured("] {
             let mut from = 0;
             while let Some(p) = blanked[from..].find(door) {
                 let at = from + p;
@@ -1469,7 +1500,7 @@ mod gate {
     /// partition above files a whole `fn` by its class and lets a `Write`
     /// take a read-door pre-check, which means nothing yet asked what runs
     /// INSIDE that pre-check. This does: no closure handed to `self.read(`,
-    /// `self.read_measured(` or `backend.read(` anywhere in `sqlite.rs`'s
+    /// `self.read_asked(`, `self.read_fact(`, `self.read_measured(` or `backend.read(` anywhere in `sqlite.rs`'s
     /// production text carries a write verb, the write transaction helper or
     /// a call to a `HelperWrite`.
     #[test]
@@ -1548,6 +1579,14 @@ mod gate {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(write_verb_in(&got[0].1), None, "a SELECT is a read");
 
+        // CIRISPersist#1389 — the doors that say what is asked, with the say before the closure.
+        for door in ["read_asked(|n| n.wide = true, ", "read_fact("] {
+            let one = format!("fn m() {{ self.{door}|c| c.execute(\"DELETE FROM t\")) }}");
+            let got = read_door_closures(&one);
+            assert_eq!(got.len(), 1, "{door}: {got:?}");
+            assert_eq!(write_verb_in(&got[0].1), Some("DELETE "), "{door}");
+        }
+
         let not_calls = "fn h() {\n    // self.read(|c| c.execute(\"DELETE \"))\n    \
                          let s = \"self.read(\";\n    myself.read(|c| c.execute(\"DELETE \"));\n}\n";
         assert!(read_door_closures(not_calls).is_empty());
@@ -1589,12 +1628,13 @@ mod gate {
     #[test]
     fn no_production_line_in_sqlite_rs_locks_a_connection_directly() {
         let prod = production_text(&sqlite_rs());
-        // The two doors are the only places allowed to lock: `read`'s
-        // zero-reader fallback and `write`. Their line ranges are exempt;
+        // The two doors are the only places allowed to lock: the zero-reader
+        // fallback of `read_asked`, which `read` goes through, and
+        // `write_beside`, which `write` goes through. Their line ranges are exempt;
         // everything else that locks is a bypass.
         let doors: Vec<(usize, usize)> = functions(&prod)
             .into_iter()
-            .filter(|f| f.indent == 4 && (f.name == "read" || f.name == "write"))
+            .filter(|f| f.indent == 4 && (f.name == "read_asked" || f.name == "write_beside"))
             .map(|f| (f.line, f.end))
             .collect();
         assert_eq!(
