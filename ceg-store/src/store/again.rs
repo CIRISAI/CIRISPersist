@@ -55,6 +55,9 @@ pub enum Broke {
     Stopped,
     /// Nothing broke: it was made from the log of another store. Nothing was taken from it.
     OtherLog,
+    /// Nothing broke: it is an older index of this very store, from a backup or a copied folder, from before a part of the
+    /// log that it goes up to was tidied. One that is only behind is brought up to date, and nothing is said.
+    Older,
 }
 
 /// The index broke while the store ran.

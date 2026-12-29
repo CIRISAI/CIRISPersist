@@ -74,7 +74,8 @@ impl Engine {
         &self,
         row: &RowId,
     ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, ChunkError> {
-        on_backend!(self, b => chunks::head(b, row).await)
+        let read = async { on_backend!(self, b => chunks::head(b, row).await) };
+        Self::own_reading(read).await
     }
 
     /// **Keep chunk `seq` of the chunked file `row`**, only when it is the
@@ -98,7 +99,8 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read failure.
     pub async fn file_manifest(&self, row: &RowId) -> Result<Option<FileManifest>, ChunkError> {
-        on_backend!(self, b => chunks::manifest(b, row).await)
+        let read = async { on_backend!(self, b => chunks::manifest(b, row).await) };
+        Self::own_reading(read).await
     }
 
     /// **Chunk `seq` of the chunked file `row`**, as stored and forwarded
@@ -107,7 +109,8 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read failure.
     pub async fn file_chunk(&self, row: &RowId, seq: u64) -> Result<Option<Vec<u8>>, ChunkError> {
-        on_backend!(self, b => chunks::chunk(b, row, seq).await)
+        let read = async { on_backend!(self, b => chunks::chunk(b, row, seq).await) };
+        Self::own_reading(read).await
     }
 
     /// **What this node holds of the chunked file `row`**: the manifest and
@@ -217,7 +220,8 @@ impl Engine {
         row: &RowId,
         keys: &[StreamKey],
     ) -> Result<Option<Vec<u8>>, ChunkError> {
-        on_backend!(self, b => chunks::read_file(b, row, keys).await)
+        let read = async { on_backend!(self, b => chunks::read_file(b, row, keys).await) };
+        Self::own_reading(read).await
     }
 
     /// **May this node (`me`) offer or serve blob `sha256` (the manifest or a
