@@ -111,12 +111,12 @@ chunk in steps costs what it cost before: one read of the list, one `put_file_ch
 **`begin_blob` reads over the rows that Persist keeps in memory** (`ask::rows::held`), so the file row is not read
 and proven four times.
 
-- Persist keeps two states of a store for the whole process: the present one and the one before it. A process with
-  several open stores, such as a test, pushes them out more often.
+- Persist keeps the two newest states of a store for the whole process, and for a while a third, if the newest are
+  not read through yet. Each change makes a new state, and several open stores share these places.
 - Pushed out means slower, never wrong: the rows are read again. A state is asked for by the store's own token,
-  which is new at each change of a statement, and a row that changed is not carried over.
-- Only rows are kept, no takedown. `begin_blob` does not answer about a takedown, and `finish` asks for one in the
-  store's own write. So nothing kept from before a takedown is trusted after it.
+  which moves in the same write as any change of a statement.
+- Nothing kept from before a takedown is trusted after it. `begin_blob` does not decide about a takedown; `finish`
+  asks again without the kept rows, and asks for the takedown in the store's own write.
 
 | answer | meaning |
 |---|---|
