@@ -249,7 +249,9 @@ impl View {
         // tell. Two zeros: it was never said
         if let Found::There(there) = &index {
             let (salts, tied) = (salts(&Look::new(folder))?, Some(there.borrow().tied_to()));
-            if salts != (None, None) && tied != salts.0 && tied != salts.1 && covers != Default::default() {
+            // one that was just begun has nothing in it yet, but the version of its rule
+            let is_new = (covers.0, covers.1) == Default::default();
+            if salts != (None, None) && tied != salts.0 && tied != salts.1 && !is_new {
                 (index, covers) = (Found::OfAnotherStore, Default::default());
             }
         }
