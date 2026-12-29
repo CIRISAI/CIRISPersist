@@ -766,8 +766,13 @@ Read, not run. **`blob_received_under`** is asked before bytes are deleted, at f
 | an agent's traces are dropped (`blobs.rs:2122`) | a body that also came for a file is deleted | the same |
 | the words of a row that was withdrawn or taken down (`disclosures.rs:1541`) | whose they are is guessed from the two times (`own_content`) | they stay |
 
-**A damaged statement does the same with no fact lost.** `edition2_voices` gives nothing for it, so `kept_as_content` takes the row for gone, and
-`named_by_a_kept_row` cannot open a damaged file row that states the address. The index still knows the row and its address.
+**A damaged statement does the same with no fact lost.** Run, `tests/ceg_damaged_row.rs`: two rows name the same bytes, one is damaged, and
+the other is withdrawn. The bytes were gone for good in all three cases: two files; a message with hidden words and a file row that states
+their digest, which anybody can write who sees the message; two messages with the same hidden words. `edition2_voices` gives nothing for the damaged one,
+so every reader takes the row for gone.
+
+**Decided by the lead: such a deletion waits and is told.** `damaged_row_that_needs` (`damaged.rs`) finds the row by the index and by this device's records,
+and `delete_blob` asks it (the part "blobs"). With it the three cases keep their bytes.
 
 ## 17. A halted node that lost records
 
@@ -777,8 +782,12 @@ Run, `tests/halt_lost.rs`, each case on a store that was closed and opened again
 |---|---|---|
 | the latch; the latch and the record that the halt was judged | yes, from the signed statement (`read_latch`), and it is written down again | that `get_halt_latch`, `get_active_halt` and `fold_state` may have lacked something |
 | the latch, and the signer has no seat in the bundle in force any more | yes, by the record | the same |
-| the latch **and** the record, and the signer has no seat any more | **no: the node goes on** | the same. The halt's statement is held and can be read |
+| the latch **and** the record, and the signer has no seat any more | **no: the node goes on** | the same, and `halts_not_applied()` names the halt: its statement is held and can be read |
 | the statement is damaged | yes, by the latch | one damaged statement |
-| the statement is damaged **and** the latch is lost | **no: the node goes on** | that those reads may have lacked something, and one damaged statement, but not that it was a halt |
+| the statement is damaged **and** the latch is lost | **no: the node goes on** | that those reads may have lacked something, and `damaged_statements()` says that it was a halt |
+
+**Which door applies such a halt** (run). Not the usual one: `put_accord_row` judges it under the bundle in force and refuses it again.
+`halt::put_invocation` with the roster of the held bundle that seats the signer does, and the halt stands also after a checkpoint and an open. Neither
+`Engine` nor Python has a door for that: a host needs the crate's own functions.
 
 A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).
