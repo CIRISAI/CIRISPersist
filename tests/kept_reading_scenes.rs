@@ -92,13 +92,19 @@ impl Scene {
     }
 
     async fn message(&self, by: &Person, at: u64) -> Vec<u8> {
+        self.after(by, at, &[]).await
+    }
+
+    /// A message that goes on from `rows` too.
+    async fn after(&self, by: &Person, at: u64, rows: &[RowId]) -> Vec<u8> {
+        let rows: Vec<[u8; 32]> = rows.iter().map(|r| r.0).collect();
         let body = Value::Map(vec![(t("text"), t(&hex::encode(fresh())))]);
         let facts = ContentFacts {
             kind: GroupKind::Community,
             group: &self.w.group,
             head: &self.w.head.0,
-            prev: None,
-            further_prev: &[],
+            prev: rows.first(),
+            further_prev: rows.get(1..).unwrap_or_default(),
             answers: None,
             voice: RoomVoice::Public,
             asserted_at_ms: at,
@@ -141,72 +147,94 @@ impl Scene {
     }
 }
 
+/// The first device is put off its person's list by the second, and it lands. The request.
+async fn a_key_is_removed(s: &mut Scene) -> RowId {
+    let a = s.w.ra.pen.iss.clone();
+    let d = person(DSN).await;
+    let record = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&a),
+    });
+    let record = sign(&d, &record.expect("a record")).await;
+    let first = id(&s.w.ra.record);
+    let add = add_at(&s.w.ra, &first, &d, 2_000);
+    let add = sign(&s.w.ra, &occurrence(&s.w.ra.pen, &add).expect("an add")).await;
+    let voice = sign(&d, &further_voice(&add, &d.pen).expect("voice")).await;
+    s.put(&record, "the second device's record").await;
+    s.put(&add, "it is added").await;
+    assert!(s.put(&voice, "its own voice").await, "a key more");
+    let pen = Pen {
+        kid: d.pen.kid,
+        iss: a.clone(),
+    };
+    let ask = Eviction {
+        placement: GrantPlacement::SelfScope,
+        identity_key_id: &a,
+        occurrence_key_id: &a,
+        author: None,
+        for_key_id: None,
+        revoked_at_ms: 3_000,
+        effective_at_ms: 3_000,
+        head: &id(&add).0,
+        further_heads: &[],
+        cites: &[id(&record).0, id(&add).0],
+        trusted_through: &[],
+        asserted_at_ms: 3_000,
+    };
+    let ask = sign(&d, &evict_device(&pen, &ask).expect("a removal")).await;
+    s.put(&ask, "the second device asks the first off the list")
+        .await;
+    let (ask, seen) = (id(&ask).0, [s.w.head.0]);
+    let held = window_held_citing(&d.pen, &at_self(), &ask, &seen, 3_100).expect("held");
+    let held = sign(&d, &held).await;
+    s.put(&held, "it waits").await;
+    let end = 3_100 + DAY_MS;
+    let land = window_landing(
+        &d.pen,
+        &at_self(),
+        Landing::Landed,
+        &ask,
+        &id(&held).0,
+        &[],
+        end,
+    );
+    let land = sign(&d, &land.expect("landed")).await;
+    assert!(s.put(&land, "it landed").await, "a key less");
+    RowId(ask)
+}
+
 /// A key that was put off its person's list signs a message: the removal is undone, and the key
 /// is one of the room again. Somebody else's message changes nothing.
 #[test]
 fn a_message_brings_a_removed_key_back() {
     scene(|| async {
         let mut s = Scene::new().await;
-        let a = s.w.ra.pen.iss.clone();
-        let d = person(DSN).await;
-        let record = key_record(&KeyRecord {
-            key: &d.key,
-            identity_types: &["user"],
-            asserted_at_ms: 1_000,
-            valid_until_ms: None,
-            evidence: None,
-            room: None,
-            issuer: Some(&a),
-        });
-        let record = sign(&d, &record.expect("a record")).await;
-        let first = id(&s.w.ra.record);
-        let add = add_at(&s.w.ra, &first, &d, 2_000);
-        let add = sign(&s.w.ra, &occurrence(&s.w.ra.pen, &add).expect("an add")).await;
-        let voice = sign(&d, &further_voice(&add, &d.pen).expect("voice")).await;
-        s.put(&record, "the second device's record").await;
-        s.put(&add, "it is added").await;
-        assert!(s.put(&voice, "its own voice").await, "a key more");
-        let pen = Pen {
-            kid: d.pen.kid,
-            iss: a.clone(),
-        };
-        let ask = Eviction {
-            placement: GrantPlacement::SelfScope,
-            identity_key_id: &a,
-            occurrence_key_id: &a,
-            author: None,
-            for_key_id: None,
-            revoked_at_ms: 3_000,
-            effective_at_ms: 3_000,
-            head: &id(&add).0,
-            further_heads: &[],
-            cites: &[id(&record).0, id(&add).0],
-            trusted_through: &[],
-            asserted_at_ms: 3_000,
-        };
-        let ask = sign(&d, &evict_device(&pen, &ask).expect("a removal")).await;
-        s.put(&ask, "the second device asks the first off the list")
-            .await;
-        let (ask, seen) = (id(&ask).0, [s.w.head.0]);
-        let held = window_held_citing(&d.pen, &at_self(), &ask, &seen, 3_100).expect("held");
-        let held = sign(&d, &held).await;
-        s.put(&held, "it waits").await;
-        let end = 3_100 + DAY_MS;
-        let land = window_landing(
-            &d.pen,
-            &at_self(),
-            Landing::Landed,
-            &ask,
-            &id(&held).0,
-            &[],
-            end,
-        );
-        let land = sign(&d, &land.expect("landed")).await;
-        assert!(s.put(&land, "it landed").await, "a key less");
+        a_key_is_removed(&mut s).await;
         let m = s.message(&s.w.rb, 5_000).await;
         assert!(!s.put(&m, "a message of somebody else").await);
         let m = s.message(&s.w.ra, 5_001).await;
         assert!(s.put(&m, "a message by the removed key").await, "it lives");
+    });
+}
+
+/// The removed key signed a message that states an old time and goes on from a row nobody has yet.
+/// Then that row comes, by somebody else, and it goes on from the removal: so the message stands
+/// after the removal, and the key is one of the room again. The row that came is by nobody the
+/// reading asked for and names nothing that it read but the removal.
+#[test]
+fn a_row_between_brings_a_removed_key_back() {
+    scene(|| async {
+        let mut s = Scene::new().await;
+        let ask = a_key_is_removed(&mut s).await;
+        let between = s.after(&s.w.rb, 5_000, &[ask]).await;
+        let old = s.after(&s.w.ra, 900, &[id(&between)]).await;
+        assert!(!s.put(&old, "an old message by the removed key").await);
+        assert!(s.put(&between, "the row between").await, "it lives");
     });
 }
 
