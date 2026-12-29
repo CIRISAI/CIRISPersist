@@ -557,3 +557,26 @@ fn the_words_of_another_store() {
         }
     }
 }
+
+/// The word of the last commit did not arrive, and the mark of a record in it is damaged. A mark is written only after its commit
+/// was confirmed, so that is no torn commit: it stays, with all else that is in it.
+#[test]
+fn a_damaged_mark_behind_the_word() {
+    let (files, _) = made();
+    let before = files.image()["confirmed"].clone();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let two = [21u8, 22].map(|k| [k]);
+    let c: Vec<_> = two.iter().map(|k| Change { space: 1, key: k, value: Some(b"value") }).collect();
+    s.1.add(&s.0.change(&c, &|space, k| s.1.fact(space, k)).unwrap());
+    let at = s.1.facts[&(1, vec![21])];
+    drop(s);
+    let mut image = files.image();
+    image.insert("confirmed".into(), before);
+    image.get_mut(&format!("own-{:08}", at.segment)).unwrap()[at.offset as usize + 24] = 1;
+    let files = Mem::from(image);
+    for time in 0..2 {
+        let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!(damage.iter().filter_map(|d| d.fact.clone()).collect::<Vec<_>>(), [(1, vec![21])], "open {time}");
+        assert_eq!(s.0.fact(s.1.facts[&(1, vec![22])], 1, &[22]).unwrap(), b"value", "open {time}");
+    }
+}
