@@ -3,7 +3,7 @@
 
     python3 tests/proof_breakages.py <a folder that does not exist> [part of a name ..]
 
-It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
+It works in a git worktree of HEAD that it makes in that folder, with a build folder of its own, and never in this one; what is not committed is not in
 it. The one about a full disk needs FULL_DIR, a volume of 8 to 24 MB. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it
 does not compile). Each test is run on the sound code first, for one that fails there says nothing. A breakage that no longer fits the code is told of before any is run, and has to be written anew.
 Remove the folder with `git worktree remove --force <folder>`.
@@ -22,6 +22,9 @@ FULL = os.environ.get("FULL_DIR", "")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
 W = TOP + "/ceg-store"
+# What is built here is broken. In a build folder that another worktree uses too, that one could be given it: it happened.
+BUILT = TOP + "-target"
+os.environ["CARGO_TARGET_DIR"] = BUILT
 # (name, [(file, text, what it becomes)], [(test, its environment, which of its tests)])
 C,L,P,T,B,R,I,ST,SY,RD,RD0='src/log/chain.rs','src/log/mod.rs','src/log/pieces.rs','src/log/tidy.rs','src/index/blocks.rs','src/log/record.rs','src/index/in_redb.rs','src/store/mod.rs','src/files/system.rs','src/store/change.rs','src/store/read.rs'
 resync=(C,"if let Some(r) = &again {","if let (Some(r), false) = (&again, true) {")
@@ -86,6 +89,10 @@ M=[
 ('O2 that it is of another store is not told',[(ST,"            opening.index_broke = Some(Broke::OtherLog);","")],[('proof_index',{},'of_another')]),
 ('O3 without an index a statement that was moved is called damaged',[(RD0,"Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),","Voice { text: Text::Damaged, .. } if false => Err(Error::IndexBroken),")],[('proof_broken',{},'a_whole')]),
 ('C1 nobody says how far the log is confirmed',[(C,"        f.write_at(&b, sure_at(self.kind, place))","        _ = (f, place); Ok(())")],[('proof_all_is_well',{},'')]),
+('C2 the word of what is confirmed is synced half as often',[(C,"const SURE_EVERY: u32 = 32;","const SURE_EVERY: u32 = 64;")],[('proof_all_is_well',{},'the_word_is_never')]),
+('C3 a word that is lost is not told of',[('src/store/lost.rs',"    (hides || is_the_word(d)) && !is_of_facts(d)","    hides && !is_of_facts(d)")],[('proof_all_is_well',{},'is_hurt_too')]),
+('C4 a close writes two of the three words',[(C,"let places = if last { 2..3 } else { 0..2 };","let places = if last { 2..2 } else { 0..2 };")],[('proof_all_is_well',{},'is_hurt_too'),('proof_all_is_well',{},'the_word_is_never')]),
+('L1 the index does not mark what is erased',[(I,"held.erased = true;","")],[('proof_copied',{},'a_folder')]),
 ('built for speed',[('Cargo.toml','opt-level = "z"','opt-level = 3')],[('proof_size',{},'-- --ignored')]),
 ]
 
@@ -151,4 +158,5 @@ for name, eds, tests in chosen:
 shutil.rmtree(TOP + "-rows", ignore_errors=True)
 if os.path.exists(TOP + "-rows.made"):
     os.remove(TOP + "-rows.made")
+shutil.rmtree(BUILT, ignore_errors=True)
 sys.exit(1 if bad else 0)

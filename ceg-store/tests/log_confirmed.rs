@@ -472,7 +472,7 @@ fn an_erasure_in_a_segment_without_a_header() {
 fn a_word_that_is_written_the_second_time() {
     let mut met = [0; 2];
     for (n, fault) in [Fault::Full, Fault::Sync].into_iter().enumerate() {
-        for at in 0..12 {
+        for at in 0..30 {
             let mut image = made().0.image();
             image.remove("confirmed");
             let files = SimFiles::from_disk(Disk(image.into_iter().map(|(n, f)| (n, f.into())).collect()), true);
@@ -522,5 +522,61 @@ fn all_say_it(files: &SimFiles, what: &str) {
         for of in words.chunks(3) {
             assert!(of[0].starts_with(b"cegsures") && of[0] == of[1] && of[1] == of[2], "{what}, disk {v}: {of:?}");
         }
+    }
+}
+
+/// The statements' word alone says that there was a log, also if nothing says so of the facts.
+#[test]
+fn the_word_of_the_statements_alone() {
+    let mut words = made().0.image()["confirmed"].clone();
+    words[1536..].fill(0);
+    let files = Mem::from(Image::from([("confirmed".to_owned(), words)]));
+    let e = open(&files, SETTINGS, Model::default()).map(drop);
+    assert!(matches!(e, Err(Error::Lost { log: Which::Statements })), "{e:?}");
+}
+
+/// The words are those of another store that has just begun. They say nothing of this one, so what is damaged at its end is
+/// told of and not cut off.
+#[test]
+fn the_words_of_another_store() {
+    let other = Mem::default();
+    drop(open(&other, Settings { salt: Some(0x77), ..SETTINGS }, Model::default()).unwrap());
+    let (files, all) = made();
+    for name in ["log-00000001", "own-00000001"] {
+        let mut image = files.image();
+        image.insert("confirmed".into(), other.image()["confirmed"].clone());
+        let f = image.get_mut(name).unwrap();
+        let end = f.len();
+        f[end - 150..].iter_mut().for_each(|b| *b ^= 0x5a);
+        let files = Mem::from(image);
+        for time in 0..2 {
+            let what = format!("{name}, open {time}");
+            let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+            assert!(damage.iter().any(|d| d.file == name), "{what}: {damage:?}");
+            nothing_is_lost_in_silence(&all, &s, &damage, &what);
+        }
+    }
+}
+
+/// The word of the last commit did not arrive, and the mark of a record in it is damaged. A mark is written only after its commit
+/// was confirmed, so that is no torn commit: it stays, with all else that is in it.
+#[test]
+fn a_damaged_mark_behind_the_word() {
+    let (files, _) = made();
+    let before = files.image()["confirmed"].clone();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let two = [21u8, 22].map(|k| [k]);
+    let c: Vec<_> = two.iter().map(|k| Change { space: 1, key: k, value: Some(b"value") }).collect();
+    s.1.add(&s.0.change(&c, &|space, k| s.1.fact(space, k)).unwrap());
+    let at = s.1.facts[&(1, vec![21])];
+    drop(s);
+    let mut image = files.image();
+    image.insert("confirmed".into(), before);
+    image.get_mut(&format!("own-{:08}", at.segment)).unwrap()[at.offset as usize + 24] = 1;
+    let files = Mem::from(image);
+    for time in 0..2 {
+        let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!(damage.iter().filter_map(|d| d.fact.clone()).collect::<Vec<_>>(), [(1, vec![21])], "open {time}");
+        assert_eq!(s.0.fact(s.1.facts[&(1, vec![22])], 1, &[22]).unwrap(), b"value", "open {time}");
     }
 }

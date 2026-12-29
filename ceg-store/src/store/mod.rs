@@ -238,6 +238,10 @@ pub struct Opening {
     /// can know then what the last word was. Its value never comes back by this. A caller that erased it sees a name it
     /// had erased, with no bytes.
     ///
+    /// The same with an older index of this store, from a backup ([`Broke::Older`]), if this log has lost facts: a fact that was
+    /// deleted since, whose deletion a tidying has given up, could read "damaged" though it was deleted. A name with no
+    /// bytes, never an old value. Read, not run.
+    ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
     ///
