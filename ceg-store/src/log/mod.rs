@@ -524,7 +524,8 @@ fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
         used |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
     }
     // With all of those lost the folder still shows later segments. The first of each log says nothing: a first open that was
-    // cut short leaves it. A host that cannot list its files does without this.
+    // cut short leaves it. Only the store's own folder is listed, which a phone allows
+    // too. A host that cannot list its files does without this.
     let later = |name: &String| {
         let number = name.strip_prefix("log-").or(name.strip_prefix("own-"));
         number.and_then(|n| n.get(..8)?.parse::<u32>().ok()).is_some_and(|n| n > 1)

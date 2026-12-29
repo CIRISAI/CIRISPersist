@@ -14,11 +14,15 @@ use std::sync::{
 };
 
 #[derive(Clone, Default)]
-struct Counted(Mem, Arc<AtomicUsize>);
+struct Counted(Mem, Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl Counted {
     fn from(image: Image) -> Self {
-        Counted(Mem::from(image), Arc::default())
+        Counted(Mem::from(image), Arc::default(), Arc::default())
+    }
+    /// How often the folder was listed, in the same way.
+    fn listed(&self) -> usize {
+        self.2.swap(0, Relaxed)
     }
     /// How many opens there were since the last question.
     fn opens(&self) -> usize {
@@ -36,6 +40,8 @@ impl Files for Counted {
         self.0.delete(name)
     }
     fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        assert_eq!(folder, "", "only the store's own folder");
+        self.2.fetch_add(1, Relaxed);
         self.0.names(folder)
     }
     fn free_space(&self) -> Result<Option<u64>> {
@@ -52,9 +58,10 @@ const MANY: usize = 1 << 16;
 fn a_new_store_and_one_that_is_there() {
     let files = Counted::default();
     assert_eq!(salts(&files).unwrap(), (None, None));
-    let look = files.opens();
+    // the folder is listed once each time that a store looks new, and never after that
+    let look = (files.opens(), assert_eq!(files.listed(), 1)).0;
     drop(open(&files, SETTINGS, Model::default()).unwrap());
-    let new = files.opens();
+    let new = (files.opens(), assert_eq!(files.listed(), 1)).0;
     // nothing is in it yet, and then something is
     let numbers = salts(&files).unwrap();
     assert!(numbers.0.is_some() && numbers.0 == numbers.1);
@@ -62,10 +69,12 @@ fn a_new_store_and_one_that_is_there() {
     log.put(&[Put { statement: [1; 32], row: [1; 32], first_held: 1, bytes: &[0; 40] }], &TestRule).unwrap();
     drop(log);
     files.opens();
+    files.listed();
     assert_eq!(salts(&files).unwrap(), numbers);
     let used = files.opens();
     drop(open(&files, SETTINGS, Model::default()).unwrap());
     let again = files.opens();
+    assert_eq!(files.listed(), 0);
     println!("files opened: {look} by the look at a new store, {new} by its open; {empty}, {used} by the look and {again} by the next open");
     assert!([look, new, empty, used, again].iter().all(|n| *n < 150));
 }
