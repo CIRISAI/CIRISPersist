@@ -12,7 +12,10 @@ use std::{
     fmt::Write as _,
     io::{Read, Seek, SeekFrom, Write as _},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 /// splitmix64: the same numbers on every system.
@@ -241,6 +244,8 @@ pub struct StdFiles {
     pub dir: PathBuf,
     /// Bytes read, bytes written, syncs.
     pub io: Arc<Mutex<[u64; 3]>>,
+    /// The disk is full: a write that goes past this byte of a file fails.
+    pub full: Arc<AtomicU64>,
 }
 
 impl StdFiles {
@@ -251,7 +256,7 @@ impl StdFiles {
     }
     pub fn at(dir: PathBuf) -> Self {
         std::fs::create_dir_all(&dir).unwrap();
-        StdFiles { dir, io: Arc::default() }
+        StdFiles { dir, io: Arc::default(), full: Arc::new(AtomicU64::new(u64::MAX)) }
     }
     pub fn io(&self) -> [u64; 3] {
         *self.io.lock().unwrap()
@@ -304,6 +309,9 @@ impl File for StdFile {
     }
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
         let mut f = self.0.lock().unwrap();
+        if at + buf.len() as u64 > self.1.full.load(Ordering::SeqCst) {
+            return Err(Error::Full);
+        }
         f.seek(SeekFrom::Start(at))?;
         f.write_all(buf)?;
         self.1.io.lock().unwrap()[1] += buf.len() as u64;

@@ -185,6 +185,9 @@ pub trait Index: Send {
     /// An error: it is stopped. `Error::Full`: there was no room even to open it, and the file is as it was, so try once more
     /// later. After any other the file is of no use, and `reset` begins a new one.
     ///
+    /// While the disk is full it can be told only what fits in its cache and in the free places of its file. Told more, `add` is
+    /// `Error::Full` and it is stopped once more. It never says of a row that it was told that it is not there.
+    ///
     /// An index that has no file, or does not say how, is of no use after an error: `Error::Stopped`.
     fn open_again(&mut self) -> Result<()> {
         Err(Error::Stopped)

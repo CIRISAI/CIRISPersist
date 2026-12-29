@@ -523,6 +523,10 @@ impl<F: Files> Index for RedbIndex<F> {
     }
 
     /// redb takes no more after one write that failed, not even when there is room again. So it needs a new `Database`.
+    ///
+    /// With 1,000,000 rows (1.1 GB, `what_a_full_disk_costs` in `tests/index_measure.rs`) that took 1 to 700 ms and read 0.2 to 4 MB.
+    /// It then took thousands of rows on the full disk, for the file had free places. Had it none, all has to fit in the cache:
+    /// 53 commits of one row with 8 MB, 2 with 1 MB, and not one commit of 100 rows.
     fn open_again(&mut self) -> Result<()> {
         if self.leave.is_set() {
             return Err(Error::Invalid("opening again while the index's file is to be left as it is"));
