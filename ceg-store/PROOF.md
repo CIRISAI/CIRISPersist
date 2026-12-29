@@ -140,7 +140,8 @@ On 698274ab 53 of the 60 were seen to fail in all their tests. No store code was
 that cannot see them (a small store for a large cache, a cut in a note before anything is copied), two asked besides the right test one whose work never has a
 statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
-What unmounted that volume (a tmpfs of 12 MB that a run before had used) is not known.
+That volume was in memory, and the machine of these runs is stopped when it is idle and started again: then its folder is there and the volume is not. The
+script refuses such a folder now.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
