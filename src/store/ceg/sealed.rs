@@ -87,6 +87,30 @@ const NEW_KEYS_AFTER_A_LOSS: bool = true;
 const NEW_KEYS: &str = "new keys after a loss";
 
 impl CegBackend {
+    /// A file that is keyed from the content master did not open. Where this device made itself a new master that is why, and the
+    /// words of `said` would send a person to look elsewhere.
+    #[cfg(feature = "encrypted-kv")]
+    pub(crate) fn why_not_opened(
+        &self,
+        said: crate::encrypted_kv::KVError,
+    ) -> crate::encrypted_kv::KVError {
+        use crate::encrypted_kv::KVError;
+        let keyed = matches!(
+            said,
+            KVError::WrongPassphrase | KVError::HardwareCustodyUnavailable(_)
+        );
+        let new = self.news().new_keys;
+        match new.iter().rev().find(|k| k.what == MASTER) {
+            Some(new) if keyed => KVError::ContentMasterMadeAnew {
+                made: new.made,
+                remedy: "Bring the old master back (CegBackend::bring_back_content_master), or have the device added to its \
+                         rooms again with a new file",
+                source: Box::new(said),
+            },
+            _ => said,
+        }
+    }
+
     /// Whether a key may be made because `what` is not there.
     fn may_make(&self, what: &str) -> Result<(), BlobError> {
         #[allow(unused_mut)] // a test turns it

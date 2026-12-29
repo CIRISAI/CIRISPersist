@@ -445,7 +445,8 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 
 On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
-At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass:
+At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass are by name in
+`step2/tests/take-an-address-and-fail.tsv`:
 
 | why | tests |
 |---|---|
