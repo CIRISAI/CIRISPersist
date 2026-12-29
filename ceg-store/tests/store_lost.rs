@@ -1098,9 +1098,10 @@ fn its_own_index_is_never_another_ones() {
     }
     s.close().unwrap();
     let disk = files.disk();
-    let all = ["log-0", "own-first", "own-0", "confirmed", "newest-own", "newest-log"];
+    let all = ["log-0", "own-first", "own-0", "confirmed", "newest-own", "newest-log", "index"];
     let mut anew = settings();
     (anew.log.begin_lost_anew, anew.log.salt) = (true, Some(8));
+    let mut silent = vec![];
     for set in 0..1u32 << all.len() {
         let gone: Vec<_> = (0..all.len()).filter(|i| set >> i & 1 == 1).map(|i| all[i]).collect();
         let mut disk = disk.clone();
@@ -1108,8 +1109,14 @@ fn its_own_index_is_never_another_ones() {
         let files = SimFiles::from_disk(disk, false);
         let (_, opening) = open_as(&files, 1, anew).unwrap();
         assert_eq!(opening.index_broke, None, "{gone:?}");
-        assert!(opening.facts_lost || !gone.contains(&"own-0"), "{gone:?}: {opening:?}");
+        if gone.contains(&"own-0") && !opening.facts_lost {
+            silent.push(gone);
+        }
     }
+    // The note of the statements alone is left, or the folder is empty: known, and no more than these two.
+    let mut but_newest_log = all.to_vec();
+    but_newest_log.retain(|n| *n != "newest-log");
+    assert_eq!(silent, [but_newest_log, all.to_vec()]);
 }
 
 /// The files of the facts are there and begin at the 30th; the statements and all that says where the facts begin are gone. That
@@ -1160,4 +1167,46 @@ fn whole_facts_and_nothing_that_names_them() {
 
 fn segments_of(files: &SimFiles) -> Vec<u32> {
     files.disk().0.keys().filter_map(|n| n.strip_prefix("own-0")?.parse().ok()).collect()
+}
+
+/// Only one file is left of a store that was used, and it says so: the store does not open as a new one. Told to go on, it says
+/// that both logs were lost, now and later, and counts that once. An empty one says nothing.
+#[test]
+fn a_note_is_all_that_is_left() {
+    let mut note = b"records are lost; where:".to_vec();
+    note.extend(77u64.to_le_bytes());
+    for (name, bytes) in [
+        ("facts-lost", note.clone()),
+        ("facts-indexed", note.clone()),
+        ("statements-lost", note),
+        ("facts-moving", vec![1; 26]),
+    ] {
+        let left = |bytes: Vec<u8>| {
+            let mut disk = Disk::default();
+            disk.0.insert(name.into(), Arc::new(bytes));
+            SimFiles::from_disk(disk, false)
+        };
+        let files = left(bytes.clone());
+        for _ in 0..2 {
+            assert!(matches!(open(&files).map(drop), Err(Error::Lost { .. })), "{name}");
+        }
+        assert!(files.disk().0[name][..] == bytes[..], "{name}: it is as it was");
+        let mut anew = settings();
+        anew.log.begin_lost_anew = true;
+        let mut counts = None;
+        for time in 0..3 {
+            // it was judged once, so it opens without that word
+            let (s, opening) = open_as(&files, 1, if time == 0 { anew } else { settings() }).unwrap();
+            let lost = opening.damage.iter().filter(|d| d.kind == Harm::BegunAnew).count();
+            assert_eq!(
+                (lost, opening.facts_lost, opening.statements_lost),
+                (2, true, true),
+                "{name}, {time}: {opening:?}"
+            );
+            assert_eq!(*counts.get_or_insert(opening.counts), opening.counts, "{name}, {time}");
+            s.change(&[change(b"new", Some(&[time]))]).unwrap();
+            s.close().unwrap();
+        }
+        assert!(open(&left(vec![])).unwrap().1.damage.is_empty(), "{name}: an empty one");
+    }
 }

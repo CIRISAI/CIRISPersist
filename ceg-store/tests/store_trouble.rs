@@ -810,6 +810,28 @@ mod no_sync {
         }
     }
 
+    /// Of a store that was used only the word of its close is left: it is not opened as a new one, and the word stays.
+    #[test]
+    fn the_word_of_a_close_is_all_that_is_left() {
+        let files = SimFiles::new();
+        let close = |put_one: bool| {
+            let (s, _) = open_best(&files).unwrap();
+            if put_one {
+                s.put(&[put(1, 1, &statement(&[2], &[4], 1, 1, b"text"))]).unwrap();
+            }
+            s.close().unwrap();
+            let mut disk = files.disk();
+            disk.0.retain(|n, _| n == "closed");
+            assert_eq!(disk.0.len(), 1);
+            SimFiles::from_disk(disk, false)
+        };
+        assert!(open_best(&close(false)).unwrap().1.damage.is_empty(), "there was nothing in it");
+        let left = close(true);
+        for _ in 0..2 {
+            assert!(matches!(open_best(&left).map(drop), Err(Error::Lost { .. })));
+        }
+    }
+
     /// The gap that is left, for the lead: the same with the word still there. The log then keeps the old file,
     /// deletes the new one and tells nobody, and the index has the places of the new one.
     #[test]
