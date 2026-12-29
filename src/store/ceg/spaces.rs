@@ -141,6 +141,10 @@ spaces! {
     /// that are no note: under one zero byte the last place in the order of serving, under one byte 1 the number of the
     /// last note.
     ROUTES = 49;
+
+    // ---- the part "agent", for the group "rest" (DIAL.md)
+    /// How a node can be dialled, from a code this device was shown (`ceg_dial_hints`). Key: SHA-256 of the node's id.
+    DIAL_HINTS = 50;
 }
 
 #[cfg(test)]
