@@ -357,14 +357,25 @@ fn note_loaded(id: &RowId, row: &Loaded, whole: bool) {
 }
 
 /// The rows of one family were asked for.
-fn note_family(family: &str) {
+pub(crate) fn note_family(family: &str) {
     note(|n| {
         n.families.insert(family.to_owned());
     });
 }
 
+/// The rows of a family at an address were asked for. A family that is not known to have
+/// addresses is asked for whole: a change would not say the address.
+pub(crate) fn note_address(family: &str, address: &str) {
+    if !crate::federation::edition2::store::has_addresses(family) {
+        return note_family(family);
+    }
+    note(|n| {
+        n.addresses.insert((family.to_owned(), address.to_owned()));
+    });
+}
+
 /// The rows a selector finds were asked for.
-fn note_selected(selector: &RowSelector, found: &BTreeSet<RowId>) {
+pub(crate) fn note_selected(selector: &RowSelector, found: &BTreeSet<RowId>) {
     note(|n| match selector {
         RowSelector::LaneRows(k) | RowSelector::OccurrenceKey(k) => {
             n.keys.insert(k.clone());
@@ -385,12 +396,16 @@ fn note_selected(selector: &RowSelector, found: &BTreeSet<RowId>) {
         }
         // Held or not: a row that comes later goes on from there.
         RowSelector::Past(_) => n.ids.extend(found),
-        RowSelector::OverIn(..)
-        | RowSelector::Sub(_)
-        | RowSelector::Signer(_)
-        | RowSelector::Naming(_)
-        | RowSelector::Targeting
-        | RowSelector::Over(_) => n.wide = true,
+        RowSelector::Sub(sub) => {
+            n.subs.insert(sub.clone());
+        }
+        RowSelector::Signer(key) => {
+            n.signers.insert(key.clone());
+        }
+        RowSelector::Naming(id) => {
+            n.named.insert(*id);
+        }
+        RowSelector::OverIn(..) | RowSelector::Targeting | RowSelector::Over(_) => n.wide = true,
     });
 }
 
@@ -433,6 +448,11 @@ where
             return Ok(None);
         };
         c.about.insert((h.family.clone(), h.sub.clone()));
+        c.names.extend(&h.names);
+        c.signers.extend(h.keys.iter().cloned());
+        if let Some(author) = &h.author {
+            c.authored.insert((h.family.clone(), author.clone()));
+        }
         if h.family == record || h.family == revocation || is_occurrence_family(&h.family) {
             c.keys.insert(h.sub.clone());
             c.keys.extend(
@@ -445,7 +465,8 @@ where
         if h.family == record {
             c.targets.extend(&h.targets);
         }
-        if !crate::ask::seats::names_groups(&h.family) {
+        let addressed = crate::federation::edition2::store::has_addresses(&h.family);
+        if !addressed && !crate::ask::seats::names_groups(&h.family) {
             continue;
         }
         // Every statement of a row states the same payload.
@@ -453,6 +474,16 @@ where
         let Some((_, payload)) = held.first().and_then(|st| statement_parts(st)) else {
             return Ok(None);
         };
+        if addressed {
+            let row = held.first().and_then(|st| decode_statement(st).ok());
+            let at = row
+                .as_ref()
+                .and_then(crate::federation::edition2::store::address_of);
+            c.addresses.extend(at.map(|at| (h.family.clone(), at)));
+        }
+        if !crate::ask::seats::names_groups(&h.family) {
+            continue;
+        }
         c.groups
             .extend(crate::ask::seats::groups_named_by(&payload));
         c.rooms
@@ -520,6 +551,31 @@ where
     Ok(Some(out))
 }
 
+/// Test support: what a reading is noted for that asks `dir` itself and not through a door of
+/// this module: `[a read nobody describes is good for one state, a fact is a fact, the rows of
+/// an author are that and no more]`.
+///
+/// # Errors
+/// A read failure.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-anchor"))]
+pub async fn the_store_notes_what_it_is_asked<D>(dir: &D) -> Result<[bool; 3], Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let (r, unsaid) = noting(dir.edition2_rows_of_key("k", None, 1)).await;
+    r?;
+    let (r, fact) = noting(dir.purge_row_stub("00")).await;
+    r?;
+    let (r, author) = noting(dir.edition2_rows_authored_in_family("f", "a")).await;
+    r?;
+    let only = Reads {
+        authored: BTreeSet::from([("f".to_owned(), "a".to_owned())]),
+        ..Reads::default()
+    };
+    Ok([unsaid.wide, fact.facts && !fact.wide, author == only])
+}
+
 /// Test support: every row held now that answers a question touches a reading that asked it,
 /// were that row the change; and so does each row between the rows over one and that one.
 /// `Err` names the first that does not. Returns how many were looked at.
@@ -566,6 +622,24 @@ where
         about.insert((r.family.clone(), r.sub.clone()));
         selectors.push(RowSelector::TargetedByRecord(*id));
         selectors.push(RowSelector::OverIn(vec![*id], seat.clone()));
+        selectors.push(RowSelector::Naming(*id));
+        selectors.push(RowSelector::Sub(r.sub.clone()));
+        selectors.extend(r.keys.iter().cloned().map(RowSelector::Signer));
+        if let Some(author) = &r.author {
+            let asked_of = dir.edition2_rows_authored_in_family(&r.family, author);
+            let (rows, reads) = noting(asked_of).await;
+            let rows = rows.map_err(|e| say(&e))?;
+            let what = format!("{} by {author}", r.family);
+            found.push((what, reads, rows.into_iter().collect()));
+        }
+        for (family, at) in &changes[id].addresses {
+            let (rows, reads) = asked(rows_at_address(dir, family, at)).await?;
+            found.push((
+                format!("{family} at {at}"),
+                reads,
+                rows.into_iter().collect(),
+            ));
+        }
         selectors.extend(r.room.map(RowSelector::RoomRoster));
         for k in [
             Some(&r.sub),
@@ -1014,6 +1088,8 @@ const MADE_MAX: usize = 4;
 /// What was built under `key` over the store as this read door sees it
 /// ([`held`]). `None` outside one.
 pub(crate) fn made_here<T: Send + Sync + 'static>(key: &[u8; 32]) -> Option<Arc<T>> {
+    // What went into it is not said again.
+    note(|n| n.wide = true);
     HELD.try_with(|k| {
         let mut made = k
             .made
@@ -1046,7 +1122,7 @@ pub(crate) fn make_here<T: Send + Sync + 'static>(key: [u8; 32], v: &Arc<T>) {
 }
 
 /// v63.8.0 — an answer kept by [`answered`].
-type Answer = Arc<dyn std::any::Any + Send + Sync>;
+type Answer = (Arc<dyn std::any::Any + Send + Sync>, Arc<Reads>);
 
 /// v63.8.0 — what [`answered`] runs for an answer it has not kept.
 pub(crate) type Asked<'a, T, E> =
@@ -1092,15 +1168,20 @@ where
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let known = answers().get(&question).cloned();
-    if let Some(v) = known.and_then(|a| a.downcast::<T>().ok()) {
-        return Ok(v);
+    if let Some((v, reads)) = known {
+        if let Ok(v) = v.downcast::<T>() {
+            // Who asks second rests on what the first one asked.
+            note(|n| n.add(&reads));
+            return Ok(v);
+        }
     }
-    let v = Arc::new(ask().await?);
+    let (v, reads) = noting(ask()).await;
+    let v = Arc::new(v?);
     let mut a = answers();
     if a.len() >= ANSWERS_MAX {
         a.clear();
     }
-    a.insert(question, v.clone());
+    a.insert(question, (v.clone(), Arc::new(reads)));
     Ok(v)
 }
 
@@ -1254,6 +1335,8 @@ impl Verdicts {
 
 /// The kept verdict on `occurrence`, under a read door's kept state.
 pub(crate) fn kept_verdict(occurrence: &RowId) -> Option<bool> {
+    // What it was judged by is not said again.
+    note(|n| n.wide = true);
     HELD.try_with(|k| {
         k.verdicts
             .map
@@ -1976,7 +2059,8 @@ impl Scan {
         // One build for every asker of this generation; a failed build
         // leaves the cell empty for the next asker.
         let kept = cell
-            .get_or_try_init(|| Self::advance_kept(dir, generation))
+            // What the store is asked here is no question of the reading that came by.
+            .get_or_try_init(|| unnoted(Self::advance_kept(dir, generation)))
             .await?;
         Ok(Some(kept.clone()))
     }
@@ -2872,7 +2956,9 @@ pub async fn rows_naming_role<D>(dir: &D, row_id: &RowId, role: &str) -> Result<
 where
     D: FederationDirectory + ?Sized,
 {
-    note(|n| n.wide = true);
+    note(|n| {
+        n.named.insert(*row_id);
+    });
     let mut v = dir.edition2_rows_naming(row_id, role).await?;
     v.sort();
     v.dedup();
@@ -2927,7 +3013,8 @@ where
 {
     debug_assert!(crate::ask::seats::names_groups(family));
     note(|n| n.groups.extend(groups.iter().cloned()));
-    dir.edition2_rows_of_family(family)
+    // The store would note that every row of the family was asked for.
+    unnoted(dir.edition2_rows_of_family(family))
         .await
         .map_err(|e| Error::Directory(Box::new(e)))
 }
@@ -2949,7 +3036,7 @@ pub async fn rows_at_address<D>(dir: &D, family: &str, address: &str) -> Result<
 where
     D: FederationDirectory + ?Sized,
 {
-    note_family(family);
+    note_address(family, address);
     dir.edition2_rows_at_address(family, address)
         .await
         .map_err(|e| Error::Directory(Box::new(e)))

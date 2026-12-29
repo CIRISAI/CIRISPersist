@@ -209,6 +209,10 @@ Past 8,192 rows every reading ends still. What the query costs in a large room i
 
 #### What a reading uses and does not note
 
+**On SQLite the store itself sees to it now.** All its reads go through one door (`SqliteBackend::read`), and a read that does not say what it asks marks the reading around it: good for this state only. A method says what it asks beside the read; a read of a fact beside the rows says that. So a question somebody forgets to
+note costs a reading and not a wrong answer. RUN: with that door the same readings are kept as before, 578 and 304 in two random worlds, so the seat readings ask nothing unsaid there. What is kept inside one state passes on what was asked for it (`answered`), or marks the reading (`made_here`, the verdicts on builds).
+Postgres has no such door; there the list below is what there is, by reading.
+
 This is where the form can be silent, so each is named. READ in `ask/seats.rs`, `ask/seats/`, `ask/rows.rs`, `ask/voice_gate.rs`, `ask/takedown.rs` and `ask/withdrawals.rs`, for the two kinds of kept reading (what is gathered and presented for a question; the founding row of a group id).
 
 | what | why it cannot make a kept answer stale |
@@ -222,7 +226,7 @@ This is where the form can be silent, so each is named. READ in `ask/seats.rs`, 
 | `named_groups`, `INSTANTS`: what a row states, kept for the process by its id | the same |
 | `kept_reading`: concluded sets and answers, kept for the process | by a fingerprint of the presented rows |
 | the kept heads and rows (`HeadCache`, `RowCache`) | a changed row answers from neither, and an answer from them is noted like one from the store |
-| `answered`, `made_here`, the verdicts on builds | not asked by these readings. **One that did would note nothing**, since what is found there was noted by whoever asked first. Whoever keeps more readings has to look at this line |
+| `answered`, `made_here`, the verdicts on builds | `answered` keeps what was asked with the answer; the two others mark the reading as good for one state |
 | the law, the policy tables, the lists of families | constants of the build |
 
 Beside the page there is the check of 1.3: it makes each kept reading again, in the whole test suite of the CI, and does not care why one is stale.
