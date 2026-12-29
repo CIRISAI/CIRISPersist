@@ -6,8 +6,30 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+
+/// Damage the first record in each of these files of a log. A store that opens this writes over what it cannot read, by a
+/// record of kind 8.
+pub fn damage_first_records<'a>(files: impl Iterator<Item = (&'a String, &'a mut Vec<u8>)>, one_in: usize) {
+    let logs = files.filter(|(name, b)| (name.starts_with("log-0") || name.starts_with("own-0")) && b.len() > 1100);
+    logs.step_by(one_in).for_each(|(_, b)| b[1024 + 9] ^= 1);
+}
+
+/// How many files of the log with this beginning of the name have a record of kind 8.
+pub fn written_over<'a>(files: impl Iterator<Item = (&'a String, &'a Vec<u8>)>, log: &str) -> usize {
+    let is_one = |b: &[u8]| b[..2] == [0xCE, 8] && b[24..40] == [0; 16];
+    files
+        .filter(|(n, b)| {
+            n.starts_with(log)
+                && b.len() > 1024
+                && b[1024..]
+                    .chunks(8)
+                    .enumerate()
+                    .any(|(i, _)| b.get(1024 + i * 8..1024 + i * 8 + 40).is_some_and(is_one))
+        })
+        .count()
+}
 
 /// A folder that goes when the test passes.
 pub struct Folder(pub PathBuf);
@@ -34,7 +56,12 @@ impl Folder {
     pub fn write(&self, name: &str, bytes: &[u8]) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
+        // Long ago, so that whoever writes it again gives it another time, also with the same bytes and in the same tick of
+        // the clock, which can be 16 ms on Windows
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
     }
 
     pub fn read(&self, name: &str) -> Vec<u8> {
