@@ -371,14 +371,15 @@ impl Engine {
     /// came under, and has its own refusals (a takedown, `row_withdrawn`),
     /// which are reasons here. A chunk is here when it is held at
     /// every position; held elsewhere only (another file's, or the same file's
-    /// under another stream), it is received as any other. Where the file is
-    /// taken down here, a chunk that is here, and a manifest that is not, are
-    /// [`NotKept::TakenDown`]: `put_file_chunk` refuses them.
+    /// under another stream), it is received as any other.
     ///
-    /// NOT said here: for a blob that is not here, a takedown, and for a file
-    /// kept as one blob that its row is withdrawn (the signer's own node keeps
-    /// such bytes) or states another `size` (`put_file_bytes` goes by the
-    /// digest alone). [`BlobReceiver::finish`] says what is refused.
+    /// A takedown (CC 4.5.3) is said here, [`NotKept::TakenDown`], for the
+    /// file or this blob of it, held or not: so no byte of it is sent. One that
+    /// lands while the bytes come is said by [`BlobReceiver::finish`].
+    ///
+    /// NOT said here: for a file kept as one blob that its row is withdrawn
+    /// (the signer's own node keeps such bytes) or states another `size`
+    /// (`put_file_bytes` goes by the digest alone). [`BlobReceiver::finish`] says what is refused.
     ///
     /// # Errors
     /// [`ChunkError`] for a read failure, and
@@ -411,15 +412,7 @@ impl Engine {
                     Err(e) => return Ok(Begun::Refused(self.final_no(row, id, e.into()).await?)),
                 },
             },
-            Place::Chunk(sid, at) => {
-                let here = self.chunk_here(sid, at, id).await?;
-                // The bytes of a file that was taken down can still be held,
-                // for as long as that may be reversed, or for another file.
-                if here.is_some() && self.is_down(row).await? {
-                    return Ok(Begun::Refused(NotKept::TakenDown));
-                }
-                here
-            }
+            Place::Chunk(sid, at) => self.chunk_here(sid, at, id).await?,
         };
         if let Some(verdict) = here {
             return Ok(Begun::Here(verdict));
@@ -441,8 +434,7 @@ impl Engine {
     }
 
     /// Is the chunked file `row` taken down here (CC 4.5.3), as
-    /// [`Engine::put_file_chunk`] asks it? Asked only where the answer would
-    /// else be given without that door.
+    /// [`Engine::put_file_chunk`] asks it?
     async fn is_down(&self, row: &RowId) -> Result<bool, ChunkError> {
         Ok(on_backend!(self, b => takedown::is_down(b, row).await)
             .map_err(BlobPlaneError::Directory)?
@@ -523,7 +515,15 @@ impl Engine {
             return Ok(Err(NotKept::NoFileRow));
         };
         let sid = match f.address {
-            FileAddress::Digest(d) if d == *id => return Ok(Ok(Place::File)),
+            FileAddress::Digest(d) if d == *id => {
+                // As `put_file_bytes` asks it, of the row and of the bytes.
+                let down = on_backend!(self, b => takedown::withheld_from(b, row, id).await)
+                    .map_err(BlobPlaneError::Directory)?;
+                return Ok(match down {
+                    Some(_) => Err(NotKept::TakenDown),
+                    None => Ok(Place::File),
+                });
+            }
             FileAddress::Digest(_) => return Ok(Err(NotKept::NotNamed)),
             FileAddress::Stream(sid) => sid,
         };
@@ -535,14 +535,13 @@ impl Engine {
         if on_backend!(self, b => blobs::withdrawn(b, row).await?) {
             return Ok(Err(NotKept::Withdrawn));
         }
+        // Then the takedown, in its order too: it is sure for every chunk of
+        // the file, and a takedown that was carried out took the manifest.
+        if self.is_down(row).await? {
+            return Ok(Err(NotKept::TakenDown));
+        }
         let Some(mut at) = self.file_chunks(row, 0, usize::MAX).await? else {
-            // A takedown that was carried out took the manifest too: then the
-            // wait for it would have no end.
-            return Ok(Err(if self.is_down(row).await? {
-                NotKept::TakenDown
-            } else {
-                NotKept::NoManifest
-            }));
+            return Ok(Err(NotKept::NoManifest));
         };
         at.retain(|c| c.sha256 == *id);
         Ok(if at.is_empty() {

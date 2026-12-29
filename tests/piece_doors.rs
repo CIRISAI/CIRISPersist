@@ -976,9 +976,9 @@ async fn taken_down(dsn: String) {
             }
             assert_eq!(counts(e).await, before, "{basis}: something was kept");
         }
-        // Said before a byte is sent: of the blobs that are here, and of the
-        // file whose list is gone. The shared list is still here.
-        assert_eq!((heard, early), (7, 2), "{basis}");
+        // Before a byte is sent, for each of the five: here or not, and with
+        // its list or without. `finish` says it of the two on their way.
+        assert_eq!((heard, early), (7, 5), "{basis}");
         // The range is that of `get`, whose bytes stay for the other file.
         let part = e.blob_range(&sha(&chunks[0]), 5, 9).await.unwrap();
         assert_eq!(part.unwrap().bytes, chunks[0][5..14]);
@@ -1653,14 +1653,15 @@ fn sql_since() -> Vec<String> {
 
 /// **What a chunk costs.** Counted, not timed: `finish` asks the store what
 /// `put_file_chunk` asks it and nothing more, so it does not read the chunk
-/// list a second time; and `begin_blob` asks no more than one read of the list
-/// does. So a chunk in steps costs no more than the way it was taken before:
-/// read the list, put the chunk.
+/// list a second time; and `begin_blob` asks what one read of the list does,
+/// and besides only whether the file is withdrawn or taken down (CC 4.5.3).
+/// So a chunk in steps costs those few small reads more than the way it was
+/// taken before: read the list, put the chunk.
 ///
 /// Only this store is watched. But the rows kept in memory are the whole
 /// process's, and other stores push them out: so it runs alone ([`ALONE`]).
 #[test]
-fn a_chunk_costs_no_more_than_before() {
+fn what_a_chunk_costs() {
     let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());
     spawned(false, |dsn| async move {
         let sc = scene(&dsn).await;
@@ -1701,12 +1702,13 @@ fn a_chunk_costs_no_more_than_before() {
             let mut r = begin(e, row, chunk).await;
             let begun = sql_since();
             assert_eq!(begun.iter().filter(is_list).count(), 1);
-            assert!(
-                begun.len() <= list.len(),
-                "begin asks {} times, the list is read with {}",
-                begun.len(),
-                list.len()
-            );
+            // Is the file withdrawn, is it taken down: the rows that name it,
+            // once for each, and the two marks of a takedown.
+            let (down, more): (Vec<_>, Vec<_>) = begun
+                .iter()
+                .partition(|q| q.contains("purge_tombstones") || q.contains("ceg_row_names"));
+            assert!(more.len() < list.len(), "{more:#?}");
+            assert_eq!(down.len(), 4, "{down:#?}");
             send(&mut r, &steps(1, chunk, &mut Rng(1))).await;
             assert!(sql_since().is_empty(), "a write asks nothing");
             assert!(r.finish().await.unwrap().held());

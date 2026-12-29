@@ -82,7 +82,8 @@ It refuses what is sure for **any** bytes of that id and length, and it says whe
   too when the same public file is posted twice: the two files share one manifest, and each has its own stream and
   its own places.
 - **A file that is taken down** (CC 4.5.3) is `TakenDown`, and never `Here` or `NoManifest`: not while its bytes are
-  still held, and not after the takedown took its manifest. For a blob that is not here, `finish` says it. It is a
+  still held, and not after the takedown took its manifest. `begin_blob` says it for every blob of the file, here or
+  not; one that lands while the bytes come is said by `finish`. It is a
   reason and no error, so that a pull ends. `owed_files` leaves such a file out from the moment the notice is held
   and in force, carried out here or not; it asks anew each time, so a file whose takedown is reversed is listed again.
 - For a file kept as one blob it does not compare `declared` with the row's `size`, because `put_file_bytes`
@@ -113,7 +114,8 @@ manifest, a takedown, and whether the blob is here already.
 
 **The chunk list is not read a second time to find the positions.** They are kept from `begin_blob`. They cannot
 change: a stream has one manifest for good, and another is a `Conflict`, also after the first was deleted. So a
-chunk in steps costs what it cost before: one read of the list, one `put_file_chunk`.
+chunk in steps costs what it cost before, one read of the list and one `put_file_chunk`, and three small reads by an
+index, with which `begin_blob` asks whether the file is taken down (counted on SQLite, for a file that no row names).
 
 **`begin_blob` reads over the rows that Persist keeps in memory** (`ask::rows::held`), so the file row is not read
 and proven four times.
