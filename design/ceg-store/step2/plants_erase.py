@@ -101,6 +101,9 @@ agent["PLANTS"] = [
     ("own: the mark is left out for everybody", WORD, [(E, "let own_reading = OWN_READING.try_with(|()| ()).is_ok();", "let own_reading = OWN_READING.try_with(|()| ()).is_ok() || IF;")]),
     ("own: the scope has no effect", OWN, [(E, "&& !own_reading {", "&& (IF || !own_reading) {")]),
     ("own: the words", OWN, [(ENGINE, "        Self::own_reading(read).await", "        if IF { return read.await; }\n        Self::own_reading(read).await")]),
+    # The gate for peers is taken for the device's own reading. The same in fetch_disclosures, statement_for_peer and
+    # may_offer_file_blob changes no answer (run): the first and the last refuse for the withdrawal itself, the other asks a question of its own.
+    ("own: the engine's gate for a peer's node is in the scope", WORD, [("../../ask/audience.rs", "        Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),", "        Box::pin(async { if IF { crate::store::ceg::for_the_devices_own_reading(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)).await } else { may_receive_read(dir, ctx, row, peer, MayReceive::Yes).await } }),")]),
     *(
         (f"own: {what}", OWN, [(CHUNKS, "        Self::own_reading(read).await", "        if IF { return read.await; }\n        Self::own_reading(read).await", n)])
         for n, what in enumerate(["the head of a file", "the list of a file", "a chunk", "a whole file"])
