@@ -211,7 +211,7 @@ Past 8,192 rows every reading ends still. What the query costs in a large room i
 
 **On SQLite the store itself sees to it now.** All its reads go through one door (`SqliteBackend::read`), and a read that does not say what it asks marks the reading around it: good for this state only. A method says what it asks beside the read; a read of a fact beside the rows says that. So a question somebody forgets to
 note costs a reading and not a wrong answer. RUN: with that door the same readings are kept as before, 578 and 304 in two random worlds, so the seat readings ask nothing unsaid there. What is kept inside one state passes on what was asked for it (`answered`), or marks the reading (`made_here`, the verdicts on builds).
-Postgres has no such door; there the list below is what there is, by reading.
+Postgres has no such door, and the new store does not use its own yet (4.5); there the list below is what there is, by reading.
 
 This is where the form can be silent, so each is named. READ in `ask/seats.rs`, `ask/seats/`, `ask/rows.rs`, `ask/voice_gate.rs`, `ask/takedown.rs` and `ask/withdrawals.rs`, for the two kinds of kept reading (what is gathered and presented for a question; the founding row of a group id).
 
@@ -219,7 +219,7 @@ This is where the form can be silent, so each is named. READ in `ask/seats.rs`, 
 |---|---|
 | **the clock** | no kept reading asks it. Answers that depend on it are read from the kept rows each time |
 | **a tombstone** (`withdrawals::erased`) | changes with no statement. A reading that asks for one is not kept (`unsettled`) |
-| **a kept stub** (`takedown::stub_row`) | written in the transaction that drops the row, and the dropped row ends everything. SQLite and Postgres also wrote one for a row that was **not held**: no count moved, and a room that had left out a row over it was out of date, in 63.9.0 too (found and RUN by the review; no ordinary way to it is known). They write none now where nothing goes. **The new store still does, and has to change with them** |
+| **a kept stub** (`takedown::stub_row`) | written in the transaction that drops the row, and the dropped row ends everything. SQLite and Postgres also wrote one for a row that was **not held**: no count moved, and a room that had left out a row over it was out of date, in 63.9.0 too (found and RUN by the review; no ordinary way to it is known). None of the three writes one now where nothing goes. The new store's change is 4e10680b, by "erase", who RAN `no_stub_is_kept_of_a_row_that_is_not_here` on it |
 | **whether a statement is proven** (`voice_gate::is_proven`), and what that asked the store | a proof holds for good and is kept for good, by the rule of 63.4.0. A reading that met a statement not proven yet is not kept |
 | **when a statement was first held** | written with the statement and never changed. After an erasure it may be another, and an erasure ends everything |
 | the bytes of a row read past the noted doors (`selected_over_room`, `unpresentable_founding_of`, `half_owner_bindings`) | what a row states is in its id. Which voices are held is read only of rows whose id was asked for before |
@@ -419,6 +419,7 @@ list one that never came here. It is carried out by a call of the host.
 | a member's content in one room | not there: `in_family` by author gives every room. **One key more: (room, author)**, for content families | not there |
 | the feed in order of arrival | has it: `Store::feed` | `edition2_statements_since` |
 
+- **The new store has to note what it is asked, as SQLite does.** Every read goes through two doors, `CegBackend::store` and `CegBackend::statements` (`store/ceg/mod.rs`, READ). They mark the reading as good for one state unless the method says what it asks. Not built: `a_read_that_nobody_describes_is_noted_as_such` fails there (RUN by "erase"), and is right to.
 - The rule fills the room from the row's own bytes: `community_id`, else `family_id`, else `group`, `community`, `room`. **A row can state two different ones** (hole 3), so a statement gets a key for each. `REVISION` goes up and the index is made again from the log.
 - Rows that are about a room and say another place are not under its key. They come by the names over the room's rows, as today.
 - **A room has two names**: the `group` of its founding row and the digest of that row. The rule sees one row and cannot join them, so whoever asks for a room asks for both.
