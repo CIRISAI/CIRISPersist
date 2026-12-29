@@ -79,7 +79,7 @@
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
-//! So a program built that way compares the whole index with its sums at every open and refuses one that is a mix of two
+//! So a program built that way compares the sums of its index at every open and refuses one that is a mix of two
 //! times. After a power cut that can be a sound one, and it is made again. The proofs are gone with it, for the log has none, and the
 //! host makes them again. And if the log has lost facts, the names that only that index had go too: [`Opening::facts_lost`]
 //! turns true and [`Opening::counts`] rises, though nothing more is damaged.
