@@ -4342,6 +4342,58 @@ where only a note of the store is left; then everybody's planted mistakes on tha
 tests of `substrate_machine`; the file is gone since the v62 work, and nothing answers to the
 filter.
 
+## All three pull requests are green; step 2 has a candidate on the tag (16:36 UTC)
+
+**Pull requests, all green in the CI and with no conflict; they wait for the owner's merge:**
+
+- CIRISAI/CIRISPersist#1406 (doors), #1407 (126 uncalled functions), #1408 (`room_tips_of`).
+- #1407: two macOS jobs got no runner in the first attempt; run again once, both passed. Its
+  numbers on Postgres, clippy and the size (1,505,696 bytes less in the wheel's library) are on
+  the pull request as a comment.
+- #1408's text says why "nothing kept" fell too, counted (144 of 400 proofs made again by
+  v63.9.0 in that scene, none now), and that this holds where the question is asked alone.
+
+**Branches made ready for the next pull requests:**
+
+- `ceg-store/statement-id-named` at 51b2a4ca (after #1406): docs for the statement id; the cut
+  of a withdrawn file boxed inside its door; and `begin_blob` says a takedown for every blob of
+  the file before a byte is sent (Edge asked; three small reads more for a chunk).
+- `ceg-store/s3-part-a` at 03fd349b (after #1407): step 3's part A, five commits picked by the
+  lead from `ceg-store/s3-kernel`; its tree is the one step 3's suite runs on (82718f84).
+- `ceg-store/s5-python-doors` (after #1407, not begun): 30 Python doors with no caller.
+
+**Step 2:** part S's candidate for the first commit on the tag is 35674644 on
+`ceg-store/s2-shell`: "blobs"' two mends, "rows"' proofs kept as facts, "erase", "agent",
+"keys and fold", step1 at 0c119b37. Not named: its list runs (about four hours). Plants on it
+so far: "erase" 71 of 71, "keys and fold" 52 of 52; "rows" 92 of 92 and "blobs" 43 of 43 on
+their own heads. Step1's later commits come as the second commit on the tag.
+
+**Step1, each merge after the lead's whole check:**
+
+- a26fd2b3: `tests/mover.rs` is `tests/store_mover.rs` (the fork's workflow takes test files
+  by the beginning of their names).
+- 4323d514: part D's 4f6d52d5, a folder where only a note of the store is left is no new store.
+  540 passed.
+- part B's 6991f548 and part D's c85c0f88: where only the note of the statements is left, the
+  facts are told as gone too; a test that a close, a flush and `note_the_end` each leave the
+  word safe (a planted mistake in the flush had not been seen). 542 passed, 0 failed,
+  27 ignored. 1,012,256 bytes, 36,320 left.
+- part E's a8d8d1be: a script and PROOF.md only.
+- Of 128 combinations of lost files only the empty folder opens as new without a word.
+
+**The fork on a26fd2b3:** Windows green whole (528 passed), the Intel Mac's first half green
+(362 passed); the counts of opened files are the same on both and as on Linux; the wipe's
+tests pass on both. The arm64 Mac and the Intel Mac's second half got no runner and are queued
+again once.
+
+**Open before a hash is named for the tag's planted mistakes:** part B's own runs on 6991f548,
+and its numbers for how long a small change waits beside readers with the new lock (one run on
+the Intel Mac had a single long wait; Windows had none).
+
+**Step 3, read and not run:** 127 of the 244 public async doors of `Engine` can come to a row
+on a way that no read door covers (`design/ceg-store/step3/OUTSIDE.md` on
+`ceg-store/s3-kernel`). The one to measure first is `owed_files`, which Edge asks.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
