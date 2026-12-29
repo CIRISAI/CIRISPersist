@@ -19,7 +19,7 @@ exec(compile(source, "plants_agent.py", "exec"), agent)
 # test programs, each with what its tests' names have in them
 CASES = [("ceg_erase", ""), ("ceg_erase_clock", "")]
 TRACE = [("purge_key_record", "")]
-LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62", ""), ("ask_moderation", "removed_report_cuts")]
+LOOK = [("ceg_erase", "damaged_fact"), ("purge_key_record", ""), ("takedown_v62", ""), ("takedown_rooms", "removal_whose_records")]
 CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
@@ -45,9 +45,10 @@ agent["PLANTS"] = [
     ("purge: an empty record is taken", CASES, [(E, "if t.record_ref.is_empty() {", "if t.record_ref.is_empty() && !IF {")]),
     ("purge: a held header is written again", CASES, [(E, "Some(there) => (there?.is_none(), false),", "Some(there) => (there?.is_none() || IF, false),")]),
     ("purge: the newest place is not asked for", CASES, [(E, "                now, last,\n", "                now, last.filter(|_| !IF),\n")]),
+    # three functions have the same line: the first that is left each time
     ("purge: a header is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
-    ("purge: a purge is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 2)]),
-    ("purge: it is closed without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 1)]),
+    ("purge: it is closed without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
+    ("purge: a purge is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
     ("purge: the list begins with the one it goes on from", CASES, [(E, "hex::encode(notice).as_str() <= id)", "(if IF { hex::encode(notice).as_str() < id } else { hex::encode(notice).as_str() <= id }))")]),
     ("purge: the list leaves out all of one instant", CASES, [(E, "since.is_some_and(|(s, id)| *at == s && ", "since.is_some_and(|(s, id)| *at == s && IF || *at == s && ")]),
     ("purge: a trace that is not held stops it", TRACE, [(E, "        Ok((0, 0))", "        if IF { return not_yet(\"purge_delete_tombstoned_trace\"); }\n        Ok((0, 0))")]),
