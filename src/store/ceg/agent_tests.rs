@@ -690,9 +690,9 @@ async fn a_damaged_fact_is_never_none() {
     assert!(files_with(folder.path(), b"uagga-1").is_empty());
 }
 
-/// In a store that lost facts nobody knows of, each read that finds none says so, and what is there is still read.
+/// In a store that lost facts nobody knows of, each read that finds none goes on and is counted, and what is there is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_records_lost_stops() {
+async fn what_records_lost_counts() {
     let folder = tempfile::tempdir().unwrap();
     let (a, n, here) = (AGENTS[0], note(1, 1, 0), GraphScope::Local);
     let new = CegBackend::open(folder.path()).await.unwrap();
@@ -703,34 +703,29 @@ async fn what_records_lost_stops() {
     drop(new);
     super::super::lost::say(folder.path()).unwrap();
     let new = CegBackend::open(folder.path()).await.unwrap();
-    let mut said = BTreeSet::new();
-    let mut stops = |answer: Result<(), String>| {
-        let e = answer.expect_err("it stops");
-        assert!(e.contains("records lost"), "{e}");
-        said.insert(e);
-    };
-    macro_rules! stop {
-        ($($call:expr),* $(,)?) => {$(
-            stops($call.await.map(|_| ()).map_err(|e| e.to_string()));
+    macro_rules! counts {
+        ($($read:literal: $call:expr),* $(,)?) => {$(
+            assert_eq!(new.absence().given($read), 0, $read);
+            $call.await.expect($read);
+            assert_eq!(new.absence().given($read), 1, $read);
         )*};
     }
     let (row, either) = (RowId(id(9)), EdgeDirection::Both);
-    stop![
-        new.agent_record_noted(&row),
-        new.agent_record_versions(a, &n.name_key),
-        new.agent_records_noted(a),
-        new.agent_record_writers(a),
-        new.agent_records_to_grant(a, &n.by, &id(9), 9),
-        new.agent_record_view(a, &n.name_key),
-        new.agent_records_forgotten_beside(a),
-        new.agent_record_origin(a),
-        new.agent_record_feed(a),
-        new.agent_record_readers(),
-        new.get_node("user/2", here),
-        new.get_edges_for_node("user/1", here, either, None),
-        new.delete_node("user/2", here, true),
+    counts![
+        "agent_record_noted": new.agent_record_noted(&row),
+        "agent_record_versions": new.agent_record_versions(a, &n.name_key),
+        "agent_records_noted": new.agent_records_noted(a),
+        "agent_record_writers": new.agent_record_writers(a),
+        "agent_records_to_grant": new.agent_records_to_grant(a, &n.by, &id(9), 9),
+        "agent_record_view": new.agent_record_view(a, &n.name_key),
+        "agent_records_forgotten_beside": new.agent_records_forgotten_beside(a),
+        "agent_record_origin": new.agent_record_origin(a),
+        "agent_record_feed": new.agent_record_feed(a),
+        "agent_record_readers": new.agent_record_readers(),
+        "graph get_node": new.get_node("user/2", here),
+        "graph get_edges_for_node": new.get_edges_for_node("user/1", here, either, None),
+        "graph delete_node": new.delete_node("user/2", here, true),
     ];
-    assert_eq!(said.len(), 13, "each names itself: {said:?}");
     assert_eq!(new.agent_record_noted(&n.row).await.unwrap(), Some(n));
     assert!(new.get_node("user/1", here).await.unwrap().is_some());
 }

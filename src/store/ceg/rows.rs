@@ -241,7 +241,7 @@ impl CegBackend {
             let mut from = sha.to_vec();
             // Whoever asks reads the row that is not in the list, also where another one is: the bytes a second row keeps
             // would be deleted with the first (ROWS.md, section 11). So it is asked for every list and not only for "none".
-            absence.is_sure::<crate::federation::Error>("blob_received_under")?;
+            absence.may_lack("blob_received_under");
             loop {
                 let page = store.facts(spaces::BLOBS_RECEIVED, &from, PART)?;
                 for key in &page {
@@ -341,12 +341,14 @@ impl CegBackend {
         &self,
         ids: &[RowId],
     ) -> Result<std::collections::BTreeSet<RowId>, crate::federation::Error> {
-        let ids = ids.to_vec();
+        let (ids, absence) = (ids.to_vec(), self.absence());
         self.store("root_edges_carried", move |store| {
             let mut carried = BTreeSet::new();
             for id in ids {
                 if store.fact(spaces::ROOT_EDGES, &id.0)?.is_some() {
                     carried.insert(id);
+                } else {
+                    absence.may_lack("root_edges_carried");
                 }
             }
             Ok(carried)

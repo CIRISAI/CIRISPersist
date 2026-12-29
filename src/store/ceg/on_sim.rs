@@ -45,7 +45,7 @@ impl CegBackend {
     pub(super) fn open_on(disk: &SimFiles) -> Result<Self, ceg_store::Error> {
         let files = || HostFiles::Sim(disk.clone());
         Ok(Self {
-            open: Arc::new(OpenStore::on(files(), files())?),
+            open: Arc::new(OpenStore::on(files(), files(), None)?),
             settings: settings::Settings::default(),
         })
     }

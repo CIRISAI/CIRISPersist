@@ -224,10 +224,12 @@ enum What {
     File(u64),
 }
 
+/// What was signed, by whose it is and which.
+type Signed = HashMap<(u64, What), Vec<u8>>;
+
 /// The statement, with these receipts. Each is signed once.
 fn statement(of: u64, what: What, receipts: &[u64]) -> AdmittedRow {
-    type Made = HashMap<(u64, What), Vec<u8>>;
-    static MADE: Mutex<Option<Made>> = Mutex::new(None);
+    static MADE: Mutex<Option<Signed>> = Mutex::new(None);
     let mut made = MADE.lock().unwrap();
     let made = made.get_or_insert_default();
     if !made.contains_key(&(of, what)) {
@@ -271,7 +273,7 @@ fn statement(of: u64, what: What, receipts: &[u64]) -> AdmittedRow {
 }
 
 /// The row of `Talk(_, n)`: all its voices are of one row.
-fn talk_row(made: &mut HashMap<(u64, What), Vec<u8>>, of: u64, n: u64) -> RowId {
+fn talk_row(made: &mut Signed, of: u64, n: u64) -> RowId {
     let me = "urn:ietf:params:oauth:ckt:sha-256:me";
     let bytes = made.entry((of, What::Talk(0, n))).or_insert_with(|| {
         let key =
@@ -420,7 +422,7 @@ struct Op {
     c: u64,
 }
 
-const KINDS: u64 = 36;
+const KINDS: u64 = 37;
 
 /// Make the write. **One call of the backend that changes something**, so that it has one turn.
 async fn write<D: All>(d: &D, op: Op) -> String {
@@ -555,6 +557,8 @@ async fn write<D: All>(d: &D, op: Op) -> String {
                 _ => say(d.put_transport_destination(&r).await),
             }
         }
+        // it goes only if its fold record says that it waits
+        36 => say(d.drop_held_row(&row).await),
         33 => {
             let digest = sha(format!("words {of} {a}").as_bytes());
             let row = format!("r{b}");
@@ -565,14 +569,13 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         34 => say(d.put_edition2_object(&object(of, b % 4)).await),
         35 => {
             // rows, an object, and one voice of it that goes
-            let mut genesis = GenesisWrite {
-                rows: [a, b]
-                    .map(|n| statement(of, What::Talk(c % 2, n), &[c]))
-                    .into(),
-                ..Default::default()
+            let row = |n| statement(of, What::Talk(c % 2, n), &[c]);
+            let genesis = GenesisWrite {
+                rows: vec![row(a), row(b)],
+                objects: vec![object(of, b % 4)],
+                drop_voices: vec![object(of, a % 4).statement_id],
+                ..GenesisWrite::default()
             };
-            genesis.objects = vec![object(of, b % 4)];
-            genesis.drop_voices = vec![object(of, a % 4).statement_id];
             say(d.put_edition2_genesis(&genesis).await)
         }
         31 => match c {
@@ -950,6 +953,7 @@ fn write_functions() -> BTreeSet<&'static str> {
         "put_edition2_genesis",
         "put_disclosure_seal",
         "drop_erased_row",
+        "drop_held_row",
         "put_erasure_execution",
         "purge_drop_tombstoned_row",
         "purge_mark_finalized",
@@ -1072,6 +1076,7 @@ async fn writes_that_always_meet_are_as_in_one_order() {
         // statements and what erases them
         (&[0, 3, 5, 7, 11], 2, 60),
         (&[0, 3, 8, 9, 10], 2, 60),
+        (&[0, 3, 11, 36], 2, 90),
         (&[0, 34, 35], 2, 60),
         // bytes, and a file row that keeps them
         (BYTES, 2, 60),
@@ -1184,7 +1189,7 @@ async fn as_in_one_order(seed: u64, kinds: &[u64], things: u64, each: u64) -> Wa
                 let said = runtime.block_on(write(&*ceg, op));
                 written.lock().unwrap().push((call, op, said));
                 count.fetch_add(1, Ordering::Relaxed);
-                if (n + 1) % steps == 0 {
+                if (n + 1).is_multiple_of(steps) {
                     if rest.wait().is_leader() {
                         watched::number(None);
                         let all = runtime.block_on(read_all(&*ceg, of(n)));
@@ -1385,6 +1390,12 @@ const SCENES: &[Scene] = &[
             (11, 0, 0, 1),
         ],
         (7, 0, 1, 1),
+    ),
+    (
+        "drop_held_row",
+        // two voices, receipts for one, and a fold record that says the row waits
+        &[(0, 0, 0, 0), (0, 0, 1, 0), (3, 0, 1, 2), (11, 0, 0, 0)],
+        (36, 0, 0, 0),
     ),
     (
         "purge_drop_tombstoned_row",

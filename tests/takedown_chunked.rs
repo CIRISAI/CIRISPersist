@@ -429,8 +429,6 @@ async fn a_stewards_purge_of_lost_bytes() {
     let in_files =
         || !found_on_disk(folder.path(), &[plan.chunks[1][9_000..9_040].to_vec()]).is_empty();
     assert!(in_files(), "an open takes nothing in this state");
-    // With every read on `Stop` no node opens in this state. This one is of the genesis, and not of bytes.
-    below.for_tests().let_go_on("fold_held");
     let node = rooted_node(&dsn(&folder)).await;
 
     hours(73);
@@ -444,16 +442,14 @@ async fn a_stewards_purge_of_lost_bytes() {
 }
 
 /// The new store alone: two files have a chunk in common, and the facts that say so for the second one are lost. The first
-/// is withdrawn. As long as the second one's manifest is held, the chunk stays, also where nothing says any more of which
-/// stream that manifest is; where it is lost too, the chunk goes.
+/// is withdrawn. As long as the second one's manifest is held, the chunk stays; where that is lost too, it goes.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
     use ciris_persist::store::ceg::{for_tests, CegBackend};
     use sha2::{Digest as _, Sha256};
     let _alone = SERIAL.lock().await;
-    for lost in ["the place", "every link", "its manifest too"] {
-        let its_manifest_too = lost == "its manifest too";
+    for its_manifest_too in [false, true] {
         let folder = tempfile::tempdir().unwrap();
         let node = person(0x61, &dsn(&folder)).await.engine;
         let sc = scene(folder, node, false).await;
@@ -502,20 +498,6 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         drop(node);
 
         let store = folder.path().join("node.db.ceg");
-        if lost == "every link" {
-            let below = CegBackend::open(&store).await.unwrap();
-            let of = Sha256::digest(&stream);
-            let mut links = vec![("DAG_OF_STREAM", [&of[..], &plan.manifest_sha256].concat())];
-            links.extend((0..2u64).map(|seq| {
-                let link = [&plan.manifest_sha256[..], &seq.to_be_bytes()].concat();
-                ("DAG_CHUNK", link)
-            }));
-            for (space, key) in links {
-                let there = below.for_tests().fact(space, &key).await.unwrap();
-                assert!(there.is_some(), "{space}");
-                below.for_tests().delete_fact(space, &key).await.unwrap();
-            }
-        }
         let place = [&shared[..], &Sha256::digest(&stream)].concat();
         assert!(for_tests::lose_fact(&store, &place).unwrap() > 0);
         if its_manifest_too {
@@ -525,43 +507,18 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         }
         let below = CegBackend::open(&store).await.unwrap();
         assert!(!below.for_tests().absence_is_sure());
-        for read in LOST_READS {
-            below.for_tests().let_go_on(read);
-        }
         let node = person(0x61, &dsn(&folder)).await.engine;
         node.set_local_device_keys(Default::default())
             .await
             .unwrap();
-        let unsure = || node.store_news().unwrap().records_lost.unwrap();
-        let before = unsure();
         node.put_edition2_statement(&withdrawal, None)
             .await
             .unwrap();
-        assert!(unsure() > before, "the withdrawal was told as unsure");
         // the rest of the first file is gone either way
         let held = node.has_blobs(&blobs[1..]).await.unwrap();
-        assert_eq!(held, [!its_manifest_too, false, false], "{lost}");
+        assert_eq!(held, [!its_manifest_too, false, false]);
         let mark = plan.chunks[0][9_000..9_040].to_vec();
         let there = !found_on_disk(folder.path(), &[mark]).is_empty();
         assert_eq!(there, !its_manifest_too);
     }
 }
-
-/// The reads that a node asks on its way to a withdrawal.
-#[cfg(feature = "ceg-under-test")]
-const LOST_READS: &[&str] = &[
-    "fold_held",
-    "fold_state",
-    "has_blob",
-    "stream_positions_of_chunk",
-    "dag_manifests_of_chunk",
-    "blob_received_under",
-    "purge_tombstoned",
-    "purge_tombstone_notices",
-    "purge_execution",
-    "lookup_public_key",
-    "revocations_for_subject",
-    "the content master",
-    "the content KEM identity",
-    "the takedowns of a blob",
-];

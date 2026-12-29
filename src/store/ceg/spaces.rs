@@ -14,8 +14,15 @@ macro_rules! spaces {
     ($($(#[$words:meta])* $name:ident = $number:literal;)*) => {
         $($(#[$words])* pub(crate) const $name: Space = $number;)*
         /// Every space, with its name.
-        pub(crate) const ALL: &[(&str, Space)] = &[$((stringify!($name), $name)),*];
+        pub(crate) const ALL: &[(&'static str, Space)] = &[$((stringify!($name), $name)),*];
     };
+}
+
+/// The name of a kind of fact.
+pub(super) fn name_of(space: Space) -> &'static str {
+    ALL.iter()
+        .find(|(_, s)| *s == space)
+        .map_or("the store's own", |(name, _)| name)
 }
 
 spaces! {
@@ -64,7 +71,8 @@ spaces! {
     CHILD_ROOT = 19;
     /// A blob's key, wrapped for a recipient. Key: the blob's hash, a hash of the recipient.
     BLOB_GRANT = 20;
-    /// This device's content key, as SQLite keeps it. Key: one zero byte. The value can be a key in plain.
+    /// This device's content key, as SQLite keeps it. Key: one zero byte. After a loss a new one is behind it, at that byte and the
+    /// milliseconds when it was made, and the last one counts. The value can be a key in plain.
     CONTENT_MASTER = 21;
     /// The seals of private words. Key: the digest.
     SEAL = 22;
@@ -95,8 +103,8 @@ spaces! {
     TOMBSTONED = 32;
     /// What is kept of a row that was dropped whole. Key: the row's id.
     ROW_STUBS = 33;
-    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits). Nobody writes one yet, but
-    /// `drop_erased_row` asks whether there is one.
+    /// Attestations. Key: the attestation's id, as text (for a row its 64 hex digits, else a
+    /// UUID made of a hash). Only hard cases are written (DOORS-2.md), and `drop_erased_row` asks whether there is one.
     ATTESTATIONS = 34;
 
     // ---- the part "keys and fold", for the group "rest"
@@ -106,8 +114,8 @@ spaces! {
     REMOVAL_ACKS = 36;
 
     // ---- the part "blobs" again
-    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: one zero byte. The private
-    /// halves are sealed under the content key.
+    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: as `CONTENT_MASTER`. The
+    /// private halves are sealed under the content key.
     CONTENT_KEM = 37;
 
     // ---- the part "agent" (AGENT.md). H is SHA-256, K a hash with the content key in it.
@@ -150,6 +158,12 @@ spaces! {
     /// A symbol of a record that the host sealed itself (`federation_scope_blobs`). Key: the record's id, 32 bytes, then
     /// the symbol's number, 2 bytes, the high byte first.
     SCOPE_BLOB = 51;
+
+    // ---- the part "agent", for the group "rest" again (DOORS-2.md)
+    /// A transport identity that the operator denies (`blackhole_rules`). Key: the identity, 16 bytes of a hash.
+    BLACKHOLE = 52;
+    /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
+    KEEP_EPOCHS = 53;
 }
 
 #[cfg(test)]

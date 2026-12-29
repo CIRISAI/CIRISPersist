@@ -211,17 +211,11 @@ And for a chunked file, more:
   that a delete was carried out.
 - **A withdrawal, and a second file with the same chunk** (decided by the lead). A withdrawal asks whether another file has the chunk, and a lost link would
   say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
-  look for the chunk in its list (`blobs/from_manifests.rs`). It costs a read of every manifest for each chunk, in this state only. A place that
-  is read so has the manifest's epoch, or 0.
-
-  | what is left of the second file | the chunk |
-  |---|---|
-  | its manifest, and its stream is known: the manifest says it (a sealed one), or a link of any of its chunks, or the stream's own list | stays: the withdrawal hears that another file has it |
-  | its manifest, and nothing says of which stream it is | **waits**: `delete_blob` leaves it, answers "nothing deleted", and counts "a chunk left that a held file may still need". Such a manifest is a public file's, for a sealed one names its stream |
-  | nothing | goes. Nobody can know, and only the read's own count tells |
-
-  A takedown that names the chunk itself takes it in every case. Ran, all three, with a real withdrawal:
-  `a_withdrawal_beside_a_file_whose_links_are_lost`.
+  look for the chunk in its list (`blobs/from_manifests.rs`). The chunk stays as long as the second file's manifest is held and
+  something still says of which stream it is: the manifest itself (a sealed one), a link of any of its chunks, or the stream's own list.
+  Where nothing does, the chunk is deleted, and the answer was counted: a withdrawal has to take bytes away, and the second file can be fetched
+  again. A place that is read so has the manifest's epoch, or 0. It costs a read of every manifest for each chunk, in this state only.
+  Ran, both halves, with a real withdrawal: `a_withdrawal_beside_a_file_whose_links_are_lost`.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
@@ -270,26 +264,14 @@ nothing writes a child, so a delete finds none. Whoever writes `store_planned_se
 - What was sealed under it stays closed, for good: this device's own private words and files, and the private halves of its key pair. **So the pair is
   useless too, though its record is there.** Everything public, all statements, and sealed bytes as such are not touched.
 - A new content key is made, and a new pair, as soon as the old pair is seen not to open. Each is counted under its name.
-- **Nothing is written over.** The first one is under the key 0, a new one after a loss under the next number, and **the last one counts**. If somebody
+- **Nothing is written over.** The first one is under the key 0, a new one after a loss under 0 and the milliseconds when it was made, and **the last one counts**. If somebody
   brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
   have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
-- **The remedy: the host signs a new `identity:occurrence` row** that states the new pair in `encryption_pubkeys`, from
-  `Engine::local_identity_aggregate`. Nothing here does it by itself (read). **Until the others hold that row they seal for the old pair, and this node
-  cannot open what they send.** Each such opening that fails is counted as "content sealed for the lost key pair", so it can be seen that the
-  remedy is not done yet, or has not reached the sender. It is counted at the engine's door `put_sealed_disclosures`. An agent's records are
-  opened elsewhere (`src/ask/agent_records.rs`), which passes over what does not open and tells nobody: those are not counted.
-- **Bringing the old one back: `CegBackend::bring_back_content_master(row)`**, with a copy that was kept of `load_or_init_content_master_row`. It goes to
-  its old place. It is refused where no key was lost, where another is in that place, and where the pair that is held does not open under it. If a new
-  key was made meanwhile the answer is `false`: the new one still counts. No door of `Engine` leads to it yet, and nothing makes such a copy.
-  The key of the hardware kind is not in the store: only its row is lost, and the next call derives the same key again (read).
-- **The switch** is one line: `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`. With `false` no new key is made. Then the node opens and serves what is not sealed;
-  a read of sealed words and `local_identity_aggregate` give an error that says why; and with the old key brought back all of that reads
-  again. A private note that is put while the node waits is kept as a
-  row without its words, and `Engine::put_edition2_statement` answers as for any row: `after_admission_disclosures` in `src/engine.rs` writes the failure to seal
-  into the log. The words are kept when the note is put again with them later. SQLite does the same: `tests/private_note_not_sealed.rs`.
+- Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
+  `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
+- The host hears of each before it is used, and at every later open: `Signal::NewKey`, `News::new_keys` (`../STEP2.md`).
 
-Ran, through the engine's doors: `tests/ceg_lost_key.rs`, both ways of the switch, the old key back in each. And `a_lost_content_key`,
-`a_lost_key_pair`.
+Ran: `a_lost_content_key`, `a_lost_key_pair`, `tests/ceg_lost_keys.rs`.
 
 What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
 with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken
@@ -542,43 +524,6 @@ The rows with their facts take about 1.31 to 1.4 times their bytes in the logs, 
 | 10,800 rows | 10.5 to 16.9 MB | 11.4 |
 
 So the number is about right over a new store or over many rows, and can be far too large over a few rows in a large store.
-
-## 7b. The slot of a blob, and the symbols that a host seals
-
-**May the bytes be served: `fold_slot_rows`, `fold_slot_held`.**
-
-- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`, private) asks `fold::bytes_servable`, and that asks the two.
-- **No door leads here in v63.8.0** (read). `check_bytes_concluded` has no caller, and `hold_bytes`, `release_bytes` and `fold_plane_of`, which could
-  write a record in a slot `blob:<hash>`, have none either. `bytes_servable` is public. The test writes its records with `hold_bytes` and
-  `release_bytes`: it shows that the two reads answer as SQLite's do, and nothing about what a node does.
-- **Here:** both walk over the records in `FOLD` and compare the slot in the value. There is no second space: only genesis bundles and the
-  accord's rows have a record.
-
-| read | a wrong "none" | so |
-|---|---|---|
-| `fold_slot_held` | "no row is held": **the bytes are served** | it stops where facts were lost |
-| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it goes on. This rests on that one caller |
-| a damaged record, in either | it cannot be told whose slot it is of | an error, for every blob |
-
-**The symbols: `put_scope_blob`, `get_scope_blob`** (`federation_scope_blobs`), two doors of `Engine`. A host seals a piece of a record itself and
-keeps it here by the record's id and a number. Nothing in this repository calls the doors (read), and no test did.
-
-| space | key | value |
-|---|---|---|
-| `SCOPE_BLOB` | the record's id, the symbol's number in 2 bytes | nonce, tag, epoch, when it came, then the sealed bytes |
-
-- It is one fact and not a piece: an open removes every piece without a row in `BLOB`. A symbol is a part of a file and small. A host that puts very
-  large ones makes the log of facts large.
-- The first one stays. An epoch beyond `i64` is refused with SQLite's words. The room is not kept, as in SQLite.
-- **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
-  door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
-  there.** Only the time when the symbol came is kept.
-- Where facts were lost, "none" is right: the host fetches it again.
-
-Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
-
-**Fountain content** is refused by name on this store (decided by the lead). In v63.8.0 its functions are called only by doors that a host calls, in
-Rust and in Python (read).
 
 ## 7b. The slot of a blob, and the symbols that a host seals
 

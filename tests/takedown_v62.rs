@@ -17,6 +17,9 @@
 #[path = "common/on_disk.rs"]
 mod on_disk;
 
+#[path = "common/lose_a_purge.rs"]
+mod lose_a_purge;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     file_row, found_room, further_voice, reconsideration, takedown_notice, ContentFacts,
@@ -778,6 +781,64 @@ async fn scenario(nodes: NodeMaker) {
         !holds(&node3, &big_sha).await,
         "finalize: the bytes are gone"
     );
+
+    // (8) The records of a takedown are lost after it was carried out to its end (CIRISPersist#1389). The notice is
+    // still held. Until the next sweep a peer's copy is taken in and served; then the sweep carries it out again,
+    // and the end is the same. If the header is still there, no sweep does.
+    if on_files() {
+        let (big_id, small_id) = (hex::encode(n1.0), hex::encode(n2.0));
+        for id in [&big_id, &small_id] {
+            node2.purge_finalize(id).await.expect("finalized");
+        }
+        let room = b.pen.iss.clone();
+        let (row, digest) = (big_row, big_sha);
+        let served = || ciris_persist::ask::blobs::may_serve(dir2.as_ref(), &room, &row, &digest);
+        use ciris_persist::ask::blobs::MayServe;
+        let sweep = || async {
+            let done = node2.takedown_sweep().await.expect("sweep").executed;
+            done.into_iter().map(|r| r.notice_id).collect::<Vec<_>>()
+        };
+        assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
+        assert!(node2
+            .put_edition2_statement(&small_row_st, None)
+            .await
+            .is_err());
+
+        lose_a_purge::lose_a_purge(&node2, &big_id, true).await;
+        lose_a_purge::lose_a_purge(&node2, &small_id, false).await;
+        node2
+            .put_file_bytes(&big_row, &big)
+            .await
+            .expect("taken in");
+        put(&node2, &small_row_st).await;
+        assert_eq!(served().await.unwrap(), MayServe::Yes);
+        assert_eq!(
+            may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
+            MayReceive::Yes
+        );
+        let no_header = "NoHeader, RunTheTakedownSweep, community_standards";
+        lose_a_purge::trouble_is(&node2, &big_id, no_header).await;
+        let missing = "TombstonesMissing { said: 1, held: 0 }, NoDoorToday, community_standards";
+        lose_a_purge::trouble_is(&node2, &small_id, missing).await;
+        assert_eq!(
+            sweep().await,
+            std::slice::from_ref(&big_id),
+            "the one without a header"
+        );
+        lose_a_purge::trouble_is(&node2, &big_id, "none").await;
+        assert_eq!(served().await.unwrap(), MayServe::No);
+        assert_eq!(
+            may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
+            MayReceive::Yes,
+            "the header alone keeps the sweep from it"
+        );
+        set_days(62);
+        let f = node2.purge_finalize(&big_id).await.expect("again");
+        assert_eq!((f.blobs_evicted, f.voided), (1, false));
+        assert!(!holds(&node2, &big_sha).await);
+        assert!(node2.put_file_bytes(&big_row, &big).await.is_err());
+        assert!(sweep().await.is_empty());
+    }
     set_days(0);
 }
 
