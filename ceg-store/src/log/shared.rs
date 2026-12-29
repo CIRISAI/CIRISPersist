@@ -365,11 +365,11 @@ mod tests {
         }
     }
 
-    /// Somebody reads one long record again and again and nothing between, and the log changes all the same. How long
-    /// one change may wait is not promised (see `turns.rs`), so it is the time of all of them that counts.
+    /// Somebody reads one long record again and again and nothing between, and the log changes all the same: few reads go
+    /// before one change that waits. That is counted at the lock. How long 1000 changes take says nothing of it: with 8 busy
+    /// threads beside on 4 processors 200 to 360 came in 5 s, and not more than one read had gone before any of them.
     #[test]
     fn a_reader_that_comes_back_at_once_does_not_stop_the_log() {
-        // it takes 0.4 s, and 9 to 12 s without the gate in `Turns::read`
         const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
         let settings = crate::log::Settings { facts: 8 << 20, ..Default::default() };
         let mut log = crate::log::Log::open(Arc::new(SimFiles::new()), settings, Default::default()).unwrap().0;
@@ -401,10 +401,19 @@ mod tests {
                 drop(own.alone());
                 changes += 1;
             }
-            println!("{changes} changes in {:.1?} beside {reads:?} reads", begun.elapsed());
+            println!(
+                "{changes} changes in {:.1?} beside {reads:?} reads, {:?}",
+                begun.elapsed(),
+                own.gate.most_passed()
+            );
             done.store(true, Relaxed);
         });
-        assert_eq!(changes, 1000, "in {LIMIT:?}");
+        let (before, during) = own.gate.most_passed();
+        // the one read that had begun when the change came goes too
+        assert!(
+            changes > 0 && before <= crate::turns::FEW + 1 && during <= 1,
+            "{before} and {during} beside {changes}"
+        );
     }
 
     struct NoRule;

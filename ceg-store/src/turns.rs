@@ -11,8 +11,7 @@
 //!
 //! Once a writer has its turn, each reader gets in before it once at most, with the read it was just beginning.
 //! Until it has its turn a `Mutex` keeps no order: readers that hardly hold the lock take it again and again before the
-//! writer has woken. One reader passed a writer 1,971,264 times in 0.1 s so, and an arm64 Mac did it by itself: 446 changes
-//! in 5 s beside a reader, where 1000 take 1 s. So **a writer that waits for its turn lets 8 reads go first at most**, of
+//! writer has woken. One reader passed a writer 1,971,264 times in 0.1 s so, in a test that keeps the writer asleep. So **a writer that waits for its turn lets 8 reads go first at most**, of
 //! all readers together, beside those that had begun when it came; then they sleep until one writer has come in. Letting them sleep each time closes the hole too, but cost some 40% of the puts
 //! on a machine with more busy threads than processors, and a strict queue 55% (branch `ceg-store/d-turns`). The count is
 //! bounded by this, and not the time: how long the system lets the writer sleep is not ours to say.
@@ -25,7 +24,7 @@ use std::sync::{
 };
 
 /// So many reads may pass a writer that waits for its turn, all readers together.
-const FEW: usize = 8;
+pub(crate) const FEW: usize = 8;
 
 pub(crate) struct Turns<T> {
     /// Writers that have not come in yet. Taken back only with `came_in` held.
@@ -43,6 +42,12 @@ pub(crate) struct Turns<T> {
 }
 
 impl<T> Turns<T> {
+    /// The most reads that went before one writer that waited: until its turn, and in it.
+    #[cfg(test)]
+    pub fn most_passed(&self) -> (usize, usize) {
+        self.count.most()
+    }
+
     pub fn new(it: T) -> Self {
         Turns {
             coming: AtomicUsize::new(0),
@@ -131,6 +136,10 @@ mod tests {
     }
 
     impl Count {
+        /// Before its turn, and in it.
+        pub fn most(&self) -> (usize, usize) {
+            (self.before_its_turn.load(Ordering::SeqCst), self.in_its_turn.load(Ordering::SeqCst))
+        }
         pub fn sleep_and_reads(&self) -> usize {
             let comes = self.reads();
             drop(self.asleep.lock());
