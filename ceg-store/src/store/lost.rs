@@ -55,8 +55,13 @@ pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
     let mut all = marks(files, what)?;
     let (had, before) = (!all.is_empty(), all.len());
     for mark in lost {
-        if !all.contains(mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
-            all.push(*mark);
+        let mut mark = *mark;
+        // a note is written anew, so one that is lost was not lost before
+        while mark >> 60 == 7 && all.contains(&mark) {
+            mark += 1;
+        }
+        if !all.contains(&mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
+            all.push(mark);
         }
     }
     if had && all.len() == before {
@@ -94,7 +99,7 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// How many losses are written down of which nobody has the names. They only grow: **a number that is higher than the one seen
 /// before means that something more was lost since**, for example an answer that was given to the loss before. The same loss
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
-/// later, as when a hole grows.
+/// later, as when a hole grows, or a note that is lost and found so in several steps of one open.
 ///
 /// **On a full disk the number can miss a new loss, so whoever goes by the number also looks whether this open told of one**:
 /// [`super::Opening::damage`]. It is told there all the same, and [`super::Losses`] lists it.

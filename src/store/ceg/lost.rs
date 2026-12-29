@@ -533,6 +533,9 @@ pub struct EverythingLost {
     pub statements_lost: bool,
     /// The same of this device's records ([`super::News::records_lost`]).
     pub records_lost: bool,
+    /// So many commits in a row could not note how far their log goes, as on a full disk. The commits are safe, but damage to them could go
+    /// untold until a note goes through.
+    pub notes_missed: u32,
 }
 
 /// Whether "there is no such fact" can be believed, and all else that is wrong with this store. One for the open store;
@@ -1003,6 +1006,7 @@ impl Absence {
             no_index: found.no_index,
             statements_lost: found.statements_lost,
             records_lost: found.facts_lost,
+            notes_missed: found.words_missed,
         }
     }
 

@@ -360,7 +360,20 @@ that reading run in a scope (`for_the_devices_own_reading`), and in it the backe
 chunks `file_manifest`, `file_head`, `file_chunk` and `read_file` (`file_holdings`, `file_plan` and `file_chunks` do not ask the question). Only that mark is left out: a takedown or a purge hides the row
 there as ever. Every other read has the mark, also one that nobody thought of. These doors ask nobody who may have the row, before 63.9.0 as after it:
 a host that sends on what they give asks the gate first, and the gate says no. `a_file_that_waits_is_offered_to_nobody` shows it for a file of one blob and one in chunks: the device has the bytes,
-and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. **Not told apart:** a host that calls
+and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. 
+**The wrong scope around another door for peers changes no answer**, so no test names that mistake (each tried). There a second barrier stands:
+
+| the door | what refuses there too |
+|---|---|
+| `fetch_disclosures`, `may_offer_file_blob` | the withdrawal itself, which is held |
+| `statement_for_peer` | `is_withheld_for_a_word`, a question of the engine that the scope does not touch |
+
+**SQLite and Postgres:** the five doors make one allocation more, and a build with `ceg` sets a task-local that only the new store reads. No answer changes. Run
+on SQLite at 67c36c8d: `own_copy` 9, `own_copy_removal` 2, `takedown_v62` 1, `takedown_chunked` 4, `takedown_rooms` 19, `own_content` 16,
+`same_file_two_rooms` 7, `piece_doors` 27, `chunked_files` 2 pass. **Not run there: the whole SQLite suite, and Postgres.** Both are to be run on the commit that is
+named for the tag, and their numbers go here.
+
+**Not told apart:** a host that calls
 `ask::disclosures::payload_opened` itself and not through the engine does not see the words of a waiting row, and neither does the reading of an MLS vouch
 (`held_disclosures` in `src/ask/mls.rs`). **The cleaner form is for step 3**, when `src/ask` is open: the gate (`may_receive_read` in
 `src/ask/audience.rs`, where it asks `withheld_row`) asks the backend a question of its own, `is_withheld_for_a_word`, and the mark in

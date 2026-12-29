@@ -462,9 +462,14 @@ So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/hal
 6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
    every later halt of the accord. For every other family it is an error, as before.
 
+**A latch of a release before 63.9.0**, as a store has it that is moved here from SQLite, is written anew at the first question. Its halts go on from their time, and the news does not call them new (run with both of its
+forms, `a_latch_of_an_earlier_release_has_no_new_halts`).
+
 The price: a node whose accord once had a halt, also one that ended long ago, stops when both copies are damaged, until its host says otherwise. A node that never held one has no record.
 
-**The limits.** Two tasks that ask for the latch at one time, one during an error and one behind it, are not told apart: the first can then write its poorer latch on 63.8.0 (63.9.0 reads the record again before it writes and takes over what is there; read). The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
+**The limits.** If the error passes in the middle of a door's work, behind its question for the latch, all halts stay with their time, but **their order can change**: another one is named first then. Whoever lifts or clears that one finds the node still halted by the others (run). (Run on 63.9.0 with an
+error that passes behind each number of reads up to 30, while two tasks ask and a halt comes: 60 rounds, no halt lost, no time lost, no name written down. 63.9.0 reads the record again before it writes and takes over what is
+there; 63.8.0 did not.) The copies lie side by side in one commit, so one bad sector can take both; then point 2 counts. To keep them apart, two commits do not help: the second lies right behind the first.
 It would take 4 KB or more of filling between them at each write, and there is a write every ten seconds while a fuse runs. Two commits would also bring a second sync for each, and a cut between
 them would leave two versions. So it is one commit. And a record that is gone without a trace cannot say that it was there: the answer is "none", counted where the store knows that it lost facts.
 
@@ -552,8 +557,9 @@ nothing is written down; what is written down is not read; a root in force does 
 **What is left:**
 
 1. *The note is a fact, and can be lost.* The rule does not hang on it any more: the start looks through the whole log (`Store::losses`), and finds damage without a name and that statements were lost, also what an
-   earlier open found. (Run with the note taken away, after damage without a name and after a lost log.) Only "since when" goes with the note. This look is made only on a start without a root in force; it reads
-   all of the log, 0.6 s with 1,000,000 statements by the store's own words. A damaged statement whose family the index still knows is no sign, for it was no bundle.
+   earlier open found. (Run with the note taken away, after damage without a name and after a lost log.) Only "since when" goes with the note. This look is made only on a start without a root in force: **a start with a root in force does not pay for it**; it reads
+   all of the log. Measured, optimised, statements of 3,767 bytes, the files in memory: 0.24 s with 100,000 and 2.2 to 2.6 s with 1,000,000, which is nearly all of such a start. The first start behind
+   the million took 15.9 s; I do not know how much of that was the files coming from the disk. A damaged statement whose family the index still knows is no sign, for it was no bundle.
 2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
    has something behind its genesis.
    **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls
@@ -565,4 +571,4 @@ nothing is written down; what is written down is not read; a root in force does 
 comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
 `with_signer_pre_genesis` puts nothing, whatever was lost.
 
-**The planted mistakes, to run again:** `design/ceg-store/step2/plants_keys.py FEATURES`, 39 of them, for the record of the halts, the start and the keys. The other mistakes named on this page were planted once, by hand.
+**The planted mistakes, to run again:** `design/ceg-store/step2/plants_keys.py FEATURES`, for the record of the halts, the start and the keys. The other mistakes named on this page were planted once by hand (for commits from 79e87748 on), and not run again.
