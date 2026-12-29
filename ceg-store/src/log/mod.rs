@@ -648,7 +648,8 @@ impl<F: Files> Log<F> {
             if last.get(&(c.space, c.key)) != Some(&i) {
                 continue;
             }
-            let was = current(c.space, c.key)?;
+            // a place of no length: the fact is known, and its record is lost
+            let was = current(c.space, c.key)?.filter(|at| at.len > 0);
             if let Some(at) = was {
                 if matches!(self.own.look(at, &|w| is_fact(w, c.space, c.key))?, Found::Other) {
                     return Err(Error::Invalid("a fact that is not where the index says"));

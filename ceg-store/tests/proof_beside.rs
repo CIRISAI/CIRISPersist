@@ -141,10 +141,11 @@ impl Beside {
                     assert!(v.erased.is_some(), "erased by nobody");
                     continue;
                 }
-                Text::Damaged => match s.is_stopped() {
-                    true => return Err(Error::Stopped),
-                    false => panic!("a statement is damaged"),
-                },
+                // an erasure that failed half way stops the store, and nothing else can do this to a statement
+                Text::Damaged => {
+                    assert!(s.is_stopped() && v.erased.is_some(), "a statement is damaged that nobody erases");
+                    return Err(Error::Stopped);
+                }
             };
             drop(all);
             if commit > *seen {

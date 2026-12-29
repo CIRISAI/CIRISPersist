@@ -6,7 +6,7 @@ use super::{
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{Log, Settings, LOOSE},
+    log::{Log, Settings, LOOSE, PIECES},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -26,6 +26,10 @@ use std::{
 pub const FACTS_LOST: &str = "facts-lost";
 /// ... or the index still names them, and the log has no trace of them.
 pub const FACTS_INDEXED: &str = "facts-indexed";
+/// There, with something in it, while an open takes the names of lost facts from an old index to a new one.
+const FACTS_MOVING: &str = "facts-moving";
+
+const KEEP_IT: &str = "Keep it: if facts are lost the next open takes their names from it";
 
 /// The tool does not know what a statement means.
 pub struct NoRule;
@@ -437,6 +441,13 @@ impl View {
         Ok(files)
     }
 
+    /// Which of these files the index still names as a piece. The log has lost the record.
+    pub fn named_by_index(&self, files: &[(Id, u64)]) -> Vec<bool> {
+        let Some(index) = self.index() else { return vec![false; files.len()] };
+        let is_named = |hash: &Id| guarded(|| index.fact(PIECES, hash)).is_ok_and(|at| at.is_some());
+        files.iter().map(|(hash, _)| is_named(hash)).collect()
+    }
+
     /// Whether the store has written one of these two files. Only that it is there counts.
     pub fn has_said(&self, file: &str) -> Result<bool> {
         Ok(self.look.on_disk(file)?.is_some())
@@ -452,8 +463,12 @@ impl View {
         } else if matches!(self.index, Found::There(_)) {
             Some(
                 "this store has said that its log may have lost facts that only its index still names. They are known as \
-                 long as that index is kept, so do not remove it, nor open the store under a new rule, which makes \
-                 the index again. This tool lists facts from the log, without them",
+                 long as that index is kept, so do not remove it. This tool lists facts from the log, without them",
+            )
+        } else if matches!(self.index, Found::OfAnotherLog) {
+            Some(
+                "this store has said that its log may have lost facts that only its index still names. That index does not \
+                 fit this log and is not asked here: do not remove it, for the next open takes the names from it if it can",
             )
         } else {
             Some(
@@ -484,7 +499,7 @@ impl View {
             }
             Found::Unusable => writeln!(out, "note: the index does not open. The next open makes a new one")?,
             Found::OfAnotherLog => {
-                writeln!(out, "note: the index does not fit this log, and is not used here")?;
+                writeln!(out, "note: the index does not fit this log, and is not used here. {KEEP_IT}")?;
             }
             Found::There(_) if (self.covers.0, self.covers.1) != self.log.covers() => {
                 writeln!(out, "note: the store was not closed: its index ends before the log does")?;
@@ -504,6 +519,14 @@ impl View {
         if let Some(facts) = facts {
             if let Some(said) = self.facts_lost()? {
                 writeln!(out, "note: {said}")?;
+            }
+            let moving = self.look.on_disk(FACTS_MOVING)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?;
+            if moving.is_some_and(|m| m.len() > 0) {
+                writeln!(
+                    out,
+                    "note: an open of this store was cut while it took the names of lost facts from an old index to a new \
+                     one. The next open settles whether the names are still there"
+                )?;
             }
             facts.facts(LOOSE, &[], &mut |_, _| {
                 loose += 1;

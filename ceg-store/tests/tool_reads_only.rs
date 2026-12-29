@@ -124,6 +124,8 @@ fn every_command_is_tried() {
     let tried: BTreeSet<_> = commands().iter().map(|c| c[0].clone()).collect();
     assert_eq!(there, tried);
     assert!(there.len() == 4 && help.contains("No command changes STORE"), "{help}");
+    // what an owner does with a file that `list --pieces` marks
+    assert!(help.contains("still names\nit: keep the file, and keep the index"), "{help}");
 }
 
 /// `TOOL_READS`: how often each file is hurt in each way, at another place.
@@ -185,5 +187,7 @@ fn no_command_changes_a_hurt_store() {
         "{runs:?} commands on {disks} disks, {damaged:?} of them damaged by the word of check: none changed. An open of the \
          store changes {by_open:?} of them, and its own check then {by_check:?}"
     );
+    // the library's check keeps the tool's word
+    assert_eq!(by_check.into_inner(), 0);
     assert!(by_open.into_inner() > disks / 4 && damaged.into_inner() > disks / 4);
 }

@@ -377,6 +377,26 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **Only read.** That no file of a piece is open at its removal within one open store. Why about 0.9 ms of a put was
   unexplained in one run with 4 readers that never pause.
 
+## Three questions that were open
+
+- **What a flipped bit takes lay in what it hit** (`proof_faults`, same name), at any moment of the work, on the disk or in one read:
+  1,000 disks in a plain run, 257 things gone, each in the record that was hit or in a last commit that was cut off. With FULL it
+  fails by the fault below.
+- **Where syncs are not kept** any commit may be lost, so no loss proves a fault. But what is wholly on the disk has to be shown, and
+  no whole commit may be cut off: asked with a reader of the log of the test's own (`raw_records`), 113,240 statements on
+  5,359 disks, all shown.
+- **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
+  a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
+
+## Open: a wrong bit in a head of the index's file
+
+Found on 41d1b3f1, and not repaired. The file has two heads. If the newer one is damaged the open takes the older, and the blocks that this one names may have
+been written over since, with sums that are right. `proof_faults::a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`
+(ignored), 20 workloads, at each operation, all that was written on the disk: of about 46,700 opens with one wrong bit in a
+head 31 panicked in redb, one ended the process (a panic in a destructor), and 89 gave an index that is not the log's, or
+whole statements that read as damaged, most of them told of nowhere. It needs writes to the index since its last sync, as a
+killed process leaves them. The log is whole each time: without the index everything is there.
+
 ## On macOS and Windows
 
 From the fork's session, not from here. 5a73ea60 passed on both, 167 of 167 tests each, with the six mistakes and clippy
@@ -405,7 +425,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 47 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 49 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
