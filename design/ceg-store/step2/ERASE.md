@@ -357,8 +357,8 @@ is cut. No host is known that does it. And a second loss is not told apart from 
 for "never said". A waiting row that is offered again is refused as tombstoned, though it is held.
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
-says "settled" and the words are still in a file. A tombstone withholds them. `erased_bytes_left()` names each such file by its hash, with the notices and
-the remedy (`delete_blob`). The same bytes can have come with another row too, whose record is lost as well, so that is to be judged first.
+says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its
+hash, with the notices, why it stayed and the remedy (`Engine::delete_bytes_left`). The same bytes can have come with another row too, whose record is lost as well, so that is to be judged first.
 
 Run. In `tests/own_copy.rs`: `a_waiting_withdrawal_is_carried_out_at_the_next_start` (facts really lost; on another person's node the cut goes on);
 `a_row_that_waits_for_a_word_is_given_to_nobody` (an age claim, a place, a small file; on the person's device, on another's, on a node without keys; at the

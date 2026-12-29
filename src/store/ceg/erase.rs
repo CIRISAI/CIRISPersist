@@ -595,20 +595,6 @@ pub struct WordToAsk {
     pub remedy: &'static str,
 }
 
-/// Bytes that a tombstone names and that are still in a file, though no record of them is left
-/// ([`CegBackend::erased_bytes_left`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ErasedBytes {
-    /// The hash of the bytes, which is the name of their file.
-    pub sha256: [u8; 32],
-    /// How long the file is.
-    pub len: u64,
-    /// The notices whose tombstones name them.
-    pub notices: Vec<String>,
-    /// What takes the file away.
-    pub remedy: &'static str,
-}
-
 /// The columns of a header, as SQLite's table takes them.
 fn check_header(e: &PurgeExecution) -> Answer<Id> {
     let Some(notice) = id_of(&e.notice_id) else {
@@ -864,40 +850,6 @@ impl CegBackend {
         let (open, keys, row) = (std::sync::Arc::clone(&self.open), self.device_keys(), *row);
         self.statements("is_withheld_for_a_word", move |s| {
             Ok(open.words.waits(&s, &keys, &row)?.is_some())
-        })
-        .await
-    }
-
-    /// **Bytes that were to be erased and are still in a file.** The record that said under which row they came is lost, so the
-    /// sweep that carried out the erasure left them and said that it was done. A tombstone withholds them, so nobody is given
-    /// them. The files are those that the open found without a record ([`super::News::bytes_without_record`]).
-    ///
-    /// The tombstone of a withdrawal is about one row. The same bytes can have come with another row too, whose record is
-    /// lost as well: that is to be judged before the remedy.
-    ///
-    /// # Errors
-    /// The store's.
-    pub async fn erased_bytes_left(&self) -> Result<Vec<ErasedBytes>, crate::federation::Error> {
-        let files = self.news().bytes_without_record.unwrap_or_default();
-        let pieces = self.open.pieces.clone();
-        self.store("erased_bytes_left", move |store| {
-            let mut left = Vec::new();
-            for (sha256, len) in files {
-                // found by the open, and gone since
-                if pieces.as_ref().is_some_and(|p| !p.has_file(&sha256)) {
-                    continue;
-                }
-                let notices = notices_of(store, "blob", &hex::encode(sha256), usize::MAX)?;
-                if !notices.is_empty() {
-                    left.push(ErasedBytes {
-                        sha256,
-                        len,
-                        notices,
-                        remedy: "BlobStorage::delete_blob, with this hash",
-                    });
-                }
-            }
-            Ok(left)
         })
         .await
     }
