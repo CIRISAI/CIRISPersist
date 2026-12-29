@@ -38,13 +38,13 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | the same: `RoomRoster` | rooms | new |
 | `edition2_rows_of_family`, `edition2_subs_of_family` | families; pages of 1 and of many | has |
 | `edition2_rows_naming` | rows with every role | has |
-| `edition2_rows_of_key`, `_open_of_key`, `_addressed_to` | keys, page by page to the end | has |
-| `edition2_rows_at_address`, `_authored_in_family`, `edition2_statements_about` | each pair a held row states | has |
+| `edition2_rows_of_key`, `edition2_rows_open_of_key`, `edition2_rows_addressed_to` | keys, page by page to the end | has |
+| `edition2_rows_at_address`, `edition2_rows_authored_in_family`, `edition2_statements_about` | each pair a held row states | has |
 | `edition2_statements_since`, `edition2_statement_ids_since` | from the start to the end; then from each cursor given | has |
 | `edition2_objects` | every type | has |
-| `first_row_stating` | the digests that held rows state | new |
+| `first_row_stating` | the digests that held rows state | has |
 | `voice_proofs` | the rules of today, and every other in the table | new |
-| `root_edges_carried` | rows, in lots | new |
+| `root_edges_carried` | rows, in lots | has |
 
 ### Purges
 
@@ -54,23 +54,23 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `purge_tombstone_notices` | every plane and record of a tombstone; rows | has |
 | `purge_tombstones_of`, `purge_execution` | notices | has |
 | `list_purge_executions_since` | to the end, page by page | has, but only from the start |
-| `list_canonical_withdrawals` | once: both say none | new |
+| `list_canonical_withdrawals` | once: both say none | has |
 
 ### Fold, keys, routes, the accord
 
 | read | asked for | |
 |---|---|---|
-| `fold_state`, `fold_held` | rows | new |
+| `fold_state`, `fold_held` | rows | has |
 | `fold_held_page` | to the end | new; `beside` asks `held_rows_listed` above it, which was always empty |
 | `fold_slot_rows`, `fold_slot_held` | every slot of the fold table | new |
 | `lookup_public_key`, `revocations_for` | keys | has |
 | `revocations_for_subject` | the hash of each key | new |
-| `list_settled_edition2_roster_proposals` | keys | new; the new store says none until its table has a space |
+| `list_settled_edition2_roster_proposals` | keys | has; the new store says none until its table has a space |
 | `get_halt_latch` | every accord family | has |
-| `get_active_halt` | every accord family | new |
+| `get_active_halt` | every accord family | has |
 | `removal_acks_among` | every removal request | new |
 | `list_announced_peers`, `peer_quota_observation` | once | new |
-| the three lists of `transport_destinations`, unfolded | once; keys; destinations | new |
+| `list_all_transport_destinations_unfolded`, `list_transport_destinations_for_unfolded`, `list_transport_destinations_by_destination_unfolded` | once; keys; destinations | has the first two |
 
 ### Bytes
 
@@ -83,7 +83,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `streams_of_manifest`, `dag_manifests_of_chunk`, `dag_streams_naming` | addresses | new |
 | `stream_chunks`, `latest_stream_sth` | streams | has |
 | `stream_manifests`, `stream_named_digests` | streams | new |
-| `trace_id_of_blob` | addresses | new |
+| `trace_id_of_blob` | addresses | has |
 | `list_disclosure_seals` | once, WITH the address | has, but `beside` hides the address |
 | `disclosure_seal_of`; `disclosure_seal_rows_at` | digests of seals; their addresses | new; the second is asked underneath |
 | `list_at_rest_grant_recipients` | addresses | has, for seals only |
