@@ -7,7 +7,7 @@ code and it designs nothing.
 `kernel-v0.12.3` (ae00a7c6), which Persist pins, and at `kernel-v0.16.2` (84c40ac7).
 
 **How to read a claim. Nearly all of this page is READ**, that is: from source and not run. RUN stands where a build shows it. There
-are three RUN things:
+are four RUN things:
 
 - **RUN 1.** Persist's library was built with the features `sqlite test-anchor ceg host cirisaudit`, and the compiler wrote out
   each call that it makes (its MIR). Which Persist function calls which Kernel function comes from there. Not in it: code behind the
@@ -15,6 +15,7 @@ are three RUN things:
 - **RUN 2.** The Kernel was built at both tags in the same way. Which methods of the row traits a Kernel function can reach comes
   from there. It is an upper bound: a method is named if there is any way through the code to it.
 - **RUN 3.** The lists of public functions and trait methods at both tags were made by a script over the source and compared.
+- **RUN 4.** A copy of Persist outside the repository was checked by the compiler against Kernel 0.16.2, with the same features and nothing else changed. What stops it, and what does not, is in 3.5.
 
 No answer of the Kernel or of the store was run for this page, and nothing was timed.
 
@@ -211,6 +212,10 @@ Which rows, how much of them, the order and what a missing row does: READ. Which
 
 ### 2.1 What holds for every ask
 
+**Where each line comes from** is in the last column of the tables 2.4 to 2.11 and 2.13. It speaks of the rows. **map** and a number: that line of
+`WIRE_MAP.md`, section 8. **adopting** and a number: that line of `ADOPTING.md`. **source**: the function and its own doc, for no table has it. Where two stand, the second
+says more than the first. How much, and what a missing row does, are from the source, or from the sentence quoted there. The members read are RUN 2. Where the map is behind 0.16.2: 2.14.
+
 **The whole set, and no bound by time or number.** The Kernel takes a slice or a concluded set and reads what is there. No function has a
 page, a "since" or a limit. The only bounds it knows are **a causal past** (the rows behind a head or behind the row asked at) and **a
 room, a person or a key**.
@@ -273,103 +278,103 @@ Nearly all of 2.4 to 2.8 ask for one of two sets, or for both. The words are the
 
 ### 2.4 Rooms and members
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `seat::for_reader` `seat.rs:11826`, `Seats::new`, `Seats::for_reader`, `roster`, `holders`, `recs` | ROOM, KEYS; for a reader also OWN | all | R, S; `for_reader` also `asserted`, `duty_holders_carried`, `expires`, `outcome`, `subjects`, `target_key` | silent. A reader without OWN is read as a stranger to the room |
-| `seat::seat_rule`, `seat_rule_why` `seat.rs:13542`, `window::rule`, `rule_why` `window.rs:973` | the past of the row judged, taken from the set above | the row's causal past | R, S and the six above; for windows W, K, `lone_admit_window` | waits for a row that the judged row names. `seat_rule_why` also for the root's grant, the reader's anchor or a bundle |
-| `seat::live_holders` `seat.rs:10778`, `kind_of` `seat.rs:1202`, `group_of` `seat.rs:13571` | ROOM, KEYS; the last two only founding rows | all. `group_of`: **every founding row held that states this group id**, for two of them make the answer "rivals" | R, S, K; `kind_of` six of S; `group_of` `obj`, `group_id` | silent. With one of two rivals missing, `group_of` names the other |
-| `Seats::tips` `seat.rs:6842`, `next_change_names` `seat.rs:10377`, `roster_changes` `seat.rs:16710` | ROOM, KEYS | all | R, S (`tips` itself: `conf`, `obj`, `seat_kind`) | silent: a head that is no longer the newest |
-| `seat::roster_change` `seat.rs:16624` | ROOM, KEYS | the past of the row asked about, and what is void in the whole | R, S | `None` if the row is not held |
-| `seat::room_removals` `seat.rs:16749` | ROOM, and the list of each member | all | R, S | silent. "Present each member's self or voice roster rows among the rows" (`src/seat.rs:16742`) |
-| `members_at` `seat.rs:11293`, `members_in`, `members_in_scopes` | ROOM, KEYS | **the past of the heads named**, nothing after them | R, S | silent in `members_in`: a head that is not among the rows gives fewer members |
-| `members_at_row` `seat.rs:10872` | the same, and the row asked at (of any family) | the past of the row | R, S, K | waits for the row and for each head it names |
-| **new:** `seat::room_answer` `seat/vote.rs:481`, `room_locked_in` `seat/vote.rs:706` | ROOM, KEYS | the past of the heads named, or all | R, S, K | waits for a head: "A head that is not held or not concluded is a wait that names it, never an answer over the heads that are." (`src/seat/vote.rs:479`). Otherwise silent: a missing seating reads as locked |
-| **new:** `seat::keeps_counts` `seat.rs:2125` | one `membership:keeps` row and its past | the past | R, S | the row is not concluded until its past is held |
-| `seat::proposal_state` `seat.rs:13960`, `infra_live` `seat.rs:14514` (not called by Persist) | ROOM, KEYS | all; `infra_live` the past of a row | R, S, `asserted`, `expires` | `ProposalState::Waits` for the proposal itself; else silent |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `seat::for_reader` `seat.rs:11826`, `Seats::new`, `Seats::for_reader`, `roster`, `holders`, `recs` | ROOM, KEYS; for a reader also OWN | all | R, S; `for_reader` also `asserted`, `duty_holders_carried`, `expires`, `outcome`, `subjects`, `target_key` | silent. A reader without OWN is read as a stranger to the room | map 983, 1016 |
+| `seat::seat_rule`, `seat_rule_why` `seat.rs:13542`, `window::rule`, `rule_why` `window.rs:973` | the past of the row judged, taken from the set above | the row's causal past | R, S and the six above; for windows W, K, `lone_admit_window` | waits for a row that the judged row names. `seat_rule_why` also for the root's grant, the reader's anchor or a bundle | map 983, 987, 1015 |
+| `seat::live_holders` `seat.rs:10778`, `kind_of` `seat.rs:1202`, `group_of` `seat.rs:13571` | ROOM, KEYS; the last two only founding rows | all. `group_of`: **every founding row held that states this group id**, for two of them make the answer "rivals" | R, S, K; `kind_of` six of S; `group_of` `obj`, `group_id` | silent. With one of two rivals missing, `group_of` names the other | source |
+| `Seats::tips` `seat.rs:6842`, `next_change_names` `seat.rs:10377`, `roster_changes` `seat.rs:16710` | ROOM, KEYS | all | R, S (`tips` itself: `conf`, `obj`, `seat_kind`) | silent: a head that is no longer the newest | map 1017, 1019; `next_change_names`: source |
+| `seat::roster_change` `seat.rs:16624` | ROOM, KEYS | the past of the row asked about, and what is void in the whole | R, S | `None` if the row is not held | map 1019 |
+| `seat::room_removals` `seat.rs:16749` | ROOM, and the list of each member | all | R, S | silent. "Present each member's self or voice roster rows among the rows" (`src/seat.rs:16742`) | map 1019; source |
+| `members_at` `seat.rs:11293`, `members_in`, `members_in_scopes` | ROOM, KEYS | **the past of the heads named**, nothing after them | R, S | silent in `members_in`: a head that is not among the rows gives fewer members | map 1018; `members_in`, `members_in_scopes`: source |
+| `members_at_row` `seat.rs:10872` | the same, and the row asked at (of any family) | the past of the row | R, S, K | waits for the row and for each head it names | source |
+| **new:** `seat::room_answer` `seat/vote.rs:481`, `room_locked_in` `seat/vote.rs:706` | ROOM, KEYS | the past of the heads named, or all | R, S, K | waits for a head: "A head that is not held or not concluded is a wait that names it, never an answer over the heads that are." (`src/seat/vote.rs:479`). Otherwise silent: a missing seating reads as locked | adopting 396, 398; source |
+| **new:** `seat::keeps_counts` `seat.rs:2125` | one `membership:keeps` row and its past | the past | R, S | the row is not concluded until its past is held | source |
+| `seat::proposal_state` `seat.rs:13960`, `infra_live` `seat.rs:14514` (not called by Persist) | ROOM, KEYS | all; `infra_live` the past of a row | R, S, `asserted`, `expires` | `ProposalState::Waits` for the proposal itself; else silent | source |
 
 ### 2.5 The election and the lone admission (all new since 0.12.3)
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `seat::election_counts` `seat/vote.rs:575` | the acceptance and its past | the past of the acceptance | R, S, K, `asserted`, `election_grace_secs`, `ranking`, `window_cand`, `window_held` | "A set that is not exactly the rows of the election in its causal past concludes nothing" (`ADOPTING.md:393`) |
-| `seat::election_stands` `seat/vote.rs:590`, `election_now` `seat/vote.rs:662` | ROOM with **every** ballot, decline, withdrawal of these, acceptance, `window:held` and `window:landed` of the election; KEYS of every member | all of the room, not only what lies behind its heads: "every concluded row you pass, not the heads alone (a ballot is in no head's past)" (`ADOPTING.md:401`) | the same | silent: another winner. `election_now` says `NotLocked` or `NoCommunity` where there is no election to read |
-| `window::lone_admission` `window.rs:2072`, `family_lone_stands` `window.rs:1847` | the family's ROOM, KEYS; the proposal, its acceptance, held row, landings, objections | all | R, S, W, K, `asserted`, `expires`, `lone_admit_window` | the caller hands in **the rows offered and not held, each with the ids it lacks**, and the answer is `Waits` with the least of them. A missing objection that is not among them is silent |
-| `poll::{tally, count}` `poll.rs:63`, `poll.rs:90` | no rows: ballots as (person, choice) | all of one poll | none | silent. No poll opens in this release |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `seat::election_counts` `seat/vote.rs:575` | the acceptance and its past | the past of the acceptance | R, S, K, `asserted`, `election_grace_secs`, `ranking`, `window_cand`, `window_held` | "A set that is not exactly the rows of the election in its causal past concludes nothing" (`ADOPTING.md:393`) | adopting 393; source |
+| `seat::election_stands` `seat/vote.rs:590`, `election_now` `seat/vote.rs:662` | ROOM with **every** ballot, decline, withdrawal of these, acceptance, `window:held` and `window:landed` of the election; KEYS of every member | all of the room, not only what lies behind its heads: "every concluded row you pass, not the heads alone (a ballot is in no head's past)" (`ADOPTING.md:401`) | the same | silent: another winner. `election_now` says `NotLocked` or `NoCommunity` where there is no election to read | adopting 396, 400; source |
+| `window::lone_admission` `window.rs:2072`, `family_lone_stands` `window.rs:1847` | the family's ROOM, KEYS; the proposal, its acceptance, held row, landings, objections | all | R, S, W, K, `asserted`, `expires`, `lone_admit_window` | the caller hands in **the rows offered and not held, each with the ids it lacks**, and the answer is `Waits` with the least of them. A missing objection that is not among them is silent | adopting 1634; source |
+| `poll::{tally, count}` `poll.rs:63`, `poll.rs:90` | no rows: ballots as (person, choice) | all of one poll | none | silent. No poll opens in this release | source |
 
 ### 2.6 Persons, devices, owners, keys
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `key_end::conclude_rule_with_seat` `key_end.rs:162`, `counts` `key_end.rs:227`, `key_ends` `key_end.rs:368`, `revoked_at` `key_end.rs:394`, `revoked_in`, `live` `key_end.rs:204` | KEYS of the key, and the rows whose signatures are judged | all records and revocations of the key; `live` at an instant | K, `statement`, `instant`; `names`, `signer`; `conf`, `obj`, `scope`, `seat_kind`, `to` | silent: a missing revocation leaves the key live |
-| `person_at` `seat.rs:9185`, `statement_voice_at` `seat.rs:9158`, `author_revoker_at` `seat.rs:9532` | KEYS of the key | **the past of the row asked at** | R, S; the last also K | `None` if the row did not conclude |
-| `author_person_at` `seat.rs:9268` | KEYS of the key | the past of the row, **and every end of the key that is held**, wherever it is | R, S, K | silent: a missing end leaves the row standing |
-| `person_keys` `seat.rs:10001`, `Persons::over` `seat.rs:522`, `key_evicted` `seat.rs:9770`, `key_evicted_at` `seat.rs:9782`, `quorum_standing` `seat.rs:12375`, `stands`, `self_roster_ends` `seat.rs:13097` | the person's list: KEYS of the genesis key and of every key on it | all | R, S; `person_keys` also K | silent |
-| `device_list_owed` `seat.rs:10236` | the same, and the ids the peer already has | all, "every row of the person with its instant" | R, S, K, `win_kind` | silent. "The caller MUST present every row of the person with its instant" (`src/seat.rs:10230`) |
-| `final_by_ack` `seat.rs:13030` | ROOM or list of the counted act, its receipts, KEYS of all voices | all | R, S, K, `instant`, `statement` | a missing receipt: not final yet. A missing end of a voice's key is silent |
-| `live_owner` `seat.rs:10465`, `live_binding` `seat.rs:10520`, `live_binding_at`, `live_binding_in`, `nodes_of` `seat.rs:10026`, `one_owner` `seat.rs:10700`, `owner_at_rows` | **every owner binding of the node**, live or ended, with both statements, its withdrawals, KEYS of the node and of each owner; for a binding on behalf of a group its founding row. `nodes_of`: every binding **by** the owner | all; `owner_at_rows` the past of each row, but the owner's registration from the whole set | R, S, K; `live_binding_at` also `asserted_at`, `valid_until` | silent: one of two owners reads as the owner. No owner where the founding row of a named group is not held |
-| `linked_keys` `seat.rs:10140` | the bindings about the key and by it, ended ones too, and KEYS | one step from the key | R, S, K | silent |
-| **new:** `is_machine_key` `seat.rs:8799`, `is_machine_person` | the records of the key and the bindings it signed for itself, **whether or not they concluded** (`CutSpec::held_records`) | all | `id`, `signer`, ten of S | silent: a machine is read as a person |
-| `deferral_seat_at` `seat.rs:7359` | the agent's owner binding, every `resolve_deferral` seat row over it, KEYS | the past of the head | R, S | `None`: "the reading waits on it" (`src/seat.rs:7358`) |
-| `amendment::profile` `amendment.rs:274` | every `identity_amendment` row about the agent, and the `deferral:response` rows they cite | all | `AmendmentRow`: `approved`, `authorized_by`, `digest`, `domain`, `head`, `id`, `kind`, `prev`, `signer`, `subject`, `unlicensed` | waits for a cited response, its head, a predecessor |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `key_end::conclude_rule_with_seat` `key_end.rs:162`, `counts` `key_end.rs:227`, `key_ends` `key_end.rs:368`, `revoked_at` `key_end.rs:394`, `revoked_in`, `live` `key_end.rs:204` | KEYS of the key, and the rows whose signatures are judged | all records and revocations of the key; `live` at an instant | K, `statement`, `instant`; `names`, `signer`; `conf`, `obj`, `scope`, `seat_kind`, `to` | silent: a missing revocation leaves the key live | map 962, 984, 1023; `key_ends`, `revoked_at`, `revoked_in`: source |
+| `person_at` `seat.rs:9185`, `statement_voice_at` `seat.rs:9158`, `author_revoker_at` `seat.rs:9532` | KEYS of the key | **the past of the row asked at** | R, S; the last also K | `None` if the row did not conclude | map 985, 1022; the other two: source |
+| `author_person_at` `seat.rs:9268` | KEYS of the key | the past of the row, **and every end of the key that is held**, wherever it is | R, S, K | silent: a missing end leaves the row standing | source |
+| `person_keys` `seat.rs:10001`, `Persons::over` `seat.rs:522`, `key_evicted` `seat.rs:9770`, `key_evicted_at` `seat.rs:9782`, `quorum_standing` `seat.rs:12375`, `stands`, `self_roster_ends` `seat.rs:13097` | the person's list: KEYS of the genesis key and of every key on it | all | R, S; `person_keys` also K | silent | map 1022; the rest: source |
+| `device_list_owed` `seat.rs:10236` | the same, and the ids the peer already has | all, "every row of the person with its instant" | R, S, K, `win_kind` | silent. "The caller MUST present every row of the person with its instant" (`src/seat.rs:10230`) | source |
+| `final_by_ack` `seat.rs:13030` | ROOM or list of the counted act, its receipts, KEYS of all voices | all | R, S, K, `instant`, `statement` | a missing receipt: not final yet. A missing end of a voice's key is silent | map 963; source |
+| `live_owner` `seat.rs:10465`, `live_binding` `seat.rs:10520`, `live_binding_at`, `live_binding_in`, `nodes_of` `seat.rs:10026`, `one_owner` `seat.rs:10700`, `owner_at_rows` | **every owner binding of the node**, live or ended, with both statements, its withdrawals, KEYS of the node and of each owner; for a binding on behalf of a group its founding row. `nodes_of`: every binding **by** the owner | all; `owner_at_rows` the past of each row, but the owner's registration from the whole set | R, S, K; `live_binding_at` also `asserted_at`, `valid_until` | silent: one of two owners reads as the owner. No owner where the founding row of a named group is not held | map 986; source |
+| `linked_keys` `seat.rs:10140` | the bindings about the key and by it, ended ones too, and KEYS | one step from the key | R, S, K | silent | map 1036, 1037 |
+| **new:** `is_machine_key` `seat.rs:8799`, `is_machine_person` | the records of the key and the bindings it signed for itself, **whether or not they concluded** (`CutSpec::held_records`) | all | `id`, `signer`, ten of S | silent: a machine is read as a person | adopting 2851; source |
+| `deferral_seat_at` `seat.rs:7359` | the agent's owner binding, every `resolve_deferral` seat row over it, KEYS | the past of the head | R, S | `None`: "the reading waits on it" (`src/seat.rs:7358`) | map 1039 |
+| `amendment::profile` `amendment.rs:274` | every `identity_amendment` row about the agent, and the `deferral:response` rows they cite | all | `AmendmentRow`: `approved`, `authorized_by`, `digest`, `domain`, `head`, `id`, `kind`, `prev`, `signer`, `subject`, `unlicensed` | waits for a cited response, its head, a predecessor | map 1038 |
 
 ### 2.7 Acts, reports, windows
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `seat::act_in_force` `seat.rs:2717`, `quarantine::Reader::withheld` `quarantine.rs:198` | the act, its signer's seat and every end of it, the receipts of the act, its lifts, releases and reconsiderations, with ROOM and KEYS. `withheld`: **every** quarantine marker held, each in its group | all of the act's room | R, S, `outcome`; `withheld` also `issuer`, `family_name`, `record` | silent: a lift or an end not held leaves the act in force. `withheld` waits for what the row's own placement waits for |
-| `window::outcome` `window.rs:1164`, `self_roster_stands` `window.rs:1369` | the opener, every answer naming it, every withdrawal of an answer, every held row and landing and what they cite, the rows at the opener's head; on a device list **every row the target signed**, after the opener | all | R, S, W, K; the second also `spans_window` | silent: another count |
-| `window::unwithdrawn` `window.rs:885` | the answers, and the withdrawals of them | all | `id`, `signer`, `seat_kind`, `target` | silent |
-| `moderation::item_state` `moderation.rs:788`, **new:** `item_answer` `moderation.rs:817`, `report_word` `moderation.rs:760` | every `content_class:{class}` row about the item; their withdrawals; the item's **every report** with its landing and keep row; every end of each flagger's `moderate` seat; the lifts; the rows of the reader and of their devices; ROOM, KEYS | all about one item | R, S, `outcome`; `flag_class`, `flag_item`, `flag_withdraws`, `landing_of` | silent, but the caller can say that it cannot tell: "the host cannot say (a reading waits or a fact is not given): [`ReportWord::CannotSay`], gated, never removed" (`src/moderation.rs:758`) |
-| **new:** `moderation::keep_counts` `moderation.rs:690` | the keep row, the seat of its signer and the ends of it | all of the room | R, S | silent |
-| `moderation::report_state` `moderation.rs:178`, `lift_standing` `moderation.rs:447`, `objections_missing` | no rows but what was read from them: "every `objection:raised` row naming the act the node holds" (`src/moderation.rs:440`) with the instant it states and **the instant this node first held it**; when the node first held the act or the report | all | none | silent: a lift not seen |
-| `moderation::item_held_for` `moderation.rs:945`, `held_for` `moderation.rs:336` | the viewer's own `view_consent:{class}` rows naming the item, and the withdrawals of them | all of one viewer for one item | `id`, `signer`, D, `is_view_consent`, `view_cites`, `view_class`, `view_placed`, `view_sub`, `view_withdraws`, `flag_withdraws` | a missing consent hides the item. A missing withdrawal is silent |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `seat::act_in_force` `seat.rs:2717`, `quarantine::Reader::withheld` `quarantine.rs:198` | the act, its signer's seat and every end of it, the receipts of the act, its lifts, releases and reconsiderations, with ROOM and KEYS. `withheld`: **every** quarantine marker held, each in its group | all of the act's room | R, S, `outcome`; `withheld` also `issuer`, `family_name`, `record` | silent: a lift or an end not held leaves the act in force. `withheld` waits for what the row's own placement waits for | map 995, 1031; `withheld`: adopting 1514 |
+| `window::outcome` `window.rs:1164`, `self_roster_stands` `window.rs:1369` | the opener, every answer naming it, every withdrawal of an answer, every held row and landing and what they cite, the rows at the opener's head; on a device list **every row the target signed**, after the opener | all | R, S, W, K; the second also `spans_window` | silent: another count | map 987, 1030; `self_roster_stands`: source |
+| `window::unwithdrawn` `window.rs:885` | the answers, and the withdrawals of them | all | `id`, `signer`, `seat_kind`, `target` | silent | map 987, 1030 |
+| `moderation::item_state` `moderation.rs:788`, **new:** `item_answer` `moderation.rs:817`, `report_word` `moderation.rs:760` | every `content_class:{class}` row about the item; their withdrawals; the item's **every report** with its landing and keep row; every end of each flagger's `moderate` seat; the lifts; the rows of the reader and of their devices; ROOM, KEYS | all about one item | R, S, `outcome`; `flag_class`, `flag_item`, `flag_withdraws`, `landing_of` | silent, but the caller can say that it cannot tell: "the host cannot say (a reading waits or a fact is not given): [`ReportWord::CannotSay`], gated, never removed" (`src/moderation.rs:758`) | adopting 1433, 1454, 1462; source |
+| **new:** `moderation::keep_counts` `moderation.rs:690` | the keep row, the seat of its signer and the ends of it | all of the room | R, S | silent | adopting 1470; source |
+| `moderation::report_state` `moderation.rs:178`, `lift_standing` `moderation.rs:447`, `objections_missing` | no rows but what was read from them: "every `objection:raised` row naming the act the node holds" (`src/moderation.rs:440`) with the instant it states and **the instant this node first held it**; when the node first held the act or the report | all | none | silent: a lift not seen | adopting 2600, 2630; source |
+| `moderation::item_held_for` `moderation.rs:945`, `held_for` `moderation.rs:336` | the viewer's own `view_consent:{class}` rows naming the item, and the withdrawals of them | all of one viewer for one item | `id`, `signer`, D, `is_view_consent`, `view_cites`, `view_class`, `view_placed`, `view_sub`, `view_withdraws`, `flag_withdraws` | a missing consent hides the item. A missing withdrawal is silent | source |
 
 ### 2.8 Room keys and MLS
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `key_grant::concludes` `key_grant.rs:382` | the grant, every grant its chain cites, the row that sealed the digest, ROOM and KEYS | the past of the grant, or of the row `at` | R, S, K, `cosigned_by`, `instant`, `statement`; `grant`, `seals` | waits for a cited grant, a head, a sealing row; `complete` = false makes it wait |
-| **new:** `epoch::seal_under_entitled` `epoch.rs:210`, `rotation_due` `epoch.rs:201` | **"Present every held row that names the mint, whoever signed it, concluded or not"** (`src/epoch.rs:30`): the `key_grant:epoch:v1` rows of one room and one minter; and, by a function, the keys entitled now | all of (room, minter) | `EpochGrant`: `community`, `concluded`, `epoch`, `id`, `minter`, `recipient`, `signer` | silent: a grant to somebody who left, not presented, and the old key goes on being used. A minter with no row mints anew |
-| `epoch::mint_covers` `epoch.rs:145`, `next_epoch` `epoch.rs:129`, `current`, `mints` `epoch.rs:103`, `seal_under` | the epoch grants of the room, "every row of each mint", and the room's removals | all of the room | the same without `recipient` | silent: `next_epoch` counts too few |
-| `mls::branch_standing_from` `mls.rs:1679`, `commit_head_from` `mls.rs:1699`, `commit_delta_from` `mls.rs:1719`, `welcome_starts` `mls.rs:1647` | ROOM, KEYS; **every leaf vouch for the room and every withdrawal of one**; the Commits of the group asked about, the KeyPackages they cite, the Welcomes that cite them; what the reader's devices signed | all of one group, with one exception: section "Which MLS rows of a room's OTHER calls a store may leave out" (`ADOPTING.md:2423`) | R, S, K, D, `asserted_at`; `LeafVouchRow` (6), `CommitRow` (12), `WelcomeRow` (3) | waits for a head, a `prev`, a cited row of a Commit. A Commit that lacks one does not stand and holds nobody up. An unknown vouch or newer Commit is silent |
-| `mls::key_package_spent_by` `mls.rs:942`, `key_package_served` `mls.rs:983` | the KeyPackage, the Commits that cite it; for one of last resort every KeyPackage of the device and the Commits citing each; ROOM, KEYS | all about one device | R, S, K, D, `asserted_at`, `LeafVouchRow` (6), `CommitRow` (11) | "A Commit that is not held, or waits on a name, does not spend." (`src/mls.rs:940`): silent, a package given twice |
-| `mls::welcome_counts` `mls.rs:1048` | the Welcome, the Commit it cites, the KeyPackages of that Commit, ROOM, KEYS, the vouches | the past of the Commit | the same and `WelcomeRow` | waits for the Welcome and for the Commit |
-| `mls::leaf_vouch_live` `mls.rs:353`, `vouches_for_commit` `mls.rs:431` | every vouch of the device (of every device) for the room, their withdrawals, ROOM, KEYS | all now; or as held at the Commit's instant with the ends in its past | R, S, K, D, `LeafVouchRow` (6), `asserted_at` | the second waits for the Commit and its head; the first is silent |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `key_grant::concludes` `key_grant.rs:382` | the grant, every grant its chain cites, the row that sealed the digest, ROOM and KEYS | the past of the grant, or of the row `at` | R, S, K, `cosigned_by`, `instant`, `statement`; `grant`, `seals` | waits for a cited grant, a head, a sealing row; `complete` = false makes it wait | adopting 1383; source |
+| **new:** `epoch::seal_under_entitled` `epoch.rs:210`, `rotation_due` `epoch.rs:201` | **"Present every held row that names the mint, whoever signed it, concluded or not"** (`src/epoch.rs:30`): the `key_grant:epoch:v1` rows of one room and one minter; and, by a function, the keys entitled now | all of (room, minter) | `EpochGrant`: `community`, `concluded`, `epoch`, `id`, `minter`, `recipient`, `signer` | silent: a grant to somebody who left, not presented, and the old key goes on being used. A minter with no row mints anew | source; map 1020 |
+| `epoch::mint_covers` `epoch.rs:145`, `next_epoch` `epoch.rs:129`, `current`, `mints` `epoch.rs:103`, `seal_under` | the epoch grants of the room, "every row of each mint", and the room's removals | all of the room | the same without `recipient` | silent: `next_epoch` counts too few | map 1020 |
+| `mls::branch_standing_from` `mls.rs:1679`, `commit_head_from` `mls.rs:1699`, `commit_delta_from` `mls.rs:1719`, `welcome_starts` `mls.rs:1647` | ROOM, KEYS; **every leaf vouch for the room and every withdrawal of one**; the Commits of the group asked about, the KeyPackages they cite, the Welcomes that cite them; what the reader's devices signed | all of one group, with one exception: section "Which MLS rows of a room's OTHER calls a store may leave out" (`ADOPTING.md:2423`) | R, S, K, D, `asserted_at`; `LeafVouchRow` (6), `CommitRow` (12), `WelcomeRow` (3) | waits for a head, a `prev`, a cited row of a Commit. A Commit that lacks one does not stand and holds nobody up. An unknown vouch or newer Commit is silent | adopting 2423; source |
+| `mls::key_package_spent_by` `mls.rs:942`, `key_package_served` `mls.rs:983` | the KeyPackage, the Commits that cite it; for one of last resort every KeyPackage of the device and the Commits citing each; ROOM, KEYS | all about one device | R, S, K, D, `asserted_at`, `LeafVouchRow` (6), `CommitRow` (11) | "A Commit that is not held, or waits on a name, does not spend." (`src/mls.rs:940`): silent, a package given twice | adopting 2426; source |
+| `mls::welcome_counts` `mls.rs:1048` | the Welcome, the Commit it cites, the KeyPackages of that Commit, ROOM, KEYS, the vouches | the past of the Commit | the same and `WelcomeRow` | waits for the Welcome and for the Commit | adopting 2426; source |
+| `mls::leaf_vouch_live` `mls.rs:353`, `vouches_for_commit` `mls.rs:431` | every vouch of the device (of every device) for the room, their withdrawals, ROOM, KEYS | all now; or as held at the Commit's instant with the ends in its past | R, S, K, D, `LeafVouchRow` (6), `asserted_at` | the second waits for the Commit and its head; the first is silent | adopting 2331; `vouches_for_commit`: source |
 
 ### 2.9 Placement, files, blobs, withdrawals, content
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `audience::place` `audience.rs:683` | one row; by functions the roster of its room, the keys of its signer's person, the members at the row's own head | one row | A | waits for a head: "Never a verdict: no refusal, and no audience, is concluded from a row not held" (`src/audience.rs:327`). `WaitBundle` where only a genesis bundle can place it |
-| `audience::audiences` `audience.rs:1209` | **every concluded row of the room that names the row**, and so on (the copy rule), and the row it follows | all namers in the room | A, `cites`, `concluded`, `evidence`, `is_withdrawal`, `removal_target`, `stream` | silent: too small an audience |
-| `audience::key_room_of_records` `audience.rs:128` | the room stated by each held record of a key | all records of the key | none | `RecordNotHeld` for none |
-| `content::answers` `content.rs:633` | one member in one room: the roster versions with their parents, **all content of the member there**, the ends of their seats, the `keeps` rows, the ends of their keys, the reader's own rows | all of (member, room) | `ContentRow`: `concludes`, `extends`, `head`, `id`, `kind`, `parents`, `prev`, `removes`, `retracts`, `room`, `seat`, `signer`, `tips`; D; and whether one row is in the past of another | `Undecided` with the row to fetch where the past cannot tell. "Nothing waits on content." (`src/content.rs:14`) A missing end is silent |
-| `copy::withdrawn_by` `copy.rs:317`, `withdraws::admits` `withdraws.rs:345`, `erasure::may_erase` `erasure.rs:210` | the row, every withdrawal whose target it is; by functions who each signer is, the owner at a head, delegations | all withdrawals of one row | D, and the past | waits for the least row the past cannot place. A withdrawal not held is silent |
-| `blob::may_offer_unwithheld` `blob.rs:824`, `may_receive` `blob.rs:870`, `custody_for` `blob.rs:523` | **every held row that names the digest** (files, manifests, evidence), every `custody:{kind}` row for it, and by functions placement, audience, owner, withdrawal and quarantine of each | all of one digest | A, `cites_blob`; `digest`, `digest_kind`, `names_digest`, `carries_bytes`, `installer_bytes_of`; `CustodyRow` (8) | waits where a file row's placement waits or no file row is held. Another row naming the digest and not presented is silent. **It can make the answer too permissive**: for a blob whose record says nothing (`HeldUnder::PreRecord`) every held row that names the digest has to have the audience |
-| `blob::held_here` `blob.rs:196` | the custody rows of the digest by the holders | all of (digest, holder) | `CustodyRow`: `digest`, `here`, `holder`, `id`, `instant`, `room`, `scope`, `withdrawn` | a missing `none` is silent |
-| `manifest::stands_held` `manifest.rs:1664` | the manifest, every manifest it cites and so on, the acceptances and bindings they stand on, the withdrawals and `supersedes` of each, ROOT | the walk over what it cites | `ManifestRow`: `cites`, `evidence_refs`, `id`, `kind`, `manifest_hash`, `manifest_size`, `project`, `target`, `version`; D; B | waits, with the part and the id. The caller says for each part whether it gave all of it, and the answer waits on a part that was cut short (`src/manifest.rs:95`) |
-| `location::admits_member` `location.rs:222` | a roster version and the location proofs it cites, with their withdrawals | the past of the version | `LocationRow` (8), D | waits for the version and for a cited proof |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `audience::place` `audience.rs:683` | one row; by functions the roster of its room, the keys of its signer's person, the members at the row's own head | one row | A | waits for a head: "Never a verdict: no refusal, and no audience, is concluded from a row not held" (`src/audience.rs:327`). `WaitBundle` where only a genesis bundle can place it | map 988, 1027 |
+| `audience::audiences` `audience.rs:1209` | **every concluded row of the room that names the row**, and so on (the copy rule), and the row it follows | all namers in the room | A, `cites`, `concluded`, `evidence`, `is_withdrawal`, `removal_target`, `stream` | silent: too small an audience | map 988, 1027 |
+| `audience::key_room_of_records` `audience.rs:128` | the room stated by each held record of a key | all records of the key | none | `RecordNotHeld` for none | source |
+| `content::answers` `content.rs:633` | one member in one room: the roster versions with their parents, **all content of the member there**, the ends of their seats, the `keeps` rows, the ends of their keys, the reader's own rows | all of (member, room) | `ContentRow`: `concludes`, `extends`, `head`, `id`, `kind`, `parents`, `prev`, `removes`, `retracts`, `room`, `seat`, `signer`, `tips`; D; and whether one row is in the past of another | `Undecided` with the row to fetch where the past cannot tell. "Nothing waits on content." (`src/content.rs:14`) A missing end is silent | map 989, 1028 |
+| `copy::withdrawn_by` `copy.rs:317`, `withdraws::admits` `withdraws.rs:345`, `erasure::may_erase` `erasure.rs:210` | the row, every withdrawal whose target it is; by functions who each signer is, the owner at a head, delegations | all withdrawals of one row | D, and the past | waits for the least row the past cannot place. A withdrawal not held is silent | source |
+| `blob::may_offer_unwithheld` `blob.rs:824`, `may_receive` `blob.rs:870`, `custody_for` `blob.rs:523` | **every held row that names the digest** (files, manifests, evidence), every `custody:{kind}` row for it, and by functions placement, audience, owner, withdrawal and quarantine of each | all of one digest | A, `cites_blob`; `digest`, `digest_kind`, `names_digest`, `carries_bytes`, `installer_bytes_of`; `CustodyRow` (8) | waits where a file row's placement waits or no file row is held. Another row naming the digest and not presented is silent. **It can make the answer too permissive**: for a blob whose record says nothing (`HeldUnder::PreRecord`) every held row that names the digest has to have the audience | adopting 1339, 1532; source |
+| `blob::held_here` `blob.rs:196` | the custody rows of the digest by the holders | all of (digest, holder) | `CustodyRow`: `digest`, `here`, `holder`, `id`, `instant`, `room`, `scope`, `withdrawn` | a missing `none` is silent | source |
+| `manifest::stands_held` `manifest.rs:1664` | the manifest, every manifest it cites and so on, the acceptances and bindings they stand on, the withdrawals and `supersedes` of each, ROOT | the walk over what it cites | `ManifestRow`: `cites`, `evidence_refs`, `id`, `kind`, `manifest_hash`, `manifest_size`, `project`, `target`, `version`; D; B | waits, with the part and the id. The caller says for each part whether it gave all of it, and the answer waits on a part that was cut short (`src/manifest.rs:95`) | adopting 1474; source |
+| `location::admits_member` `location.rs:222` | a roster version and the location proofs it cites, with their withdrawals | the past of the version | `LocationRow` (8), D | waits for the version and for a cited proof | adopting 2579; source |
 
 ### 2.10 The root, the halt, the refused peer
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `Root::{heads, in_force, counted, past, suites_in_force}` `root.rs:1350`, `root.rs:1605` | **every held bundle of the lineage**, "every tip and join" (`WIRE_MAP.md:992`), and every revocation of a holder's key | all | B | `counted` says `waiting` for a predecessor that is not held and `waits_on` names it. A newer bundle or a revocation not held is silent |
-| `Root::{grant_in_force, grant_voices, grant_waits}` `root.rs:1878`, `erasure::purge_counted` `erasure.rs:282` | the same, the grant, the cosignatures of it, its withdrawals | all about the grant | B, `duties`; `attached_head`, `bundles`, `cosigns`, `duty`, `is_grant`, `signers` | `grant_waits` names it |
-| `Root::halt_in_force` `root.rs:1957` | the same and the halt | all | B, `halts`, `signer` | as `heads` |
-| **new:** `accord_halt::Halts::new` with `paused`, `state`, `count`, `record` `accord_halt.rs:206` | **every** `accord:invoke:constitutional` row held, each `accord:lifecycle:confirmed` and `accord:lifecycle:active` row held; the bundles. And what this node wrote down: whether it held an edge to the root when the halt came, the latch, the count | all | B, `halt_fuse_secs`; the halts and lifecycle rows as plain facts | `Waits` for a bundle. "A fact a host leaves out reads so that the agents stay paused." (`src/accord_halt.rs:11`) A halt not held is silent |
-| `refused_peer_gather::step` `refused_peer_gather.rs:930`, `known` `refused_peer_gather.rs:1017` | **the only function that asks by question**: 11 kinds of lookup, each "one index lookup" (`src/refused_peer_gather.rs`, the table at its head), and `in_past(b, [a, ..])` between rows given | only what it asks for | R, S, K, D, `subjects`, `target_key`, `for_key`; `RefusedPeerRow` (7) | asks for it, or waits. "Store contract: a given row's past is complete." (`src/refused_peer_gather.rs:61`) |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `Root::{heads, in_force, counted, past, suites_in_force}` `root.rs:1350`, `root.rs:1605` | **every held bundle of the lineage**, "every tip and join" (`WIRE_MAP.md:992`), and every revocation of a holder's key | all | B | `counted` says `waiting` for a predecessor that is not held and `waits_on` names it. A newer bundle or a revocation not held is silent | map 992, 1024 |
+| `Root::{grant_in_force, grant_voices, grant_waits}` `root.rs:1878`, `erasure::purge_counted` `erasure.rs:282` | the same, the grant, the cosignatures of it, its withdrawals | all about the grant | B, `duties`; `attached_head`, `bundles`, `cosigns`, `duty`, `is_grant`, `signers` | `grant_waits` names it | map 992, 1024; `grant_voices`, `grant_waits`, `purge_counted`: source |
+| `Root::halt_in_force` `root.rs:1957` | the same and the halt | all | B, `halts`, `signer` | as `heads` | map 992, 1024 |
+| **new:** `accord_halt::Halts::new` with `paused`, `state`, `count`, `record` `accord_halt.rs:206` | **every** `accord:invoke:constitutional` row held, each `accord:lifecycle:confirmed` and `accord:lifecycle:active` row held; the bundles. And what this node wrote down: whether it held an edge to the root when the halt came, the latch, the count | all | B, `halt_fuse_secs`; the halts and lifecycle rows as plain facts | `Waits` for a bundle. "A fact a host leaves out reads so that the agents stay paused." (`src/accord_halt.rs:11`) A halt not held is silent | adopting 2824; source |
+| `refused_peer_gather::step` `refused_peer_gather.rs:930`, `known` `refused_peer_gather.rs:1017` | **the only function that asks by question**: 11 kinds of lookup, each "one index lookup" (`src/refused_peer_gather.rs`, the table at its head), and `in_past(b, [a, ..])` between rows given | only what it asks for | R, S, K, D, `subjects`, `target_key`, `for_key`; `RefusedPeerRow` (7) | asks for it, or waits. "Store contract: a given row's past is complete." (`src/refused_peer_gather.rs:61`) | adopting 2739; source |
 
 ### 2.11 Consent, settings, routes, claims
 
-| function | rows | how much | reads | a row missing |
-|---|---|---|---|---|
-| `consent::may_send` `consent.rs:579`, `send_grants` `consent.rs:595`, `replication_set` `consent.rs:652` | the grants, withdrawals and announcements of the node's principals and of any steward that names the node; the node's owner binding | all of these principals | R; `ConsentRow`: `announces`, `at`, `cites`, `classes`, `federation`, `for_key`, `kind`, `peer`, `until`, `withdraws`; D | a grant waits for a binding it cites. A withdrawal not held is silent |
-| `consent_state::consent_read_why` `consent_state.rs:305`, `party_of` | the grants and revocations of each party about one target | all of (party, target) | `id`, `signer`; the rest through functions | silent: a revocation not held |
-| `config::config_value` `config.rs:87` | the `config` rows about the node, their withdrawals, the owner's bindings | all about one node | `id`, `names`, `signer`, D | silent |
-| `route::in_force` `route.rs:341` | every binding of the node key, every withdrawal and eviction of one, "and the rows between them the past walks" (`WIRE_MAP.md`, 8.3) | all about one node | `RouteRow`: `concludes`, `expired`, `genesis_pair`, `id`, `identity`, `kind`, `names`, `of`, `signer`, `voices`, `waits`; D; and the past | `Undecided` with the row to fetch where the past cannot tell. A newer binding not held is silent |
-| `route::ever_bound` `route.rs:299`, `linked_bound` `route.rs:315` | every binding of the key; of every key linked to it | all | `kind`, `of`, `self_scoped`, `signer`, `voices` | silent |
-| `derived::claims` `derived.rs:259`, `fold_default` `derived.rs:196` | the rows of one signer under one name (a file, a setting, an instant), or that name one target; and what lies between them | all of (signer, name) | `id`, `signer`, and the past | silent: two heads where a row between them is missing |
+| function | rows | how much | reads | a row missing | the rows are from |
+|---|---|---|---|---|---|
+| `consent::may_send` `consent.rs:579`, `send_grants` `consent.rs:595`, `replication_set` `consent.rs:652` | the grants, withdrawals and announcements of the node's principals and of any steward that names the node; the node's owner binding | all of these principals | R; `ConsentRow`: `announces`, `at`, `cites`, `classes`, `federation`, `for_key`, `kind`, `peer`, `until`, `withdraws`; D | a grant waits for a binding it cites. A withdrawal not held is silent | map 991; `send_grants`: source |
+| `consent_state::consent_read_why` `consent_state.rs:305`, `party_of` | the grants and revocations of each party about one target | all of (party, target) | `id`, `signer`; the rest through functions | silent: a revocation not held | source |
+| `config::config_value` `config.rs:87` | the `config` rows about the node, their withdrawals, the owner's bindings | all about one node | `id`, `names`, `signer`, D | silent | source |
+| `route::in_force` `route.rs:341` | every binding of the node key, every withdrawal and eviction of one, "and the rows between them the past walks" (`WIRE_MAP.md`, 8.3) | all about one node | `RouteRow`: `concludes`, `expired`, `genesis_pair`, `id`, `identity`, `kind`, `names`, `of`, `signer`, `voices`, `waits`; D; and the past | `Undecided` with the row to fetch where the past cannot tell. A newer binding not held is silent | map 1035 |
+| `route::ever_bound` `route.rs:299`, `linked_bound` `route.rs:315` | every binding of the key; of every key linked to it | all | `kind`, `of`, `self_scoped`, `signer`, `voices` | silent | map 1036 |
+| `derived::claims` `derived.rs:259`, `fold_default` `derived.rs:196` | the rows of one signer under one name (a file, a setting, an instant), or that name one target; and what lies between them | all of (signer, name) | `id`, `signer`, and the past | silent: two heads where a row between them is missing | source |
 
 ### 2.12 What the Kernel asks for that is in no row
 
@@ -386,18 +391,47 @@ These are facts of this one device. The Kernel's docs say so for each.
 
 Their asks are sums of the ones above.
 
-| function | rows |
-|---|---|
-| `agent_consent::acts_under`, `may_act` | a row in its own past; or **every row held**: the agent's bindings, the `consent:community_trust` rows, the room's roster, KEYS |
-| `contact_end::contact` `contact_end.rs:235` | every binding by person A addressed to C, their ends, KEYS of both and of each node |
-| `one_chat::chat` `one_chat.rs:135` | the ROOM of every room of two in which both are or were |
-| `trust_rows::{edges_of, standing, read_licence}`, `charter::declared` | the licence, its authority's record and seats, every acceptance edge on the walk from the reader, to depth 5, with their ends |
-| `standing::answers`, `conferral::answers` | the rows about one node under one grant; about one standing |
-| `location::{in_force, rooms_containing}` | one proof and its withdrawals; the record of every geographic room |
-| `study::read` | every row of the four `study` families |
-| `refused_peer::Reader` | every row held; `refused_peer_gather` takes its place for a store |
-| `head::{purge, drops, may_drop}`, `head::View` | "the whole store as `head::Entry` rows (stubs included)" (`WIRE_MAP.md`, 8.3) |
-| `held::Held`, `held_view::HeldView` | a set that lives between calls and is told of one row at a time (`HELD.md`); it can be kept as a checkpoint and resumed |
+| function | rows | the rows are from |
+|---|---|---|
+| `agent_consent::acts_under`, `may_act` | a row in its own past; or **every row held**: the agent's bindings, the `consent:community_trust` rows, the room's roster, KEYS | adopting 2721 |
+| `contact_end::contact` `contact_end.rs:235` | every binding by person A addressed to C, their ends, KEYS of both and of each node | adopting 1614 |
+| `one_chat::chat` `one_chat.rs:135` | the ROOM of every room of two in which both are or were | adopting 2696 |
+| `trust_rows::{edges_of, standing, read_licence}`, `charter::declared` | the licence, its authority's record and seats, every acceptance edge on the walk from the reader, to depth 5, with their ends | map 993, 1025 |
+| `standing::answers`, `conferral::answers` | the rows about one node under one grant; about one standing | map 990, 1033, 1034 |
+| `location::{in_force, rooms_containing}` | one proof and its withdrawals; the record of every geographic room | source |
+| `study::read` | every row of the four `study` families | adopting 1369 |
+| `refused_peer::Reader` | every row held; `refused_peer_gather` takes its place for a store | source |
+| `head::{purge, drops, may_drop}`, `head::View` | "the whole store as `head::Entry` rows (stubs included)" (`WIRE_MAP.md`, 8.3) | map 1040 |
+| `held::Held`, `held_view::HeldView` | a set that lives between calls and is told of one row at a time (`HELD.md`); it can be kept as a checkpoint and resumed | source |
+
+### 2.14 Where the Kernel's own table is behind 0.16.2
+
+`WIRE_MAP.md`, section 8, is the only table "rows to present, per function". READ, and the names compared by a script. **From 0.12.3 to 0.16.2 one line of section 8 was changed: the one of
+the epoch grants (1020).** All else that came in between is not in it.
+
+**It says something that is not so any more:**
+
+| line | what it says | at 0.16.2 |
+|---|---|---|
+| 994, 1032 | `seat::election_closed`, with an opening row and receipts | the function is gone, and so are the opening and the receipts. The map says so itself: "this map's older entries for it are superseded" (`WIRE_MAP.md:3`) |
+| 983 | "election rows" among the rows of a room, without their names | they are ballots, declines, withdrawals of these, acceptances and the election's window rows (`ADOPTING.md:393`) |
+| 1020 | `current`, `next_epoch`, `mints` beside the new two, with one row set for all | the row set still holds. For `seal_under_entitled` and `rotation_due` the removals of the room are not asked for; the keys entitled now are, by a function |
+| 983 to 995 | a source line beside each function | of these 30 line numbers one still leads to its function, `conferral.rs` 472 |
+
+**It has no line for these functions of 0.16.2**, though they take rows or are what a store has to gather for:
+
+- **new since 0.12.3:** `seat::room_answer`, `room_locked_in`, `election_counts`, `election_stands`, `election_now`, `keeps_counts`, `is_machine_key`, `is_machine_person`; `window::lone_admission`, `family_lone_stands`;
+  `moderation::item_answer`, `report_word`, `keep_counts`; `accord_halt::Halts`;
+- **there before, and never in it:** `seat::live_holders`, `kind_of`, `group_of`, `members_in`, `members_at_row`, `next_change_names`, `proposal_state`, `infra_live`, `statement_voice_at`, `author_revoker_at`,
+  `author_person_at`, `key_evicted`, `key_evicted_at`, `quorum_standing`, `self_roster_ends`, `device_list_owed`, `one_owner`, `owner_at_rows`; `window::self_roster_stands`; `quarantine::Reader`;
+  `moderation::item_state`, `report_state`, `lift_standing`, `item_held_for`, `held_for`; `key_grant::concludes`; all of `mls`; `audience::key_room_of_records`; `copy::withdrawn_by`, `withdraws::admits`,
+  `erasure::may_erase`; all of `blob`; `manifest::stands_held`; `location::admits_member`; `refused_peer_gather`; `consent_state`, `consent::send_grants`; `config::config_value`; `derived`;
+  `Root::grant_voices`, `grant_waits`; `erasure::purge_counted`; and of those that Persist does not call `agent_consent`, `contact_end`, `one_chat`, `study`, `location::rooms_containing`, `refused_peer::Reader`, `held`.
+
+Most of these have a chapter in `ADOPTING.md`, as the last column of the tables shows. For the rest there is only the source.
+
+**Families.** Section 8 takes "every held row whose object, `group`, `community_id` or `family_id`" is the room, so the new family `duty_seat:end` is in its set by those words. But neither it nor
+`ballot:moderator_decline` is named anywhere in `WIRE_MAP.md`; the first is described at `ADOPTING.md:304`; the second is in neither file by its name, only in tables like `src/audience_table.rs:50`. Whoever writes the list of a room's families from the map misses both.
 
 ## 3. What changed in the asks from 0.12.3 to 0.16.2
 
@@ -435,7 +469,7 @@ report now), about who got a room's key, and about the halt.
 |---|---|---|
 | all that read a seat | `SeatRow` got `election_id`, `set`, `election_grace_secs`, `window_cand`, `window_held`, `lone_admit_window`, `target_kind`, `regime_entrenched`, `regime_policy`, `regime_membership` | members. Six of them can be read by every seat function (RUN 2). All have a default |
 | all that read a room | the end of one duty seat is a row of its own, the new family `duty_seat:end` (0.13.0). It names no row that seated the holder | **rows: one more family of ROOM.** Persist's `seat_families` has neither it nor `ballot:moderator_decline` (`src/ask/seats.rs:391`) |
-| the spec that Persist gives (`CutSpec`) | six new questions: `room_locked`, `election_counts`, `election_stands`, `family_lone_stands`, `landing_stands_in`, and in `LineSpec` `draws_none` | asked back while a seat is read. The first four **close** when they are not answered: "The defaults fail closed" (`ADOPTING.md:396`). **Persist's `PersistCut` answers none of them today, and it compiles without** (`src/present/seat.rs:1399`): then every community reads as locked |
+| the spec that Persist gives (`CutSpec`) | five new questions: `room_locked`, `election_counts`, `election_stands`, `family_lone_stands`, `landing_stands_in` | asked back while a seat is read. The first four **close** when they are not answered: "The defaults fail closed" (`ADOPTING.md:396`). **Persist's `PersistCut` answers none of them today (`src/present/seat.rs:1399`), and the compiler does not say so**: 3.5 |
 | `moderation::item_state` | takes every report of the item, the window's table and the present time | rows: wider. A bound by time came in |
 | `moderation::report_state` | `Readings::keep` comes from `keep_counts`, not from `act_in_force`; `Vote::read` wants to know whether any vote was counted | rows: the keep row with its signer's seat and the ends of it |
 | `epoch::{mints, current, next_epoch}` | a row by another key than the minter counts only if it concluded | members: `signer`, `concluded` |
@@ -454,6 +488,72 @@ The rows, the bound and the members of these are the same at both tags (RUN 2 fo
 `audiences`, `content::answers`, `copy::withdrawn_by`, `withdraws::admits`, `erasure`, all of `blob`, `consent`, `consent_state`, `derived`, `config`,
 `amendment`, `location`, `quarantine`, and of `root` all but the halt and its fuse. The files of these modules are the same byte for byte, but
 for `audience.rs` and `content.rs`, where only comments differ, and `root.rs`.
+
+### 3.5 Asks of 0.16.2 that compile unanswered
+
+A trait method with a default is an ask that the compiler does not mention. **How the list was made:** a script took every method of the 34 Kernel traits that Persist implements, and kept those that have a default at 0.16.2 and
+had none, or did not exist, at 0.12.3. **There are 22. All 22 are new; no older method got a default; and no new method is without one.** Persist answers none of them (READ, by the script over `src/`).
+
+**RUN 4 shows the silence.** Against 0.16.2 the compiler stops with 12 errors, and none is about a trait. As a test of that, two methods without a default (`CutSpec::says`, `EpochGrant::epoch`) were taken
+out of the copy: then the compiler names both ("not all trait items implemented"). So it would have said so.
+
+**What unanswered means:** *closes* = the answer is a no or a wait where it could be a yes. *Opens* = something passes, or counts, that should not.
+
+**The spec: `CutSpec`, implemented by `PersistCut` (`src/present/seat.rs:1399`)**
+
+| where | the Kernel's sentence | the ask | unanswered |
+|---|---|---|---|
+| `src/cut.rs:121` | "**Default `true`**: a spec that does not answer it stops what the lock stops, because a fact not given never unlocks a room." | `room_locked` | closes: **every community reads as locked**, also one with moderators. No counted act, no proposal and no acceptance of an admission goes through |
+| `src/cut.rs:146` | "**Default `false`**: a spec that does not answer it concludes no election acceptance, because a fact not given never seats anybody." | `election_counts` | closes: no acceptance concludes |
+| `src/cut.rs:134` | "`None` (the default): none stands, so no election seats anybody." | `election_stands` | closes: with the two above, a room that lost its moderators can never get one: "gets rooms that can never elect, with no word" (`ADOPTING.md:389`) |
+| `src/cut.rs:161` | "**Default `false`**: a spec that does not answer it seats nobody by a lone admission, because a fact not given never permits" | `family_lone_stands` | closes: no lone admission seats anybody |
+| `src/cut.rs:108` | "Default: `landing_stands`, the same answer" | `landing_stands_in` | the same answer. Persist answers `landing_stands` |
+
+The first three have a check of the Kernel's own: `seat::election_wiring` (`src/seat/vote.rs:844`) gives the names of the answers that a spec does not give as the Kernel does. A test that calls it would fail today, and that is the
+test to write first.
+
+**The seat row: `SeatRow`, implemented by `PRow` (`src/present/seat.rs:1455`)**
+
+| where | the Kernel's sentence | the ask | unanswered |
+|---|---|---|---|
+| `src/seat.rs:622` | "Default `None`: a row that names none concludes nothing as an election's row." | `election_id` | closes: no ballot, decline or acceptance counts, also when the spec is answered |
+| `src/seat.rs:627` | "An acceptance's set: the ids of the ballots, withdrawals, declines, resignations and the rows showing a person has no key that stands, which it was counted over" | `set` (empty) | closes: a set that is not the exact one concludes nothing |
+| `src/seat.rs:632` | "Default `None`: the record states none, and the grace is [`vote::GRACE_SECS_DEFAULT`] (86,400)." | `election_grace_secs` | **another answer:** a room that states a grace of its own is read with one day |
+| `src/seat.rs:637` | "A grace's held row names its candidate here; the ballot window's names none. Default `None`." | `window_cand` | **another reading:** the held row of a candidate's grace is read as one of the ballot window |
+| `src/seat.rs:641` | "Default `None`: a landing naming none closes nothing." | `window_held` | closes: no window of an election ever closes |
+| `src/seat.rs:665` | "the default: no window ever elapses, because a fact the caller did not give must never give a shorter window" | `lone_admit_window` | closes: no lone admission lands |
+| `src/seat.rs:690` | "A binding that states none, or a guardian's (`person`), types nobody. Default `None`." | `target_kind` | **opens:** a machine whose kind only its owner binding says is read as a person, in a count and in an election |
+| `src/seat.rs:747` | "Default [`Fact::Unread`]: two tips under different record versions then wait at their common members." | `regime_entrenched` | closes: after a change of the record beside another change, the room waits |
+| `src/seat.rs:754` | "[`Fact::Unstated`]: the record carries no `policy`, which equals only another absent one" | `regime_policy` (`Unread`) | the same |
+| `src/seat.rs:762` | "Not [`SeatRow::private_room`] (a plain bool read on the founding row, which cannot say it is unread). Default [`Fact::Unread`]." | `regime_membership` | the same |
+
+**The other views**
+
+| where | the Kernel's sentence | the ask, and who implements it | unanswered |
+|---|---|---|---|
+| `src/epoch.rs:63` | "Default `None`, not known: a rotation is due, so a caller that does not answer it mints at every write" | `EpochGrant::recipient`, by `MintRow` (`src/ask/key_grants.rs:792`) | closes, dearly: a new key for every sealed write. Read by `rotation_due` and `seal_under_entitled`, which Persist does not call yet |
+| `src/epoch.rs:68` | "Default `None`, not known: read as the minter's own row, which can only make a rotation due." | `EpochGrant::signer`, by the same | for a rotation as the sentence says. **But `mints`, `next_epoch` and `current` read it too** (`of_mint`, `src/epoch.rs:87`): there it opens. A row that somebody else signed counts among the minter's mints. Of `epoch` Persist calls only `mint_covers` today, which does not read it; it matters with the first call of another |
+| `src/epoch.rs:73` | "Asked of a row the minter did not sign: one that concluded nothing is a row of no mint. Default `true`." | `EpochGrant::concluded`, by the same | opens, if `signer` is answered and this is not: a row that concluded nothing counts |
+| `src/moderation.rs:254` | "On the row where a report's ballots landed (the window's landing): the report it landed. Default: none." | `ModerationRow::landing_of`, by `PRow` (`src/present/moderation.rs:17`) | **another answer:** a withhold made after the report's own window had landed still answers that report |
+| `src/refused_peer.rs:119` | "`false` by default: an adapter that has not said so is never read as content, so no gap behind its `prev` is passed over." | `RefusedPeerRow::is_content`, by `PRow` (`src/present/refused.rs:119`) | closes: somebody let into a room waits for messages from before their time |
+| `src/refused_peer.rs:112` | "Empty by default: a row then names no predecessor this way, and the gather lets no gap pass (the answer of 0.13)." | `RefusedPeerRow::prev_names`, by the same | the same. Both have to be answered |
+| `src/root.rs:124` | "Default: absent, which means [`HALT_FUSE_SECS`] (CC 4.2.1.1)." | `RootBundle::halt_fuse_secs`, by `PBundle` (`src/present/root.rs:523`) | **another answer:** a charter that states a longer or shorter fuse is read with 86400 seconds. Read by `accord_halt::Halts`, which Persist does not call yet |
+
+**So the danger is not the same for all.** Those that close show themselves as something that does not work. The ones to look at first are those that give a wrong answer without a word: `target_kind`, `EpochGrant::signer`,
+`landing_of`, `election_grace_secs`, `window_cand`, `halt_fuse_secs`.
+
+**`LineSpec::draws_none`** (`src/line.rs:58`) is new with a default as well, but Persist implements no `LineSpec`; the Kernel's own does.
+
+**What does NOT compile, so nobody can miss it** (RUN 4, all 12 errors):
+
+| the ask | where in Persist | errors |
+|---|---|---|
+| `moderation::item_state` takes 10 arguments, not 8 | `src/ask/moderation.rs:1370`, `2604` | 4 |
+| `moderation::Vote::read` takes 3 arguments, not 2 | `src/ask/moderation.rs:1206` | 1 |
+| `moderation::Readings` has no `withhold` and no `lifted` any more, and is made by its constructor | `src/ask/moderation.rs:1463`, `2401` | 6 |
+| `SeatKind::ElectionOpen` is gone | `src/present/seat.rs:903` | 1 |
+
+The compiler checks the types first. Whether something more comes up behind these 12 was not looked at.
 
 ## 4. What the new store would need to keep ready
 
@@ -557,6 +657,49 @@ won in `src/ask` alone, without anything kept ready.
 
 **One thing the Kernel does not give:** a question by question gather, like that of the refused peer, for any other ask. For all others the store decides by the map which rows to hand over, and a row it leaves out
 is not noticed (2.1).
+
+### 4.5 If the room stood in front: which list would give each ask without a walk
+
+The question: take a list of today (4.1) and put the room before its key. Does one read of it then give the ask, and nothing else? A reading and a proposal; nothing was built.
+
+**Which rows can be put under a room by their own bytes.** The rule reads one statement and nothing beside it (`rule.rs`, `read`). A row placed in a room or a family states `community_id` or `family_id`; a membership row states
+`group`, an epoch grant `community`, a room key's record `room`. **These do not say it, or not always:**
+
+- rows of the families that follow another row: `custody:{kind}`, `duty:{kind}`, `stream:head`, `view_consent:{class}` (the Kernel's `src/audience_table.rs:445`);
+- rows of a room's lane that are placed elsewhere than in the room. The Kernel's table allows it for receipts, membership rows, delegations, windows, objections, quarantines, slashings, takedowns and reconsiderations, and not
+  for the four ballots and `duty_seat:end`, which can only be in a room (`src/audience_table.rs:31` and on);
+- a withdrawal: where it is counted, Persist's seat reading takes the room from the row it names (`src/present/seat.rs`, `withdraws`). I found no sentence that its own bytes must say the room;
+- a Welcome (addressed to one key), and a leaf vouch (placed at `self`, its room in blind words).
+
+So "the room in front" is right for them only if the room is taken over from the row they name **when they come in**, or when that row comes in after them. That is the one thing a rule over single statements cannot do.
+
+| the ask | the list that would serve it with the room in front | what is left over |
+|---|---|---|
+| the founding row of a room | **`roster`: it has the room in front today**, and the row with the group id among them | nothing |
+| **ROOM**, all of it: the roster, delegations, receipts, ballots, declines, windows, `duty_seat:end`, moderators' acts, objections, lifts; with it `room_answer`, the election, `act_in_force`, `live_holders`, `room_removals`, `keep_counts` | **`family`**: (room, family). This is `Store::room(room, families)`, which is there and empty | the rows above that do not say their room. The keys: next line |
+| **KEYS** and a person's list | **none.** A person's list is in no room; the room is the wrong prefix. `in_family` and `occurrence` give the rows of one key today; the fixpoint over the keys stays | needs the person in front, not the room |
+| **OWN**: the reader's rows over a room | **`signer`**: (room, key) | nothing |
+| the past of heads | none needed: a past lies within what `family` gave, and the owner's and key rows beside it | the names of each row, now in its text |
+| the roster at a head, `members_at`, who may read a row (`place`) | **`family`**, only the seat families; and KEYS | |
+| the copy rule (`audiences`) | **names (`namers`)**: (room, named row). The Kernel asks for just this: the rows of the room that name the row | custody rows, which follow |
+| **about one item or act** (`item_answer`, `report_word`, `lift_standing`, `outcome`) | **`family`** gives them with all other reports, votes and windows of the room: a walk over the room's cases, no more over the store. **names** with the room in front does not cut out the replies | to give one item alone the FAMILY has to be in front of the named row, not the room: (named row, family) |
+| quarantine markers | **`family`** for those placed in the room | markers placed at the commons are in no room; `in_family` by `sub` has them |
+| the lone admission: rows offered and not held | **`waiting`**: (room, missing row), read for the whole room | what each row lacks deeper in its past |
+| **who got a room's key** | **`address`**: (room, minter, epoch) as parts of a key and not as one hash. Then (room, minter) is one read over all epochs, whoever signed. `in_family` by author with the room in front still misses the rows that another key signed | nothing |
+| `key_grant::concludes` | as today by id and `SEAL_AT`; then ROOM | |
+| MLS: Commits, KeyPackages, withdrawals of vouches | **`family`** | nothing. The map places a vouch's withdrawal at the room's scope (`WIRE_MAP.md`, 6.5) |
+| MLS: Welcomes | none: they say no room. The namers of a Commit give them | a few other namers |
+| MLS: leaf vouches | **none, with any prefix**: the bytes do not say the room | a fact of this device |
+| one member's content in one room (`content::answers`) | **`in_family` by author**: (room, family, author) | one read for each content family |
+| the files of a room (`claims`) | **`family`** | nothing |
+| a blob, by digest | **none**: the ask goes over all rooms. `address` gives it today | the room in front would make it worse |
+| withdrawals of one row | none needed: `target` gives them today | |
+| owners, machine's key, the root, the halt, routes, consent, settings, amendments | **none**: they are in no room | the lists of today give them |
+| the refused peer | `RoomRoster` from `roster` today; `Seats` and `Ends` over a room from `family` | the other questions are about a key or a row |
+
+**The sentence for step 3.** With the room in front of `family`, every ask about a room is one read of that room's own rows; `signer`, names, `waiting`, `address` (epoch grants) and `in_family` by author with the room in front serve five
+more asks, each alone. **Three things no room prefix gives:** the persons behind the keys (they need the person in front), the rows about one item alone (the named row and the family), and the rows that do not say their room (taken over from the row they name,
+or a fact of this device).
 
 ## 5. What the Kernel says a store must guarantee
 
