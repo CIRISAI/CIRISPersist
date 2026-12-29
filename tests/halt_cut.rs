@@ -79,7 +79,7 @@ async fn cut_at(table: Option<&str>) -> [bool; 4] {
         match table {
             None => drop(said.expect("kept")),
             Some(_) => {
-                let why = said.err().expect("the write has to fail").to_string();
+                let why = said.expect_err("the write has to fail").to_string();
                 assert!(why.contains("cut here"), "{why}");
             }
         }
