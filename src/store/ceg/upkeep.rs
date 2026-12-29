@@ -1,0 +1,547 @@
+//! **The upkeep that a host asks for now and then** (`MaintenanceService::maintain`): the room of erased statements and of facts that were
+//! replaced is given back to the disk. Nothing else gives it back.
+//!
+//! - **The rule of when is SQLite's**: where a quarter or more is dead. Of the facts at least the size of one segment too, for each step
+//!   writes needed facts again.
+//! - **A call looks at [`LOOKS`] segments of statements at most** and the next one goes on behind them, for each look reads a segment while
+//!   changes wait. Where nothing was erased since the last round there is no look. `vacuum_substrate` looks at all.
+//! - **The last segment of statements is never tidied**, for it is written to. So a store with less than one segment, 64 MB, does not get
+//!   smaller by this.
+//! - **Without the room to write anew what is needed it is skipped**, by SQLite's word for it, `free_space_low`, and that is no error.
+//! - Damage stops the tidying of a segment by the store's own rule. The others go on, and the news name it (`News::unfinished`).
+//!
+//! No takedown and no withdrawal is carried out here: the host has doors of their own for those.
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use ceg_store::log::Usage;
+use ceg_store::Error as StoreError;
+
+use super::{CegBackend, CegStore, Failed};
+use crate::maintenance::{ArchiveReport, ArchiveWindow, Error, MaintenanceReport, VacuumReport};
+
+const LOOKS: usize = 4;
+/// What has to stay free behind it.
+const MARGIN: u64 = 1 << 20;
+/// The name in `News::unfinished`.
+const TIDYING: &str = "giving back the room of what was erased";
+const LOW: &str = "free_space_low";
+/// The place of the facts among what could not be tidied. No segment of statements has this number.
+const FACTS: u32 = 0;
+
+/// Where the upkeep of this open store is.
+#[derive(Default)]
+pub(super) struct Upkeep(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    /// The next segment of statements to look at, and how many erasures there were when this round began.
+    round: Option<(u32, u64)>,
+    /// How many rounds came to their end, for a test.
+    #[cfg(test)]
+    rounds: usize,
+    /// How many there were when the last whole round began. `None`: there was none since the open.
+    looked_for: Option<u64>,
+    /// How many changes of facts there were at the last look.
+    facts_at: Option<u64>,
+    /// What could not be tidied, by segment.
+    failed: BTreeMap<u32, String>,
+}
+
+#[derive(Default)]
+struct Did {
+    tidied: bool,
+    skipped: Option<&'static str>,
+    needed: u64,
+    free: Option<u64>,
+}
+
+impl Did {
+    /// Is there room for so many bytes? Where the system does not say, it is tried.
+    fn has_room(&mut self, store: &CegStore, bytes: u64) -> Result<bool, StoreError> {
+        let free = store.free_space()?;
+        let needed = bytes + MARGIN;
+        if needed >= self.needed {
+            (self.needed, self.free) = (needed, free);
+        }
+        if free.is_some_and(|free| free < needed) {
+            self.skipped = Some(LOW);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+fn is_worth_it(u: &Usage) -> bool {
+    let dead = u.whole.saturating_sub(u.live);
+    dead > 0 && dead * 4 >= u.whole
+}
+
+/// One that ends all of it, or `None` and it is noted for this place: the others go on.
+fn stops(failed: &mut BTreeMap<u32, String>, place: u32, e: StoreError) -> Result<(), StoreError> {
+    match e {
+        StoreError::Damaged { .. } => {
+            failed.insert(place, e.to_string());
+            Ok(())
+        }
+        e => Err(e),
+    }
+}
+
+impl State {
+    fn statements(&mut self, store: &CegStore, all: bool, did: &mut Did) -> Result<(), StoreError> {
+        let erasures = store.erasures();
+        if self.round.is_none() && self.looked_for == Some(erasures) && !all {
+            return Ok(());
+        }
+        let (mut at, began) = self.round.filter(|_| !all).unwrap_or((1, erasures));
+        let mut looks = 0;
+        while at < store.segments() {
+            if looks == LOOKS && !all {
+                self.round = Some((at, began));
+                return Ok(());
+            }
+            looks += 1;
+            self.failed.remove(&at);
+            match store.usage(at) {
+                Err(e) => stops(&mut self.failed, at, e)?,
+                Ok(u) if is_worth_it(&u) => {
+                    if !did.has_room(store, u.live)? {
+                        self.round = Some((at, began));
+                        return Ok(());
+                    }
+                    match store.tidy(at) {
+                        Ok(tidied) => did.tidied |= tidied,
+                        Err(e) => stops(&mut self.failed, at, e)?,
+                    }
+                }
+                Ok(_) => {}
+            }
+            at += 1;
+        }
+        (self.round, self.looked_for) = (None, Some(began));
+        #[cfg(test)]
+        {
+            self.rounds += 1;
+        }
+        Ok(())
+    }
+
+    fn facts(&mut self, store: &CegStore, did: &mut Did) -> Result<(), StoreError> {
+        let changes = store.changes();
+        if self.facts_at == Some(changes) {
+            return Ok(());
+        }
+        let segment = u64::from(super::log_settings().facts);
+        let is_worth_it = |u: &Usage| is_worth_it(u) && u.whole.saturating_sub(u.live) >= segment;
+        let mut u = store.usage_facts()?;
+        // each step deals with one segment, so more steps than there were segments would go round
+        for step in 1..=u.whole / segment + 1 {
+            if !is_worth_it(&u) {
+                break;
+            }
+            // what is needed of one segment, and the index
+            if !did.has_room(store, 2 * segment)? {
+                return Ok(());
+            }
+            match store.tidy_facts(false) {
+                Ok(true) => did.tidied = true,
+                Ok(false) => break,
+                Err(e) => {
+                    stops(&mut self.failed, FACTS, e)?;
+                    self.facts_at = Some(changes);
+                    return Ok(());
+                }
+            }
+            if step % 4 == 0 {
+                u = store.usage_facts()?;
+            }
+        }
+        self.failed.remove(&FACTS);
+        self.facts_at = Some(changes);
+        Ok(())
+    }
+}
+
+impl Upkeep {
+    fn run(&self, store: &CegStore, all: bool) -> Result<Did, StoreError> {
+        // one at a time
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut did = Did::default();
+        let done = state
+            .facts(store, &mut did)
+            .and_then(|()| state.statements(store, all, &mut did));
+        match done {
+            // somebody took the room meanwhile
+            Err(StoreError::Full) => did.skipped = Some(LOW),
+            done => done?,
+        }
+        let first = state.failed.values().next().cloned();
+        store
+            .absence()
+            .unfinished(TIDYING, state.failed.len() as u64, first);
+        Ok(did)
+    }
+}
+
+impl CegBackend {
+    async fn give_back_room(&self, all: bool) -> Result<VacuumReport, Error> {
+        let started = crate::host::clock::monotonic_now();
+        let open = std::sync::Arc::clone(&self.open);
+        let did = self
+            .store("maintain", move |store| {
+                Ok::<_, Failed<Error>>(open.upkeep.run(store, all)?)
+            })
+            .await?;
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        Ok(VacuumReport {
+            skipped_reason: did.skipped.map(str::to_owned),
+            space_needed_bytes: did.needed,
+            space_free_bytes: did.free,
+            ..VacuumReport::without_wal("ceg", elapsed_ms, did.tidied, false, "")
+        })
+    }
+
+    /// Give back the room of all that was erased or replaced, whichever segment it is in, where a quarter of it is dead. In the report:
+    /// `vacuumed` says that something was written anew. There is no log beside the store, so all `wal_` fields are empty, and no
+    /// statistics.
+    pub(crate) async fn vacuum_substrate(&self) -> Result<VacuumReport, Error> {
+        self.give_back_room(true).await
+    }
+
+    /// As SQLite: a key that ended 180 days ago or earlier is no longer known by its line in the read model. Its signed record stays. The
+    /// other three kinds, telemetry, incidents and the access log of secrets, this store does not keep, so they are not in the report.
+    pub(crate) async fn archive_expired(
+        &self,
+        window: ArchiveWindow,
+    ) -> Result<ArchiveReport, Error> {
+        let seconds = match window {
+            ArchiveWindow::SubstrateDefault => 180 * 86_400,
+            ArchiveWindow::Custom { seconds } => i64::try_from(seconds).unwrap_or(i64::MAX),
+        };
+        let before = chrono::Duration::try_seconds(seconds)
+            .and_then(|d| crate::host::clock::now().checked_sub_signed(d));
+        let gone = match before {
+            Some(before) => {
+                let work = move |s: super::held::Statements| {
+                    Ok::<_, Failed<Error>>(super::keys::delete_expired(&s, before)?)
+                };
+                self.statements("archive_expired", work).await?
+            }
+            None => 0,
+        };
+        Ok(ArchiveReport {
+            per_module: [("federation_keys_expired".to_owned(), gone)].into(),
+            total_removed: gone,
+        })
+    }
+
+    /// Both, within the bounds that the head of this file names.
+    pub(crate) async fn maintain(&self) -> Result<MaintenanceReport, Error> {
+        let started_at = crate::host::clock::now();
+        let started = crate::host::clock::monotonic_now();
+        let archive = self.archive_expired(ArchiveWindow::SubstrateDefault).await;
+        // on a full disk the first of the two cannot delete either, and the second says so
+        let archive = match archive {
+            Err(Error::Backend(why)) if why.contains(&StoreError::Full.to_string()) => {
+                ArchiveReport {
+                    per_module: [("federation_keys_expired".to_owned(), 0)].into(),
+                    total_removed: 0,
+                }
+            }
+            archive => archive?,
+        };
+        let vacuum = self.give_back_room(false).await?;
+        let footprint = self.footprint::<Error>("maintain").await?;
+        Ok(MaintenanceReport {
+            vacuum,
+            archive,
+            started_at,
+            elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+            footprint,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::federation::edition2::projection::{KeyProjection, ProjectionSet};
+    use crate::federation::FederationDirectory as _;
+    use crate::store::ceg::{held::New, spaces};
+    use ceg_store::log::Change;
+    use ceg_store::sim::SimFiles;
+    use ceg_store::store::Text;
+
+    fn id(kind: u8, n: u32) -> [u8; 32] {
+        let mut id = [kind; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        id
+    }
+
+    fn small_segments() {
+        std::env::set_var("CIRIS_CEG_SEGMENTS", "65536,16384");
+    }
+
+    async fn work<T: Send + 'static>(
+        ceg: &CegBackend,
+        work: impl FnOnce(&CegStore) -> Result<T, StoreError> + Send + 'static,
+    ) -> T {
+        let done = ceg.store("test", move |s| Ok::<_, Failed<Error>>(work(s)?));
+        done.await.unwrap()
+    }
+
+    /// `rows` statements of a thousand bytes, and as many facts of a hundred.
+    async fn fill(ceg: &CegBackend, rows: std::ops::Range<u32>) {
+        let put = ceg.statements("test", move |s| {
+            for part in rows.collect::<Vec<_>>().chunks(100) {
+                let texts: Vec<_> = part.iter().map(|n| [&id(3, *n)[..]; 32].concat()).collect();
+                let ids: Vec<_> = part.iter().map(|n| (id(1, *n), id(2, *n))).collect();
+                let new: Vec<New> = (ids.iter().zip(&texts))
+                    .map(|((statement, row), bytes)| New {
+                        statement: *statement,
+                        row: *row,
+                        bytes,
+                    })
+                    .collect();
+                s.put(&mut s.lock(), &new)?;
+            }
+            Ok::<_, Failed<Error>>(())
+        });
+        put.await.unwrap();
+    }
+
+    async fn write_facts(ceg: &CegBackend, times: u8) {
+        for t in 0..times {
+            work(ceg, move |store| {
+                for n in 0..300 {
+                    store.change(&[Change {
+                        space: spaces::DEVICE,
+                        key: &id(4, n),
+                        value: Some(&[t; 100]),
+                    }])?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+
+    async fn erase(ceg: &CegBackend, rows: std::ops::Range<u32>) {
+        work(ceg, move |store| {
+            for n in rows {
+                assert_eq!(store.erase(&id(2, n))?, 1);
+            }
+            Ok(())
+        })
+        .await;
+    }
+
+    async fn bytes(ceg: &CegBackend) -> u64 {
+        ceg.footprint::<Error>("test").await.unwrap().total_bytes
+    }
+
+    /// All that was not erased is there, and what was is not.
+    async fn is_whole(ceg: &CegBackend, erased: std::ops::Range<u32>, all: u32) {
+        work(ceg, move |store| {
+            for n in 0..all {
+                let voice = store.statement(&id(1, n))?.expect("held").text;
+                let whole = Text::Whole([&id(3, n)[..]; 32].concat());
+                assert_eq!(voice == whole, !erased.contains(&n), "{n}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+
+    /// 2,000 rows of which 1,500 are erased, and facts that were replaced ten times: the folder loses more than half, whatever is needed is
+    /// there, and when all is done a call does nothing.
+    #[tokio::test]
+    async fn the_room_of_what_was_erased_is_given_back() {
+        small_segments();
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        fill(&ceg, 0..2000).await;
+        write_facts(&ceg, 10).await;
+        erase(&ceg, 0..1500).await;
+        work(&ceg, |store| store.flush()).await;
+        let before = bytes(&ceg).await;
+        let mut calls = 0;
+        loop {
+            let said = ceg.maintain().await.unwrap();
+            assert_eq!(
+                (said.vacuum.dialect.as_str(), &said.vacuum.skipped_reason),
+                ("ceg", &None)
+            );
+            assert_eq!(said.footprint.total_bytes, bytes(&ceg).await);
+            if !said.vacuum.vacuumed {
+                break;
+            }
+            calls += 1;
+            assert!(calls < 40, "it comes to an end");
+        }
+        // the hundred rows of one put have a segment of their own, and fifteen of the twenty are dead
+        assert_eq!(calls, 15_usize.div_ceil(LOOKS));
+        let after = bytes(&ceg).await;
+        println!("GIVEN BACK: {before} -> {after} in {calls} calls");
+        assert!(after + 1_500_000 < before, "{before} -> {after}");
+        is_whole(&ceg, 0..1500, 2000).await;
+        // a second round, for nobody knew at the open whether something was erased, and then none
+        for _ in 0..20 {
+            assert!(!ceg.maintain().await.unwrap().vacuum.vacuumed);
+        }
+        let ended = |ceg: &CegBackend| {
+            let state = ceg.open.upkeep.0.lock().unwrap();
+            (state.round, state.looked_for)
+        };
+        assert_eq!(ended(&ceg), (None, Some(1500)));
+        // nothing was erased since, so no round begins
+        ceg.maintain().await.unwrap();
+        assert!(ceg.open.upkeep.0.lock().unwrap().rounds == 1);
+        assert!(ceg.news().is_well());
+        drop(ceg);
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        is_whole(&ceg, 0..1500, 2000).await;
+        // one erasure is not worth a new segment
+        erase(&ceg, 1600..1601).await;
+        for _ in 0..20 {
+            assert!(!ceg.maintain().await.unwrap().vacuum.vacuumed);
+        }
+        assert_eq!(ended(&ceg), (None, Some(1)));
+    }
+
+    /// With segments as they are for a node, a small store has one, and that is never tidied.
+    #[tokio::test]
+    async fn a_store_of_one_segment_gets_no_smaller() {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        fill(&ceg, 0..500).await;
+        erase(&ceg, 0..500).await;
+        work(&ceg, |store| store.flush()).await;
+        let before = bytes(&ceg).await;
+        assert!(!ceg.vacuum_substrate().await.unwrap().vacuumed);
+        assert_eq!(bytes(&ceg).await, before);
+    }
+
+    /// A damaged segment stays as it is and is told of, and the others are tidied. When it is asked again it is still told of.
+    #[tokio::test]
+    async fn damage_stops_one_segment_and_no_other() {
+        small_segments();
+        let folder = tempfile::tempdir().unwrap();
+        {
+            let ceg = CegBackend::open(folder.path()).await.unwrap();
+            fill(&ceg, 0..600).await;
+            erase(&ceg, 0..400).await;
+        }
+        let bad = folder.path().join("log-00000002");
+        let mut text = std::fs::read(&bad).unwrap();
+        let middle = text.len() / 2;
+        text[middle..middle + 2000]
+            .iter_mut()
+            .for_each(|b| *b ^= 0x55);
+        std::fs::write(&bad, &text).unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let before = bytes(&ceg).await;
+        assert!(ceg.vacuum_substrate().await.unwrap().vacuumed);
+        assert!(bytes(&ceg).await + 200_000 < before);
+        assert_eq!(std::fs::read(&bad).unwrap().len(), text.len());
+        for _ in 0..5 {
+            ceg.maintain().await.expect("no error at each tick");
+            let news = ceg.news().unfinished;
+            assert!(
+                matches!(&news[..], [u] if u.work == TIDYING && u.left == 1),
+                "{news:?}"
+            );
+        }
+    }
+
+    /// No free byte: no error, and it says why nothing was done. With room again it is done.
+    #[tokio::test]
+    async fn a_full_disk_is_no_error() {
+        small_segments();
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        fill(&ceg, 0..600).await;
+        write_facts(&ceg, 5).await;
+        erase(&ceg, 0..400).await;
+        work(&ceg, |store| store.flush()).await;
+        files.set_free(Some(0));
+        for _ in 0..3 {
+            let said = ceg.maintain().await.unwrap().vacuum;
+            assert_eq!(said.skipped_reason.as_deref(), Some(LOW));
+            assert!(!said.vacuumed && said.space_needed_bytes > 0);
+            assert_eq!(said.space_free_bytes, Some(0));
+        }
+        assert!(
+            !ceg.open.store.is_stopped(),
+            "it has not stopped the writes"
+        );
+        files.set_free(None);
+        let said = ceg.maintain().await.unwrap().vacuum;
+        assert!(said.vacuumed && said.skipped_reason.is_none());
+        is_whole(&ceg, 0..400, 600).await;
+    }
+
+    fn key(n: u8, until: Option<i64>) -> KeyProjection {
+        let day = |d| crate::host::clock::now() - chrono::Duration::days(d);
+        KeyProjection {
+            key_id: format!("key-{n}"),
+            pubkey_ed25519_base64: "A".repeat(44),
+            pubkey_ml_dsa_65_base64: "B".repeat(2604),
+            identity_type: "agent".into(),
+            valid_from: day(900),
+            valid_until: until.map(day),
+            registration_envelope: serde_json::Value::Null,
+            original_content_hash: "cd".repeat(32),
+            scrub_signature_classical: String::new(),
+            scrub_key_id: format!("key-{n}"),
+            scrub_timestamp: day(900),
+            persist_row_hash: hex::encode([n; 32]),
+            attestation_evidence: serde_json::Value::Null,
+            record_row_id: [n; 32],
+            kid: [n; 32],
+        }
+    }
+
+    /// Keys that ended long ago, lately, not yet and never: the same go as on SQLite, by its own time and by one that is asked for.
+    #[tokio::test]
+    async fn the_same_keys_expire_as_on_sqlite() {
+        use crate::maintenance::sqlite::SqliteMaintenanceBackend;
+        use crate::maintenance::MaintenanceService as _;
+        let sqlite = crate::store::SqliteBackend::open_in_memory().await.unwrap();
+        crate::store::Backend::run_migrations(&sqlite)
+            .await
+            .unwrap();
+        let theirs = SqliteMaintenanceBackend::new(sqlite.conn_handle());
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let ended = [None, Some(-30), Some(1), Some(179), Some(181), Some(700)];
+        let keys = (0..).zip(ended).map(|(n, until)| key(n, until)).collect();
+        let set = ProjectionSet {
+            keys,
+            ..Default::default()
+        };
+        sqlite.upsert_edition2_key_projection(&set).await.unwrap();
+        ceg.upsert_edition2_key_projection(&set).await.unwrap();
+        let there = async |d: &dyn crate::federation::FederationDirectory| {
+            let mut there = vec![];
+            for n in 0..6 {
+                let key = d.lookup_public_key(&format!("key-{n}")).await.unwrap();
+                there.push(key.is_some());
+            }
+            there
+        };
+        for (window, left) in [
+            (ArchiveWindow::SubstrateDefault, 4),
+            (ArchiveWindow::SubstrateDefault, 4),
+            (ArchiveWindow::Custom { seconds: 0 }, 2),
+        ] {
+            let old = theirs.archive_expired(window).await.unwrap();
+            let new = ceg.archive_expired(window).await.unwrap();
+            let name = "federation_keys_expired";
+            assert_eq!(old.per_module[name], new.per_module[name]);
+            assert_eq!(there(&sqlite).await, there(&ceg).await);
+            assert_eq!(there(&ceg).await.iter().filter(|t| **t).count(), left);
+        }
+    }
+}

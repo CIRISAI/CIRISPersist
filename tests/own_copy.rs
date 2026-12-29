@@ -1047,6 +1047,69 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
     }
 }
 
+/// **The very open that finds the loss, before it has written anything of it**: asked through the engine's doors, a row whose word may
+/// be lost is given to nobody and is not cut, and the host is told. The same after a kill at that point, and through the sweep
+/// that the keys start.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_waits_already_in_the_open_that_finds_the_loss() {
+    for what in [Whole::Age, Whole::Place, Whole::File] {
+        let (home, dsn, _scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, st, w) = put_whole(&sc, what).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        assert!(to_ask(&sc.n.engine).await.is_empty(), "nothing is lost");
+        sc.n = person(204, "sqlite::memory:").await;
+        let ceg = home.path().join("other.db.ceg");
+        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
+
+        let killed = home.path().join("killed.db");
+        let after_a_kill = format!("sqlite:///{}", killed.display());
+        for (kill, dsn) in [(false, &dsn), (true, &after_a_kill)] {
+            let at = format!("{what:?}, after a kill: {kill}");
+            sc.n = person(204, dsn).await;
+            let e = &sc.n.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let noted = async || {
+                let note = b.for_tests().fact("PURGE_NOTICES", b"lost").await;
+                note.expect("read").is_some()
+            };
+            assert!(!noted().await, "{at}: nothing of the loss is on the disk");
+            let first = given(&sc, &row, &st).await;
+            assert!(first.is_empty(), "{at}: {first:?}");
+            assert_eq!(to_ask(e).await, [row], "{at}");
+            let dir = e.federation_directory();
+            let held = async || dir.edition2_voices(&row).await.expect("read").len();
+            assert_eq!(held().await, 1, "{at}");
+            let lost = e
+                .everything_lost()
+                .await
+                .expect("read")
+                .expect("the CEG store");
+            assert!(lost.records_lost && e.store_news().expect("news").records_lost);
+            assert!(!noted().await, "{at}: and still nothing is");
+            if !kill {
+                // the power goes here: the files as they are now, with the node still up
+                let to = killed.with_file_name("killed.db.ceg");
+                std::fs::create_dir(&to).expect("folder");
+                for file in std::fs::read_dir(&ceg).expect("the store") {
+                    let file = file.expect("entry").path();
+                    std::fs::copy(&file, to.join(file.file_name().unwrap())).expect("copy");
+                }
+            }
+            // the first sweep of this open asks for the word, and waits
+            let told = e.set_local_device_keys(keys_of(&sc, &[K::D])).await;
+            assert!(told.expect("the sweep").failed > 0, "{at}");
+            assert_eq!(held().await, 1, "{at}: not cut");
+            let swept = given(&sc, &row, &st).await;
+            assert!(swept.is_empty(), "{at}: {swept:?}");
+        }
+    }
+}
+
 /// While a row waits, nobody is given it, and **its own person reads it on this device**: they are to say whether it stays.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

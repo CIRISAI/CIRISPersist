@@ -263,7 +263,7 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
 }
 
 /// While names are in no index on the disk: which index had them. If it is not that one any more, they are lost.
-const MOVING: &str = "facts-moving";
+pub(super) const MOVING: &str = "facts-moving";
 
 pub(super) type Covers = (Position, Position, u64);
 

@@ -774,6 +774,60 @@ mod ceg {
         one_of_four_keeps_it
     );
 
+    /// Four threads that meet at each notice: it is once in the order, and of four that close it one does. So often that a missing
+    /// lock is seen each time, also on a busy machine.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn four_threads_that_meet_keep_and_close_it_once() {
+        use super::*;
+        use sha2::Digest as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        const NOTICES: usize = 500;
+        let d = Arc::new(CegBackend::open_in_memory().await.expect("open"));
+        let meet = Arc::new(Barrier::new(4));
+        let (closed, first) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let runtime = tokio::runtime::Handle::current();
+        let threads = (0..4).map(|_| {
+            let (d, meet) = (Arc::clone(&d), Arc::clone(&meet));
+            let (closed, first) = (Arc::clone(&closed), Arc::clone(&first));
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                for n in 0..NOTICES {
+                    let id = hex::encode(sha2::Sha256::digest(n.to_le_bytes()));
+                    let h = PurgeExecution {
+                        notice_id: id.clone(),
+                        finalized_at: None,
+                        ..header(0, 0)
+                    };
+                    meet.wait();
+                    // the two doors by which a header comes, in turn
+                    if n % 2 == 0 {
+                        let put = runtime.block_on(d.put_erasure_execution(&h, &[]));
+                        put.expect("put");
+                    } else {
+                        let put = runtime.block_on(d.purge_put_execution(&h, &[]));
+                        let new = put.expect("put").header_inserted;
+                        first.fetch_add(usize::from(new), Ordering::Relaxed);
+                    }
+                    meet.wait();
+                    let done = runtime.block_on(d.purge_mark_finalized(&id, Utc::now()));
+                    closed.fetch_add(usize::from(done.expect("close")), Ordering::Relaxed);
+                }
+            })
+        });
+        let threads: Vec<_> = threads.collect();
+        let join = move || {
+            threads
+                .into_iter()
+                .for_each(|t| t.join().expect("a thread"))
+        };
+        tokio::task::spawn_blocking(join).await.expect("joined");
+        assert_eq!(closed.load(Ordering::Relaxed), NOTICES);
+        assert_eq!(first.load(Ordering::Relaxed), NOTICES / 2);
+        let all = d.list_purge_executions_since(None, 9_999).await;
+        assert_eq!(all.expect("list").len(), NOTICES);
+    }
+
     /// The two drops, without what they do to a fold record: nothing keeps one here yet.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dropped_row_is_gone_and_its_stub_is_there() {

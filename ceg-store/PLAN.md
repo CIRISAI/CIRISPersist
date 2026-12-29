@@ -4284,6 +4284,193 @@ that. Edge calls the first on every row it takes in.
 **Still to come into step1 before the fork runs one commit:** part B's hash (the mend above,
 four new tests, part E's narrower line), part D's three additions, part E's push.
 
+## Three pull requests are open; step1 has the listing of a folder that looks new (15:10 UTC)
+
+**Open against `main`:**
+
+- CIRISAI/CIRISPersist#1406, the doors for Edge, head 30acacc5: every check of the CI passed,
+  no conflict. It waits for a review and the owner's merge.
+- CIRISAI/CIRISPersist#1407, 126 uncalled functions, head 61d3b543: every Linux, Android and
+  wasm check passed. Two macOS jobs got no runner from GitHub and were cancelled; they are run
+  again once. Step 5a on this code, Postgres on empty databases: the library 1,284 of 1,284,
+  the test-anchor files 412 of 412.
+- CIRISAI/CIRISPersist#1408, `room_tips_of` over the kept rows, head f4ad7cb7; its CI runs.
+  Asked again in a room of 3,000: 62 ms before and 2.7 ms now where the member wrote 400,
+  439 ms and 20 ms where the member wrote all. The issue's mark of 1 ms is not reached; that
+  needs the answer itself kept for the room, a later part of step 3.
+- The review bot of the repository reviewed #1408 (no finding) and met its limit of use on the
+  other two.
+
+**Next pull requests, in this order:**
+
+- After #1406: the docs for the statement id, a test of the scene, and the cut of a withdrawn
+  file boxed inside its door (its future was 28,888 bytes under the device's keys, 184 now).
+  Branch `ceg-store/statement-id-named`, 6d735446.
+- After #1407: step 3's part A, branch `ceg-store/s3-part-a` at 1f1d73b5, made by the lead from
+  four commits of `ceg-store/s3-kernel` on top of #1407's head; its tree is the one step 3's
+  suite runs on. And 30 Python doors that nothing calls, branch `ceg-store/s5-python-doors`:
+  of 71 without a caller 41 stay (a document, the agent's coming use, the package's own
+  exports, doors newer than v63.0.0).
+
+**Step1, each merge after the lead's whole check:**
+
+- ec56dcdb: part B's 9c2ecbcb, a new store is made in milliseconds again. 532 passed.
+- 13906640 and 6d6e1d23: part D's 61698a36 (words that were missed, a log begun anew and a
+  lost note are counted; a fault in the count mended) and part E's a9c62aea (the lists of a
+  copied folder compared too: 0 silent of 28,320 and of 14,400). 536 passed.
+- this merge: part B's 13a8c8d8, a folder with later segments is no new store. 538 passed,
+  0 failed, 27 ignored. 1,012,032 bytes, 36,544 left.
+- Part B's planted mistakes on 9c2ecbcb gave no result (its disk was full and the script went
+  on); they run again on 13a8c8d8, 70 of them. Its 44,656 disks without syncs: 0 wrong.
+
+**Still to come into step1 before the fork runs one commit:** part D's decision for a folder
+where only a note of the store is left; then everybody's planted mistakes on that one commit.
+
+**Decided:**
+
+- A fact that nothing reads once #1407 is in is moved all the same (step 4). Four kinds of reads
+  go with #1407; the move compares those facts line by line instead, over every space by a loop.
+- "Erase"'s helper for a device's own reading stays one way for every store: five engine doors
+  get one allocation more on SQLite and Postgres. Condition: the whole SQLite suite and the
+  test-anchor files on Postgres run on the commit part S names.
+- The order of two halts in `halt_id` is not kept when an error passes between a door's question
+  and its write: accepted as a limit, with a test that the node stays halted by the other.
+- "Beside" makes leaf vouches for its worlds by hand, so that a Welcome's and a Commit's yes are
+  compared with vouched leaves and with a vouch that has ended.
+
+**For step 5, later:** `ci.yml`, `.config/nextest.toml` and `scripts/ci_feature_matrix.py` name
+tests of `substrate_machine`; the file is gone since the v62 work, and nothing answers to the
+filter.
+
+## All three pull requests are green; step 2 has a candidate on the tag (16:36 UTC)
+
+**Pull requests, all green in the CI and with no conflict; they wait for the owner's merge:**
+
+- CIRISAI/CIRISPersist#1406 (doors), #1407 (126 uncalled functions), #1408 (`room_tips_of`).
+- #1407: two macOS jobs got no runner in the first attempt; run again once, both passed. Its
+  numbers on Postgres, clippy and the size (1,505,696 bytes less in the wheel's library) are on
+  the pull request as a comment.
+- #1408's text says why "nothing kept" fell too, counted (144 of 400 proofs made again by
+  v63.9.0 in that scene, none now), and that this holds where the question is asked alone.
+
+**Branches made ready for the next pull requests:**
+
+- `ceg-store/statement-id-named` at 51b2a4ca (after #1406): docs for the statement id; the cut
+  of a withdrawn file boxed inside its door; and `begin_blob` says a takedown for every blob of
+  the file before a byte is sent (Edge asked; three small reads more for a chunk).
+- `ceg-store/s3-part-a` at 03fd349b (after #1407): step 3's part A, five commits picked by the
+  lead from `ceg-store/s3-kernel`; its tree is the one step 3's suite runs on (82718f84).
+- `ceg-store/s5-python-doors` (after #1407, not begun): 30 Python doors with no caller.
+
+**Step 2:** part S's candidate for the first commit on the tag is 35674644 on
+`ceg-store/s2-shell`: "blobs"' two mends, "rows"' proofs kept as facts, "erase", "agent",
+"keys and fold", step1 at 0c119b37. Not named: its list runs (about four hours). Plants on it
+so far: "erase" 71 of 71, "keys and fold" 52 of 52; "rows" 92 of 92 and "blobs" 43 of 43 on
+their own heads. Step1's later commits come as the second commit on the tag.
+
+**Step1, each merge after the lead's whole check:**
+
+- a26fd2b3: `tests/mover.rs` is `tests/store_mover.rs` (the fork's workflow takes test files
+  by the beginning of their names).
+- 4323d514: part D's 4f6d52d5, a folder where only a note of the store is left is no new store.
+  540 passed.
+- part B's 6991f548 and part D's c85c0f88: where only the note of the statements is left, the
+  facts are told as gone too; a test that a close, a flush and `note_the_end` each leave the
+  word safe (a planted mistake in the flush had not been seen). 542 passed, 0 failed,
+  27 ignored. 1,012,256 bytes, 36,320 left.
+- part E's a8d8d1be: a script and PROOF.md only.
+- Of 128 combinations of lost files only the empty folder opens as new without a word.
+
+**The fork on a26fd2b3:** Windows green whole (528 passed), the Intel Mac's first half green
+(362 passed); the counts of opened files are the same on both and as on Linux; the wipe's
+tests pass on both. The arm64 Mac and the Intel Mac's second half got no runner and are queued
+again once.
+
+**Open before a hash is named for the tag's planted mistakes:** part B's own runs on 6991f548,
+and its numbers for how long a small change waits beside readers with the new lock (one run on
+the Intel Mac had a single long wait; Windows had none).
+
+**Step 3, read and not run:** 127 of the 244 public async doors of `Engine` can come to a row
+on a way that no read door covers (`design/ceg-store/step3/OUTSIDE.md` on
+`ceg-store/s3-kernel`). The one to measure first is `owed_files`, which Edge asks.
+
+## The megabyte holds for a program that aborts on a panic (16:50 UTC)
+
+- Part E found that redb panics once in a plain test run, on Linux, macOS and Windows alike, when
+  it opens an index file that is a mix of two times. The store catches it, throws the index away
+  and makes it again. Nothing catches it in a program built with `panic = "abort"`.
+- The size of box 6 is measured with `--profile small`, which says `panic = "abort"`. Measured
+  by the lead on 3d9a8b14 with unwinding: 1,152,040 bytes, 103,464 over the megabyte
+  (1,012,256 with abort).
+- The hosts that are known unwind: Persist's release profile (Cargo.toml:1086) and the Server's
+  (its Cargo.toml says so for a reason of its own, the Windows 7 build). Edge sets no profile.
+- So: the box holds as the issue words it ("a binary built for size"); PROOF.md says both
+  numbers; the Server's library before and after is measured in step 5. Step 2's pull request
+  says in its text that the host must unwind. To tell the owner.
+- An open that finds the facts' first segment and both notes gone tries 65,536 names of files,
+  more than once: 281 ms on a real folder, where a sound open takes 2.3 ms. It ends in
+  `Error::Lost`. Not for the first named hash; part B lists the folder once after it, with the
+  counts of `log_opens` as its test.
+- TAKEN BACK by part E: "the opens got dearer" (2.5 ms against 1.8 and so on) was noise from
+  measuring one store after the other. Measured in turn, ten rounds, on 8df4f1db, 0c119b37 and
+  4323d514: an open with an index 0.41, 0.42, 0.42 ms; without one 1.60, 1.72, 1.68 ms. Nothing
+  to look for. The 65,536 names stand: they are the whole difference in `proof_best_effort`.
+  Part E's rule from it: times are compared only in turn.
+
+## Step 2's box is not met word for word: 26 tests with a store address fail (16:59 UTC)
+
+The issue's box: "Every test that takes a store address also runs on this one, and passes."
+On the candidate 35674644, by part S's whole run (3,441 run, 3,415 passed): 1,224 of 1,250
+tests with a store address pass. All 26 that fail take a store address. They had been called
+"the known ones", which only meant "the same names as before". None is known; they are:
+
+- **Ten in `src/ask`, open.** They test what the new store must do (words shared with a device,
+  a room, a family; a withdrawal that cuts), but ask the engine for its SQLite backend by name.
+  Decided: an arm in the test code, as a commit of its own that touches only code under
+  `#[cfg(test)]`; the bodies stay; each file is seen to fail on the new store by a planted
+  mistake of the part that owns the behaviour.
+- **Two that open a bare SQLite backend on the engine's address, open.** The same mend.
+- **Ten about SQLite's own file** (tables, query plans, upgrades): a counted exception, by name.
+  The check is red if one of them passes on the new store.
+- **Four on tables that the new store does not keep** (step 5 takes them out): a counted
+  exception, by name. The pull request says what a host gets that calls those functions.
+- `key_walk_needed` was too slow for the run's limit; it takes an address and is run apart.
+
+So the pull request of step 2 is opened on the head where the twelve pass, and its text says
+"N tests take a store address, N-14 pass, 14 by name". The candidate's hash does not move.
+
+**Also since the last section:**
+
+- CIRISAI/CIRISPersist#1409, opened by the lead: `list_purge_bundles_since` fails for a
+  steward's purge carried out by today's door (met by "erase", read by the lead at v63.9.0).
+- "Erase": the damaged header of a takedown and of a steward's purge is made again from the
+  held notice (1fc9378b, for the second commit on the tag); 80 planted mistakes now.
+- Part C: in a build that aborts on a panic the index's sum is compared at every open, so the
+  file that makes redb panic is refused before redb reads it (one expression; decided yes).
+  Of the 140 KB that unwinding costs, redb's code is 93 KB.
+- "Rows", next on its own branch: the note of changed facts first. The keys of a room
+  ((room, family) and (room, author), not `Reading.room`) wait for step 3's part C, their only
+  reader: by "rows"' own lines they do not bring `room_tips_of` under 1 ms, part C does.
+- Plants on the candidate: "erase" 71 of 71, "keys and fold" 52 of 52, "blobs" 43 of 43,
+  "rows" 92 of 92, "agent" 149 of 149. "Keys and fold"'s whole run: SQLite 2,856 of 2,856.
+- Edge's three legs (62 of 72 rounds, six machines): #1406's head against the tag, ratio 0.987
+  (0.97 to 1.01). On the pull request as a comment.
+
+## Box 6 in plain words; the fork's run of a26fd2b3 (17:10 UTC)
+
+- **Box 6, as PROOF.md's table says it now:** in a program that aborts on a panic the store adds
+  1,012,256 bytes: under 1 MiB by 36 KB and over 1,000,000 by 12 KB. In a program that unwinds,
+  as the hosts that are known do: 1,152,040 bytes, 103 KB over. For the hosts we know, box 6 is
+  not met. Told to the owner in those words.
+- Part C's change for a program that aborts (the index's sum compared at every open) is decided
+  and on its way; part E's test `what_a_volume_that_lies_costs` now asks for 0 panics that come
+  through, and the catch taken out is seen to fail there (65 breakages in its list).
+- **The fork on a26fd2b3, attempt 2:** Windows whole green (528), the Intel Mac whole green
+  (533), the arm64 Mac's first half green (362); its second half got no runner twice. No test
+  failed. Untested on arm64: the lock's unit tests in their repaired form. So the workflow runs
+  the library's own tests in both halves now (7bec04fa), and that commit runs on the fork once.
+- The counts of `log_opens` are the same on Linux, Windows and both Macs.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask

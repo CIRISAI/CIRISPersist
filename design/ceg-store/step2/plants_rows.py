@@ -152,8 +152,8 @@ EDITS = [
     ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
      "(if %s { self.doubted.load(std::sync::atomic::Ordering::Relaxed) } else { self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed) })", LOOK),
     # the list of the changed facts
-    ("a change of facts is not told", N, "self.changed.note(changes); done?;", "if !%s { self.changed.note(changes); } done?;", CHANGED),
-    ("a change that waits is not told", N, "self.changed.note(changes); done }", "if !%s { self.changed.note(changes); } done }", CHANGED),
+    ("a change of facts is not told", N, "self.changed.note(changes); self.heard(done)?;", "if !%s { self.changed.note(changes); } self.heard(done)?;", CHANGED),
+    ("a change that waits is not told", N, "self.changed.note(changes); self.heard(done) }", "if !%s { self.changed.note(changes); } self.heard(done) }", CHANGED),
     ("lost records: the list goes on", N, "if !self.absence.sure() { return None; }", "if !self.absence.sure() && !%s { return None; }", CHANGED),
     ("an index made again ends no mark", N, "index: self.store.index_news().len(),", "index: if %s { 0 } else { self.store.index_news().len() },", CHANGED),
     ("a damaged record ends no mark", L, "self.damages += 1;", "if !%s { self.damages += 1; }", CHANGED),

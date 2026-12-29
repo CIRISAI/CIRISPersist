@@ -179,6 +179,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
         "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating",
     ]),
+    ("the upkeep: it says what it did and what it could not do", &["archive_expired", "give_back_room", "maintain", "vacuum_substrate"]),
     ("it asks other functions of this backend, and those say it", &[
         "attesting_identity_type", "manifest_blob", "purge_delete_tombstoned_trace",
         "stream_named_digests", "trace_blob_held", "trace_id_of_blob",
@@ -206,13 +207,13 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it looks for what was lost or damaged", &[
         "everything_lost", "evidence_of_missing_keys",
         "bytes_left", "damaged_statements", "halts_not_applied",
-        "is_withheld_for_a_word", "purges_to_look_at", "words_to_ask",
+        "is_withheld_for_a_word", "purges_to_carry_out_again", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
         "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
@@ -244,6 +245,8 @@ pub enum Signal {
         /// Which one.
         log: Which,
     },
+    /// **The store takes no writes any more until it is opened anew**, and goes on answering reads ([`StoppedForWrites`]).
+    StoppedForWrites,
     /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
     IndexBroke,
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
@@ -283,6 +286,12 @@ pub enum Signal {
     NewKey {
         /// Which key.
         what: &'static str,
+    },
+    /// **The damaged record of a takedown, a purge or a members' removal was made again from its notice**, now or at an earlier open, and the
+    /// act is carried out once more ([`super::News::purges_made_again`]).
+    PurgeMadeAgain {
+        /// The notice's id; of a members' removal the report's.
+        notice: [u8; 32],
     },
     /// The store mended something by itself.
     Mended {
@@ -484,6 +493,17 @@ fn lost_log_means(log: Which) -> &'static str {
     }
 }
 
+/// Purges whose damaged record was made again ([`super::News::purges_made_again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgesMadeAgain {
+    /// How many.
+    pub purges: usize,
+    /// So many of them are not carried out once more yet.
+    pub unfinished: usize,
+    /// When the first of them was made again.
+    pub since: DateTime<Utc>,
+}
+
 /// Damage that an open found in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -518,6 +538,16 @@ impl From<&Damage> for Place {
     }
 }
 
+/// **The store takes no writes any more.** An error of the disk left it not knowing what the disk holds, so every change is refused until the
+/// node is started anew. Reads go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedForWrites {
+    /// When this backend saw it first.
+    pub since: DateTime<Utc>,
+    /// What the store said at the write that failed.
+    pub why: String,
+}
+
 /// All that is lost or damaged in the store ([`super::CegBackend::everything_lost`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EverythingLost {
@@ -536,6 +566,8 @@ pub struct EverythingLost {
     /// So many commits in a row could not note how far their log goes, as on a full disk. The commits are safe, but damage to them could go
     /// untold until a note goes through.
     pub notes_missed: u32,
+    /// As in the news.
+    pub stopped_for_writes: Option<StoppedForWrites>,
 }
 
 /// Whether "there is no such fact" can be believed, and all else that is wrong with this store. One for the open store;
@@ -553,7 +585,7 @@ struct State {
     counts: Counts,
     /// Those of facts by now.
     facts_counted: AtomicUsize,
-    /// This open itself found damage in the log of facts, or in a note of it.
+    /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
     index_broke: Option<Broke>,
@@ -577,10 +609,14 @@ struct Met {
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
+    /// By the notice: since when, and whether it is carried out.
+    purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool)>,
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
-    /// How often the index had broken when it was last looked at.
+    /// How often the index had broken when it was last looked at, and when that was seen to change.
     index_news: usize,
+    index_since: Option<DateTime<Utc>>,
+    stopped: Option<StoppedForWrites>,
     halt_records: Vec<HaltRecordDamaged>,
     halts_not_read: Vec<HaltRecordNotRead>,
     /// SHA-256 of the accords whose record could not be read at the open.
@@ -654,7 +690,9 @@ impl Absence {
             facts_counted: AtomicUsize::new(found.counts.facts),
             facts_damaged: found.damage.iter().any(|d| {
                 let of_facts = d.file.starts_with("own-") || d.file == "newest-own";
-                of_facts || d.may_hide() == Some(Which::Facts)
+                let hides = of_facts || d.may_hide() == Some(Which::Facts);
+                // told at every open until the host has judged it, and lost once
+                hides && d.kind != Harm::BegunAnew
             }),
             aside: Mutex::new(logs_lost(found)),
             index_broke: found.index_broke.clone(),
@@ -708,6 +746,7 @@ impl Absence {
             return;
         }
         met.index_news = news.len();
+        met.index_since = Some(crate::host::clock::now());
         drop(met);
         if let Some(newest) = news.iter().map(|n| n.counts.facts).max() {
             self.0.facts_counted.fetch_max(newest, SeqCst);
@@ -719,6 +758,19 @@ impl Absence {
             self.met().send(Signal::AtOpen { records_lost: true });
         }
         self.met().send(Signal::IndexBroke);
+    }
+
+    /// The store has stopped taking writes. `why`: what it said, for who heard it. The first word counts.
+    pub(super) fn stopped(&self, why: Option<&ceg_store::Error>) {
+        let mut met = self.met();
+        if met.stopped.is_some() {
+            return;
+        }
+        let why = why.map_or_else(|| "an error of the disk".to_owned(), ToString::to_string);
+        tracing::error!(why, "ceg: THE STORE TAKES NO WRITES ANY MORE until the node is started anew. It goes on answering reads");
+        let since = crate::host::clock::now();
+        met.stopped = Some(StoppedForWrites { since, why });
+        met.send(Signal::StoppedForWrites);
     }
 
     fn met(&self) -> MutexGuard<'_, Met> {
@@ -804,6 +856,26 @@ impl Absence {
         let times = met.mended.get(what).map_or(0, |m| m.0) + 1;
         met.mended.insert(what, (times, now));
         met.send(Signal::Mended { what });
+    }
+
+    /// The record of this purge was made again, and the host has not looked at that yet.
+    pub(super) fn purge_made_again(&self, notice: [u8; 32], since: DateTime<Utc>, finished: bool) {
+        let mut met = self.met();
+        met.purges_again.insert(notice, (since, finished));
+        tracing::warn!(notice = %hex::encode(notice), finished, "ceg: a purge whose record was damaged is carried out once more");
+        met.send(Signal::PurgeMadeAgain { notice });
+    }
+
+    /// It is carried out to its end now.
+    pub(super) fn purge_is_finished(&self, notice: &[u8; 32]) {
+        if let Some(purge) = self.met().purges_again.get_mut(notice) {
+            purge.1 = true;
+        }
+    }
+
+    /// The host has looked at it.
+    pub(super) fn purge_is_looked_at(&self, notice: &[u8; 32]) {
+        self.met().purges_again.remove(notice);
     }
 
     /// `work` has run over the store and could not do `left` things. None: it went through.
@@ -952,8 +1024,16 @@ impl Absence {
         self.0.facts_counted.load(SeqCst)
     }
 
+    /// As the index news raise it while the store runs.
+    #[cfg(any(test, feature = "ceg-under-test"))]
+    pub(super) fn count_one_more_loss(&self) {
+        self.0.lost.store(true, SeqCst);
+        self.0.facts_counted.fetch_add(1, SeqCst);
+    }
+
     /// Facts are lost and this open found damage among them itself. On a full disk the count can miss a new loss, and this tells of it.
-    /// It says yes too often: also for damage that hides nothing.
+    /// It says yes too often: also for damage that hides nothing. A log of facts that was lost as a whole is not told here: whoever goes
+    /// by this has kept what it saw before in a fact, and that is lost with it.
     pub(super) fn may_have_lost_more(&self) -> bool {
         !self.sure() && self.0.facts_damaged
     }
@@ -1015,6 +1095,7 @@ impl Absence {
             statements_lost: found.statements_lost,
             records_lost: found.facts_lost,
             notes_missed: found.words_missed,
+            stopped_for_writes: self.met().stopped.clone(),
         }
     }
 
@@ -1059,6 +1140,11 @@ impl Absence {
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),
             logs_lost: self.aside().clone(),
+            // whoever needs it waits, or gets an error
+            index_broken_since: (index.last())
+                .filter(|newest| newest.made_again != Some(true))
+                .and(met.index_since),
+            stopped_for_writes: met.stopped.clone(),
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,
@@ -1109,6 +1195,13 @@ impl Absence {
                     first: *first,
                 })
                 .collect(),
+            purges_made_again: met.purges_again.values().map(|p| p.0).min().map(|since| {
+                PurgesMadeAgain {
+                    purges: met.purges_again.len(),
+                    unfinished: met.purges_again.values().filter(|p| !p.1).count(),
+                    since,
+                }
+            }),
             mended: met
                 .mended
                 .iter()
@@ -1136,7 +1229,7 @@ pub(super) fn say(folder: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The sources of the backend, but for its tests and what only tests use, without their comments.
@@ -1176,23 +1269,32 @@ mod tests {
         texts
     }
 
-    /// Each function that looks and does not write is in the table, or in the other list with its reason.
-    #[test]
-    fn no_read_is_forgotten() {
-        let mut quiet = BTreeSet::new();
+    /// The functions of the backend by name, each with its text.
+    pub(in crate::store::ceg) fn functions() -> Vec<(String, String)> {
+        let mut all = vec![];
         for text in sources() {
             let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-            // the functions of the backend, and what they are made of says it for itself
+            // what they are made of says it for itself
             let text = text.replace("\n    pub async fn ", "\n    pub(crate) async fn ");
             // some are written in the block of their trait
             let text = text.replace("\n    async fn ", "\n    pub(crate) async fn ");
             for f in text.split("\n    pub(crate) async fn ").skip(1) {
                 let name = f.split(['(', '<']).next().unwrap();
                 let body = f.split("\n    }\n").next().unwrap();
-                let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
-                if !says.iter().any(|s| body.contains(s)) {
-                    quiet.insert(name.to_owned());
-                }
+                all.push((name.to_owned(), body.to_owned()));
+            }
+        }
+        all
+    }
+
+    /// Each function that looks and does not write is in the table, or in the other list with its reason.
+    #[test]
+    fn no_read_is_forgotten() {
+        let mut quiet = BTreeSet::new();
+        for (name, body) in functions() {
+            let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
+            if !says.iter().any(|s| body.contains(s)) {
+                quiet.insert(name);
             }
         }
         let listed = SAYS_NOTHING.iter().flat_map(|(_, names)| *names);

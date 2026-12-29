@@ -4,6 +4,7 @@
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG              # the tables, in Markdown
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
     count.py now NOTES LOG                                      # where the backend stands: one number, and what stops the rest
+    count.py check LOG                                          # after such a run: only the exceptions fail, and each of them does
 
 NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
 way. Logs and notes of several runs can be put one after the other in one file.
@@ -63,7 +64,26 @@ def now(notes_file: str, log_file: str) -> int:
     return 0
 
 
+def check(log_file: str) -> int:
+    """The exceptions are named one by one, each with its reason, in tests/take-an-address-and-fail.tsv. Red if a test fails that is not among
+    them, and if one of them passes or did not run: so the table can hide nothing and cannot rot."""
+    log = read_log(log_file)
+    rows = [r.split("\t") for r in (HERE / "tests/take-an-address-and-fail.tsv").read_text().split("\n")[1:] if r]
+    why = {f"{binary.split('::', 1)[1] if '::' in binary else 'lib'} {test}": reason for reason, binary, test in rows}
+    failed = {t for t, end in log.items() if end not in ("PASS", "SKIP")}
+    wrong = [f"fails and is no exception: {t}" for t in sorted(failed - why.keys())]
+    for t in sorted(why.keys() - failed):
+        how = {"PASS": "passes, so take it out of the table"}.get(log.get(t, ""), "did not run: other features, or another name")
+        wrong.append(f"an exception that {how}: {t}")
+    for reason, n in sorted(collections.Counter(why.values()).items()):
+        print(f"{n} exceptions: {reason}")
+    print(*(wrong or [f"{len(log)} tests in the log, {len(failed)} fail, and they are the {len(why)} exceptions"]), sep="\n")
+    return bool(wrong)
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["check"]:
+        return check(sys.argv[2])
     if sys.argv[1:2] == ["now"]:
         return now(sys.argv[2], sys.argv[3])
     args = [a for a in sys.argv[1:] if a != "--tests"]
