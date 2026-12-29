@@ -308,7 +308,7 @@ fn a_wrong_bit_while_opening() {
 /// confirmed when it is opened again. An error in the index does not stop it: see `store_again.rs`.
 #[test]
 fn it_stops_after_an_error() {
-    let (mut seen, mut in_index) = (0, 0);
+    let (mut seen, mut in_index, mut in_word) = (0, 0, 0);
     for fault in [Fault::Full, Fault::ShortWrite, Fault::Sync] {
         for at in 0..30 {
             let files = SimFiles::new();
@@ -318,9 +318,20 @@ fn it_stops_after_an_error() {
             files.fail_at(files.operations() + at, fault);
             let mut n = 2;
             let mut failed = None;
-            while failed.is_none() && s.index_news().is_empty() {
+            while failed.is_none() && s.index_news().is_empty() && n < 99 {
                 n += 1;
                 failed = s.put(&[put(n, 1, &b)]).err();
+            }
+            if n == 99 {
+                // It was in the word of how far the log is confirmed. The commit was safe already, and the next one writes
+                // that word anew: nothing is wrong, and nothing is lost.
+                assert!(fault == Fault::ShortWrite && !s.is_stopped());
+                files.heal();
+                s.close().unwrap();
+                let (s, opening) = open(&files).unwrap();
+                assert!(opening.damage.is_empty() && s.feed(0, 999).unwrap().len() == 99);
+                in_word += 1;
+                continue;
             }
             let Some(failed) = failed else {
                 assert!(!s.is_stopped());
@@ -353,7 +364,10 @@ fn it_stops_after_an_error() {
             seen += 1;
         }
     }
-    assert!(seen + in_index == 90 && seen > 20 && in_index > 60, "{seen}, {in_index} in the index");
+    assert!(
+        seen + in_index + in_word == 90 && seen > 20 && in_index > 40 && in_word > 0,
+        "{seen}, {in_index}, {in_word}"
+    );
 }
 
 /// A piece that fills the disk gives its room back, and the store goes on.

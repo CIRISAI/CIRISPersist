@@ -386,7 +386,8 @@ impl<F: Files> Chain<F> {
                 write_first(&*c.files, kind, true, c.lowest.unwrap_or(first), n)?;
             }
             c.begin(n, if n > 1 { BEGUN_ANEW } else { 0 })?;
-            // so a log that has no such word has lost it
+            // So a log that has no such word has lost it. In all three places: a word of the lost log says nothing of this one.
+            c.vouch();
             c.vouch_safely()?;
             let opened = Opened {
                 covers_ok: covers_nothing,

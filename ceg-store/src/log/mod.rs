@@ -187,7 +187,8 @@
 //!
 //! Three times for each log, 512 bytes apart. The commits write the last two in turn, **without a sync**, as
 //! that would cost as much as the commit. The first is there from the beginning, and an open writes it anew, with a sync of
-//! its own, if none of the three says where the log ends. So a power cut leaves one of them, also if it tears two.
+//! its own, if none of the three says where the log ends. If a commit cannot write its word nobody is told: the
+//! commit is safe, and the next one writes a word again. So a power cut leaves one of them, also if it tears two.
 //! At the end of an open and after [`Log::note_the_end`], which a close calls, the last word is right and safe. So it is never ahead of what was
 //! confirmed, and may be behind if the power goes. At open:
 //!
