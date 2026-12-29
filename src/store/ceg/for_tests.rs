@@ -213,15 +213,17 @@ impl ForTests<'_> {
         let rules = rules.to_owned();
         self.0
             .store("for_tests", move |store| {
-                let number = super::rule::number_of(&[&rules]);
-                let mut had = 0;
-                for held in store.feed(0, usize::MAX)? {
-                    if store.proof(held.number)?.is_some() {
-                        store.set_proof(held.number, number, rules.as_bytes())?;
-                        had += 1;
-                    }
-                }
-                Ok(had)
+                // those that wait too
+                store.flush()?;
+                let rules = super::rule::number_of(&[&rules]).to_be_bytes();
+                let space = spaces::VOICE_PROOF;
+                let old = store.facts(space, &[], usize::MAX)?;
+                let new: Vec<Vec<u8>> = old.iter().map(|k| [&rules, &k[8..]].concat()).collect();
+                let of = |key, value| Change { space, key, value };
+                let mut changes: Vec<Change> = old.iter().map(|k| of(k, None)).collect();
+                changes.extend(new.iter().map(|k| of(k, Some(&b""[..]))));
+                store.change(&changes)?;
+                Ok(old.len())
             })
             .await
     }
@@ -485,8 +487,16 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
 /// # Panics
 /// No such space.
 pub fn disk_gives_an_error(folder: &Path, space_name: &str, now: bool) {
+    disk_gives_errors(folder, space_name, if now { usize::MAX } else { 0 });
+}
+
+/// The same for so many reads of a fact that is there, and then no more.
+///
+/// # Panics
+/// No such space.
+pub fn disk_gives_errors(folder: &Path, space_name: &str, times: usize) {
     let space = space(space_name).expect("a space");
-    super::watched::cannot_read(folder, space, now);
+    super::watched::cannot_read(folder, space, times);
 }
 
 /// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.

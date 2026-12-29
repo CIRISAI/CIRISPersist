@@ -678,7 +678,9 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
         let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
         let put = || d.put_erasure_execution(&h, &t);
         let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
-        [a, b, c, e].map(|put| put.expect("put"));
+        for put in [a, b, c, e] {
+            put.expect("put");
+        }
     }
     let all = d.list_purge_executions_since(None, 1000).await;
     assert_eq!(all.expect("list").len(), 120);

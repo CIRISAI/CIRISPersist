@@ -2,7 +2,7 @@ segments of statements: 4
   log-00000001-b          1776 bytes,         1776 needed
   log-00000002           13472 bytes,        13472 needed
   log-00000003            2000 bytes,         1848 needed
-  log-00000004            1128 bytes,         1024 needed
+  log-00000004            1128 bytes,         1128 needed
 segments of own facts
   own-00000001            1304 bytes, 1 values in it
   own-00000002            1280 bytes, 0 values in it

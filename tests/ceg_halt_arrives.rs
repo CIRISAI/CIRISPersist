@@ -16,7 +16,7 @@ use ciris_persist::federation::edition2::halt::{
 use ciris_persist::federation::edition2::ingest::{put_statement, INGEST_TIER};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::store::ceg::for_tests::disk_gives_an_error;
+use ciris_persist::store::ceg::for_tests::{disk_gives_an_error, disk_gives_errors};
 use ciris_persist::store::ceg::{CegBackend, Errs, Signal, UNREADABLE_HALTS};
 use ciris_persist::{BackendDispatch, Engine};
 use ciris_verify_core::cde::{self, Value};
@@ -713,4 +713,101 @@ async fn with_an_error_of_the_disk_for_what_was_judged() {
     disk_gives_an_error(&path, "FOLD", false);
     let h = asked(&e).await.unwrap();
     assert_eq!(standing(&h), sorted([first, row(&second)]));
+}
+
+/// A latch of a release before 63.9.0, in both of its forms, as a store has it that was moved here from SQLite. The first question writes it anew:
+/// the halt goes on from its time, and the news does not call it new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_latch_of_an_earlier_release_has_no_new_halts() {
+    for of_63_8 in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("node");
+        let (e, first) = halted(&path).await;
+        let gone = 5_000_000;
+        let halt = serde_json::json!({"halt_id": "x", "halt_row": first.0, "elapsed_ms": gone,
+            "received_wall_ms": 1_700_000_000_000_u64, "confirmed": false});
+        let checkpoint = serde_json::json!({"monotonic_ms": 1, "boot": "00".repeat(16)});
+        let latch = if of_63_8 {
+            serde_json::json!({"halt": null, "halts": [{"halt": halt, "fuse_secs": 86_400}], "checkpoint": checkpoint})
+        } else {
+            serde_json::json!({"halt": halt, "checkpoint": checkpoint})
+        };
+        let d = e.federation_directory();
+        d.set_active_halt(FAMILY_KEY_ID, &first.hex(), Some(&latch.to_string()))
+            .await
+            .unwrap();
+        drop((d, e));
+        let e = open(&path).await;
+        let h = asked(&e).await.unwrap().expect("it stands");
+        assert_eq!(h.standing, [first]);
+        let left = h.remaining_ms.expect("a halt of one holder runs out");
+        assert!(left <= 86_400_000 - gone, "{left} ms are left");
+        let news = e.store_news().unwrap();
+        assert_eq!(news.halts_in_force_anew, [], "63.8.0: {of_63_8}");
+        let d = e.federation_directory();
+        let now = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().unwrap();
+        assert!(now.contains("latched"), "written anew: {now}");
+    }
+}
+
+/// **The disk's error passes at any moment**: behind 1 read of a copy, behind 2, and so on, while two tasks ask at one time and a halt comes. So
+/// one task can have asked during the error and the other behind it. Every halt stands, the first one with the time that it had, and nobody has to end
+/// anything. Their order is not kept: the door that got no latch makes one in the order of the rows, and 63.9.0 then takes over what is written
+/// down. So another halt can be the one that is named first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_an_error_of_the_disk_that_passes_at_any_moment() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("node");
+    let (e, first) = halted(&path).await;
+    // a time that nobody could count anew here
+    let d = e.federation_directory();
+    let had = 5_000_000;
+    let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().unwrap();
+    let mut latch: serde_json::Value = serde_json::from_str(&latch).unwrap();
+    latch["latched"][0]["elapsed_ms"] = had.into();
+    latch["latched"][0]["seen"] = serde_json::json!([]);
+    d.set_active_halt(FAMILY_KEY_ID, &first.hex(), Some(&latch.to_string()))
+        .await
+        .unwrap();
+    let mut rows = vec![first];
+    for n in 0..60 {
+        let statement = halt(1 + n % 2, 100 + n);
+        rows.push(row(&statement));
+        disk_gives_errors(&path, "HALTS", n % 30);
+        let (one, two, came) = tokio::join!(
+            asked(&e),
+            checkpoint_fuse(d.as_ref(), FAMILY_KEY_ID),
+            put(&e, DOORS[n / 30], &statement)
+        );
+        assert!(one.unwrap().is_some() && two.unwrap().is_some(), "{n}");
+        came.unwrap_or_else(|e| panic!("{n}: {e}"));
+        disk_gives_errors(&path, "HALTS", 0);
+        let h = asked(&e).await.unwrap().unwrap();
+        let mut all = rows.clone();
+        all.sort();
+        assert_eq!(standing(&Some(h)), all, "{n}");
+        let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().unwrap();
+        let latch: serde_json::Value = serde_json::from_str(&latch).unwrap();
+        let latched = latch["latched"].as_array().unwrap();
+        let note = latched.iter().find(|l| l["halt"] == first.hex());
+        let elapsed = note.unwrap()["elapsed_ms"].as_u64().unwrap();
+        assert!(elapsed >= had, "{n}: {elapsed}");
+        assert_eq!(told(&e), None, "{n}: no name is written down");
+    }
+    assert_eq!(not_read(&e), 1);
+
+    // The one that is named first may be another than before. Whoever ends it finds the node still halted by the others.
+    let named = asked(&e).await.unwrap().unwrap().standing[0];
+    for holder in [1, 2] {
+        let lift = put(&e, Door::Accord, &voice(holder, "active", &named)).await;
+        lift.expect("a lift");
+    }
+    let h = asked(&e).await.unwrap();
+    rows.retain(|r| *r != named);
+    rows.sort();
+    assert_eq!(standing(&h), rows);
+    // and a host that clears the name alone ends nothing that is held
+    let next = h.unwrap().halt_id;
+    d.clear_active_halt(FAMILY_KEY_ID, &next).await.unwrap();
+    assert_eq!(standing(&asked(&e).await.unwrap()), rows);
 }

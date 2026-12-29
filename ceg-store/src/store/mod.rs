@@ -201,7 +201,8 @@ pub struct Opening {
     /// The index was made again from the whole log: it was gone, damaged, of another rule or of another log.
     pub index_made_again: bool,
     /// Why the index that was there could not be used, or broke in this open. `None`: it was used, or there was none, or it
-    /// was sound and of another rule or another log, or it was not looked at, on a disk that keeps no syncs.
+    /// was sound and of another rule, or it was not looked at, on a disk that keeps no syncs. An index of another store and
+    /// an older one of this store are not broken; they have a reason here all the same.
     pub index_broke: Option<Broke>,
     /// What is damaged in the part of the log that was read. With an index that was kept that is only what came after its
     /// last flush, and whether each older segment is there: a damage in the middle of one is not found, and what
@@ -236,6 +237,10 @@ pub struct Opening {
     /// **So a fact that was deleted can read "damaged"**, if the record that said so is destroyed and no index is left: nobody
     /// can know then what the last word was. Its value never comes back by this. A caller that erased it sees a name it
     /// had erased, with no bytes.
+    ///
+    /// The same with an older index of this store, from a backup ([`Broke::Older`]), if this log has lost facts: a fact that was
+    /// deleted since, whose deletion a tidying has given up, could read "damaged" though it was deleted. A name with no
+    /// bytes, never an old value. Read, not run.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -380,6 +385,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
         if is_other {
             opening.index_broke = Some(Broke::OtherLog);
+        } else if found.index_is_older {
+            opening.index_broke = Some(Broke::Older);
         }
         let salt = log.salts().0;
         let mut from = (a, b);

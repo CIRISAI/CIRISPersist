@@ -114,6 +114,9 @@
 //!   If the old file is back and the new one lost, the open tells of damage and the index is made again.
 //!   If that word was the last commit and is damaged, it is cut off like one never confirmed. The old file
 //!   being gone shows that it was there, and it is written once more.
+//!   The word stays when the segment that it is in is tidied itself, as the record of an erasure does: 112 bytes with the
+//!   end of its commit. So an index of an earlier time, from a backup or a copied folder, is told of all that
+//!   has moved since, however often. And an index that covers a place inside a segment that was tidied since is not gone on with.
 //! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
 //!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
 //!   overwritten before that.
@@ -150,7 +153,10 @@
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
 //! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
-//! and these files with them. Files cannot be listed, so pieces that are there say nothing. Where syncs are not kept a
+//! and these files with them. If all of these are gone too, the
+//! folder is listed once before a store is taken for new, and a segment behind the first says that it was used. **Two gaps
+//! stay:** a host that cannot list its files, and a folder where only the first segments are left with a header alone, as
+//! a first open that was cut short leaves it. Pieces that are there say nothing. Where syncs are not kept a
 //! note that names the first segment says nothing either: the first open of all may leave it alone.
 //!
 //! # How far a log goes
@@ -202,8 +208,10 @@
 //! - what is behind it and is not whole is cut off without a word: that is what a power cut leaves. But a power cut
 //!   leaves a part of one commit at most. So if the end of a commit can be read there, all before that commit stays;
 //!   and if a fact names the place of its older value there, so does all up to that value;
-//! - if no such word is sound, nobody knows, and nothing is cut off. That the words are lost is told as any note that is
-//!   lost, for the file may have ended later; and they are written again.
+//! - if no such word is sound, nobody knows, and nothing is cut off. That the words are lost is told once, as any note
+//!   that is lost, and they are written again. **This alarm can be false**: the file may have ended later, or not. It is
+//!   told only if all three words of a log are lost and the index does not cover its file to the end, whether it is gone or
+//!   only behind; and where syncs are not kept a power cut alone can do that.
 //!
 //! **What is left:** commits that were confirmed so shortly before the power went that their words did not arrive, and
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
@@ -449,6 +457,9 @@ pub struct Opening {
     /// Whether the positions the index covers are places in this log. If not, the index is not of this
     /// log, or the log has lost its end: reset the index and walk from the beginning.
     pub index_fits: bool,
+    /// It does not, for it is an older one of this very log: a segment that it covers a place in was tidied since. So a
+    /// backup or a copied folder leaves it.
+    pub index_is_older: bool,
     /// Bytes cut off after the last whole commit, of which nothing says that they were confirmed: what a power cut
     /// leaves. Anything else that is damaged there stays, and the walk tells of it.
     pub cut: u64,
@@ -504,6 +515,27 @@ fn draw_salt() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish().max(1)
 }
 
+/// Whether nothing says that this store was ever used, by what there is of its statements and by its notes. Else, if the facts
+/// and what says where they begin are lost, their first segment is looked for under 65,536 names: an open does that, and so does
+/// [`salts`]. A new store must not pay for it: there it took 0.2 s on a disk.
+///
+/// Both logs are begun before anything is written to either, the statements' first, and that one has a commit before the
+/// first of the facts. So with its header alone and no note, nothing was ever in either.
+fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
+    let mut used = statements.is_sure() || statements.has_some();
+    for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
+        used |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
+    }
+    // With all of those lost the folder still shows later segments. The first of each log says nothing: a first open that was
+    // cut short leaves it. Only the store's own folder is listed, which a phone allows
+    // too. A host that cannot list its files does without this.
+    let later = |name: &String| {
+        let number = name.strip_prefix("log-").or(name.strip_prefix("own-"));
+        number.and_then(|n| n.get(..8)?.parse::<u32>().ok()).is_some_and(|n| n > 1)
+    };
+    Ok(!used && !files.names("")?.is_some_and(|names| names.iter().any(later)))
+}
+
 /// What [`Log::salts`] will say, before the log is opened, as far as its files say it. It writes nothing but what
 /// that open does first: segments that were given up and are back are removed. `None`: no header of
 /// that log is sound, or there is none.
@@ -511,8 +543,9 @@ fn draw_salt() -> u64 {
 /// Both files of a segment that is being tidied have the same number. It is that of an earlier log only if this one was
 /// begun anew, and the notes of where it begins and how far it goes are both lost.
 pub fn salts<F: Files>(files: &F) -> Result<(Option<u64>, Option<u64>)> {
-    let of = |kind| Ok::<_, Error>(Place::find(files, kind, 0, None, false)?.salt);
-    Ok((of(Kind::Statements)?, of(Kind::Own)?.map(|s| s.rotate_right(32))))
+    let a = Place::find(files, Kind::Statements, 0, None, false)?;
+    let b = Place::find(files, Kind::Own, 0, None, is_unused(files, &a)?)?;
+    Ok((a.salt, b.salt.map(|s| s.rotate_right(32))))
 }
 
 impl<F: Files> Log<F> {
@@ -542,15 +575,8 @@ impl<F: Files> Log<F> {
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
         let mut last = tidy::read_last(&*files, covers.0.segment.max(newest))?;
         // All that says whether something is lost is asked before anything is written.
-        let mut noted = false;
-        for note in [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE] {
-            noted |= files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
-        }
         let mut a = Place::find(&*files, Kind::Statements, covers.0.segment, last.copy, false)?;
-        noted |= a.is_sure();
-        // Both logs are begun before anything is written to either, the statements' first, and that one has a commit
-        // before the first of the facts. So with its header alone and no other log, nothing was ever in that one.
-        let new = !noted && !a.has_some();
+        let new = is_unused(&*files, &a)?;
         let mut b = Place::find(&*files, Kind::Own, covers.1.segment, None, new)?;
         let new = new && !b.is_sure();
         a.used = a.has_some() || b.has_some();
@@ -620,7 +646,8 @@ impl<F: Files> Log<F> {
             log.say_tidied_again(segment, generation)?;
         }
         log.found = last.damage;
-        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, cut: a.cut + b.cut }))
+        let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
+        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, index_is_older, cut: a.cut + b.cut }))
     }
 
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are

@@ -37,8 +37,32 @@ enum How {
     Silent,
 }
 
+/// Every list gives what it gives without the index, wherever the statements lie. It may name more facts and pieces, for the
+/// index can know some that the log has no more: each of those reads "damaged".
+fn lists_are_right(s: &Sim, copy: Disk, reads_damaged: &dyn Fn(&[u8]) -> bool) -> bool {
+    let Ok((without, _)) = open(&without_index(copy)) else { return true };
+    // the last lines are the facts of each space, and the pieces
+    let rest = |s: &Sim| -> Vec<String> {
+        let all = lists(s).unwrap();
+        let lines: Vec<&str> = all.lines().collect();
+        let no_place = |l: &&str| match (l.find("at: At {"), l.find("}, erased")) {
+            (Some(a), Some(b)) => format!("{}{}", &l[..a], &l[b..]),
+            _ => l.to_string(),
+        };
+        lines[..lines.len() - SPACES.len() - 1].iter().map(no_place).collect()
+    };
+    let named = |s: &Sim| -> BTreeSet<Vec<u8>> {
+        let facts =
+            SPACES.iter().flat_map(|sp| s.facts(*sp, &[], usize::MAX).unwrap().into_iter().map(|k| fact_name(*sp, &k)));
+        facts.chain(s.pieces(&[0; 32], usize::MAX).unwrap().iter().map(piece_name)).collect()
+    };
+    let (with, less) = (named(s), named(&without));
+    rest(s) == rest(&without) && less.is_subset(&with) && with.difference(&less).all(|n| reads_damaged(n))
+}
+
 /// What an open of this folder makes of it, by the truth of the moments that its files are of.
 fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
+    let copy = disk.clone();
     let (s, o) = match open(&SimFiles::from_disk(disk, false)) {
         Err(e) => return (format!("does not open: {e}"), How::Fine),
         Ok(is) => is,
@@ -63,14 +87,15 @@ fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
     let other = names.into_iter().filter(|n| !moments.iter().any(|m| m.get(*n) == is.get(*n)));
     let (damaged, gone): (Vec<_>, Vec<_>) = other.partition(|n| reads_damaged(n));
     let index_right = s.check().is_ok_and(|c| c.found_nothing());
-    let how = match (told, gone.is_empty(), damaged.is_empty() && index_right) {
+    let lists_right = told || lists_are_right(&s, copy, &reads_damaged);
+    let how = match (told, gone.is_empty() && lists_right, damaged.is_empty() && index_right) {
         (false, false, _) => How::Silent,
         (false, true, false) => How::ToldOnlyWhenAsked,
         _ => How::Fine,
     };
     let (damaged, gone) = (!damaged.is_empty(), !gone.is_empty());
     let made = o.index_made_again;
-    (format!("told {told}, index made again {made}: something reads damaged {damaged}, is gone or other {gone}, index right {index_right}"), how)
+    (format!("told {told}, index made again {made}: something reads damaged {damaged}, is gone or other {gone}, index right {index_right}, lists right {lists_right}"), how)
 }
 
 /// What came of how many folders, and where it was not fine.
@@ -97,7 +122,6 @@ impl Tally {
 
 /// The index of another moment beside the log. Its salt is right.
 #[test]
-#[ignore = "4cb0068f: of 14,400 mixes 26 are told of only when asked and 4 never. A segment that is tidied twice has its old name again"]
 fn an_index_of_another_moment() {
     let mut tally = Tally::default();
     for seed in 901..901 + env("SEEDS", 1) {
@@ -141,6 +165,10 @@ fn a_folder_that_is_copied_while_the_store_works() {
             }
         }
     }
-    // a value that was moved or erased after its file was copied reads damaged, and that is right
+    // Of 28,320 folders (`SEEDS=24`) 64 are told of only when asked, all by something that reads "damaged" or by the check:
+    // - 31: the index is right, and a fact or a piece was moved or erased after its file was copied. That is a real loss;
+    // - 13: the same, and the index has facts at places that are gone;
+    // - 20: a segment was tidied, and the word of it is in no file of the copy, so the index has other places.
+    // Nobody closes that: no copy of a running store is a backup.
     assert_eq!(tally.end(1000).1, 0, "never told");
 }

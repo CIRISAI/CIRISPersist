@@ -1,6 +1,6 @@
 # The functions that still answer "not yet"
 
-Made by `shell.py not-yet`: do not change it by hand. **301 of the 482 functions** of the store's traits. A call gives the
+Made by `shell.py not-yet`: do not change it by hand. **301 of the 483 functions** of the store's traits. A call gives the
 error `ceg: not yet: <name>`, and with `CIRIS_CEG_NOT_YET=<file>` it is noted there. No test of this repository that
 takes an address meets one of them.
 

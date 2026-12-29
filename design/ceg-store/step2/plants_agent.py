@@ -4,7 +4,9 @@
     plants_agent.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those, or all that begin so ("names:").
 
 With `ceg-under-test` in FEATURES the plants in the new store run, without it those in SQLite. As in `plants.py`, all are put
-in at once, each behind the variable PLANT, and the files are put back at the end. Each plant runs its test programs without
+in at once, each behind the variable PLANT, and the files are put back at the end. It builds in a folder of its own,
+`target/plants_agent`, and removes it: a library with a plant in it, left where others build, makes a sound suite red, and a
+sound one left there makes a plant read as NOT FOUND. Each plant runs its test programs without
 nextest, several plants beside each other, and ends with the first program in which a test fails. It ends as one of these:
 
     found         a test failed (or did not end)
@@ -14,6 +16,7 @@ nextest, several plants beside each other, and ends with the first program in wh
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -241,6 +244,10 @@ def main():
         sys.exit("one of the files has changes; commit them first")
     print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
     kept = {f: open(f).read() for f in files}
+    folder = os.path.join(ROOT, "target", "plants_agent")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.environ["CARGO_TARGET_DIR"] = folder
+    os.environ["CARGO_INCREMENTAL"] = "0"
     ends, planted = {}, []
     try:
         # all, also where only some run: the place of one may depend on those before it
@@ -280,6 +287,7 @@ def main():
     finally:
         for f, text in kept.items():
             open(f, "w").write(text)
+        shutil.rmtree(folder, ignore_errors=True)
     bad = {n: e for n, e in ends.items() if not e.startswith("found")}
     print(f"{len(ends)} plants, {len(ends) - len(bad)} found")
     for name, end in bad.items():
@@ -297,6 +305,8 @@ def build(features, names):
         errors = [s["message"]["rendered"] for s in said if s.get("message", {}).get("level") == "error"]
         sys.exit("it does not build with the plants:\n" + "\n".join(errors[:5]))
     made = {("lib" if "lib" in s["target"]["kind"] or "cdylib" in s["target"]["kind"] else s["target"]["name"]): s["executable"] for s in said if s.get("executable")}
+    if not all(p.startswith(os.environ["CARGO_TARGET_DIR"] + os.sep) for p in made.values()):
+        sys.exit("it was not built in the folder of its own")
     return {n: made[n] for n in names}
 
 
