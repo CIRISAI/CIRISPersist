@@ -113,6 +113,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("removal_acks_among", HoldsBack, No, "the device stays silent though its person has answered", Some("the person answers again")),
     ("remove_dial_hints", LetsThrough, No, "none was held, a person hears, though its text may be left in a damaged record", None),
     ("revocations_for_subject", LetsThrough, Partly, "a revoked key looks as if it were not", Some("the revocation offered again")),
+    ("root_edges_carried", HoldsBack, No, "an acceptance from before an upgrade does not attach its head any more: the node trusts less", None),
     ("stream_positions_of_chunk", LetsThrough, Partly, "a chunk that another stream needs is deleted", None),
     ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", None),
     ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),

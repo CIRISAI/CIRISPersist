@@ -1092,6 +1092,54 @@ async fn a_blobs_rows_with_lost_facts(index_is_kept: bool) {
     }
 }
 
+/// An edge that was carried over an upgrade and lost: "none" is the answer, and it is counted, once for each question that
+/// found less than it asked for.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_edge_that_may_be_lost_is_counted() {
+    for lost in [false, true] {
+        let folder = tempfile::tempdir().expect("folder");
+        let (kept, gone) = (RowId([0xD1; 32]), RowId([0xE2; 32]));
+        {
+            let ceg = CegBackend::open(folder.path()).await.expect("open");
+            for edge in [gone, kept] {
+                let put = ceg.open.store.change(&[ceg_store::log::Change {
+                    space: spaces::ROOT_EDGES,
+                    key: &edge.0,
+                    value: Some(&[]),
+                }]);
+                put.expect("put");
+            }
+        }
+        if lost {
+            let places = super::super::for_tests::lose_fact(folder.path(), &gone.0);
+            assert!(places.expect("lose") > 0);
+        }
+        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        let given = || ceg.absence().given("root_edges_carried");
+        let ask = |ids: Vec<RowId>| {
+            let ceg = &ceg;
+            async move { ceg.root_edges_carried(&ids).await.expect("read").len() }
+        };
+        assert_eq!((ask(vec![kept]).await, given()), (1, 0));
+        let found = if lost { 1 } else { 2 };
+        assert_eq!(
+            (ask(vec![kept, gone]).await, given()),
+            (found, u64::from(lost))
+        );
+        let news = ceg.news();
+        let line = news
+            .answers
+            .iter()
+            .find(|a| a.read == "root_edges_carried")
+            .expect("a line");
+        assert_eq!(
+            (line.given, line.errs),
+            (u64::from(lost), super::super::Errs::HoldsBack)
+        );
+    }
+}
+
 /// Somebody panics between two steps, with the lock. The lock goes on to the next writer, and the same call from another
 /// thread ends the work: both backends are the same then, and nobody was told that nothing had changed.
 #[tokio::test(flavor = "multi_thread")]

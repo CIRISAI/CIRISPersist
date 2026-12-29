@@ -8,7 +8,8 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::federation::edition2::fixture_genesis::{
-    bundle_v2, mock_attestation_root_der, FAMILY_KEY_ID,
+    bundle_v2, install_ceremony_v2, mock_attestation_root_der, recover_v2, FAMILY_KEY_ID,
+    HOLDER_SEEDS,
 };
 use ciris_persist::federation::edition2::genesis::add_test_attestation_root;
 use ciris_persist::federation::edition2::halt::{
@@ -17,7 +18,7 @@ use ciris_persist::federation::edition2::halt::{
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::store::ceg::{for_tests, CegBackend};
+use ciris_persist::store::ceg::{for_tests, CegBackend, Errs};
 use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::sign_row_statement;
@@ -63,6 +64,30 @@ async fn stands(d: &CegBackend, halt: RowId) -> bool {
     h.expect("read").is_some_and(|h| h.halt_row == Some(halt))
 }
 
+/// What the host is told: how many answers of this read may have been wrong, and which way that errs.
+fn told(ceg: &CegBackend, read: &str) -> (u64, Errs) {
+    let news = ceg.news();
+    let line = news.answers.iter().find(|a| a.read == read);
+    let line = line.expect("the read is in the news");
+    (line.given, line.errs)
+}
+
+/// Lose the latch, and the record that this halt was judged, so that the store knows that it lost records.
+async fn lose_records(path: &std::path::Path, halt: RowId) {
+    // Not in the last commit, for damage there reads as a write that was cut
+    let ceg = CegBackend::open(path).await.expect("open");
+    let later = ceg.for_tests().put_fact("DEVICE", b"later", b"{}").await;
+    later.expect("put");
+    drop(ceg);
+    let latch = sha2::Sha256::digest(FAMILY_KEY_ID);
+    assert!(for_tests::lose_fact(path, &latch).expect("lose") > 0);
+    let ceg = CegBackend::open(path).await.expect("open");
+    let tests = ceg.for_tests();
+    assert!(tests.fact("FOLD", &halt.0).await.unwrap().is_some());
+    tests.delete_fact("FOLD", &halt.0).await.unwrap();
+    assert!(ceg.news().records_lost);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_lost_its_facts_is_still_halted() {
     let statement = halt();
@@ -86,14 +111,8 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
             put_accord_row(d.as_ref(), &statement).await.expect("kept");
         }
         if lost == "records" {
-            // out of the log, so that nobody knows whose they were. Not in the last commit, for damage there reads as a
-            // write that was cut
-            let ceg = CegBackend::open(&path).await.expect("open");
-            let later = ceg.for_tests().put_fact("DEVICE", b"later", b"{}").await;
-            later.expect("put");
-            drop(ceg);
-            let places = for_tests::lose_fact(&path, &latch).expect("lose");
-            assert!(places > 0);
+            // out of the log, so that nobody knows whose they were
+            lose_records(&path, row).await;
         }
         let ceg = CegBackend::open(&path).await.expect("open");
         let tests = ceg.for_tests();
@@ -101,19 +120,11 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
             assert!(tests.fact("HALTS", &latch).await.unwrap().is_some());
             tests.delete_fact("HALTS", &latch).await.unwrap();
         }
-        if lost != "nothing" && lost != "the latch" {
+        if lost == "the latch and the record" {
             assert!(tests.fact("FOLD", &row.0).await.unwrap().is_some());
             tests.delete_fact("FOLD", &row.0).await.unwrap();
         }
-        assert_eq!(ceg.news().records_lost.is_some(), lost == "records");
-        for read in [
-            "get_halt_latch",
-            "get_active_halt",
-            "fold_state",
-            "fold_held",
-        ] {
-            tests.let_go_on(read);
-        }
+        assert_eq!(ceg.news().records_lost, lost == "records");
         if lost != "nothing" {
             assert_eq!(ceg.get_halt_latch(FAMILY_KEY_ID).await.unwrap(), None);
             assert!(ceg.get_active_halt(FAMILY_KEY_ID).await.unwrap().is_none());
@@ -125,5 +136,72 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
         // and it is written down again
         assert!(ceg.get_halt_latch(FAMILY_KEY_ID).await.unwrap().is_some());
         assert!(ceg.get_active_halt(FAMILY_KEY_ID).await.unwrap().is_some());
+    }
+}
+
+/// A halt whose signer a later bundle has put on another key. While the record is there that this node judged the halt, it
+/// stands; without the record and the latch **the node goes on**. The news says that a halt may have been lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halt_by_a_key_that_has_no_seat_any_more_is_lost_with_the_records() {
+    let statement = halt();
+    let row = RowId::of_statement(&statement).unwrap();
+    let latch = sha2::Sha256::digest(FAMILY_KEY_ID);
+    for lost in ["nothing", "the latch", "records"] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("store");
+        {
+            let engine = open(&format!("ceg://{}", path.display())).await;
+            let d = engine.federation_directory();
+            put_accord_row(d.as_ref(), &statement).await.expect("kept");
+            let later = recover_v2(bundle_v2(), HOLDER_SEEDS[0]);
+            install_ceremony_v2(d.as_ref(), &later)
+                .await
+                .expect("the later bundle");
+        }
+        if lost == "records" {
+            lose_records(&path, row).await;
+        }
+        let ceg = CegBackend::open(&path).await.expect("open");
+        if lost == "the latch" {
+            ceg.for_tests().delete_fact("HALTS", &latch).await.unwrap();
+        }
+        assert_eq!(stands(&ceg, row).await, lost != "records", "{lost}");
+        // the statement is held all the same, for who looks
+        assert_eq!(ceg.edition2_voices(&row).await.unwrap().len(), 1);
+        let given =
+            ["get_halt_latch", "get_active_halt", "fold_state"].map(|r| told(&ceg, r).0 > 0);
+        assert_eq!(given, [lost == "records"; 3], "{lost}");
+        println!(
+            "NEWS {lost}: {:?}",
+            ["get_halt_latch", "get_active_halt", "fold_state"].map(|r| told(&ceg, r))
+        );
+    }
+}
+
+/// The halt's statement is damaged. The latch alone keeps the halt. Without the latch too **the node goes on**, and the news has
+/// the damaged statement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halt_whose_statement_is_damaged_stands_by_its_latch_alone() {
+    let statement = halt();
+    let row = RowId::of_statement(&statement).unwrap();
+    for lost in ["the statement", "the statement and records"] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("store");
+        {
+            let engine = open(&format!("ceg://{}", path.display())).await;
+            let d = engine.federation_directory();
+            put_accord_row(d.as_ref(), &statement).await.expect("kept");
+        }
+        if lost != "the statement" {
+            lose_records(&path, row).await;
+        }
+        let ceg = CegBackend::open(&path).await.expect("open");
+        assert_eq!(ceg.for_tests().damage_row(&row.0).await.unwrap(), 1);
+        assert_eq!(stands(&ceg, row).await, lost == "the statement", "{lost}");
+        let news = ceg.news();
+        println!("NEWS {lost}: {:?} {:?}", news.damaged, news.damage_at_open);
+        let damaged = news.damaged.iter().find(|d| d.kind == "statement");
+        assert_eq!(damaged.map(|d| d.met), Some(1));
+        assert_eq!(news.records_lost, lost != "the statement");
     }
 }
