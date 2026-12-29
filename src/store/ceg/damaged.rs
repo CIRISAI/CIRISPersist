@@ -199,10 +199,7 @@ impl Statements<'_> {
     /// The halts that the latch of this accord has a record of, whatever became of them. None where there is no latch, or one
     /// that cannot be read.
     pub(super) fn halts_of_the_latch(&self, accord: &str) -> Result<BTreeSet<Id>, StoreError> {
-        let latch = match super::rest::latch_of(self.store, accord) {
-            Err(StoreError::Damaged { .. }) => None,
-            latch => latch?,
-        };
+        let latch = super::rest::latch_of(self.store, accord)?;
         let latch = latch.and_then(|json| serde_json::from_str::<HaltLatch>(&json).ok());
         let records = latch
             .as_ref()

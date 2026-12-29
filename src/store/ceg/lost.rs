@@ -121,13 +121,13 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
     ("fold_slot_held", LetsThrough, No, "bytes that were held back are served", None),
     ("fold_slot_rows", HoldsBack, No, "bytes that a concluded row allows are not served", None),
-    ("fold_state", LetsThrough, No, "a halt that was judged can be judged again, and one whose signer has no seat any more does not halt", None),
+    ("fold_state", LetsThrough, No, "a halt that was judged can be judged again, one whose signer has no seat any more does not halt, and a confirmation over a bundle that was replaced does not count", None),
     ("get_active_halt", LetsThrough, Partly, "a host does not see the halt; the doors read the held statements, and the node stays halted", None),
     ("get_at_rest_grant", HoldsBack, Partly, "sealed bytes stay shut for who had been given their key", Some("the grant offered again")),
     ("get_at_rest_grant_row", HoldsBack, Partly, "the same, asked with the row of the grant", Some("the grant offered again")),
     ("get_blob", HoldsBack, No, "the bytes count as not held, though they may be in their file", Some("the same bytes put again")),
     ("get_blob_range", HoldsBack, No, "the same, asked for a part of them", Some("the same bytes put again")),
-    ("get_halt_latch", LetsThrough, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
+    ("get_halt_latch", LetsThrough, Partly, "a halt whose holder has no seat any more, or whose statement is damaged, does not stand; a confirmed one can end; another begins its fuse anew", None),
     ("get_scope_blob", Hint, No, "a symbol is asked of others again", None),
     ("graph delete_node", LetsThrough, Partly, "nothing was there, it says, though its text may be left in a damaged record", Some("Engine::agent_graph_sync(true)")),
     ("graph get_edges_for_node", LetsThrough, Partly, "a node is forgotten and the text of its edge is not", Some("Engine::agent_graph_sync(true)")),
@@ -250,6 +250,11 @@ pub enum Signal {
         /// The halt's row.
         row: [u8; 32],
     },
+    /// **The record of an accord's halts cannot be read, so a halt stands for it** ([`HaltRecordDamaged`]).
+    HaltRecordDamaged {
+        /// SHA-256 of the accord's id.
+        accord: [u8; 32],
+    },
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
     DeletionWaits {
         /// The read it rests on.
@@ -305,6 +310,32 @@ pub struct HaltInForceAnew {
     /// When it was put in force. Its time counts from here.
     pub since: DateTime<Utc>,
 }
+
+/// **No copy of what this node had written down of an accord's halts could be read.** A halt may have been in force of which nothing
+/// else tells, so one stands: [`halt_in_force`](crate::federation::edition2::halt::halt_in_force) names it by
+/// [`name`](Self::name), it has no row and no end, and no signed row lifts it. A halt that comes in counts beside it.
+///
+/// The host ends it when it knows how things stand, with
+/// [`clear_active_halt`](crate::federation::FederationDirectory::clear_active_halt), the accord and this name. The halts that the held
+/// statements tell of go on standing then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltRecordDamaged {
+    /// The accord.
+    pub accord: String,
+    /// The name of the halt that stands for the record.
+    pub name: &'static str,
+    /// What was in it that no statement says.
+    pub lost: &'static str,
+    /// When it was met in this open. The damage may be older.
+    pub met: DateTime<Utc>,
+    /// The record is written anew, and the halt is kept in it.
+    pub written_anew: bool,
+}
+
+/// What [`HaltRecordDamaged::lost`] says.
+const LOST_OF_THE_HALTS: &str = "which halts had latched here, also those whose holder has no seat any more or whose statement \
+                                 cannot be read; how much of each fuse had run, and how long it was; which confirmations and \
+                                 resumptions were counted";
 
 /// The answers of a read that may have been wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -480,6 +511,7 @@ struct Met {
     halts: Vec<HaltInForceAnew>,
     /// How often the index had broken when it was last looked at.
     index_news: usize,
+    halt_records: Vec<HaltRecordDamaged>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -749,6 +781,34 @@ impl Absence {
         met.send(Signal::HaltInForceAnew { row });
     }
 
+    /// A halt stands for the record of this accord's halts, which could not be read.
+    pub(super) fn halt_record_damaged(&self, accord: &str, written_anew: bool) {
+        let mut met = self.met();
+        if let Some(known) = met.halt_records.iter_mut().find(|r| r.accord == accord) {
+            known.written_anew |= written_anew;
+            return;
+        }
+        tracing::error!(
+            accord,
+            written_anew,
+            "ceg: THE RECORD OF AN ACCORD'S HALTS WAS DAMAGED, so a halt stands for it until the host ends it"
+        );
+        met.halt_records.push(HaltRecordDamaged {
+            accord: accord.to_owned(),
+            name: super::UNREADABLE_HALTS,
+            lost: LOST_OF_THE_HALTS,
+            met: crate::host::clock::now(),
+            written_anew,
+        });
+        let accord = super::keys::hash(accord);
+        met.send(Signal::HaltRecordDamaged { accord });
+    }
+
+    /// The host has ended that halt, or none stood for this accord.
+    pub(super) fn halt_record_is_answered(&self, accord: &str) {
+        self.met().halt_records.retain(|r| r.accord != accord);
+    }
+
     /// The engine's start put no genesis.
     pub(super) fn without_root(&self, why: super::WithoutRoot) {
         let mut met = self.met();
@@ -845,6 +905,7 @@ impl Absence {
         super::News {
             opened_without_root: met.without_root.clone(),
             halts_in_force_anew: met.halts.clone(),
+            halt_records_damaged: met.halt_records.clone(),
             logs_lost: self.aside().clone(),
             index,
             index_broke_at_open: self.0.index_broke.clone(),

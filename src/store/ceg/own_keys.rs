@@ -770,7 +770,12 @@ impl CegBackend {
     /// The store's, or no master is in use.
     pub async fn wrap_anew_from_old_masters(&self) -> Result<u64, BlobError> {
         const NAME: &str = "wrap_anew_from_old_masters";
-        const PART: usize = 512;
+        // a test of power cuts wants more than one page of a few
+        const PART: usize = if cfg!(feature = "ceg-under-test") {
+            16
+        } else {
+            512
+        };
         let now = Zeroizing::new(self.load_or_init_content_master().await?);
         let mut keys = vec![];
         for row in self.older_masters().await? {
