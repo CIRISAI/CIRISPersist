@@ -345,12 +345,17 @@ left the person's list since, a "none" would cut the person's own words. So `pur
   keys that the host reported and the node's own. The row is this device's person's if one of those keys, or a person that a held occurrence row
   names it a device of, is among the row's author, signer or subject, or a person of those. The row that added a device stays held after the one that took
   it away, so a device that has left the list counts. Before the host has told the keys each such row is taken for the device's own;
-- **the answer ends it:** `Engine::own_copy_answer` notes the word again, and the sweep decides by it. `words_to_ask()` lists the rows that wait, from the
-  moment the keys are told. `Engine::own_copies_waiting` cannot: it is one error as a whole while one row waits.
+- **the answer ends it:** `Engine::own_copy_answer` notes the word again, and the sweep decides by it. `words_to_ask()` lists the rows that wait. Before the
+  keys are told other persons' rows are in it too. `Engine::own_copies_waiting` cannot: it is one error as a whole while one row waits.
 
 **From the open on nobody is given a row that waits:** the gate says No to every key (`purge_tombstone_notices` has a mark for it, which reads as a notice
-that stands), `Engine::statement_for_peer` has nothing, and the door by the statement's id asks the gate. After the answer "keep" the row is a kept copy as
+that stands), `Engine::statement_for_peer` has nothing, and the door by the statement's id asks the gate. Edge at its tag v47.10.1 calls only the door by the
+statement's id, at one place (read by the Edge session). After the answer "keep" the row is a kept copy as
 any other and answers as on SQLite. A withdrawal withholds a row only if it is by a person the row is of: a stranger's does nothing.
+
+**A node that is never told its device's keys.** It can stay so for good: Edge at v47.10.1 does not call `set_local_device_keys` outside its tests, so that is
+the host's doing. There each row that was withdrawn by its author before the loss, and not cut yet, waits until the host tells the keys or answers for the
+row. Nothing of it is deleted and nothing of it is given out. What is withdrawn after the loss waits for the keys too, as on SQLite.
 
 **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
 is cut. No host is known that does it. And a second loss is not told apart from the first: a word noted between the two and lost by the second is taken
