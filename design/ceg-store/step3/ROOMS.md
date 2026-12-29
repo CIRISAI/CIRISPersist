@@ -249,23 +249,43 @@ A room larger than a quarter of it is not kept, as today. The counts of real roo
 
 **One reader makes, the others wait** for the same entry, as `Kept` does with its cell. A reading that began before a mark moved is not taken in after it, as in `KeptSets` (`floor`).
 
-### 4.4 A mark for hosts
+### 4.4 An answer that says how long it holds
 
-- `Engine::room_mark(room)`: an opaque value that changes when an answer about the room can have changed. `None`: this node cannot tell, ask again.
-- **An answer of the gate carries what it rests on.** `may_receive` gives with its answer a small value, and `still_good(value)` says without reading a row whether it holds. Edge keeps the answer with it, and asks again only where it does not hold.
-- The audience context falls into three: what the bundles say, a peer's standing, a room's people. Each lives by its own notes.
-- **`may_receive` rests on more than rows** (hole 6, READ by the review): tombstones and kept stubs, which are written beside the rows; the minors on record, with the clock; the row that a key grant cites; the file that a receipt follows. So what it notes has a count of such facts, and an instant
-  up to which it holds. **A takedown carried out here must end a `still_good` that was given out before it.** That is a case of part D's test.
+Agreed with the Edge lead on 29 December. **Not built.**
 
-**What the Edge lead answered** (its message of 29 December, on this section at 31be1ee7):
+- **Each gate gets a second form that gives `(answer, RestsOn)`**, for a yes, a wait and a refusal alike. `RestsOn` is opaque, small, `Clone + Send + Sync + 'static`; answers of one page share it. The forms of today stay.
+- **`engine.catch_up().await`**: one ask of the store, once for each wake. It reads what changed and ends the values that this touches. It must be cheap where nothing changed: one read of a counter.
+- **`rests.still_good()`**: not async, reads no row, waits for no writer. False after a change of this process that no `catch_up` has seen. A value does not grow old.
+- **`true` is a promise**: the full question, asked now, gives the same answer. `false` says only: ask again. Where the promise cannot be shown for a gate, its values are good for one state of the store.
+- A change of what the caller hands in (peer, row or stream, digest, the link facts, `bytes_held`) is a new question. The offer gate's value also rests on whether the bytes are held.
+- `room_mark` is left out: Edge does not read one.
 
-- The names are fine. The value must be small, cheap to clone and `Send + Sync + 'static`; a session keeps up to 2,048 of them. `still_good` must not be async and must not wait for a writer.
-- **What Edge asks again are waits and refusals, not a yes**, and in the file gates first: `may_receive_blob`, `may_offer_blob`, the placement behind `may_serve_blob`, `file_holders`, `owed_files`; then `may_receive_rows`, `node_member`, the direct path. So every kind of answer carries the value.
-- Many rows for one peer is the form, and one check for a page.
-- Asking is enough, nobody has to be told. The value must stay checkable however often the store has moved.
-- It asks whether `true` is a promise that the full question would give the same answer now. Edge would then keep a yes for a file up to the send. **By the notes it can be one**, for a go as for a wait, as far as the notes are complete; part D has to show that for the file gates before it is said.
+**The order:** `may_receive_blob` (asked most), `may_offer_blob`, the placement behind `may_serve_blob`, `file_holders`, `owed_files`; then `may_receive_rows`, `node_member`, the direct path. What Edge asks again are waits and refusals, not a yes.
 
-`edition2_generation` stays as it is, for whoever needs it. Names and form are to be agreed with the Edge session.
+#### What the five file gates read beside rows
+
+READ in `ask/blobs.rs`, `ask/chunks.rs`, `ask/takedown.rs`, `ask/withdrawals.rs`, `ask/quarantine.rs`, `ask/audience.rs`. No statement changes with any of the first six, so no count moves today.
+
+| fact | table | who asks | key |
+|---|---|---|---|
+| is the blob here | `federation_blobs` | offer, serve, owed | digest |
+| the rows it came under | `local_blob_received` | offer, serve | digest |
+| an erasure, and whether it is finished | `purge_executions`, `purge_tombstones` | all, through the takedowns | notice; digest or row |
+| the kept set of a dropped row | `purge_row_stubs` | all, through the withdrawals | row |
+| a hidden member's sealed copy | `disclosure_seals` | offer, serve | digest; row |
+| a stream's manifests, chunks, heads and producer | `federation_stream_*`, `federation_manifest_children` | each gate of a chunked file, holders, owed | stream; digest |
+| the clock | | members' reports, minors, the erasure reading of a withdrawal | an instant |
+
+Three things read rows and note too little today, because no kept reading asks them: `made_here` and `answered` (what the first asker found is not noted for the second), and the audience context, which is one for the whole store and is good for one state.
+
+#### How a changed fact is seen: to be decided by the lead
+
+- **(a) Written down by the store.** One more log beside `ceg_changes`: a count, a kind and a key for each change of the tables above, by triggers, in the change's own transaction. `catch_up` reads two counts instead of one. It sees another process, and a write that somebody adds later cannot be forgotten. It needs a
+  migration of SQLite and Postgres, a like log in the new store (which has the writes in one place), and one more small row for each blob and chunk that is kept.
+- **(b) In the process.** The doors that write a fact tell the values. No migration. It does not see another process, and each new write has to be remembered by hand: one forgotten is a promise broken in silence.
+- **I propose (a).** The generation of the statements stays apart, so that a chunk that is kept ends none of the readings that are kept by it.
+
+**The test, before the code:** a file is go; a takedown is carried out here; `still_good` must be false after `catch_up`. The same for each line of the table. And in random worlds: whenever `still_good` is true, the full question gives the same answer.
 
 ### 4.5 What the store must offer
 
@@ -336,7 +356,7 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 | **A** (built, for review) | the notes, `Change`, and the seat readings ended by them (4.1) | new `ask/touches.rs`; `ask/rows.rs`, `ask/seats/kept_sets.rs`, `ask/seats.rs` | `tests/kept_readings_random.rs`: every room asked after every row, each kept reading made again and compared; and for each world **every held row that answers a question touches a reading that asked it**. Three readers beside a writer. The scenes of 4.2, a long talk behind a removal, a stub of a row not held. `kept_seat_readings`: no gather when another room is founded | each line of 4.1 taken out in turn, and "every row ends everything" against the count of gathers |
 | **B** | one budget over all rooms | `ask/seats/kept_sets.rs` | with G. What B had beside it is in A | with G |
 | **C** | the newest rows of a member, carried on | `ask/party.rs`, `ask/seats/room_content.rs` | after each random row the kept list is the same as a full read: branches, two devices, a withdrawal, an erasure, a late row. Under 1 ms at 3,000 | `further_prev` is not taken away; an erasure does not drop it |
-| **D** | the audience context in three, `room_mark`, `still_good` | `ask/audience.rs`, `engine` | messages elsewhere build no new context (today 20 in 30 rounds). For every row and peer the kept answer is that of a fresh context. Then Edge's test with 8 receivers | a peer's revoked key does not move its standing |
+| **D** | the answer that says how long it holds (4.4) | `ask/touches.rs`, `ask/blobs.rs`, `ask/chunks.rs`, `ask/audience.rs`, `engine`; with (a) the two SQL stores and the new one | a takedown carried out after the value was given; each fact of 4.4; random worlds: where `still_good` is true the full question answers the same. Then Edge's test with 8 receivers and its file test | each fact left out in turn; a peer's revoked key does not end its values |
 | **E** | the room in the rule, the key (room, author), `edition2_rows_of_room` with its default | `store/ceg/rule.rs`, `rows.rs`, the trait | both stores side by side over random admissions, and after the index was deleted; no two families of one number | the rule reads `family_id` before `community_id`; the reader trusts the family's number |
 | **F** | reports, pages, files and MLS off the whole scan | `ask/moderation.rs`, `claims.rs`, `mls.rs` | each answer as before over the existing tests, and the counters `scans_built` and `scans_advanced` stay still | a ballot that states no room of its own is left out |
 | **G** | the budget | with B | rooms past the budget: memory stays under it, the answers are the same, the last used stay | a room's keys are not weighed |
@@ -356,6 +376,8 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 4. SQLite gets the default of `edition2_rows_of_room` only.
 5. Part J keeps the order.
 6. Whether a row that names a row of a room is of that room is asked of the Constitution (CIRISConstitution#333). Until then: of the room it states and of the room of the row it names.
+
+**Open:** how a changed fact is seen, (a) or (b) of 4.4.
 
 ## 7. Not looked at
 
