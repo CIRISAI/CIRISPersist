@@ -20,7 +20,7 @@ use super::{
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
-    log::{Damage, PIECES},
+    log::{Damage, Harm, PIECES},
     types::{Id, Number},
     Error,
 };
@@ -69,6 +69,9 @@ impl Faults {
             _ if NEWEST.iter().any(|n| n.0 == d.file) => {
                 format!("no sound note of the newest segment of this log ({NO_SYNCS})")
             }
+            _ if d.kind == Harm::LastWord => {
+                "a fact was overwritten here because something newer came for its key, and that is lost".into()
+            }
             (Some(id), _) => format!("statement {} does not match its checksum", hex(id)),
             (None, 0) if d.len == 0 => "the file is missing".into(),
             (None, _) => "bytes that are missing or do not match their checksum".into(),
@@ -78,7 +81,10 @@ impl Faults {
 
     fn add_error(&mut self, e: Error, or: &str) -> Result<(), Stop> {
         match e {
-            Error::Damaged { file, at } => self.add_new(&Damage { file, at, len: 0, statement: None }),
+            Error::Damaged { file, at } => {
+                let (kind, between) = (Harm::Record, Default::default());
+                self.add_new(&Damage { kind, file, at, len: 0, statement: None, fact: None, between })
+            }
             Error::Invalid(what) => self.add(or, None, what),
             e => return Err(e.into()),
         }

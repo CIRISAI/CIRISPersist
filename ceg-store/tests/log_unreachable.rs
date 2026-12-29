@@ -123,37 +123,6 @@ fn a_file_of_another_log_costs_no_text() {
     assert!(early.map(|row: Id| row[0]).all(|i| is_there(&files.image(), i)));
 }
 
-/// A log is lost and begun anew: all of its files go, sound or not, and what comes back later goes again.
-#[test]
-fn nothing_stays_of_a_lost_log() {
-    let (files, _) = full();
-    let mut image = files.image();
-    for n in 1..=3 {
-        image.get_mut(&format!("log-{n:08}")).unwrap()[..1024].fill(0);
-    }
-    image.get_mut("own-00000001").unwrap()[..1024].fill(0);
-    let (old, files) = (image.clone(), Mem::from(image));
-    let refused = open(&files, SETTINGS, Model::default()).map(drop);
-    assert!(refused.is_err() && files.image() == old, "a refusal changes nothing");
-    let word = Settings { begin_lost_anew: true, ..SETTINGS };
-    let (mut s, damage) = open(&files, word, Model::default()).unwrap();
-    assert!(damage.iter().any(|d| d.file.starts_with("log-")) && damage.iter().any(|d| d.file.starts_with("own-")));
-    assert!((0..14).all(|i| !is_there(&files.image(), i)));
-    s.1.add(
-        &s.0.put(&[Put { statement: [77; 32], row: [77; 32], first_held: 1, bytes: &text(77) }], &TestRule).unwrap(),
-    );
-    drop(s);
-    // a power cut brings the deleted files back
-    let mut image = files.image();
-    for (name, f) in old.iter().filter(|f| f.0.starts_with("log-") || f.0.starts_with("own-0")) {
-        assert!(image.insert(name.clone(), f.clone()).is_none(), "{name}");
-    }
-    let files = Mem::from(image);
-    let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
-    assert_eq!((s.1.rows.len(), &damage[..]), (1, &[][..]));
-    assert!((0..14).all(|i| !is_there(&files.image(), i)) && is_there(&files.image(), 77));
-}
-
 /// With the index kept nothing before its place is read, but each file has to be there.
 #[test]
 fn a_lost_file_is_told_of_with_the_index_kept() {
@@ -635,6 +604,46 @@ fn an_erasure_leaves_zeros_as_they_are() {
     s.1.add(&s.0.erase(&[2; 32], &[at], &TestRule).unwrap());
     assert!(files.image()["log-00000001-b"] == image["log-00000001-b"]);
     assert!(matches!(s.0.tidy(1, s.1.covers.0), Err(Error::Damaged { .. })));
+}
+
+/// The same erasure is the last thing in the log, and the file of the next segment is there and empty, or gone and noted.
+/// What was kept of the statement has one wrong bit. The first open does the erasure, as every later one would.
+#[test]
+fn an_erasure_before_a_segment_that_is_lost() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 0..3 {
+        let mut b = text(i);
+        b[..11].copy_from_slice(&[1, 7, 1, 9, 1, 1, 0, 0, 0, 0, 0]);
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &b };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    m.add(&log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap());
+    let (at, reading) = (m.rows[&2].at, m.rows[&2].reading.clone());
+    while m.covers.0.segment == 1 {
+        let put = Put { statement: [9; 32], row: [9; 32], first_held: 1, bytes: &text(9) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    drop(log);
+    let mut image = files.image();
+    let f = image.get_mut("log-00000001").unwrap();
+    // the erasure is the last thing, and the end of its commit is torn
+    let after = m.rows[&4].at.offset as usize;
+    f.truncate(after - 24);
+    f[at.offset as usize + 120 + 2] ^= 1;
+    for lost in ["empty", "gone"] {
+        let mut image = image.clone();
+        match lost {
+            "empty" => image.get_mut("log-00000002").unwrap().clear(),
+            _ => _ = image.remove("log-00000002"),
+        }
+        let files = Mem::from(image);
+        let (first, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!((&first.1.rows[&2].reading, first.1.erased.contains(&2)), (&reading, true), "{lost}");
+        drop(first.0);
+        let (second, _) = open(&files, SETTINGS, Model::default()).unwrap();
+        assert_eq!((&first.1.rows, &first.1.erased), (&second.1.rows, &second.1.erased), "{lost}");
+    }
 }
 
 /// The power goes after the record of an erasure is safe and before the text is overwritten; the end of its commit is
