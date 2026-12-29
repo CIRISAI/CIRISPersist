@@ -17,8 +17,7 @@ use std::sync::Mutex;
 
 use ceg_store::sim::{Disk, Record, Rng, SimFiles};
 
-use super::held::Statements;
-use super::{spaces, CegBackend};
+use super::CegBackend;
 use crate::federation::edition2::store::StatementCursor;
 
 mod sequences;
@@ -142,58 +141,12 @@ fn held(look: &Look) -> Look {
     look.iter().filter(|l| is_held(l)).cloned().collect()
 }
 
-fn text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(t) if !t.contains(|c: char| c.is_control()) => t.to_owned(),
-        _ => format!("0x{}", hex::encode(bytes)),
-    }
-}
-
 /// Everything, or the first error: a store that was cut has to be able to say all of it.
 fn look(ceg: &CegBackend, reads: Reads) -> Result<Look, String> {
-    let store = &ceg.open.store;
     if !ceg.absence().sure() {
         return Err("the store says that it lost facts".into());
     }
-    let mut lines = vec![];
-    (|| {
-        for (name, space) in spaces::ALL {
-            for key in store.facts(*space, &[], usize::MAX)? {
-                let value = store.fact(*space, &key)?.unwrap_or_default();
-                lines.push(format!(
-                    "fact {name} {} {}",
-                    hex::encode(&key),
-                    text(&value)
-                ));
-            }
-        }
-        let s = Statements {
-            store,
-            state: &ceg.open.held,
-        };
-        for h in store.feed(0, usize::MAX)? {
-            // one that was erased may be there again under another number
-            let bytes = match h.erased {
-                true => "erased".into(),
-                false => match s.statement(&h.statement)? {
-                    Some(bytes) => {
-                        format!("{} {:?}", hex::encode(bytes), s.merged_time(&h.statement))
-                    }
-                    None => "DAMAGED".into(),
-                },
-            };
-            let (id, row) = (hex::encode(h.statement), hex::encode(h.row));
-            lines.push(format!("statement {id} {} of {row} {bytes}", h.number));
-        }
-        for sha in store.pieces(&[0; 32], usize::MAX)? {
-            let len = store.piece_len(&sha)?.unwrap_or(0) as usize;
-            let bytes = store.read_piece(&sha, 0, len)?;
-            let bytes = bytes.map_or("MISSING".into(), hex::encode);
-            lines.push(format!("piece {} {bytes}", hex::encode(sha)));
-        }
-        Ok(())
-    })()
-    .map_err(|e: ceg_store::Error| format!("a look fails: {e}"))?;
+    let mut lines = ceg.everything()?;
     for (n, said) in reads(ceg).into_iter().enumerate() {
         let said = said.map_err(|e| format!("read {n} fails: {e}"))?;
         lines.push(format!("read {n:02} {said}"));
