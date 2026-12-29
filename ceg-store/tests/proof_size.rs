@@ -18,9 +18,11 @@ fn profiles(ours: &str) -> String {
     from("[profile.release]") + "\n" + &from("[profile.small]")
 }
 
-/// The paths of the sources are in a program, for the messages of its panics. So that the size is the same in every folder
-/// and on every machine each path gets a short name: those of the checkout, of cargo's crates, and of the standard library,
+/// The paths of the sources are in a program, for the messages of its panics. So that the size is nearly the same in every
+/// folder and on every machine each path gets a short name: those of the checkout, of cargo's crates, and of the standard library,
 /// which are there only where somebody has installed its sources. Without this the same commit differed by up to 3 KB.
+/// With it, it still differed by 16 bytes between folders of other names, and why was not looked into: a number from here is
+/// good to some 16 bytes, not to the byte.
 fn without_paths(root: &Path) -> String {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let ask = |what: &[&str]| String::from_utf8(Command::new(&rustc).args(what).output().unwrap().stdout).unwrap();
