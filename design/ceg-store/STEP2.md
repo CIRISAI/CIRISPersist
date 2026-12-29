@@ -235,7 +235,7 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 | `Unfinished { work }` | a work over the whole store did not come to its end; the news says how much is left |
 | `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
-| `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
+| `OpenedWithoutRoot` | the engine's start put no genesis, for statements are damaged or their log was lost. At every start, until a root is in force |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
 | `KeyMissing { what }` | the content master or the pair is missing, and what needs it waits for the host |
 | `NewKey { what }` | the host ordered a new key for a missing one, now or before this open |
@@ -253,7 +253,7 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
 | `logs_lost` | the logs that were lost whole, with the files that are set aside |
 | `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
-| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
+| `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read or was in a lost log; since when (KEYS.md, section 11). It is written down, so it is said at every start until one finds a root in force |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
@@ -952,6 +952,9 @@ Not on a store that leaves nothing behind, nor on the simulated disk of the powe
 - All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
   and a test file did not build there. Nothing is run with Postgres, for lack of a server.
 - `shell.py check`, and the lists made again.
+- **All planted mistakes again, on the commit that is named.** That one was seen to fail once says nothing of later code: a plant of the log's own tests is
+  not found any more since the log writes more words. The shell's are in `step2/plants.py`, with one build for all, some 20 minutes. Each part
+  runs its own on that commit, and the report names each that is not found. A plant whose place has moved counts as not run.
 
 ## The commands
 

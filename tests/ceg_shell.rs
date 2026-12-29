@@ -412,6 +412,11 @@ mod below_every_door {
                         assert!(told.any(|s| s == Signal::LogLost { log }), "{case}");
                     }
                     assert_eq!(news.records_lost, log == Which::Facts, "{case}");
+                    // a root may have been in that log: it is said at every start, also where the store says no more of the log
+                    let root = news.opened_without_root.as_ref();
+                    assert_eq!(root.is_some(), log == Which::Statements, "{case}");
+                    let known = root.is_none_or(|r| r.log_lost && r.since.is_some() == again);
+                    assert!(known, "{case}, again: {again}: {root:?}");
                     // it goes on
                     let directory = engine.federation_directory();
                     let new = directory.put_edition2_statement(&row).await.unwrap();
@@ -423,7 +428,14 @@ mod below_every_door {
                 assert_eq!(engine.store_news().unwrap().logs_lost, []);
                 drop(engine);
                 let engine = open(&address).await.expect(&case);
-                assert_eq!(engine.store_news().unwrap().logs_lost, []);
+                let news = engine.store_news().unwrap();
+                assert_eq!(news.logs_lost, []);
+                let root = news.opened_without_root.is_some();
+                assert_eq!(
+                    root,
+                    log == Which::Statements,
+                    "{case}: until a root is in force"
+                );
             }
         }
     }
