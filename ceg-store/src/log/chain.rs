@@ -407,7 +407,8 @@ impl<F: Files> Chain<F> {
             intact: false,
         };
         let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
-        c.turn = sure.map_or(0, |s| s.0);
+        // the one that says the most is written over last
+        c.turn = sure.map_or(0, |s| (s.0 + 1) % SURE_PLACES);
         let noted = sure.map(|s| s.2);
         if place.salt.is_none() {
             let n = last.checked_add(1).ok_or(Error::Full)?;

@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Settings, Which},
-    sim::{Fault, Rng as SimRng, SimFiles},
+    sim::{Disk, Fault, Record, Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
@@ -342,8 +342,22 @@ fn an_erasure_before_the_damage() {
     assert_eq!(b, c);
 }
 
-/// Whenever the power goes, the words that are left are behind by 32 commits at most, and each of the three by itself by 64; and none is
-/// ahead of what is confirmed.
+/// The words of the facts that no power cut at this moment can touch: those that are the same on every disk. The simulator
+/// tears no sector in itself, a real disk may: so what still waits for a sync counts as torn.
+fn untouched(record: &Record, after: usize) -> Vec<(u32, u32)> {
+    let disks: Vec<_> = (0..24).map(|v| record.disk(after, v, &mut SimRng(after as u64 * 31 + v))).collect();
+    let word = |disk: &Disk, i: usize| disk.0["confirmed"].get(1536 + i * 512..).map(|w| w[..32.min(w.len())].to_vec());
+    let same = (0..3).filter_map(|i| {
+        let w = word(&disks[0], i)?;
+        disks.iter().all(|d| word(d, i).as_ref() == Some(&w)).then_some(w)
+    });
+    same.filter(|w| w.len() == 32 && w[..8] == *b"cegsures" && crc32fast::hash(&w[..28]).to_le_bytes() == w[28..])
+        .map(|w| [12, 16].map(|at| u32::from_le_bytes(w[at..at + 4].try_into().unwrap())).into())
+        .collect()
+}
+
+/// Whenever the power goes, and whatever waits for a sync is torn, two words are left and say what was confirmed 32 commits
+/// before or later; one while the next two are synced.
 #[test]
 fn the_word_is_never_far_behind() {
     let files = SimFiles::new();
@@ -357,27 +371,43 @@ fn the_word_is_never_far_behind() {
         commits.push((files.operations() as usize, m.covers.1.offset));
     }
     let record = files.record();
-    let mut most = 0;
+    let (mut most, mut one) = (0, 0);
     for after in commits[0].0..=record.len() {
-        // the commit that is under way counts as confirmed here once its own word is written
         let begun = commits.iter().rposition(|c| c.0 <= after).unwrap();
-        for variant in 0..12 {
-            let disk = record.disk(after, variant, &mut SimRng(after as u64 * 31 + variant));
-            let words = &disk.0["confirmed"][1536..];
-            let sound = words.chunks(512).filter(|w| {
-                w.len() >= 32 && w[..8] == *b"cegsures" && crc32fast::hash(&w[..28]).to_le_bytes() == w[28..32]
-            });
-            let sound: Vec<_> = sound
-                .map(|w| u32::from_le_bytes(w[16..20].try_into().unwrap()))
-                .map(|end| commits.iter().position(|c| c.1 == end).expect("a word of no commit"))
-                .collect();
-            assert!(sound.len() >= 2 || begun % 32 == 31, "after {after}, disk {variant}: {sound:?} at {begun}");
-            for is in &sound {
-                assert!(*is <= begun + 1 && *is + 64 >= begun, "after {after}, disk {variant}: {sound:?} at {begun}");
-            }
-            most = most.max(begun.saturating_sub(*sound.iter().max().unwrap()));
+        let words = untouched(&record, after);
+        let at: Vec<_> =
+            words.iter().map(|w| commits.iter().position(|c| c.1 == w.1).expect("a word of no commit")).collect();
+        assert!(at.iter().all(|is| *is <= begun + 1 && is + 32 >= begun), "after {after}: {at:?} at {begun}");
+        assert!(at.len() >= 2 || at.len() == 1 && begun % 32 == 31, "after {after}: {at:?} at {begun}");
+        most = most.max(begun.saturating_sub(*at.iter().max().unwrap()));
+        one += usize::from(at.len() == 1);
+    }
+    println!("behind by {most} commits at most, {one} times one word");
+    assert!((24..=32).contains(&most) && one > 0, "{most}");
+}
+
+/// Only one of the three places is sound. An open writes the others first: whenever the power goes, one is sound.
+#[test]
+fn the_only_sound_word_is_not_risked() {
+    let files = made().0;
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    s.0.note_the_end().unwrap();
+    let words = files.image()["confirmed"].clone();
+    // its own word did not arrive
+    change(&mut s, 8, Some(b"later"));
+    drop(s);
+    for left in 0..3 {
+        let mut image = files.image();
+        let confirmed = image.get_mut("confirmed").unwrap();
+        confirmed.copy_from_slice(&words);
+        let words = confirmed;
+        (0..3).filter(|i| *i != left).for_each(|i| words[1536 + i * 512 + 14] ^= 4);
+        let disk = Disk(image.into_iter().map(|(n, f)| (n, std::sync::Arc::new(f))).collect());
+        let files = SimFiles::from_disk(disk, true);
+        drop(open(&files, SETTINGS, Model::default()).unwrap());
+        let record = files.record();
+        for after in 0..=record.len() {
+            assert!(!untouched(&record, after).is_empty(), "place {left} is left, after {after}");
         }
     }
-    println!("behind by {most} commits at most");
-    assert!((24..=32).contains(&most), "{most}");
 }
