@@ -415,17 +415,17 @@ list one that never came here. It is carried out by a call of the host.
 |---|---|---|
 | which rows changed since a mark | has it: `edition2_changed_since` | has it |
 | a mark that moves for each room | **not needed in the store**: worked out from the line above and the heads of the changed rows, so it is the same over both stores | the same |
-| the rows of a room in given families | `Store::room(room, families)` is there and **empty**: Persist's rule gives `room: None` (`store/ceg/rule.rs:129`) | only the membership rows (V318) |
+| the rows of a room in given families | not there: the key (room, family), below. `Store::room(room, families)` is there and **empty**: Persist's rule gives `room: None` (`store/ceg/rule.rs:129`) | only the membership rows (V318) |
 | a member's content in one room | not there: `in_family` by author gives every room. **One key more: (room, author)**, for content families | not there |
 | the feed in order of arrival | has it: `Store::feed` | `edition2_statements_since` |
 
 - **The new store has to note what it is asked, as SQLite does.** Every read goes through two doors, `CegBackend::store` and `CegBackend::statements` (`store/ceg/mod.rs`, READ). They mark the reading as good for one state unless the method says what it asks. **Until that is built, a question somebody forgets to note is not caught on this store, and no kept reading is promised there.** It comes after part D, once the new store is on the tag. `a_read_that_nobody_describes_is_noted_as_such` fails there (RUN by "erase"), and is right to.
-- The rule fills the room from the row's own bytes: `community_id`, else `family_id`, else `group`, `community`, `room`. **A row can state two different ones** (hole 3), so a statement gets a key for each. `REVISION` goes up and the index is made again from the log.
-- **"Rows" proposes two keys in place of that, (room, family) and (room, author)** (29 December, not built, the lead decides). A row that states two rooms is under both, and no two families meet. The room is read by `group_id32`, as `room_tips` reads it. A room text it cannot read gets no key; `room_tips` counts no such row today either (READ). Ids are enough for the readings here.
+- **Two keys give the rows of a room: (room, family) and (room, author)**, and not `Reading.room` (proposed by "rows", decided by the lead). Two reasons: **a row can state two rooms** (hole 3), and `Reading.room` holds one; and it holds **two bytes of the family**, where two families can meet. `REVISION` goes up and the index is made again from the log.
+- The room is read by `group_id32`, as `room_tips` reads it, from the row's own bytes. A room text it cannot read gets no key; `room_tips` counts no such row today either (READ). Ids are enough for the readings here. A row is filed by its family; whether it is content of the room by its leaf is asked of the row.
+- **The order:** the notes at the two doors, `writes()`, the note of changed facts, then the keys, **together with part C, their only reader**, and not before it.
 - Rows that are about a room and say another place are not under its key. They come by the names over the room's rows, as today.
 - **A room has two names**: the `group` of its founding row and the digest of that row. The rule sees one row and cannot join them, so whoever asks for a room asks for both.
 - The trait gets `edition2_rows_of_room(room, families)`. Its default works by the selectors of today, so SQLite gives the same rows and only the time differs.
-- The family's number is two bytes of a hash. Two families can meet, so the reader looks at the family of what it gets, and a test holds that no two registered ones meet (ROWS.md, section 3).
 
 ### 4.6 The Kernel's `Held`: later, if at all
 
