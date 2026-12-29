@@ -210,6 +210,7 @@ by the open of the first and kept by the second, on purpose, and the door asked 
 | a canonical seat is added | 1 | 0 | | |
 | a file list is kept | 4 | 3, and 4 with records lost | all | |
 | a file list is taken from the cache | 3 | 2 | 1 | 1, see 8 |
+| the same with records lost (KNOWN, told to "blobs") | 2 | 1 | | 1: nothing goes, for the list waits for its own row; the node says "none" and then "here", at every pass, and a cut leaves "none" |
 | a device's own content keys | 2 | 1 | 1 | |
 | the members remove a reported row | 1 | 0 | | |
 | that removal is closed | 2 | 1 | 1 | |
@@ -353,10 +354,10 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 `the_host_decides_about_a_lost_key` in `tests/ceg_read_cuts.rs`, with only the master lost and with the pair lost too.
 
 - `bring_back_content_master`: one write, whole or not there. Asked again it says that the old key counts, and the old words are read.
-- `make_new_content_keys`: **two writes, the master and then the pair.** The order asked again makes the pair, and then all is as after the whole order. But between the two (KNOWN, pinned by the test, told to part S):
-  - the new master counts already. A host that brings the old one back then hears `false`, and **the old words stay shut though the order never came to its end**;
-  - where the old pair is still there, **the next start says that nothing is missing**. The first need of the pair says it. Where the pair was lost too, the start says it.
-  One write with both records would leave neither.
+- `make_new_content_keys`: one write with both keys, whole or not there, and the next start says it. (It was two until ce9293e8. A cut between them shut the old key out, and a start could say that nothing was missing.)
+- `bring_back_content_master` behind ordered keys: the ordered one counts, and what the old one wrapped is wrapped anew, 512 keys in a write (`old_keys_are_wrapped_anew`: 601 keys, 7,278 disks). A cut leaves some, and the same call again does the rest,
+  from every state. **Nothing says that some are left**: the news says at the start that the old key is there, and words whose key is not wrapped yet are an error. A host that sees `old_is_there` has to call `wrap_anew_from_old_masters`,
+  which does no harm.
 
 So 6 of the 21 reads that write were cut, and with the 34 doors 40 of the 80 functions.
 
