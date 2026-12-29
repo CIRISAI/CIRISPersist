@@ -628,7 +628,10 @@ async fn no_text_in_a_key(ceg: &CegBackend) {
         .unwrap();
     assert!(keys.len() > 20);
     for (space, k) in keys {
-        assert!([1, 32, 34, 40, 64, 72, 104].contains(&k.len()), "{space}: {k:?}");
+        assert!(
+            [1, 32, 34, 40, 64, 72, 104].contains(&k.len()),
+            "{space}: {k:?}"
+        );
         for text in STREAMS
             .iter()
             .chain(&PEOPLE)
