@@ -5422,6 +5422,18 @@ impl Engine {
                         failed.len() as u64,
                         failed.into_iter().next(),
                     );
+                    // A purge whose record was damaged is carried out once more, for nobody knows whether it was done. No host
+                    // asks for that: it closed the purge long ago.
+                    for notice in b.purges_to_carry_out_again().await? {
+                        let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
+                        match Box::pin(done).await {
+                            // not settled, or it waits: the next sweep asks again
+                            Ok(_) | Err(crate::federation::Error::PurgeRefused { .. }) => {}
+                            Err(e) => {
+                                tracing::warn!(notice = %notice.hex(), error = %e, "a purge was not carried out once more; the next sweep tries again");
+                            }
+                        }
+                    }
                     swept
                 }
                 #[cfg(feature = "postgres")]
