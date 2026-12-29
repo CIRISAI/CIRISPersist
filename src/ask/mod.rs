@@ -76,6 +76,8 @@ pub mod disclosures;
 // (`future_size_gate` measures those).
 #[allow(clippy::large_futures)]
 mod disclosures_invariants;
+pub mod elections;
+pub mod halts;
 pub mod hello;
 pub mod in_force;
 pub mod key_grants;

@@ -3293,13 +3293,14 @@ async fn a_plain_community_rename_concludes_on(dsn: &str) {
             role: Some("founder".into()),
         })
         .collect();
+    let holder = [a.pen.iss.as_str()];
     let founded = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Community,
             name: "club",
             founders: &founders,
-            duty_holders: &[],
+            duty_holders: &[("moderate", &holder)],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &nonce,

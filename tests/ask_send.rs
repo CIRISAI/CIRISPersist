@@ -176,7 +176,6 @@ fn root_reads(
 ) {
     assert_send(root::counted_bundles(dir));
     assert_send(root::in_force(dir, reader, anchor));
-    assert_send(root::in_force_with_halts(dir, reader, anchor));
 }
 
 /// The node's own doors: a host awaits them inside `#[async_trait]` methods

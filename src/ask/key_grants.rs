@@ -642,16 +642,13 @@ where
 
 /// v63.4.0 (CC 4.4.3.16, CC 4.4.3.22) -- **whether the mint `(community,
 /// minter, epoch)` may be granted to a voice that does not hold it yet**: it is
-/// the minter's newest, and it covers every removal of the room (the Kernel's
-/// `epoch::mint_covers` over `seat::room_removals`). After a removal the
-/// newest mint is closed: the minter mints the next epoch first, and a new
-/// member is granted that one. A device removed from a member who stays is a
-/// removal here too. Only rows of the mint that conclude are read, so nobody
-/// else's row closes or opens it.
+/// the minter's newest, it has reached somebody, and nobody has its key who may not
+/// have the room's key now ([`Reach`]). Once somebody who had it has left, or a device
+/// that had it is off its person's list, the newest mint is closed: the minter mints the
+/// next epoch first, and a new member is granted that one.
 ///
-/// v63.8.0 -- and nobody has it who may not have the room's key now
-/// ([`went_outside`]): a mint is closed by where its key went too, whichever way
-/// that key lost its place.
+/// v63.9.0 (Kernel 0.16.1): it is closed by where its key went alone. A removal of
+/// somebody who never had the key closes nothing.
 ///
 /// # Errors
 /// As [`seats::concluded_room`]; [`AskError::Waiting`] naming a row the
@@ -668,24 +665,8 @@ where
     let (Some(gid), Some(family)) = (seats::group_id32(community), grant_family()) else {
         return Ok(false);
     };
-    let mut later: BTreeSet<Key> = BTreeSet::new();
-    for id in dir
-        .edition2_rows_authored_in_family(family, minter)
-        .await
-        .map_err(|e| AskError::Directory(Box::new(e)))?
-    {
-        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
-        if let Some((c, m, e)) = mint_named(&p) {
-            if c == community && m == *minter && e > epoch {
-                later.extend(p.voices.iter().map(|v| v.key.clone()));
-            }
-        }
-    }
     let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
-    let mut mint: Vec<MintRow> = Vec::new();
-    let mut given: Vec<PRow> = Vec::new();
+    let mut told: Vec<(PRow, Said)> = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -694,75 +675,302 @@ where
         if named != Some((community.to_owned(), minter.clone(), epoch)) {
             continue;
         }
-        let reading = match grant_reading_of(dir, &p).await {
+        let said = match grant_reading_of(dir, &p).await {
+            Ok(GrantReading::Concludes { .. }) => Said::Concludes,
+            Ok(_) => Said::Nothing,
             // Another member's row naming the mint cannot hold the minter's
             // answer up; the minter's own row that waits does.
             Err(AskError::Waiting { .. }) if !p.voices.iter().any(|v| v.key == *minter) => continue,
-            r => r?,
+            Err(e) => return Err(e),
         };
-        if let GrantReading::Concludes { by, .. } = &reading {
-            if *by == ConcludedBy::Sealer {
-                mint.push(MintRow {
-                    id,
-                    community: community.to_owned(),
-                    minter: minter.clone(),
-                    epoch,
-                });
-            }
-            given.push(*p);
-        } else if wrapped_by(&p, minter) {
-            given.push(*p);
-        }
+        told.push((*p, said));
     }
-    let cr = seats::concluded_room_with(dir, &gid, mint.iter().map(|m| m.id).collect()).await?;
+    let names = written_as(minter, told.iter().map(|(p, _)| p));
+    let names = BTreeMap::from([(minter.clone(), names)]);
+    let numbers = numbers_of(dir, family, community, &names).await?;
+    let ids = told.iter().map(|(p, _)| p.id).collect();
+    let cr = seats::concluded_room_with(dir, &gid, ids).await?;
     let wrap = cr.wrap_to();
-    // A later mint is one a key that may have the room's key now has made: the
-    // rows of a key that was taken off make none.
-    if wrap.iter().any(|w| later.contains(&w.key)) || went_outside(given.iter(), &wrap) {
+    if (numbers.get(minter)).is_some_and(|n| has_a_later_mint(n, epoch, &wrap)) {
         return Ok(false);
     }
-    let removals = cr.removals().to_vec();
-    let mints = crate::present::k5::epoch::Mint {
-        minter: minter.clone(),
-        epoch,
-        rows: mint.iter().collect(),
-    };
-    cr.ask(|c, _, _| {
-        let past = |a: &RowId, b: &RowId| -> Result<bool, RowId> {
-            let x = c.g.idx(a).ok_or(*a)?;
-            let y = c.g.idx(b).ok_or(*b)?;
-            Ok(c.g.in_past(x, y))
-        };
-        crate::present::k5::epoch::mint_covers(&past, &mints, &removals)
-    })
-    .map_err(|w| AskError::Waiting {
-        lacks: vec![w],
-        not_presentable: Vec::new(),
-    })
+    let rows: Vec<(&PRow, Said)> = told.iter().map(|(p, said)| (p, *said)).collect();
+    let lost = cr.ask(|c, spec, law| {
+        held_by_one_that_is_off(minter, &rows, &wrap, |p| {
+            signed_in_the_name_of(c, law, spec, p, minter)
+        })
+    });
+    Ok(reach_of(community, minter, epoch, &rows, &wrap, lost) == Reach::Kept)
 }
 
-/// Whether the minter's own first key signed the grant row: it wrapped the
-/// mint's key to the recipient, whatever became of the row.
+/// Under whose names the rows of `minter`'s mints are written: its own, and, where it is a
+/// further key that mints for itself (CC 3.3.2), its voice's, which the rows it signed state as
+/// their author. `rows`: held rows of its mints.
+fn written_as<'a>(minter: &Key, rows: impl Iterator<Item = &'a PRow>) -> BTreeSet<Key> {
+    let its = rows.filter(|p| wrapped_by(p, minter));
+    let mut names: BTreeSet<Key> = its.filter_map(|p| p.author.clone()).collect();
+    names.insert(minter.clone());
+    names
+}
+
+/// The numbers of a minter's mints of one room, each with the keys that signed for it.
+type Numbers = BTreeMap<u64, BTreeSet<Key>>;
+
+/// The numbers of each minter's mints of the room that the held grant rows state, concluded or
+/// not. `names`: per minter, under whose names its rows are written ([`written_as`]). What
+/// anybody else writes of its mints says nothing here.
+async fn numbers_of<D>(
+    dir: &D,
+    family: &str,
+    community: &str,
+    names: &BTreeMap<Key, BTreeSet<Key>>,
+) -> Result<BTreeMap<Key, Numbers>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: BTreeMap<Key, Numbers> = BTreeMap::new();
+    for name in names.values().flatten().collect::<BTreeSet<_>>() {
+        let theirs = dir.edition2_rows_authored_in_family(family, name).await;
+        for id in theirs.map_err(|e| AskError::Directory(Box::new(e)))? {
+            let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            let Some((c, minter, epoch)) = mint_named(&p) else {
+                continue;
+            };
+            if c == community && names.get(&minter).is_some_and(|n| n.contains(name)) {
+                let by = out.entry(minter).or_default().entry(epoch).or_default();
+                by.extend(p.voices.iter().map(|v| v.key.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// v63.8.0 — whether a key that may have the room's key now (`wrap`) has made a mint after
+/// `epoch`. Rows of a key that was taken off make none: a removed device could name the next
+/// number, and its person's other devices would go on under the key it holds, waiting for a
+/// mint that never comes.
+fn has_a_later_mint(numbers: &Numbers, epoch: u64, wrap: &[seats::WrapTo]) -> bool {
+    numbers
+        .iter()
+        .any(|(e, by)| *e > epoch && wrap.iter().any(|w| by.contains(&w.key)))
+}
+
+/// A number further than this above the ones before it is no mint's. Nobody makes a million
+/// mints of one room.
+const NO_MINT_IS_SO_FAR: u64 = 1 << 20;
+
+/// The number the next mint's is above: the highest a key that may have the room's key now has
+/// used, or a higher one that a key taken off since has. Such a key can write any number at any
+/// time, and after the highest there is no next: a number it writes counts within
+/// [`NO_MINT_IS_SO_FAR`] of those below it.
+fn newest_number(numbers: &Numbers, wrap: &[seats::WrapTo]) -> Option<u64> {
+    let is_in = |by: &BTreeSet<Key>| wrap.iter().any(|w| by.contains(&w.key));
+    let mut top = (numbers.iter())
+        .filter(|(_, by)| is_in(by))
+        .map(|(e, _)| *e)
+        .max();
+    for e in numbers.keys() {
+        if *e > top.unwrap_or(0).saturating_add(NO_MINT_IS_SO_FAR) {
+            break;
+        }
+        top = top.max(Some(*e));
+    }
+    top
+}
+
+/// What a held row of a mint is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    /// It concludes: whom it names has the key, and can show it.
+    Concludes,
+    /// It is read, and concludes nothing.
+    Nothing,
+    /// It waits, or cannot be judged yet.
+    Waits,
+}
+
+/// Where the key of a mint has gone, as far as the held rows of it say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// To nobody: whoever minted it has written no grant.
+    Nobody,
+    /// To keys that may all have the room's key now, one at least by a row that
+    /// concludes.
+    Kept,
+    /// To somebody who may not have the room's key now: a new key is due.
+    Outside,
+    /// Rows are held and none concludes, but one still waits.
+    Unread,
+    /// Rows are held, none concludes and none waits: nobody could show the key.
+    Lost,
+}
+
+/// Whether the minter itself signed the grant row: it wrapped the mint's key to the
+/// recipient, whatever became of the row.
 fn wrapped_by(p: &PRow, minter: &Key) -> bool {
     p.voices.iter().any(|v| v.key == *minter)
 }
 
-/// Whether one of `given`, the rows by which the mint's key went to somebody
-/// (those that conclude, and those the minter itself signed), names a key that
-/// `wrap`, the keys that may have the room's key now, does not list, or is signed
-/// by one: whoever gives the key has it. What is sealed under that mint is read
-/// by somebody who has left, or by a device that was taken off its person's
-/// list. A row whose recipient cannot be read is taken for one that went outside.
-/// A row of anybody else that names the mint is not among them, and closes
-/// nothing. The rule is CC 4.4.3.22's ("a mint reached a key exactly when a row of
-/// the mint names that key in `recipient_key`"), and goes to the Kernel with its
-/// next release.
-fn went_outside<'p>(mut given: impl Iterator<Item = &'p PRow>, wrap: &[seats::WrapTo]) -> bool {
-    let out = |k: &str| wrap.iter().all(|w| w.key != k);
-    given.any(|p| {
-        let to = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key"));
-        to.is_none_or(out) || p.voices.iter().any(|v| out(&v.key))
-    })
+/// The key a grant row wraps to.
+fn recipient_of(p: &PRow) -> Option<&str> {
+    text_of(p.payload.as_ref()?, "recipient_key")
+}
+
+/// Whether a key that signed `p` was a key of the voice `minter` at that row, whatever
+/// became of either since (the Kernel's `seat::statement_voice_at`, over the row's own past).
+fn signed_in_the_name_of(
+    c: &crate::present::k5::layers::Concluded<'_, PRow>,
+    law: &crate::present::k5::seat::SeatLaw,
+    spec: &crate::present::seat::PersistCut<'_>,
+    p: &PRow,
+    minter: &Key,
+) -> bool {
+    use crate::present::k5::seat::{statement_voice_at, StatementVoice};
+    let speaks = |k: &Key| {
+        let at = c.g.idx(&p.id)?;
+        statement_voice_at(c, at, law, spec, k, minter, false)
+    };
+    let theirs = |v: &crate::present::row::PVoice| {
+        v.iss == *minter || speaks(&v.key) == Some(StatementVoice::SpeaksFor(minter.clone()))
+    };
+    p.voices.iter().any(theirs)
+}
+
+/// v63.9.0 (CC 4.4.3.22) — **whether a device that is off now had the mint's key in hand**,
+/// as far as the rows of the mint show it. `in_its_name` says of a row whether its signer
+/// was the minter's own device when it wrote it ([`signed_in_the_name_of`]).
+///
+/// The Kernel reads a minter as one device that signs for itself, and passes over what a
+/// device that is off has signed: whoever gave that one the key says so in a row that is
+/// read. But a voice's mint is made in the voice's name by any of its devices, and nobody
+/// gives the maker its own key. What shows it is whom it gave the key to: a key that may
+/// still have the room's was given the mint by a device that is off now, and has it from no
+/// maker that is still in ([`have_it_from_a_maker`]).
+///
+/// A device can go on writing after it went off, over the list as it was. That closes no mint
+/// that everybody has: a new one goes to every key of the room, its maker's own included. A row
+/// to somebody who has come since, before they are given the mint, does close it, and costs the
+/// person one more mint. The rows do not tell such a device from the one that made it.
+fn held_by_one_that_is_off(
+    minter: &Key,
+    rows: &[(&PRow, Said)],
+    wrap: &[seats::WrapTo],
+    in_its_name: impl Fn(&PRow) -> bool,
+) -> bool {
+    let may = |k: &str| wrap.iter().any(|w| w.key == k);
+    let has = have_it_from_a_maker(minter, rows, may, &in_its_name);
+    rows.iter()
+        .filter(|(p, said)| *said != Said::Waits && !p.voices.iter().any(|v| may(&v.key)))
+        .filter(|(p, _)| recipient_of(p).is_some_and(|k| may(k) && !has.contains(k)))
+        .any(|(p, _)| in_its_name(p))
+}
+
+/// The keys that have the mint from a maker who `may` still have the room's key: the maker,
+/// whom it gave it to, and whom those did. The maker says so in a row to its own key. In a mint
+/// of an earlier release it is the one that gives it in the minter's name and to whom no other
+/// gave it. Two devices that each give the other what a third one made have it from neither.
+fn have_it_from_a_maker<'a>(
+    minter: &Key,
+    rows: &'a [(&PRow, Said)],
+    may: impl Fn(&str) -> bool,
+    in_its_name: impl Fn(&PRow) -> bool,
+) -> BTreeSet<&'a str> {
+    let gave: Vec<(&str, &str, &PRow)> = (rows.iter())
+        .filter(|(p, said)| wrapped_by(p, minter) || *said == Said::Concludes)
+        .filter_map(|(p, _)| {
+            let by = p.voices.iter().map(|v| v.key.as_str()).find(|k| may(k))?;
+            Some((by, recipient_of(p)?, *p))
+        })
+        .collect();
+    let given_by_another = |k: &str| {
+        let to_it = |p: &PRow| recipient_of(p) == Some(k) && p.voices.iter().all(|v| v.key != k);
+        (rows.iter()).any(|(p, said)| *said != Said::Waits && to_it(p))
+    };
+    let made =
+        |(by, to, p): &&(&str, &str, &PRow)| in_its_name(p) && (by == to || !given_by_another(by));
+    let mut have: BTreeSet<&str> = gave.iter().filter(made).map(|(by, ..)| *by).collect();
+    loop {
+        let from_them =
+            |(by, to, _): &&(&str, &str, &PRow)| have.contains(by) && !have.contains(to);
+        let more: Vec<&str> = (gave.iter())
+            .filter(from_them)
+            .map(|(_, to, _)| *to)
+            .collect();
+        if more.is_empty() {
+            return have;
+        }
+        have.extend(more);
+    }
+}
+
+/// v63.9.0 (CC 4.4.3.10, CC 4.4.3.22; Kernel 0.16.2 `epoch::rotation_due`) — **where the
+/// key of the mint has gone** ([`Reach`]). `rows`: every held row that names the mint;
+/// `wrap`: the keys that may have the room's key now; `lost`: a device that is off now had
+/// the mint's key ([`held_by_one_that_is_off`]).
+///
+/// "A mint reached a key exactly when a row of the mint names that key in
+/// `recipient_key`" (CC 4.4.3.22). The Kernel is given every row with who signed it and
+/// whether it concluded, and says which are the mint's and whether the key went to somebody
+/// who may not have it. One that still waits is not given, for it says nothing yet: a
+/// minter's grant can reach another device of theirs before the row that puts the key it
+/// names on the list.
+fn reach_of(
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+    rows: &[(&PRow, Said)],
+    wrap: &[seats::WrapTo],
+    lost: bool,
+) -> Reach {
+    let may = |k: &Key| wrap.iter().any(|w| w.key == *k);
+    if lost || !may(minter) {
+        return Reach::Outside;
+    }
+    let given: Vec<MintRow> = rows
+        .iter()
+        .filter(|(_, said)| *said != Said::Waits)
+        .map(|(p, said)| MintRow {
+            id: p.id,
+            community: community.to_owned(),
+            minter: minter.clone(),
+            epoch,
+            recipient: recipient_of(p).map(str::to_owned),
+            signer: if wrapped_by(p, minter) {
+                minter.clone()
+            } else {
+                p.signer.clone()
+            },
+            concluded: *said == Said::Concludes,
+        })
+        .collect();
+    let given: Vec<&MintRow> = given.iter().collect();
+    let mints = crate::present::k5::epoch::mints(&given, &community.to_owned());
+    if mints
+        .iter()
+        .any(|m| crate::present::k5::epoch::rotation_due(m, &may))
+    {
+        return Reach::Outside;
+    }
+    let inside = |p: &PRow| p.voices.iter().any(|v| may(&v.key));
+    if rows
+        .iter()
+        .any(|(p, said)| *said == Said::Concludes && inside(p))
+    {
+        return Reach::Kept;
+    }
+    // What the others wrote about the mint is nothing here. A further key that mints for
+    // itself writes in its voice's name.
+    let theirs = |p: &PRow| p.author.as_ref() == Some(minter) || wrapped_by(p, minter);
+    let mut own = rows.iter().filter(|(p, _)| inside(p) && theirs(p));
+    if own.clone().any(|(_, said)| *said == Said::Waits) {
+        return Reach::Unread;
+    }
+    match own.next() {
+        Some(_) => Reach::Lost,
+        None => Reach::Nobody,
+    }
 }
 
 /// The `(community, minter, epoch)` an epoch grant row names.
@@ -787,6 +995,9 @@ struct MintRow {
     community: String,
     minter: Key,
     epoch: u64,
+    recipient: Option<Key>,
+    signer: Key,
+    concluded: bool,
 }
 
 impl crate::present::k5::epoch::EpochGrant for MintRow {
@@ -804,6 +1015,15 @@ impl crate::present::k5::epoch::EpochGrant for MintRow {
     }
     fn epoch(&self) -> u64 {
         self.epoch
+    }
+    fn recipient(&self) -> Option<&Key> {
+        self.recipient.as_ref()
+    }
+    fn signer(&self) -> Option<&Key> {
+        Some(&self.signer)
+    }
+    fn concluded(&self) -> bool {
+        self.concluded
     }
 }
 

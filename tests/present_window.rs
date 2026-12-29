@@ -349,7 +349,7 @@ const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_a
 #[test]
 fn the_vendored_tables_give_the_seat_law() {
     let acts = acts_rows(ACTS).expect("acts decode");
-    assert_eq!(acts.len(), 49);
+    assert_eq!(acts.len(), 57);
     let fams = policy_rows(POLICY).expect("policy decodes");
     let protos = protocol_rows(POLICY).expect("protocols decode");
     let law = match law_cells(&acts, &fams, &protos) {
@@ -377,8 +377,8 @@ fn the_vendored_tables_give_the_seat_law() {
         Some(&Policy::NotACount)
     );
     assert_eq!(law.removal_floor, 2);
-    // 49 at CC pre17: the `election_open` row is gone from the acts table.
-    assert_eq!(law.acts.as_ref().map(Vec::len), Some(49));
+    // 57 at v1.0-rc24: an agent in a family, the `keeps` row, one duty seat's end.
+    assert_eq!(law.acts.as_ref().map(Vec::len), Some(57));
 }
 
 fn real_row(family: &str) -> ciris_persist::present::k5::window::PolicyRow {
@@ -432,7 +432,7 @@ fn the_close_is_one_millisecond_apart() {
 
 #[test]
 fn the_real_acts_file_decodes_after_its_notes_and_a_headerless_one_is_refused() {
-    assert_eq!(acts_rows(ACTS).unwrap().len(), 49);
+    assert_eq!(acts_rows(ACTS).unwrap().len(), 57);
     assert!(acts_rows("# note\nadmit\tmember\n").is_err());
 }
 

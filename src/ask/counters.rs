@@ -23,6 +23,8 @@ pub(crate) static CONTEXTS_BUILT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CONTEXTS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
+/// v63.9.0 — seat readings answered from a kept one (`seats::kept_sets`), not gathered.
+pub(crate) static SEAT_SETS_SHARED: AtomicU64 = AtomicU64::new(0);
 /// v63.6.0 (CIRISServer#1121) — sets of rows concluded in full, and those
 /// answered from a conclusion kept for the same rows.
 pub(crate) static SETS_CONCLUDED: AtomicU64 = AtomicU64::new(0);
@@ -162,6 +164,9 @@ pub struct Counters {
     /// reading). Each asks for a scan; with a shared scan it is in-memory
     /// work over it plus the rows it loads.
     pub seat_gathers: u64,
+    /// v63.9.0 — seat readings answered from one kept while no row came that could change
+    /// it: no gather was made. With [`Self::seat_gathers`], how many were asked for.
+    pub seat_sets_shared: u64,
     /// Sets of rows concluded in full (the Kernel's seven steps).
     pub sets_concluded: u64,
     /// Sets answered from a conclusion kept for exactly the same rows.
@@ -230,6 +235,7 @@ pub fn counters() -> Counters {
         contexts_shared: get(&CONTEXTS_SHARED),
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
+        seat_sets_shared: get(&SEAT_SETS_SHARED),
         sets_concluded: get(&SETS_CONCLUDED),
         sets_concluded_shared: get(&SETS_CONCLUDED_SHARED),
         scan_rows_visited: get(&SCAN_ROWS_VISITED),

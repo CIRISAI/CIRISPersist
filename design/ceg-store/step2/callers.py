@@ -228,6 +228,22 @@ def main() -> int:
 
     needs = {n: behind(n) for n in c}
     also = sorted(set().union(*needs.values()) - set(c))
+    # who is known to call a door: Edge's lists, the Python bindings, a test
+    ffi = "".join(f.read_text() for f in (ROOT / "src/ffi").rglob("*.rs"))
+    tests = "".join(f.read_text() for f in (ROOT / "tests").rglob("*.rs"))
+
+    def known(door: str) -> str:
+        """`E`dge, `P`ython, `t`est."""
+        says = ("E" if door in edge else "") + ("P" if re.search(rf"\b{door}\(", ffi) else "")
+        return says + ("t" if re.search(rf"(?<!fn )\b{door}(::<[^>]*>)?\(", tests) else "")
+
+    def group(n: str) -> str:
+        if doors["engine"][n] or any(known(d) for d in doors["free"][n]):
+            return "c1"
+        return "c2" if doors["other"][n] else "c3"
+
+    in_c = {k: [n for n in c if group(n) == k] for k in ("c1", "c2", "c3")}
+    mark = lambda s: {f"{x} ({known(x)})" if known(x) else x for x in s}
     show = lambda s, n=4: ", ".join(f"`{x}`" for x in sorted(s)[:n]) + (f" and {len(s) - n} more" if len(s) > n else "")
     by_edge = [n for n in c if (doors["engine"][n] | doors["free"][n]) & edge]
     out = f"""# Which doors reach what still answers "not yet"
@@ -239,7 +255,13 @@ Made by `callers.py` from the compiler's MIR: do not change it by hand. {len(nam
 | (a) nothing in the crate calls it, but a backend's own functions | {len(a)} |
 | (b) called, but from no `pub` function of `Engine`, `ask`, `present` or `edition2` | {len(b)} |
 | (c) reached from one of these | {len(c)} |
+| (c1) from a `pub` method of `Engine`, or from a function that a host is known to call | {len(in_c["c1"])} |
+| (c2) from a `pub` function that another `pub` function of the crate reaches | {len(in_c["c2"])} |
+| (c3) only from `pub` functions that nothing known calls | {len(in_c["c3"])} |
 | of (c): from a door that Edge's adapter names | {len(by_edge)} |
+
+Behind a door stands who is known to call it: `E` Edge's adapter, `P` the Python bindings, `t` a test. Without a letter nobody is
+known to. The letters go by the door's name.
 
 SQLite's versions of (c) call {len(also)} more of (a) and (b) inside: {show(also, 99) or "none"}. Whoever writes (c) in SQLite's way
 needs them too.
@@ -258,9 +280,9 @@ Beside these: {show(beside, 99) or "none"}. They are in no trait, or say "not ye
 """
     for n in by_edge:
         out += f"| `{n}` | `{names[n]}` | {show((doors['engine'][n] | doors['free'][n]) & edge)} | {show(needs[n]) or '-'} |\n"
-    out += "\n## (c), the others\n\n| function | trait | `pub` of `Engine` | `pub` in `ask`, `present`, `edition2` | SQLite's version also calls |\n|---|---|---|---|---|\n"
+    out += "\n## (c), the others\n\n| function | trait | group | `pub` of `Engine` | `pub` in `ask`, `present`, `edition2` | SQLite's version also calls |\n|---|---|---|---|---|---|\n"
     for n in [n for n in c if n not in by_edge]:
-        out += f"| `{n}` | `{names[n]}` | {show(doors['engine'][n]) or '-'} | {show(doors['free'][n]) or '-'} | {show(needs[n]) or '-'} |\n"
+        out += f"| `{n}` | `{names[n]}` | {group(n)} | {show(mark(doors['engine'][n])) or '-'} | {show(mark(doors['free'][n])) or '-'} | {show(needs[n]) or '-'} |\n"
     out += "\n## (b)\n\n| function | trait | other `pub` functions that reach it |\n|---|---|---|\n"
     for n in b:
         out += f"| `{n}` | `{names[n]}` | {show(doors['other'][n]) or '-'} |\n"

@@ -13,6 +13,7 @@ use crate::ask::refusal_facts::{RefusalFacts, RoomKeyOf};
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::room_content::is_content_family;
 use crate::federation::FederationDirectory;
 use crate::present::k5::refused_peer::{
     Facts, RefusedPeerRow, RoomKey, Take, ADMISSION, REFUSED_PEER,
@@ -51,6 +52,10 @@ struct Arriving {
     bare: bool,
     /// The rows of its past this node does not hold.
     lacks: BTreeSet<RowId>,
+    /// Those of them that are a gap for it: content does not wait for the earlier rows of
+    /// its author's series (CC 3.1.3.2), and a row of the series this node took without
+    /// its own predecessor leaves no gap for the rows after it either.
+    gaps: BTreeSet<RowId>,
 }
 
 /// What the host said, as the Kernel reads it: a room by its founding row. A
@@ -163,11 +168,43 @@ async fn arriving_row(dir: &dyn FederationDirectory, raw: PRow) -> Result<Arrivi
         .ok()
         .and_then(|rows| rows.into_iter().find(|r| r.id == id));
     let bare = presented.is_none();
+    let mut gaps = lacks.clone();
+    for x in lacks.iter().filter(|x| !named.contains(x)) {
+        if named_in_series_alone(dir, x, &held.keys().copied().collect()).await? {
+            gaps.remove(x);
+        }
+    }
     Ok(Arriving {
         row: presented.unwrap_or_else(|| stand_in(&raw)),
         bare,
         lacks,
+        gaps,
     })
+}
+
+/// Whether every row among `past` that names `x`, which is not held, is content and names
+/// it as an earlier row of its author's series and in no other role.
+async fn named_in_series_alone(
+    dir: &dyn FederationDirectory,
+    x: &RowId,
+    past: &BTreeSet<RowId>,
+) -> Result<bool, AskError> {
+    for id in rows::rows_naming(dir, x).await? {
+        if !past.contains(&id) {
+            continue;
+        }
+        let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            return Ok(false);
+        };
+        let dimension = r.payload.as_ref().and_then(crate::present::kind::dimension);
+        let series = |role: &str| matches!(role, "prev" | "further_prev");
+        if !is_content_family(&r.family, dimension)
+            || r.refs.iter().any(|n| n.row == *x && !series(&n.role))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn seed_of(rows: Vec<RowId>) -> Seed {
@@ -418,7 +455,13 @@ impl<'a> Answers<'a> {
             None => BTreeSet::from([row]),
         };
         let past = rows::past(self.dir, &seeds).await?;
-        let gap = arriving.and_then(|a| a.lacks.first());
+        // What it lacks beside its author's earlier rows first: content does not wait for
+        // those (CC 3.1.3.2 "The series"), and the Kernel passes such a gap by.
+        let gap = arriving.and_then(|a| {
+            let series = a.row.prev_names();
+            let beside = a.gaps.iter().find(|x| !series.contains(x));
+            beside.or(a.gaps.first())
+        });
         for a in others {
             let answer = match gap {
                 _ if a != row && past.contains(&a) => PastAnswer::Yes,

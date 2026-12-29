@@ -47,6 +47,11 @@ pub async fn fixture_voices_as_stored<F: std::future::Future>(f: F) -> F::Output
     AS_STORED.scope((), f).await
 }
 
+/// Whether this task reads every statement as stored ([`fixture_voices_as_stored`]).
+pub(crate) fn as_stored() -> bool {
+    AS_STORED.try_with(|()| ()).is_ok()
+}
+
 /// v63.4.0 — the rules a kept proof was run under (`local_voice_proofs`): the
 /// CIRISVerify release whose reader proved it, and the revision of this
 /// module's own reading ([`crate::ask::admit::voice_reading`]). Change it with
@@ -66,7 +71,7 @@ pub async fn is_proven<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    if AS_STORED.try_with(|()| ()).is_ok() {
+    if as_stored() {
         return Ok(true);
     }
     if let Some(known) = kept.and_then(|k| k.proof_known(&voice.statement_id)) {
@@ -74,7 +79,10 @@ where
         return Ok(known);
     }
     crate::ask::counters::bump(&crate::ask::counters::PROOFS_RUN);
-    let ok = crate::ask::admit::voice_is_proven(dir, &voice.bytes).await?;
+    // A proof that holds holds for good, and the row says so where one does not yet
+    // ([`crate::ask::rows::Reads`]).
+    let proof = crate::ask::rows::apart(|| crate::ask::admit::voice_is_proven(dir, &voice.bytes));
+    let ok = crate::ask::rows::unnoted(proof).await?;
     if !ok {
         crate::ask::counters::bump(&crate::ask::counters::PROOFS_UNPROVEN);
     }

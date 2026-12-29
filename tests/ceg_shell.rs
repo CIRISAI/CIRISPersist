@@ -94,8 +94,67 @@ async fn a_statement_is_there_after_a_close_and_an_open() {
 #[tokio::test]
 async fn a_function_that_is_not_written_says_so_by_its_name() {
     let engine = open("ceg::memory:").await.unwrap();
-    let said = engine.blackhole_list().await.unwrap_err().to_string();
-    assert!(said.contains("ceg: not yet: blackhole_list"), "{said}");
+    let read = engine.federation_directory().get_attestation("00").await;
+    let said = read.unwrap_err().to_string();
+    assert!(said.contains("ceg: not yet: get_attestation"), "{said}");
+}
+
+/// What is in a table of its own and is no statement of the CEG, this store does not keep. A host can ask beforehand,
+/// reading or writing it is an error that says so, and what only removes it has removed nothing.
+#[tokio::test]
+async fn what_this_store_does_not_keep_it_refuses_by_name() {
+    let engine = open("ceg::memory:").await.unwrap();
+    let keeps = engine.keeps_tables();
+    assert!(!keeps.trace_rows && !keeps.detection_events && !keeps.fountain_content);
+    let from = chrono::DateTime::UNIX_EPOCH;
+    let window = ciris_persist::read::TimeWindow {
+        since: from,
+        until: from + chrono::Duration::days(1),
+    };
+    let everything = ciris_persist::scope::CallerScope::Unauthenticated;
+    fn said<T, E: std::fmt::Display>(answer: Result<T, E>) -> String {
+        answer.err().map_or("no error".into(), |e| e.to_string())
+    }
+    for (what, said) in [
+        (
+            "trace rows",
+            said(engine.trace_agents(window, everything).await),
+        ),
+        ("aggregation tiers", said(engine.get_aggregation("a").await)),
+        (
+            "aggregation tiers",
+            said(engine.list_aggregations_at_level(1, 9).await),
+        ),
+        (
+            "fountain content",
+            said(engine.get_fountain_content("a", "b").await),
+        ),
+        (
+            "fountain content",
+            said(engine.list_held_fountain_content("a").await),
+        ),
+        (
+            "storage budgets",
+            said(engine.get_installed_storage_budget("a").await),
+        ),
+        (
+            "table of detection events",
+            said(engine.get_detection_events(Default::default()).await),
+        ),
+        (
+            "table of detection events",
+            said(engine.get_edge_detection_events(Default::default()).await),
+        ),
+    ] {
+        assert!(
+            said.contains(&format!("this store keeps no {what}")),
+            "{said}"
+        );
+    }
+    let gone = engine.evict_fountain_content_hard_delete("a", "b").await;
+    assert_eq!(gone.unwrap(), 0);
+    let erased = engine.delete_traces_for_agent_id_hash("a").await.unwrap();
+    assert_eq!((erased.trace_events, erased.trace_llm_calls), (0, 0));
 }
 
 /// Edge's doors for a file's bytes in steps (`src/engine/piece_doors.rs`) reach this backend too: on an empty store
@@ -138,6 +197,7 @@ mod below_every_door {
         for_tests::{self, Counts},
         CegBackend,
     };
+    use ciris_persist::store::ceg::{Again, Errs, News, Signal};
 
     fn ceg(engine: &Engine) -> &CegBackend {
         let BackendDispatch::Ceg(b) = engine.backend() else {
@@ -231,7 +291,8 @@ mod below_every_door {
         assert_eq!(std::fs::read(&log).unwrap(), bytes);
     }
 
-    /// Facts that are lost make "there is none" unsure, and it stays so.
+    /// After facts were lost the node opens and serves, takes in what is new, and says loudly that it lost some: the host has
+    /// the message before the first answer that may be wrong, and the evidence as data. It stays so at every later open.
     #[tokio::test]
     async fn a_store_that_lost_facts_says_so_and_goes_on_saying_so() {
         let home = tempfile::tempdir().unwrap();
@@ -243,13 +304,11 @@ mod below_every_door {
             let engine = open(&address).await.unwrap();
             let t = ceg(&engine).for_tests();
             assert!(t.absence_is_sure(), "nothing is lost");
-            let well = ciris_persist::store::ceg::News {
-                records_lost: None,
-                served_without_merged_receipts: 0,
-                bytes_without_record: Some(vec![]),
-                damage_at_open: vec![],
-            };
-            assert_eq!(engine.store_news(), Some(well), "and the host is told so");
+            let news = engine.store_news().expect("this backend has news");
+            assert!(news.is_well(), "and the host is told so: {news:?}");
+            assert!(news.answers.iter().all(|a| a.given == 0));
+            let mut signals = engine.store_signals().unwrap();
+            assert!(signals.try_recv().is_err(), "there is nothing to say");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
             t.put_fact("DEVICE", &lost, b"2").await.unwrap();
             t.put_piece(b"bytes whose record gets lost").await.unwrap();
@@ -263,22 +322,48 @@ mod below_every_door {
             assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
             assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
-            let news = engine.store_news().expect("this backend has news");
-            assert_eq!(news.records_lost, Some(0), "{again}: no read went on");
-            let told = news
-                .damage_at_open
-                .iter()
-                .any(|(f, ..)| f.starts_with("own-"));
-            assert_eq!(told, again == "the first open", "{again}: {news:?}");
-            let files = news.bytes_without_record.expect("this host can list");
+            let mut signals = engine.store_signals().unwrap();
+            let first = Signal::AtOpen { records_lost: true };
+            assert_eq!(signals.try_recv(), Ok(first), "{again}");
+            let news = engine.store_news().unwrap();
+            assert!(news.records_lost && news.records_lost_since.is_some());
+            let told = |file: &str| news.damage_at_open.iter().any(|d| d.file.starts_with(file));
+            assert_eq!(told("own-"), again == "the first open", "{again}: {news:?}");
+            assert!(!told("log-"));
+            // the piece whose record is there is no news
+            assert_eq!(news.bytes_without_record, Some(vec![]), "{again}");
+            let of = |news: &News, read| {
+                let line = news.answers.iter().find(|a| a.read == read);
+                line.expect("it is in the table").clone()
+            };
+            let before = of(&news, "fold_held");
             assert_eq!(
-                files,
-                vec![],
-                "{again}: a piece that is recorded is no news"
+                (before.errs, before.again),
+                (Errs::LetsThrough, Again::Partly)
             );
+            let unknown = ciris_persist::federation::edition2::names::RowId([7; 32]);
+            let held = engine.federation_directory().fold_held(&unknown).await;
+            assert_eq!(held.unwrap(), None, "{again}: it is answered");
+            let after = of(&engine.store_news().unwrap(), "fold_held");
+            assert_eq!(after.given, before.given + 1);
+            assert!(after.first.is_some());
+            let answered = std::iter::from_fn(|| signals.try_recv().ok())
+                .filter(|s| {
+                    matches!(
+                        s,
+                        Signal::Answered {
+                            errs: Errs::LetsThrough,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(answered, 1, "{again}: once for a direction");
             let directory = engine.federation_directory();
             let held = directory.edition2_statement(&row.statement_id).await;
             assert!(held.unwrap().is_some(), "{again}: the statements stay");
+            let new = statements(3).remove(if again == "the first open" { 1 } else { 2 });
+            assert!(directory.put_edition2_statement(&new).await.unwrap());
         }
     }
 
@@ -297,7 +382,17 @@ mod below_every_door {
                 assert!(directory.put_edition2_statement(row).await.unwrap());
             }
             t.damage_statement(&bad).await.unwrap();
+            let mut signals = engine.store_signals().unwrap();
             assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+            let met = Signal::Damaged { kind: "statement" };
+            assert_eq!(signals.try_recv(), Ok(met));
+            assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+            assert!(signals.try_recv().is_err(), "it was said");
+            let news = engine.store_news().unwrap();
+            assert_eq!((news.damaged.len(), news.records_lost), (1, false));
+            let damaged = &news.damaged[0];
+            assert_eq!((damaged.kind, damaged.met), ("statement", 1));
+            assert_eq!(damaged.keys, [bad.to_vec()]);
             assert!(directory.edition2_statement(&good).await.unwrap().is_some());
         }
         let engine = open(&address).await.unwrap();

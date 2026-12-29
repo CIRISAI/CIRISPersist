@@ -4,6 +4,7 @@ use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{row_ref, sign_row_statement};
 use sha2::{Digest as _, Sha256};
 
+use super::super::spaces;
 use super::*;
 use crate::ask::rows::decode_statement;
 use crate::ask::tree_cache::TreeCacheStore as _;
@@ -475,6 +476,83 @@ fn a_withdrawn_row_is_dropped() {
     });
 }
 
+/// A row that waits and is dropped. A cut behind its note is finished by the open, so there is no state between.
+#[test]
+fn a_row_that_waits_is_dropped() {
+    let secret = row(3, SECRET, None);
+    let id = secret.row_id;
+    let record = |held| FoldRecord {
+        row_id: id,
+        ..fold(0, held)
+    };
+    let (waits, waits_again) = (record(Some("waits")), record(Some("waits")));
+    holds(&Sequence {
+        name: "a row that waits is dropped",
+        steps: vec![
+            put("the row", secret.clone()),
+            put("its receipt", received(&secret, &[0xE7])),
+            step("its fold record", move |c| say(c.put_fold_record(&waits))),
+            step("drop", move |c| say(c.drop_held_row(&id)))
+                .takes(&["fact FOLD ", "fact RECEIPTS ", "fact ROWS_DROPPING "])
+                .gone(SECRET.as_bytes())
+                .gone(&[0xE7; 64]),
+            put("it comes again", secret),
+            step("and waits again", move |c| {
+                say(c.put_fold_record(&waits_again))
+            })
+            .leaves(&["fact FOLD "]),
+        ],
+        reads: drop_reads,
+    });
+}
+
+/// Notes that stayed though their rows were not dropped: of a row that came again since, and of one that concluded. The open
+/// takes the notes away and leaves the rows, also where that open is cut.
+#[test]
+fn an_old_note_drops_no_row() {
+    let (one, two) = (row(1, "one", None), row(2, "two", None));
+    let waits = FoldRecord {
+        row_id: one.row_id,
+        ..fold(0, Some("waits"))
+    };
+    let concluded = FoldRecord {
+        row_id: two.row_id,
+        ..fold(0, None)
+    };
+    let (first, second) = (one.row_id, two.row_id);
+    holds(&Sequence {
+        name: "an old note drops no row",
+        steps: vec![
+            put("one", one),
+            put("two", two),
+            step("one waits", move |c| say(c.put_fold_record(&waits))),
+            step("two is concluded", move |c| {
+                say(c.put_fold_record(&concluded))
+            }),
+            // one has other voices than its note says; two has those, and waits no more
+            step("their old notes, and a row more", move |c| {
+                let notes = c.store("test", move |store| {
+                    let numbers = |row: &RowId| -> ceg_store::Result<Vec<u64>> {
+                        Ok(store.voices(&row.0)?.iter().map(|v| v.number).collect())
+                    };
+                    let mut batch = super::super::blobs::facts::Batch::default();
+                    let others: Vec<u64> = numbers(&first)?.iter().map(|n| n + 100).collect();
+                    for (row, left) in [(first, others), (second, numbers(&second)?)] {
+                        let left = serde_json::to_vec(&left).unwrap();
+                        batch.put(spaces::ROWS_DROPPING, row.0.to_vec(), left);
+                    }
+                    Ok::<_, super::super::Failed<crate::store::Error>>(batch.write(store)?)
+                });
+                say(notes)?;
+                say(c.removal_ack_put(&RowId([9; 32]), 1))
+            })
+            .takes(&["fact ROWS_DROPPING "])
+            .leaves(&["fact FOLD ", "statement "]),
+        ],
+        reads: statement_reads,
+    });
+}
+
 #[test]
 fn a_purged_row_is_dropped() {
     let secret = row(3, SECRET, None);
@@ -587,6 +665,7 @@ fn blob_reads(c: &CegBackend) -> Vec<Result<String, String>> {
             say(c.blob_received_under(&sha)),
             say(c.dag_manifests_of_chunk(&sha)),
             say(c.dag_chunks_of_manifest(&sha)),
+            say(c.streams_of_manifest(&sha)),
             say(c.stream_positions_of_chunk(&sha)),
             say(c.list_at_rest_grant_recipients(&sha)),
         ]);

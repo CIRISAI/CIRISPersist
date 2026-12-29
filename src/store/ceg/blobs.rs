@@ -4,6 +4,7 @@ use super::{not_yet, CegBackend};
 
 // inside: the facts and their keys; writing, deleting and what an open does
 pub(super) mod facts;
+mod from_manifests;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -35,6 +36,23 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
     })
 }
 
+/// **Where facts were lost:** this blob has no row, a takedown names it, and there are bytes of it. Its row may only be lost,
+/// so no question takes them away. `has_blob` says yes while they are there, though no read gives them: whoever carries the
+/// takedown to its end asks that first, and calls the delete only after a yes. Where nothing was lost this is never so.
+fn has_bytes_without_a_row(
+    s: super::held::Statements,
+    absence: &Absence,
+    pieces: Option<&super::footprint::PieceBytes>,
+    sha: &Sha,
+) -> Done<bool> {
+    if absence.sure() || is_held(s.store, sha)? || work::is_going(s.store, sha)? {
+        return Ok(false);
+    }
+    // the store may have lost its record of the file too
+    let there = s.store.has_piece(sha)? || pieces.is_some_and(|p| p.has_file(sha));
+    Ok(there && !notices_of(s.store, sha)?.is_empty())
+}
+
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
@@ -58,7 +76,7 @@ fn refused_at_write(
     }
     let notices = notices_of(store, sha)?;
     if notices.is_empty() {
-        absence.is_sure::<BlobError>("the takedowns of a blob")?;
+        absence.may_lack("the takedowns of a blob");
     }
     Ok(refuse_tombstoned_at_write(sha, notices, floor))
 }
@@ -90,6 +108,39 @@ fn chunk_at(
         crypto_tier: tier_of(function, &row.tier)?,
         cohort_scope: row.scope,
     }))
+}
+
+/// Where facts were lost: the places of this chunk that no fact says any more and a manifest does. The epoch is the
+/// manifest's, or 0 where it states none.
+fn places_that_were_lost(
+    store: &CegStore,
+    sha: &Sha,
+    places: &mut Vec<(String, StreamChunkRef)>,
+) -> Done<()> {
+    let Some(row) = work::row_of(store, sha)? else {
+        return Ok(());
+    };
+    let tier = tier_of("stream_positions_of_chunk", &row.tier)?;
+    for listed in from_manifests::that_list(store, sha)? {
+        let each = listed.streams.iter();
+        for (stream, (seq, chunk)) in each.flat_map(|s| listed.places.iter().map(move |p| (s, p))) {
+            let seq = *seq;
+            if places.iter().any(|(s, at)| s == stream && at.seq == seq) {
+                continue;
+            }
+            let at = StreamChunkRef {
+                seq,
+                chunk_sha: *sha,
+                epoch: chunk.epoch.unwrap_or(0),
+                size_bytes: row.size.max(0) as u64,
+                plaintext_size: u64::from(chunk.size),
+                crypto_tier: tier,
+                cohort_scope: row.scope.clone(),
+            };
+            places.push((stream.clone(), at));
+        }
+    }
+    Ok(())
 }
 
 /// The key of a stream's head. The number runs down, so that the newest head comes first.
@@ -132,9 +183,8 @@ fn declared(b: crate::federation::EpochBinding) -> (String, String, i64) {
     (b.community_key_id, b.minter_key_id, epoch)
 }
 
-/// Relate a manifest to its chunks. **A number that has a link keeps it**, also where it is of another stream. So two
-/// public files of the same bytes, which have the same manifest, have it for the first stream only: a fault of SQLite's
-/// that `here_already` in `tests/piece_doors.rs` holds, and that is kept here.
+/// Relate a manifest to its chunks, for one stream. **A number that has a link of this stream keeps it.** Two public files of
+/// the same bytes have the same manifest, and each of their streams has links of its own (v63.9.0, SQLite's V320).
 fn link(
     store: &CegStore,
     batch: &mut Batch,
@@ -142,12 +192,16 @@ fn link(
     links: &[(i64, Vec<u8>)],
     stream: &str,
 ) -> ceg_store::Result<()> {
-    let held = facts::links_of(store, manifest)?;
-    let mut there: BTreeSet<i64> = held.into_iter().map(|l| l.0).collect();
+    let of_stream = key(&[manifest, &hash(stream)]);
+    let held = under(store, spaces::DAG_CHUNK, &of_stream)?;
+    let mut there: BTreeSet<i64> = held
+        .iter()
+        .map(|k| facts::number_of(k))
+        .collect::<ceg_store::Result<_>>()?;
     let before = there.len();
     for (seq, chunk) in links {
         if there.insert(*seq) {
-            let (chunk, at) = (sha_at(chunk, 0)?, key(&[manifest, &number(*seq)]));
+            let (chunk, at) = (sha_at(chunk, 0)?, key(&[&of_stream, &number(*seq)]));
             let back = key(&[&chunk, &at]);
             batch.put(spaces::DAG_CHUNK, at, facts::link_value(&chunk, stream));
             batch.put(spaces::DAG_OF_CHUNK, back, vec![]);
@@ -358,8 +412,12 @@ impl CegBackend {
         let absence = self.absence();
         self.store("dag_manifests_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<crate::federation::Error>("dag_manifests_of_chunk")?;
+            absence.may_lack("dag_manifests_of_chunk");
             let mut manifests = BTreeSet::new();
+            if !absence.sure() {
+                let listed = from_manifests::that_list(store, &sha)?;
+                manifests.extend(listed.into_iter().map(|l| l.manifest));
+            }
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
                 manifests.insert(sha_at(&k, 32)?);
@@ -410,9 +468,11 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
+        let (absence, pieces) = (self.absence(), self.open.pieces.clone());
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            Ok(work::delete(s.store, &alone, &sha)?)
+            let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
+            Ok(work::delete(s.store, &alone, &sha)? || said)
         })
         .await
     }
@@ -435,7 +495,26 @@ impl CegBackend {
         tag: [u8; 16],
         group_dek_ref: crate::federation::GroupDekRef,
     ) -> Result<(), crate::federation::BlobError> {
-        not_yet("put_scope_blob")
+        let epoch = i64::try_from(group_dek_ref.epoch).map_err(|_| {
+            BlobError::InvalidArgument(
+                "group_dek_epoch exceeds i64 — federation_scope_blobs.group_dek_epoch is INTEGER"
+                    .into(),
+            )
+        })?;
+        let came = crate::host::clock::now().timestamp_millis();
+        self.statements("put_scope_blob", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let at = facts::symbol_key(&record_id, symbol_index);
+            // the first one stays
+            if is_there(store, spaces::SCOPE_BLOB, &at)? {
+                return Ok(());
+            }
+            let value = facts::symbol_value(&nonce, &tag, epoch, came, &ciphertext);
+            let mut batch = facts::Batch::default();
+            batch.put(spaces::SCOPE_BLOB, at, value);
+            Ok(batch.write(store)?)
+        })
+        .await
     }
 
     pub(crate) async fn get_scope_blob(
@@ -443,7 +522,14 @@ impl CegBackend {
         record_id: [u8; 32],
         symbol_index: u16,
     ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        not_yet("get_scope_blob")
+        self.store("get_scope_blob", move |store| {
+            let at = facts::symbol_key(&record_id, symbol_index);
+            let held = store.fact(spaces::SCOPE_BLOB, &at)?;
+            Ok(held
+                .map(|v| facts::symbol_of(symbol_index, &v))
+                .transpose()?)
+        })
+        .await
     }
 
     pub(crate) async fn list_scope_blob_symbols(
@@ -560,10 +646,12 @@ impl CegBackend {
     ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
         let sha = *manifest_sha;
         self.store("dag_chunks_of_manifest", move |store| {
+            // once, though each stream of the manifest has a link of its own
             let links = facts::links_of(store, &sha)?.into_iter();
-            Ok(links
+            let links: BTreeSet<_> = links
                 .map(|(seq, chunk, _)| (u64::try_from(seq).unwrap_or(0), chunk))
-                .collect())
+                .collect();
+            Ok(links.into_iter().collect())
         })
         .await
     }
@@ -616,7 +704,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("stream_positions_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<BlobError>("stream_positions_of_chunk")?;
+            absence.may_lack("stream_positions_of_chunk");
             let mut places = vec![];
             for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
                 let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
@@ -627,6 +715,9 @@ impl CegBackend {
                 let (id, seq) = (sha_at(&k, 32)?, facts::number_of(&k)?);
                 let at = chunk_at(store, "stream_positions_of_chunk", &id, seq)?;
                 places.extend(at.filter(|at| at.chunk_sha == sha).map(|at| (stream, at)));
+            }
+            if !absence.sure() {
+                places_that_were_lost(store, &sha, &mut places)?;
             }
             places.sort_by(|a, b| (&a.0, a.1.seq).cmp(&(&b.0, b.1.seq)));
             Ok(places)
@@ -869,15 +960,21 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let absence = self.absence();
+        let pieces = self.open.pieces.clone();
         self.statements("has_blob", move |s| {
             let store = s.store;
             if is_held(store, &sha)? {
                 return Ok(true);
             }
+            let named = !notices_of(store, &sha)?.is_empty();
+            if named && !absence.sure() && !work::is_going(store, &sha)? {
+                // the files say it, so a "no" is no guess
+                return has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha);
+            }
             // Whoever deletes asks this first, and calls no delete after a "no". So where bytes without a row have to go,
             // because a delete was cut or a takedown names them, they go here, and the "no" is true. The store may have no
             // record of the file (`BLOBS.md`, section 4a). SQLite has no bytes without a row.
-            if work::is_going(store, &sha)? || !notices_of(store, &sha)?.is_empty() {
+            if named || work::is_going(store, &sha)? {
                 let _alone = s.lock();
                 // a takedown can be reversed, and then a write may have been under way
                 if is_held(store, &sha)? {
@@ -887,7 +984,7 @@ impl CegBackend {
                 return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
-            absence.is_sure::<BlobError>("has_blob")?;
+            absence.may_lack("has_blob");
             Ok(false)
         })
         .await
@@ -948,6 +1045,24 @@ impl CegBackend {
             let keys = under(store, spaces::DAG_OF_STREAM, &id)?;
             let manifests: ceg_store::Result<_> = keys.iter().map(|k| sha_at(k, 32)).collect();
             Ok(manifests?)
+        })
+        .await
+    }
+
+    pub(crate) async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        let sha = *sha256;
+        let absence = self.absence();
+        self.store("streams_of_manifest", move |store| {
+            // asked before bytes are deleted, and a list does not show what it lacks
+            absence.may_lack("streams_of_manifest");
+            let mut streams = facts::streams_of(store, &sha)?;
+            if !absence.sure() {
+                streams.extend(from_manifests::streams_that_are_left(store, &sha)?);
+            }
+            Ok(streams.into_iter().collect())
         })
         .await
     }

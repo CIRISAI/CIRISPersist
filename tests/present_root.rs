@@ -20,7 +20,7 @@ use k5::seat::Obj;
 use k5::standing::{Kind as SK, StandingRow as S};
 use k5::trust_rows::TrustRow as T;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ------------------------------------------------------------ builders
 
@@ -40,6 +40,7 @@ fn terms(version: u64, prev: Option<u8>, holders: &[u8], scope: &[&str]) -> Bund
     BundleTerms {
         version,
         prev: prev.map(|n| [n; 32]),
+        further_prev: Vec::new(),
         asserted_at_ms: 7_999,
         family_key_id: "accord-fam".to_owned(),
         holders: holders.iter().map(|n| key(*n)).collect(),
@@ -311,31 +312,27 @@ fn statements_are_the_kid_as_identity_reference_and_its_iat() {
     assert_eq!(B::statements(&b), &[(key(1), 7), (key(2), 7)]);
 }
 
-fn recovery_setup(
-    holders_order: &[u8],
-    ctx_new: Option<String>,
-    with_pred: bool,
-) -> Result<(PBundle, PBundle), BundlePresentError> {
-    // the predecessor, its holders in the given WIRE order
-    let ptm = terms(1, None, holders_order, SCOPE);
-    let mut pp = bundle_payload(&ptm);
-    set_array_order(&mut pp, "holders", holders_order);
-    let pid = RowId(bundle_object_id(&pp));
-    let pred = PBundle::from_parts(pid, &pp, &[voice(1)], &BundleCtx::default()).unwrap();
-    // the recovery bundle: holder 2 recovers under recovery key 77
-    let mut rtm = terms(2, None, holders_order, SCOPE);
-    rtm.prev = Some(pid.0);
-    let rp = bundle_payload(&rtm);
-    let mut ctx = BundleCtx::default();
-    ctx.commitment_of_kid.insert([77u8; 32], [2u8; 32]);
-    ctx.recovery_new_key = ctx_new;
-    if with_pred {
-        ctx.predecessor = Some(Box::new(pred.clone()));
-    }
-    let mut v = voice(77);
-    v.iss = key(2);
-    let rec = PBundle::from_parts(rid(9), &rp, &[v], &ctx)?;
-    Ok((pred, rec))
+/// Holder `n` seated at `at`, of the holders `all` (every other at their identity's key).
+fn seats_with(all: &[u8], n: u8, at: &str) -> BTreeMap<String, String> {
+    all.iter()
+        .map(|h| (key(*h), if *h == n { at.to_owned() } else { key(*h) }))
+        .collect()
+}
+
+/// A bundle over `holders` in that wire order, extending the bundle `prev`.
+fn later(holders: &[u8], prev: u8, voices: &[BundleVoice], ctx: &BundleCtx) -> PBundle {
+    let mut tm = terms(2, Some(prev), holders, SCOPE);
+    tm.prev = Some([prev; 32]);
+    let mut p = bundle_payload(&tm);
+    set_array_order(&mut p, "holders", holders);
+    PBundle::from_parts(rid(9), &p, voices, ctx).expect("reads")
+}
+
+/// `voices` of holder `h` under the key `kid`.
+fn voice_under(kid: u8, h: u8) -> BundleVoice {
+    let mut v = voice(kid);
+    v.iss = key(h);
+    v
 }
 
 /// Re-order a payload array member to the given kid order (a wire array).
@@ -349,80 +346,97 @@ fn set_array_order(p: &mut Value, member: &str, order: &[u8]) {
     }
 }
 
+/// v63.9.0 (CC 4.2.6): a holder's recovery is signed by their recovery key alone, which is
+/// known by its commitment in the bundle before.
 #[test]
-fn a_recovery_bundle_takes_its_holders_from_the_predecessor_in_its_order() {
-    // 0.5.0 order rule 3 (remove at the 0.5.1 pin)
+fn a_recovery_seats_the_new_key_in_the_holders_place() {
     let new = key(88);
-    let (pred, rec) = recovery_setup(&[3, 1, 2], Some(new.clone()), true).unwrap();
-    assert_eq!(B::holders(&pred), &[key(3), key(1), key(2)]);
+    let ctx = BundleCtx {
+        seated: seats_with(&[3, 1, 2], 2, &new),
+        before: vec![seats_with(&[3, 1, 2], 2, &key(2))],
+        recovered: Some((key(2), [2u8; 32])),
+    };
+    let rec = later(&[3, 1, 2], 40, &[voice_under(77, 2)], &ctx);
     // the new key sits where holder 2 was, NOT re-sorted
     assert_eq!(B::holders(&rec), &[key(3), key(1), new.clone()]);
-    assert_eq!(B::seats(&rec), B::seats(&pred));
-    let (h, n) = B::recovers(&rec).expect("a recovery");
-    assert_eq!((h, n), (&key(2), &new));
+    assert_eq!(B::recovers(&rec), Some((&key(2), &new)));
+    assert!(B::rotates(&rec).is_empty(), "a recovery is no rotation");
     // the recovery pair follows the holder to its new key, still sorted
     assert!(B::recovery(&rec).iter().any(|(k, _)| *k == new));
     assert!(!B::recovery(&rec).iter().any(|(k, _)| *k == key(2)));
     assert!(B::recovery(&rec).windows(2).all(|w| w[0].0 <= w[1].0));
     // the recovery statement is under its commitment spelling
     assert_eq!(B::statements(&rec), &[(commitment_key(&[2u8; 32]), 7)]);
+    // A second recovery names the key the first one seated, never the identity.
+    let k2 = key(89);
+    let ctx = BundleCtx {
+        seated: seats_with(&[3, 1, 2], 2, &k2),
+        before: vec![seats_with(&[3, 1, 2], 2, &new)],
+        recovered: Some((key(2), [2u8; 32])),
+    };
+    let second = later(&[3, 1, 2], 9, &[voice_under(78, 2)], &ctx);
+    assert_eq!(B::recovers(&second), Some((&new, &k2)));
+    assert_eq!(B::holders(&second), &[key(3), key(1), k2]);
 }
 
+/// Without the bundle before, nobody can say which key a recovery replaces.
 #[test]
-fn a_recovery_bundle_without_its_predecessor_or_new_key_is_not_presentable() {
+fn a_recovery_without_the_bundle_before_it_is_not_presentable() {
+    let ctx = BundleCtx {
+        seated: seats_with(&[1, 2], 2, &key(88)),
+        before: Vec::new(),
+        recovered: Some((key(2), [2u8; 32])),
+    };
+    let p = bundle_payload(&terms(2, Some(1), &[1, 2], SCOPE));
     assert_eq!(
-        recovery_setup(&[1, 2, 3], Some(key(88)), false).unwrap_err(),
-        BundlePresentError::RecoveryNeedsPredecessor
-    );
-    assert_eq!(
-        recovery_setup(&[1, 2, 3], None, true).unwrap_err(),
-        BundlePresentError::RecoveryNeedsNewKey
+        PBundle::from_parts(rid(1), &p, &[voice_under(77, 2)], &ctx).unwrap_err(),
+        BundlePresentError::RecoveredHolderUnknown
     );
 }
 
+/// v63.9.0 (C601; CC 2.6.1.11, Kernel WIRE_MAP G43): the `holders` entry stays, and the
+/// bundle cites another key record of that identity: the holder's key has moved. It is one
+/// pair for each holder it moves, and none for a holder who comes, goes or stays.
 #[test]
-fn only_a_lone_recovery_key_voice_with_a_foreign_iss_recovers() {
-    let tm = terms(2, Some(1), &[1, 2], SCOPE);
-    let payload = bundle_payload(&tm);
-    // an ordinary voice: iss is the kid's own identity
-    let b = PBundle::from_parts(rid(1), &payload, &[voice(1)], &BundleCtx::default()).unwrap();
+fn a_holder_whose_key_record_moves_is_rotated() {
+    let new = key(88);
+    let ctx = BundleCtx {
+        seated: seats_with(&[1, 2, 4], 2, &new),
+        before: vec![seats_with(&[1, 2, 3], 2, &key(2))],
+        recovered: None,
+    };
+    // the old key signs, as the key it still is
+    let b = later(&[1, 2, 4], 40, &[voice(1), voice(2)], &ctx);
+    assert_eq!(B::holders(&b), &[key(1), new.clone(), key(4)]);
+    assert_eq!(B::rotates(&b), &[(key(2), new.clone())]);
     assert!(B::recovers(&b).is_none());
-    // a voice under a different key that is no recovery key is an ordinary voice
-    let mut v = voice(77);
-    v.iss = key(2);
-    let b = PBundle::from_parts(rid(1), &payload, &[v], &BundleCtx::default()).unwrap();
-    assert!(B::recovers(&b).is_none());
+    assert_eq!(B::statements(&b), &[(key(1), 7), (key(2), 7)]);
+    assert!(B::recovery(&b).iter().any(|(k, _)| *k == new));
+    // A join of two bundles, one of which moved the key already, moves nothing itself.
+    let join = |sides: [&str; 2]| BundleCtx {
+        seated: seats_with(&[1, 2], 2, &new),
+        before: sides.map(|k| seats_with(&[1, 2], 2, k)).to_vec(),
+        recovered: None,
+    };
+    let b = later(&[1, 2], 40, &[voice(1)], &join([&new, &key(2)]));
+    assert!(B::rotates(&b).is_empty());
+    // One of two bundles that seat the holder at two keys, to a third: it leaves both.
+    let b = later(&[1, 2], 40, &[voice(1)], &join([&key(2), &key(87)]));
+    let mut want = vec![(key(2), new.clone()), (key(87), new.clone())];
+    want.sort();
+    assert_eq!(B::rotates(&b), want);
 }
 
+/// The fuse a charter states is the bundle's; one that states none leaves it to the
+/// Kernel's default (CC 4.2.1.1).
 #[test]
-fn a_settler_names_its_siblings_and_the_one_that_stands() {
-    // PROVISIONAL (WIRE_MAP N8/N9): refs.target stands, refs.also.cites names
-    let tm = terms(3, Some(40), &[1, 2, 3], SCOPE);
-    let mut payload = bundle_payload(&tm);
-    if let Value::Map(m) = &mut payload {
-        for (k, v) in m.iter_mut() {
-            if k.as_text() == Some("refs") {
-                if let Value::Map(r) = v {
-                    r.push((t("target"), row_ref(&[50u8; 32])));
-                    for (rk, rv) in r.iter_mut() {
-                        if rk.as_text() == Some("also") {
-                            *rv = Value::Map(vec![(
-                                t("cites"),
-                                Value::Array(vec![row_ref(&[51u8; 32]), row_ref(&[52u8; 32])]),
-                            )]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let b = PBundle::from_parts(rid(1), &payload, &[voice(1)], &BundleCtx::default()).unwrap();
-    assert_eq!(B::settles(&b), Some(&rid(50)));
-    assert_eq!(B::names(&b), &[rid(51), rid(52)]);
-    // an ordinary bundle's cites are key records, not siblings
-    let (o, _) = bundle(&terms(1, None, &[1], SCOPE), &[1]);
-    assert!(B::names(&o).is_empty());
-    assert!(B::settles(&o).is_none());
+fn the_fuse_is_the_charters() {
+    let (b, _) = bundle(&terms(1, None, &[1], SCOPE), &[1]);
+    assert_eq!(B::halt_fuse_secs(&b), None);
+    let mut tm = terms(1, None, &[1], SCOPE);
+    tm.halt_fuse_secs = Some(600);
+    let (b, _) = bundle(&tm, &[1]);
+    assert_eq!(B::halt_fuse_secs(&b), Some(600));
 }
 
 #[test]
@@ -1454,32 +1468,4 @@ fn prev_keeps_the_wire_order_across_both_members() {
     }
     let b = PBundle::from_parts(rid(1), &payload, &[voice(1)], &BundleCtx::default()).unwrap();
     assert_eq!(B::prev(&b), &[rid(45), rid(47), rid(46)]);
-}
-
-#[test]
-fn a_second_recovery_names_the_key_the_predecessor_seats() {
-    // first recovery: holder 2's identity key -> k1; second: k1 -> k2
-    let k1 = key(88);
-    let k2 = key(89);
-    let (_, first) = recovery_setup(&[3, 1, 2], Some(k1.clone()), true).unwrap();
-    assert_eq!(B::recovers(&first), Some((&key(2), &k1)));
-    // the second recovery bundle: same holder (iss = identity key 2), prev = the first
-    let mut tm = terms(3, None, &[3, 1, 2], SCOPE);
-    tm.prev = Some([9u8; 32]); // `first` is presented under rid(9)
-    let payload = bundle_payload(&tm);
-    let mut ctx = BundleCtx::default();
-    ctx.commitment_of_kid.insert([78u8; 32], [2u8; 32]);
-    ctx.recovery_new_key = Some(k2.clone());
-    ctx.predecessor = Some(Box::new(first.clone()));
-    let mut v = voice(78);
-    v.iss = key(2);
-    let second = PBundle::from_parts(rid(10), &payload, &[v], &ctx).unwrap();
-    // recovers(): (the key the predecessor seats the holder at, the new key)
-    assert_eq!(B::recovers(&second), Some((&k1, &k2)));
-    // holders in the predecessor's order with k2 in k1's slot
-    assert_eq!(B::holders(&second), &[key(3), key(1), k2.clone()]);
-    // recovery() is keyed by the seated key, never by the identity `iss`
-    let ks: Vec<&String> = B::recovery(&second).iter().map(|(k, _)| k).collect();
-    assert!(ks.contains(&&k2) && !ks.contains(&&key(2)) && !ks.contains(&&k1));
-    assert!(ks.contains(&&key(3)) && ks.contains(&&key(1)));
 }

@@ -24,17 +24,13 @@
 //! - **The bundles in force** ([`genesis_in_force`]), re-derived from the
 //!   held voices and rows on every call (cached by content hash), never by
 //!   instant:
-//!   - `prev` links are followed to the head (`follow_to_head`);
-//!   - a fork is held as tips (`find_forks`), and a reader acts only on what
-//!     every tip names (`tips_in_common`, CC 2.6.1.11).
+//!   - which bundles are in force, and the holders and seats they give, is the
+//!     kernel's ([`crate::ask::root`], `tips_in_common`; CC 2.6.1.11);
+//!   - a fork is held as tips (`find_forks`).
 //! - **Canonical standing, ruling C**: a key is canonical when its
 //!   identity-ref is a seat (`serve_nodes`) of the bundle in force, common to
 //!   every tip ([`is_canonical_by_bundle`]). With no bundle held, no key is
 //!   canonical, and the node is pre-genesis.
-//! - **The accord's halt roster** ([`GenesisInForce::halt_roster`]): the
-//!   holders of the bundle in force for an accord, each at the key the bundle
-//!   places for it. With no bundle held, the halt waits
-//!   (`edition2::halt::roster_in_force`).
 //!
 //! The custody gate verifies the holders' attestation chains against
 //! [`attestation_roots`], which is Verify's baked store in production.
@@ -42,15 +38,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
-use ciris_verify_core::cde::{self, Value};
-// Verify's roster type: persist's `edition2::halt::HaltRoster` is a
-// re-export of it at the 23.3.0 pin (slice C3).
 use ciris_crypto::composite::CompositePublicKey;
-use ciris_verify_core::edition2::accord_halt::{HaltRoster, RosterHolder};
+use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::genesis::BINDING_FAMILY;
 use ciris_verify_core::edition2::genesis::{
-    follow_to_head, in_force, read_genesis_bundles, GenesisInput, Head, Inconclusive, Predecessor,
+    find_forks, read_genesis_bundles, GenesisInput, Inconclusive, Predecessor,
 };
 pub use ciris_verify_core::edition2::genesis::{
     Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisSuites, GenesisVerdict,
@@ -205,12 +198,23 @@ fn voice_of(p: &CoseParts) -> Option<(Digest32, Option<Digest32>)> {
     Some((oid, prev))
 }
 
-/// The rows a bundle payload names (every `refs` name but `prev`).
+/// The bundles a bundle's payload stands on: `refs.prev`, then each `refs.further_prev`
+/// of one that joins several (CC 2.6.1.11).
+fn predecessors_of(payload: &Value) -> Vec<Digest32> {
+    let names = names_of(payload).unwrap_or_default();
+    let under = |role: &'static str| {
+        let of = names.iter().filter(move |n| n.role == role);
+        of.map(|n| n.row.0)
+    };
+    under("prev").chain(under("further_prev")).collect()
+}
+
+/// The rows a bundle payload names (every `refs` name but its predecessors).
 fn named_by(payload: &Value) -> Vec<Digest32> {
     names_of(payload)
         .map(|ns| {
             ns.into_iter()
-                .filter(|n| n.role != "prev")
+                .filter(|n| !matches!(n.role.as_str(), "prev" | "further_prev"))
                 .map(|n| n.row.0)
                 .collect()
         })
@@ -259,10 +263,12 @@ pub struct LineageObject {
     pub reading: BundleReading,
     /// The object's voices that no reader step refused: what the store keeps.
     pub kept: Vec<Vec<u8>>,
-    /// The rows its payload names (every `refs` name but `prev`).
+    /// The rows its payload names (every `refs` name but its predecessors).
     pub named: Vec<Digest32>,
     /// `refs.prev`.
     pub prev: Option<Digest32>,
+    /// v63.9.0 — the bundles it stands on: `refs.prev`, then each `refs.further_prev`.
+    pub predecessors: Vec<Digest32>,
     /// A voice of it is held.
     pub held: bool,
     /// A voice of it was offered.
@@ -270,7 +276,7 @@ pub struct LineageObject {
 }
 
 /// Every object of the lineage, in read order (roots first, then each
-/// object after its predecessor; last, any whose predecessor nothing names).
+/// object after its predecessors; last, any one of whose predecessors nothing names).
 #[derive(Clone, Debug, Default)]
 pub struct LineageReading {
     /// The objects.
@@ -283,15 +289,17 @@ pub struct LineageReading {
 
 struct Pending {
     prev: Option<Digest32>,
+    predecessors: Vec<Digest32>,
     voices: Vec<Vec<u8>>,
     named: Vec<Digest32>,
     held: bool,
     offered: bool,
 }
 
-/// **Read a genesis lineage** with Verify's reader, object by object in
-/// `prev` order, each against its held predecessor's reading (Valid, or
-/// not Valid). Pure: no clock, no I/O.
+/// **Read a genesis lineage** with Verify's reader, object by object, each after
+/// the ones it stands on and against their readings (Valid, or not Valid). v63.9.0:
+/// against every one of them; a bundle that joins several waited for the further
+/// ones for ever, held or not. Pure: no clock, no I/O.
 #[must_use]
 pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
     let mut out = LineageReading::default();
@@ -312,6 +320,7 @@ pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
         };
         let o = objects.entry(oid).or_insert_with(|| Pending {
             prev,
+            predecessors: predecessors_of(&parts.payload),
             voices: Vec::new(),
             named: named_by(&parts.payload),
             held: false,
@@ -333,7 +342,7 @@ pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
         let ready: Vec<Digest32> = objects
             .iter()
             .filter(|(id, o)| {
-                !read.contains_key(*id) && o.prev.is_none_or(|p| read.contains_key(&p))
+                !read.contains_key(*id) && o.predecessors.iter().all(|p| read.contains_key(p))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -348,13 +357,12 @@ pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
     }
     // The rest name a predecessor no held or offered voice carries (or a
     // cycle): Verify answers Waiting on it.
-    let rest: Vec<Digest32> = objects
-        .keys()
-        .filter(|id| !read.contains_key(*id))
-        .copied()
+    let rest: Vec<(Digest32, BundleReading)> = objects
+        .iter()
+        .filter(|(id, _)| !read.contains_key(*id))
+        .map(|(id, o)| (*id, read_one(id, o, &read, input)))
         .collect();
-    for id in rest {
-        let r = read_one(&id, &objects[&id], &BTreeMap::new(), input);
+    for (id, r) in rest {
         read.insert(id, r);
         order.push(id);
     }
@@ -376,6 +384,7 @@ pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
             kept,
             named: p.named,
             prev: p.prev,
+            predecessors: p.predecessors,
             held: p.held,
             offered: p.offered,
         });
@@ -383,8 +392,8 @@ pub fn read_lineage(input: &LineageInput<'_>) -> LineageReading {
     out
 }
 
-/// Verify's reading of one object, its voices alone, against its
-/// predecessor's reading when one was read.
+/// Verify's reading of one object, its voices alone, against the reading of
+/// each of its predecessors that was read.
 fn read_one(
     id: &Digest32,
     o: &Pending,
@@ -400,16 +409,14 @@ fn read_one(
         }
         None => input.anchor,
     };
-    let preds: Vec<Predecessor<'_>> = match o.prev.and_then(|p| read.get(&p).map(|r| (p, r))) {
-        Some((_, r)) if r.verdict.placement().is_some() => r
-            .verdict
-            .placement()
-            .map(Predecessor::Valid)
-            .into_iter()
-            .collect(),
-        Some((p, _)) => vec![Predecessor::NotValid(p)],
-        None => Vec::new(),
-    };
+    let preds: Vec<Predecessor<'_>> = o
+        .predecessors
+        .iter()
+        .filter_map(|p| {
+            let placed = read.get(p)?.verdict.placement();
+            Some(placed.map_or(Predecessor::NotValid(*p), Predecessor::Valid))
+        })
+        .collect();
     let reading = read_genesis_bundles(&GenesisInput {
         statements: &o.voices,
         rows: input.rows,
@@ -448,46 +455,17 @@ pub enum HeadStanding<'a> {
     NotHeld,
 }
 
-/// What the tips of the held lineage give: the tips and the holders and
-/// seats to act on. v62: Verify 23.8 removed its `TipsInCommon`; this is
-/// persist's own view of `genesis::in_force`'s `ActOn` (`heads` as `tips`).
+/// What the tips of the held lineage give, as the kernel's root lane answers
+/// it ([`crate::ask::root`]): the bundles in force, and the holders and seats
+/// they give.
 #[derive(Clone, Debug)]
 pub struct TipsInCommon {
     /// The bundles in force (the lineage's tips), sorted by object id.
     pub tips: Vec<Digest32>,
-    /// The holders to act on.
+    /// The holders in force, each once, at a key they are in force at.
     pub holders: Vec<PlacedHolder>,
-    /// The seats to act on.
+    /// The seats in force that every tip lists with the same keys.
     pub seats: Vec<PlacedSeat>,
-}
-
-/// INTERIM (v62): persist passes the lineage's tips as the reader's
-/// acknowledged bundles because it holds no per-owner acknowledgement list
-/// here; the bundle in force is to come from ciris-kernel's
-/// `root::Root::in_force` (src/present/root.rs). Verify 23.8 `in_force` runs
-/// over the held Valid bundles; the tips are each Valid bundle no other
-/// names as a predecessor. The anchor is the one Valid first bundle held;
-/// none or two: `None`.
-// v62: Verify 23.8 in_force — review
-fn tips_in_force(valid: &[&GenesisPlacement]) -> Option<TipsInCommon> {
-    let mut roots = valid.iter().filter(|p| p.prev.is_none());
-    let root = roots.next()?;
-    if roots.next().is_some() {
-        return None;
-    }
-    let named: BTreeSet<Digest32> = valid.iter().flat_map(|p| p.predecessors()).collect();
-    let mut tips: Vec<Digest32> = valid
-        .iter()
-        .map(|p| p.object_id)
-        .filter(|id| !named.contains(id))
-        .collect();
-    tips.sort();
-    let act = in_force(valid, &Anchor::ObjectId(root.object_id), &tips)?;
-    Some(TipsInCommon {
-        tips: act.heads,
-        holders: act.holders,
-        seats: act.seats,
-    })
 }
 
 /// **The genesis in force**, as the held voices and rows give it.
@@ -499,9 +477,10 @@ pub struct GenesisInForce {
     pub held: usize,
     /// Every held bundle Verify reads Valid, in lineage order.
     pub valid: Vec<GenesisPlacement>,
-    /// The head, following `prev` from the root, when there is no fork.
+    /// The one tip in force ([`TipsInCommon::tips`]); `None` with several.
     pub head: Option<GenesisPlacement>,
-    /// Every fork among the Valid bundles; non-empty means no head.
+    /// Every fork among the Valid bundles that no join and no count has
+    /// closed; non-empty means no head.
     pub forks: Vec<Fork>,
     /// The tips and what every tip names. `None` with nothing held, or on a
     /// fork of the genesis (two Valid first bundles), where a reader roots on
@@ -562,7 +541,7 @@ impl GenesisInForce {
 
     /// v62.0.0 (KR-fix2 rev 3; CC rc22 7b4a55e) — **the `asserted_at` of the
     /// NEXT bundle of the lineage this node holds after `head`**: the held
-    /// Valid bundle whose `refs.prev` is `head` (the earliest of them on a
+    /// Valid bundle that stands on `head` (the earliest of them on a
     /// fork of successors). `None`: the node holds no successor of `head`.
     /// The instant a row counted over `head`'s holders is read against
     /// (`trust_root_group::voices_before_successor`).
@@ -570,7 +549,7 @@ impl GenesisInForce {
     pub fn successor_instant(&self, head: &Digest32) -> Option<u64> {
         self.valid
             .iter()
-            .filter(|p| p.prev == Some(*head))
+            .filter(|p| p.predecessors().any(|q| q == *head))
             .map(|p| p.asserted_at)
             .min()
     }
@@ -592,7 +571,7 @@ impl GenesisInForce {
             .unwrap_or_default()
     }
 
-    /// The holders every tip seats under the same key.
+    /// The holders in force ([`TipsInCommon::holders`]).
     #[must_use]
     pub fn holders(&self) -> &[PlacedHolder] {
         self.common
@@ -646,56 +625,18 @@ impl GenesisInForce {
         )
     }
 
-    /// **The halt roster** of `accord_root`: the holders of the bundle in
-    /// force, each at its placed key, when the accord in force is
-    /// `accord_root`. `None` (the halt waits) with no bundle held, on a fork
-    /// of the genesis, or for another accord.
-    ///
-    /// The bundle named is the head, or the first tip of a fork. The fuse is
-    /// the head's charter's `halt_fuse_secs`, or the tips' when they agree.
-    #[must_use]
-    pub fn halt_roster(&self, accord_root: &str) -> Option<HaltRoster> {
-        let common = self.common.as_ref()?;
-        if self.family_key_id()? != accord_root {
-            return None;
+    /// The head and the forks, from the tips in force. With one tip nothing
+    /// of the lineage is a fork for a reader here: a join closed it, or one
+    /// side does not count.
+    pub(crate) fn settle_head(&mut self) {
+        let one = self.common.as_ref().map(|c| c.tips.as_slice());
+        self.head = match one {
+            Some([tip]) => self.valid.iter().find(|p| p.object_id == *tip).cloned(),
+            _ => None,
+        };
+        if self.head.is_some() {
+            self.forks.clear();
         }
-        let bundle = match &self.head {
-            Some(h) => h.object_id,
-            None => *common.tips.first()?,
-        };
-        let fuse = match &self.head {
-            Some(h) => h.charter.halt_fuse_secs,
-            None => {
-                let tips = self.tips();
-                let mut it = tips.iter().map(|t| t.charter.halt_fuse_secs);
-                let first = it.next().flatten();
-                if it.all(|f| f == first) {
-                    first
-                } else {
-                    None
-                }
-            }
-        };
-        // v62.0.0 (KB-fix1) — through the one holder reader
-        // (`trust_root_group::holders_in_force`), so halts, root validity,
-        // durable mesh config and grants read one holder set. The roster
-        // keeps each holder's KEY from the placement (a halt is counted by
-        // identity-ref AND key).
-        let in_force = super::trust_root_group::holders_in_force(self);
-        Some(HaltRoster::new(
-            accord_root.to_owned(),
-            bundle,
-            common
-                .holders
-                .iter()
-                .filter(|h| in_force.contains(&h.identity_ref))
-                .map(|h| RosterHolder {
-                    identity_ref: h.identity_ref.clone(),
-                    key: h.key.clone(),
-                })
-                .collect(),
-            fuse,
-        ))
     }
 }
 
@@ -729,13 +670,20 @@ pub(crate) fn in_force_of(
         .filter_map(|o| o.reading.verdict.placement().cloned())
         .filter(|p| of_root(p))
         .collect();
-    let refs: Vec<&GenesisPlacement> = valid.iter().collect();
-    let (head, forks) = match follow_to_head(&refs) {
-        Head::Head(p) => (Some(p.clone()), Vec::new()),
-        Head::Fork(f) => (None, f),
-        Head::Nothing => (None, Vec::new()),
+    let forks = find_forks(&valid.iter().collect::<Vec<_>>());
+    let voices: BTreeMap<Digest32, &[Vec<u8>]> = r
+        .objects
+        .iter()
+        .map(|o| (o.reading.object_id, o.kept.as_slice()))
+        .collect();
+    let common = match crate::ask::root::tips_in_common(&valid, &voices) {
+        Ok(c) => c,
+        Err(e) => {
+            // Verify read every one of them Valid, so nobody is in force until it is told.
+            tracing::error!(error = %e, "a valid genesis bundle does not present");
+            None
+        }
     };
-    let common = tips_in_force(&refs);
     let mut statements = Vec::new();
     let mut served_rows = BTreeSet::new();
     for o in &r.objects {
@@ -751,15 +699,17 @@ pub(crate) fn in_force_of(
         }
         statements.extend(o.kept.iter().cloned());
     }
-    GenesisInForce {
+    let mut out = GenesisInForce {
         held: r.objects.iter().filter(|o| o.held).count(),
         valid,
-        head,
+        head: None,
         forks,
         common,
         statements,
         other_roots,
-    }
+    };
+    out.settle_head();
+    out
 }
 
 /// v62.0.0 (KR-fix27b) — which Valid bundles a reading roots in.
@@ -1148,9 +1098,9 @@ where
 }
 
 /// v62.0.0 (HEAD-3; CC 2.4.1.1, "an end with a newer head in its own past")
-/// — **does the held Valid bundle `from` descend from `to`** (follow `prev`
-/// from `from`, never an instant)? `false` when either is not a held Valid
-/// bundle, or `from == to`.
+/// — **does the held Valid bundle `from` descend from `to`** (follow what each
+/// stands on from `from`, never an instant)? `false` when either is not a held
+/// Valid bundle, or `from == to`.
 ///
 /// # Errors
 /// Directory read failures.
@@ -1159,29 +1109,17 @@ where
     F: FederationDirectory + ?Sized,
 {
     let state = genesis_in_force(dir).await?;
-    let prev_of = |id: &Digest32| {
-        state
-            .valid
-            .iter()
-            .find(|p| p.object_id == *id)
-            .map(|p| p.prev)
-    };
-    if prev_of(to).is_none() {
-        return Ok(false);
-    }
-    let mut at = prev_of(from).flatten();
-    let mut steps = 0usize;
-    while let Some(id) = at {
-        if id == *to {
-            return Ok(true);
+    let held = |id: &Digest32| state.valid.iter().find(|p| p.object_id == *id);
+    let mut seen: BTreeSet<Digest32> = BTreeSet::new();
+    let mut todo = vec![*from];
+    while let Some(id) = todo.pop() {
+        for p in held(&id).into_iter().flat_map(|p| p.predecessors()) {
+            if seen.insert(p) {
+                todo.push(p);
+            }
         }
-        steps += 1;
-        if steps > state.valid.len() {
-            return Ok(false);
-        }
-        at = prev_of(&id).flatten();
     }
-    Ok(false)
+    Ok(from != to && held(to).is_some() && seen.contains(to))
 }
 
 /// **Canonical standing under ruling C** over the held lineage: the
@@ -1320,7 +1258,8 @@ fn not_placed(
                 .iter()
                 .map(|r| format!("row:{}", hex::encode(r)))
                 .collect();
-            on.extend(w.prev.iter().map(|p| format!("prev:{}", hex::encode(p))));
+            let prev = w.prev.iter().chain(&w.further_prev);
+            on.extend(prev.map(|p| format!("prev:{}", hex::encode(p))));
             on.extend(w.kids.iter().map(|k| format!("kid:{}", hex::encode(k))));
             (token::WAITING, Some(on.join(",")), true)
         }
@@ -1405,7 +1344,7 @@ pub const HELD_VOICES_PER_KEY: usize = 4;
 struct ShortVoice {
     statement_id: Digest32,
     object: Digest32,
-    prev: Option<Digest32>,
+    predecessors: Vec<Digest32>,
     kid: Digest32,
     /// The voice's own `asserted_at` (its signer's, used only to order that
     /// signer's own drafts).
@@ -1414,35 +1353,36 @@ struct ShortVoice {
 
 fn short_voice_of(bytes: &[u8]) -> Option<ShortVoice> {
     let p = cose_parts(bytes)?;
-    let (object, prev) = voice_of(&p)?;
+    let (object, _) = voice_of(&p)?;
     let kid = <[u8; 32]>::try_from(p.protected.get_int(4)?.as_bytes()?).ok()?;
     Some(ShortVoice {
         statement_id: statement_id(&p.protected_raw, &p.payload_raw),
         object,
-        prev,
+        predecessors: predecessors_of(&p.payload),
         kid,
         at: p.payload.get_text("asserted_at").and_then(Value::as_u64)?,
     })
 }
 
 /// The short voices this offer can change the reading of: those of an object a
-/// voice of the offer carries, and of each object that names one of those as
-/// its `prev`, repeatedly. The rest are not read again.
+/// voice of the offer carries, and of each object that stands on one of those,
+/// repeatedly. The rest are not read again.
 fn short_in_play(short: Vec<Vec<u8>>, fresh: &BTreeSet<Digest32>) -> Vec<Vec<u8>> {
-    let parsed: Vec<(Digest32, Option<Digest32>)> = short
+    let parsed: Vec<(Digest32, Vec<Digest32>)> = short
         .iter()
         .map(|v| {
-            cose_parts(v)
-                .as_ref()
-                .and_then(voice_of)
-                .unwrap_or(([0; 32], None))
+            let p = cose_parts(v);
+            let of = p.as_ref().and_then(|p| Some((voice_of(p)?.0, p)));
+            of.map_or(([0; 32], Vec::new()), |(o, p)| {
+                (o, predecessors_of(&p.payload))
+            })
         })
         .collect();
     let mut want = fresh.clone();
     loop {
         let before = want.len();
-        for (o, prev) in &parsed {
-            if prev.is_some_and(|p| want.contains(&p)) {
+        for (o, preds) in &parsed {
+            if preds.iter().any(|p| want.contains(p)) {
                 want.insert(*o);
             }
         }
@@ -1488,7 +1428,9 @@ fn oldest_over_the_limit(
         let mut others: Vec<&ShortVoice> = held
             .iter()
             .filter(|h| {
-                h.kid == kid && h.object != object && h.prev.is_some_and(|p| preds.contains(&p))
+                h.kid == kid
+                    && h.object != object
+                    && h.predecessors.iter().any(|p| preds.contains(p))
             })
             .collect();
         let total = others.len() + same_object + new_n;
@@ -1509,16 +1451,8 @@ fn concluded_predecessors<'a>(
     o: &LineageObject,
     placed: &BTreeMap<Digest32, &'a GenesisPlacement>,
 ) -> Option<Vec<&'a GenesisPlacement>> {
-    let prev = o.prev?;
-    let mut preds = vec![*placed.get(&prev)?];
-    if let Some(p) = o.kept.iter().find_map(|v| cose_parts(v)) {
-        for n in names_of(&p.payload).ok()? {
-            if n.role == "further_prev" {
-                preds.push(*placed.get(&n.row.0)?);
-            }
-        }
-    }
-    Some(preds)
+    let of = o.predecessors.iter().map(|p| placed.get(p).copied());
+    of.collect::<Option<Vec<_>>>().filter(|p| !p.is_empty())
 }
 
 /// What a voice of a later bundle is, judged against its concluded
@@ -1972,6 +1906,11 @@ pub struct BundleTerms {
     pub version: u64,
     /// `refs.prev`: a later bundle's predecessor (none on version 1).
     pub prev: Option<Digest32>,
+    /// v63.9.0 (CC 2.6.1.11) — `refs.further_prev`: the other bundles a JOIN
+    /// extends. Two bundles counted on one stand side by side until one that
+    /// names both, counted by the holders of each, settles which holders and
+    /// seats there are. A set, in any order; empty writes no member.
+    pub further_prev: Vec<Digest32>,
     /// `asserted_at`, POSIX ms (the voices' `iat` is its seconds).
     pub asserted_at_ms: u64,
     /// The accord's `family_key_id`.
@@ -2161,6 +2100,10 @@ pub fn bundle_payload(t: &BundleTerms) -> Value {
     )];
     if let Some(p) = &t.prev {
         refs.push((text("prev"), row_ref(p)));
+    }
+    if !t.further_prev.is_empty() {
+        let further = t.further_prev.iter().map(row_ref).collect();
+        refs.push((text("further_prev"), cbor_set(further)));
     }
     let mut charter = vec![
         (
@@ -3487,6 +3430,11 @@ where
     for a in write.rows.iter().filter(|a| a.family == BINDING_FAMILY) {
         super::occurrence::read_payload(a)?;
     }
+    // The accord's halts are read on the bundles in force before this one, and again after.
+    let accords: BTreeSet<&str> = placed.iter().map(|p| p.family_key_id.as_str()).collect();
+    for accord in &accords {
+        super::halt::settle_halts(dir, accord).await?;
+    }
     // Every row and every voice: one transaction.
     dir.put_edition2_genesis(&write).await?;
     // v62.0.0 (wave GC5) — a bundle held short that this offer completed
@@ -3497,6 +3445,9 @@ where
         if super::fold::why_held(dir, &id).await?.is_some() {
             record_bundle(dir, p.object_id, None).await?;
         }
+    }
+    for accord in &accords {
+        super::halt::settle_halts(dir, accord).await?;
     }
     // v62.0.0 (wave G0; CC 2.7.3) — the bundle's rows are inputs like any
     // other: every held or concluded row whose fold read what they touch is
@@ -3625,15 +3576,7 @@ where
         let Some((_, Some(prev))) = voice_of(first) else {
             continue;
         };
-        let mut pred_ids = vec![prev];
-        if let Ok(names) = names_of(&first.payload) {
-            pred_ids.extend(
-                names
-                    .iter()
-                    .filter(|n| n.role == "further_prev")
-                    .map(|n| n.row.0),
-            );
-        }
+        let pred_ids = predecessors_of(&first.payload);
         let preds: Vec<&GenesisPlacement> = pred_ids
             .iter()
             .filter_map(|id| in_force.valid.iter().find(|p| p.object_id == *id))

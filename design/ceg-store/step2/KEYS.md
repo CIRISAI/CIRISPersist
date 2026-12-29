@@ -404,3 +404,96 @@ insert of trace rows, which is the first form; this node's own trace taken witho
 a real loss, which part S tests. `key_walk_needed` passes on the new store as it is written (16 minutes).
 On SQLite itself nothing was broken: its version of the questions was only seen to
 pass.
+
+## 11. After lost records a node keeps serving: the kinds of this part
+
+The owner decided on 2026-12-29 that a node goes on and says so loudly. For each read of this part: which way a wrong "none" errs, and whether the kind can be
+made again from the statements that are held (section 9 has the detail; "read" but where it says "run").
+
+| read | a wrong "none" | why | made again |
+|---|---|---|---|
+| `lookup_public_key` | holds back | a key that is not known opens nothing | **yes**, from the key's `key:record` rows by `project_recorded_key` |
+| `revocations_for_subject` | **lets through**, a host only | a revoked key looks as if it were not. No door of Persist asks this (below) | **partly**: what the Kernel honours today. One that was honoured once and is not now stays lost |
+| `fold_held`, `fold_held_page`: a bundle short of its count | lets through, and little | its voices are read as a concluded bundle's. **Run: it is still not in force**, for the count is asked again of the voices. `STEP2.md` said that a first one is rooted by its own id; that was read, and is wrong for a short one | **partly**: short or not can be asked again; since when, and that it was concluded once, not |
+| ... a row of the accord's lifecycle that is short | **lets through** | a lift that is short reads as concluded | **yes**, from its voices and the roster |
+| ... an invocation held as a replay | **lets through** | the replay reads as a new one | **yes**, by `replay_fold` |
+| `fold_state`: a halt that was judged | holds back | it is judged anew and can latch again: it errs towards the halt | **no** |
+| `get_active_halt` | **lets through**, a host only | it says that there is no halt. `halt_in_force`, which the doors ask, errs towards the halt (below) | **partly**: the held halts are applied again, by the latch's own reading |
+| `get_halt_latch` | holds back | a halt that lapsed stands again, and its fuse runs anew | **partly**: not how much of a fuse has run |
+| `removal_acks_among` | holds back | the device stays silent; the person can answer again | **no** |
+| peers and routes (they do not ask) | a hint | they are announced again | **no** |
+
+### The halt and the revocations, exactly (for the owner)
+
+These two let through, and so they were called the worst. Looked at closely, **the decisions of a node do not hang on them alone**, for the statements are
+asked beside them. All of this is read, but for the one line marked "run".
+
+**A halt.** What the device keeps beside the statements is the latch: which halts it had, how much of each fuse has run, and which one stands.
+
+- *Made again by itself, at the next question:* every halt whose statement is held and whose signer is a holder today. `halt_in_force`, which the doors
+  ask, puts every held halt into the latch that the latch does not have. (Run: without a latch a held halt stands, `tests/halt_cut.rs`.) The confirmations and
+  resumptions that are held are applied with it. So such a loss errs **towards the halt**: a halt that had lapsed stands again, with its whole fuse.
+- *Not made again:* a halt whose signer is no holder any more, if the record that it was judged is lost too; a halt of the earlier form, which was never a statement;
+  and the time that had run.
+- *Who is let through:* a host that asks the store itself, `get_active_halt`, and not `halt_in_force`. It hears "none" until a halt is taken in again.
+- *What an agent has to do:* ask `halt_in_force` and compare it with what it knows of the accord. If a halt stands that had lapsed, its holders can end it with a
+  counted resumption. If one is missing, a peer or a holder offers its statement again, and the door latches it. For one of the earlier form only the owner's memory helps.
+
+**A revocation.** What the device keeps is a read model, a copy made from the statements.
+
+- *Made again:* every revocation that the Kernel honours today, from the key's own `key:record` and `key:revocation` rows. The door does it (`project_key_revocations`) each time
+  a row of that key is kept. Nothing does it by itself at an open.
+- *Not made again:* a revocation that was honoured once and is not now, and which voice and receipts the copy had.
+- *Who is let through:* a host that asks `revocations_for` or `revocations_for_subject`. No door of Persist does. They ask `key_revoked_at`, which reads the held
+  statements, and those are not lost.
+- *What an agent has to do:* for each key that it holds dear, have its rows offered again, or have the host ask `key_revoked_at`. One call that does it for all keys
+  could be written; there is none.
+
+**So the one harm left for good** is a halt that only this device's own record still knew, and it is rare. The harm for the time being is a host that asks the store and
+not the reading. The mend for both kinds is one pass after the open, over the accord and over the keys that have a revocation held.
+
+### The start of a node and its genesis
+
+The start asks `import_baked_genesis` whether to put the genesis that is built in. It reads the held voices of bundles, and those are **statements**. Run, in
+`tests/ceg_lost_start.rs`:
+
+| what was lost | what the start does |
+|---|---|
+| any facts | it finds the genesis in the statements: "already held". No second one |
+| the hold of a bundle short of its count | the bundle roots nothing; the start puts the one that is built in, as it would with the hold |
+| **the voices of another root's genesis, damaged** | **it finds none and puts the one that is built in.** When a peer brings the right one again both are in force. (Read: of two families `store_root_family` takes the one that is built in) |
+
+So the danger is not in the lost facts, and the state "records lost" does not tell of it: **damage in the statements** does it. A store of SQLite with a damaged page
+gives an error there. This store passes a damaged statement over as missing.
+
+**The rule**, decided by the lead on 2026-12-29 and built (`Engine::import_baked_genesis_at_boot`, on this backend only, before the question is asked). Only where
+statements are damaged and no bundle in force can be read. The built-in genesis is put only if
+
+- every damaged voice that the index still names is of that very bundle, and there is one. That mends it; or
+- a live acceptance (`trust:accepts`) that names it is held, signed by this node or its owner.
+
+Else **nothing is put**. The node opens without a root and goes on, and the host is told: the first thing in `Engine::store_news()`, `opened_without_root`, with the damaged
+bundles by their ids and whether there is damage without a name, and an error in the log. A node without a root trusts nobody by one; a node with a wrong root trusts the
+wrong people. **How an owner gives the node its root again:** the host calls `Engine::put_genesis_bundle` with the bundle's statements, or a peer of the same root offers
+them; `genesis::import_baked_genesis` puts the built-in one, if that is the right one.
+
+The store only says what it knows (`CegBackend::unreadable_bundles`); the engine decides.
+
+Tested with real starts: another root, damaged, twice in a row, and then offered again, alone in force; the built-in one, damaged, with its name in the index; without
+the index, with an acceptance and without; another root that can be read, with damage beside it. Seven mistakes were planted, each caught by these tests: no rule; any name will do; no acceptance looked for; any acceptance
+will do; damage without a name not counted; the host not told; a genesis that can be read not looked at.
+
+**Two gaps, both in what the store can tell:**
+
+1. *Damage without a name is known only to the open that reads that part of the log.* The next start knows nothing of it and puts the built-in genesis. The test holds that as
+   it is. A lasting note in the store ends it, and is asked for.
+2. *A genesis that is the very last commit*, with the index gone too: damage in it looks like a write that a power cut stopped, and is cut off without a word. Any node that ran
+   has something behind its genesis.
+   **It is a limit of the store and stays one.** What it means hangs on the host: does it put its own bundle at every start, as it calls
+   `register_self_federation_key`, or once? I cannot see a host's code from here. By the lists of v62 in `FSD/archive/v62_release/HOST_SURFACE_KEPT.md`, Edge calls the door
+   when a peer hands it a bundle, and the Server did not call it. **So once, as far as can be read.** Then this limit means that the built-in root can be in force where the host believes its own
+   is. A host with a root of its own should look at `genesis_in_force` at each start.
+
+**How a store comes to have another root only** (read). `Engine::with_signer` and its like put the built-in genesis at the first start of a store, before a host can put another. So another root alone
+comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
+`with_signer_pre_genesis` puts nothing, and so it does not ask the rule either: with a damaged genesis it opens without a root, and `opened_without_root` does **not** say so yet.

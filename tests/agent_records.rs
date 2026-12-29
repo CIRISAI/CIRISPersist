@@ -19,9 +19,8 @@ use agent_scene::*;
 use ciris_persist::ask::agent_records::{OwnersRecords, Standing};
 use ciris_persist::ask::audience::MayReceive;
 use ciris_persist::ask::produce::{
-    deferral_request_citing, deferral_response, evict_device, identity_amendment,
-    revoke_owner_binding, BindingScope, DeferralAnswer, DeferralCell, Eviction, GrantPlacement,
-    KeyRevocation,
+    claim_withdraw, deferral_request_citing, deferral_response, evict_device, identity_amendment,
+    BindingScope, DeferralAnswer, DeferralCell, Eviction, GrantPlacement,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::graph::GraphScope;
@@ -838,16 +837,8 @@ async fn everything_offered_again_changes_nothing(on: On<'_>) {
 /// The owner's binding of the agent ends, at the first place.
 async fn ends_the_binding(t: &Two, at_ms: u64) {
     let w = &t.w;
-    let ends = KeyRevocation {
-        revoked_key: &w.a.pen.iss,
-        revoked_after_ms: None,
-        placement: GrantPlacement::SelfScope,
-        cites: &[],
-        trusted_through: &[],
-        asserted_at_ms: at_ms,
-    };
-    let binding = id_of(&w.agent_bound().await[0]);
-    let gone = revoke_owner_binding(&w.p.pen, &ends, &binding.0).expect("the owner's end");
+    let binding = &w.agent_bound().await[0];
+    let gone = claim_withdraw(&w.p.pen, binding, None, at_ms).expect("the owner's end");
     hold(t.one(), &[sign(&w.p, &gone).await]).await;
 }
 

@@ -3,6 +3,8 @@
 //!
 //! **A key holds only hashes and numbers**, since it can stay in the store's files after its fact was deleted. A text
 //! goes into a key as its hash, and stands in the value.
+use std::collections::BTreeSet;
+
 use ceg_store::log::Change;
 use ceg_store::types::Space;
 use ceg_store::{Error, Result};
@@ -140,6 +142,43 @@ pub(super) struct Cached {
     pub minute: i64,
 }
 
+/// The key of a symbol that the host sealed.
+pub(super) fn symbol_key(record: &Sha, symbol: u16) -> Vec<u8> {
+    key(&[record, &symbol.to_be_bytes()])
+}
+
+/// The value: nonce, tag, epoch, then the sealed bytes to the end. When it came is before them, though nothing reads it
+/// yet: an eviction will need an age.
+pub(super) fn symbol_value(
+    nonce: &[u8; 24],
+    tag: &[u8; 16],
+    epoch: i64,
+    came_ms: i64,
+    sealed: &[u8],
+) -> Vec<u8> {
+    [&nonce[..], tag, &number(epoch), &number(came_ms), sealed].concat()
+}
+
+pub(super) fn symbol_of(
+    symbol_index: u16,
+    value: &[u8],
+) -> Result<crate::federation::ScopeBlobSymbol> {
+    let read = || {
+        let (nonce, rest) = value.split_first_chunk()?;
+        let (tag, rest) = rest.split_first_chunk()?;
+        let (epoch, rest) = rest.split_first_chunk()?;
+        let (_came, sealed) = rest.split_first_chunk::<8>()?;
+        Some(crate::federation::ScopeBlobSymbol {
+            symbol_index,
+            nonce: *nonce,
+            ciphertext: sealed.to_vec(),
+            tag: *tag,
+            group_dek_epoch: u64::from_be_bytes(*epoch),
+        })
+    };
+    read().ok_or(Error::Invalid("a sealed symbol"))
+}
+
 /// The value of a link: the chunk, then the stream's id.
 pub(super) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
     [chunk, stream.as_bytes()].concat()
@@ -243,7 +282,23 @@ impl Batch {
     }
 }
 
-/// The links of a manifest, in order of their numbers: number, chunk, stream.
+/// The streams that have links of this manifest. One link of each is read.
+pub(super) fn streams_of(store: &CegStore, manifest: &Sha) -> Result<BTreeSet<String>> {
+    let (mut streams, mut from) = (BTreeSet::new(), manifest.to_vec());
+    while let Some(key) = store.facts(spaces::DAG_CHUNK, &from, 1)?.pop() {
+        if !key.starts_with(manifest) {
+            break;
+        }
+        if let Some(link) = store.fact(spaces::DAG_CHUNK, &key)? {
+            streams.insert(link_of(link)?.1);
+        }
+        // behind every number of this stream
+        from = self::key(&[manifest, &sha_at(&key, 32)?, &[0xFF; 9]]);
+    }
+    Ok(streams)
+}
+
+/// The links of a manifest: number, chunk, stream. Each stream has its own, in order of their numbers.
 pub(super) fn links_of(store: &CegStore, manifest: &Sha) -> Result<Vec<(i64, Sha, String)>> {
     let mut links = vec![];
     for key in under(store, spaces::DAG_CHUNK, manifest)? {

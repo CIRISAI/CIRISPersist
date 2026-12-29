@@ -276,6 +276,8 @@ where
 {
     use crate::federation::steward_purge::PurgePlane;
     use crate::federation::Error as FErr;
+    // A tombstone is written beside the rows.
+    rows::note(|n| n.unsettled = true);
     let hexid = id.hex();
     let bad = |e: FErr| rows::Error::Directory(Box::new(e));
     match dir
@@ -607,7 +609,13 @@ where
         .iter()
         .filter(|w| is_of_target_family(&w.row_type, &w.family, &target.family))
         .collect();
-    if ws.is_empty() {
+    // v63.9.0 — a room's record is the word of everybody who signed it, and no one's to take
+    // back: whose key is presented as its signer is the least of their statements. What a
+    // withdrawal of it can end is its author's own duty, which the seat lane reads (CC
+    // 4.5.13).
+    if ws.is_empty()
+        || target.family == ciris_verify_core::namespace_match::family_id("group:roster")
+    {
         return Ok(Ok(None));
     }
     // The target counts for the party the Kernel says its statement speaks for
