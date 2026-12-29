@@ -462,7 +462,7 @@ impl CegBackend {
         self.store("lookup_public_key", move |store| {
             let key = key_of(store, &key_id)?;
             if key.is_none() {
-                absence.is_sure::<Error>("lookup_public_key")?;
+                absence.may_lack("lookup_public_key");
             }
             Ok(key.map(Key::record).transpose()?)
         })
@@ -673,7 +673,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("revocations_for_subject", move |store| {
             // a list with revocations in it can lack one too
-            absence.is_sure::<Error>("revocations_for_subject")?;
+            absence.may_lack("revocations_for_subject");
             let mut all: Vec<Revoked> = vec![];
             for key in revocations_of(store, &subject)? {
                 all.extend(

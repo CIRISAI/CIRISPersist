@@ -35,6 +35,23 @@ fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
     })
 }
 
+/// **Where facts were lost:** this blob has no row, a takedown names it, and there are bytes of it. Its row may only be lost,
+/// so no question takes them away. `has_blob` says yes while they are there, though no read gives them: whoever carries the
+/// takedown to its end asks that first, and calls the delete only after a yes. Where nothing was lost this is never so.
+fn has_bytes_without_a_row(
+    s: super::held::Statements,
+    absence: &Absence,
+    pieces: Option<&super::footprint::PieceBytes>,
+    sha: &Sha,
+) -> Done<bool> {
+    if absence.sure() || is_held(s.store, sha)? || work::is_going(s.store, sha)? {
+        return Ok(false);
+    }
+    // the store may have lost its record of the file too
+    let there = s.store.has_piece(sha)? || pieces.is_some_and(|p| p.has_file(sha));
+    Ok(there && !notices_of(s.store, sha)?.is_empty())
+}
+
 /// Refuse bytes that a standing takedown names. Under the writer's lock, which whoever writes a takedown holds too.
 fn refuse_tombstoned(
     store: &CegStore,
@@ -58,7 +75,7 @@ fn refused_at_write(
     }
     let notices = notices_of(store, sha)?;
     if notices.is_empty() {
-        absence.is_sure::<BlobError>("the takedowns of a blob")?;
+        absence.may_lack("the takedowns of a blob");
     }
     Ok(refuse_tombstoned_at_write(sha, notices, floor))
 }
@@ -358,7 +375,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("dag_manifests_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<crate::federation::Error>("dag_manifests_of_chunk")?;
+            absence.may_lack("dag_manifests_of_chunk");
             let mut manifests = BTreeSet::new();
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
@@ -410,9 +427,11 @@ impl CegBackend {
         sha256: &[u8; 32],
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
+        let (absence, pieces) = (self.absence(), self.open.pieces.clone());
         self.statements("delete_blob", move |s| {
             let alone = s.lock();
-            Ok(work::delete(s.store, &alone, &sha)?)
+            let said = has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha)?;
+            Ok(work::delete(s.store, &alone, &sha)? || said)
         })
         .await
     }
@@ -642,7 +661,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("stream_positions_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<BlobError>("stream_positions_of_chunk")?;
+            absence.may_lack("stream_positions_of_chunk");
             let mut places = vec![];
             for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
                 let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
@@ -895,15 +914,21 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let absence = self.absence();
+        let pieces = self.open.pieces.clone();
         self.statements("has_blob", move |s| {
             let store = s.store;
             if is_held(store, &sha)? {
                 return Ok(true);
             }
+            let named = !notices_of(store, &sha)?.is_empty();
+            if named && !absence.sure() && !work::is_going(store, &sha)? {
+                // the files say it, so a "no" is no guess
+                return has_bytes_without_a_row(s, &absence, pieces.as_deref(), &sha);
+            }
             // Whoever deletes asks this first, and calls no delete after a "no". So where bytes without a row have to go,
             // because a delete was cut or a takedown names them, they go here, and the "no" is true. The store may have no
             // record of the file (`BLOBS.md`, section 4a). SQLite has no bytes without a row.
-            if work::is_going(store, &sha)? || !notices_of(store, &sha)?.is_empty() {
+            if named || work::is_going(store, &sha)? {
                 let _alone = s.lock();
                 // a takedown can be reversed, and then a write may have been under way
                 if is_held(store, &sha)? {
@@ -913,7 +938,7 @@ impl CegBackend {
                 return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
-            absence.is_sure::<BlobError>("has_blob")?;
+            absence.may_lack("has_blob");
             Ok(false)
         })
         .await

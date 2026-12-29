@@ -19,7 +19,7 @@ use ceg_store::Result;
 
 use super::{CegRule, HostFiles};
 
-type Inner = ceg_store::store::Store<HostFiles, RedbIndex<HostFiles>, CegRule>;
+type Inner = super::noted::Noted;
 
 /// The store of this crate, watched.
 pub(crate) struct CegStore {
@@ -144,8 +144,9 @@ impl CegStore {
         index: impl FnOnce() -> Result<RedbIndex<HostFiles>>,
         rule: CegRule,
         settings: Settings,
+        folder: Option<&std::path::Path>,
     ) -> Result<(Self, Opening)> {
-        let (store, opening) = Inner::open(files, index, rule, settings)?;
+        let (store, opening) = Inner::open(files, index, rule, settings, folder)?;
         let watch = Watch::default();
         Ok((Self { store, watch }, opening))
     }

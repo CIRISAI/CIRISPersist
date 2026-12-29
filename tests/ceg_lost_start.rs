@@ -66,19 +66,11 @@ async fn in_force(ceg: &CegBackend) -> Vec<String> {
         .collect()
 }
 
-/// Open the folder again after its facts were lost, and let the reads go on, as the owner decided.
+/// Open the folder again after its facts were lost.
 async fn open_with_lost_facts(folder: &Path) -> CegBackend {
     for_tests::say_facts_were_lost(folder).expect("said");
     let ceg = CegBackend::open(folder).await.expect("open");
     assert!(!ceg.for_tests().absence_is_sure());
-    for read in [
-        "fold_held",
-        "fold_state",
-        "lookup_public_key",
-        "purge_tombstoned",
-    ] {
-        ceg.for_tests().let_go_on(read);
-    }
     ceg
 }
 

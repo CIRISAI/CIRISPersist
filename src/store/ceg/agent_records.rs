@@ -259,7 +259,7 @@ impl AgentRecordNotes for CegBackend {
         self.store("agent_record_noted", move |store| {
             let note = notes(store, [row])?.pop();
             if note.is_none() {
-                absence.is_sure::<Error>("agent_record_noted")?;
+                absence.may_lack("agent_record_noted");
             }
             Ok(note)
         })
@@ -269,7 +269,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_versions(&self, agent: &str, name: &NameKey) -> Result<Vec<Note>, Error> {
         let (prefix, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_versions", move |store| {
-            absence.is_sure::<Error>("agent_record_versions")?;
+            absence.may_lack("agent_record_versions");
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &prefix)?;
             let rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
             Ok(notes(store, rows)?)
@@ -280,7 +280,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_records_noted(&self, agent: &str) -> Result<Vec<Note>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_records_noted", move |store| {
-            absence.is_sure::<Error>("agent_records_noted")?;
+            absence.may_lack("agent_records_noted");
             let keys = under(store, spaces::AGENT_NOTES_NAMED, &agent)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 64)).collect::<Kept<_>>()?;
             rows.sort_unstable();
@@ -313,7 +313,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_writers(&self, agent: &str) -> Result<Vec<Writer>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_writers", move |store| {
-            absence.is_sure::<Error>("agent_record_writers")?;
+            absence.may_lack("agent_record_writers");
             let (mut out, mut from) = (vec![], agent.to_vec());
             while let Some(k) = store
                 .facts(spaces::AGENT_NOTES_GIVEN, &from, 1)?
@@ -347,7 +347,7 @@ impl AgentRecordNotes for CegBackend {
         let (prefix, set) = (key(&[&hash(agent), &by]), *set);
         let absence = self.absence();
         self.store("agent_records_to_grant", move |store| {
-            absence.is_sure::<Error>("agent_records_to_grant")?;
+            absence.may_lack("agent_records_to_grant");
             let keys = under_but(store, spaces::AGENT_NOTES_GIVEN, &prefix, &set)?;
             let mut rows: Vec<Sha> = keys.iter().map(|k| sha_at(k, 96)).collect::<Kept<_>>()?;
             rows.sort_unstable();
@@ -381,7 +381,7 @@ impl AgentRecordNotes for CegBackend {
         let (at, absence) = (view_key(agent, name), self.absence());
         self.store("agent_record_view", move |store| {
             let Some(v) = get::<Shown>(store, spaces::AGENT_VIEWS, &at)? else {
-                absence.is_sure::<Error>("agent_record_view")?;
+                absence.may_lack("agent_record_view");
                 return Ok(None);
             };
             let rows = hex::decode(&v.rows).map_err(|_| unreadable())?;
@@ -432,7 +432,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_records_forgotten_beside(&self, agent: &str) -> Result<Vec<NameKey>, Error> {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_records_forgotten_beside", move |store| {
-            absence.is_sure::<Error>("agent_records_forgotten_beside")?;
+            absence.may_lack("agent_records_forgotten_beside");
             let keys = under(store, spaces::AGENT_BESIDE, &agent)?;
             Ok(keys.iter().map(|k| sha_at(k, 32)).collect::<Kept<_>>()?)
         })
@@ -443,7 +443,7 @@ impl AgentRecordNotes for CegBackend {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_origin", move |store| {
             let Some(b) = get::<Began>(store, spaces::AGENT_ORIGIN, &agent)? else {
-                absence.is_sure::<Error>("agent_record_origin")?;
+                absence.may_lack("agent_record_origin");
                 return Ok(None);
             };
             Ok(Some(Heard {
@@ -471,7 +471,7 @@ impl AgentRecordNotes for CegBackend {
         let (agent, absence) = (hash(agent), self.absence());
         self.store("agent_record_feed", move |store| {
             let Some(r) = get::<ReadTo>(store, spaces::AGENT_FEED, &agent)? else {
-                absence.is_sure::<Error>("agent_record_feed")?;
+                absence.may_lack("agent_record_feed");
                 return Ok(None);
             };
             Ok(Some(StatementCursor {
@@ -499,7 +499,7 @@ impl AgentRecordNotes for CegBackend {
     async fn agent_record_readers(&self) -> Result<Vec<String>, Error> {
         let absence = self.absence();
         self.store("agent_record_readers", move |store| {
-            absence.is_sure::<Error>("agent_record_readers")?;
+            absence.may_lack("agent_record_readers");
             let mut out = vec![];
             for k in under(store, spaces::AGENT_FEED, &[])? {
                 if let Some(value) = store.fact(spaces::AGENT_FEED, &k)? {

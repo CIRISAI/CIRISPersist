@@ -196,6 +196,7 @@ mod below_every_door {
         for_tests::{self, Counts},
         CegBackend,
     };
+    use ciris_persist::store::ceg::{Again, Errs, News, Signal};
 
     fn ceg(engine: &Engine) -> &CegBackend {
         let BackendDispatch::Ceg(b) = engine.backend() else {
@@ -289,7 +290,8 @@ mod below_every_door {
         assert_eq!(std::fs::read(&log).unwrap(), bytes);
     }
 
-    /// Facts that are lost make "there is none" unsure, and it stays so.
+    /// After facts were lost the node opens and serves, takes in what is new, and says loudly that it lost some: the host has
+    /// the message before the first answer that may be wrong, and the evidence as data. It stays so at every later open.
     #[tokio::test]
     async fn a_store_that_lost_facts_says_so_and_goes_on_saying_so() {
         let home = tempfile::tempdir().unwrap();
@@ -301,14 +303,11 @@ mod below_every_door {
             let engine = open(&address).await.unwrap();
             let t = ceg(&engine).for_tests();
             assert!(t.absence_is_sure(), "nothing is lost");
-            let well = ciris_persist::store::ceg::News {
-                opened_without_root: None,
-                records_lost: None,
-                served_without_merged_receipts: 0,
-                bytes_without_record: Some(vec![]),
-                damage_at_open: vec![],
-            };
-            assert_eq!(engine.store_news(), Some(well), "and the host is told so");
+            let news = engine.store_news().expect("this backend has news");
+            assert!(news.is_well(), "and the host is told so: {news:?}");
+            assert!(news.answers.iter().all(|a| a.given == 0));
+            let mut signals = engine.store_signals().unwrap();
+            assert!(signals.try_recv().is_err(), "there is nothing to say");
             t.put_fact("DEVICE", &kept, b"1").await.unwrap();
             t.put_fact("DEVICE", &lost, b"2").await.unwrap();
             t.put_piece(b"bytes whose record gets lost").await.unwrap();
@@ -322,22 +321,48 @@ mod below_every_door {
             assert_eq!(t.fact("DEVICE", &lost).await.unwrap(), None, "{again}");
             assert!(t.fact("DEVICE", &kept).await.unwrap().is_some(), "{again}");
             assert!(!t.absence_is_sure(), "{again}: a fact was lost");
-            let news = engine.store_news().expect("this backend has news");
-            assert_eq!(news.records_lost, Some(0), "{again}: no read went on");
-            let told = news
-                .damage_at_open
-                .iter()
-                .any(|(f, ..)| f.starts_with("own-"));
-            assert_eq!(told, again == "the first open", "{again}: {news:?}");
-            let files = news.bytes_without_record.expect("this host can list");
+            let mut signals = engine.store_signals().unwrap();
+            let first = Signal::AtOpen { records_lost: true };
+            assert_eq!(signals.try_recv(), Ok(first), "{again}");
+            let news = engine.store_news().unwrap();
+            assert!(news.records_lost && news.records_lost_since.is_some());
+            let told = |file: &str| news.damage_at_open.iter().any(|d| d.file.starts_with(file));
+            assert_eq!(told("own-"), again == "the first open", "{again}: {news:?}");
+            assert!(!told("log-"));
+            // the piece whose record is there is no news
+            assert_eq!(news.bytes_without_record, Some(vec![]), "{again}");
+            let of = |news: &News, read| {
+                let line = news.answers.iter().find(|a| a.read == read);
+                line.expect("it is in the table").clone()
+            };
+            let before = of(&news, "fold_held");
             assert_eq!(
-                files,
-                vec![],
-                "{again}: a piece that is recorded is no news"
+                (before.errs, before.again),
+                (Errs::LetsThrough, Again::Partly)
             );
+            let unknown = ciris_persist::federation::edition2::names::RowId([7; 32]);
+            let held = engine.federation_directory().fold_held(&unknown).await;
+            assert_eq!(held.unwrap(), None, "{again}: it is answered");
+            let after = of(&engine.store_news().unwrap(), "fold_held");
+            assert_eq!(after.given, before.given + 1);
+            assert!(after.first.is_some());
+            let answered = std::iter::from_fn(|| signals.try_recv().ok())
+                .filter(|s| {
+                    matches!(
+                        s,
+                        Signal::Answered {
+                            errs: Errs::LetsThrough,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(answered, 1, "{again}: once for a direction");
             let directory = engine.federation_directory();
             let held = directory.edition2_statement(&row.statement_id).await;
             assert!(held.unwrap().is_some(), "{again}: the statements stay");
+            let new = statements(3).remove(if again == "the first open" { 1 } else { 2 });
+            assert!(directory.put_edition2_statement(&new).await.unwrap());
         }
     }
 
@@ -356,7 +381,16 @@ mod below_every_door {
                 assert!(directory.put_edition2_statement(row).await.unwrap());
             }
             t.damage_statement(&bad).await.unwrap();
+            let mut signals = engine.store_signals().unwrap();
             assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+            let met = Signal::Damaged { kind: "statement" };
+            assert_eq!(signals.try_recv(), Ok(met));
+            assert_eq!(directory.edition2_statement(&bad).await.unwrap(), None);
+            assert!(signals.try_recv().is_err(), "it was said");
+            let news = engine.store_news().unwrap();
+            assert_eq!((news.damaged.len(), news.records_lost), (1, false));
+            let damaged = news.damaged[0];
+            assert_eq!((damaged.kind, damaged.met), ("statement", 1));
             assert!(directory.edition2_statement(&good).await.unwrap().is_some());
         }
         let engine = open(&address).await.unwrap();

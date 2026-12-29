@@ -2,6 +2,8 @@
 //!
 //! What is put has to show in the number, about as much as was put; and what is taken away has to show too: SQLite keeps
 //! the room in its file and says so in `free_inside_bytes`, the new store deletes the file of the bytes.
+//!
+//! And **what rows take**, by `Engine::storage_summary`, `total_disk_bytes`: Edge holds its limit for strangers against that.
 #![cfg(feature = "sqlite")]
 
 #[path = "common/erase_scene.rs"]
@@ -9,8 +11,8 @@
 mod erase_scene;
 
 use ciris_persist::ask::produce::{
-    file_row, found_room, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind,
-    RoomVoice,
+    file_row, found_room, occurrence, BindingScope, ContentFacts, FileAddress, FileBody, Founder,
+    Founding, GroupKind, Occurrence, OccurrenceKind, RoomVoice,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::maintenance::StoreFootprint;
@@ -157,6 +159,84 @@ async fn what_is_put_and_what_goes(address: &str, node: Engine) {
         let free = after.free_inside_bytes - chats.free_inside_bytes;
         assert!(free >= FILES * MB - MB / 2, "{free}");
     }
+}
+
+/// The rows of new keys, two for each: its record and its own occurrence. Both stores grow by at least their bytes, and by
+/// less than four times as much.
+async fn what_rows_take(address: &str) {
+    let new_store = address.starts_with("ceg://") || cfg!(feature = "ceg-under-test");
+    let mut rows = vec![];
+    for seed in 1..=30 {
+        let p = person(seed, "sqlite::memory:").await;
+        let own = Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &p.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 600,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &RowId::of_statement(&p.record).unwrap().0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        };
+        let own = occurrence(&p.pen, &own).unwrap();
+        rows.push(p.engine.sign_draft(&own).await.unwrap());
+        rows.push(p.record);
+        let last = rows.len() - 1;
+        rows.swap(last - 1, last);
+    }
+    let node = person(0x71, address).await.engine;
+    node.set_local_device_keys(Default::default())
+        .await
+        .unwrap();
+    let before = node.storage_summary().await.unwrap();
+    for row in &rows {
+        let last = node.storage_summary().await.unwrap().total_disk_bytes;
+        node.put_edition2_statement(row, None).await.unwrap();
+        let now = node.storage_summary().await.unwrap().total_disk_bytes;
+        // SQLite takes whole pages, and may have one begun
+        assert!(!new_store || now >= last + row.len() as u64);
+    }
+    let after = node.storage_summary().await.unwrap();
+    let put: u64 = rows.iter().map(|r| r.len() as u64).sum();
+    let grew = after.total_disk_bytes - before.total_disk_bytes;
+    println!("{address}: {put} bytes of rows, grew {grew}");
+    assert!((put..put * 4).contains(&grew), "{put} of rows: {grew}");
+
+    let detailed = node.storage_summary_with_table_bytes().await.unwrap();
+    assert_eq!(detailed.total_disk_bytes, after.total_disk_bytes);
+    if new_store {
+        assert_eq!(after.total_disk_bytes, space(&node).await.total_bytes);
+        assert_eq!(after.footprint, space(&node).await);
+        // it has no tables, and says nothing of any
+        for said in [&after, &detailed] {
+            assert!(said.tables.is_empty() && !said.bytes_measurable);
+            assert_eq!(said.federation_keys, Default::default());
+            assert_eq!(said.dark_bytes, said.total_disk_bytes);
+        }
+    } else {
+        assert!(after.federation_keys.rows >= 30 && detailed.bytes_measurable);
+    }
+}
+
+#[tokio::test]
+async fn what_rows_take_on_sqlite() {
+    let folder = tempfile::tempdir().unwrap();
+    what_rows_take(&format!("sqlite:///{}/node.db", folder.path().display())).await;
+}
+
+#[cfg(feature = "ceg")]
+#[tokio::test]
+async fn what_rows_take_on_the_new_store() {
+    let folder = tempfile::tempdir().unwrap();
+    what_rows_take(&format!("ceg://{}/store", folder.path().display())).await;
 }
 
 #[tokio::test]

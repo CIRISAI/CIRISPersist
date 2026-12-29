@@ -241,7 +241,7 @@ impl CegBackend {
             let mut from = sha.to_vec();
             // Whoever asks reads the row that is not in the list, also where another one is: the bytes a second row keeps
             // would be deleted with the first (ROWS.md, section 11). So it is asked for every list and not only for "none".
-            absence.is_sure::<crate::federation::Error>("blob_received_under")?;
+            absence.may_lack("blob_received_under");
             loop {
                 let page = store.facts(spaces::BLOBS_RECEIVED, &from, PART)?;
                 for key in &page {
