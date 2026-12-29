@@ -2120,8 +2120,15 @@ feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.
   is not known. The test in c1e4f9e5 starts the changes when each reader has finished a round. A new
   test prints for each reader when it ran and when its first reads came back, so the next Windows run
   shows it directly.
-- **Whether a writer that never stops keeps readers out on Windows is still not measured**; the new test
-  below gives the number in the fork's run of c1e4f9e5. By the code: the first waiting reader holds the
+- **A writer that never stops does not keep readers out, on Windows either: measured** (the fork's
+  run of c1e4f9e5, 2026-12-29). With one writer that makes changes without a pause for a second, each
+  of four readers got 42,000 to 55,000 reads through the index and 460,000 to 1,120,000 through the
+  log on Windows; the longest wait of one read was **93 ms on Windows and 267 ms on the Intel Mac**,
+  against 6 ms on Linux. On the Mac the four readers' longest waits are nearly equal, which looks like
+  one stop for all of them while other tests ran beside it. So the hand-over below is not needed for
+  now. The failure of the old test was the test's fault, as part D argued: the rewritten one passes on
+  both, and on Windows one reader had done 13 rounds before the slowest had done its third, so threads
+  do begin very unevenly there. By the code: the first waiting reader holds the
   gate's turn, so the writer's next change comes after it, on every system; a reader that still waits
   for the turn itself has no order. **Handing over to every waiting reader was tried and is not built:**
   it costs 10 % of the puts a second with one reader, 36 % with four, and 68 % with four readers on a
@@ -2153,6 +2160,11 @@ above. The unit tests with the mistakes, a new step: 26 of 26 on the Mac, 23 of 
 for Unix only). `tests/log_folder.rs` passes in a real folder on both: a log begun anew leaves nothing of
 the old one, and with a removed file still open elsewhere the open named the right files without a
 record and did not say "not known".
+
+**The fork, c1e4f9e5 (2026-12-29):** green on Windows (355 passed) and on the Intel Mac (358 passed);
+the planted mistakes 13 of 13; clippy clean; 41 and 53 minutes. `store_gap` and `log_folder` pass on
+both in a real folder. The kills: 12 kills with about 570 confirmed commits all there and no half
+commit on either system. The arm64 Mac got no runner again. Next: 012df3ba (tests only).
 
 **The fork, 731774b2:** green on Windows (337 passed) and on the Intel Mac (340 passed; the planted
 mistakes 13 of 13; clippy clean). The arm64 Mac got no runner again; its last result is f127b14d. On the
@@ -2421,8 +2433,9 @@ owner's to ask for.
 - Step 1: the store's code is merged and checked on Linux. Left: **three repairs in one branch (a
   tidying that drops zeros without a word, an open that can write over a live statement, a check that
   writes)** (above); then part E's full proof run, about 9 hours, on the commit
-  that is named as final; whether a writer keeps readers out on Windows; the fork's run of that commit on three systems
-  (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
+  that is named as final; the fork's run of that commit on three systems
+  (Windows and the Intel Mac are green at c1e4f9e5, 355 and 358 tests; the arm64 Mac has had no runner
+  since f127b14d, five commits in a row).
 - Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
   out (begun 00:09 UTC on 29 December, about 8 hours)**; **the 49 functions reachable from a door that
