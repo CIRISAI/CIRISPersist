@@ -264,14 +264,14 @@ nothing writes a child, so a delete finds none. Whoever writes `store_planned_se
 - What was sealed under it stays closed, for good: this device's own private words and files, and the private halves of its key pair. **So the pair is
   useless too, though its record is there.** Everything public, all statements, and sealed bytes as such are not touched.
 - A new content key is made, and a new pair, as soon as the old pair is seen not to open. Each is counted under its name.
-- **Nothing is written over.** The first one is under the key 0, a new one after a loss under the next number, and **the last one counts**. If somebody
+- **Nothing is written over.** The first one is under the key 0, a new one after a loss under 0 and the milliseconds when it was made, and **the last one counts**. If somebody
   brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
   have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
 - Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
   `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
-- **The switch** is one line: `NEW_KEYS_AFTER_A_LOSS` in `sealed.rs`. `false` gives an error in place of a new key. That way was not run.
+- The host hears of each before it is used, and at every later open: `Signal::NewKey`, `News::new_keys` (`../STEP2.md`).
 
-Ran: `a_lost_content_key`, `a_lost_key_pair`.
+Ran: `a_lost_content_key`, `a_lost_key_pair`, `tests/ceg_lost_keys.rs`.
 
 What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
 with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken

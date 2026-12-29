@@ -1615,11 +1615,7 @@ async fn a_lost_link_is_read_from_the_manifest() {
     };
     let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
     assert_eq!(places, [("s-0".to_owned(), 1), ("s-1".to_owned(), 0)]);
-    assert_eq!(
-        unsure(&ceg),
-        counted + 2,
-        "each may still lack one"
-    );
+    assert_eq!(unsure(&ceg), counted + 2, "each may still lack one");
 
     // no link at all of the second one, and no stream: its manifest is known, and not whose it is
     forget(&ceg, spaces::DAG_CHUNK, &m1).await;

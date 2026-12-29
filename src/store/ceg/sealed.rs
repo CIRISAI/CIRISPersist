@@ -83,12 +83,21 @@ fn made_here(store: &CegStore, space: Space) -> ceg_store::Result<Vec<Vec<u8>>> 
     under(store, space, ONLY)
 }
 
-/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last.
-fn key_for_a_new_one(absence: &Absence, now: DateTime<Utc>) -> Vec<u8> {
+/// Where the record of a new key goes. After a loss: behind the time, so that the newest is the last. Where the clock went
+/// back, right behind the last one there is.
+fn key_for_a_new_one(
+    store: &CegStore,
+    absence: &Absence,
+    space: Space,
+    now: DateTime<Utc>,
+) -> ceg_store::Result<Vec<u8>> {
     if absence.sure() {
-        return ONLY.to_vec();
+        return Ok(ONLY.to_vec());
     }
-    key(&[ONLY, &now.timestamp_millis().to_be_bytes()])
+    let last = made_here(store, space)?.pop();
+    let last = last.and_then(|k| Some(i64::from_be_bytes(k[ONLY.len()..].try_into().ok()?)));
+    let at = last.map_or(now.timestamp_millis(), |last| now.timestamp_millis().max(last + 1));
+    Ok(key(&[ONLY, &at.to_be_bytes()]))
 }
 
 /// Tell the host of the keys that were made for lost ones, before anybody has the store.
@@ -242,7 +251,7 @@ impl CegBackend {
                 if let Some(held) = pair_of(store, &absence, &key)? {
                     return Ok(held);
                 }
-                let at = key_for_a_new_one(&absence, now);
+                let at = key_for_a_new_one(store, &absence, spaces::CONTENT_KEM, now)?;
                 let mut batch = Batch::default();
                 batch.put(spaces::CONTENT_KEM, at, encode(&fresh)?);
                 batch.write(store)?;
@@ -317,9 +326,12 @@ impl CegBackend {
         &self,
         digest: &[u8; 32],
     ) -> Result<Option<[u8; 32]>, crate::federation::Error> {
-        let digest = *digest;
+        let (digest, absence) = (*digest, self.absence());
         self.store("disclosure_seal_of", move |store| {
             let seal: Option<Seal> = get(store, spaces::SEAL, &digest)?;
+            if seal.is_none() {
+                absence.may_lack("disclosure_seal_of");
+            }
             Ok(seal.map(|s| seal_at(&s)).transpose()?)
         })
         .await
@@ -433,8 +445,13 @@ impl CegBackend {
         recipient_key_id: &str,
     ) -> Result<Option<(String, String, Option<String>)>, crate::federation::BlobError> {
         let (at, to) = (*at_rest_sha256, recipient_key_id.to_owned());
+        let absence = self.absence();
         self.store("get_at_rest_grant_row", move |store| {
-            Ok(grant_of(store, &at, &to)?.map(|g| (g.algorithm, g.wrapped, g.row)))
+            let grant = grant_of(store, &at, &to)?;
+            if grant.is_none() {
+                absence.may_lack("get_at_rest_grant_row");
+            }
+            Ok(grant.map(|g| (g.algorithm, g.wrapped, g.row)))
         })
         .await
     }
@@ -469,8 +486,13 @@ impl CegBackend {
         recipient_key_id: &str,
     ) -> Result<Option<(String, String)>, crate::federation::BlobError> {
         let (at, to) = (*at_rest_sha256, recipient_key_id.to_owned());
+        let absence = self.absence();
         self.store("get_at_rest_grant", move |store| {
-            Ok(grant_of(store, &at, &to)?.map(|g| (g.algorithm, g.wrapped)))
+            let grant = grant_of(store, &at, &to)?;
+            if grant.is_none() {
+                absence.may_lack("get_at_rest_grant");
+            }
+            Ok(grant.map(|g| (g.algorithm, g.wrapped)))
         })
         .await
     }
@@ -974,7 +996,7 @@ impl CegBackend {
                 let value = Zeroizing::new(encode(&row)?);
                 store.change(&[ceg_store::log::Change {
                     space: spaces::CONTENT_MASTER,
-                    key: &key_for_a_new_one(&absence, now),
+                    key: &key_for_a_new_one(store, &absence, spaces::CONTENT_MASTER, now)?,
                     value: Some(&value),
                 }])?;
                 if !absence.sure() {

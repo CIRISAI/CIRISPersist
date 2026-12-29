@@ -114,8 +114,8 @@ spaces! {
     REMOVAL_ACKS = 36;
 
     // ---- the part "blobs" again
-    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: one zero byte. The private
-    /// halves are sealed under the content key.
+    /// This device's key pair that others wrap content keys for, as SQLite keeps it. Key: as `CONTENT_MASTER`. The
+    /// private halves are sealed under the content key.
     CONTENT_KEM = 37;
 
     // ---- the part "agent" (AGENT.md). H is SHA-256, K a hash with the content key in it.

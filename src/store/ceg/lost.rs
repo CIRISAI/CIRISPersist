@@ -63,7 +63,10 @@ const MENDED_BY: &[(&str, &str)] = &[
     ("AGENT_NOTES", "Engine::agent_graph_sync(true)"),
     ("AGENT_NOTES_GIVEN", "Engine::agent_graph_sync(true)"),
     ("AGENT_NOTES_NAMED", "Engine::agent_graph_sync(true)"),
-    ("BLACKHOLE", "the operator says the rule again, or removes it"),
+    (
+        "BLACKHOLE",
+        "the operator says the rule again, or removes it",
+    ),
     ("BLOB", "the same bytes put again"),
     (
         "DIAL_HINTS",
@@ -92,20 +95,28 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("blob_received_under", LetsThrough, No, "bytes are offered wider than they came, or deleted though a row still needs them", None),
     ("community_dek_retain_past_epochs", HoldsBack, No, "how many past keys of a room are kept counts as not said", Some("the host sets it again")),
     ("dag_manifests_of_chunk", LetsThrough, Partly, "a chunk that another file needs is deleted; the bytes of finished manifests say which", None),
+    ("disclosure_seal_of", HoldsBack, No, "the words are sealed a second time, and a peer that has the seal is not asked", None),
     ("dial_hints_for", Hint, No, "a node is not dialled by its code", Some("Engine::record_dial_hints, with the code shown again")),
     ("fold_held", LetsThrough, Partly, "a row that was held back counts as concluded", None),
     ("fold_held_page", LetsThrough, Partly, "a held row is missing in the list, and the list looks whole", None),
     ("fold_slot_held", LetsThrough, No, "bytes that were held back are served", None),
+    ("fold_slot_rows", HoldsBack, No, "bytes that a concluded row allows are not served", None),
     ("fold_state", HoldsBack, No, "a halt that was judged can be judged again", None),
     ("get_active_halt", LetsThrough, Partly, "a host does not see the halt; the doors read the held statements, and the node stays halted", None),
+    ("get_at_rest_grant", HoldsBack, Partly, "sealed bytes stay shut for who had been given their key", Some("the grant offered again")),
+    ("get_at_rest_grant_row", HoldsBack, Partly, "the same, asked with the row of the grant", Some("the grant offered again")),
     ("get_halt_latch", HoldsBack, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
     ("graph delete_node", LetsThrough, Partly, "nothing was there, it says, though its text may be left in a damaged record", Some("Engine::agent_graph_sync(true)")),
     ("graph get_edges_for_node", LetsThrough, Partly, "a node is forgotten and the text of its edge is not", Some("Engine::agent_graph_sync(true)")),
     ("graph get_node", LetsThrough, Partly, "a node is missing, and it may have been an objection or the end of a consent", Some("Engine::agent_graph_sync(true)")),
     ("has_blob", HoldsBack, No, "the bytes are fetched and put again, which mends it; but a withdrawal leaves them in their file", Some("the same bytes put again")),
+    ("list_all_transport_destinations_unfolded", Hint, No, "a route to a node is missing", Some("the node announces itself again")),
+    ("list_announced_peers", Hint, No, "a peer that was heard of is missing", Some("the node announces itself again")),
     ("list_dial_hints", Hint, No, "a contact is missing in the list", Some("Engine::record_dial_hints, with the code shown again")),
     ("list_hard_case_events", Hint, Partly, "a contradiction that was found is missing in the list", Some("Engine::record_equivocations")),
     ("list_purge_executions_since", LetsThrough, Partly, "a purge is not told to who asks for them", None),
+    ("list_transport_destinations_by_destination_unfolded", Hint, No, "whose a route is, is not known", Some("the node announces itself again")),
+    ("list_transport_destinations_for_unfolded", Hint, No, "a route to a node is missing", Some("the node announces itself again")),
     ("lookup_public_key", HoldsBack, Yes, "a key is not known; its held record says it", Some("the key's record offered again")),
     ("purge_drop_tombstoned_row", LetsThrough, Partly, "a row stays that was to be dropped", None),
     ("purge_execution", LetsThrough, Partly, "a purge counts as not executed, and a person's keep or delete as not said", None),
@@ -121,6 +132,55 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("the content KEM identity", HoldsBack, No, "a new key pair is made; what others wrapped for the old one stays shut", Some("the host signs a new identity:occurrence row with the new encryption_pubkeys (Engine::local_identity_aggregate)")),
     ("the content master", HoldsBack, No, "a new key is made; what was sealed under the old one stays shut, and Engine::open_mls_state refuses its file", None),
     ("the takedowns of a blob", LetsThrough, Partly, "bytes that were taken down are kept and served again", None),
+];
+
+/// **Each other function that looks and does not write**, by the reason why it does not say it. A new one that is neither here
+/// nor in [`READS`] fails a test.
+#[cfg(test)]
+#[rustfmt::skip]
+const SAYS_NOTHING: &[(&str, &[&str])] = &[
+    ("it reads statements, and those are not lost with facts: a damaged one is named by its id", &[
+        "edition2_changed_since", "edition2_first_held_each", "edition2_first_held_us", "edition2_generation", "edition2_objects",
+        "edition2_row_heads", "edition2_rows_addressed_to", "edition2_rows_at_address", "edition2_rows_authored_in_family",
+        "edition2_rows_naming", "edition2_rows_of_family", "edition2_rows_of_key", "edition2_rows_open_of_key",
+        "edition2_rows_where", "edition2_statement", "edition2_statement_ids_since", "edition2_statements_about",
+        "edition2_statements_since", "edition2_subs_of_family", "edition2_voices", "first_row_stating", "unreadable_bundles",
+    ]),
+    ("a proof that is lost is made again from the statement", &["note_voice_proofs", "voice_proofs"]),
+    ("it asks other functions of this backend, and those say it", &[
+        "attesting_identity_type", "held_blob_is_a_disclosure", "load_content_kem_private_halves",
+        "load_or_init_content_kem_identity", "load_or_init_content_master", "purge_delete_tombstoned_trace",
+        "stream_named_digests", "trace_id_of_blob",
+    ]),
+    ("nothing is ever kept of it, so none is true", &[
+        "archive_audit_range", "delete_traces_for_agent_id_hash", "delete_traces_older_than", "evict_fountain_content_hard_delete",
+        "evict_fountain_content_hard_delete_federation_directory", "evict_fountain_content_to_tier",
+        "evict_fountain_content_to_tier_federation_directory", "insert_trace_events_batch", "insert_trace_llm_calls_batch",
+        "list_attestations", "list_canonical_withdrawals", "list_settled_edition2_roster_proposals",
+        "list_signed_transport_destinations_for", "list_signed_transport_destinations_since", "lookup_audit_archive",
+        "put_signed_transport_destination", "record_entry",
+    ]),
+    ("it forgets old hints, and what is lost is forgotten", &[
+        "prune_announced_peers_not_seen_since", "prune_transport_destinations_not_seen_since",
+    ]),
+    ("it counts what there is on the disk", &[
+        "footprint", "storage_summary", "storage_summary_with_table_bytes", "store_space", "summary",
+    ]),
+    ("it looks for what was lost", &["purges_to_look_at"]),
+    ("it writes, and what it calls takes the lock", &[
+        "purge_put_execution", "put_transport_destination", "record_hard_case", "store_planned_blob", "store_planned_dag",
+    ]),
+    ("it is the way to the store, or a help for tests", &[
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck",
+        "seed_content_master", "statements", "store",
+    ]),
+    ("NOT SORTED YET, for the part \"blobs\"", &[
+        "blob_associations", "blob_first_seen_ms", "blob_head", "blob_provenance", "dag_chunks_of_manifest", "dag_streams_naming",
+        "delete_blob_unless_claimed", "disclosure_seal_rows_at", "get_blob", "get_blob_range", "get_scope_blob",
+        "latest_stream_sth", "list_at_rest_grant_recipients", "list_disclosure_seals", "manifest_blob", "store_trace_blob",
+        "stream_chunk_at", "stream_manifests", "stream_producer", "trace_blob_held", "tree_cache_delete_blob",
+        "tree_cache_entries",
+    ]),
 ];
 
 /// A message to the host. What there is to judge by is in `Engine::store_news`, which it asks then. Each is sent once in an
@@ -598,12 +658,11 @@ pub(super) fn say(folder: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// The table has a line for each read that says it, and none for a read that does not.
-    #[test]
-    fn the_table_has_every_read_that_may_lack() {
+    /// The sources of the backend, but for its tests and what only tests use, without their comments.
+    fn sources() -> Vec<String> {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/ceg");
         let mut folders = vec![folder];
-        let mut says = BTreeSet::new();
+        let mut texts = vec![];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -612,17 +671,63 @@ mod tests {
                     continue;
                 }
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if name == "lost.rs" || name.ends_with("tests.rs") {
+                let path = path.to_string_lossy();
+                let of_tests = [
+                    "for_tests.rs",
+                    "on_sim.rs",
+                    "watched.rs",
+                    "traits.rs",
+                    "lost.rs",
+                ];
+                if of_tests.contains(&&name[..])
+                    || name.ends_with("tests.rs")
+                    || path.contains("cuts")
+                {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
+                let path = &path[..];
+                let text = std::fs::read_to_string(path).unwrap();
                 // a comment says nothing
                 let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
-                let code: String = code.flat_map(|l| [l.trim(), " "]).collect();
-                for call in code.split(".may_lack").skip(1) {
-                    let read = call.split('"').nth(1);
-                    says.insert(read.expect("the name of the read, as text").to_owned());
+                texts.push(code.flat_map(|l| [l, "\n"]).collect());
+            }
+        }
+        texts
+    }
+
+    /// Each function that looks and does not write is in the table, or in the other list with its reason. One that takes the
+    /// lock writes.
+    #[test]
+    fn no_read_is_forgotten() {
+        let mut quiet = BTreeSet::new();
+        for text in sources() {
+            let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+            // the functions of the backend, and what they are made of says it for itself
+            let text = text.replace("\n    pub async fn ", "\n    pub(crate) async fn ");
+            for f in text.split("\n    pub(crate) async fn ").skip(1) {
+                let name = f.split(['(', '<']).next().unwrap();
+                let body = f.split("\n    }\n").next().unwrap();
+                let says = [".may_lack(", ".lock()", "not_yet(", "not_kept("];
+                if !says.iter().any(|s| body.contains(s)) {
+                    quiet.insert(name.to_owned());
                 }
+            }
+        }
+        let listed = SAYS_NOTHING.iter().flat_map(|(_, names)| *names);
+        let listed: BTreeSet<String> = listed.map(|n| (*n).to_owned()).collect();
+        assert_eq!(quiet, listed);
+        assert!(READS.iter().all(|(read, ..)| !listed.contains(*read)));
+    }
+
+    /// The table has a line for each read that says it, and none for a read that does not.
+    #[test]
+    fn the_table_has_every_read_that_may_lack() {
+        let mut says = BTreeSet::new();
+        for text in sources() {
+            let code: String = text.lines().flat_map(|l| [l.trim(), " "]).collect();
+            for call in code.split(".may_lack").skip(1) {
+                let read = call.split('"').nth(1);
+                says.insert(read.expect("the name of the read, as text").to_owned());
             }
         }
         let table: BTreeSet<String> = READS.iter().map(|(n, ..)| (*n).to_owned()).collect();

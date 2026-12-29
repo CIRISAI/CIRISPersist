@@ -105,15 +105,7 @@ async fn a_node_that_lost_its_facts_is_still_halted() {
             assert!(tests.fact("FOLD", &row.0).await.unwrap().is_some());
             tests.delete_fact("FOLD", &row.0).await.unwrap();
         }
-        assert_eq!(ceg.news().records_lost.is_some(), lost == "records");
-        for read in [
-            "get_halt_latch",
-            "get_active_halt",
-            "fold_state",
-            "fold_held",
-        ] {
-            tests.let_go_on(read);
-        }
+        assert_eq!(ceg.news().records_lost, lost == "records");
         if lost != "nothing" {
             assert_eq!(ceg.get_halt_latch(FAMILY_KEY_ID).await.unwrap(), None);
             assert!(ceg.get_active_halt(FAMILY_KEY_ID).await.unwrap().is_none());
