@@ -14,12 +14,17 @@ const CACHE: usize = 64 << 10;
 
 /// An index with a flush, and then changes that are not flushed.
 fn an_index(files: &SimFiles, cache: usize, after: u64) -> RedbIndex<SimFiles> {
+    an_index_and_more(files, cache, after).0
+}
+
+/// And who makes the changes that come next.
+fn an_index_and_more(files: &SimFiles, cache: usize, after: u64) -> (RedbIndex<SimFiles>, Maker) {
     let mut index = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
     let mut m = Maker::new(7, IDS);
     (0..600).for_each(|_| index.add(&m.commit()).unwrap());
     index.flush().unwrap();
     (0..after).for_each(|_| index.add(&m.commit()).unwrap());
-    index
+    (index, m)
 }
 
 fn is_as(files: &SimFiles, before: &ceg_store::sim::Disk, what: &str) {
@@ -44,6 +49,40 @@ fn reading_writes_nothing_and_loses_nothing() {
     drop(index);
     let index = RedbIndex::open_with_cache(files, CACHE).unwrap();
     same(&everything(&index, IDS).unwrap(), &all, "after a flush and an open");
+}
+
+/// Two indexes with the same changes, not all of them flushed. One is told to leave its file, both are read, and both go
+/// on. They must be the same then, and on the disk too.
+#[test]
+fn afterwards_it_is_as_if_never_set() {
+    let the_same_reads = |leave: bool, cache: usize, more: u64| {
+        let files = SimFiles::new();
+        let (mut index, mut m) = an_index_and_more(&files, cache, 40);
+        let before = files.disk();
+        index.leave_file(leave);
+        lines(&index).unwrap();
+        // the reads want to write, and only the one that leaves its file does not
+        assert_eq!(files.disk().0 == before.0, leave);
+        index.leave_file(false);
+        (0..more).for_each(|_| index.add(&m.commit()).unwrap());
+        index.flush().unwrap();
+        let disk = files.disk();
+        drop(index);
+        // as after a power cut behind the flush, and as after a close
+        [SimFiles::from_disk(disk, false), files].map(|files| {
+            let index = RedbIndex::open_with_cache(files, CACHE).unwrap();
+            assert_ne!(index.covers(), Default::default(), "the index was made anew");
+            (everything(&index, IDS).unwrap(), lines(&index).unwrap())
+        })
+    };
+    // with more cache more is kept in memory that is not in the file yet
+    for (cache, more) in [(CACHE, 0), (256 << 10, 0), (1 << 20, 0), (1 << 20, 40)] {
+        let (left, not) = (the_same_reads(true, cache, more), the_same_reads(false, cache, more));
+        for ((a, all), (b, of_it)) in left.iter().zip(&not) {
+            same(a, b, cache);
+            assert!(all == of_it, "table by table, cache {cache}, {more} more");
+        }
+    }
 }
 
 #[test]

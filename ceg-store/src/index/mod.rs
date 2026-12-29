@@ -213,7 +213,11 @@ pub trait Index: Send {
     /// While `leave` is true the index changes nothing in its file: not to make room in its cache, and not when it
     /// finds the file damaged. It answers as ever, and stops at the damage as ever; the file is then emptied by whoever
     /// opens it next and reads the damage. A `flush` meanwhile is `Error::Invalid`. Whoever sets it keeps every
-    /// change out. After an error, or a panic of the engine, leave it set: closing the index writes too.
+    /// change out.
+    ///
+    /// After `leave_file(false)` the index is as if it had never been set: what could not be written meanwhile was kept in
+    /// memory, and the next `flush` makes all of it safe. That is so while the index answers. After an error, or a
+    /// panic of the engine, leave it set until the index is closed, for closing it writes too.
     #[cfg(feature = "check")]
     fn leave_file(&self, leave: bool) {
         let _ = leave;
