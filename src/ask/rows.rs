@@ -407,16 +407,19 @@ pub(crate) fn kept_sets_here() -> Option<(Arc<crate::ask::seats::KeptSets>, u64)
 async fn change_of<D>(
     dir: &D,
     base: &Kept,
-    at: u64,
     changed: &[RowId],
     heads: &BTreeMap<RowId, RowHead>,
 ) -> Result<Option<Change>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    use crate::ask::counters::{bump, SEAT_ENDS_FAR, SEAT_ENDS_GONE, SEAT_ENDS_MANY};
     /// Past this many the readings are made again.
     const MANY: usize = 256;
+    /// And past this many rows behind the changed ones.
+    const BEHIND: usize = 8_192;
     if changed.len() > MANY {
+        bump(&SEAT_ENDS_MANY);
         return Ok(None);
     }
     let (record, revocation) = (family_id("key:record"), family_id("key:revocation"));
@@ -426,6 +429,7 @@ where
     };
     for id in changed {
         let Some(h) = heads.get(id) else {
+            bump(&SEAT_ENDS_GONE);
             return Ok(None);
         };
         c.about.insert((h.family.clone(), h.sub.clone()));
@@ -479,53 +483,39 @@ where
             c.over.extend(read.into_values().map(|h| h.family));
         }
     }
-    let Some(behind) = all_behind(dir, base, at, changed).await? else {
-        return Ok(None);
-    };
-    c.behind = behind;
+    match dir.edition2_rows_behind(changed, BEHIND).await? {
+        Some(behind) => c.behind = behind,
+        None => {
+            bump(&SEAT_ENDS_FAR);
+            return Ok(None);
+        }
+    }
     Ok(Some(c))
 }
 
-/// `ids` and every row they name, by any name and through every held row: what
-/// [`RowSelector::Over`] walks, the other way. `None` where that is much: a row that stands on
-/// a long talk names its messages, and each names the one before.
-async fn all_behind<D>(
+/// [`FederationDirectory::edition2_rows_behind`] by the heads of each step.
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn walk_behind<D>(
     dir: &D,
-    base: &Kept,
-    at: u64,
     ids: &[RowId],
-) -> Result<Option<BTreeSet<RowId>>, Error>
+    most: usize,
+) -> Result<Option<BTreeSet<RowId>>, crate::federation::Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    /// The most rows walked, and the most reads of the store for heads not kept.
-    const ROWS: usize = 8_192;
-    const HEAD_READS: usize = 32;
     let mut out: BTreeSet<RowId> = ids.iter().copied().collect();
-    let mut queue: Vec<RowId> = ids.to_vec();
-    let mut reads = 0;
-    while !queue.is_empty() {
-        let mut miss: Vec<RowId> = Vec::new();
-        while let Some(id) = queue.pop() {
-            match base.heads.get(&id) {
-                Some(h) => queue.extend(h.names.iter().filter(|n| out.insert(**n))),
-                None => miss.push(id),
-            }
+    let mut step = ids.to_vec();
+    while !step.is_empty() {
+        let mut next = Vec::new();
+        for h in dir.edition2_row_heads(&step).await?.values() {
+            next.extend(h.names.iter().filter(|n| out.insert(**n)));
         }
-        if out.len() > ROWS {
+        if out.len() > most {
             return Ok(None);
         }
-        if miss.is_empty() {
-            break;
-        }
-        reads += 1;
-        if reads > HEAD_READS {
-            return Ok(None);
-        }
-        for (id, h) in dir.edition2_row_heads(&miss).await? {
-            queue.extend(h.names.iter().filter(|n| out.insert(**n)));
-            base.heads.put(id, at, Arc::new(h));
-        }
+        step = next;
     }
     Ok(Some(out))
 }
@@ -557,9 +547,15 @@ where
     let heads = dir.edition2_row_heads(&ids).await.map_err(|e| say(&e))?;
     let mut changes: BTreeMap<RowId, Change> = BTreeMap::new();
     for id in &ids {
-        let c = change_of(dir, &base, base.generation.seq, &[*id], &heads).await;
+        let c = change_of(dir, &base, &[*id], &heads).await;
         let c = c.map_err(|e| say(&e))?;
         changes.insert(*id, c.ok_or(format!("nothing is told of {id:?}"))?);
+        // The store's one query, and the walk by heads.
+        let asked = dir.edition2_rows_behind(&[*id], ids.len() * 9).await;
+        let walked = walk_behind(dir, &[*id], ids.len() * 9).await;
+        if asked.map_err(|e| say(&e))? != walked.map_err(|e| say(&e))? {
+            return Err(format!("behind {id:?} the store finds other rows"));
+        }
     }
     let seat: Vec<String> = crate::ask::seats::seat_families().iter().cloned().collect();
     let mut found: Vec<(String, Reads, BTreeSet<RowId>)> = Vec::new();
@@ -2031,7 +2027,7 @@ impl Scan {
             let change = if base.sets.is_empty() {
                 None
             } else {
-                change_of(dir, &base, head.seq, &changed, &heads).await?
+                change_of(dir, &base, &changed, &heads).await?
             };
             let sets = base.sets.carried(base.generation, head);
             if let Some(sets) = &sets {

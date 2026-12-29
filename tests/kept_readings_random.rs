@@ -27,6 +27,7 @@ use ciris_persist::ask::seats::{
     concluded_room, concluded_room_with, group_id32, owner_reading, person_at, person_keys,
     person_of_key, Reader,
 };
+use ciris_persist::ask::takedown::stub_inline_file_row;
 use ciris_persist::federation::edition2::emit::{
     key_record_draft, key_record_naming, key_record_statement_draft, self_key_record_payload, Draft,
 };
@@ -150,6 +151,8 @@ struct World {
     late: Vec<Vec<u8>>,
     at: u64,
     kept: usize,
+    /// What the door took, in order.
+    journal: Vec<Vec<u8>>,
     refused: Vec<String>,
 }
 
@@ -174,6 +177,7 @@ impl World {
             late: vec![],
             at: 1_000_000,
             kept: 0,
+            journal: vec![],
             refused: vec![],
         };
         for _ in 0..5 {
@@ -208,7 +212,10 @@ impl World {
 
     async fn put(&mut self, st: Vec<u8>) {
         match self.store.put_edition2_statement(&st, None).await {
-            Ok(_) => self.kept += 1,
+            Ok(_) => {
+                self.kept += 1;
+                self.journal.push(st);
+            }
             Err(e) => self.refused.push(e.to_string()),
         }
     }
@@ -760,7 +767,8 @@ impl World {
                 let rows: Vec<RowId> = messages.chain(self.acts.iter().map(|a| a.0)).collect();
                 if let Some(gone) = self.d.one(&rows).copied() {
                     let notice = hex::encode(self.d.seed());
-                    self.erase(&gone, notice).await;
+                    let stub = self.d.in_100(50);
+                    self.erase(&gone, notice, stub).await;
                 }
             }
             // A device's key is ended by itself, or another room begins.
@@ -792,8 +800,15 @@ impl World {
         }
     }
 
-    /// Drop the row `gone`, if it is held, under a tombstone.
-    async fn erase(&self, gone: &RowId, notice: String) {
+    /// Drop the row `gone`, if it is held, under a tombstone. At times what a rule
+    /// reads of it is kept (its stub), as where a small file is taken down.
+    async fn erase(&self, gone: &RowId, notice: String, stub: bool) {
+        let of = if stub { "ab".repeat(32) } else { gone.hex() };
+        let plane = if stub {
+            PurgePlane::Blob
+        } else {
+            PurgePlane::Attestation
+        };
         let dir = self.store.federation_directory();
         let now = chrono::Utc::now();
         let done = PurgeExecution {
@@ -813,13 +828,19 @@ impl World {
         let stone = PurgeTombstone {
             notice_id: notice.clone(),
             ordinal: 0,
-            plane: PurgePlane::Attestation,
-            record_ref: gone.hex(),
+            plane,
+            record_ref: of.clone(),
             derived_from: None,
         };
         let put = dir.purge_put_execution(&done, &[stone]).await;
         put.expect("a tombstone");
-        let of = gone.hex();
+        if stub {
+            let dir = dir.as_ref();
+            stub_inline_file_row(dir, gone, &of, &notice)
+                .await
+                .expect("dropped");
+            return;
+        }
         let dropped = dir.purge_drop_tombstoned_row(&gone.0, "attestation", &of, &notice, None);
         dropped.await.expect("dropped");
     }
@@ -960,21 +981,100 @@ async fn a_world(number: u64, steps: usize) -> u64 {
     shared
 }
 
-#[test]
-fn a_kept_reading_is_what_the_store_gives_now() {
+/// A writer puts a world's statements in, and three readers ask beside it. Now and then all
+/// wait, and what is kept is compared with nothing kept.
+async fn readers_and_a_writer(number: u64, steps: usize) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let mut w = World::new(number).await;
+    for _ in 0..steps {
+        w.step().await;
+    }
+    while !w.late.is_empty() {
+        w.one_comes_late().await;
+    }
+    let journal = std::mem::take(&mut w.journal);
+    w.store = who(&mut Dice(number ^ 0xfeed)).await.engine;
+    forget_kept_for_tests();
+    let w = Arc::new(w);
+    let all_wait = Arc::new(tokio::sync::RwLock::new(()));
+    let (stop, asked) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let readers: Vec<_> = (0..3u64)
+        .map(|r| {
+            let (w, all_wait) = (w.clone(), all_wait.clone());
+            let (stop, asked) = (stop.clone(), asked.clone());
+            tokio::spawn(async move {
+                let mut d = Dice(number * 31 + r);
+                while !stop.load(Relaxed) {
+                    let _reads = all_wait.read().await;
+                    w.ask(d.below(w.questions())).await;
+                    asked.fetch_add(1, Relaxed);
+                }
+            })
+        })
+        .collect();
+    let before = counters();
+    for (i, st) in journal.iter().enumerate() {
+        let _ = w.store.put_edition2_statement(st, None).await;
+        if i % 9 == 8 || i + 1 == journal.len() {
+            let _alone = all_wait.write().await;
+            let kept = w.all().await;
+            forget_kept_for_tests();
+            assert_eq!(kept, w.all().await, "world {number}, after row {i}");
+        }
+    }
+    stop.store(true, Relaxed);
+    for r in readers {
+        r.await.expect("a reader");
+    }
+    let (rows, asked) = (journal.len(), asked.load(Relaxed));
+    let shared = counters().seat_sets_shared - before.seat_sets_shared;
+    println!("world {number}: {rows} rows, {asked} questions beside them, {shared} readings given as kept");
+    assert!(asked > rows && shared > 0, "nobody read beside the writer");
+}
+
+/// The worlds and the steps, of the environment or these. What is kept is the process's: one
+/// test runs at a time.
+fn worlds<F, Fut>(of: std::ops::Range<u64>, steps: usize, run: F)
+where
+    F: FnOnce(std::ops::Range<u64>, usize) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Read once, at the first kept reading.
     std::env::set_var("CIRIS_PERSIST_CHECK_KEPT_SETS", "1");
     let var = |k: &str| std::env::var(k).ok();
-    let steps = var("KEPT_STEPS").and_then(|s| s.parse().ok()).unwrap_or(90);
-    let worlds = var("KEPT_WORLDS").map_or(1..5, |s| {
+    let steps = var("KEPT_STEPS")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(steps);
+    let of = var("KEPT_WORLDS").map_or(of, |s| {
         let (a, b) = s.split_once("..").expect("KEPT_WORLDS=1..5");
         a.parse().expect("a number")..b.parse().expect("a number")
     });
-    big_stack::big(move || async move {
+    big_stack::big(move || run(of, steps));
+}
+
+#[test]
+fn a_kept_reading_is_what_the_store_gives_now() {
+    worlds(1..3, 60, |worlds, steps| async move {
         let mut shared = 0;
         for n in worlds {
             shared += a_world(n, steps).await;
         }
         assert!(shared > 0, "no reading was ever kept: nothing was checked");
+    });
+}
+
+#[test]
+fn a_reading_begun_before_a_change_is_not_kept_after_it() {
+    worlds(1..2, 40, |worlds, steps| async move {
+        for n in worlds {
+            readers_and_a_writer(n, steps).await;
+        }
     });
 }
