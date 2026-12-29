@@ -83,9 +83,12 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use erase::{
+    ErasedBytes, PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST,
+};
 use files::{HostFiles, TemporaryFolder};
 pub use lost::{
-    Again, Answers, DamagedKind, Errs, Mended, NewKey, Place, Remedy, Signal, Unfinished,
+    Again, Answers, DamagedKind, Errs, Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
 };
 use rule::CegRule;
 
@@ -135,6 +138,8 @@ pub struct News {
     /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
     /// were to cut or to end is still there.
     pub unfinished: Vec<Unfinished>,
+    /// Deletions for good that wait, because they rest on an answer that may be wrong.
+    pub waiting: Vec<Waiting>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
     pub mended: Vec<Mended>,
     /// So many statements are served with the receipts they came with, because those that were merged in later are
@@ -155,6 +160,7 @@ impl News {
             && self.damaged.is_empty()
             && self.new_keys.is_empty()
             && self.unfinished.is_empty()
+            && self.waiting.is_empty()
             && self.served_without_merged_receipts == 0
             && self
                 .bytes_without_record
@@ -186,8 +192,8 @@ struct OpenStore {
     store: CegStore,
     /// What is kept in memory for the held statements.
     held: held::HeldState,
-    /// The engine's start put no genesis, and why ([`News::opened_without_root`]).
-    without_root: std::sync::OnceLock<WithoutRoot>,
+    /// The words of a person about their own copies that may be lost.
+    words: erase::Words,
     /// How long the files of the pieces are together, where the files are the system's.
     pieces: Option<Arc<footprint::PieceBytes>>,
     /// The folder's lock, where there is a folder.
@@ -231,8 +237,8 @@ impl OpenStore {
         Ok(Self {
             store,
             held,
+            words: erase::Words::default(),
             pieces,
-            without_root: std::sync::OnceLock::new(),
             _lock: lock,
             folder: None,
             path: PathBuf::new(),
@@ -318,17 +324,19 @@ impl CegBackend {
     /// What the host should know of this store now.
     pub fn news(&self) -> News {
         let around = self.open.held.without_merged_receipts();
-        News {
-            opened_without_root: self.open.without_root.get().cloned(),
-            ..self.open.store.absence().news(around)
-        }
+        self.open.store.absence().news(around)
+    }
+
+    /// `work` has run over the store and could not do `left` things; `first` is the first error ([`News::unfinished`]).
+    pub(crate) fn unfinished(&self, work: &'static str, left: u64, first: Option<String>) {
+        self.open.store.absence().unfinished(work, left, first);
     }
 
     /// What this store knows of genesis bundles that it cannot read, for the engine's start. It says nothing of what is to be
     /// done. **Of damage without a name it knows what this open found**, and an open reads only a part of the log: the next one
     /// may not know of it.
     pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
-        let damaged_without_name = self.open.store.absence().damaged_at_open("log-");
+        let damaged_without_name = self.absence().statements_damaged_at_open();
         self.store("unreadable_bundles", move |store| {
             let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
             let mut damaged = std::collections::BTreeSet::new();
@@ -346,14 +354,9 @@ impl CegBackend {
         .await
     }
 
-    /// The engine's start put no genesis here. It is among the news from now on.
+    /// The engine's start put no genesis here. It is among the news from now on, and the host is told.
     pub(crate) fn opened_without_root(&self, why: WithoutRoot) {
-        _ = self.open.without_root.set(why);
-    }
-
-    /// `work` has run over the store and could not do `left` things ([`News::unfinished`]).
-    pub(crate) fn unfinished(&self, work: &'static str, left: u64) {
-        self.open.store.absence().unfinished(work, left);
+        self.absence().without_root(why);
     }
 
     /// The messages to the host, from now on; those that were sent since the open are there at once ([`lost`]).

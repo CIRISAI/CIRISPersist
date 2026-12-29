@@ -335,6 +335,12 @@ impl ForTests<'_> {
         self.0.open.store.pause_before_bytes(micros);
     }
 
+    /// The next read of bytes does this first, after it has looked at their row and with no lock. It is on a thread for
+    /// blocking work, so it may wait for this backend.
+    pub fn before_bytes(&self, todo: impl FnOnce() + Send + 'static) {
+        self.0.open.store.before_bytes(Box::new(todo));
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()
@@ -410,6 +416,19 @@ impl ForTests<'_> {
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
     pub fn absence_is_sure(&self) -> bool {
         self.0.absence().sure()
+    }
+
+    /// The facts that were lost are these and no others, each by the name of its space and its key.
+    ///
+    /// # Errors
+    /// No such space.
+    pub fn name_the_lost(&self, names: &[(&str, Vec<u8>)]) -> Result<(), Error> {
+        let names = names
+            .iter()
+            .map(|(name, key)| Ok((space(name)?, key.clone())));
+        let names = names.collect::<Result<BTreeSet<_>, Error>>()?;
+        self.0.absence().name_the_lost(names);
+        Ok(())
     }
 
     /// How many answers of this read may have been wrong since the open.

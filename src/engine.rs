@@ -1452,6 +1452,52 @@ impl Engine {
         }
     }
 
+    /// **The purges a host should look at after records were lost**: which notice, what is wrong with it, and what can be
+    /// done. It reads every header, so ask when [`Self::store_news`] says that records were lost. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn purges_to_look_at(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::PurgeToLookAt>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.purges_to_look_at().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **The withdrawn rows that wait for the person's word**, because records were lost and the word to keep an own copy may be
+    /// among them. [`Self::own_copy_answer`] ends it. [`Self::own_copies_waiting`] is an error as a whole while one waits.
+    /// Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn words_to_ask(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::WordToAsk>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.words_to_ask().await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// **Bytes that were to be erased and are still in a file**, because the record that said whose they are was lost. Nobody is
+    /// given them. Each has its remedy. Empty for SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn erased_bytes_left(
+        &self,
+    ) -> Result<Vec<crate::store::ceg::ErasedBytes>, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.erased_bytes_left().await,
+            _ => Ok(vec![]),
+        }
+    }
+
     /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
     /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
     /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
@@ -5117,7 +5163,8 @@ impl Engine {
             BackendDispatch::Ceg(b) => {
                 let swept = crate::ask::takedown::sweep(b.as_ref(), &node, now).await;
                 // it stops at the first notice that gives an error
-                b.unfinished("takedown_sweep", u64::from(swept.is_err()));
+                let first = swept.as_ref().err().map(ToString::to_string);
+                b.unfinished("takedown_sweep", u64::from(first.is_some()), first);
                 swept
             }
             #[cfg(feature = "postgres")]
@@ -8220,8 +8267,11 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
-                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
-                    .await
+                let kept =
+                    crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                        .await?;
+                b.note_not_opened(&kept).await;
+                Ok(kept)
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
@@ -8401,11 +8451,13 @@ impl Engine {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
         let mut out = WithdrawalSweep::default();
+        let mut first: Option<String> = None;
         let mut settled = std::collections::BTreeSet::new();
         for id in ids {
             let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
                 Ok(l) => l,
                 Err(e) => {
+                    first.get_or_insert_with(|| e.to_string());
                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a row could not be read");
                     out.failed += 1;
                     continue;
@@ -8432,6 +8484,7 @@ impl Engine {
                             }
                             Ok(false) => {}
                             Err(e) => {
+                                first.get_or_insert_with(|| e.to_string());
                                 tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's signature could not be read");
                                 out.failed += 1;
                                 continue;
@@ -8486,6 +8539,7 @@ impl Engine {
                                     out.waiting += 1;
                                 }
                                 Err(e) => {
+                                    first.get_or_insert_with(|| e.to_string());
                                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawn row could not be looked up");
                                     out.failed += 1;
                                 }
@@ -8494,6 +8548,7 @@ impl Engine {
                     }
                 }
                 Err(e) => {
+                    first.get_or_insert_with(|| e.to_string());
                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's statement could not be read");
                     out.failed += 1;
                 }
@@ -8517,6 +8572,7 @@ impl Engine {
                 }
             }
             Err(e) => {
+                first.get_or_insert_with(|| e.to_string());
                 tracing::warn!(error = %e, "withdrawal sweep: the own-copy reading failed");
                 out.failed += 1;
             }
@@ -8524,7 +8580,7 @@ impl Engine {
         out.settled = settled.len() as u64;
         #[cfg(feature = "ceg")]
         if let BackendDispatch::Ceg(b) = &self.backend {
-            b.unfinished("withdrawal_sweep", out.failed);
+            b.unfinished("withdrawal_sweep", out.failed, first);
         }
         Ok(out)
     }

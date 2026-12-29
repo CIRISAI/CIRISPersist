@@ -422,7 +422,7 @@ struct Op {
     c: u64,
 }
 
-const KINDS: u64 = 36;
+const KINDS: u64 = 37;
 
 /// Make the write. **One call of the backend that changes something**, so that it has one turn.
 async fn write<D: All>(d: &D, op: Op) -> String {
@@ -557,6 +557,8 @@ async fn write<D: All>(d: &D, op: Op) -> String {
                 _ => say(d.put_transport_destination(&r).await),
             }
         }
+        // it goes only if its fold record says that it waits
+        36 => say(d.drop_held_row(&row).await),
         33 => {
             let digest = sha(format!("words {of} {a}").as_bytes());
             let row = format!("r{b}");
@@ -951,6 +953,7 @@ fn write_functions() -> BTreeSet<&'static str> {
         "put_edition2_genesis",
         "put_disclosure_seal",
         "drop_erased_row",
+        "drop_held_row",
         "put_erasure_execution",
         "purge_drop_tombstoned_row",
         "purge_mark_finalized",
@@ -1073,9 +1076,10 @@ async fn writes_that_always_meet_are_as_in_one_order() {
         // statements and what erases them
         (&[0, 3, 5, 7, 11], 2, 60),
         (&[0, 3, 8, 9, 10], 2, 60),
+        (&[0, 3, 11, 36], 2, 90),
         (&[0, 34, 35], 2, 60),
         // bytes, and a file row that keeps them
-        (BYTES, 2, 60),
+        (&[12, 13, 17, 18], 2, 60),
         (&[7, 12, 14, 15, 17, 25], 2, 60),
         (&[6, 12, 19, 19], 2, 90),
         (&[12, 17, 21, 23, 23], 2, 90),
@@ -1103,15 +1107,46 @@ async fn writes_that_always_meet_are_as_in_one_order() {
     for (n, (kinds, things, each)) in runs.iter().enumerate() {
         println!("KINDS {kinds:?}");
         let seen = as_in_one_order(n as u64, kinds, *things, *each).await;
-        if *kinds == BYTES {
-            // a read of bytes that found them gone, and looked once more with the lock
-            assert!(seen["get_blob"].keys().any(|did| did.locks == 1));
-        }
+        // how many reads of bytes found them gone and looked once more: that is chance, and below it is brought about
+        let looked = seen.get("get_blob").into_iter().flatten();
+        let looked: usize = looked.filter(|(d, _)| d.locks == 1).map(|(_, n)| n).sum();
+        println!("LOOKED AGAIN {looked}");
     }
 }
 
-/// Writes and deletes of blobs.
-const BYTES: &[u64] = &[12, 13, 17, 18];
+/// A blob is deleted between a read's look at its row and its bytes. The read looks once more, with the lock, and says that
+/// it is not held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_bytes_go_meanwhile_looks_again() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.unwrap());
+    let (bytes, row) = (body(0, 1), RowId([1; 32]));
+    let id = sha(&bytes);
+    let runtime = tokio::runtime::Handle::current();
+    for (n, read) in ["get_blob", "get_blob_range", "held_blob_is_a_disclosure"]
+        .iter()
+        .enumerate()
+    {
+        ceg.store_planned_blob(plain(bytes.clone())).await.unwrap();
+        ceg.note_blob_received(&id, &row).await.unwrap();
+        ceg.for_tests().watch();
+        let (other, rt) = (ceg.clone(), runtime.clone());
+        ceg.for_tests().before_bytes(move || {
+            assert!(rt.block_on(other.delete_blob(&id)).unwrap());
+        });
+        let none = match n {
+            0 => ceg.get_blob(&id).await.unwrap().is_none(),
+            1 => ceg.get_blob_range(&id, 0, 3).await.unwrap().is_none(),
+            _ => ceg.held_blob_is_a_disclosure(&id).await.unwrap().is_none(),
+        };
+        assert!(none, "{read}");
+        let did = ceg.for_tests().seen()[read].clone();
+        assert_eq!(
+            did.into_keys().map(|d| d.locks).collect::<Vec<_>>(),
+            [1],
+            "{read}"
+        );
+    }
+}
 
 /// The place of each key in the order of serving is later than all before it. No function that is written reads it yet,
 /// so the facts are asked.
@@ -1386,6 +1421,12 @@ const SCENES: &[Scene] = &[
             (11, 0, 0, 1),
         ],
         (7, 0, 1, 1),
+    ),
+    (
+        "drop_held_row",
+        // two voices, receipts for one, and a fold record that says the row waits
+        &[(0, 0, 0, 0), (0, 0, 1, 0), (3, 0, 1, 2), (11, 0, 0, 0)],
+        (36, 0, 0, 0),
     ),
     (
         "purge_drop_tombstoned_row",

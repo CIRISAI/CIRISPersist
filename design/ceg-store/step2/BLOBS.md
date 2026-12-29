@@ -209,7 +209,19 @@ And for a chunked file, more:
   calls it, before any work begins). Code under the lock asks `is_held`, which takes no lock.
 - **An open deletes nothing on a doubt either:** where facts were lost it keeps every loose piece. It removes the pieces that have a note, for a note says
   that a delete was carried out.
-- **Not decided yet:** a withdrawal asks whether another file has the same chunk. A lost link answers "no", and the chunk is deleted.
+- **A withdrawal, and a second file with the same chunk** (decided by the lead). A withdrawal asks whether another file has the chunk, and a lost link would
+  say "no". So where facts were lost, `stream_positions_of_chunk` and `dag_manifests_of_chunk` also read every manifest that is held and
+  look for the chunk in its list (`blobs/from_manifests.rs`). It costs a read of every manifest for each chunk, in this state only. A place that
+  is read so has the manifest's epoch, or 0.
+
+  | what is left of the second file | the chunk |
+  |---|---|
+  | its manifest, and its stream is known: the manifest says it (a sealed one), or a link of any of its chunks, or the stream's own list | stays: the withdrawal hears that another file has it |
+  | its manifest, and nothing says of which stream it is | **waits**: `delete_blob` leaves it, answers "nothing deleted", and counts "a chunk left that a held file may still need". Such a manifest is a public file's, for a sealed one names its stream |
+  | nothing | goes. Nobody can know, and only the read's own count tells |
+
+  A takedown that names the chunk itself takes it in every case. Ran, all three, with a real withdrawal:
+  `a_withdrawal_beside_a_file_whose_links_are_lost`.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
@@ -252,6 +264,20 @@ In the state "records lost" a read that finds no fact cannot tell "never there" 
 `has_blob`, `dag_manifests_of_chunk`, `stream_positions_of_chunk`, the content key and the key pair. Each goes on, and is counted, if its line says
 `GoOn` (`what_records_lost_lets_go_on`). The children of a root have no call yet:
 nothing writes a child, so a delete finds none. Whoever writes `store_planned_seal` adds it.
+
+**A lost content key, and what follows** (decided by the lead; `sealed.rs`):
+
+- What was sealed under it stays closed, for good: this device's own private words and files, and the private halves of its key pair. **So the pair is
+  useless too, though its record is there.** Everything public, all statements, and sealed bytes as such are not touched.
+- A new content key is made, and a new pair, as soon as the old pair is seen not to open. Each is counted under its name.
+- **Nothing is written over.** The first one is under the key 0, a new one after a loss under 0 and the milliseconds when it was made, and **the last one counts**. If somebody
+  brings the old one back there are two, and the new one still counts: all since the loss is sealed under it, and others may
+  have heard of its pair. What is under the old one can be opened again only by whoever takes the old one by hand.
+- Others go on wrapping for the old pair until they hold this device's next `identity:occurrence` row, which states the new one in
+  `encryption_pubkeys`. The host has to sign it, from `Engine::local_identity_aggregate`; nothing here does it by itself (read).
+- The host hears of each before it is used, and at every later open: `Signal::NewKey`, `News::new_keys` (`../STEP2.md`).
+
+Ran: `a_lost_content_key`, `a_lost_key_pair`, `tests/ceg_lost_keys.rs`.
 
 What `Stop` costs here: **a store in this state takes no new bytes and fetches none**, and a blob that it has just deleted answers
 with the error and not with "no", unless a takedown names it. What `GoOn` would risk: at the look before a write, that bytes come back that were taken

@@ -816,11 +816,16 @@ async fn scenario(nodes: NodeMaker) {
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
             MayReceive::Yes
         );
+        let no_header = "NoHeader, RunTheTakedownSweep, community_standards";
+        lose_a_purge::trouble_is(&node2, &big_id, no_header).await;
+        let missing = "TombstonesMissing { said: 1, held: 0 }, NoDoorToday, community_standards";
+        lose_a_purge::trouble_is(&node2, &small_id, missing).await;
         assert_eq!(
             sweep().await,
             std::slice::from_ref(&big_id),
             "the one without a header"
         );
+        lose_a_purge::trouble_is(&node2, &big_id, "none").await;
         assert_eq!(served().await.unwrap(), MayServe::No);
         assert_eq!(
             may_receive(dir2.as_ref(), &small_row, &room).await.unwrap(),
