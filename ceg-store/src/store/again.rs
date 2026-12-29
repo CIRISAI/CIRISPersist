@@ -222,7 +222,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         lost_names(&*self.files, &*index, None, &mut news)?;
         *facts_lost = news.lost;
         write_down(&*self.files, &news)?;
-        lost::mend(&w.log, &self.rule, &news)?;
         Ok(caught(|| {
             #[cfg(feature = "check")]
             index.leave_file(false);

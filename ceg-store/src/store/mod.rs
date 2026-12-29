@@ -356,7 +356,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
         opening.facts_lost = write_down(&*files, &news)?;
-        lost::mend(&log, &rule, &news)?;
         let mut walked = None;
         if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
@@ -375,7 +374,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     news = lost::news(&log, &rule, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     opening.facts_lost |= write_down(&*files, &news)?;
-                    lost::mend(&log, &rule, &news)?;
                 }
                 if !names.is_empty() {
                     lost::begin_to_move(&*files, (a, b, version))?;
