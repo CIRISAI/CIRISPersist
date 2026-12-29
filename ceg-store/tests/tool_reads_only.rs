@@ -15,7 +15,7 @@ use std::{
     },
     thread,
 };
-use store_common::{env, id, key, open_as, settings, Run};
+use store_common::{env, id, key, open_as, seeded, settings, Run};
 use tool_common::*;
 
 /// What `tests/proof_hurt.rs` does to a file.
@@ -74,7 +74,7 @@ fn stores() -> Vec<Disk> {
     };
     let many = make(false, false);
     let record = many.record();
-    let cut = record.disk(record.len() * 2 / 3, 5, &mut Rng(8));
+    let cut = record.disk(record.len() * 2 / 3, 5, &mut seeded(8));
     // one that was damaged and opened before: it has the record of kind 8 in both logs
     let mut mended = many.disk();
     mended.0.remove("index");
@@ -155,7 +155,7 @@ fn no_command_changes_a_hurt_store() {
     let [runs, by_open, by_check, damaged] = [(); 4].map(|()| AtomicUsize::new(0));
     let one = |i: usize| {
         let (s, name, how, _) = &cases[i];
-        let mut rng = Rng(i as u64 * 7 + 1);
+        let mut rng = seeded(i as u64 * 7 + 1);
         let mut disk = stores[*s].clone();
         hurt(&mut disk, name, *how, &mut rng);
         for index in ["kept", "gone", "damaged"] {

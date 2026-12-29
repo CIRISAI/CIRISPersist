@@ -7,7 +7,8 @@ It works in a git worktree of HEAD that it makes in that folder, and never in th
 it. First the same tests have to pass on the code as it is: else a test that fails anyway would look as if it had found
 something. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile). A breakage that no longer fits the code is
 told of before any is run, and has to be written anew. That a breakage was found once says nothing of later code: run it
-on whatever is to be merged. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
+on whatever is to be merged. With SHIFT=1, 2, .. in the environment every test has other random numbers and workloads: a
+breakage that is found only without it was found by luck, and its test has to see more. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
 shared one can be taken for this code; and it removes the folder when it ends.
 """
 import atexit
@@ -126,6 +127,11 @@ M = [
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
+    # what is kept for a full disk
+    ("a short reserve is a fault", [(CHECK, "    reserve(view, out)?;\n", "    reserve(view, out)?;\n    if view.look.on_disk(RESERVE.0)?.map_or(0, |f| f.metadata().map_or(0, |m| m.len())) < RESERVE.1 { faults.add(RESERVE.0, None, \"it is short\"); }\n")], [CMD]),
+    ("a short reserve needs recovery", [(VIEW, "name != RESERVE.0 && (", "(")], [CMD]),
+    ("the reserve is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == RESERVE.0;")], [CMD]),
+    ("how much is left of the reserve is not told", [(CHECK, "    let left = left.min(whole);\n", "    let left = whole.max(left);\n")], [CMD]),
     ("in how many places a word stands is not looked at", [(CHECK, "is_its_own(w) && (w.1, w.2) == (n, at)", "is_its_own(w)")], [SIM]),
     ("that a log goes on behind its word is not told", [(CHECK, "match (end.segment, end.offset) == (n, at) {", "match true {")], [SIM]),
     ("a lost log without files is not told", [(VIEW, "} else if self.was_lost().any(|lost| lost == kind) {", "} else if false {")], [CMD]),
@@ -164,7 +170,7 @@ if unfit or not chosen:
 as_it_is = test(sorted({t for m in chosen for t in m[2]}))
 if as_it_is[0] != "NOT FOUND":
     sys.exit(f"the tests do not pass on the code as it is: {as_it_is}")
-print(f"the tests pass on the code as it is; {len(chosen)} breakages", flush=True)
+print(f"the tests pass on the code as it is; {len(chosen)} breakages, SHIFT={ENV.get('SHIFT', 0)}", flush=True)
 bad = 0
 for name, eds, tests in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
