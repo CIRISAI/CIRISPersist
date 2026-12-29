@@ -331,7 +331,53 @@ the two, also when the clock was set back. A reading that asks the clock and can
 
 **The test, before the code.** On today's stores: a file gate's value is false at once and stays false; a value of a message's gate is true, stays true when a message comes to another room, and is false when the peer's key is revoked. On the new store: a file is go, a takedown is carried out here, the value is false; the same for each kind; a reader beside a writer that is held between its commit and its note. In random worlds, whenever `still_good` is true the full question gives the same answer.
 
-**What this is on the tag:** the names and the form for every gate, the promise for the answers that rest on rows, `false` for the others. No migration.
+#### The narrower word, for refusals and waits on today's stores
+
+Asked by the Edge lead, granted by the lead. Of 442 asks of the receive gate for one live file, 317 were the same refusal again. So a value of an answer that is **not a go** says one thing more, under a name of its own:
+
+- **`rows_unchanged()`: no row that this answer read has changed since, as of the last `catch_up`.** It is not `still_good` and does not say that the full question answers the same.
+- For a go it is always false: ask again. So is it outside the instants of the clock that the value carries.
+- It holds on SQLite and Postgres alike, for the rows' count is in the database; what another process wrote is seen at the next `catch_up`.
+- What it leaves out is the table below. If one of those is missed, a file waits longer than it must. No byte is served or kept that the gate would not let go, for a go is always asked anew.
+
+**What each not-go answer read beside rows.** READ in the files named above and in the Kernel's `blob.rs` and `copy.rs` at 0.16.2; not run. "Rows" always means the file rows, the receipts, the room, the persons and what a row names.
+
+| gate | answer | beside rows | who changes that | does a count of rows move? | can it become a go by that alone? |
+|---|---|---|---|---|---|
+| receive | `bytes_in_row`, `too_large`, `shaped_frame_limit` | the link facts | the asker: a new question | | |
+| receive | `unsolicited_blob` of a chunked file | **the stream's list, head and producer** | who keeps the list or the head: Edge, or the host | **no** | **YES (A)**, and for **every** digest of the stream, not for that of the list alone |
+| receive | `unsolicited_blob` of a one-blob file | nothing | | | no |
+| receive | `wait_row`: a row it names is not here | nothing: an erased row counts as not here too | | | no |
+| receive | `wait_row`: a withdrawal cannot be read yet, for a row behind it is not here | the erasure record or the stub of that row | a steward's purge that lists a row **this node never held**; nothing else (see below) | **no** | **YES (B)**: the withdrawal is read then, and may not count. Rare |
+| receive | `wait_row`: a takedown is not finished | tombstones, whether it is finished | who finishes it | no | no: it becomes `taken_down` |
+| receive | the same, and `taken_down` | whether the act still stands. A members' report is read **at the clock** | the clock; else a row | no | **YES (C)**, by the clock alone |
+| receive | `withdrawn`, `sender_no_receipt` | the erasure record of a row behind a withdrawal of the file or of a receipt; the clock, against a withdrawal dated ahead | as above; the clock when it is set **back** | no | **YES (B)**, as above |
+| receive | `not_audience`, `unplaced`, `no_consent` | nothing | | | no |
+| offer | all of these, `no_file_row` for `unsolicited_blob` | as above | as above | as above | as above |
+| offer | `bytes_not_held` | handed in by the asker | a new question | | |
+| offer | wait `custody_not_for_audience` | **the rows the bytes came under**; whether they are somebody's words or a trace (seals, disclosures) | who keeps the same bytes again under another row: Edge, or the host | **no** | **YES (D)** |
+| offer | wait `own_receipt_pending` | nothing: the receipt is a row | | | no |
+| serve | no, or waiting | as receive and as `custody_not_for_audience`; whether the bytes are here; and **the minors on record, at the clock**: a statement that ends | as above; the clock | no | **YES: B, C, D, and (E) by the clock** |
+| `file_holders` | no list yet (`NoManifest`) | as (A) | as (A) | **no** | **YES (A)** |
+| `owed_files` | a list, and no refusal: it has no such value | | | | |
+
+`tree_blob` and `lapsed` are answers of the Kernel that Persist never brings about: it hands in no such fact.
+
+**Persist does none of this by itself.** It has no thread and no timer that writes (READ: no `spawn` and no interval outside of tests, but for blocking calls). Each of these writes happens inside a call of Edge or of the host.
+
+**Why (B) is rare.** Of all erasures only one kind marks a row that is not held. A takedown marks the bytes and not a row. The cut of a withdrawn small file marks its row and then drops it, and a dropped row moves the count. A kept stub is written only with a drop. There remains a steward's purge: its notice lists records by id, and may
+list one that never came here. It is carried out by a call of the host.
+
+**What the asker has to do, so that nothing is missed:**
+
+- (A) when it keeps a stream's list or head: ask again for **every** digest of that stream;
+- (D) when it keeps bytes, also bytes it had already: ask again for that digest;
+- (B) after a call of the host that carries out a steward's purge: ask everything again;
+- (C) and (E) are the clock, and the value carries the instant.
+
+**Tests:** for each gate, a refusal and a wait whose row changes, and `rows_unchanged()` is false then; it is false for a go; it stays true while messages come to another room; and A to E each as a scene that shows it true though the answer is another by now, so that nobody reads more into the word than it says. The plant: a question that is not noted.
+
+**What this is on the tag:** the names and the form for every gate; `still_good` for the answers that rest on rows, on SQLite; `rows_unchanged` for each answer that is not a go, on SQLite and Postgres. No migration.
 
 ### 4.5 What the store must offer
 
