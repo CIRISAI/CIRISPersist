@@ -442,25 +442,69 @@ async fn what_is_not_built_yet_stops_it() {
     assert!(!folder_of(&path).exists(), "something was made");
 }
 
-/// Text in pages that were free before `secure_delete` was set, and a table of a group that stays.
+/// One bit of the copy goes wrong behind its last batch: the comparison says so, and the old store stays the one in use.
 #[tokio::test(flavor = "multi_thread")]
-async fn old_free_pages_are_written_over_and_what_stays_is_there() {
+async fn a_copy_that_is_not_the_same_changes_nothing() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
-    let c = Connection::open(&path).expect("open");
+    let before = of_old(&path).await;
+    let folder = folder_of(&path);
+    let spoil = || {
+        for e in std::fs::read_dir(&folder).expect("list") {
+            let file = e.expect("entry").path();
+            let mut bytes = std::fs::read(&file).expect("read");
+            if let Some(at) = bytes.windows(WORD.len()).position(|w| w == WORD) {
+                bytes[at] ^= 1;
+                std::fs::write(&file, bytes).expect("write");
+                return;
+            }
+        }
+        panic!("nothing to spoil");
+    };
+    let done = move_store(&path, &How::default(), &mut |at| {
+        if matches!(at, At::Statements(have, whole) if have == whole) {
+            spoil();
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(
+        matches!(done, Err(Refused::Differs("statement", _))),
+        "{done:?}"
+    );
+    assert!(!is_in(&folder, WORD), "the copy is left");
+    assert_eq!(of_old(&path).await, before);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+}
+
+/// Pages that were free before `secure_delete` was set, with the word in each.
+fn old_free_pages(path: &Path) {
+    let c = Connection::open(path).expect("open");
     c.execute_batch(
         "PRAGMA secure_delete = OFF; CREATE TABLE t (a); \
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
          INSERT INTO t SELECT 'SOMEBODYS-WORDS' || i || hex(zeroblob(1000)) FROM n; \
-         DROP TABLE t; \
-         INSERT INTO cirislens_revoked_service_tokens VALUES ('a token', 'x', 'y', 'z'); \
-         PRAGMA wal_checkpoint(TRUNCATE);",
+         DROP TABLE t; PRAGMA wal_checkpoint(TRUNCATE);",
     )
     .expect("fill");
     let free: i64 = c
         .query_row("PRAGMA freelist_count", [], |r| r.get(0))
         .expect("free");
     assert!(free > 1000);
+}
+
+/// Text in pages that were free before `secure_delete` was set, and a table of a group that stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_free_pages_are_written_over_and_what_stays_is_there() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store(home.path()).await;
+    old_free_pages(&path);
+    let c = Connection::open(&path).expect("open");
+    c.execute(
+        "INSERT INTO cirislens_revoked_service_tokens VALUES ('a token', 'x', 'y', 'z')",
+        [],
+    )
+    .expect("a token");
     drop(c);
     let how = How {
         uses: Uses {
@@ -494,17 +538,39 @@ fn child() {
     assert_eq!(moves(path).expect("moved"), moved(path));
 }
 
+/// Just before the file is made small: every page that was free is full of zeros. Later nobody can see it, for the pages have left the file, and
+/// what was in them stays on the disk. So the word must be gone from the file here already.
+fn no_page_is_free(path: &Path) -> bool {
+    let c = Connection::open(path).expect("open");
+    let number = |sql: &str| {
+        c.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .expect("a number")
+    };
+    let filled = number("SELECT count(*) FROM sqlite_master WHERE name = 'moved_zeros'") == 1
+        && number("PRAGMA freelist_count") == 0;
+    drop(c);
+    if filled {
+        let bytes = std::fs::read(path).expect("read");
+        assert!(
+            !bytes.windows(WORD.len()).any(|w| w == WORD),
+            "a free page has a text"
+        );
+    }
+    filled
+}
+
 /// The process ends itself at each step in turn. Then exactly one store is in use, it has every answer, and the next call ends the move.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kill_at_every_step() {
     let home = tempfile::tempdir().expect("tempdir");
     let first = old_store(home.path()).await;
+    old_free_pages(&first);
     let before = of_old(&first).await;
     let workers = 4;
     let all = (0..workers).map(|w| {
         let (first, before) = (first.clone(), before.clone());
         tokio::spawn(async move {
-            let (mut n, mut in_old, mut in_new) = (w + 1, 0, 0);
+            let (mut n, mut in_old, mut in_new, mut zeros) = (w + 1, 0, 0, 0);
             loop {
                 let home = tempfile::tempdir().expect("tempdir");
                 let path = home.path().join("old.db");
@@ -517,13 +583,14 @@ async fn a_kill_at_every_step() {
                     .expect("a child");
                 if ended.status.success() {
                     assert!(n > 20, "it had only {n} steps");
-                    return (n, in_old, in_new);
+                    return (n, in_old, in_new, zeros);
                 }
                 let said = String::from_utf8_lossy(&ended.stdout).into_owned();
                 assert!(!said.contains("FAILED"), "step {n}: {said}");
                 let l = look(&path, &Uses::default()).expect("look");
                 if l.stops.contains(&Stop::Moved) {
                     in_new += 1;
+                    zeros += usize::from(no_page_is_free(&path));
                 } else if n % 2 == 0 {
                     // the old store is used first
                     in_old += 1;
@@ -544,13 +611,17 @@ async fn a_kill_at_every_step() {
         })
     });
     let mut most = 0;
-    let (mut old, mut new) = (0, 0);
+    let (mut old, mut new, mut zeros) = (0, 0, 0);
     for w in all.collect::<Vec<_>>() {
-        let (n, in_old, in_new) = w.await.expect("a worker");
+        let (n, in_old, in_new, in_zeros) = w.await.expect("a worker");
+        zeros += in_zeros;
         most = most.max(n);
         old += in_old;
         new += in_new;
     }
-    println!("{old} kills before the change and {new} after it");
+    println!(
+        "{old} kills before the change and {new} after it, {zeros} with every free page filled"
+    );
+    assert!(zeros > 0, "the free pages were never filled");
     assert!(old >= 5 && new >= 20, "{old} {new}, {most}");
 }
