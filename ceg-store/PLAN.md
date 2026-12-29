@@ -2275,17 +2275,42 @@ SQLite too), 259 s.
   step 3's work (rooms kept ready) and, in part, the Kernel's. Edge tries next whether its debug builds
   leave the rule crate and Persist unoptimised.
 
-**349 of the 482 functions of the store's traits still answer "not yet"** (part S's list,
-`design/ceg-store/step2/NOT-YET.md`, made by a script; three more say it on one way through them). The
-rule so far was "written when a test reaches it"; Edge's run shows what that misses. The issue's words
-are "the functions `ask`, `present`, `edition2` and `engine` use", and that can be read from the code:
-a rough text search by the lead finds a direct call to **about 50 of the 349** from product files of
-those four (29 from `engine`, 21 from `edition2`, 3 from `ask`), among them the rules for blackholes,
-fountain content, the roster proposals and the dial hints. It misses what is reached through another
-module and counts calls on paths that nobody reaches. Part S makes it exact: no caller at all; reached
-only from what step 5 takes out; **reachable from a door of `Engine` or from the three modules: these
-are step 2's, to be written or refused by name with a reason, never left as "not yet".** Until that
-list is there, "1,069 of 1,095" says less than it seems.
+**What is not written yet, sorted (part S, 2026-12-29; `design/ceg-store/step2/NOT-YET-DOORS.md`).**
+349 of the 482 functions of the store's traits still answer "not yet"; that is 346 different names.
+The rule so far was "written when a test reaches it", and Edge's run showed what that misses. Part S
+sorted them by the compiler's own list of calls, not by a search for names, and checked the method
+against a run (it finds 77 of the 81 functions the tests reach; the other four are called by tests
+alone):
+
+| group | names | what happens |
+|---|---|---|
+| called by nothing but another backend's own functions | 282 | left; step 5 takes most of them out |
+| called, but from no door (`pub` function of `Engine`, `ask`, `present`, `edition2`) | 15 | left |
+| **reachable from a door** | **49** | written, or refused by name with a reason; never left as "not yet" |
+
+Of the 49, Edge's adapter names one, the dial hints' writer, which Edge met. "Reachable" is a way
+through the code; it does not say that a host takes it. A host can also call the traits themselves; the
+seven that Edge's adapter names there are all written.
+
+The 49, as decided by the lead:
+- **On the way of a node's own work, written first.** Nine on the way of `receive_and_persist` (who an
+  occurrence belongs to, the keys of a community and a family at admission, the lists of identity
+  occurrences): part "agent". Whether bytes may be served (two fold reads) and the two scope blobs:
+  part "blobs". The three for skipped accords on the feed from a peer: part "rows". A held row that is
+  dropped, which has a way from a door after all, and the trace purge on a takedown: part "erase".
+  **No test that takes an address goes down these ways today**; each part writes that test first, sees
+  it pass on SQLite and stop on the new store.
+- **Other doors, written after those:** the four dial hints (done), seven reads and writes about
+  attestations, key editions, withdrawals and hard cases, and the five rules for blackholes.
+- **Refused by name, not written (16):** four about traces, two about detection events, four about
+  aggregation tiers, five about fountain content, one about the storage budget. They get an error a
+  host can read ("this store keeps no ..."), not "not yet", and a host can ask beforehand. They are
+  what step 5 takes out. **For the owner: the new store does not keep these.** Part "blobs" says
+  whether a node needs fountain content by itself; if it does, that group is written instead.
+
+So **"1,069 of 1,095" said less than it seemed**: the tests with an address do not reach about 45
+functions that a node's own doors can reach. Step 2 is done when these are written or refused, each
+with a test through its door on both stores.
 
 **Today's build is unharmed** (part S): the whole suite on plain SQLite, without the feature, 3,016 of
 3,016 at e34a822c; the first such run since the tag. `ceg-store/step2` is at 3338e4e5: 08360190 had test
@@ -2363,9 +2388,10 @@ owner's to ask for.
   (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
 - Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
-  out (begun 00:09 UTC on 29 December, about 8 hours)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
+  out (begun 00:09 UTC on 29 December, about 8 hours)**; **the 49 functions reachable from a door that
+  still answer "not yet" (about 28 to write, 16 to refuse by name, the dial hints done)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
   above); a power cut and the
-  writer's lock on the new backend (never tried); the functions that still answer "not yet".
+  writer's lock on the new backend (never tried).
 - Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
 - The owner's word: what a node does after it lost records (today every read stops, and a node whose
   genesis is seeded does not open); whether one process for each store is enough.
