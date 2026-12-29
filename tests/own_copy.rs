@@ -765,3 +765,94 @@ async fn the_rule_is_safe_on_postgres() {
     on_pg(|dsn, scan| async move { second_devices_row(170, &dsn, scan).await }).await;
     on_pg(|dsn, scan| async move { before_the_keys_are_told(180, &dsn, scan).await }).await;
 }
+
+/// CIRISPersist#1389: the author withdraws a row, the withdrawal waits for the device's keys, and the node goes down. Told
+/// its keys at the next start it sweeps, and the row's words are cut.
+///
+/// On the CEG store the log of facts really loses most of its records in between. Then three reads stop the sweep at every
+/// start, and the withdrawn words stay. Once they answer from what is left, the sweep goes through.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
+    const MARK: &str = "WAITS-OVER-A-START";
+    // `more`: the record that says under which row the words came is lost too. SQLite loses nothing either time.
+    for more in [false, true] {
+        let (_home, dsn, scan) = disk("other.db");
+        let mut sc = scene(200, &dsn).await;
+        let (row, w) = put_row(&sc, MARK, 201).await;
+        let put = sc.n.engine.put_edition2_statement(&w, None).await;
+        put.expect("the withdrawal is held");
+        assert_eq!(sc.n.engine.own_copies_waiting().await.unwrap().len(), 1);
+        // the node goes down, and starts again
+        sc.n = person(204, "sqlite::memory:").await;
+        #[cfg(feature = "ceg-under-test")]
+        lose_facts(&_home.path().join("other.db.ceg"));
+        sc.n = person(204, &dsn).await;
+        let node = &sc.n.engine;
+        #[cfg(feature = "ceg-under-test")]
+        let left = after_a_loss(node, &scan, MARK, &row, more).await;
+        #[cfg(not(feature = "ceg-under-test"))]
+        let left = 0;
+        let swept = node.set_local_device_keys(BTreeSet::new()).await;
+        let swept = swept.expect("the sweep");
+        assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
+        let found = scan.count(MARK.as_bytes()).await.1;
+        assert_eq!(found, left, "in the node's files, {more}");
+        let opened = node.row_payload_opened(&row).await.expect("read");
+        let opened = format!("{:?}", opened.expect("the row itself stays"));
+        assert!(!opened.contains(MARK), "nobody reads the words: {opened}");
+    }
+}
+
+/// What the sweep does in a store that lost facts, until it goes through. In how many files the words are left then.
+#[cfg(feature = "ceg-under-test")]
+async fn after_a_loss(
+    node: &ciris_persist::Engine,
+    scan: &Scan,
+    mark: &str,
+    row: &RowId,
+    more: bool,
+) -> usize {
+    let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
+        panic!("the CEG store")
+    };
+    // the words are in a file whose name is their hash, and nothing names it any more
+    let files = b.news().bytes_without_record.expect("known");
+    let [(sha, _)] = files[..] else {
+        panic!("one file without a record: {files:?}")
+    };
+    let (below, came) = (b.for_tests(), [sha, row.0].concat());
+    let there = below.fact("BLOBS_RECEIVED", &came).await.expect("read");
+    assert!(there.is_some(), "this record was not lost");
+    if more {
+        let lost = below.delete_fact("BLOBS_RECEIVED", &came).await;
+        lost.expect("now it is");
+    }
+    let swept = node.set_local_device_keys(BTreeSet::new()).await;
+    assert!(swept.expect("the sweep").failed > 0);
+    for read in [
+        "purge_execution",
+        "purge_tombstone_notices",
+        "blob_received_under",
+    ] {
+        // each of the three is needed: until then a later sweep does no better
+        let swept = node.withdrawal_sweep().await.expect("sweep");
+        assert!(swept.failed > 0 && swept.settled == 0, "{read}: {swept:?}");
+        assert_eq!(scan.count(mark.as_bytes()).await.1, 1, "before {read}");
+        below.let_go_on(read);
+    }
+    // Without that record nobody knows that the words were this row's, so the sweep does not delete them. It says "settled"
+    // all the same. They are withheld, and the store's news names the file.
+    usize::from(more)
+}
+
+/// Most of the log of facts is spoilt, and the index is gone.
+#[cfg(feature = "ceg-under-test")]
+fn lose_facts(folder: &std::path::Path) {
+    let file = folder.join("own-00000001");
+    let mut bytes = std::fs::read(&file).expect("the facts");
+    let used = bytes.iter().rposition(|b| *b != 0).expect("some");
+    bytes[used / 50..used * 98 / 100].fill(0);
+    std::fs::write(&file, bytes).expect("write");
+    std::fs::remove_file(folder.join("index")).expect("the index");
+}

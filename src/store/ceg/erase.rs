@@ -424,7 +424,142 @@ fn keep(
     })
 }
 
+/// What is wrong with a purge that a host should look at ([`CegBackend::purges_to_look_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurgeTrouble {
+    /// Its header is held and says `said` tombstones; `held` are there. A row or bytes that a missing one names are taken in
+    /// again if a peer offers them, and nothing mends it by itself: the header means "done".
+    TombstonesMissing {
+        /// What the header says.
+        said: u64,
+        /// How many there are.
+        held: u64,
+    },
+    /// Its header is held and cannot be read. What it says is not known.
+    HeaderDamaged,
+    /// The notice is held as a statement and has no header here. Either it was never carried out here (it may not be in
+    /// force), or the header is lost.
+    NoHeader,
+}
+
+/// What can be done about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurgeRemedy {
+    /// `Engine::takedown_sweep` carries out what is in force, and passes over what is not.
+    RunTheTakedownSweep,
+    /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge or from another
+    /// node. The notice has the list's hash as its `content_sha256`, which proves it.
+    GetTheListAgain,
+    /// The withdrawal that ordered it is a statement and is held. It is asked for itself, so nothing need be done.
+    TheWithdrawalHolds,
+    /// The host asks for the members' removal of the report again (`members_action_tombstone`), and what it names is
+    /// withheld again. If the purge was closed already, text that came back stays in a file: its header says "done".
+    AskForTheRemovalAgain,
+    /// No door does it today.
+    NoDoorToday,
+}
+
+/// One purge that a host should look at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurgeToLookAt {
+    /// The notice's id: that of its row for a takedown and a steward's purge.
+    pub notice: [u8; 32],
+    /// What ordered it, as the header or the notice says. `None` if neither can be read.
+    pub legal_basis: Option<String>,
+    /// What is wrong.
+    pub trouble: PurgeTrouble,
+    /// What can be done.
+    pub remedy: PurgeRemedy,
+}
+
+/// The headers that do not fit their tombstones, and the notices that have a header. The tombstones are counted by their
+/// keys, so a damaged one counts as there.
+fn headers_in_trouble(store: &CegStore) -> Answer<(Vec<PurgeToLookAt>, HashSet<Id>)> {
+    use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
+    let (mut found, mut have) = (Vec::new(), HashSet::new());
+    for key in store.facts(PURGE_NOTICES, &[], usize::MAX)? {
+        // one key there is no notice's
+        let Ok(notice) = Id::try_from(&key[..]) else {
+            continue;
+        };
+        have.insert(notice);
+        let look = |legal_basis, trouble, remedy| PurgeToLookAt {
+            notice,
+            legal_basis,
+            trouble,
+            remedy,
+        };
+        let header = match store.fact(PURGE_NOTICES, &key) {
+            Err(StoreError::Damaged { .. }) => None,
+            other => other?.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok()),
+        };
+        let Some(header) = header else {
+            found.push(look(
+                None,
+                PurgeTrouble::HeaderDamaged,
+                PurgeRemedy::NoDoorToday,
+            ));
+            continue;
+        };
+        let said = header.record_count;
+        let held = after_id(store, TOMBSTONES, &notice, usize::MAX)?.len() as u64;
+        if held < said {
+            let remedy = if header.legal_basis == WITHDRAWAL_DESCENT_BASIS {
+                PurgeRemedy::TheWithdrawalHolds
+            } else if header.notice_jcs.is_empty() {
+                // only a members' removal has a header without a notice's text
+                PurgeRemedy::AskForTheRemovalAgain
+            } else {
+                PurgeRemedy::NoDoorToday
+            };
+            let trouble = PurgeTrouble::TombstonesMissing { said, held };
+            found.push(look(Some(header.legal_basis), trouble, remedy));
+        }
+    }
+    Ok((found, have))
+}
+
 impl CegBackend {
+    /// **The purges a host should look at after records were lost**: those whose header does not fit their tombstones, and
+    /// the held notices of a takedown or a steward's purge that have no header here. It reads every header, so ask it when
+    /// the store has news, not at each turn.
+    ///
+    /// It cannot tell of the members' removal of a report whose header is lost, nor of a person's word about their own
+    /// copy: no held statement says that there was one.
+    ///
+    /// # Errors
+    /// The store's.
+    pub async fn purges_to_look_at(&self) -> Result<Vec<PurgeToLookAt>, crate::federation::Error> {
+        use crate::federation::edition2::typed::TAKEDOWN_PREFIX;
+        use crate::federation::steward_purge::STEWARD_PURGE_BASIS;
+        // a takedown's and a steward's purge's alike
+        let notices = ciris_verify_core::namespace_match::family_id(TAKEDOWN_PREFIX);
+        let (mut found, have) = self.store("purges_to_look_at", headers_in_trouble).await?;
+        for row in self.edition2_rows_of_family(&notices).await? {
+            if have.contains(&row.0) {
+                continue;
+            }
+            // each voice of a row says the same
+            let voices = self.edition2_voices(&row).await?;
+            let legal_basis = voices.first().and_then(|bytes| {
+                let said = crate::ask::rows::decode_statement(bytes).ok()?;
+                let basis = said.payload.get_text("legal_basis")?.as_text()?;
+                Some(basis.to_owned())
+            });
+            let remedy = match legal_basis.as_deref() == Some(STEWARD_PURGE_BASIS) {
+                true => PurgeRemedy::GetTheListAgain,
+                false => PurgeRemedy::RunTheTakedownSweep,
+            };
+            found.push(PurgeToLookAt {
+                notice: row.0,
+                legal_basis,
+                trouble: PurgeTrouble::NoHeader,
+                remedy,
+            });
+        }
+        Ok(found)
+    }
+
     // Backend
 
     pub(crate) async fn delete_traces_for_agent_id_hash(

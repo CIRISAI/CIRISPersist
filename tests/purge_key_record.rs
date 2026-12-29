@@ -250,6 +250,8 @@ async fn a_purge_whose_records_are_lost_does_not_hold() {
     assert_eq!(end.rows_dropped, 1);
     assert!(refused(&node, &record).await);
 
+    lose_a_purge::trouble_is(&node, &notice, "none").await;
+
     // The tombstones alone are lost: the row comes back, and with the header still there nothing writes them again.
     lose_a_purge::lose_a_purge(&node, &notice, false).await;
     assert!(!refused(&node, &record).await, "a peer's copy is taken in");
@@ -268,13 +270,19 @@ async fn a_purge_whose_records_are_lost_does_not_hold() {
     assert_eq!(dir.edition2_voices(&row).await.unwrap().len(), 1);
     assert!(!refused(&node, &record).await);
 
+    let missing = "TombstonesMissing { said: 1, held: 0 }, NoDoorToday, steward_purge";
+    lose_a_purge::trouble_is(&node, &notice, missing).await;
+
     // With the header gone too, the same call with the same list does all of it once more.
     assert!(dir.purge_execution(&notice).await.unwrap().is_some());
     lose_a_purge_header(&node, &notice, &selection).await;
     let sweep = node.takedown_sweep().await.expect("sweep");
     assert!(sweep.executed.is_empty(), "no sweep has the list");
     assert!(!refused(&node, &record).await);
+    let no_header = "NoHeader, GetTheListAgain, steward_purge";
+    lose_a_purge::trouble_is(&node, &notice, no_header).await;
     assert!(execute().await.expect("executed again").tombstoned);
+    lose_a_purge::trouble_is(&node, &notice, "none").await;
     assert!(refused(&node, &record).await);
     let early = node.purge_finalize(&notice).await;
     assert!(
