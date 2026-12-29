@@ -511,3 +511,46 @@ fn every_cut_opens_on_a_full_disk() {
     println!("{disks} disks");
     assert!(refused.is_empty() && disks > 5000, "{refused:#?}");
 }
+
+/// The header of a new segment is half on the disk, and there is not a free byte. The first open takes what it needs from the reserve and
+/// finishes the segment: then the cause is gone, and the next 99 take nothing. An open that can finish without it never touches it.
+#[test]
+fn an_open_takes_from_it_once() {
+    let mut taken = 0;
+    for length in (0..=1024).step_by(64) {
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        let mut whole = files.disk();
+        while !whole.0.contains_key("own-00000002") {
+            whole = files.disk();
+            let i = m.facts.len() as u32;
+            m.add(
+                &log.change(&[Change { space: 1, key: &name(i, 3), value: Some(&[7; 500]) }], &|s, k| m.fact(s, k))
+                    .unwrap(),
+            );
+            if files.disk().0.contains_key("own-00000002") {
+                // the commit that began the segment has not arrived, and its header only in part
+                let mut header = files.disk().0["own-00000002"].to_vec();
+                header.truncate(length);
+                whole.0.insert("own-00000002".into(), header.into());
+            }
+        }
+        let files = SimFiles::from_disk(whole, false);
+        files.set_free(Some(0));
+        let mut left = vec![];
+        for n in 0..100 {
+            let from = files.operations();
+            let (store, damage) = open(&files, SETTINGS, Model::default()).unwrap();
+            assert_eq!(damage, []);
+            assert_eq!(store.1.facts.len(), m.facts.len() - 1, "{length}");
+            left.push(store.0.reserve());
+            assert_eq!(files.disk().0["reserve"].len() as u64, store.0.reserve());
+            let touched = files.touched(from..files.operations()).iter().any(|t| t.1 == "reserve");
+            assert!(!touched || n == 0 && length < 1024, "{length} bytes of the header, open {n}");
+        }
+        assert!(WHOLE - left[0] <= 1024 && left.iter().all(|n| *n == left[0]), "{length}: {left:?}");
+        taken += usize::from(left[0] < WHOLE);
+    }
+    println!("{taken} of 17 opens took from the reserve");
+    assert!(taken > 10);
+}
