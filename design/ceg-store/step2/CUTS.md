@@ -349,6 +349,20 @@ some way. The cases above are 24, 13 and 12, but these are cases and not functio
 - **`row_payload_opened` and `mls_commit_head` on a node that lost its content key**: they write nothing and say `ContentKeyMissing`; the news has the key in `keys_missing`. (Until the owner's decision of 2026-12-29 the first
   look at old words made a new key.) Where a device never had a key, the first need makes one, in one write; a cut leaves none, and nothing was sealed under the one that was drawn.
 
+**Who asks for the words again** (told by the Edge lead, read at its `store-doors` and at v47.10.1; not read by me). Edge's late reader (`src/mesh/late_reader.rs:383` and `:429`) asks `disclosures_wanted_since` when the store changes, when a peer is admitted, on
+a new session and every 60 seconds, and fetches by itself: first the whole row, then the words alone. So a row of a room has its words again within about a minute, while some peer has them. Nothing asks for a private row.
+
+**A proposal for private rows, for the owner, not built** (it is in `src/ask`). `wanted` in `src/ask/disclosures.rs`, which `disclosures_wanted_since` asks for each row, leaves out every row whose scope is `self` or `family` before it looks whether words are missing. It is on
+purpose: the function's own comment names it as a condition, for such words never leave a node in the open, only sealed, for a device that holds a grant. What the source does not say is who then asks for those that a node lacks; that looks like an omission. It would take: (1) in
+`wanted`, for such a row, look whether the digest has a seal here (`disclosure_seal_of`) and the sealed bytes are held, and list the row if not, under the same conditions as today (no tombstone, no withdrawal that cuts, the Kernel places the row for this key);
+(2) the asking side has to take the answer `Fetched::Sealed` to `put_sealed_disclosures`, for the whole row that a peer sends again comes bare at these scopes. The doors for (2) are there and were cut (`sealed_words_come_from_a_peer`); whether Edge's late reader does it
+is to be asked. (3) A device that no peer has granted the words stays in the list; the late reader's growing pauses bear that. Nothing would be served that is not served today: who may have the words is decided by the side that gives them. How a private row can lose waiting words at all: `statement_for_peer` sends such a row without its words, always, so
+over a peer's feed there is nothing that waits; it is so only where a host puts the row with its words itself. **The wider question is the same one**: the other devices of a person get the row bare, and the words only if somebody asks `fetch_disclosures` for that row, and
+this list never says to.
+
+**Who tells a node its device's keys** (counted by search by the part "step 5a", told by the lead; not run). CIRISServer on its branch `next/0.7.10` calls `set_local_device_keys` in `src/rooms.rs:2097`, by its comment at every start. Server `main` (0.5.255) and the Agent's `main` call it
+nowhere, and Edge only in tests. So on a node of that Server an author's own withdrawal is carried out after each start; a node that is never told its keys is the state of a host that does not do this, and of the time before the call.
+
 ### The host's two doors for a lost key
 
 `the_host_decides_about_a_lost_key` in `tests/ceg_read_cuts.rs`, with only the master lost and with the pair lost too.
