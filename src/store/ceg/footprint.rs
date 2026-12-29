@@ -1,4 +1,4 @@
-//! What a store takes on disk ([`crate::Engine::store_space`]): the lengths of its files, and no file is read for it.
+//! What a store takes on disk ([`crate::Engine::store_space`], [`crate::Engine::storage_summary`]): the lengths of its files, and no file is read for it.
 //!
 //! In the store's own folder are few files: the segments of the two logs, the index, the lock and small notes. Each
 //! call asks for their lengths. **The pieces of bytes are one file each and can be many.** They are counted once, at the
@@ -6,11 +6,13 @@
 //!
 //! No lock of the store or of the backend is taken, so no writer waits for this.
 //! `design/ceg-store/step2/BLOBS.md`, section 7a, says what each number means and what it costs.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::{CegBackend, Failed};
-use crate::maintenance::{Error, StoreFootprint};
+use super::{BackendError, CegBackend, Failed};
+use crate::maintenance::StoreFootprint;
+use crate::retention::{RetentionError, StorageSummary, TableUsage};
 
 /// Where the store keeps the pieces (`ceg-store/src/log/pieces.rs`): `bytes/`, a folder by the first byte of the hash,
 /// and the hash in hex.
@@ -136,22 +138,55 @@ impl CegBackend {
     ///   its segment is tidied, and the store cannot say how much that is without reading the segments.
     ///
     /// A store "in memory" is a folder among the system's temporary files, and says what that takes. SQLite says 0 there.
-    pub(super) async fn footprint(&self) -> Result<StoreFootprint, Error> {
+    pub(super) async fn footprint<E: BackendError + Send + 'static>(
+        &self,
+        function: &'static str,
+    ) -> Result<StoreFootprint, E> {
         let Some(pieces) = self.open.pieces.clone() else {
             return Ok(StoreFootprint::default()); // a simulated disk, in a test
         };
-        self.store("store_space", move |_| {
+        self.store(function, move |_| {
             let own = lengths(&pieces.folder).map_err(ceg_store::Error::from)?;
             let bytes = pieces.all().map_err(ceg_store::Error::from)?;
-            Ok::<_, Failed<Error>>(StoreFootprint::of(own + bytes, 0, 0, 0))
+            Ok::<_, Failed<E>>(StoreFootprint::of(own + bytes, 0, 0, 0))
         })
         .await
+    }
+
+    /// What `Engine::storage_summary` and `Engine::storage_summary_with_table_bytes` say here, both the same.
+    ///
+    /// - `total_disk_bytes`: what the content takes: the lengths of the store's files, as `footprint.total_bytes`. There is
+    ///   no second log that holds a page once for each commit.
+    /// - **This store has no tables.** So `tables` is empty, and each table that the summary has a field for reads as one that
+    ///   is not there: no rows, no bytes, no times. That says nothing of what is held: keys are here, for one, and
+    ///   `federation_keys` says 0.
+    /// - `bytes_measurable`: false, and `dark_bytes` then is the whole, as from SQLite's cheap summary.
+    pub(super) async fn summary(
+        &self,
+        function: &'static str,
+    ) -> Result<StorageSummary, RetentionError> {
+        let footprint = self.footprint::<RetentionError>(function).await?;
+        let none = TableUsage::default;
+        Ok(StorageSummary {
+            trace_events: none(),
+            trace_llm_calls: none(),
+            detection_events: none(),
+            audit_log: none(),
+            edge_outbound_queue: none(),
+            federation_keys: none(),
+            tables: BTreeMap::new(),
+            dark_bytes: footprint.total_bytes,
+            bytes_measurable: false,
+            footprint,
+            total_disk_bytes: footprint.total_bytes,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::maintenance::Error;
     use crate::store::ceg::{files::HostFiles, spaces};
     use ceg_store::files::{Durability, File as _, Files as _};
 
@@ -266,10 +301,10 @@ mod tests {
                 Ok::<_, Failed<Error>>(())
             })
         };
-        let empty = ceg.footprint().await.unwrap().total_bytes;
+        let empty = ceg.footprint::<Error>("test").await.unwrap().total_bytes;
         put(1).await.unwrap();
         put(2).await.unwrap();
-        let full = ceg.footprint().await.unwrap();
+        let full = ceg.footprint::<Error>("test").await.unwrap();
         assert!(full.total_bytes >= empty + (24 << 20), "{full:?}");
         let tidied = ceg.store("test", |store| {
             store.flush()?;
@@ -283,7 +318,7 @@ mod tests {
             Ok::<_, Failed<Error>>(())
         });
         tidied.await.unwrap();
-        let after = ceg.footprint().await.unwrap();
+        let after = ceg.footprint::<Error>("test").await.unwrap();
         assert!(
             after.total_bytes < full.total_bytes - (6 << 20),
             "{after:?}"
