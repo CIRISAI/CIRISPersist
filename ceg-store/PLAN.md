@@ -2057,7 +2057,10 @@ they might be the Kernel's, only one is:
 
 ### Step 2: 1,069 of 1,095, and nothing left that step 2 can reach with these tests (2026-12-28, 23:00 UTC)
 
-**`ceg-store/step2` has part S's 76eb4fbb** (merged at 3c444261). **By S's run 1,069 of the 1,095 tests
+**`ceg-store/step2` has part S's 76eb4fbb** (merged at 3c444261) **and its e34a822c** (merged at
+08360190: a second whole run at 214dde61 with the last commits of "keys and fold", "blobs" and "erase",
+the same 1,069 and the same 26 by name; it builds with the feature and without it; S runs the whole
+suite without the feature now, to show that today's build is unharmed). **By S's run 1,069 of the 1,095 tests
 that take an address pass on the new store, every test that takes none passes (3,098 ran, without
 `key_walk_needed`), and no test stops at a missing function any more.** Nothing in `src/ask` changes
 with it. The 26 others, each by name in `STEP2.md`:
@@ -2108,10 +2111,22 @@ unoptimised, in memory: listing 5,000 routes takes 62 ms where SQLite takes 11 m
 Merged from part D (a6149c77, 771d0849) and checked by the lead on Linux: **363 tests passed, 0
 failed, 20 ignored**; the library with `mistakes` 26 passed; the planted mistakes found; clippy in four
 feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.**
-- `readers_do_not_keep_a_writer_out` failed once on Windows with 0 rounds of reads. The likely reading:
-  the writer was done before the readers' threads got going (its longest tidying took 94.8 ms in that
-  run and 737.9 ms in the run with 616 rounds). The test now starts the changes when each reader has
-  finished a round and asserts times only.
+- `readers_do_not_keep_a_writer_out` failed on Windows in 2 of the last 5 runs (78c16078 and 5b612680),
+  each time with 0 rounds of reads. **It is the test's fault, not the store's** (part D, by the test's
+  own code and by a run of both cases): a reader counts a round when its reads are done, so four readers
+  that the lock kept out would still print 4 when the writer stops. A 0 is only possible if no reader
+  had begun when the 60 changes were over. Readers held back in the lock gave "4 rounds" here; reader
+  threads that begin 400 ms late gave "0 rounds". Why four threads begin that late on the Windows runner
+  is not known. The test in c1e4f9e5 starts the changes when each reader has finished a round. A new
+  test prints for each reader when it ran and when its first reads came back, so the next Windows run
+  shows it directly.
+- **Whether a writer that never stops keeps readers out on Windows is still not measured**; the new test
+  below gives the number in the fork's run of c1e4f9e5. By the code: the first waiting reader holds the
+  gate's turn, so the writer's next change comes after it, on every system; a reader that still waits
+  for the turn itself has no order. **Handing over to every waiting reader was tried and is not built:**
+  it costs 10 % of the puts a second with one reader, 36 % with four, and 68 % with four readers on a
+  loaded machine (20,000 rows, real folder, release build). If Windows shows long waits, the form to try
+  is a hand-over only to a reader that has waited longer than about 50 ms.
 - New, `a_writer_that_never_stops_does_not_keep_readers_out`: one writer without a pause, four readers;
   in one second about 4,000 changes and 50,000 to 74,000 reads for each reader. It fails when readers
   really are kept out; it stays green with the standard library's lock in place of our gate, and its
@@ -2125,6 +2140,19 @@ feature sets; the macOS target; fmt; docs. **Box 6: 945,496 bytes, 103,080 left.
   facts were lost. Taking it back belongs to the decision about "this is repaired", which is not made.
 - The tool `ceg-store check` ends with 0 for a store that is sound today and has said that facts were
   lost; the warning stands in its text. Decided by the lead.
+
+**Part E, not merged yet** (82d0d116 on 5b612680; its next commit takes c1e4f9e5): no fault found in the
+store; 362 passed there. New: a cut after every operation of an open that finds facts lost, 89 hurts,
+13,302 cuts, none silent; with the telling taken out of the open it fails. Its list of 43 breakages is
+a file now (`tests/proof_breakages.py`). The limit that stays for "gone without a word": damaged last
+commits of the last segment that the index has not seen. The full proof run starts on c1e4f9e5's code
+when its short rounds are through.
+
+**The fork, 5b612680:** the Intel Mac green (354 passed); Windows 350 passed and 1 failed, the test
+above. The unit tests with the mistakes, a new step: 26 of 26 on the Mac, 23 of 23 on Windows (three are
+for Unix only). `tests/log_folder.rs` passes in a real folder on both: a log begun anew leaves nothing of
+the old one, and with a removed file still open elsewhere the open named the right files without a
+record and did not say "not known".
 
 **The fork, 731774b2:** green on Windows (337 passed) and on the Intel Mac (340 passed; the planted
 mistakes 13 of 13; clippy clean). The arm64 Mac got no runner again; its last result is f127b14d. On the
@@ -2150,6 +2178,96 @@ the store's locks.
   would do harm: the manifest deleted and every chunk left on the disk (read, not run). We found no
   text for the rule in the Kernel's wire map or in Persist's code; the Constitution was not searched.
 
+### A tidying drops a run of zeros without a word (found by part E; 2026-12-28, 23:40 UTC)
+
+**The full proof run is not started.** Part E's case for a segment that is gone found a fault in the
+log's tidying. Confirmed by the lead: E's three new tests, run on the code of c1e4f9e5, each fail.
+- A run of zeros that begins and ends at record borders, mostly a whole segment whose blocks were lost,
+  is dropped by a tidying. While the index is kept its content reads "damaged". Once the index is made
+  again nothing says it ever was there.
+- Facts: `tidy_facts(false)`, which promises to stop at damage, answers "done" and writes no
+  `facts-indexed`; with the index made again the fact reads "none", `facts_lost` is false and the damage
+  list is empty. Statements: three of 20 are gone after `tidy`, and nothing is said.
+- Where: `src/log/tidy.rs`, in `part` and in `live`, the arm for zeros. It is older than c1e4f9e5.
+- Why the arm is there: the walk tells a record without a sound head as damage and writes zeros over it,
+  so that no erasure misses it; a later tidying may drop what was told. Zeros from lost blocks look the
+  same, and nobody was told of them, since an open with a kept index does not read old segments.
+- How likely: it needs zeros from a record border to a record border. **One single record that became
+  zeros is enough** (part E corrected its first "mostly a whole segment"). One zeroed sector of 512
+  bytes amid small records was told as damage at all 6 places part E tried.
+- **Only a tidying loses zeros without a word** (part E, zeros over whole records in each segment but
+  the last of both logs, 255 disks for each history). An open with the index kept says nothing, for it
+  does not read there, and each thing reads "damaged". The index made again tells always. An erasure's
+  search works and leaves no text. Tidied and then the index made again: never told, and something was
+  missing on 133 of 165 disks for statements and on 36 of 90 for facts.
+- Statements are told only by the first open that makes the index again; a later one says nothing. For
+  facts `facts_lost` tells always. Whether once is enough for statements is part B's and part D's to say.
+- What holds (part E, 97 cuts, each opened with and without the index): segments that are gone or have
+  no header are given up as designed, with `facts-indexed`, `given_up` counted exactly, and `facts_lost`
+  once the index is made again.
+
+The repair is part B's, the store's side part D's. The lead's conditions: no tidying drops bytes that
+cannot be read without either stopping with "damaged" or telling the caller before the drop, and for
+facts the durable mark comes first; which zeros are not damage is said exactly; one rule in every reader
+of a segment; a wipe that the walk made on purpose neither blocks tidying for ever nor is told twice as
+new; how a host hears which statements are lost. Four tests are in the tree, ignored with the
+reason, until the repair (run by the lead: each fails); then part E takes the ignores off and starts the full run.
+
+**Decided (2026-12-29, 00:10 UTC), on the proposal of parts B and D, tried by D in a throwaway copy
+where part E's four tests pass:**
+- **Facts, the simple form:** zeros stop `tidy_facts(false)` with "damaged", as any damage does; with
+  leave, `facts-indexed` is written first and the run is then given up, as for a segment that is gone.
+- **Statements, a hole stays a hole:** the tidied file gets 8 zero bytes where the unreadable run was.
+  Nothing is dropped, tidying is not blocked for ever, and every open that makes the index again tells
+  of it. Nothing durable is written for statements: a missing one can be asked for again from others.
+- "Damaged" from `tidy_facts(false)` means stop and tell an operator; no code goes on to "with leave" by
+  itself.
+- **The price of the simple form, to be a tested known case:** a fact with a damaged head is written
+  anew and the log wipes the old record on purpose; from then on a tidying stops there though every key
+  is right, and after leave was given and the index made again the store says "facts are lost" with all
+  keys there. The exact form (zeros are a loss only where the index still names a fact in that place)
+  needs one new question to the index and is not built now.
+- **Nobody tidies a node today** (part D searched step 2's backend and its parts' branches: no call).
+  So the simple form can do no harm yet, and so a node on the new store gives no space back after
+  erasures: the bytes are zeroed, the files do not shrink. **Rule: no code of a node calls a tidying of
+  facts until the exact form is there and the state "records lost" can be ended.** Who tidies a node,
+  and when, is not designed; it belongs to the small disk of step 4 at the latest.
+
+### Edge's suite on the new store, a first time (the Edge session; 2026-12-28, 23:42 UTC)
+
+Run once by the Edge session, on `ceg-store/step2` at 4ff2008d with `ceg-under-test`, debug build, its
+branch `store-doors` in a trial checkout: **228 passed, 6 failed, 11 ignored** (the 11 are ignored on
+SQLite too), 259 s.
+- **5 of the 6 stop at one function that is not written: `put_dial_hints`**, behind
+  `Engine::record_dial_hints`. No test of Persist with an address reaches it, so the count of 1,069 did
+  not show it. With it `dial_hints_for`, `list_dial_hints` and `remove_dial_hints` answer "not yet".
+- The sixth is Edge's to change: it reads the size of the SQLite file, which is not where the new store
+  is. Edge asks for a door that says what a store takes on disk. `Engine::store_space` is that door and
+  answers "not yet" on the new store.
+- No test was refused for a second open of one store. None of the graph, traces or audit functions is
+  reached by this suite.
+- **The same commit on SQLite, same checkout and machine: 234 passed, 0 failed, 11 ignored.** So
+  `v63.8.0` itself changes nothing that this suite sees, and the six are the new store's.
+- **A gate reading costs the same on both stores** (Edge's timed test of a file in parts, two runs on
+  each, debug builds): `may_receive_blob` about 1.4 to 1.5 s for each call on SQLite and on the new
+  store, `owed_blobs` 1.2 s, `may_offer_blob` 1.4 to 1.6 s, `may_serve_blob` 0.45 s; all store time 1,358
+  and 1,450 s on SQLite, 1,451 and 1,438 s on the new store. **So where the time of a reading goes is
+  above the backend: the new store by itself will not make Edge's eight slow file tests pass.** That is
+  step 3's work (rooms kept ready) and, in part, the Kernel's. Edge tries next whether its debug builds
+  leave the rule crate and Persist unoptimised.
+
+**358 functions of the new backend still answer "not yet".** The rule so far was "written when a test
+reaches it"; Edge's run shows what that misses. Part S sorts the 358: no caller at all; called only by
+what step 5 takes out; behind a door of `Engine` that a host can call. The last group is step 2's.
+
+For the tags, from Edge's build on `v63.8.0`:
+- Edge pins CIRISVerify v27.0.0 and Persist v27.4.0; with both there are two copies of two crates. Edge
+  moves its pin with tag A.
+- **A host that builds Persist with `ceg` in a debug or test build gets the index's library with its
+  debug checks, and slow**, unless it repeats the two `[profile.dev.package...]` entries in its own
+  `Cargo.toml`: such entries count only in the top crate. To be said at the feature in `Cargo.toml` and
+  in the notes of tag B.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
@@ -2161,14 +2279,27 @@ for, and both start the organisation's CI.
 | **B. The new store behind a feature** | the crate `ceg-store/`, `src/store/ceg/`, the features `ceg` and `ceg-under-test`, the third arms in tests, the patch to the CI | step 1's six boxes and step 2's four conditions | nothing changes unless the feature is on; with it a node can run on the new store |
 | **C. Persist without SQL** | steps 3 to 5: rooms kept ready, the mover, SQLite taken out | each step's own conditions, not yet written | the refactor as the issue names it |
 
+**What stands between today and A (2026-12-29, 00:05 UTC):** one change and one run. The receiver keeps
+what `begin_blob` found, so that `finish` does not read the chunk list again: Edge's paired runs have the
+doors level with the tag's adopt on two fast machines (0.97 and 1.04 of its time) and behind on a slow
+one (about 1.19; 38 receivers in time against 51). The part "erase" makes it on a new branch
+`ceg-store/doors-a`, which is `v63.8.0` and the doors only, on SQLite, with the rule written first for
+what `finish` must still look at again (a takedown or another receiver between begin and finish). Then
+the whole suite once on that branch, which nobody has run with the doors on the tag, and Edge's paired
+run again. Edge moves its CIRISVerify pin to v27.4.0 with tag A. The pull request and the tag are the
+owner's to ask for.
+
 **What stands between today and B, counted (2026-12-28, 23:00 UTC):**
-- Step 1: the store's code is merged and checked on Linux (363 tests). Left: part E's full proof run,
-  about 9 hours, on the commit that is named as final; the fork's run of that commit on three systems
+- Step 1: the store's code is merged and checked on Linux. Left: **the repair of the tidying that drops
+  a run of zeros without a word** (above); then part E's full proof run, about 9 hours, on the commit
+  that is named as final; whether a writer keeps readers out on Windows; the fork's run of that commit on three systems
   (Windows and the Intel Mac are green at 731774b2; the arm64 Mac has had no runner since f127b14d).
 - Step 2: 1,069 of the 1,095 tests that take an address pass, and the 26 others are SQLite's own, in
   `src/ask`, or tables of step 5. Left: **1,000,000 steps SQLite beside the new store with nothing left
-  out (not begun)**; **Edge's `StorePort` suite with `ceg-under-test` (not begun)**; a power cut and the
+  out (not begun)**; Edge's `StorePort` suite passes but for the dial hints and one test of Edge's own (228 of 234;
+  above); a power cut and the
   writer's lock on the new backend (never tried); the functions that still answer "not yet".
+- Not designed: who tidies a node's store and when (nobody does today, so no space comes back).
 - The owner's word: what a node does after it lost records (today every read stops, and a node whose
   genesis is seeded does not open); whether one process for each store is enough.
 - Before B goes to `main`: `design/ceg-store/step2/ci-before-main.patch`, so that the organisation's CI

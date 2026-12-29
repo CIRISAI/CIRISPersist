@@ -859,3 +859,197 @@ fn a_tidying_of_statements_does_not_pass_over_zeros_without_a_word() {
     assert_eq!(damaged(&s), before);
     assert!(!opening.damage.is_empty(), "gone without a word");
 }
+
+/// Where the records of a segment begin, and where the last one ends.
+fn borders(file: &[u8]) -> Vec<usize> {
+    let mut at = vec![1024];
+    while let Some(&[0xCE, _, _, _, a, b, c, d]) = file.get(at[at.len() - 1]..at[at.len() - 1] + 8) {
+        at.push(at[at.len() - 1] + u32::from_le_bytes([a, b, c, d]) as usize);
+    }
+    assert_eq!(at.last(), Some(&file.len()), "the test reads a segment wrongly");
+    at
+}
+
+/// What happens after whole records became zeros, before somebody asks whether they ever were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Then {
+    /// It is opened with its index.
+    Kept,
+    /// The index is made again.
+    Gone,
+    /// With the index, every second row is erased; then the index is made again.
+    Erasing,
+    /// With the index, all segments are tidied, without leave to give anything up; then the index is made again.
+    Tidying,
+    /// The index is made again, all is tidied, with leave, and the index is made again once more.
+    GoneTidying,
+}
+
+#[derive(Default)]
+struct Zeros {
+    disks: u64,
+    /// Something that was there is not there.
+    missing: u64,
+    /// And the last open says nothing, but something before it did.
+    told_before: u64,
+    /// And nothing said so, ever.
+    silent: u64,
+    first: String,
+}
+
+/// Every run of whole records that begins at the header, or goes to the end, or is one record, in every segment but the
+/// last of each log.
+fn zeros_over_records(then: &[Then]) -> BTreeMap<(String, &'static str, Then), Zeros> {
+    let (_, store) = stores().into_iter().next().unwrap();
+    let mut counts = BTreeMap::<_, Zeros>::new();
+    let tidy_all = |s: &Sim, leave: bool| {
+        let mut told = false;
+        for n in 1..s.segments() {
+            match s.tidy(n) {
+                Err(Error::Damaged { .. }) => told = true,
+                other => _ = other.unwrap(),
+            }
+        }
+        for _ in 0..12 {
+            match s.tidy_facts(leave) {
+                Err(Error::Damaged { .. }) => told = true,
+                other => _ = other.unwrap(),
+            }
+        }
+        told
+    };
+    for log in ["log-", "own-"] {
+        let mut names: Vec<_> = store.disk.0.keys().filter(|n| n.starts_with(log) && !n.ends_with("first")).collect();
+        let last = names.pop().unwrap();
+        names.retain(|n| n.trim_end_matches("-b") != last.trim_end_matches("-b"));
+        assert!(names.len() > 3, "{names:?}");
+        for name in names {
+            let at = borders(&store.disk.0[name]);
+            let end = at.len() - 1;
+            let mut runs: Vec<_> = (0..end).map(|n| ("to the end", n, end)).collect();
+            runs.extend((1..end).map(|n| ("from the header", 0, n)));
+            runs.extend((1..end.max(1) - 1).map(|n| ("one record", n, n + 1)));
+            for ((run, from, to), then) in runs.into_iter().flat_map(|r| then.iter().map(move |t| (r, *t))) {
+                let mut disk = store.disk.clone();
+                Arc::make_mut(disk.0.get_mut(name).unwrap())[at[from]..at[to]].fill(0);
+                let c = counts.entry((log.to_owned(), run, then)).or_default();
+                c.disks += 1;
+                let mut told = false;
+                let tells = |o: &ceg_store::store::Opening| !o.damage.is_empty() || o.facts_lost;
+                if matches!(then, Then::Gone | Then::GoneTidying) {
+                    disk = without_index(disk).disk();
+                }
+                let (mut s, mut opening, mut files) = open_any(&disk, false).unwrap();
+                if !matches!(then, Then::Kept | Then::Gone) {
+                    told |= tells(&opening);
+                    match then {
+                        Then::Erasing => {
+                            let rows: std::collections::BTreeSet<Id> =
+                                store.truth.voices.values().map(|v| v.0).collect();
+                            rows.iter().step_by(2).for_each(|row| _ = s.erase(row).unwrap());
+                        }
+                        _ => told |= tidy_all(&s, then == Then::GoneTidying),
+                    }
+                    s.flush().unwrap();
+                    drop(s);
+                    (s, opening, files) = open_any(&without_index(files.disk()).disk(), false).unwrap();
+                }
+                let place = format!("{run}: records {from} to {to} of {end} in {name}, {then:?}");
+                unrecorded_is_right(&s, &files.disk(), &opening).unwrap_or_else(|e| panic!("{place}: {e}"));
+                for ((space, key), value) in &store.truth.facts {
+                    let is = s.fact(*space, key);
+                    assert!(!matches!(&is, Ok(Some(v)) if v != value), "{place}: another value: {is:?}");
+                    fine("a fact", is).unwrap();
+                }
+                let voices = &store.truth.voices;
+                let missing = says_none(&s, &store.truth) || voices.keys().any(|v| s.statement(v).unwrap().is_none());
+                if missing {
+                    c.missing += 1;
+                    match (tells(&opening), told) {
+                        (true, _) => {}
+                        (false, true) => c.told_before += 1,
+                        (false, false) => {
+                            c.silent += 1;
+                            c.first = if c.first.is_empty() { place } else { std::mem::take(&mut c.first) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("log | zeros | then | disks | something missing | told only before | never told | first");
+    for ((log, run, then), c) in &counts {
+        let first = &c.first;
+        println!("{log} | {run} | {then:?} | {} | {} | {} | {} | {first}", c.disks, c.missing, c.told_before, c.silent);
+    }
+    counts
+}
+
+#[test]
+fn records_that_became_zeros_are_told_of() {
+    let counts = zeros_over_records(&[Then::Kept, Then::Gone, Then::Erasing]);
+    assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
+    // the index that is kept knows them all
+    assert!(counts.iter().all(|c| c.0 .2 != Then::Kept || c.1.missing == 0));
+    assert!(counts.values().all(|c| c.silent == 0));
+}
+
+#[test]
+#[ignore = "fails on c1e4f9e5: see `a_tidying_does_not_pass_over_a_segment_of_zeros`"]
+fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
+    let counts = zeros_over_records(&[Then::Tidying, Then::GoneTidying]);
+    assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
+    assert!(counts.values().all(|c| c.silent == 0));
+}
+
+/// The search of an erasure in a segment that was tidied, where the index has the place from before: the word of the
+/// tidying became zeros, and so did one record of the segment's new file. The open tells of it, every erasure
+/// works, no text is left, and what was erased is still told of when the index is made again.
+#[test]
+fn an_erasure_that_searches_meets_zeros() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let mut rng = Rng(3);
+    let mut truth = Truth::default();
+    let mut put = |s: &Sim, n: u64| {
+        let bytes = statement(&[], &[], 0, 0, &text(&mut rng, 1200));
+        s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
+        truth.voices.insert(id(n), (id(100 + n), Some(bytes)));
+    };
+    (1..=12).for_each(|n| put(&s, n));
+    // so that the tidying has something to gain, and places move
+    s.erase(&id(104)).unwrap();
+    s.flush().unwrap();
+    let index = files.disk().0["index"].clone();
+    let last = |d: &Disk| d.0.keys().rfind(|n| n.starts_with("log-")).unwrap().clone();
+    let (log, before) = (last(&files.disk()), files.disk());
+    assert!(s.tidy(2).unwrap());
+    let tidied = files.disk();
+    assert!(tidied.0.contains_key("log-00000002-b") && log == last(&tidied), "{:?}", tidied.0.keys());
+    (13..=16).for_each(|n| put(&s, n));
+    s.flush().unwrap();
+    drop(s);
+    let whole = files.disk();
+    let moved = borders(&whole.0["log-00000002-b"]);
+    let (mut searched, mut told) = (0, 0);
+    for one in 0..moved.len() - 1 {
+        let mut disk = whole.clone();
+        disk.0.insert("index".to_owned(), index.clone());
+        // the word of the tidying
+        Arc::make_mut(disk.0.get_mut(&log).unwrap())[before.0[&log].len()..tidied.0[&log].len()].fill(0);
+        Arc::make_mut(disk.0.get_mut("log-00000002-b").unwrap())[moved[one]..moved[one + 1]].fill(0);
+        let (s, opening, files) = open_any(&disk, false).unwrap();
+        told += u64::from(!opening.damage.is_empty());
+        for n in 1..=16 {
+            let erased = s.erase(&id(100 + n)).unwrap_or_else(|e| panic!("record {one}, row {n}: {e}"));
+            searched += erased;
+        }
+        assert!(!left(&files.disk(), &truth), "record {one}: a text is left");
+        drop(s);
+        let (s, opening, _) = open_any(&without_index(files.disk()).disk(), false).unwrap();
+        let missing = (1..=16).filter(|n| s.statement(&id(*n)).unwrap().is_none()).count();
+        println!("record {one}: {} damaged places told of, {missing} statements not there", opening.damage.len());
+        assert!(!opening.damage.is_empty(), "record {one}: gone without a word");
+    }
+    assert!(searched > 0 && told == moved.len() as u64 - 1, "{searched} erased, told {told} times");
+}

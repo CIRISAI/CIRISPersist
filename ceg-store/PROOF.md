@@ -243,6 +243,17 @@ operation of that open, after 89 hurts that lose facts.
 takes them for what is needed no more, also without leave to give anything up, and deletes them. While the index is kept
 they read "damaged"; once it is made again nothing says that they ever were. For facts and for statements.
 
+Zeros over whole records in a segment that is not the last (from the header, to the end, or one record; 255 disks, both logs):
+
+| what happens then | is it told? |
+|---|---|
+| opened with the index kept | the open says nothing, for it does not read there; each thing reads "damaged", none is missing |
+| the index made again | always, at that open and at each later one that makes it again |
+| rows erased with the index kept, then the index made again | always |
+| an erasure searching a tidied segment for a place that moved | always; every erasure works and no text is left |
+| tidied without leave, then the index made again | **never** (c1e4f9e5) |
+| the index made again, tidied with leave, made again once more | facts: always. Statements: only by the first open |
+
 A segment of facts that is gone, or without its header, can be given up by a tidying: tested with a cut at every fifth
 operation of the tidying and of writing the lost facts anew, each disk opened twice, with the index and without.
 
@@ -362,7 +373,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 43 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 44 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
