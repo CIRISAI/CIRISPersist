@@ -102,6 +102,8 @@ impl<F: Files> Log<F> {
         // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last
         // one, before anybody was told of its row, and those before it were done when they were written.
         let mut undone = vec![];
+        // What no fact is any more. Mostly the index does not have it, so it goes along with the next one that is told.
+        let mut over = vec![];
         for n in from.segment..=chain.last {
             let s = match chain.segment(n) {
                 Err(Error::Damaged { file, at }) => {
@@ -207,11 +209,19 @@ impl<F: Files> Log<F> {
                         if body == Body::Damaged {
                             note(at.offset, to, None);
                         }
-                        if !matches!(body, Body::Erased(_)) {
+                        // One that was overwritten had something newer behind it, and what is older than both does not count
+                        // any more, also if that newer one is lost and the older one is still to be overwritten.
+                        if matches!(body, Body::Erased(_)) {
+                            over.push(Fact::Deleted(space, key));
+                        } else {
+                            c.facts.append(&mut over);
                             c.facts.push(Fact::Put(space, key, at));
                         }
                     }
-                    What::Delete { space, key, .. } => c.facts.push(Fact::Deleted(space, key)),
+                    What::Delete { space, key, .. } => {
+                        c.facts.append(&mut over);
+                        c.facts.push(Fact::Deleted(space, key));
+                    }
                     What::Erase { row } => c.erased.push(row),
                     What::EraseVoice { number, .. } => c.erased_voices.push(number),
                     What::TidyDone { segment, .. } => {
@@ -239,6 +249,9 @@ impl<F: Files> Log<F> {
                 let len = u64::from(h.end - size);
                 damaged.push(Damage::of(s.name.clone(), size.into(), len));
             }
+        }
+        if !over.is_empty() {
+            tell(Commit { facts: over, ..Commit::default() }, chain.end())?;
         }
         // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut may
         // have come before that.

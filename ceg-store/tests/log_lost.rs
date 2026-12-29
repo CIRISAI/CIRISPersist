@@ -622,3 +622,38 @@ fn facts_are_tidied_past_a_lost_segment_if_it_is_given_up() {
         assert_eq!(content(&(log, m)).unwrap().facts.len(), 10);
     }
 }
+
+/// A fact had three values. The last word is lost with the end of the log, the second was overwritten when that came, and
+/// the overwriting of the first never reached a disk that keeps no syncs, so it is there whole. It is no value of this
+/// fact any more: no open names the fact by it, whether the commit between them is whole or not.
+#[test]
+fn an_older_value_is_not_named() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let mut set = |changes: &[(&[u8], &[u8])]| {
+        let changes: Vec<_> = changes.iter().map(|(key, v)| Change { space: 1, key, value: Some(v) }).collect();
+        let c = log.change(&changes, &|s, k| m.fact(s, k)).unwrap();
+        m.add(&c);
+        files.image()["own-00000001"].clone()
+    };
+    let first = set(&[(b"k", b"the first value")]);
+    set(&[(b"k", b"the second"), (b"l", b"beside it")]);
+    let before = set(&[(b"m", b"another")]);
+    set(&[(b"k", b"the last word")]);
+    let beside = m.facts[&(1, b"l".to_vec())];
+    drop(log);
+    for whole in [true, false] {
+        let mut image = files.image();
+        let own = image.get_mut("own-00000001").unwrap();
+        own.truncate(before.len());
+        own[..first.len()].copy_from_slice(&first);
+        own[beside.offset as usize + 41] ^= u8::from(!whole);
+        let files = Mem::from(image);
+        for time in 0..3 {
+            let ((log, now), _) = open(&files, SETTINGS, Model::default()).unwrap();
+            let named: Vec<_> = now.facts.keys().map(|k| k.1[0]).collect();
+            assert_eq!(named, if whole { &b"lm"[..] } else { b"m" }, "whole {whole}, open {time}");
+            assert!(now.facts.iter().all(|((space, key), at)| log.fact(*at, *space, key).is_ok()));
+        }
+    }
+}
