@@ -123,21 +123,23 @@ def main():
         bins = {t: re.search(r"tests/%s\.rs \((.*)\)" % t, built.stderr).group(1) for t in which["tests"]}
 
         def found_by(plant):
-            red = []
+            red, ran = [], 0
             for t, how in which["tests"].items():
                 env = {**os.environ, "PLANT": plant, **how.get("env", {})}
                 run = subprocess.run([bins[t], *how.get("args", [])], cwd=folder, env=env, capture_output=True, text=True)
-                red += re.findall(r"^test (\S+) \.\.\. FAILED", run.stdout, re.M)
-                if run.returncode and not red:
-                    red.append(t + " (it died)")
-            return red
+                failed = re.findall(r"^test (\S+) \.\.\. FAILED", run.stdout, re.M)
+                ran += len(failed) + len(re.findall(r"^test \S+ \.\.\. ok", run.stdout, re.M))
+                red += failed or ([t + " (it died)"] if run.returncode else [])
+            return red, ran
 
         print("on", head)
-        clean = found_by("none")
-        print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
+        clean, ran = found_by("none")
+        print("no mistake planted:", "%d tests, all pass" % ran if not clean else "FAILED, and counts for nothing below: " + ", ".join(clean), flush=True)
+        if not ran:
+            sys.exit("no test ran")
         missed = []
         for p in which["plants"]:
-            red = found_by(p)
+            red = [t for t in found_by(p)[0] if t not in clean]
             print("%-14s %s" % (p, ", ".join(red) if red else "NOT FOUND"), flush=True)
             if not red:
                 missed.append(p)
