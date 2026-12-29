@@ -666,7 +666,24 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
         let headers = all.iter().filter(|p| p.header_inserted).count();
         let tombs = all.iter().filter(|p| p.tombstones_inserted[0]).count();
         assert_eq!((headers, tombs), (1, 1));
+        // of four that close it one does
+        let (id, now) = (hx(n), Utc::now());
+        let close = || d.purge_mark_finalized(&id, now);
+        let (a, b, c, e) = tokio::join!(close(), close(), close(), close());
+        let all = [a, b, c, e].map(|done| done.expect("close"));
+        assert_eq!(all.iter().filter(|done| **done).count(), 1);
     }
+    // and by the other door, which does not say who was first: it is once in the order
+    for n in 60..120 {
+        let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
+        let put = || d.put_erasure_execution(&h, &t);
+        let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
+        for put in [a, b, c, e] {
+            put.expect("put");
+        }
+    }
+    let all = d.list_purge_executions_since(None, 1000).await;
+    assert_eq!(all.expect("list").len(), 120);
 }
 
 /// More tombstones of a notice, and more notices of a record, than are read at once.

@@ -403,7 +403,20 @@ fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), St
         let up_to = found.words.iter().filter(is_its_own).map(|w| (w.1, w.2)).max();
         let others = found.words.iter().filter(|w| !is_its_own(w)).count();
         match up_to {
-            Some((n, at)) => writeln!(out, "{log} is confirmed up to {at} in segment {n}, as noted")?,
+            Some((n, at)) => {
+                let places = found.words.iter().filter(|w| is_its_own(w) && (w.1, w.2) == (n, at)).count();
+                let end = view.end(kind);
+                let behind = match (end.segment, end.offset) == (n, at) {
+                    true => String::new(),
+                    false => {
+                        format!(". It goes on up to {} in segment {}, as after a power cut", end.offset, end.segment)
+                    }
+                };
+                writeln!(
+                    out,
+                    "{log} is confirmed up to {at} in segment {n}, as noted in {places} of 3 places{behind}"
+                )?;
+            }
             None => writeln!(out, "{log}: no word of how far it is confirmed. So an open cuts nothing off its end")?,
         }
         if others > 0 {

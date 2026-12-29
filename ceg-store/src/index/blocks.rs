@@ -400,6 +400,8 @@ impl<F: File> Blocks<F> {
             self.file.write_at(&b, (1 - slot) * BLOCK as u64)?;
             drop(state);
             self.sync_file()?;
+            // the same once more
+            self.state().map(drop)?;
         }
         Ok(())
     }
@@ -454,6 +456,10 @@ mod tests {
         files::Files,
         sim::{Rng, SimFiles},
     };
+    use std::sync::{
+        atomic::{AtomicU32, Ordering::SeqCst},
+        Arc,
+    };
 
     /// The power goes between a sync and the second copy of its head. The open makes the second copy itself: redb happens to
     /// sync its own head before it writes a block, so no test over redb sees whether it does.
@@ -491,5 +497,56 @@ mod tests {
             assert!(a == b, "after {after}");
         }
         assert!(differ > 5, "{differ}");
+    }
+
+    type Hook = Arc<Mutex<Option<Box<dyn Fn(u32) + Send>>>>;
+
+    /// Calls the hook in each sync, with how many there were.
+    struct Hooked(<SimFiles as Files>::File, Hook, AtomicU32);
+
+    impl File for Hooked {
+        fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+            self.0.read_at(buf, at)
+        }
+        fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+            self.0.write_at(buf, at)
+        }
+        fn sync(&self) -> Result<()> {
+            let n = self.2.fetch_add(1, SeqCst) + 1;
+            // a sync within the hook finds it taken
+            if let Some(hook) = self.1.try_lock().ok().as_deref().and_then(Option::as_ref) {
+                hook(n);
+            }
+            self.0.sync()
+        }
+        fn truncate(&self, len: u64) -> Result<()> {
+            self.0.truncate(len)
+        }
+        fn size(&self) -> Result<u64> {
+            self.0.size()
+        }
+    }
+
+    /// A reader finds damage during either sync of redb's next commit, and empties the file. Then it was not made safe. redb
+    /// happens to ask for something more afterwards, so no test over redb sees whether this says so.
+    #[test]
+    fn damage_during_either_sync_fails_it() {
+        for which in 1..=2 {
+            let files = SimFiles::new();
+            let hook = Hook::default();
+            let file = Hooked(files.open("index", true).unwrap().unwrap(), hook.clone(), AtomicU32::new(0));
+            let blocks = Arc::new(Blocks::open(file, "index", Leave::default(), false).unwrap());
+            blocks.set_len(4 * BLOCK as u64).unwrap();
+            blocks.write(BLOCK as u64, &[1; BLOCK]).unwrap();
+            blocks.write(COMMIT as u64, &[1]).unwrap();
+            let reader = Arc::downgrade(&blocks);
+            *hook.lock().unwrap() = Some(Box::new(move |n| {
+                if let (true, Some(b)) = (n == which, reader.upgrade()) {
+                    b.spoil(&mut b.state.lock().unwrap());
+                }
+            }));
+            assert!(matches!(blocks.sync(), Err(Error::Stopped)), "sync {which}");
+            assert!(blocks.file.2.load(SeqCst) > which);
+        }
     }
 }
