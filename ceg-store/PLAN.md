@@ -3311,6 +3311,16 @@ Also run by part E, on the code as it is:
 lost fact named without an index, the lost log set aside, and the torn mark; part C's two heads
 with the tie to the log; part D's index made again in a running store.
 
+**The agent's reads after damage** (part "agent", 5586dc91 on `ceg-store/s2-agent`; 189 of 189 of its
+tests, 18 planted mistakes caught; the whole suite not run). The list of shut-out peers and the
+other lists serve the rest and name what is damaged. **Decided: four reads answer "none" for a
+damaged key and not "damaged"** (the note asked by its row, the feed, the origin, the view), and a
+damaged edge is written anew, because an error there kept the agent from its own mending for good.
+Conditions: each such answer is counted and signalled; the mending is proved (after a full sync or
+a put the key reads whole and the news no longer names it). A damaged node stays an error. Not
+designed, under "how the state ends": a door that drops one damaged record. Being run before it is
+told as a fact: whether a forgotten thing comes back where the row of the forgetting is dropped.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
