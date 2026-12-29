@@ -7,7 +7,7 @@
 //!
 //! A world is its number: people, rooms, rows and the order are made from it. Others than the
 //! ones below: `KEPT_WORLDS=100..140`, and `KEPT_STEPS` rows for each.
-#![cfg(feature = "sqlite")]
+#![cfg(all(feature = "sqlite", feature = "test-anchor"))]
 
 #[path = "common/big_stack.rs"]
 mod big_stack;

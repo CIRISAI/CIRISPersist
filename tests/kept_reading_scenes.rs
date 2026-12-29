@@ -17,7 +17,7 @@ use ciris_persist::ask::counters::counters;
 use ciris_persist::ask::moderation::{content_class_flag, window_held, window_held_citing};
 use ciris_persist::ask::moderation::{window_landing, Flag, Landing, WindowAt};
 use ciris_persist::ask::produce::*;
-use ciris_persist::ask::rows::{forget_kept_for_tests, the_store_notes_what_it_is_asked};
+use ciris_persist::ask::rows::forget_kept_for_tests;
 use ciris_persist::ask::seats::{concluded_room, group_id32, group_text, person_keys};
 use ciris_persist::federation::edition2::emit::{Draft, DELEGATES_TO_FAMILY};
 use ciris_persist::federation::edition2::names::RowId;
@@ -487,12 +487,13 @@ fn no_stub_is_kept_of_a_row_that_is_not_here() {
 /// SQLite has one door for its reads. A read that does not say what it asks makes the reading
 /// around it good for one state: a question that somebody forgets to note costs a reading and
 /// not a wrong answer.
+#[cfg(feature = "test-anchor")]
 #[test]
 fn a_read_that_nobody_describes_is_noted_as_such() {
     scene(|| async {
         let s = Scene::new().await;
         let dir = s.w.engine().federation_directory();
-        let noted = the_store_notes_what_it_is_asked(dir.as_ref()).await;
+        let noted = ciris_persist::ask::rows::the_store_notes_what_it_is_asked(dir.as_ref()).await;
         assert_eq!(noted.expect("read"), [true, true, true]);
     });
 }
