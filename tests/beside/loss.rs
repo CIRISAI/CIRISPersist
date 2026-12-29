@@ -107,6 +107,10 @@ impl Told {
         for k in &n.keys_missing {
             also.insert(format!("missing {}", k.what), 1);
         }
+        let without = n.served_without_merged_receipts as u64;
+        if without > 0 {
+            also.insert("statements served without receipts".into(), without);
+        }
         Told {
             reads: reads.collect(),
             also,
@@ -191,20 +195,40 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
 /// A damaged record is told once, when it is first met, with its key; the answers
 /// after that do not count it again. These were looked at one by one: the read,
 /// and the kind of record whose damage it shows.
-const TOLD_ONCE: [(&str, &str); 9] = [
+const TOLD_ONCE: [(&str, &str); 13] = [
     // Served with the receipts it came with; those merged in later are damaged.
     ("statement", "damaged RECEIPTS"),
     ("voices", "damaged RECEIPTS"),
     ("about", "damaged RECEIPTS"),
+    // The receipts are lost with their key; the news count such statements.
+    ("statement", "statements served without receipts"),
+    ("voices", "statements served without receipts"),
+    ("about", "statements served without receipts"),
     // A list where a missing entry only holds something back passes over a
     // damaged one (`or_passed_over` in the store). See `only_lacks`.
     ("dag_chunks", "damaged DAG_CHUNK"),
     ("stream_chunks", "damaged STREAM_CHUNK"),
+    ("stream_chunks", "damaged BLOB"),
     ("blob_associations", "damaged BLOB_ROOM"),
     ("tree_cache_bytes", "damaged TREE_CACHE"),
     ("seals", "damaged SEAL"),
     ("seal_recipients", "damaged BLOB_GRANT"),
 ];
+
+/// Are these the same statements, whatever receipts they come with?
+fn same_but_receipts(a: &Ans, b: &Ans) -> bool {
+    let ids = |x: &Ans| -> Option<Vec<_>> {
+        match x {
+            Ans::Bytes(v) => v.iter().map(|s| statement_id_of(s)).collect(),
+            Ans::Text(s) => {
+                let bytes = s.strip_prefix("Ok(Some(\"")?.strip_suffix("\"))")?;
+                Some(vec![statement_id_of(&hex::decode(bytes).ok()?)?])
+            }
+            Ans::Ids(_) => None,
+        }
+    };
+    ids(a).is_some_and(|a| Some(a) == ids(b))
+}
 
 /// Does the list `b` have nothing that `a` has not?
 fn only_lacks(a: &Ans, b: &Ans) -> bool {
@@ -284,6 +308,9 @@ fn taken_down_again(pair: &mut Pair, row: &RowId) -> bool {
 struct Gone {
     rows: BTreeSet<RowId>,
     statements: BTreeSet<RowId>,
+    /// The addresses and streams that no other row of this world names.
+    addresses: BTreeSet<RowId>,
+    streams: BTreeSet<String>,
 }
 
 impl Gone {
@@ -300,6 +327,25 @@ impl Gone {
                 gone.statements.extend(ids);
             }
         }
+        if gone.rows.is_empty() {
+            return gone;
+        }
+        let of = |there: bool| {
+            let rows = seen
+                .files()
+                .filter(|(row, _)| gone.rows.contains(row) != there);
+            rows.map(|(_, sha)| *sha).collect::<BTreeSet<_>>()
+        };
+        let addresses = &of(false) - &of(true);
+        for s in seen.streams() {
+            let (a, _, _) = pair.ask_with_news(&read("file_rows_of_stream", &[], &[s], &[]));
+            let named = format!("{a:?}").matches("RowId(").count();
+            let one = |r: &&RowId| format!("{a:?}").contains(&format!("{r:?}"));
+            if named > 0 && gone.rows.iter().filter(one).count() == named {
+                gone.streams.insert(s.clone());
+            }
+        }
+        gone.addresses = addresses;
         gone
     }
 
@@ -309,6 +355,14 @@ impl Gone {
         let (rows, statements) = (&self.rows, &self.statements);
         if rows.is_empty() {
             return false;
+        }
+        // The bytes of such a row, and whether anybody may have them: side B has
+        // nothing and gives nothing.
+        let of_its_bytes = q.r.last().is_some_and(|r| self.addresses.contains(r))
+            || q.k.iter().any(|s| self.streams.contains(s));
+        let gives = matches!(b, Ans::Text(s) if s.starts_with("Ok(Yes") || s.starts_with("Ok(Go"));
+        if of_its_bytes && !gives && (!b.says() || b_waits_for(rows, b)) {
+            return true;
         }
         let is_one = |hex: &str| {
             let is = |r: &RowId| r.hex() == hex || format!("{r:?}") == format!("RowId({hex})");
@@ -342,7 +396,11 @@ impl Gone {
                 let names_one = words(a).iter().any(|w| is_one(w));
                 match q.name {
                     "first_row_stating" => names_one && b == "Ok(None)",
+                    "recheck" if b.starts_with("Ok(Held") => {
+                        a.starts_with("Ok(Kept") && b_waits_for(rows, &Ans::Text(b.clone()))
+                    }
                     "recheck" => names_one && b.contains("statement not held"),
+                    "heads" => names_one && heads_without(rows, a) == heads_without(rows, b),
                     _ => {
                         let without = |s| {
                             let v = words(s).into_iter();
@@ -358,6 +416,34 @@ impl Gone {
     }
 }
 
+/// Does this answer wait for such a row and for nothing else?
+fn b_waits_for(rows: &BTreeSet<RowId>, b: &Ans) -> bool {
+    let Ans::Text(s) = b else { return false };
+    let list = s
+        .split_once("Waiting([")
+        .or_else(|| s.split_once("lacks: ["));
+    let Some((list, _)) = list.and_then(|(_, l)| l.split_once(']')) else {
+        return false;
+    };
+    let mut names = list.split(", ");
+    !list.is_empty() && names.all(|n| rows.iter().any(|r| format!("{r:?}") == n))
+}
+
+/// The heads in this answer but for those of such rows, each as text.
+fn heads_without(rows: &BTreeSet<RowId>, s: &str) -> Vec<String> {
+    let at: Vec<usize> = s.match_indices("): RowHead {").map(|(i, _)| i).collect();
+    let starts = at.iter().map(|i| s[..*i].rfind("RowId(").unwrap_or(0));
+    let starts: Vec<usize> = starts.collect();
+    let ends = starts.iter().skip(1).copied().chain([s.len()]);
+    let heads = starts.iter().zip(ends).map(|(from, to)| &s[*from..to]);
+    let gone = |h: &&str| rows.iter().any(|r| h.starts_with(&format!("{r:?}")));
+    let end = [',', ' ', ')', '}'];
+    heads
+        .filter(|h| !gone(h))
+        .map(|h| h.trim_end_matches(end).to_owned())
+        .collect()
+}
+
 fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
     if matches!(b, Ans::Text(s) if SAID.iter().any(|n| s.contains(n))) {
         return How::ByItsText;
@@ -371,7 +457,10 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
     if q.r.iter().any(|r| waits.contains(r)) {
         return How::Waits;
     }
-    let once = |k: &String| TOLD_ONCE.contains(&(q.name, k.as_str()));
+    let once = |k: &String| {
+        let known = TOLD_ONCE.contains(&(q.name, k.as_str()));
+        known && (!k.to_lowercase().contains("receipts") || same_but_receipts(a, b))
+    };
     let list = ["dag_chunks", "stream_chunks", "blob_associations"].contains(&q.name);
     if heard.stands.iter().any(once) && (!list || only_lacks(a, b)) {
         return How::Once;
