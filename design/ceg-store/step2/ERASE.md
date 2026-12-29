@@ -371,9 +371,8 @@ and the gate, the offer and the serving refuse the peer that was offered them be
 | `statement_for_peer` | `is_withheld_for_a_word`, a question of the engine that the scope does not touch |
 
 **SQLite and Postgres:** the five doors make one allocation more, and a build with `ceg` sets a task-local that only the new store reads. No answer changes. Run
-on SQLite at 67c36c8d: `own_copy` 9, `own_copy_removal` 2, `takedown_v62` 1, `takedown_chunked` 4, `takedown_rooms` 19, `own_content` 16,
-`same_file_two_rooms` 7, `piece_doors` 27, `chunked_files` 2 pass. **Not run there: the whole SQLite suite, and Postgres.** Both are to be run on the commit that is
-named for the tag, and their numbers go here.
+by part "shell" on 35674644: **SQLite whole, 3,152 of 3,152** (every feature that needs neither Postgres, Python nor a model, without `key_walk_needed`), and **Postgres 16,
+the CI's set `test-anchor-pg`, 412 of 412**, none skipped.
 
 **Not told apart:** a host that calls
 `ask::disclosures::payload_opened` itself and not through the engine does not see the words of a waiting row, and neither does the reading of an MLS vouch
