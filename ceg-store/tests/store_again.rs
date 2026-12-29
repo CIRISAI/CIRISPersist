@@ -400,6 +400,9 @@ fn twice_and_then_no_more() {
         assert!(matches!(s.flush(), Err(Error::IndexBroken)) && !s.is_stopped());
         assert_eq!(when.calls.load(Ordering::SeqCst), calls, "it tries on");
         assert!(matches!(s.read(&held).unwrap().text, Text::Whole(b) if b == BYTES));
+        // nor does the door for losses, but it has nobody to ask for names
+        let losses = s.losses().unwrap();
+        assert!(losses.no_index && losses.damage.is_empty() && losses.facts.is_empty(), "{losses:?}");
         assert!(s.segments() == 1 && s.usage(1).unwrap().live > 0 && s.usage_facts().is_ok());
 
         // the host says so, but it is not good yet
@@ -682,6 +685,10 @@ fn how_long_it_takes() {
     let took = begun.elapsed();
     println!("{rows} rows: the read that met it took {took:?}; {:?}", s.index_news());
     assert_eq!(s.index_news().len(), 1);
+    let begun = std::time::Instant::now();
+    let losses = s.losses().unwrap();
+    println!("the door for all losses: {:?}", begun.elapsed());
+    assert!(losses.damage.is_empty() && losses.statements.is_empty());
     drop(s);
     std::fs::remove_dir_all(&folder).unwrap();
 }

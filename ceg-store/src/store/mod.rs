@@ -111,6 +111,7 @@ mod again;
 mod change;
 #[cfg(feature = "check")]
 mod check;
+mod losses;
 mod lost;
 #[cfg(feature = "mistakes")]
 pub mod mistakes;
@@ -121,6 +122,7 @@ pub use again::{Broke, IndexNews};
 pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
+pub use losses::Losses;
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
 
@@ -228,7 +230,7 @@ pub struct Opening {
     /// one's. Then the names are lost, and this has been true since the first of the two.
     ///
     /// A lost fact that has an older value in the log is named by that also without an index: it is in the lists and reads
-    /// "damaged". This may be true all the same, for next to it one without an older value may be lost.
+    /// "damaged", also if the last word was that it is deleted, for nobody can know that then. This may be true all the same, for next to it one without an older value may be lost.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -255,7 +257,8 @@ pub struct Opening {
     /// not count either, for its id is known.
     ///
     /// It stays true at every later open: the store writes it down in a file `statements-lost`. Nothing takes it back
-    /// yet. What it cannot tell of is as with [`Opening::facts_lost`].
+    /// yet. What it cannot tell of is as with [`Opening::facts_lost`], and one thing more: a segment that has lost its end
+    /// while both copies of the next one's header, which says how long it was, are damaged too.
     pub statements_lost: bool,
     /// Files of bytes that no fact names. An open looks for them only if `facts_lost`: a file is made after the fact that
     /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
