@@ -3321,6 +3321,19 @@ a put the key reads whole and the news no longer names it). A damaged node stays
 designed, under "how the state ends": a door that drops one damaged record. Being run before it is
 told as a fact: whether a forgotten thing comes back where the row of the forgetting is dropped.
 
+**The row that waits, as it is built now** (part "erase"; 2026-12-29, 04:15 UTC). What a kept copy
+answers on SQLite was run first, and the lead's test "a row that waits answers as a kept row does on
+SQLite" was the wrong one; the result of that run is told to the owner. The rule on the new store:
+**a row that waits is given to nobody until the answer.** After the answer "keep" it is an ordinary
+kept row and answers as SQLite does; step 2 does not change that, since it is `src/ask` and the
+comparison beside SQLite must stay equal there.
+**The stack, closed:** in the release profile a host ships there is no difference between the
+stores: the reads need 95 KiB on both, the deepest moderation test 414 KiB on both; all tests at
+once pass at 448 and 512 KiB on each. The overflow seen is a matter of debug builds.
+**For tag A:** no power cut of the doors had been run on SQLite; the part "erase" planted mistakes
+and counted SQL for it. The first cuts are those of the part "keys and fold" on SQLite
+(`tests/halves_on_sqlite.rs`): a start changes nothing, and asked again the door completes.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
