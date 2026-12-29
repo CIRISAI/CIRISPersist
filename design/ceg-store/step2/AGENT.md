@@ -403,6 +403,8 @@ A node, an edge and a record are found here by a hash with the content master in
   - an open says `Signal::Unfinished` with the work "the names under a content key", and `News::unfinished` names it with the two calls that end it, `make_new_content_keys` and `bring_back_content_master`;
   - every read by a name is an error that says the same, and never "none" (`get_node`, the edges, a record's versions and view, the full sync), and no verb of the graph writes;
   - either call makes the names under the master that counts, and takes the fact away. `make_new_content_keys` then makes no key, and answers with an empty list. (All ran: the same test, and `an_open_tells_of_names_that_are_half_made` in `tests/ceg_agent_damage.rs`.)
+  - Mistakes planted in this: 14, all found. Two were found by no test at first: `agent_record_versions` that does not ask for the fact, and `agent_record_view` that does not. The read of a node's record asks both, so either one alone still gave the error, and
+    each covered for the other. So `while_the_names_are_half_made_no_name_is_told` in `agent_tests.rs` asks each door alone.
 - **A forgetting does not say its record's name.** It is renamed with the versions that do. If none is left, which is the usual case after a forgetting, its note goes. The row is opened again by a sync, once another place of the agent has given its
   key for the new pair; until then `AgentSync::sealed` counts it, and a version that had not heard of it counts. `rename_all` says how many (`nameless`).
 - The versions' own keys were sealed under the old master. So the node is shown as it was, its versions wait for their keys, and the agent can put it and forget it (ran).
