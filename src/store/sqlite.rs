@@ -3676,14 +3676,16 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             if !gated {
                 return Ok(0);
             }
-            if let Some(stub) = &stub {
+            let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
+            // Of a row that is not held there is nothing to keep, and no count of changes would
+            // tell a kept reading that a stub came.
+            if let Some(stub) = stub.as_ref().filter(|_| n > 0) {
                 tx.execute(
                     "INSERT INTO purge_row_stubs (row_id, notice_id, stub) VALUES (?1, ?2, ?3) \
                      ON CONFLICT (row_id) DO NOTHING",
                     rusqlite::params![row_hex, notice, stub],
                 )?;
             }
-            let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
             tx.execute("DELETE FROM ceg_row_names WHERE row_id = ?1", [&row])?;
             tx.execute("DELETE FROM ceg_room_content WHERE row_id = ?1", [&row])?;
             tx.commit()?;
