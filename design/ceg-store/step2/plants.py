@@ -3,6 +3,9 @@
 
     plants.py FEATURES [NAME ...]        FEATURES as for cargo. With names, only those plants.
 
+It builds in a folder of its own, `target/plants`, and removes it: a library with a plant in it, left where others build, makes a sound suite
+red, and a sound one left there makes a plant read as NOT FOUND.
+
 All are put in at once, each behind the variable PLANT, so there is one build. The files are put back at the end, and the
 script does not start if one of them has changes. A plant ends as one of these:
 
@@ -12,6 +15,7 @@ script does not start if one of them has changes. A plant ends as one of these:
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -89,6 +93,10 @@ def main():
         sys.exit("one of the files has changes; commit them first")
     print("on", subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), flush=True)
     kept = {f: open(f).read() for f in files}
+    folder = os.path.join(ROOT, "target", "plants")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.environ["CARGO_TARGET_DIR"] = folder
+    os.environ["CARGO_INCREMENTAL"] = "0"
     ends = {}
     try:
         planted = []
@@ -120,6 +128,7 @@ def main():
     finally:
         for f, text in kept.items():
             open(f, "w").write(text)
+        shutil.rmtree(folder, ignore_errors=True)
     bad = {n: e for n, e in ends.items() if not e.startswith("found")}
     print(f"{len(chosen)} plants, {len(ends) - len(bad)} found")
     for name, end in bad.items():
