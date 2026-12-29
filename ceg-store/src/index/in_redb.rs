@@ -279,6 +279,13 @@ impl<F: Files> RedbIndex<F> {
         Ok((make().map_err(|e| e.0)?, meta))
     }
 
+    /// redb writes when it is closed, and can panic there too if it is broken. That is of no use to anybody: nothing
+    /// that was not flushed is safe.
+    fn close(&mut self) {
+        let db = self.db.take();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(db)));
+    }
+
     /// Run something on the database, and stop at its first error.
     fn with<T>(&self, f: impl FnOnce(&Database) -> Done<T>) -> Result<T> {
         let db = match &self.db {
@@ -307,6 +314,12 @@ impl<F: Files> RedbIndex<F> {
             }
             Ok(())
         })
+    }
+}
+
+impl<F: Files> Drop for RedbIndex<F> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -463,7 +476,10 @@ impl<F: Files> Index for RedbIndex<F> {
 
     /// Works on a stopped index too: it begins a new file.
     fn reset(&mut self, rule_version: u64) -> Result<()> {
-        self.db = None;
+        if self.leave.is_set() {
+            return Err(Error::Invalid("a reset while the index's file is to be left as it is"));
+        }
+        self.close();
         self.meta = Meta::default();
         let (db, meta) = Self::fresh(&self.files, self.cache, &self.leave, rule_version)?;
         (self.db, self.meta) = (Some(db), meta);

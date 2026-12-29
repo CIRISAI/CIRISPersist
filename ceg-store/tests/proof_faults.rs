@@ -379,7 +379,6 @@ fn a_failed_sync_while_facts_are_tidied() {
 /// One wrong bit in a head of the index's file, on the disk, at any moment of the work. There are two heads, and the open takes
 /// the older one if the newer is damaged. Whatever it takes, the index says what the log says, or the open makes it again.
 #[test]
-#[ignore = "fails on 41d1b3f1: the older head is taken, over blocks that were written since (`Blocks::open`); with FULL it aborts"]
 fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
     let (mut opens, mut wrong) = (0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 20 } else { 2 } {

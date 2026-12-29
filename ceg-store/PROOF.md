@@ -314,7 +314,8 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   (`tests/index_no_syncs.rs`): 823,899 disks with a damaged head and as many without, where one sync of 2, 3, 5 or 9 was
   done. One panic of redb in closing, with a damaged head; no wrong index and no end of the process there. A
   shorter count before had one wrong index in 16,806 disks, with a damaged head too. So a panic can come there; a second
-  one during the first, or a program built with `panic = "abort"`, ends the process. A panic in the open is caught.
+  one during the first, or a program built with `panic = "abort"`, ends the process. One panic in the open or in
+  closing is caught (`tests/index_heads.rs`).
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).
@@ -388,11 +389,11 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 - **An old value of a fact does not come back** when the record that deleted or replaced it is lost with the index: 8,064 disks with
   a cut at any moment before, 54,746 such records destroyed, none came back; and 496 hurts to records of deletions alone.
 
-## Open: a wrong bit in a head of the index's file
+## Repaired: a wrong bit in a head of the index's file
 
-Found on 41d1b3f1, and not repaired. The file has two heads. If the newer one is damaged the open takes the older, and the blocks that this one names may have
-been written over since, with sums that are right. `proof_faults::a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`
-(ignored), 20 workloads, at each operation, all that was written on the disk: of about 46,700 opens with one wrong bit in a
+Found on 41d1b3f1, repaired in 06a45424: both places get the head of redb's next commit before a flush is done, so the other head is
+the same state (`src/index/blocks.rs`, `tests/index_heads.rs`). What it was: the file has two heads. If the newer one is damaged the open takes the older, and the blocks that this one names may have
+been written over since, with sums that are right. `proof_faults::a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`, 20 workloads, at each operation, all that was written on the disk: of about 46,700 opens with one wrong bit in a
 head 31 panicked in redb, one ended the process (a panic in a destructor), and 89 gave an index that is not the log's, or
 whole statements that read as damaged, most of them told of nowhere. It needs writes to the index since its last sync, as a
 killed process leaves them. The log is whole each time: without the index everything is there.
