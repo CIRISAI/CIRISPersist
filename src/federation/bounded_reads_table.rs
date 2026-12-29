@@ -107,14 +107,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the families one member belongs to"),
     ),
     (
-        "list_family_membership_revocations_for",
-        Bound::Open("one family's full revocation history: grows with membership churn"),
-    ),
-    (
-        "list_family_membership_widenings_for",
-        Bound::Open("one family's full widening history: grows with membership churn"),
-    ),
-    (
         "list_group_versions",
         Bound::Open("one group's full version chain: grows with every supersede"),
     ),
@@ -137,10 +129,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_holders_sized",
         Bound::Schema("one row per holder of ONE blob (the holding claim folded per holder)"),
     ),
-    (
-        "list_open_self_roster_proposals",
-        Bound::Open("every open roster proposal of one self, or of every self for the sweep: a refused one stays open until the roster lets it land"),
-    ),
     // v62.0.0 (wave O1) — the edition-2 self-roster receipts (`ceg_roster_proposals`).
     (
         "list_open_edition2_roster_proposals",
@@ -162,10 +150,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_cosign_signatures",
         Bound::Schema("the signature rows of one hold: at most one per signer (UNIQUE (quorum_key, signer)), so at most the group's roster"),
-    ),
-    (
-        "list_settled_self_roster_proposals",
-        Bound::Open("every settled roster proposal of one self: grows with each roster change the self makes"),
     ),
     (
         "list_identity_occurrence_revocations_for",
@@ -191,10 +175,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     // cursored on the hash like `list_wire_hashes_since`.
     ("list_key_plane_wire_hashes_since", Bound::Paged),
     (
-        "list_lineage_head_cosigns_for",
-        Bound::Open("every cosign held for one lineage, across its heads"),
-    ),
-    (
         "list_live_consent_grants_by",
         Bound::Schema("one node's LIVE replication grants about itself (rows with a V109 projection row)"),
     ),
@@ -202,7 +182,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
     ("list_purge_executions_since", Bound::Paged),
-    ("list_signed_communities_since", Bound::Paged),
     ("list_signed_community_membership_revocations_since", Bound::Paged),
     ("list_signed_community_membership_widenings_since", Bound::Paged),
     ("list_signed_families_since", Bound::Paged),

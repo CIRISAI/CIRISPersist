@@ -1368,7 +1368,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // cosign target gate (it declares the target as a fold read first).
     ("check_cosign_withdraws_target", Class::Delegates),
     ("hold_if_short", Class::Gate),
-    ("read_group_object", Class::Plumbing),
     ("reload_record_hashed", Class::Plumbing),
     // v61.3.0 (#1252) — the same standing gate with the shortfall split out.
     ("check_community_roster_authority_verdict", Class::Gate),

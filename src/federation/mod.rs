@@ -3093,35 +3093,6 @@ pub trait FederationDirectory: Send + Sync {
     /// `None` if absent. Structural mirror of [`Self::lookup_family`].
     async fn lookup_community(&self, community_key_id: &str) -> Result<Option<Community>, Error>;
 
-    /// v50.0.0 (CIRISPersist#926) — one community's SIGNED row as this node
-    /// stores it (authority signature, co-signatures, supersede proof), by
-    /// point read. `None` when absent or stored unsigned. The trust-root reads
-    /// ([`canonical_community`]) re-derive the accord quorum from it. Default
-    /// `Unsupported`; every real backend overrides (a caller falls back to the
-    /// signed since-plane).
-    async fn lookup_signed_community(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Option<SignedCommunity>, Error> {
-        let _ = community_key_id;
-        Err(Error::Unsupported {
-            method: "lookup_signed_community",
-        })
-    }
-
-    /// v51.0.0 (CIRISPersist#938) — every cosign held for `lineage_key_id`,
-    /// ordered by `signed_at` then witness. Read by the witnessed-head fold and
-    /// the bundle response. Default `Unsupported`; every real backend overrides.
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<lineage_witness::LineageHeadCosign>, Error> {
-        let _ = lineage_key_id;
-        Err(Error::Unsupported {
-            method: "list_lineage_head_cosigns_for",
-        })
-    }
-
     /// v4.0 — list every community that `member_identity_key_id`
     /// belongs to. Structural mirror of
     /// [`Self::list_families_for_member`]; the §4.3 community-scope
@@ -3145,67 +3116,6 @@ pub trait FederationDirectory: Send + Sync {
     //     `build_caller_admission` (Ask 6) and the deferred forward-
     //     secrecy key_grant gate (Ask 4) depend on.
 
-    /// v59.0.0 (CIRISPersist#1099, V199) — record that this node holds the
-    /// self-roster proposal row `proposal_id` for `identity_key_id`, first
-    /// seen at `received_at` (THIS node's clock: the window's start).
-    /// Insert-if-absent — the first instant stands and a re-note moves
-    /// nothing. Returns the held receipt.
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        let _ = (proposal_id, identity_key_id, received_at);
-        Err(Error::Unsupported {
-            method: "note_self_roster_proposal",
-        })
-    }
-
-    /// CIRISPersist#1198 (V213; CC's ruling on the ticket) — the instant this
-    /// node first held a vote on `action_id` (THIS node's clock: the steward
-    /// window's start), if any. There is no writer on this trait: the receipt
-    /// is written only by the attestation plan's executor, in the transaction
-    /// of the first objection naming `action_id`, insert-if-absent, so the
-    /// first instant stands and a window closes and never reopens.
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
-        let _ = action_id;
-        Err(Error::Unsupported {
-            method: "vote_window_first_held",
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, V199) — this node's OPEN (unsettled)
-    /// self-roster proposals, for one self or (`None`) every self, ordered
-    /// `(received_at, proposal_id)`.
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        let _ = identity_key_id;
-        Err(Error::Unsupported {
-            method: "list_open_self_roster_proposals",
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, V199; CC 3.3.6.3 rc9 69fd22e) — this
-    /// node's SETTLED self-roster proposals of one self, ordered
-    /// `(settled_at, proposal_id)`: what the door decided, read by
-    /// [`self_roster::genesis_evicted_at`] (a genesis eviction counts only
-    /// as a landed one).
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        let _ = identity_key_id;
-        Err(Error::Unsupported {
-            method: "list_settled_self_roster_proposals",
-        })
-    }
-
     /// v59.0.0 (CIRISPersist#1099, V199) — settle an open proposal: executed
     /// (`lands_quorum` / `lands_lone`) or refused for good. Write-once: a
     /// settled or unknown proposal is left as it is.
@@ -3221,24 +3131,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave O1, S1; CC 3.3.6.4) — note that THIS node holds the
-    /// edition-2 self-roster proposal `row_id_hex` (an `identity:occurrence`
-    /// bind awaiting the two paths) for `identity_key_id`, first seen at
-    /// `received_at`: the lone path's window starts there. First-seen wins;
-    /// returns the stored receipt. The table is `ceg_roster_proposals` (no
-    /// attestation row backs an edition-2 proposal).
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        let _ = (row_id_hex, identity_key_id, received_at);
-        Err(Error::Unsupported {
-            method: "note_edition2_roster_proposal",
-        })
-    }
-
     /// v62.0.0 (wave O1, S1) — this node's OPEN edition-2 self-roster
     /// receipts (of `identity_key_id`, or of every self), ordered
     /// `(received_at, row_id)`.
@@ -3249,20 +3141,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = identity_key_id;
         Err(Error::Unsupported {
             method: "list_open_edition2_roster_proposals",
-        })
-    }
-
-    /// v62.0.0 (wave O1; I3640) — this node's receipt of the edition-2
-    /// self-roster proposal `row_id_hex`, open or settled; `None` when it
-    /// never held it. The genesis key's edition-2 eviction is read from a
-    /// settled one (`self_roster::genesis_evicted_at`).
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<self_roster::SelfRosterReceipt>, Error> {
-        let _ = row_id_hex;
-        Err(Error::Unsupported {
-            method: "edition2_roster_proposal",
         })
     }
 
@@ -3294,39 +3172,11 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v61.3.0 (CIRISPersist#1252, V214) — this node's receipt for the
-    /// `cosign:pending:v1` row `quorum_key`, if it ever held it (a settled
-    /// receipt outlives the rows it describes).
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<cosign::CosignReceipt>, Error> {
-        let _ = quorum_key;
-        Err(Error::Unsupported {
-            method: "cosign_receipt",
-        })
-    }
-
     /// v61.3.0 (CIRISPersist#1252, V214) — this node's OPEN cosign receipts,
     /// ordered `(received_at, quorum_key)`.
     async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
         Err(Error::Unsupported {
             method: "list_open_cosign_receipts",
-        })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, V214) — settle an open cosign receipt
-    /// (`landed`, `expired`, `withdrawn`). Write-once: a settled or unknown
-    /// receipt is left as it is.
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        let _ = (quorum_key, outcome, settled_at);
-        Err(Error::Unsupported {
-            method: "settle_cosign_receipt",
         })
     }
 
@@ -3340,22 +3190,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = quorum_key;
         Err(Error::Unsupported {
             method: "list_cosign_signatures",
-        })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, V214) — record `alias_attestation_id` (an
-    /// assembled act another node holds under another id) as an alias of
-    /// `quorum_key`, whose assembled row this node holds as
-    /// `held_attestation_id`. First write wins.
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), Error> {
-        let _ = (alias_attestation_id, quorum_key, held_attestation_id);
-        Err(Error::Unsupported {
-            method: "note_cosign_alias",
         })
     }
 
@@ -3378,20 +3212,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v61.3.0 (CIRISPersist#1252) — the signed object the group projection
-    /// row `link` holds, as stored (the group-plane executor's own read, on
-    /// the trait), and the `attestation_id` of the row it points at: the
-    /// held-equivalent settle compares an offered assembled act with it.
-    async fn read_group_plane_object(
-        &self,
-        link: &group_plane::GroupRowLink,
-    ) -> Result<Option<(group_plane::GroupSigned, Option<String>)>, Error> {
-        let _ = link;
-        Err(Error::Unsupported {
-            method: "read_group_plane_object",
-        })
-    }
-
     /// v4.8.0 — all identity-occurrence revocations for `identity_key_id`
     /// (no `effective_at` filter — full history). Keyed by the table's
     /// leading PK column.
@@ -3399,36 +3219,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<IdentityOccurrenceRevocation>, Error>;
-
-    /// v4.8.0 — all family-membership revocations for `family_key_id`.
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipRevocation>, Error>;
-
-    /// v49.0.0 (CIRISPersist#910) — all family-membership widenings for
-    /// `family_key_id` (full history; the fold orders them).
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipWidening>, Error>;
-
-    /// v49.0.0 (CIRISPersist#910) — the signer of the family's record and of
-    /// every stored family widening and revocation: what
-    /// [`authorized_family_roster_at`] needs to judge standing. The same
-    /// [`CommunityRosterSigners`] shape a room answers with (one shape of
-    /// roster plane, one shape of signers). [`Error::InvalidArgument`] for an
-    /// unknown family. Default `Unsupported`, so every fold over an
-    /// implementor without it fails secure.
-    async fn family_roster_signers(
-        &self,
-        family_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        let _ = family_key_id;
-        Err(Error::Unsupported {
-            method: "family_roster_signers",
-        })
-    }
 
     /// v4.8.0 — all community-membership revocations for
     /// `community_key_id`.
@@ -3442,37 +3232,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         community_key_id: &str,
     ) -> Result<Vec<CommunityMembershipWidening>, Error>;
-
-    /// v49.0.0 (CIRISPersist#908, FSD `ROOM_ROSTER_AUTHORITY.md` §3) — the
-    /// signer of the room's record and of every stored widening and
-    /// revocation: what [`authorized_roster_at`] needs to judge standing.
-    /// [`Error::InvalidArgument`] for an unknown room. Default `Unsupported`,
-    /// so every fold over an implementor without it fails secure.
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        let _ = community_key_id;
-        Err(Error::Unsupported {
-            method: "community_roster_signers",
-        })
-    }
-
-    /// v4.11.0 (CIRISPersist#154 Ask 5, CEG 0.8 §0.8.2) — geographic
-    /// communities whose constraint cell **contains** `cell_id` (the
-    /// emergency-broadcast cascade read: "which geo-communities does this
-    /// location fall within?"). Scans communities with
-    /// `policy_blob.cohort_subkind == "geographic"` and returns those where
-    /// [`location::h3_cell_contained`](crate::federation::location::h3_cell_contained)`(cell_id, constraint_cell)`.
-    /// Non-geographic communities are never returned.
-    ///
-    /// v62.0.3 (CC ruling C42) — STALE: this reads the earlier
-    /// `policy_blob.geographic_constraint` path and decides containment in
-    /// persist. The ruled constraint is the community record's
-    /// `cohort_subkind_payload` = `geographic_constraint { cell_id,
-    /// cell_resolution }` (resolution 0 to 15; one finer than 7 gates nobody),
-    /// and the reading is `ciris-kernel` 0.6.11's `location::rooms_containing`.
-    async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error>;
 
     /// v21.0.0 (CIRISPersist#504 FLOOR, CIRISEdge advertise/serve bridge) —
     /// bulk-list the full [`SignedFamily`] wrappers (row + the V110 authority
@@ -3510,28 +3269,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = (since, limit);
         Err(Error::Unsupported {
             method: "list_signed_families_since",
-        })
-    }
-
-    /// v21.0.0 (CIRISPersist#504 FLOOR) — bulk-list the full
-    /// [`SignedCommunity`] wrappers since a cursor. Structural mirror of
-    /// [`Self::list_signed_families_since`]: pair-cursor on
-    /// `(admitted_at, community_key_id)` (#668), signed-rows-only contract
-    /// identical.
-    ///
-    /// v61 (CIRISPersist#991) — a PROJECTION read of the signed rows the
-    /// group plane minted, no longer a replication surface: the kind's
-    /// framed carriage is retired (`RETIRED_FRAMED`) and the row rides the
-    /// attestation plane. Off the directory capsule (ABI 12). Default:
-    /// [`Error::Unsupported`]; the backends override.
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedCommunity>, Error> {
-        let _ = (since, limit);
-        Err(Error::Unsupported {
-            method: "list_signed_communities_since",
         })
     }
 

@@ -579,10 +579,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // the tx-level helper C1's genesis import calls inside its own.
     ("sqlite_store_edition2_occurrence", ConnClass::HelperWrite),
     // v62.0.0 (wave O1, S1) — the edition-2 self-roster receipts.
-    ("note_edition2_roster_proposal", ConnClass::Write),
     ("list_open_edition2_roster_proposals", ConnClass::Read),
     ("settle_edition2_roster_proposal", ConnClass::Write),
-    ("edition2_roster_proposal", ConnClass::Read),
     ("list_settled_edition2_roster_proposals", ConnClass::Read),
     // v61 (CIRISPersist#934, S4b) — the transport-destination executor.
     ("store_planned_destination", ConnClass::Write),
@@ -658,7 +656,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("cancel_outbound", ConnClass::Write),
     ("claim_pending_outbound", ConnClass::Write),
     ("clear_active_halt", ConnClass::Write),
-    ("communities_containing", ConnClass::Read),
     ("community_dek_bind_blob_epoch", ConnClass::Write),
     ("community_dek_blob_binding", ConnClass::Read),
     ("community_dek_blob_epoch", ConnClass::Read),
@@ -681,10 +678,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("community_dek_retain_past_epochs", ConnClass::Read),
     ("community_dek_set_key_state", ConnClass::Write),
     ("community_dek_set_retain_past_epochs", ConnClass::Write),
-    // v49.0.0 (#908) — the signers the authorized roster fold judges.
-    ("community_roster_signers", ConnClass::Read),
     // v49.0.0 (#910) — the family twin.
-    ("family_roster_signers", ConnClass::Read),
     ("conn_handle", ConnClass::Door),
     ("conscience_override_rates", ConnClass::Read),
     ("corpus_shape", ConnClass::Read),
@@ -760,7 +754,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_communities_for_member", ConnClass::Read),
     ("list_community_membership_revocations_for", ConnClass::Read),
     ("list_community_membership_widenings_for", ConnClass::Read),
-    ("list_family_membership_widenings_for", ConnClass::Read),
     ("read_consent_peer_rows", ConnClass::Read),
     // v44.6.0 (#857, V147) — the consent_peer_set_for projection read; same class as its twin.
     // v45.0.0 (#871) — the rendition index read and the puller's budget
@@ -785,7 +778,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_stored_delivery_receipts_for", ConnClass::Read),
     ("read_expired_attestation_ids", ConnClass::Read),
     ("list_families_for_member", ConnClass::Read),
-    ("list_family_membership_revocations_for", ConnClass::Read),
     ("list_federation_keys", ConnClass::Read),
     ("list_fountain_decay_candidates", ConnClass::Read),
     ("list_group_versions", ConnClass::Read),
@@ -802,7 +794,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
     ("list_scope_blob_symbols", ConnClass::Write),
-    ("list_signed_communities_since", ConnClass::Read),
     (
         "list_signed_community_membership_revocations_since",
         ConnClass::Read,
@@ -851,9 +842,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("sqlite_append_occurrence_history", ConnClass::HelperWrite),
     ("lookup_public_key", ConnClass::Read),
     ("lookup_role_withdrawal", ConnClass::Read),
-    ("lookup_signed_community", ConnClass::Read),
     // v51.0.0 (CIRISPersist#938) — the witness plane (V159).
-    ("list_lineage_head_cosigns_for", ConnClass::Read),
     ("lookup_signed_record_by_content_hash", ConnClass::Read),
     ("mark_ack_received", ConnClass::Write),
     ("mark_replay_resolved", ConnClass::Write),
@@ -1030,25 +1019,15 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v61 (CC 2.6.2) — the open-time pass's compare-and-delete + ledger row.
     ("set_aside_form_refused", ConnClass::Write),
     ("repair_withdraws_depth", ConnClass::Write),
-    // v59.0.0 (#1099) — the V199 self-roster receipts.
-    ("note_self_roster_proposal", ConnClass::Write),
     // v61.3.0 (CIRISPersist#1252) — the V214 cosign ledgers, the group
     // pointer read, and the I1739 test seam (a `#[cfg(test)]` method).
-    ("cosign_receipt", ConnClass::Read),
     ("list_open_cosign_receipts", ConnClass::Read),
-    ("settle_cosign_receipt", ConnClass::Write),
     ("list_cosign_signatures", ConnClass::Read),
-    ("note_cosign_alias", ConnClass::Write),
     ("cosign_alias", ConnClass::Read),
     ("list_cosign_aliases", ConnClass::Read),
-    ("read_group_plane_object", ConnClass::Read),
-    // CIRISPersist#1198 — the V213 vote windows.
-    ("vote_window_first_held", ConnClass::Read),
     // v61 (the canonical's read storm) — ANALYZE once on a never-analyzed
     // store, then `PRAGMA optimize`: both write sqlite_stat1, on the writer.
     ("plan_statistics_at_open", ConnClass::Write),
-    ("list_open_self_roster_proposals", ConnClass::Read),
-    ("list_settled_self_roster_proposals", ConnClass::Read),
     ("settle_self_roster_proposal", ConnClass::Write),
     ("store_planned_attestation", ConnClass::Write),
     ("store_planned_reseal", ConnClass::Write),
@@ -1099,7 +1078,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ),
     // v61 (CIRISPersist#991) — the group plane's executor.
     ("group_plane_present", ConnClass::Read),
-    ("read_group_object", ConnClass::Read),
     ("link_group_plane_row", ConnClass::Write),
     ("drop_group_projection_row", ConnClass::Write),
     ("read_group_plane", ConnClass::Read),

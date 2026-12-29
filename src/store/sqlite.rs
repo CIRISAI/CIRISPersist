@@ -5191,56 +5191,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("list_families_for_member: {e}")))
     }
 
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<crate::federation::lineage_witness::LineageHeadCosign>, crate::federation::Error>
-    {
-        let id = lineage_key_id.to_owned();
-        self.read(move |conn| {
-            let mut st = conn.prepare(
-                "SELECT lineage_key_id, head_digest_sha256_hex, witness_key_id, head_asserted_at, \
-                        prior_head_digest_sha256_hex, signed_at, signature_classical, signature_pqc \
-                 FROM federation_lineage_head_cosigns WHERE lineage_key_id = ?1 \
-                 ORDER BY signed_at ASC, witness_key_id ASC",
-            )?;
-            let rows = st.query_map([&id], |r| {
-                Ok(crate::federation::lineage_witness::LineageHeadCosign {
-                    lineage_key_id: r.get(0)?,
-                    head_digest_sha256_hex: r.get(1)?,
-                    witness_key_id: r.get(2)?,
-                    head_asserted_at: r.get(3)?,
-                    prior_head_digest_sha256_hex: r.get(4)?,
-                    signed_at: r.get(5)?,
-                    signature_classical: r.get(6)?,
-                    signature_pqc: r.get(7)?,
-                })
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("list lineage head cosigns: {e}")))
-    }
-
-    async fn lookup_signed_community(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Option<crate::federation::SignedCommunity>, crate::federation::Error> {
-        // v50.0.0 (CIRISPersist#926) — the point twin of the signed since-read.
-        let id = community_key_id.to_owned();
-        self.read(move |conn| {
-            conn.query_row(
-                "SELECT * FROM federation_communities WHERE community_key_id = ?1 \
-                   AND authority_key_id IS NOT NULL AND authority_key_id <> ''",
-                [&id],
-                sqlite_row_to_signed_community,
-            )
-            .optional()
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("lookup signed community: {e}")))
-    }
-
     async fn lookup_community(
         &self,
         community_key_id: &str,
@@ -5390,123 +5340,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v4.8.0 (CIRISPersist#161, CEG §11.7.1) — membership revocations.
 
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        let (id, identity) = (proposal_id.to_owned(), identity_key_id.to_owned());
-        let at = first_held_instant_text(received_at);
-        let held = self
-            .write(
-                move |conn| -> Result<Option<SelfRosterRow>, rusqlite::Error> {
-                    // V199 — first-seen wins; the FK names a held row.
-                    conn.execute(
-                        "INSERT OR IGNORE INTO federation_self_roster_proposals \
-                     (attestation_id, identity_key_id, received_at) \
-                     SELECT attestation_id, ?2, ?3 FROM federation_attestations \
-                      WHERE attestation_id = ?1",
-                        rusqlite::params![id, identity, at],
-                    )?;
-                    conn.query_row(
-                        "SELECT attestation_id, identity_key_id, received_at, settled_at, outcome \
-                       FROM federation_self_roster_proposals WHERE attestation_id = ?1",
-                        rusqlite::params![id],
-                        self_roster_row,
-                    )
-                    .optional()
-                },
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("self-roster receipt: {e}")))?;
-        // v62.0.0 (wave GC3; CC 2.7.3) — a receipt for a proposal this node
-        // does not hold WAITS for it: inside a fold attempt the row is held
-        // (`self_roster_not_landed`), reading the proposal, and re-folds when
-        // it lands. Outside an attempt the refusal is unchanged.
-        crate::federation::edition2::fold::reads(
-            crate::federation::edition2::fold::Dep::row_hex(proposal_id)
-                .unwrap_or_else(|| crate::federation::edition2::fold::Dep::key(proposal_id)),
-        );
-        let Some(held) = held else {
-            return Err(crate::federation::edition2::fold::hold(
-                crate::federation::edition2::fold::reason::SELF_ROSTER_NOT_LANDED,
-                crate::federation::Error::InvalidArgument(format!(
-                    "self-roster proposal {proposal_id} is not a held attestation"
-                )),
-            ));
-        };
-        held.into_receipt()
-    }
-
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::Error> {
-        let id = action_id.to_owned();
-        let held = self
-            .read(move |conn| -> Result<Option<String>, rusqlite::Error> {
-                conn.query_row(
-                    "SELECT first_held_at FROM federation_vote_windows WHERE action_id = ?1",
-                    rusqlite::params![id],
-                    |r| r.get(0),
-                )
-                .optional()
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("vote window: {e}")))?;
-        held.map(|t| {
-            chrono::DateTime::parse_from_rfc3339(&t)
-                .map(|d| d.with_timezone(&chrono::Utc))
-                .map_err(|e| crate::federation::Error::Backend(format!("vote window: {e}")))
-        })
-        .transpose()
-    }
-
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        let identity = identity_key_id.map(str::to_owned);
-        let rows = self
-            .read(move |conn| -> Result<Vec<SelfRosterRow>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT attestation_id, identity_key_id, received_at, settled_at, outcome \
-                       FROM federation_self_roster_proposals \
-                      WHERE settled_at IS NULL AND (?1 IS NULL OR identity_key_id = ?1) \
-                      ORDER BY received_at, attestation_id",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![identity], self_roster_row)?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("self-roster receipts: {e}")))?;
-        rows.into_iter().map(SelfRosterRow::into_receipt).collect()
-    }
-
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        let identity = identity_key_id.to_owned();
-        let rows = self
-            .read(move |conn| -> Result<Vec<SelfRosterRow>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT attestation_id, identity_key_id, received_at, settled_at, outcome \
-                       FROM federation_self_roster_proposals \
-                      WHERE settled_at IS NOT NULL AND identity_key_id = ?1 \
-                      ORDER BY settled_at, attestation_id",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![identity], self_roster_row)?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("self-roster settled: {e}")))?;
-        rows.into_iter().map(SelfRosterRow::into_receipt).collect()
-    }
-
     async fn settle_self_roster_proposal(
         &self,
         proposal_id: &str,
@@ -5528,44 +5361,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     }
 
     // ─── v62.0.0 (wave O1, S1) — edition-2 self-roster receipts.
-
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        let (id, identity) = (row_id_hex.to_owned(), identity_key_id.to_owned());
-        let at = first_held_instant_text(received_at);
-        let held = self
-            .write(
-                move |conn| -> Result<Option<SelfRosterRow>, rusqlite::Error> {
-                    // First-seen wins.
-                    conn.execute(
-                        "INSERT OR IGNORE INTO ceg_roster_proposals \
-                         (row_id, identity_key_id, received_at) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![id, identity, at],
-                    )?;
-                    conn.query_row(
-                        "SELECT row_id, identity_key_id, received_at, settled_at, outcome \
-                           FROM ceg_roster_proposals WHERE row_id = ?1",
-                        rusqlite::params![id],
-                        self_roster_row,
-                    )
-                    .optional()
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("edition-2 roster receipt: {e}"))
-            })?;
-        held.ok_or_else(|| {
-            crate::federation::Error::Backend(format!(
-                "edition-2 roster receipt {row_id_hex} not stored"
-            ))
-        })?
-        .into_receipt()
-    }
 
     async fn list_open_edition2_roster_proposals(
         &self,
@@ -5615,31 +5410,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         rows.into_iter().map(SelfRosterRow::into_receipt).collect()
     }
 
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        let id = row_id_hex.to_owned();
-        let row = self
-            .read(
-                move |conn| -> Result<Option<SelfRosterRow>, rusqlite::Error> {
-                    conn.query_row(
-                        "SELECT row_id, identity_key_id, received_at, settled_at, outcome \
-                       FROM ceg_roster_proposals WHERE row_id = ?1",
-                        rusqlite::params![id],
-                        self_roster_row,
-                    )
-                    .optional()
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("edition-2 roster receipt: {e}"))
-            })?;
-        row.map(SelfRosterRow::into_receipt).transpose()
-    }
-
     async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
@@ -5662,27 +5432,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v61.3.0 (CIRISPersist#1252, V214) — the cosign hold's ledgers.
 
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
-        let qk = quorum_key.to_owned();
-        let row = self
-            .read(move |conn| -> Result<Option<CosignRow>, rusqlite::Error> {
-                conn.query_row(
-                    "SELECT quorum_key, group_kind, group_key_id, proposer_key_id, received_at, \
-                            settled_at, outcome \
-                       FROM federation_cosign_pending WHERE quorum_key = ?1",
-                    rusqlite::params![qk],
-                    cosign_row,
-                )
-                .optional()
-            })
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("cosign receipt: {e}")))?;
-        row.map(CosignRow::into_receipt).transpose()
-    }
-
     async fn list_open_cosign_receipts(
         &self,
     ) -> Result<Vec<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
@@ -5702,26 +5451,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         rows.into_iter().map(CosignRow::into_receipt).collect()
     }
 
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        let (qk, outcome) = (quorum_key.to_owned(), outcome.to_owned());
-        let at = first_held_instant_text(settled_at);
-        self.write(move |conn| {
-            conn.execute(
-                "UPDATE federation_cosign_pending SET settled_at = ?2, outcome = ?3 \
-                  WHERE quorum_key = ?1 AND settled_at IS NULL",
-                rusqlite::params![qk, at, outcome],
-            )
-        })
-        .await
-        .map(|_| ())
-        .map_err(|e| crate::federation::Error::Backend(format!("cosign settle: {e}")))
-    }
-
     async fn list_cosign_signatures(
         &self,
         quorum_key: &str,
@@ -5739,30 +5468,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("cosign signatures: {e}")))
-    }
-
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let (a, q, h) = (
-            alias_attestation_id.to_owned(),
-            quorum_key.to_owned(),
-            held_attestation_id.to_owned(),
-        );
-        self.write(move |conn| {
-            conn.execute(
-                "INSERT INTO federation_cosign_aliases \
-                 (alias_attestation_id, quorum_key, held_attestation_id) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (alias_attestation_id) DO NOTHING",
-                rusqlite::params![a, q, h],
-            )
-        })
-        .await
-        .map(|_| ())
-        .map_err(|e| crate::federation::Error::Backend(format!("cosign alias: {e}")))
     }
 
     async fn list_cosign_aliases(
@@ -5804,35 +5509,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("cosign alias: {e}")))
     }
 
-    async fn read_group_plane_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<
-        Option<(crate::federation::group_plane::GroupSigned, Option<String>)>,
-        crate::federation::Error,
-    > {
-        use crate::federation::group_plane::GroupPlaneStore as _;
-        let Some(object) = self.read_group_object(link).await? else {
-            return Ok(None);
-        };
-        let table = link.table.as_str();
-        let (pk, binds) = sqlite_group_link_where(link);
-        let id = self
-            .read(
-                move |conn| -> Result<Option<Option<String>>, rusqlite::Error> {
-                    conn.query_row(
-                        &format!("SELECT attestation_id FROM {table} WHERE {pk}"),
-                        params_from_iter(binds.iter()),
-                        |r| r.get(0),
-                    )
-                    .optional()
-                },
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("group pointer: {e}")))?;
-        Ok(Some((object, id.flatten())))
-    }
-
     async fn list_identity_occurrence_revocations_for(
         &self,
         identity_key_id: &str,
@@ -5853,29 +5529,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| {
             crate::federation::Error::Backend(format!(
                 "list_identity_occurrence_revocations_for: {e}"
-            ))
-        })
-    }
-
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipRevocation>, crate::federation::Error> {
-        let key = family_key_id.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT family_key_id, removed_identity_key_id, removed_at, effective_at, \
-                        reason, witness_set, persist_row_hash \
-                     FROM federation_family_membership_revocations \
-                     WHERE family_key_id = ?1 ORDER BY removed_identity_key_id ASC",
-            )?;
-            let rows = stmt.query_map([&key], sqlite_row_to_family_membership_revocation)?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!(
-                "list_family_membership_revocations_for: {e}"
             ))
         })
     }
@@ -5904,28 +5557,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipWidening>, crate::federation::Error> {
-        let key = family_key_id.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "SELECT family_key_id, member_key_id, joined_at, effective_at, role, \
-                        persist_row_hash \
-                     FROM federation_family_membership_widenings \
-                     WHERE family_key_id = ?1 \
-                     ORDER BY member_key_id ASC, effective_at ASC",
-            )?;
-            let rows = stmt.query_map([&key], sqlite_row_to_family_membership_widening)?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_family_membership_widenings_for: {e}"))
-        })
-    }
-
     async fn list_community_membership_widenings_for(
         &self,
         community_key_id: &str,
@@ -5950,170 +5581,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
-        // v62.0.0 (wave GC3; CC 2.7.3) — a roster read: every fold that asks
-        // it re-folds when the community, a widening or a revocation of it
-        // lands or is withdrawn.
-        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(
-            community_key_id,
-        ));
-        let key = community_key_id.to_owned();
-        let out = self
-            .read(
-                move |conn| -> Result<
-                    Option<crate::federation::CommunityRosterSigners>,
-                    rusqlite::Error,
-                > {
-                    use rusqlite::OptionalExtension;
-                    let Some(record_authority_key_id) = conn
-                        .query_row(
-                            "SELECT authority_key_id FROM federation_communities \
-                             WHERE community_key_id = ?1",
-                            [&key],
-                            |r| r.get::<_, Option<String>>(0),
-                        )
-                        .optional()?
-                    else {
-                        return Ok(None);
-                    };
-                    let roster_event_signers = |sql: &str| -> Result<
-                        Vec<crate::federation::RosterEventSigner>,
-                        rusqlite::Error,
-                    > {
-                        let mut stmt = conn.prepare(sql)?;
-                        let rows = stmt.query_map([&key], |r| {
-                            let at: String = r.get(1)?;
-                            Ok(crate::federation::RosterEventSigner {
-                                member_key_id: r.get(0)?,
-                                effective_at: parse_rfc3339(&at),
-                                authority_key_id: r.get(2)?,
-                                cosigner_key_ids: sqlite_roster_cosignatures(r)?
-                                    .into_iter()
-                                    .map(|c| c.authority_key_id)
-                                    .collect(),
-                            })
-                        })?;
-                        rows.collect()
-                    };
-                    let widening_signers = roster_event_signers(
-                        "SELECT member_key_id, effective_at, authority_key_id, cosignatures \
-                         FROM federation_community_membership_widenings \
-                         WHERE community_key_id = ?1",
-                    )?;
-                    let revocation_signers = roster_event_signers(
-                        "SELECT removed_identity_key_id, effective_at, authority_key_id, \
-                            cosignatures \
-                         FROM federation_community_membership_revocations \
-                         WHERE community_key_id = ?1",
-                    )?;
-                    Ok(Some(crate::federation::CommunityRosterSigners {
-                        record_authority_key_id,
-                        widening_signers,
-                        revocation_signers,
-                    }))
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("community_roster_signers: {e}"))
-            })?;
-        // v62.0.0 (wave GC3; G0 ruling 4) — NOT marked: `canonical_community`
-        // swallows this `InvalidArgument` (a birth being judged has no stored
-        // community yet), so a hold here would leak onto an unrelated row. The
-        // read above is declared; a caller that propagates it (federation/mod.rs
-        // roster folds) is where the hold belongs (found, not done: GC7).
-        out.ok_or_else(|| {
-            crate::federation::Error::InvalidArgument(format!(
-                "community_roster_signers names unknown community_key_id {community_key_id:?}"
-            ))
-        })
-    }
-
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
-
-    async fn family_roster_signers(
-        &self,
-        family_key_id: &str,
-    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
-        // v62.0.0 (wave GC3; CC 2.7.3) — a roster read (see
-        // `community_roster_signers`).
-        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(
-            family_key_id,
-        ));
-        let key = family_key_id.to_owned();
-        let out = self
-            .read(
-                move |conn| -> Result<
-                    Option<crate::federation::CommunityRosterSigners>,
-                    rusqlite::Error,
-                > {
-                    use rusqlite::OptionalExtension;
-                    let Some(record_authority_key_id) = conn
-                        .query_row(
-                            "SELECT authority_key_id FROM federation_families \
-                             WHERE family_key_id = ?1",
-                            [&key],
-                            |r| r.get::<_, Option<String>>(0),
-                        )
-                        .optional()?
-                    else {
-                        return Ok(None);
-                    };
-                    let roster_event_signers = |sql: &str| -> Result<
-                        Vec<crate::federation::RosterEventSigner>,
-                        rusqlite::Error,
-                    > {
-                        let mut stmt = conn.prepare(sql)?;
-                        let rows = stmt.query_map([&key], |r| {
-                            let at: String = r.get(1)?;
-                            Ok(crate::federation::RosterEventSigner {
-                                member_key_id: r.get(0)?,
-                                effective_at: parse_rfc3339(&at),
-                                authority_key_id: r.get(2)?,
-                                cosigner_key_ids: sqlite_roster_cosignatures(r)?
-                                    .into_iter()
-                                    .map(|c| c.authority_key_id)
-                                    .collect(),
-                            })
-                        })?;
-                        rows.collect()
-                    };
-                    let widening_signers = roster_event_signers(
-                        "SELECT member_key_id, effective_at, authority_key_id, cosignatures \
-                         FROM federation_family_membership_widenings \
-                         WHERE family_key_id = ?1",
-                    )?;
-                    let revocation_signers = roster_event_signers(
-                        "SELECT removed_identity_key_id, effective_at, authority_key_id, \
-                            cosignatures \
-                         FROM federation_family_membership_revocations \
-                         WHERE family_key_id = ?1",
-                    )?;
-                    Ok(Some(crate::federation::CommunityRosterSigners {
-                        record_authority_key_id,
-                        widening_signers,
-                        revocation_signers,
-                    }))
-                },
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("family_roster_signers: {e}"))
-            })?;
-        // v62.0.0 (wave GC3; G0 ruling 4) — NOT marked: `canonical_community`
-        // swallows this `InvalidArgument` (a birth being judged has no stored
-        // family yet), so a hold here would leak onto an unrelated row. The
-        // read above is declared; a caller that propagates it (federation/mod.rs
-        // roster folds) is where the hold belongs (found, not done: GC7).
-        out.ok_or_else(|| {
-            crate::federation::Error::InvalidArgument(format!(
-                "family_roster_signers names unknown family_key_id {family_key_id:?}"
-            ))
-        })
-    }
 
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
 
@@ -6382,39 +5850,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(rows)
     }
 
-    async fn communities_containing(
-        &self,
-        cell_id: &str,
-    ) -> Result<Vec<crate::federation::Community>, crate::federation::Error> {
-        // Prefilter to geographic communities in SQL, then h3-filter in
-        // Rust (community cardinality is small; no spatial index).
-        let all: Vec<crate::federation::Community> = self
-            .read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT community_key_id, community_name, members, founded_at, \
-                        consensus_protocol, policy_blob, prev_head_digest, charter_digest, persist_row_hash \
-                     FROM federation_communities \
-                     WHERE json_extract(policy_blob, '$.cohort_subkind') = 'geographic' \
-                     ORDER BY community_key_id ASC",
-                )?;
-                let rows = stmt.query_map([], sqlite_row_to_community)?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("communities_containing: {e}"))
-            })?;
-        Ok(all
-            .into_iter()
-            .filter(|c| {
-                crate::federation::location::geographic_constraint_cell(c.policy_blob.as_ref())
-                    .is_some_and(|constraint| {
-                        crate::federation::location::h3_cell_contained(cell_id, &constraint)
-                    })
-            })
-            .collect())
-    }
-
     // ─── v21.0.0 (CIRISPersist#504 FLOOR) — bulk signed-since reads for the
     //     5 E4 keyless-declaration planes (edge advertise/serve bridge).
     //     Signed-only: `AND authority_key_id IS NOT NULL AND authority_key_id
@@ -6448,36 +5883,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("list_signed_families_since: {e}")))
-    }
-
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedCommunity>, crate::federation::Error> {
-        let since_at = since.as_ref().map(|(t, _)| t.to_rfc3339());
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT *, {pos} AS _pos FROM federation_communities \
-                 WHERE (?1 IS NULL OR {pos} > ?1 OR ({pos} = ?1 AND community_key_id > ?2)) \
-                   AND authority_key_id IS NOT NULL AND authority_key_id <> '' \
-                 ORDER BY {pos} ASC, community_key_id ASC LIMIT ?3",
-                pos = POS_FOUNDED,
-            ))?;
-            let rows = stmt.query_map(rusqlite::params![since_at, since_id, limit], |row| {
-                let pos: String = row.get("_pos")?;
-                Ok(crate::federation::ServedCommunity {
-                    community: sqlite_row_to_signed_community(row)?,
-                    admitted_at: parse_rfc3339(&pos),
-                })
-            })?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_signed_communities_since: {e}"))
-        })
     }
 
     async fn list_signed_location_proofs_since(
@@ -20450,46 +19855,6 @@ impl crate::federation::group_plane::GroupPlaneStore for SqliteBackend {
         .await
         .map(|n| n > 0)
         .map_err(|e| crate::federation::Error::Backend(format!("group plane schema probe: {e}")))
-    }
-
-    async fn read_group_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<Option<crate::federation::group_plane::GroupSigned>, crate::federation::Error> {
-        use crate::federation::group_plane::{GroupPlaneTable as T, GroupSigned as G};
-        let table = link.table;
-        let (pk, binds) = sqlite_group_link_where(link);
-        self.read(move |conn| -> Result<_, rusqlite::Error> {
-            conn.query_row(
-                &format!(
-                    "SELECT * FROM {} WHERE {pk} \
-                       AND authority_key_id IS NOT NULL AND authority_key_id <> ''",
-                    table.as_str()
-                ),
-                params_from_iter(binds.iter()),
-                |r| {
-                    Ok(match table {
-                        T::Families => G::Family(sqlite_row_to_signed_family(r)?),
-                        T::Communities => G::Community(sqlite_row_to_signed_community(r)?),
-                        T::FamilyRevocations => G::FamilyRevocation(
-                            sqlite_row_to_signed_family_membership_revocation(r)?,
-                        ),
-                        T::CommunityRevocations => G::CommunityRevocation(
-                            sqlite_row_to_signed_community_membership_revocation(r)?,
-                        ),
-                        T::FamilyWidenings => {
-                            G::FamilyWidening(sqlite_row_to_signed_family_membership_widening(r)?)
-                        }
-                        T::CommunityWidenings => G::CommunityWidening(
-                            sqlite_row_to_signed_community_membership_widening(r)?,
-                        ),
-                    })
-                },
-            )
-            .optional()
-        })
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("read group object: {e}")))
     }
 
     async fn drop_group_projection_row(

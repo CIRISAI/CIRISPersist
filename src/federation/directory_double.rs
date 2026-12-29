@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 166 delegations, generated. Every one: fault first, then delegate.
+// 148 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -276,35 +276,11 @@ impl FederationDirectory for FaultInjectingDirectory {
             .clear_occurrence_projection(identity_key_id, occurrence_key_id)
             .await
     }
-    async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error> {
-        if let Some(e) = self.faulted("communities_containing") {
-            return Err(e);
-        }
-        self.inner.communities_containing(cell_id).await
-    }
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        if let Some(e) = self.faulted("community_roster_signers") {
-            return Err(e);
-        }
-        self.inner.community_roster_signers(community_key_id).await
-    }
     async fn cosign_alias(&self, attestation_id: &str) -> Result<Option<(String, String)>, Error> {
         if let Some(e) = self.faulted("cosign_alias") {
             return Err(e);
         }
         self.inner.cosign_alias(attestation_id).await
-    }
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<cosign::CosignReceipt>, Error> {
-        if let Some(e) = self.faulted("cosign_receipt") {
-            return Err(e);
-        }
-        self.inner.cosign_receipt(quorum_key).await
     }
     async fn dag_manifests_of_chunk(
         &self,
@@ -416,15 +392,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_objects(typ).await
-    }
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<self_roster::SelfRosterReceipt>, Error> {
-        if let Some(e) = self.faulted("edition2_roster_proposal") {
-            return Err(e);
-        }
-        self.inner.edition2_roster_proposal(row_id_hex).await
     }
     async fn edition2_row_heads(
         &self,
@@ -632,15 +599,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.execute_attestation_query(q).await
-    }
-    async fn family_roster_signers(
-        &self,
-        family_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        if let Some(e) = self.faulted("family_roster_signers") {
-            return Err(e);
-        }
-        self.inner.family_roster_signers(family_key_id).await
     }
     async fn first_row_stating(
         &self,
@@ -921,28 +879,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_families_for_member(member_identity_key_id)
             .await
     }
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipRevocation>, Error> {
-        if let Some(e) = self.faulted("list_family_membership_revocations_for") {
-            return Err(e);
-        }
-        self.inner
-            .list_family_membership_revocations_for(family_key_id)
-            .await
-    }
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipWidening>, Error> {
-        if let Some(e) = self.faulted("list_family_membership_widenings_for") {
-            return Err(e);
-        }
-        self.inner
-            .list_family_membership_widenings_for(family_key_id)
-            .await
-    }
     async fn list_hard_case_events(
         &self,
         filter: hard_case::HardCaseFilter,
@@ -1018,17 +954,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_keys_by_identity_type(identity_type).await
     }
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<lineage_witness::LineageHeadCosign>, Error> {
-        if let Some(e) = self.faulted("list_lineage_head_cosigns_for") {
-            return Err(e);
-        }
-        self.inner
-            .list_lineage_head_cosigns_for(lineage_key_id)
-            .await
-    }
     async fn list_live_consent_grants_by(
         &self,
         node_key_id: &str,
@@ -1067,17 +992,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_open_edition2_roster_proposals(identity_key_id)
             .await
     }
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        if let Some(e) = self.faulted("list_open_self_roster_proposals") {
-            return Err(e);
-        }
-        self.inner
-            .list_open_self_roster_proposals(identity_key_id)
-            .await
-    }
     async fn list_purge_executions_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -1098,27 +1012,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .list_settled_edition2_roster_proposals(identity_key_id)
             .await
-    }
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        if let Some(e) = self.faulted("list_settled_self_roster_proposals") {
-            return Err(e);
-        }
-        self.inner
-            .list_settled_self_roster_proposals(identity_key_id)
-            .await
-    }
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedCommunity>, Error> {
-        if let Some(e) = self.faulted("list_signed_communities_since") {
-            return Err(e);
-        }
-        self.inner.list_signed_communities_since(since, limit).await
     }
     async fn list_signed_community_membership_revocations_since(
         &self,
@@ -1277,15 +1170,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.lookup_public_key(key_id).await
     }
-    async fn lookup_signed_community(
-        &self,
-        community_key_id: &str,
-    ) -> Result<Option<SignedCommunity>, Error> {
-        if let Some(e) = self.faulted("lookup_signed_community") {
-            return Err(e);
-        }
-        self.inner.lookup_signed_community(community_key_id).await
-    }
     async fn note_accord_skip(
         &self,
         feed: &edition2::accord_rescan::FeedPosition,
@@ -1305,45 +1189,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.note_blob_received(sha256, row).await
-    }
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("note_cosign_alias") {
-            return Err(e);
-        }
-        self.inner
-            .note_cosign_alias(alias_attestation_id, quorum_key, held_attestation_id)
-            .await
-    }
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        if let Some(e) = self.faulted("note_edition2_roster_proposal") {
-            return Err(e);
-        }
-        self.inner
-            .note_edition2_roster_proposal(row_id_hex, identity_key_id, received_at)
-            .await
-    }
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        if let Some(e) = self.faulted("note_self_roster_proposal") {
-            return Err(e);
-        }
-        self.inner
-            .note_self_roster_proposal(proposal_id, identity_key_id, received_at)
-            .await
     }
     async fn note_voice_proofs(
         &self,
@@ -1592,15 +1437,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.put_revocation(revocation).await
     }
-    async fn read_group_plane_object(
-        &self,
-        link: &group_plane::GroupRowLink,
-    ) -> Result<Option<(group_plane::GroupSigned, Option<String>)>, Error> {
-        if let Some(e) = self.faulted("read_group_plane_object") {
-            return Err(e);
-        }
-        self.inner.read_group_plane_object(link).await
-    }
     async fn recheck_attestation(&self, row: &Attestation) -> Result<(), Error> {
         if let Some(e) = self.faulted("recheck_attestation") {
             return Err(e);
@@ -1702,19 +1538,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .set_active_halt(family_key_id, active_halt_id, latch_json)
             .await
     }
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("settle_cosign_receipt") {
-            return Err(e);
-        }
-        self.inner
-            .settle_cosign_receipt(quorum_key, outcome, settled_at)
-            .await
-    }
     async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
@@ -1782,15 +1605,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.voice_proofs(rules).await
-    }
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
-        if let Some(e) = self.faulted("vote_window_first_held") {
-            return Err(e);
-        }
-        self.inner.vote_window_first_held(action_id).await
     }
     fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
         self.inner.manifest_blobs_surface()
