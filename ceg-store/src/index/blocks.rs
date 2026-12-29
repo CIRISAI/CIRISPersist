@@ -164,6 +164,9 @@ impl<F: File> Blocks<F> {
 
     /// The same for a change. redb takes this error well where it only wants room for what it reads: it keeps
     /// the page that it could not write, and the read goes on.
+    ///
+    /// No test fails if `set_len` and `sync` do not ask this, for each time a refused `write` came before them. They ask
+    /// so that the file stays as it is in whatever order a later redb calls them: do not take it out as dead.
     fn to_change(&self) -> Result<MutexGuard<'_, State>> {
         let s = self.state()?;
         if self.leave.is_set() {
