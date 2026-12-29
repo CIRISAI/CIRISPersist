@@ -462,7 +462,7 @@ impl CegBackend {
         self.store("lookup_public_key", move |store| {
             let key = key_of(store, &key_id)?;
             if key.is_none() {
-                absence.is_sure::<Error>("lookup_public_key")?;
+                absence.may_lack("lookup_public_key");
             }
             Ok(key.map(Key::record).transpose()?)
         })
@@ -481,12 +481,6 @@ impl CegBackend {
         identity_type: &str,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
         not_yet("list_keys_by_identity_type")
-    }
-
-    pub(crate) async fn list_canonical_withdrawals(
-        &self,
-    ) -> Result<Vec<crate::federation::CanonicalWithdrawal>, crate::federation::Error> {
-        not_yet("list_canonical_withdrawals")
     }
 
     pub(crate) async fn record_role_withdrawal(
@@ -513,13 +507,6 @@ impl CegBackend {
         axis: &crate::federation::key_grant::KeyGrantAxis,
     ) -> Result<Option<String>, crate::federation::Error> {
         not_yet("key_grant_held_owner")
-    }
-
-    pub(crate) async fn execute_attestation_query(
-        &self,
-        q: &crate::federation::attestation_query::AttestationQuery,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        not_yet("execute_attestation_query")
     }
 
     pub(crate) async fn list_attestations_referencing(
@@ -673,7 +660,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("revocations_for_subject", move |store| {
             // a list with revocations in it can lack one too
-            absence.is_sure::<Error>("revocations_for_subject")?;
+            absence.may_lack("revocations_for_subject");
             let mut all: Vec<Revoked> = vec![];
             for key in revocations_of(store, &subject)? {
                 all.extend(
@@ -741,7 +728,10 @@ impl CegBackend {
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::IdentityOccurrence>, crate::federation::Error> {
-        not_yet("list_identity_occurrences_by_occurrence_key")
+        // Nobody can write an occurrence here: `store_edition2_occurrence` and the two `store_planned_` functions beside it
+        // are not written, and no door of Persist comes to one of them. Who writes one of them writes this read with
+        // it, and so does the mover of step 4, for an older store can have occurrences (`ROOM-TRACES.md`).
+        Ok(vec![])
     }
 
     pub(crate) async fn list_identity_occurrence_history_by_occurrence(
@@ -1004,13 +994,6 @@ impl CegBackend {
 
     // AttestationStore
 
-    pub(crate) async fn attesting_identity_type(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("attesting_identity_type")
-    }
-
     pub(crate) async fn composer_replay_held(
         &self,
         attestation_id: &str,
@@ -1032,13 +1015,6 @@ impl CegBackend {
         planned: crate::federation::attestation_admit::PlannedLocalAttestation,
     ) -> Result<(), crate::federation::Error> {
         not_yet("store_planned_local_attestation")
-    }
-
-    pub(crate) async fn store_planned_hard_case(
-        &self,
-        planned: crate::federation::attestation_admit::PlannedHardCase,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("store_planned_hard_case")
     }
 
     pub(crate) async fn trace_agent_id_hash(

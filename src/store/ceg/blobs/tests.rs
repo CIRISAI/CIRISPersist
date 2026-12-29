@@ -16,7 +16,7 @@ use crate::federation::blobs::{
     prepare_manifest_row, ChunkManifest, ChunkRef, ManifestBlobs, StreamClaim,
 };
 use crate::federation::steward_purge::{ReversedTakedowns, TombstoneFloor};
-use crate::federation::{BlobError, EpochBinding};
+use crate::federation::{BlobError, EpochBinding, GroupDekRef};
 use crate::store::sqlite::SqliteBackend;
 
 fn sha(b: &[u8]) -> Sha {
@@ -218,7 +218,7 @@ where
         0 => manifest_sha(rng.below(4) as usize),
         _ => sha(&body(rng.below(BODIES))),
     };
-    match rng.below(16) {
+    match rng.below(17) {
         0 | 1 => {
             let n = rng.below(BODIES);
             let planned = planned_blob(rng, n);
@@ -288,6 +288,17 @@ where
                 .put_disclosure_seal(&digest, &at, row, wrapped, "self")
                 .await;
             format!("seal {}", say(got))
+        }
+        16 => {
+            let (n, symbol) = (rng.below(3), [0, 1, 256][rng.below(3) as usize]);
+            let epoch = [0, 7, u64::MAX][rng.below(3) as usize];
+            let sealed = body(rng.below(BODIES));
+            let (nonce, tag) = ([rng.below(9) as u8; 24], [rng.below(9) as u8; 16]);
+            let of = GroupDekRef::new("a-room".into(), epoch);
+            let got = d
+                .put_scope_blob(sha(&[n as u8]), symbol, nonce, sealed, tag, of)
+                .await;
+            format!("symbol {}", say(got))
         }
         13 | 14 => {
             let sha = blob(rng);
@@ -397,6 +408,12 @@ where
             "seal {n} {}",
             say(d.disclosure_seal_of(&sha(&[n])).await)
         ));
+    }
+    for n in 0..3u8 {
+        for symbol in [0, 1, 2, 256] {
+            let got = d.get_scope_blob(sha(&[n]), symbol).await;
+            out.push(format!("symbol {n} {symbol} {}", say(got)));
+        }
     }
     for n in 0..3 {
         let at = sha(&body(n));
@@ -585,7 +602,7 @@ async fn the_same_answers_as_sqlite() {
     println!("{did:?}");
     for kind in [
         "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
-        "stamp",
+        "stamp", "symbol",
     ] {
         assert!(did.get(kind).is_some_and(|n| *n > 10), "{kind}: {did:?}");
     }
@@ -610,7 +627,7 @@ async fn no_text_in_a_key(ceg: &CegBackend) {
         .unwrap();
     assert!(keys.len() > 20);
     for (space, k) in keys {
-        assert!([1, 32, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
+        assert!([1, 32, 34, 40, 64, 72].contains(&k.len()), "{space}: {k:?}");
         for text in STREAMS
             .iter()
             .chain(&PEOPLE)
@@ -813,41 +830,64 @@ async fn damaged_row(folder: &Path, the_key: bool) -> Sha {
     id
 }
 
-/// The error that names the loss, and not "none".
-fn lost<T: std::fmt::Debug, E: std::fmt::Display>(answer: Result<T, E>, what: &str) {
-    let said = answer.map_err(|e| e.to_string()).unwrap_err();
-    assert!(said.contains("records lost"), "{what}: {said}");
-}
-
-/// Where facts were lost, what finds none says so where "none" would do harm, and goes on where it would not.
+/// Where facts were lost every read and every write goes on. What finds none is counted by its name where "none" may do harm,
+/// and not where it would not.
 #[tokio::test]
-async fn what_records_lost_stops() {
+async fn what_records_lost_counts() {
+    const READS: [&str; 6] = [
+        "has_blob",
+        "the takedowns of a blob",
+        "dag_manifests_of_chunk",
+        "stream_positions_of_chunk",
+        "the content master",
+        "the content KEM identity",
+    ];
     for lose in [false, true] {
         let folder = tempfile::tempdir().unwrap();
         damaged_row(folder.path(), lose).await;
         // if it is only the value that is damaged, this row cannot be read, and nothing is lost
         let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let given = || READS.map(|read| ceg.absence().given(read));
         let none = sha(b"nobody has this");
         let mut chunks = planned_chunks(&mut Rng(5));
         chunks.binding = None;
-        let answers = [
-            ("has_blob", say(ceg.has_blob(&none).await)),
-            ("blob", say(ceg.store_planned_blob(plain(b"new")).await)),
-            ("dag", say(ceg.store_planned_dag(planned_dag(0, "s")).await)),
-            ("chunks", say(ceg.store_planned_chunk_batch(chunks).await)),
-            ("manifests", say(ceg.dag_manifests_of_chunk(&none).await)),
-            ("places", say(ceg.stream_positions_of_chunk(&none).await)),
-            ("master", say(ceg.load_or_init_content_master_row().await)),
-            ("pair", say(ceg.load_or_init_content_kem_identity().await)),
-        ];
-        for (what, said) in answers {
-            assert_eq!(said == "Err(Backend)", lose, "{what}: {said}");
-        }
+        let mut before = given();
+        assert_eq!(before, [0; 6], "nobody has asked");
+        // each call, and the read that is counted by it
+        let mut counts = |read: usize, what: &str| {
+            let now = given();
+            for (n, name) in READS.iter().enumerate() {
+                let moved = now[n] > before[n];
+                assert_eq!(moved, lose && n == read, "{what}: {name}");
+            }
+            before = now;
+        };
+        assert!(!ceg.has_blob(&none).await.unwrap());
+        counts(0, "has_blob");
+        ceg.store_planned_blob(plain(b"new")).await.unwrap();
+        counts(1, "a blob");
+        ceg.store_planned_dag(planned_dag(0, "s")).await.unwrap();
+        counts(1, "a manifest");
+        ceg.store_planned_chunk_batch(chunks).await.unwrap();
+        counts(1, "chunks");
+        assert!(ceg.dag_manifests_of_chunk(&none).await.unwrap().is_empty());
+        counts(2, "manifests");
+        let places = ceg.stream_positions_of_chunk(&none).await.unwrap();
+        assert!(places.is_empty());
+        counts(3, "places");
+        ceg.load_or_init_content_master_row().await.unwrap();
+        counts(4, "the key");
+        ceg.load_or_init_content_kem_identity().await.unwrap();
+        counts(5, "the pair");
+        // each is made once
+        ceg.load_or_init_content_master_row().await.unwrap();
+        ceg.load_or_init_content_kem_identity().await.unwrap();
         assert_eq!(ceg.get_blob(&none).await.unwrap(), None);
         assert_eq!(ceg.disclosure_seal_of(&none).await.unwrap(), None);
         assert_eq!(ceg.get_at_rest_grant(&none, "x").await.unwrap(), None);
         // a blob that is there is there
-        assert!(!lose || ceg.has_blob(&sha(b"something else")).await.unwrap());
+        assert!(ceg.has_blob(&sha(b"something else")).await.unwrap());
+        counts(READS.len(), "what does no harm, or is there");
     }
 }
 
@@ -871,19 +911,29 @@ async fn bytes_that_no_record_names() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, MARK).unwrap();
         assert!(!below(&ceg, move |s| s.has_piece(&id)).await);
-        match state {
-            true => lost(ceg.has_blob(&id).await, "nothing names it"),
-            false => assert!(!ceg.has_blob(&id).await.unwrap()),
-        }
+        assert!(!ceg.has_blob(&id).await.unwrap(), "nothing names it");
+        assert_eq!(ceg.absence().given("has_blob"), u64::from(state));
         assert_eq!(
             files_with(folder.path(), MARK),
             1,
             "a look alone takes nothing"
         );
         take_down(&ceg, &id).await;
-        assert!(!as_a_purge_does(&ceg, &id).await, "it was not held");
+        assert_eq!(files_with(folder.path(), MARK), 1);
+        if state {
+            // the row may only be lost, and the window may be open: no question takes the bytes
+            for _ in 0..2 {
+                assert!(ceg.has_blob(&id).await.unwrap());
+                assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
+                assert_eq!(files_with(folder.path(), MARK), 1, "a look takes nothing");
+            }
+        }
+        assert_eq!(as_a_purge_does(&ceg, &id).await, state);
         assert_eq!(files_with(folder.path(), MARK), 0, "in the state: {state}");
-        assert!(!as_a_purge_does(&ceg, &id).await, "and again");
+        assert!(!as_a_purge_does(&ceg, &id).await, "and it has an end");
+        if !state {
+            assert!(!ceg.has_blob(&id).await.unwrap());
+        }
     }
 }
 
@@ -951,7 +1001,7 @@ async fn damage_does_not_delete_bytes() {
     let id = damaged_row(folder.path(), true).await;
     for open in 0..3 {
         let ceg = CegBackend::open(folder.path()).await.unwrap();
-        lost(ceg.has_blob(&id).await, "the row is lost");
+        assert!(!ceg.has_blob(&id).await.unwrap(), "the row is lost");
         assert!(below(&ceg, move |s| s.has_piece(&id)).await, "open {open}");
         assert!(ceg.has_blob(&sha(b"something else")).await.unwrap());
     }
@@ -961,20 +1011,26 @@ async fn damage_does_not_delete_bytes() {
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
-/// The row is lost and a takedown names the blob: the first step of `ask::takedown` takes its bytes away. Nobody is served it.
+/// The row is lost and a takedown names the blob: a purge finds it at its end and deletes it. Nobody is served it.
 #[tokio::test]
 async fn a_lost_row_under_a_takedown() {
     let folder = tempfile::tempdir().unwrap();
     let id = damaged_row(folder.path(), true).await;
     let ceg = CegBackend::open(folder.path()).await.unwrap();
-    lost(ceg.has_blob(&id).await, "it cannot be said");
+    assert!(!ceg.has_blob(&id).await.unwrap(), "it is not known");
     take_down(&ceg, &id).await;
     assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
     assert_eq!(ceg.blob_head(&id).await.unwrap(), None);
     let again = ceg.store_planned_blob(plain(MARK)).await;
     assert!(matches!(again, Err(BlobError::Purged { .. })), "{again:?}");
     assert_eq!(files_with(folder.path(), MARK), 1);
-    assert!(!as_a_purge_does(&ceg, &id).await);
+    assert!(ceg.has_blob(&id).await.unwrap(), "there are bytes of it");
+    assert_eq!(
+        files_with(folder.path(), MARK),
+        1,
+        "and a look takes nothing"
+    );
+    assert!(as_a_purge_does(&ceg, &id).await);
     assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
@@ -1156,46 +1212,6 @@ async fn one_content_master() {
     assert!(keys[0] != [0; 32]);
 }
 
-/// Each read that stops where facts were lost goes on, and is counted, if its line in the table says so.
-#[cfg(feature = "ceg-under-test")]
-#[tokio::test]
-async fn what_records_lost_lets_go_on() {
-    let folder = tempfile::tempdir().unwrap();
-    damaged_row(folder.path(), true).await;
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let none = sha(b"nobody has this");
-    let counted = |read: &str| {
-        let before = ceg.absence().unsure();
-        ceg.for_tests().let_go_on(read);
-        before
-    };
-    let moved = |before: u64| assert!(ceg.absence().unsure() > before);
-
-    let n = counted("has_blob");
-    assert!(!ceg.has_blob(&none).await.unwrap());
-    moved(n);
-    let n = counted("the takedowns of a blob");
-    ceg.store_planned_blob(plain(b"new")).await.unwrap();
-    moved(n);
-    let n = counted("dag_manifests_of_chunk");
-    assert!(ceg.dag_manifests_of_chunk(&none).await.unwrap().is_empty());
-    moved(n);
-    let n = counted("stream_positions_of_chunk");
-    assert!(ceg
-        .stream_positions_of_chunk(&none)
-        .await
-        .unwrap()
-        .is_empty());
-    moved(n);
-    let n = counted("the content master");
-    ceg.load_or_init_content_master().await.unwrap();
-    moved(n);
-    assert!(ceg.load_or_init_content_kem_identity().await.is_err());
-    let n = counted("the content KEM identity");
-    ceg.load_or_init_content_kem_identity().await.unwrap();
-    moved(n);
-}
-
 /// The key pair for what others wrap is made once, its private halves belong to its public ones, and they lie in no file in
 /// plain. Nothing here prints them.
 #[tokio::test(flavor = "multi_thread")]
@@ -1375,11 +1391,17 @@ async fn a_damaged_fact_is_never_none() {
         let damaged = tempfile::tempdir().unwrap();
         copy(folder.path(), damaged.path());
         let log = damaged.path().join("own-00000001");
-        // the value stands behind its key, and the last copy is the one that counts
-        let fact = [&k[..], &value].concat();
+        // the value stands behind its key, which is filled up to 8 bytes, and the last copy is the one that counts
+        let fact = [
+            &k[..],
+            &vec![0; k.len().next_multiple_of(8) - k.len()],
+            &value,
+        ]
+        .concat();
         let mut bad = whole.clone();
         let at = bad.windows(fact.len()).rposition(|w| w == fact);
-        bad[at.unwrap() + k.len() + value.len() / 2] ^= 1;
+        let at = at.unwrap_or_else(|| panic!("{name}: a value of {} bytes", value.len()));
+        bad[at + fact.len() - value.len().div_ceil(2)] ^= 1;
         std::fs::write(&log, bad).unwrap();
         let ceg = CegBackend::open(damaged.path()).await.unwrap();
         assert!(ceg.absence().sure(), "{name}: nothing is lost");
@@ -1388,6 +1410,14 @@ async fn a_damaged_fact_is_never_none() {
             matches!(said, Err(ceg_store::Error::Damaged { .. })),
             "{name}"
         );
+        // whoever meets it, it is counted by its kind and the host is told, before anything else is asked
+        let news = ceg.news().damaged;
+        assert!(
+            matches!(&news[..], [d] if d.kind == name && d.met == 1),
+            "{name}: {news:?}"
+        );
+        let kind = crate::store::ceg::Signal::Damaged { kind: name };
+        assert_eq!(ceg.signals().try_recv(), Ok(kind), "{name}");
         let after = all(&ceg).await;
         let differ: Vec<_> = before.iter().zip(&after).filter(|(b, a)| a != b).collect();
         for (b, a) in &differ {
@@ -1515,4 +1545,146 @@ async fn a_delete_that_panicked() {
         assert_eq!(ceg.has_blob(&id).await.unwrap(), held, "{how}");
         assert_eq!(ceg.delete_blob(&id).await.unwrap(), held, "{how}");
     }
+}
+
+#[cfg(feature = "ceg-under-test")]
+async fn forget(ceg: &CegBackend, space: ceg_store::types::Space, prefix: &[u8]) {
+    let prefix = prefix.to_vec();
+    below(ceg, move |s| {
+        for key in under(s, space, &prefix)? {
+            let (key, value) = (&key[..], None);
+            s.change(&[Change { space, key, value }])?;
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// Open again, in the state "records lost".
+#[cfg(feature = "ceg-under-test")]
+async fn after_a_loss(folder: &Path, ceg: CegBackend) -> CegBackend {
+    drop(ceg);
+    crate::store::ceg::for_tests::say_facts_were_lost(folder).unwrap();
+    CegBackend::open(folder).await.unwrap()
+}
+
+/// How many answers since the open may have been wrong.
+#[cfg(feature = "ceg-under-test")]
+fn unsure(ceg: &CegBackend) -> u64 {
+    ceg.news().answers.iter().map(|a| a.given).sum()
+}
+
+/// The links and places of a chunk are lost, one after the other. As long as a manifest is held that lists it, both reads
+/// still know the file. Outside the state nobody looks.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_lost_link_is_read_from_the_manifest() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let chunk = sha(&body(2));
+    ceg.store_planned_blob(plain(&body(2))).await.unwrap();
+    ceg.store_planned_dag(planned_dag(0, "s-0")).await.unwrap();
+    ceg.store_planned_dag(planned_dag(1, "s-1")).await.unwrap();
+    // a manifest that cannot be read is passed over
+    ceg.store_planned_dag(planned_dag(3, "s-3")).await.unwrap();
+    let hex = hex::encode(manifest_sha(3));
+    let bad = folder.path().join("bytes").join(&hex[..2]).join(&hex);
+    std::fs::write(bad, b"no manifest").unwrap();
+    let (m0, m1) = (manifest_sha(0), manifest_sha(1));
+    let both: std::collections::BTreeSet<Sha> = [m0, m1].into();
+    let manifests = async |ceg: &CegBackend| {
+        let of = ceg.dag_manifests_of_chunk(&chunk).await.unwrap();
+        of.into_iter().collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(manifests(&ceg).await, both);
+    forget(&ceg, spaces::DAG_OF_CHUNK, &key(&[&chunk, &m1])).await;
+    assert_eq!(manifests(&ceg).await, [m0].into(), "nothing is lost here");
+    assert!(ceg
+        .stream_positions_of_chunk(&chunk)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    let counted = unsure(&ceg);
+    assert_eq!(manifests(&ceg).await, both);
+    let streams = |at: Vec<(String, crate::federation::StreamChunkRef)>| {
+        at.into_iter()
+            .map(|(s, at)| (s, at.seq))
+            .collect::<Vec<_>>()
+    };
+    let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
+    assert_eq!(places, [("s-0".to_owned(), 1), ("s-1".to_owned(), 0)]);
+    assert_eq!(unsure(&ceg), counted + 2, "each may still lack one");
+
+    // no link at all of the second one, and no stream: its manifest is known, and not whose it is
+    forget(&ceg, spaces::DAG_CHUNK, &m1).await;
+    assert_eq!(manifests(&ceg).await, both);
+    let places = streams(ceg.stream_positions_of_chunk(&chunk).await.unwrap());
+    assert_eq!(places, [("s-0".to_owned(), 1)]);
+    // and nothing of it
+    forget(&ceg, spaces::BLOB, &m1).await;
+    assert_eq!(manifests(&ceg).await, [m0].into());
+}
+
+/// The content key is lost, and the pair with it, though its record is there. New ones are made, once, behind the old places;
+/// what is there stays; and if the old key comes back the new one still counts.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_lost_content_key() {
+    use crate::federation::at_rest_cascade::{unwrap_dek_v2_json, wrap_dek_v2};
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let first = ceg.load_or_init_content_master().await.unwrap();
+    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
+    let fact = |space| move |s: &super::CegStore| Ok(s.fact(space, ONLY)?.unwrap());
+    let old_master = below(&ceg, fact(spaces::CONTENT_MASTER)).await;
+    let old_pair = below(&ceg, fact(spaces::CONTENT_KEM)).await;
+    forget(&ceg, spaces::CONTENT_MASTER, &[]).await;
+
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    let counted = unsure(&ceg);
+    let second = ceg.load_or_init_content_master().await.unwrap();
+    assert!(second != first, "the same key again");
+    assert_eq!(unsure(&ceg), counted + 1);
+    let new = ceg.load_or_init_content_kem_identity().await.unwrap();
+    assert!(new != pair, "the old pair opens nothing");
+    assert_eq!(unsure(&ceg), counted + 2);
+    let wrap = |p: &crate::federation::identity_aggregate::ContentKemIdentity| {
+        wrap_dek_v2(&p.x25519_pubkey_b64, &p.ml_kem_768_pubkey_b64, &[5; 32]).unwrap()
+    };
+    let private = ceg.load_content_kem_private_halves().await.unwrap();
+    assert!(unwrap_dek_v2_json(&private, &wrap(&new)).unwrap() == [5; 32]);
+    assert!(unwrap_dek_v2_json(&private, &wrap(&pair)).is_err());
+    let still = below(&ceg, fact(spaces::CONTENT_KEM)).await;
+    assert!(still == old_pair, "the old pair is written over");
+
+    // again, and after an open: no third one, and nothing more to tell
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
+    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
+    assert_eq!(unsure(&ceg), 0);
+
+    // somebody brings the old key back
+    put_fact(&ceg, spaces::CONTENT_MASTER, ONLY.to_vec(), old_master).await;
+    assert!(ceg.load_or_init_content_master().await.unwrap() == second);
+    assert_eq!(ceg.load_or_init_content_kem_identity().await.unwrap(), new);
+    let held = below(&ceg, |s| under(s, spaces::CONTENT_MASTER, &[])).await;
+    assert_eq!((held.len(), &held[0]), (2, &vec![0]));
+}
+
+/// Only the pair is lost: the content key stays, and a new pair is made behind the old place.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_lost_key_pair() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let master = ceg.load_or_init_content_master().await.unwrap();
+    let pair = ceg.load_or_init_content_kem_identity().await.unwrap();
+    forget(&ceg, spaces::CONTENT_KEM, &[]).await;
+    let ceg = after_a_loss(folder.path(), ceg).await;
+    assert!(ceg.load_or_init_content_master().await.unwrap() == master);
+    assert!(ceg.load_or_init_content_kem_identity().await.unwrap() != pair);
+    let held = below(&ceg, |s| under(s, spaces::CONTENT_KEM, &[])).await;
+    assert!(held.len() == 1 && held[0] != [0], "at a place of its own");
 }

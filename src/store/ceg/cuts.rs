@@ -17,8 +17,8 @@ use std::sync::Mutex;
 
 use ceg_store::sim::{Disk, Record, Rng, SimFiles};
 
-use super::held::Statements;
-use super::{spaces, CegBackend};
+use super::CegBackend;
+use crate::federation::edition2::store::StatementCursor;
 
 mod sequences;
 
@@ -141,58 +141,12 @@ fn held(look: &Look) -> Look {
     look.iter().filter(|l| is_held(l)).cloned().collect()
 }
 
-fn text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(t) if !t.contains(|c: char| c.is_control()) => t.to_owned(),
-        _ => format!("0x{}", hex::encode(bytes)),
-    }
-}
-
 /// Everything, or the first error: a store that was cut has to be able to say all of it.
 fn look(ceg: &CegBackend, reads: Reads) -> Result<Look, String> {
-    let store = &ceg.open.store;
     if !ceg.absence().sure() {
         return Err("the store says that it lost facts".into());
     }
-    let mut lines = vec![];
-    (|| {
-        for (name, space) in spaces::ALL {
-            for key in store.facts(*space, &[], usize::MAX)? {
-                let value = store.fact(*space, &key)?.unwrap_or_default();
-                lines.push(format!(
-                    "fact {name} {} {}",
-                    hex::encode(&key),
-                    text(&value)
-                ));
-            }
-        }
-        let s = Statements {
-            store,
-            state: &ceg.open.held,
-        };
-        for h in store.feed(0, usize::MAX)? {
-            // one that was erased may be there again under another number
-            let bytes = match h.erased {
-                true => "erased".into(),
-                false => match s.statement(&h.statement)? {
-                    Some(bytes) => {
-                        format!("{} {:?}", hex::encode(bytes), s.merged_time(&h.statement))
-                    }
-                    None => "DAMAGED".into(),
-                },
-            };
-            let (id, row) = (hex::encode(h.statement), hex::encode(h.row));
-            lines.push(format!("statement {id} {} of {row} {bytes}", h.number));
-        }
-        for sha in store.pieces(&[0; 32], usize::MAX)? {
-            let len = store.piece_len(&sha)?.unwrap_or(0) as usize;
-            let bytes = store.read_piece(&sha, 0, len)?;
-            let bytes = bytes.map_or("MISSING".into(), hex::encode);
-            lines.push(format!("piece {} {bytes}", hex::encode(sha)));
-        }
-        Ok(())
-    })()
-    .map_err(|e: ceg_store::Error| format!("a look fails: {e}"))?;
+    let mut lines = ceg.everything()?;
     for (n, said) in reads(ceg).into_iter().enumerate() {
         let said = said.map_err(|e| format!("read {n} fails: {e}"))?;
         lines.push(format!("read {n:02} {said}"));
@@ -257,6 +211,43 @@ fn left_in(disk: &Disk, texts: &[&Vec<u8>]) -> Option<String> {
     files
         .find(|(_, bytes)| has(bytes))
         .map(|(name, _)| name.clone())
+}
+
+/// Somebody who reads the feed page by page, as a peer is served it, and keeps what came last of each statement.
+#[derive(Default)]
+struct Follower {
+    at: Option<StatementCursor>,
+    has: BTreeMap<[u8; 32], Vec<u8>>,
+}
+
+impl Follower {
+    fn reads_on(&mut self, ceg: &CegBackend) -> Result<(), String> {
+        loop {
+            let page = now(ceg.edition2_statements_since(self.at.as_ref(), 2));
+            let page = page.map_err(|e| format!("the feed: {e}"))?;
+            let Some(last) = page.last() else {
+                return Ok(());
+            };
+            self.at = Some(last.cursor);
+            for s in page {
+                self.has.insert(s.cursor.statement_id, s.bytes);
+            }
+        }
+    }
+
+    /// What the feed has from its beginning and this one, who only read on, has not, or has with other bytes. A
+    /// statement that is erased is in no feed any more, and nobody is told of that by it.
+    fn misses(&self, ceg: &CegBackend) -> Result<Vec<String>, String> {
+        let mut all = Self::default();
+        all.reads_on(ceg)?;
+        let lacks = |(id, bytes): &(&[u8; 32], &Vec<u8>)| self.has.get(*id) != Some(bytes);
+        Ok(all
+            .has
+            .iter()
+            .filter(lacks)
+            .map(|(id, _)| hex::encode(id))
+            .collect())
+    }
 }
 
 /// The space and the key of what is held.
@@ -369,6 +360,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// The store as it is behind so many steps, all synced.
+    fn opened_after(&self, steps: usize) -> Result<CegBackend, String> {
+        let disk = self.record.disk(self.ends[steps], 1, &mut Rng(1));
+        open(&SimFiles::from_disk(disk, false))
+    }
+
     /// The step that was under way behind this operation, if one was, and how many had returned.
     fn at(&self, operation: usize) -> (usize, bool) {
         let done = self.ends.iter().rposition(|end| *end <= operation);
@@ -472,9 +469,21 @@ impl<'a> Model<'a> {
         // nobody was told of an end, so the caller asks again
         if under_way && happened == done {
             let step = &self.of.steps[done];
+            // one read the feed before the call that was cut, one between the cut and the same call again
+            let mut before = Follower::default();
+            before.reads_on(&self.opened_after(done)?)?;
+            let mut between_the_two = Follower::default();
+            between_the_two.reads_on(&ceg)?;
             (step.call)(&ceg).map_err(|e| format!("the same call again: {e}"))?;
             drop(ceg);
             let ceg = open(&files)?;
+            for (who, mut follower) in [("before", before), ("between", between_the_two)] {
+                follower.reads_on(&ceg)?;
+                let misses = follower.misses(&ceg)?;
+                if !misses.is_empty() {
+                    return Err(format!("who read the feed {who} never gets {misses:?}"));
+                }
+            }
             let mut now = timeless(&look(&ceg, self.of.reads)?);
             let mut after = timeless(&self.looks[done + 1]);
             if step.may_be_later {

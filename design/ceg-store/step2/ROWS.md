@@ -379,8 +379,9 @@ that cannot is written before the statement; nothing hangs on "new". For each pl
 **`put_edition2_statement`, `put_edition2_object`.** One commit, no fact.
 
 **The merged receipts.** They cannot be worked out: a peer brought them. But there is no gap between a put and the
-fact. A merge happens only for a statement that is held, and then it is one `change` and no put. A power cut leaves
+fact of **one** statement. A merge happens only for a statement that is held, and then it is one `change` and no put. A power cut leaves
 it whole or not at all, and without it the statement is served as before, until a peer offers the receipt again.
+(A genesis write takes many statements: see there.)
 Three more cases:
 
 - *An erasure.* The text goes first, then the fact, in the same call before it answers. A cut between them leaves a
@@ -400,6 +401,11 @@ voice that was to go anyway, and the same offer again completes it. If the put f
 the drops back and the new store does not. The backend should refuse a write if one of the three lists is not empty,
 so that a later change is noticed.
 
+It is one put and then, only if a held voice comes with a new receipt, one `change`. Between them the new ones are there and
+the receipt is not, where SQLite has one transaction for both. The part "keys and fold" found this with its power cuts (`CUTS.md`). The next offer
+brings the receipt, and the statement then stands behind the new ones in the feed. If no offer comes, this device holds the statement as if nobody had
+sent the receipt; section 13 says who would miss it. A panic there is tested too (section 15).
+
 **The deletions** (the part "erase"). Fold records cannot be worked out from statements: they say how a row arrived.
 Nor can a stub, once the text is gone.
 
@@ -410,9 +416,8 @@ Nor can a stub, once the text is gone.
 - `purge_delete_tombstoned_statements`: one `erase`.
 - `drop_held_row` **is not mended by either order.** Its door asks the fold record whether the row is held. If that
   goes first, a cut leaves a statement that the sweep never finds again. If the text goes first, the sweep skips the
-  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. **Decided: it stays "not
-  yet".** Only `lapse_short_counted_rows` calls it, and nothing calls that. A note that an open finishes was
-  planned here and is in this file's history (78c5275); part "erase" found a case in which it loses a fold record.
+  row, since it has no first-held time (`fold.rs:1829`), and the record stays "held" for ever. The part "erase" has written it
+  since, with a note of the voices to go that the open or the same call finishes (`ERASE.md`). Section 15 has it with panics.
 
 **A stub beside a row that is still held** is new: SQLite never shows it. It lasts from the first commit to the
 second, or after a cut until the call comes again. It changes no answer: each of the six readers of a stub asks for
@@ -688,3 +693,64 @@ The first version of the put gave a time to everything offered, and did the merg
 a clock that stands still the next new statement came one microsecond late. In a write with both kinds the order of the
 feed was another one too. Now the put looks at everything first and then writes: the new ones in one commit, the merges in
 one more.
+
+## 15. The one lock under threads
+
+The tests are in `src/store/ceg/threads/tests.rs`, with `ceg-under-test`. They are in the crate and not in `tests/`, for the plans of the
+blob writes are the crate's own types. What each function writes is in `WATCHED.md`, from a run.
+
+**How "the same as in some order" is checked.** Each write takes the lock once, and the turns with it are counted. So the order there was
+is known. The same writes are made again in that order on SQLite, and **every answer and every read has to be the same**, also the order of the feed.
+
+| test | what it does |
+|---|---|
+| `writes_from_many_threads_are_as_in_one_order` | 8 threads, 250 writes each, of 37 kinds in every group, on six things. Twice |
+| `writes_that_always_meet_are_as_in_one_order` | 24 runs with a few kinds each on two things (keys: five). Every six writes all threads stop, every read is compared, and they begin on new things |
+| `a_panic_behind_every_step_is_mended_by_the_same_call` | the nine writes of `SCENES`, a panic behind each of their 30 steps; all reads and writes of eleven kinds on other things; the same call again. Then every fact, piece and read is as after a whole call |
+| `another_write_meets_a_drop_that_was_cut` | the row is put again and not dropped again. It gets no old receipts |
+| `panics_among_threads_are_mended` | 6 threads, 1,000 writes each on things of their own, and about 100 planted panics among them. Each makes its call again and has in the end what SQLite has |
+
+Beside the writers in the first two: three readers of everything, one that reads nothing but bytes, and one that keeps what it read and reads anew only what "changed since"
+names, as Persist does. A read is never an error, a blob is never half there, and what was kept is what is held in the end.
+
+- **No deadlock.** If the threads are not through within two minutes, the test prints what each had done and fails.
+- **The lock.** Of each function the test knows how often it took the lock and which writes it made. A write without it, a function that takes it twice, and a read
+  that takes it (but for the known ones) fail.
+- **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
+  says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
+
+**Mistakes planted, each alone:**
+
+| the mistake | found by |
+|---|---|
+| a write takes no lock (each of the 35 functions there were; `drop_held_row` came later and was not tried) | 34 by the count of the locks; `store_planned_blob` already by a read that finds a row without bytes |
+| the same, but the count is deceived, so that only the comparison with SQLite can tell | 34 of 35, four of them not in every run, for it is chance who meets whom. Not `removal_ack_put`: it keeps the first time, and nothing reads that time |
+| the lock let go and taken again between the look and the change | two locks in one call |
+| a read of voices takes the lock | the count |
+| a function takes the lock while it has it | the deadlock is told |
+| a panic closes the lock | the panic tests |
+| the generation moves before the commit | "an old answer was kept" |
+| the facts of a blob before its bytes; the text of a row erased before its stub is kept | the panic tests |
+| old receipts are kept for a statement that is put again | `another_write_meets_a_drop_that_was_cut` |
+| a read of bytes that are gone does not look again | the reader of bytes, with a pause between the row and its bytes |
+| `drop_held_row`: the fold record goes before the text | the panic tests |
+| the note of a delete is cleared and the bytes stay | not here. `a_delete_that_panicked` of the part "blobs" |
+
+**The price.** How long a small write (one fact) waits while other threads write without a pause. Median, 95th of 100, largest, of 400; the second of two runs. Four
+cores, a synced folder in a cloud machine. The release build has `lto` off. How fast a sync is on that disk was not looked at.
+
+| beside | debug | release |
+|---|---|---|
+| nobody | 0.4, 0.9, 48.5 ms | 0.4, 0.6, 2.1 ms |
+| 1 thread, small writes of every group | 0.6, 2.2, 5.6 ms | 0.5, 1.6, 2.7 ms |
+| 4 threads | 1.7, 4.8, 6.3 ms | 1.4, 3.4, 8.0 ms |
+| 8 threads | 3.5, 7.4, 13.9 ms | 2.4, 5.4, 12.2 ms |
+| 1 thread, blobs of 1 MiB | 1.5, 3.5, 4.6 ms | 2.0, 3.2, 4.4 ms |
+| 4 threads | 15.3, 18.1, 22.0 ms | 7.4, 10.2, 13.7 ms |
+| 8 threads | 35.3, 40.5, 212.0 ms | 18.4, 22.8, 50.7 ms |
+
+The first run gave nearly the same middles. The largest one jumps from run to run (up to 296 ms in debug), also beside nobody. So the wait grows with the number of
+those who write, about one blob's time for each.
+
+**Not tested here:** the graph under threads (its four writes are one `change` each under the lock, seen in a run); the two prunes and the content keys (the same);
+errors of the disk while threads write; more than one process, which the folder's lock keeps out.
