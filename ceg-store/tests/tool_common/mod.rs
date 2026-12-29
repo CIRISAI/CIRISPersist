@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU32, Ordering},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// Damage the first record in each of these files of a log. A store that opens this writes over what it cannot read, by a
@@ -56,7 +56,12 @@ impl Folder {
     pub fn write(&self, name: &str, bytes: &[u8]) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
+        // Long ago, so that whoever writes it again gives it another time, also with the same bytes and in the same tick of
+        // the clock, which can be 16 ms on Windows
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
     }
 
     pub fn read(&self, name: &str) -> Vec<u8> {
