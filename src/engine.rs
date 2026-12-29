@@ -5394,6 +5394,10 @@ impl Engine {
                 BackendDispatch::Sqlite(b) => {
                     crate::ask::tree_cache::finish_cut(b.as_ref(), &ask).await
                 }
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(b) => {
+                    crate::ask::tree_cache::finish_cut(b.as_ref(), &ask).await
+                }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
                     crate::ask::tree_cache::finish_cut(b.as_ref(), &ask).await
