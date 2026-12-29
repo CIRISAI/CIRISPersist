@@ -713,13 +713,7 @@ fn a_store_of_a_newer_program_is_refused_and_left_as_it_is() {
 /// that, and the word that something was given up is never taken back.
 #[test]
 fn facts_that_a_tidying_gives_up_are_never_missing_without_a_word() {
-    given_up(&[(2, 1, Hurt::Gone), (3, 3, Hurt::Gone), (3, 2, Hurt::Header)]);
-}
-
-#[test]
-#[ignore = "fails on c1e4f9e5: a tidying takes a segment of zeros for one that is needed no more (`Log::live`)"]
-fn facts_in_a_segment_of_zeros_are_never_missing_without_a_word() {
-    given_up(&[(4, 1, Hurt::AllZeros)]);
+    given_up(&[(2, 1, Hurt::Gone), (3, 3, Hurt::Gone), (3, 2, Hurt::Header), (4, 1, Hurt::AllZeros)]);
 }
 
 fn given_up(cases: &[(u32, u32, Hurt)]) {
@@ -818,7 +812,6 @@ fn given_up(cases: &[(u32, u32, Hurt)]) {
 /// Ten facts in as many segments, and the records of the second are zeros. Without leave to give anything up a tidying
 /// must stop there, for the fact is needed; and once the index is made again the open must say that facts are lost.
 #[test]
-#[ignore = "fails on c1e4f9e5: the tidying deletes the segment, and nothing ever says so (`Log::live`)"]
 fn a_tidying_does_not_pass_over_a_segment_of_zeros() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
@@ -842,7 +835,6 @@ fn a_tidying_does_not_pass_over_a_segment_of_zeros() {
 
 /// The same for statements: what a tidying does with a segment whose records are zeros, and what is known afterwards.
 #[test]
-#[ignore = "fails on c1e4f9e5: the tidying gives `Ok(true)`, and nothing ever says so (`part` in log/tidy.rs)"]
 fn a_tidying_of_statements_does_not_pass_over_zeros_without_a_word() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
@@ -1003,7 +995,6 @@ fn records_that_became_zeros_are_told_of() {
 }
 
 #[test]
-#[ignore = "fails on c1e4f9e5: see `a_tidying_does_not_pass_over_a_segment_of_zeros`"]
 fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
     let counts = zeros_over_records(&[Then::Tidying, Then::GoneTidying]);
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
