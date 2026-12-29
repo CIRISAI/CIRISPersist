@@ -24,7 +24,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 
 ## 2. What is asked
 
-"has" means `tests/beside` asks it today (in brackets its name there, where it is another one). "new" means nobody asks it yet.
+"has" means `tests/beside` asks it today (in brackets its name there, where it is another one). "new" means nobody asks it yet. (As of 29 December, afternoon.)
 
 ### Statements and rows
 
@@ -35,7 +35,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `edition2_rows_where`: `Sub`, `Signer`, `OccurrenceKey`, `LaneRows` | keys, lanes | has |
 | the same: `Naming`, `TargetedByRecord`; `Targeting` | rows; once | has |
 | the same: `Past`, `Over`, `OverIn` | chosen starts, not all rows (MOVE.md says which) | has |
-| the same: `RoomRoster` | rooms | new |
+| the same: `RoomRoster` | rooms | has |
 | `edition2_rows_of_family`, `edition2_subs_of_family` | families; pages of 1 and of many | has |
 | `edition2_rows_naming` | rows with every role | has |
 | `edition2_rows_of_key`, `edition2_rows_open_of_key`, `edition2_rows_addressed_to` | keys, page by page to the end | has |
@@ -43,7 +43,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `edition2_statements_since`, `edition2_statement_ids_since` | from the start to the end; then from each cursor given | has |
 | `edition2_objects` | every type | has |
 | `first_row_stating` | the digests that held rows state | has |
-| `voice_proofs` | the rules of today, and every other in the table | new |
+| `voice_proofs` | the rules of today, and every other in the table | new; `beside` asks it only to explain a difference |
 | `root_edges_carried` | rows, in lots | has |
 
 ### Purges
@@ -61,7 +61,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | read | asked for | |
 |---|---|---|
 | `fold_state`, `fold_held` | rows | has |
-| `fold_held_page` | to the end | new; `beside` asks `held_rows_listed` above it, which was always empty |
+| `fold_held_page` | to the end | `beside` asks `held_rows_listed` above it |
 | `fold_slot_rows`, `fold_slot_held` | every slot of the fold table | new |
 | `lookup_public_key`, `revocations_for` | keys | has |
 | `revocations_for_subject` | the hash of each key | new |
@@ -69,7 +69,7 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `get_halt_latch` | every accord family | has |
 | `get_active_halt` | every accord family | has |
 | `removal_acks_among` | every removal request | new |
-| `list_announced_peers`, `peer_quota_observation` | once | new |
+| `list_announced_peers`, `peer_quota_observation` | once | has the first |
 | `list_all_transport_destinations_unfolded`, `list_transport_destinations_for_unfolded`, `list_transport_destinations_by_destination_unfolded` | once; keys; destinations | has the first two |
 
 ### Bytes
@@ -80,12 +80,12 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `blob_first_seen_ms` | addresses, the VALUE | has, but `beside` compares only whether there is one |
 | `get_blob_range` | addresses: the last 100 bytes | has |
 | `dag_chunks_of_manifest`, `stream_positions_of_chunk` | addresses | has |
-| `streams_of_manifest`, `dag_manifests_of_chunk`, `dag_streams_naming` | addresses | new |
+| `streams_of_manifest`, `dag_manifests_of_chunk`, `dag_streams_naming` | addresses | has the last two |
 | `stream_chunks`, `latest_stream_sth` | streams | has |
-| `stream_manifests`, `stream_named_digests` | streams | new |
+| `stream_manifests`, `stream_named_digests` | streams | has the second |
 | `trace_id_of_blob` | addresses | has |
 | `list_disclosure_seals` | once, WITH the address | has, but `beside` hides the address |
-| `disclosure_seal_of`; `disclosure_seal_rows_at` | digests of seals; their addresses | new; the second is asked underneath |
+| `disclosure_seal_of`; `disclosure_seal_rows_at` | digests of seals; their addresses | has, without the address |
 | `list_at_rest_grant_recipients` | addresses | has, for seals only |
 | `get_at_rest_grant`, `get_at_rest_grant_row` | each address with each recipient | new |
 | `tree_cache_entries` | once | new; `beside` asks its sum |
@@ -99,9 +99,9 @@ An argument that only the NEW store has is not asked for here. Layer 1 finds it:
 | `agent_record_versions`, `agent_record_view` | each agent with each name | new |
 | `agent_records_noted`, `agent_record_writers`, `agent_records_to_grant`, `agent_records_forgotten_beside`, `agent_record_origin`, `agent_record_feed` | each agent | new |
 | `agent_record_readers` | once | new |
-| `dial_hints_for`, `list_dial_hints` | keys; once | new |
-| `blackhole_list` | once | new |
-| `list_hard_case_events` | once, without a filter | new |
+| `dial_hints_for`, `list_dial_hints` | keys; once | has |
+| `blackhole_list` | once | has |
+| `list_hard_case_events` | once, without a filter | has |
 | `community_dek_retain_past_epochs` | each line of its table | new |
 | `execute_attestation_query`, tier `federation` | once: both say none | new |
 
