@@ -181,6 +181,8 @@ fn count(says: Durability) -> u64 {
         bad += c.wrong + c.less + c.untold + c.panics;
     }
     assert!(counts.values().map(|c| c.used).sum::<u64>() > 20, "no index was used");
+    // redb panics on some of these files: the store catches that, also where the volume lies
+    assert_eq!(counts.values().map(|c| c.panics).sum::<u64>(), 0, "panics that came through");
     bad
 }
 
