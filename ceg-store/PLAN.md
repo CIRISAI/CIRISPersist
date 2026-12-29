@@ -4790,6 +4790,15 @@ on one chosen workload that no longer held the case. Mended on `ceg-store/e-proo
   rule on a disk without a free byte started, from 3 to 3,000 rows. What still stops the store: every error
   that is not "full"; "full" out of a sync; and, by reading only, the word `facts-moving` at an open that has
   no room for the index.
+- **Corrected at 20:14 UTC: "a new rule on a full disk starts in 8 of 8 stores" was luck.** Part C put its
+  seeds through the one place and ran `SHIFT` 0 to 5. Counted over 216 stores: 199 start with a new rule and
+  0 bytes free; the other 17 lacked 4 to 20 KB, though nothing had been added, for a close cuts the end off
+  the old file. The open then says `NoRoomForIndex`, the log is unharmed, and with a little room it opens.
+  So the sentence for PROOF.md and for the pull request is: a new rule on a disk without a free byte starts
+  in most stores (199 of 216), and where it does not, the open names the bytes and nothing is lost. The same
+  run found three more of part C's tests resting on one seed (`index_cuts`, `index_full`, `index_heads`);
+  none was a fault of the index, all are widened and hold with `SHIFT` 0 to 5. Known disks that are not
+  shifted, said in the tests: `index_no_syncs`'s 453 and `index_heads`' `a_panic_in_closing`.
 - **`SHIFT`** moves every seed of the tests by one number (505f9c66). All of `store_*` goes through that one
   place, but `store_mover` and the measurements. The plants run once plain and once with `SHIFT=1`.
 - **From here:** part B pushes the rule with its tests red first; part D takes it in and runs the suite and
