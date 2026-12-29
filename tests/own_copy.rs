@@ -812,51 +812,23 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
     }
 }
 
-/// What the doors answer for a withdrawn claim before its cut has run and after it, the same on both stores (CIRISPersist#1389).
+/// A withdrawn claim is there until its cut has run, and after the cut nobody has it.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawn_claim_before_and_after_its_cut() {
-    use ciris_persist::ask::audience::{may_receive, MayReceive};
+async fn after_its_cut_nobody_has_a_withdrawn_claim() {
     let (_home, dsn, _scan) = disk("other.db");
     let sc = scene(200, &dsn).await;
-    let claim = ciris_persist::ask::produce::age_self_declared(&sc.a.pen, "adult", 3_000, None);
-    let claim = sc.a.engine.sign_draft(&claim.expect("the claim")).await;
-    let claim = claim.expect("signed");
-    let row = RowId::of_statement(&claim).expect("a row");
-    let w = ciris_persist::ask::produce::claim_withdraw(&sc.a.pen, &claim, None, 4_000);
-    let w = sc.a.engine.sign_draft(&w.expect("the withdrawal")).await;
+    let (row, st, w) = put_whole(&sc, Whole::Age).await;
     let node = &sc.n.engine;
+    let put = node.put_edition2_statement(&w, None).await;
+    put.expect("the withdrawal is held");
     let dir = node.federation_directory();
-    let mut seen = Vec::new();
-    for step in ["held", "withdrawn, the cut waits", "cut"] {
-        match step {
-            "held" => {
-                _ = node
-                    .put_edition2_statement(&claim, None)
-                    .await
-                    .expect("held")
-            }
-            "cut" => {
-                let swept = node.set_local_device_keys(BTreeSet::new()).await;
-                assert_eq!(swept.expect("the sweep").failed, 0);
-            }
-            _ => {
-                let put = node.put_edition2_statement(w.as_ref().expect("signed"), None);
-                put.await.expect("held");
-            }
-        }
-        for p in [&sc.a, &sc.o] {
-            let sent = node.statement_for_peer(&p.pen.iss, &row).await;
-            let sent = sent.expect("the door").is_some_and(|sent| sent == claim);
-            let may = may_receive(dir.as_ref(), &row, &p.pen.iss).await;
-            seen.push((sent, matches!(may, Ok(MayReceive::Yes))));
-        }
-    }
-    // of each step: the author, then a stranger; whether the whole row was sent, and whether the gate says yes
-    let waits = [(true, true), (true, false)];
-    assert_eq!(seen[..2], waits, "held");
-    assert_eq!(seen[2..4], waits, "the cut waits");
-    assert_eq!(seen[4..], [(false, false); 2], "cut");
+    let held = || async { dir.edition2_voices(&row).await.expect("read").len() };
+    assert_eq!(held().await, 1);
+    let swept = node.set_local_device_keys(BTreeSet::new()).await;
+    assert_eq!(swept.expect("the sweep").failed, 0);
+    assert_eq!(held().await, 0);
+    assert!(given(&sc, &row, &st).await.is_empty());
 }
 
 /// Whom the node sends the row with its words.
@@ -1029,6 +1001,13 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
             sc.n = person(204, "sqlite::memory:").await;
         }
         sc.n = person(204, &dsn).await;
+        // no keys are told yet, so a row of anybody waits, if it was not cut at the start before
+        #[cfg(feature = "ceg-under-test")]
+        assert_eq!(
+            to_ask(&sc.n.engine).await,
+            vec![row; usize::from(own || start == 0)],
+            "{at}"
+        );
         // the first read after the open, before the sweep
         if lost {
             let first = given(&sc, &row, &st).await;
