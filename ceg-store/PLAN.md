@@ -4573,6 +4573,63 @@ read by the lead and accepted.
 **The fork on 7bec04fa:** the Intel Mac and Windows whole green; the counts of `log_opens` the
 same on Linux, Windows and the Intel Mac; the arm64 Mac got no runner again, its repeat queued.
 
+## The full disk, the whole of it (18:58 UTC)
+
+What the parts ran after the first finding. None of it is in step1 yet.
+
+**Reads.** A full disk stops no read: text, feed, fact and the losses were right all the time
+(part D, a real volume of 16 MB and the simulator).
+
+**Today's stop is safe.** On 7fd41462 part E let the disk run full at each operation: 2,695
+refusals, the store stopped after nearly all of them, and no data wrong on 62,068 disks of a
+power cut in and after the refusal.
+
+**The log.** Not stopping where the error is `Full` and the chain is `intact` is right over 971
+full operations one after the other (part D) and makes the really full volume go on (part E).
+It is not enough. Three calls write more than one record, and a later record can be the one
+without room:
+
+- `put_piece`: the log keeps a fact that the index was never told of;
+- `remove_piece`: the call says "the disk is full" and the piece is gone;
+- `tidy_facts`: still stops the store.
+
+The rule given to parts B and D: a call of several steps that is refused takes back what its
+first steps did, or tells the index and the caller what they did.
+
+**The index.** Its write without room is a clean error, and its file stays sound. But the store
+took the error for "broken", deleted the file with its proofs and made it again, up to seven
+times by a read alone; after the tries a read by id got "the index is broken", also with room
+again (part C: 3 of 9 runs). Agreed: the index gets `open_again()` (the same file, at its last
+flush); the store calls that for `Full`, does not use up its tries, and tries again by itself.
+Reads before proofs: rather a small index made once than a read refused.
+
+**The start.** On a disk without a free byte an engine starts with a loss known before and
+with a loss found now. With the index gone it does not start: making the index needs room (17
+MB for 17,000 statements). SQLite opens on a full disk and reads. Ordered: the error says by
+name what is missing and how many bytes. Asked, not ordered: a start with the index in memory
+for a small store.
+
+**The shell.** It never calls `index_try_again()` by itself; a read that needs a broken index
+gets an error. For errors other than `Full` the shell tries again itself with a pause, in the
+third commit.
+
+**Erasing.** On a disk without a free byte nobody can erase: each erasure needs some bytes for
+its record. Asked of part B: a small reserve for erasures, its cost before anything is built.
+
+**The measure of the round:** part E's three tests on `ceg-store/e-proof` 4110973f
+(`proof_full::at_every_operation_a_full_disk_refuses_and_no_more`,
+`proof_full::a_full_disk_refuses_and_the_store_goes_on`,
+`proof_system::a_volume_that_is_really_full`) run un-ignored and green.
+
+**Step 2 meanwhile:** "erase" is at ece03fbf: the test through the engine's doors in the open
+that finds the loss; and a fault of its own mended (the sweep read no header of a members'
+removal, so a damaged one was never made again). Part S's arm for the ten tests of `src/ask`
+and the two with a second handle passes on the new store. Part S's plants on the candidate:
+43 found of 44, one not planted, mended and to be run alone.
+
+**The fork:** the arm64 Mac got no runner for 7bec04fa in both tries. The lock's two tests
+have not run there in their mended form.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
