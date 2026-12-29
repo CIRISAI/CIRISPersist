@@ -136,9 +136,9 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 ## Each check was seen to fail
 
 "Seen to fail" holds for the code it was seen on, and for no other: so all breakages run again on each commit that is named for a merge or a tag.
-On 698274ab 54 of the 60 were seen to fail in all their tests. No store code was at fault for the others, but this list was: two asked a test
+On 698274ab 53 of the 60 were seen to fail in all their tests. No store code was at fault for the others, but this list was: two asked a test
 that cannot see them (a small store for a large cache, a cut in a note before anything is copied), two asked besides the right test one whose work never has a
-statement twice, and two did not compile any more. And one was counted as seen that was not: its test fails on sound code too, for the small volume was
+statement twice, and two did not compile any more. The seventh was counted as seen and was not: its test fails on sound code too, for the small volume was
 gone. So `proof_breakages.py` runs each test on the sound code first now.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1.)
 
