@@ -472,10 +472,19 @@ impl CegBackend {
                 let why = format!("{NAME}: another call changed the keys meanwhile");
                 return Err(BlobError::InvalidArgument(why).into());
             }
-            let Found::Missing(how) = pair_of(store, &absence, Some(&master))? else {
+            // no pair that is held opens under a new master
+            if !is_missing && !matches!(pair_of(store, &absence, Some(&master))?, Found::Missing(_))
+            {
                 let why = format!("{NAME}: no key is missing");
                 return Err(BlobError::InvalidArgument(why).into());
-            };
+            }
+            let mut old_pair = false;
+            for place in places(store, spaces::CONTENT_KEM)? {
+                old_pair |= matches!(
+                    read::<Pair>(store, spaces::CONTENT_KEM, &place)?,
+                    Found::Here(_)
+                );
+            }
             // In one write: a cut leaves both or none, and never a master whose pair is still to be made.
             let place = new_place(store, now)?;
             let master = fresh.as_ref().map(encode).transpose()?.map(Zeroizing::new);
@@ -493,7 +502,7 @@ impl CegBackend {
                 absence.new_key(MASTER, now, false);
                 made.push(MASTER);
             }
-            absence.new_key(KEM, now, how == HowMissing::UnderAnotherMaster);
+            absence.new_key(KEM, now, old_pair);
             made.push(KEM);
             Ok(made)
         })
@@ -826,10 +835,12 @@ mod tests {
             let key = if n == 5 { [9; 32] } else { old };
             let wrap = wrap_dek_for_persist(&key, &dek(n)).unwrap();
             let kind = WRAP_ALGORITHM_CONTENT_MASTER;
-            let put = ceg.put_at_rest_grant(&sha(n), ME, kind, &wrap, "self");
+            let at = sha(n);
+            let put = ceg.put_at_rest_grant(&at, ME, kind, &wrap, "self");
             put.await.unwrap();
         }
-        let theirs = ceg.put_at_rest_grant(&sha(5), "a peer", V2, "{}", "self");
+        let at = sha(5);
+        let theirs = ceg.put_at_rest_grant(&at, "a peer", V2, "{}", "self");
         theirs.await.unwrap();
         let ceg = lose_the_master(ceg, folder.path()).await;
         ceg.make_new_content_keys().await.unwrap();

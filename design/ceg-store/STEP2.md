@@ -166,7 +166,10 @@ the content master, which seals private words and files here, and the pair that 
   the master in use does not open it. A device that never had one, on a store that lost nothing, makes it at the first need, as today. On a store that
   lost facts such a device cannot know that it never had one, and asks too.
 - **What needs the key gives an error of its own**, `BlobError::ContentKeyMissing` (`KVError::ContentKeyMissing` at `open_mls_state`). Everything else goes
-  on. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
+  on. **What a host can rely on:** the names of these two kinds; what they carry, a `KeyMissing` with `what` (`the content master` or `the content KEM
+  identity`) and `how` (`HowMissing::NotFound`, `CannotBeRead { file, at }`, `UnderAnotherMaster`); and the two doors below. After new keys,
+  `open_mls_state` gives `KVError::ContentMasterMadeAnew { made, remedy, source }` for a file of the old master that is not back. The words of the texts are
+  not a contract. A private note that is put meanwhile is kept as a row without its words (BLOBS.md, section 4b).
 - **The host hears of it first:** `Signal::KeyMissing`, right behind `AtOpen` or when it is met, and `News::keys_missing`.
 - **What there is to judge by:** `Engine::evidence_of_missing_keys()` says how many facts can be read, which others cannot and whether they lie in the
   same file, and whether records were lost besides. A checksum finds damage and not who did it; but one damaged record among whole ones is
@@ -176,7 +179,7 @@ the content master, which seals private words and files here, and the pair that 
   shows it. Then all is as before. **To be able to do it the host has to keep the master's row from before:** `key_kind`, the key in base64, and
   the descriptor (`ContentMasterRow`). In Rust it reads it through `Engine::backend()` with `BlobStorage::load_or_init_content_master_row`; no door is
   made for it, and Python has none. The pair needs no copy of its own as long as its record is there, for it is sealed under the master.
-- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. Then `Signal::NewKey` and `News::new_keys`, at every later
+- **`Engine::make_new_content_keys()`**: the host orders new ones for those that are missing. One write with both records, so a cut leaves both or none. Then `Signal::NewKey` and `News::new_keys`, at every later
   open too. What was sealed before stays shut until the old master is back; the rooms' kept state too; and the host signs a new `identity:occurrence` row with the new public
   halves (`Engine::local_identity_aggregate`), since peers wrap for the old pair until then.
 - **Nothing is written over.** An ordered key lies behind the old place: at the number of the newest statement when it was made, then the time. The last
