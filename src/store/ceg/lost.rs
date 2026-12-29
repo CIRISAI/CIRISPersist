@@ -127,7 +127,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("get_at_rest_grant_row", HoldsBack, Partly, "the same, asked with the row of the grant", Some("the grant offered again")),
     ("get_blob", HoldsBack, No, "the bytes count as not held, though they may be in their file", Some("the same bytes put again")),
     ("get_blob_range", HoldsBack, No, "the same, asked for a part of them", Some("the same bytes put again")),
-    ("get_halt_latch", HoldsBack, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
+    ("get_halt_latch", LetsThrough, Partly, "a halt can latch again, and how much of its fuse had run is not known", None),
     ("get_scope_blob", Hint, No, "a symbol is asked of others again", None),
     ("graph delete_node", LetsThrough, Partly, "nothing was there, it says, though its text may be left in a damaged record", Some("Engine::agent_graph_sync(true)")),
     ("graph get_edges_for_node", LetsThrough, Partly, "a node is forgotten and the text of its edge is not", Some("Engine::agent_graph_sync(true)")),
