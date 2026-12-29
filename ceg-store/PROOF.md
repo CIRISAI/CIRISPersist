@@ -503,13 +503,13 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
 
   Without that sync the word arrived every 30.8 s: `dirty_expire` (30 s) and `dirty_writeback` (5 s), and the syncs of the log do not take it along. Not
   measured: other file systems, macOS, a real loss of power.
-- **Open: a copy made file by file while the store works** (4cb0068f; 24 workloads of 60 steps).
-  *An index of another moment beside the log*, 14,400 mixes: a newer one is never wrong without a word. Of 7,200 older ones 26 are wrong and told of
-  only when asked (whole statements read "damaged"), and with 4 a statement that the log has is not found, without a word. A segment that was
-  tidied twice has its old name again. To be closed.
-  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word; on 134 the open
-  told of nothing and something read "damaged" when asked for, or `Store::check` found the index wrong. Many do not open, with an error.
-  These are not a backup: what was copied while it changed can be lost, and is told as lost.
+- **A copy made file by file while the store works** (`proof_copied`, 24 workloads of 60 steps).
+  *An index of another moment beside the log*, 14,400 mixes: on 4cb0068f 26 older ones were wrong and told of only when asked, and with 4 a statement that the
+  log has was not found, without a word. Repaired by part C, in step1 since 84743ea8 at the latest: 0 and 0.
+  *Every file of another moment*, 28,320 folders in four orders and five speeds: nothing is missing or other than it was without a word, before and after.
+  On 134, and 64 since that repair, the open told of nothing and it shows only when asked. On 31 of the 64 the index is right and something reads
+  "damaged": it was moved or erased after its file was copied, and is really lost. On 33 `Store::check` finds the index wrong; on 32 of them something
+  reads "damaged" too. Many folders do not open, with an error. **No such copy is a backup.**
 
 ## Repaired: a wrong bit in a head of the index's file
 
