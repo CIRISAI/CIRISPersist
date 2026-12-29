@@ -536,13 +536,20 @@ statements of the CEG". `Engine::keeps_tables()` says it beforehand, and no such
 
 - **What writes or reads such rows is an error.** "None" would be true, but a caller takes it for "looked, and there is none": a scoring
   (`src/ask/scoring.rs`) would count no people for an agent whose traces it was sent, and a publisher would think that its content has faded.
-- **What only removes them answers 0**, which is true, and an erasure must not fail for want of rows: `evict_fountain_content_to_tier`,
-  `evict_fountain_content_hard_delete`, `delete_traces_older_than`, and `delete_traces_for_agent_id_hash`, whose door has dropped the
-  traces' bodies before it asks. The signed trace rows stay, on SQLite too.
+- **"0 deleted" is an answer too**, and says "all is cleared". So `delete_traces_older_than` is an error: a host that frees its disk by age asks it until
+  fewer than a batch are gone. So are `archive_audit_range` and `lookup_audit_archive`; until the second commit on v63.9.0 they gave an empty archive.
+- **Who says something else has a reason, by name, in `src/store/ceg/not_kept.rs`.** A test finds each function of the backend that answers without
+  asking the store, and is red if it neither refuses nor is in that table. Among them: the parts of an erasure answer 0
+  (`delete_traces_for_agent_id_hash`, `purge_delete_tombstoned_trace`), for it must not end for want of rows, and so does what removes fountain content,
+  which nobody can write.
 
 **The tables that step 5 takes out.** This backend keeps neither trace rows (`trace_events`, `trace_llm_calls`) nor the audit's
 entries. A trace that comes in a batch is a statement: the statement and its bytes are kept, and the answer is "taken", with 0 rows
-inserted. This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
+inserted. **On this store such a trace has no row, and nothing removes it by age.** `ask::scoring::trace_holding` counts the statements,
+`ask::blobs` looks whether one names some bytes, `present` reads its owner. `Engine::delete_traces_for_agent_id_hash` takes the bytes of all traces of an agent
+away; the signed statement stays, on SQLite too. `ask::scoring::people_count`
+asks for the trace rows first, and is an error here. `storage_summary()` gives the real length of all files of the store and 0 rows for each table.
+This node's own trace, `keep_trace_local`, has no statement and is refused by name before anything is done.
 `record_entry` is an error, "this store keeps no audit". A host can ask with `Engine::keeps_tables()` (KEYS.md, section 5d).
 
 **What a test does not reach a host can.** Edge's own suite on 4ff2008d met `put_dial_hints`, which no test here had asked for. So

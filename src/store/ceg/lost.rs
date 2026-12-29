@@ -1128,7 +1128,7 @@ pub(super) fn say(folder: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The sources of the backend, but for its tests and what only tests use, without their comments.
@@ -1168,23 +1168,32 @@ mod tests {
         texts
     }
 
-    /// Each function that looks and does not write is in the table, or in the other list with its reason.
-    #[test]
-    fn no_read_is_forgotten() {
-        let mut quiet = BTreeSet::new();
+    /// The functions of the backend by name, each with its text.
+    pub(in crate::store::ceg) fn functions() -> Vec<(String, String)> {
+        let mut all = vec![];
         for text in sources() {
             let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-            // the functions of the backend, and what they are made of says it for itself
+            // what they are made of says it for itself
             let text = text.replace("\n    pub async fn ", "\n    pub(crate) async fn ");
             // some are written in the block of their trait
             let text = text.replace("\n    async fn ", "\n    pub(crate) async fn ");
             for f in text.split("\n    pub(crate) async fn ").skip(1) {
                 let name = f.split(['(', '<']).next().unwrap();
                 let body = f.split("\n    }\n").next().unwrap();
-                let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
-                if !says.iter().any(|s| body.contains(s)) {
-                    quiet.insert(name.to_owned());
-                }
+                all.push((name.to_owned(), body.to_owned()));
+            }
+        }
+        all
+    }
+
+    /// Each function that looks and does not write is in the table, or in the other list with its reason.
+    #[test]
+    fn no_read_is_forgotten() {
+        let mut quiet = BTreeSet::new();
+        for (name, body) in functions() {
+            let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
+            if !says.iter().any(|s| body.contains(s)) {
+                quiet.insert(name);
             }
         }
         let listed = SAYS_NOTHING.iter().flat_map(|(_, names)| *names);

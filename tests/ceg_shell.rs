@@ -151,6 +151,17 @@ async fn what_this_store_does_not_keep_it_refuses_by_name() {
             "{said}"
         );
     }
+    // a host that frees its disk by age, and one that archives its audit, hear it and do not take it for "done"
+    let by_age = said(engine.delete_traces_older_than(from, 9).await);
+    assert!(by_age.contains("this store keeps no traces"), "{by_age}");
+    #[cfg(feature = "cirisaudit")]
+    {
+        let archived = said(engine.archive_audit_range(window.since, window.until).await);
+        let found = said(engine.lookup_audit_archive(uuid::Uuid::nil()).await);
+        for said in [archived, found] {
+            assert!(said.contains("this store keeps no audit"), "{said}");
+        }
+    }
     let gone = engine.evict_fountain_content_hard_delete("a", "b").await;
     assert_eq!(gone.unwrap(), 0);
     let erased = engine.delete_traces_for_agent_id_hash("a").await.unwrap();

@@ -1703,8 +1703,8 @@ impl Engine {
 
     /// **Whether this store keeps the rows that are not statements of the CEG:** trace rows and the audit's entries. A
     /// host that reads or writes them asks this once at its start. Where the answer is "no", [`Self::receive_and_persist`]
-    /// takes a trace's statement and its bytes and says that it inserted 0 rows, [`Self::keep_trace_local`] refuses, and
-    /// so does the audit service.
+    /// takes a trace's statement and its bytes and says that it inserted 0 rows. [`Self::keep_trace_local`],
+    /// [`Self::delete_traces_older_than`] and the audit's doors are errors, "this store keeps no ...".
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn keeps_tables(&self) -> KeptTables {
         match &self.backend {
