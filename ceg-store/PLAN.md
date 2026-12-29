@@ -5179,6 +5179,68 @@ Step 1's mend for the full disk is not in that commit.
   In the one world that met a purge carried out again, the news named it each time `purges_to_look_at()`
   did.
 
+## One head for step 1 is near; the lead's reading of the change (22:50 UTC)
+
+**Part B says `90a25589` is its head for the hash.** In it: part B's own code (a full disk does not stop the log; the reserve; the
+open on a full disk), part D's `c4fbeee9`, part C's `82a1c2c1`, part G's `96bbbc86`, part E's tests with the ignores off but for
+those that need `FULL_DIR`. Reported by part B, not run by the lead: the whole suite 611 passed, 0 failed, 30 ignored; clippy with
+all features and with none, fmt, docs and wasm32 clean. **Size over the empty program: 1,025,472 bytes in the build that aborts,
+23,104 left of 1,048,576; 1,168,648 with unwinding.** That is over the mark of 20,000 left, and close to it: nothing more goes in
+after this round before something goes out.
+
+**Part E merged part D's `c4fbeee9` and part B's `90a25589` under its own branch**, resolved the list of breakages that three parts
+had changed, and took the ignores off. If its suite is green, that head holds all parts and is what the lead takes into
+`ceg-store/step1`.
+
+Reported by the parts on the heads before it:
+
+- Part G on `f7d8153c`: "81 planted, 81 found, 0 that did not fit, 0 not run", plain and with `SHIFT=1`.
+- Part E with `SHIFT=1` on part B's `96119d02`: 68 planted, **66 found, 2 not found**, 0 that did not fit, 0 not run. Both rested on
+  luck and were found in the plain runs. T1 ("a torn mark says that nothing was overwritten") waited for a rare disk among 6,000;
+  now `a_text_whose_mark_is_torn_is_not_served` makes the torn marks, all 128 ways. L2 ("a panic of redb in an open is not caught")
+  had two workloads where such a panic comes about 0.7 times in one; it has ten. Both are found with `SHIFT` 0 and 1 now. This is
+  what the shifted run is for.
+- Part E, four breakages for the reserve's rule, all seen: what adds takes room though the reserve is not whole; what an erasure
+  did not need is not given back; it is not there for erasures; a begun piece does not ask. 72 in its list.
+- Part E on part D's kind of disk (a power cut, then the log damaged, then no free byte), 1,257 disks: 677 tell and show the same as
+  with room; 533 `NoRoomForIndex`; 43 open, and a read says "the disk is full"; 4 `Full`. None tells other damage, shows other
+  content or hides a loss. Every one of 938 used stores without an index opened at the second try with what `NoRoomForIndex` named.
+
+**The lead read the whole source change `7fd41462..90a25589`** (19 files, 854 lines in, 165 out). Read, not run: the reserve's rule
+in `log/reserve.rs` and its three uses (`Adds`, `Erases`, `Neither`); `or_stop` with `intact`; the piece's two results
+(`begin_piece`, `put_piece`); `remove_piece` with `makes_room`; the note of `tidy_facts` with room from the reserve; `open_again`
+and the wait in `store/again.rs`; `more_than`, which is always more than was free; the sums of a group taking their room before its
+first block in `index/blocks.rs`.
+
+**One question holds the hash.** An open that ends with `NoRoomForIndex` or `Full` after the log was opened drops what that open
+found and mended: where the index's own open finds no room and the log is opened once to count rows; where names are lost and
+what the log has more does not fit; and where the making finds no room. The losses are written down before, so `facts_lost` stays.
+What the reading does not show is whether the open that follows with room tells the same damage as an open of the same disk with
+room at once. Asked of parts D and E: a test on the 533 and the 4, red first if it is red. Green, it goes in as a test alone.
+
+A limit for PROOF.md, from the reading: two plain syncs are left in the log's open; where a file system says "no room" at a sync
+there, the open ends with an error and is not tried with room from the reserve.
+
+## Step 2 and step 3 at 22:50 UTC
+
+**Part S is at `6e6a5094b`.** The three tests that failed are green: the scene "records lost" was a folder with only the note
+`facts-lost`, which since part D's change rightly means that all is lost; the tests were wrong. Part S now runs the whole suite
+after each merge. The new store writes a stub of an erased row only where it held the row
+(`a_row_that_is_not_held_gets_no_stub` in `tests/ceg_erase.rs`).
+
+**A rule for the second commit: a read does not fail because its own book-keeping cannot be written.** Side by side on full disks,
+`file_bytes` and `has_blob` could not answer on the new store, because they write a time of use or remove bytes first. Each such
+read gets a test on a full disk and a planted mistake.
+
+**Step 3, part A, tree `7415e232`:** "16 planted, 16 found, 0 that did not fit, 0 not run", one run; 21 tests pass with nothing
+planted. Each of the 16 is found by a test of its own that does not depend on timing. The count of which of the 23 places that
+set `facts` a kept reading reaches runs over the whole `test-anchor` suite; the pull request waits for it.
+
+**Edge** runs its live tests one room at a time behind a lock for the whole process, four seeds in turn, with the reason written
+in the test. With one room the two chunked tests in which the first answer is lost are whole at 33.5 to 34.9 s (35 s is Edge's own
+timer). Its file times are from one room from now on: under 4 s for 3 MB to two devices. Its rule stands: an empty list of holders
+is believed, but for a peer under this node's own key.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
