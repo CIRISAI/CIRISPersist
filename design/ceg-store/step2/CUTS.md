@@ -269,6 +269,18 @@ In the same file, on both stores again: 6,036 disks, 74 states between. A sweep 
 door says "here" at the beginning, and notes it. A chunk kept at its first place and not at the second: asked again the door takes the bytes once more, and then has it at both. The part "erase" also cut
 these on SQLite; its result is not in a file that I found, so I ran them myself.
 
+**Something happens between `begin_blob` and `finish`**, and the power goes (asked for by the part "erase"; on the new store):
+
+| meanwhile | what a cut leaves | ended by |
+|---|---|---|
+| the takedown of the bytes is carried out | no bytes, from any state. The purge may be left open, as in 3 | closing it |
+| the row of a whole file is withdrawn | **the bytes can be there**: `finish` stores them, notes their row, and then sees the withdrawal and deletes them (5 writes, 4 states between) | the start of the host, the bytes sent again |
+| the row of a file in chunks is withdrawn | no bytes of the chunk that came | the same |
+| a second receiver brought the same chunk, which is at two places | one copy, and a place that is not filled yet | the bytes sent again; then both places have it |
+
+Whoever sends the bytes once more is refused from every state in which the takedown is carried out or the withdrawal is held. Bytes that such a cut leaves of a withdrawn file lie there until the host says its keys: no peer is
+given them (`may_serve` says no), and `file_bytes` gives them to the node itself (run). After the last chunk nothing more is written, so there is no half between "all are here" and what follows.
+
 **After a start a node does not know which keys are its device's until its host says so**, and until then a withdrawal waits: `withdrawal_sweep` and `cut_withdrawn_file_chunks` cut nothing and say so. The host
 says its keys at each start, and that runs the sweep. So a cut in these two is ended by the start of the host, from every state: no bytes are left (run).
 

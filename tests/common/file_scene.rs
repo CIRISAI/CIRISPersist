@@ -10,6 +10,42 @@ use ciris_persist::federation::edition2::names::RowId;
 use sha2::Digest as _;
 use std::sync::Arc;
 
+/// The bytes of a blob come in steps, and `meanwhile` happens after the last step and before the end. What the door says.
+#[cfg(feature = "ceg-under-test")]
+pub fn comes_while(
+    id: RowId,
+    blob: Vec<u8>,
+    meanwhile: super::door_cuts::Door,
+) -> super::door_cuts::Door {
+    use ciris_persist::engine::piece_doors::Begun;
+    let meanwhile = std::rc::Rc::new(meanwhile);
+    Box::new(move |e| {
+        let (blob, meanwhile) = (blob.clone(), meanwhile.clone());
+        Box::pin(async move {
+            let sha: [u8; 32] = sha2::Sha256::digest(&blob).into();
+            let begun = e.begin_blob(&id, &sha, blob.len() as u64).await;
+            let said = match begun {
+                Ok(Begun::Receiver(mut r)) => {
+                    let _ = r.write(&blob).await.expect("taken");
+                    meanwhile(e).await;
+                    format!("the end: {:?}", r.finish().await)
+                }
+                other => {
+                    meanwhile(e).await;
+                    format!("the beginning: {other:?}")
+                }
+            };
+            said.chars().take(90).collect()
+        })
+    })
+}
+
+/// Nothing happens.
+#[cfg(feature = "ceg-under-test")]
+pub fn nothing() -> super::door_cuts::Door {
+    Box::new(|_| Box::pin(async { String::new() }))
+}
+
 /// A file's row in a room, and the author's withdrawal of it.
 pub async fn file(a: &Person, bytes: &[u8], chunked: bool) -> FileScene {
     let (room, _, head, founded) = chat_in_room(a, a, "the room", 14).await;

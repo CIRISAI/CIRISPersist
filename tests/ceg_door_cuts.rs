@@ -25,7 +25,7 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use door_cuts::*;
 use erase_scene::*;
-use file_scene::file;
+use file_scene::{comes_while, file, nothing};
 use sha2::Digest as _;
 use std::sync::Arc;
 
@@ -476,6 +476,7 @@ async fn a_takedown() {
     let notice = a.engine.sign_draft(&notice).await.expect("signed");
     let act = RowId::of_statement(&notice).expect("a row");
     let known = puts(&[&a.record, &room, &row, &notice]);
+    let the_bytes = bytes.clone();
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
         Box::pin(async move { format!("{:?}", e.put_file_bytes(&id, &bytes).await.map(|_| ())) })
@@ -487,6 +488,9 @@ async fn a_takedown() {
                 .take(90)
                 .collect()
         })
+    });
+    let carry_out_too: Door = Box::new(move |e| {
+        Box::pin(async move { format!("{:?}", e.takedown_tombstone(&act).await.is_ok()) })
     });
     let sweep: Door = Box::new(move |e| {
         Box::pin(async move {
@@ -504,6 +508,38 @@ async fn a_takedown() {
                 .collect()
         })
     });
+    // the notice is carried out while the bytes are on their way
+    let once_more = comes_while(id, the_bytes.clone(), nothing());
+    let refused: Door = {
+        let once_more = std::rc::Rc::new(once_more);
+        Box::new(move |e| {
+            let once_more = once_more.clone();
+            Box::pin(async move {
+                let said = once_more(e).await;
+                let look = everything(e);
+                let holds = |k: &str| look.iter().any(|l| kind(l) == k);
+                let (carried_out, held) = (holds("PURGE_NOTICES"), holds("piece"));
+                assert_eq!(held, !carried_out, "{said}");
+                let served = e.file_bytes(&sha).await.expect("asked").is_some();
+                assert_eq!(served, held, "{said}");
+                said
+            })
+        })
+    };
+    let late = comes_while(id, the_bytes, carry_out_too);
+    cut(
+        "a takedown while the bytes come",
+        &new_disk(),
+        &node(0xF6),
+        &[&known],
+        &late,
+        &[("the bytes again", &refused), ("closing it", &close)],
+    )
+    .await
+    .is(
+        &["purge_put_execution", "has_blob", "purge_mark_finalized"],
+        &[],
+    );
     cut(
         "a takedown",
         &new_disk(),

@@ -936,6 +936,156 @@ async fn bytes_come_in_steps() {
     }
 }
 
+/// While the bytes come their row is withdrawn; and two receivers bring the same chunk.
+#[tokio::test]
+async fn something_happens_while_bytes_come() {
+    use ciris_persist::engine::piece_doors::Begun;
+    use file_scene::{comes_while, nothing};
+    let _one = ONE_AT_A_TIME.lock().await;
+    let a = person(0xF1, M).await;
+    let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(18_000).collect();
+    let small = file_scene::file(&a, &bytes, false).await;
+    let one: Vec<u8> = (0..5_000u32)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let big = file_scene::file(&a, &[one.clone(), one.clone()].concat(), true).await;
+    let (id, plan, sth) = (big.id, big.plan.clone(), big.sth.clone());
+    let manifest: Door = Box::new(move |e| {
+        let (plan, sth) = (plan.clone(), sth.clone());
+        Box::pin(async move { short(&e.put_file_manifest(&id, &plan.manifest, &sth).await) })
+    });
+    let (small_known, big_known) = (all_of(&small.known), all_of(&big.known));
+    // whoever sends the bytes once more: they are kept only where the withdrawal is not held
+    let once_more = |id: RowId, blob: Vec<u8>, withdrawn: &[u8]| -> Door {
+        use sha2::Digest as _;
+        let sha: [u8; 32] = sha2::Sha256::digest(&blob).into();
+        let (again, withdrawal) = (Rc::new(comes_while(id, blob, nothing())), row(withdrawn));
+        Box::new(move |e| {
+            let again = again.clone();
+            Box::pin(async move {
+                let said = again(e).await;
+                let dir = e.federation_directory();
+                let gone = dir.edition2_voices(&withdrawal).await.expect("asked");
+                let held = e.has_blobs(&[sha]).await.expect("asked")[0];
+                assert_eq!(held, gone.is_empty(), "{said}");
+                said
+            })
+        })
+    };
+    let the_bytes = bytes.clone();
+    let small_again = once_more(small.id, bytes.clone(), &small.withdrawn);
+    let big_again = once_more(big.id, one.clone(), &big.withdrawn);
+    let no_small = comes_while(small.id, bytes, puts(&[&small.withdrawn]));
+    let no_big = comes_while(big.id, one.clone(), puts(&[&big.withdrawn]));
+    for (how, files) in both() {
+        cut(
+            &format!("a file is withdrawn while it comes{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&small_known],
+            &no_small,
+            &[("the bytes again", &small_again)],
+        )
+        .await
+        .is(
+            &[
+                "put_edition2_statement",
+                "put_erasure_execution",
+                "store_planned_blob",
+                "note_blob_received",
+                "delete_blob",
+            ],
+            &[],
+        );
+    }
+    for (how, files) in both() {
+        cut(
+            &format!("a file in chunks is withdrawn while one comes{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&big_known, &manifest],
+            &no_big,
+            &[("the bytes again", &big_again)],
+        )
+        .await
+        .is(
+            &[
+                "put_edition2_statement",
+                "delete_blob",
+                "put_erasure_execution",
+            ],
+            &[],
+        );
+    }
+    // the end of the door stores the bytes first and then sees the withdrawal, so a cut can leave them. Until the host says its
+    // keys they lie there: no peer is given them, and the node itself reads them
+    let node_of_nobody = bare_node(0xF3)(M.into()).await;
+    all_of(&small.known)(&node_of_nobody).await;
+    let sha: [u8; 32] = sha2::Digest::finalize(sha2::Digest::chain_update(
+        <sha2::Sha256 as sha2::Digest>::new(),
+        &the_bytes,
+    ))
+    .into();
+    let kept = node_of_nobody.put_file_bytes(&small.id, &the_bytes).await;
+    kept.expect("kept");
+    let dir = node_of_nobody.federation_directory();
+    use ciris_persist::ask::blobs::MayServe;
+    let may = || ciris_persist::ask::blobs::may_serve(dir.as_ref(), &a.pen.iss, &small.id, &sha);
+    assert_eq!(may().await.expect("asked"), MayServe::Yes);
+    held_only(std::slice::from_ref(&small.withdrawn))(&node_of_nobody).await;
+    assert_eq!(may().await.expect("asked"), MayServe::No);
+    let own = node_of_nobody.file_bytes(&sha).await.expect("asked");
+    assert!(own.is_some());
+    let twice: Door = Box::new(move |e| {
+        let one = one.clone();
+        Box::pin(async move {
+            use sha2::Digest as _;
+            let sha: [u8; 32] = sha2::Sha256::digest(&one).into();
+            let mut said = vec![];
+            let mut receivers = vec![];
+            for _ in 0..2 {
+                match e
+                    .begin_blob(&id, &sha, one.len() as u64)
+                    .await
+                    .expect("asked")
+                {
+                    Begun::Receiver(mut r) => {
+                        let _ = r.write(&one).await.expect("taken");
+                        receivers.push(r);
+                    }
+                    other => said.push(short(&other)),
+                }
+            }
+            for r in receivers {
+                let end = r.finish().await.expect("kept");
+                assert!(end.held(), "{end:?}");
+                said.push(short(&end).chars().take(40).collect());
+            }
+            let places = [e.file_chunk(&id, 0).await, e.file_chunk(&id, 1).await];
+            for place in places {
+                assert_eq!(place.expect("asked"), Some(one.clone()), "no place is lost");
+            }
+            assert_eq!(everything_of(e, &["piece"]), 2, "the list and one copy");
+            said.join(" | ")
+        })
+    });
+    for (how, files) in both() {
+        cut(
+            &format!("two bring the same chunk{how}"),
+            &files,
+            &node(0xF3, &[]),
+            &[&big_known, &manifest],
+            &twice,
+            &[],
+        )
+        .await
+        .is(
+            &["store_planned_chunk_batch", "store_planned_chunk_batch"],
+            &[],
+        );
+    }
+}
+
 /// The hidden words of a row that is held without them come from a peer: a room's, which lie open here, and a person's own,
 /// which are sealed.
 #[tokio::test]
