@@ -6,12 +6,13 @@
 
 It writes all mistakes into the source, each behind the variable PLANT, builds once, and runs the tests with none and then with each. It ends
 with how many ran and the names of those that no test found, and with a failure if there is one, or if a test fails with none planted. The source is
-put back at the end. CARGO_TARGET_DIR must name a folder of its own. The new store beside SQLite in memory.
+put back at the end. It builds in FOLDER/target/plants and removes that
+folder at the end. The new store beside SQLite in memory.
 
 A mistake has its place by the text of the source, whatever the spaces. Where the text is gone, the script says which and stops: then the mistake
 has to be written anew and seen to fail again. It is not left out in silence.
 """
-import concurrent.futures, os, re, subprocess, sys
+import concurrent.futures, os, re, shutil, subprocess, sys
 
 FEATURES = "sqlite test-anchor ceg ceg-under-test"
 D = "src/store/ceg/"
@@ -33,8 +34,7 @@ EDITS = [
      "let token = if %s { moves.now.token } else { token }; moves.now = Generation { token, seq };", ROWS),
     ("a put moves nothing", H, "let _moves = self.will_move(changed);", "let _moves = self.will_move(if %s { vec![] } else { changed });", ROWS),
     ("an erasure moves once", H, "std::iter::repeat_n(*row, left)", "std::iter::repeat_n(*row, if %s { 1.min(left) } else { left })", ROWS),
-    ("an erasure leaves receipts", H, "self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?;",
-     "if !%s { self.forget_receipts(&ids.into_iter().collect::<Vec<_>>())?; }", ROWS),
+    ("an erasure leaves receipts", H, "self.forget_receipts(&ids)?;", "if !%s { self.forget_receipts(&ids)?; }", ROWS),
     ("a changed row twice", H, "filter(|r| seen.insert(*r))", "filter(|r| seen.insert(*r) || %s)", ROWS),
     ("one change more is kept", H, "moves.changes.len() > CHANGES", "moves.changes.len() > CHANGES + usize::from(%s)", ROWS),
     ("receipts without a statement stay", H, "gone.push(key); continue;", "if !%s { gone.push(key); } continue;", ROWS),
@@ -42,8 +42,8 @@ EDITS = [
      "if %s { n.bytes.to_vec() } else { receipts::held_bytes(n.bytes) }", ROWS),
     ("the last time is forgotten at an open", H, "let last = newest.max(", "let newest = newest.filter(|_| !%s); let last = newest.max(", ROWS),
     # the proofs
-    ("a proof outlives its row", H, "self.forget_receipts(&ids)?; self.store.later(&deletes(&self.proofs_of(&ids)?))?;",
-     "self.forget_receipts(&ids)?; if !%s { self.store.later(&deletes(&self.proofs_of(&ids)?))?; }", ROWS),
+    ("a proof outlives its row", H, "self.store.later(&deletes(&self.proofs_of(&ids)?))?;",
+     "if !%s { self.store.later(&deletes(&self.proofs_of(&ids)?))?; }", ROWS),
     ("a proof outlives its voice", H, "self.store.later(&deletes(&self.proofs_of(&[*statement])?))?;",
      "if !%s { self.store.later(&deletes(&self.proofs_of(&[*statement])?))?; }", ROWS),
     ("a statement that comes keeps an old proof", H, "if !old.is_empty() { self.store.change(&deletes(&old))?;",
@@ -208,15 +208,15 @@ def main():
         sys.exit("the checkout has changes in it")
     if rest == ["--write"]:
         return write(folder)
-    if not os.environ.get("CARGO_TARGET_DIR"):
-        sys.exit("name a build folder of its own: CARGO_TARGET_DIR")
+    # a library with a mistake in it is left nowhere that others build
+    build = os.path.join(folder, "target", "plants")
     plants = [(name, tests) for name, _, _, _, tests in EDITS]
     plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
     if rest:
         plants = [p for p in plants if p[0] in rest]
     try:
         write(folder)
-        env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0"}
+        env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": build}
         built = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--features", FEATURES], cwd=folder, env=env,
                                capture_output=True, text=True)
         if built.returncode:
@@ -245,6 +245,7 @@ def main():
         sys.exit(1 if missed or clean else 0)
     finally:
         git("checkout", "--", "src")
+        shutil.rmtree(build, ignore_errors=True)
 
 
 if __name__ == "__main__":

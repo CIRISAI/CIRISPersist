@@ -41,7 +41,15 @@ pub fn everything(engine: &Engine) -> Look {
     let BackendDispatch::Ceg(ceg) = engine.backend() else {
         panic!("not the CEG store");
     };
-    ceg.everything().expect("a look")
+    look_at(ceg)
+}
+
+/// All that a store holds, but for the proofs of voices: they wait for somebody's commit, so a cut may take them, and then they are
+/// made again when they are asked for (`ROWS.md`, section 6).
+fn look_at(ceg: &CegBackend) -> Look {
+    let mut look = ceg.everything().expect("a look");
+    look.retain(|line| kind(line) != "VOICE_PROOF");
+    look
 }
 
 /// What kind of thing a line is: a fact of a space, a statement of a family, a piece.
@@ -109,7 +117,7 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
             let disk = replay.disk(variant, &mut Rng(variant << 32 | operation as u64));
             let name = Named::new(&SimFiles::from_disk(disk.clone(), false));
             let ceg = CegBackend::open(name.0.clone()).await.expect("it opens");
-            let look = ceg.everything().expect("a look");
+            let look = look_at(&ceg);
             match found.iter_mut().find(|s| s.look == look) {
                 Some(state) => state.disks += 1,
                 None => found.push(State {

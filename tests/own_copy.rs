@@ -793,7 +793,7 @@ async fn a_waiting_withdrawal_is_carried_out_at_the_next_start() {
         // the node goes down, and starts again
         sc.n = person(204, "sqlite::memory:").await;
         #[cfg(feature = "ceg-under-test")]
-        lose_facts(&_home.path().join("other.db.ceg"));
+        lose_facts(&_home.path().join("other.db.ceg"), &row);
         sc.n = person(204, &dsn).await;
         assert!(who_gets(&sc, &row, MARK).await.is_empty(), "after a start");
         #[cfg(feature = "ceg-under-test")]
@@ -1268,13 +1268,16 @@ async fn a_cut_whose_header_cannot_be_read_comes_to_an_end() {
     }
 }
 
-/// Most of the log of facts is spoilt, and the index is gone.
+/// Most of the log of facts is spoilt, up to the last fact with this row in its key, and the index is gone.
 #[cfg(feature = "ceg-under-test")]
-fn lose_facts(folder: &std::path::Path) {
+fn lose_facts(folder: &std::path::Path, but: &RowId) {
     let file = folder.join("own-00000001");
     let mut bytes = std::fs::read(&file).expect("the facts");
     let used = bytes.iter().rposition(|b| *b != 0).expect("some");
-    bytes[used / 50..used * 98 / 100].fill(0);
+    let last = bytes.windows(32).rposition(|w| w == but.0);
+    // the head of its record goes before the key
+    let end = last.map_or(used * 98 / 100, |at| at - 100);
+    bytes[used / 50..end].fill(0);
     std::fs::write(&file, bytes).expect("write");
     std::fs::remove_file(folder.join("index")).expect("the index");
 }
