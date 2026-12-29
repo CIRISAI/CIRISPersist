@@ -5032,6 +5032,39 @@ itself), 115 plants all found.
   is the same to the byte. The pull request goes up stacked on #1407's branch when those are through and
   the lead has read the diff.
 
+## A store that did not open on a full disk; what an open may take from the reserve (21:27 UTC)
+
+- **Found by a condition of the lead, mended by part B (code at 1b6cf9e1, moving once more):** after a power
+  cut at a bad moment, a store on a disk that was still full did not open. Two ways to it: between the two
+  copies of the note `own-first` (the open wants to write the second copy again and has no room; now the
+  copy that makes the file longer is written first); and, old and not of this round, while the header of a
+  new segment is on its way (3 disks of 6,660).
+- **One more use of the reserve, taken by the lead:** an open that could not be finished without room takes
+  it from the reserve, for a store that does not open can erase nothing. The rule is now: **"The reserve is
+  spent only on what takes text away or gives room back in the same call, and on an open that could not be
+  finished without it."** An open takes once: 17 cases, each opened 100 times without a free byte; in 15
+  the first open took from the reserve, at most 1,024 bytes after giving back; the other 99 took nothing.
+- **Part C, by reading, and right:** where the open ended a first round in `Full` and began over, what the
+  first round found and mended was not found again by the second, so a damage could go untold. Part B
+  mends it by having no second round: each single step of the open that needs room gets it from the reserve
+  and is tried again by itself. A test red first. The cause (an open used the reserve) goes in with it. So
+  the code moves once more, and part B's long runs begin once, on that commit.
+- **Asked of the log by part B:** `every_cut_opens_on_a_full_disk`, 13,320 disks plain, 14,600 and 13,736
+  with `SHIFT` 1 and 2, all open.
+- **Asked of the store with its index by part E, from the promise** (`proof_full::
+  after_every_cut_it_opens_on_a_full_disk`, on 1b6cf9e1): four mixed workloads cut after every operation,
+  the opening cut too, no free byte, with the index as it is and with it gone: 62,420 disks. Each opens and
+  reads right; or says `NoRoomForIndex` (with the index in place only in a first open, in a making, before
+  the index's first flush); or, the third by name, `Full` for a new store with at most a header in its
+  files. On real volumes, 135 such disks: 117 open, 18 have no room for the index, on tmpfs and ext4 alike.
+  A hundred opens on a disk that stays full: the reserve shorter by 0.
+- **Corrected by part E: "opens with exactly that many bytes" holds only for the case part D measured** (a
+  new rule, with the old index there to measure by). Where the index is gone: of 938 stores not one opened
+  with the bytes `NoRoomForIndex` had named; 927 took up to 8 KB more, 11 up to 24 KB; and with the named
+  bytes free it named the same number again, so a host that frees just what it is told goes round in a
+  circle. **To mend, part D:** the open always names more than is free at that moment, and a host's loop
+  that frees what was named ends in an open within a stated number of rounds. The texts say "at the least".
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
