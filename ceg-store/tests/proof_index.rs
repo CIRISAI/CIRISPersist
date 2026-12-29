@@ -6,9 +6,10 @@ use ceg_store::{
     files::{Durability, File, Files},
     index::{Commit, Index, RedbIndex},
     sim::{
-        harness::{power_cuts, Ledger, Plan, Seen, Subject},
+        harness::{power_cuts, Ledger, Plan, Seen, Subject, FALSE_DAMAGE},
         Disk, Rng, SimFile, SimFiles,
     },
+    store::Broke,
     types::{At, Entry, Position},
     Error, Result,
 };
@@ -95,6 +96,118 @@ fn the_index_is_gone_after_a_power_cut() {
         assert!(r.clean(), "{r}");
         println!("  {} had to be opened a second time", work.2.into_inner());
         assert!(work.1.into_inner() >= r.disks);
+        disks += r.disks;
+        if disks >= cuts {
+            break;
+        }
+    }
+}
+
+/// The workload; on every disk a cut leaves, the index of another store lies there instead of its own: one with less in it,
+/// or more, with the same ids, rows and keys and other texts. The open says so and takes nothing from it. The power goes in
+/// that open too. Then the store runs on, and the ledger judges it as any other.
+struct OtherIndex {
+    work: Work,
+    others: Vec<Arc<Vec<u8>>>,
+    /// Opens that told of it; opens after a cut in one of those, that still found it.
+    told: [AtomicU64; 2],
+    /// Opens that gave `Error::Lost`.
+    lost: AtomicU64,
+    first: std::sync::Mutex<Option<String>>,
+}
+
+impl OtherIndex {
+    fn new(seed: u64) -> Self {
+        let mut of_another = settings();
+        of_another.log.salt = Some(8);
+        let index_of = |steps| {
+            let files = SimFiles::new();
+            let mut run = Run::new(&files, seed + 1000, of_another, None).unwrap();
+            (0..steps).for_each(|_| run.step().unwrap());
+            run.store().flush().unwrap();
+            files.disk().0["index"].clone()
+        };
+        let others = [3, 20, 46, 90].map(index_of).into();
+        OtherIndex {
+            work: Work::strict(seed, 46),
+            others,
+            told: Default::default(),
+            lost: AtomicU64::new(0),
+            first: Default::default(),
+        }
+    }
+
+    fn opened(&self, files: &SimFiles, cut: bool) -> Result<Sim> {
+        let (s, opening) = open(files)?;
+        let other = opening.index_broke == Some(Broke::OtherLog);
+        self.told[usize::from(cut)].fetch_add(other.into(), Ordering::Relaxed);
+        let quiet = opening.damage.is_empty() && !opening.facts_lost && !opening.statements_lost;
+        if !quiet || !(cut || other) {
+            self.first.lock().unwrap().get_or_insert_with(|| {
+                let files: Vec<_> = files.disk().0.iter().map(|f| (f.0.clone(), f.1.len())).collect();
+                format!("after a second cut: {cut}, {opening:?}, {files:?}")
+            });
+            return Err(Error::Invalid(FALSE_DAMAGE));
+        }
+        Ok(s)
+    }
+}
+
+impl Subject for OtherIndex {
+    type Store = Option<Sim>;
+
+    fn open(&self, files: &SimFiles) -> Result<Self::Store> {
+        let mut disk = files.disk();
+        let mut rng = Rng(disk.0.values().map(|c| u64::from(crc32fast::hash(c))).sum());
+        let other = &self.others[rng.below(self.others.len() as u64) as usize];
+        // into the files that the harness looks at
+        files.open("index", true)?.unwrap().truncate(0)?;
+        files.open("index", true)?.unwrap().write_at(other, 0)?;
+        disk.0.insert("index".into(), other.clone());
+        let store = match self.opened(files, false) {
+            // With nothing readable in this log, an index with something in it says that the log is lost. The ledger
+            // then asks for all that was confirmed, which must be nothing
+            Err(Error::Lost { .. }) => {
+                self.lost.fetch_add(1, Ordering::Relaxed);
+                return Ok(None);
+            }
+            store => store?,
+        };
+        let copy = SimFiles::from_disk(disk, true);
+        drop(self.opened(&copy, false)?);
+        let record = copy.record();
+        let cut = record.disk(rng.below(record.len() as u64 + 1) as usize, rng.below(4), &mut rng);
+        let after = self.opened(&SimFiles::from_disk(cut, false), true)?;
+        if content(&store)? != content(&after)? || lists(&store)? != lists(&after)? {
+            return Err(Error::Invalid("after a cut in that open the store shows other things"));
+        }
+        Ok(Some(store))
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        self.work.work(files, ledger)
+    }
+    fn look(&self, store: Self::Store, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
+        match store {
+            Some(store) => self.work.look(store, files, names),
+            None => Ok(Seen { index_right: true, takes_a_new_row: true, ..Seen::default() }),
+        }
+    }
+}
+
+#[test]
+fn the_index_of_another_store_after_a_power_cut() {
+    let cuts = env("CUTS", 1500);
+    let mut disks = 0;
+    for seed in 1.. {
+        let work = OtherIndex::new(900 + seed);
+        let r = power_cuts(&work, Plan { seed, disks: cuts.min(4000), cut_the_opening: false }).unwrap();
+        println!(
+            "{r}\n  told of on {:?}, no log yet on {:?}; first: {:?}",
+            work.told,
+            work.lost,
+            work.first.lock().unwrap()
+        );
+        assert!(r.clean(), "{r}");
         disks += r.disks;
         if disks >= cuts {
             break;
