@@ -5,7 +5,7 @@ use ceg_store::{
     index::MemoryIndex,
     log::{Change, Damage, Harm, Log, Neighbour, Settings, Which},
     sim::{Disk as SimDisk, Rng as SimRng, SimFiles},
-    types::Put,
+    types::{At, Put},
     Error,
 };
 use log_common::*;
@@ -672,4 +672,29 @@ fn an_older_value_is_not_named() {
             assert!(now.facts.iter().all(|((space, key), at)| log.fact(*at, *space, key).is_ok()));
         }
     }
+}
+
+/// An index can know the name of a fact whose record is lost, and has a place of no length for it. Something else lies
+/// there. The fact reads as damaged, and can be written anew and deleted; what lies there is not touched.
+#[test]
+fn a_fact_known_by_its_name_alone() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let there = Change { space: 1, key: b"there", value: Some(b"a value") };
+    m.add(&log.change(&[there], &|s, k| m.fact(s, k)).unwrap());
+    let there = m.facts[&(1, b"there".to_vec())];
+    for (n, at) in [there, At { offset: 9999, ..there }, At { segment: 77, ..there }].into_iter().enumerate() {
+        let at = At { len: 0, ..at };
+        for value in [Some(&b"new"[..]), None] {
+            let key = [b"lost", &[n as u8][..]].concat();
+            m.facts.insert((1, key.clone()), at);
+            assert!(matches!(log.fact(at, 1, &key), Err(Error::Damaged { .. })));
+            let c = log.change(&[Change { space: 1, key: &key, value }], &|s, k| m.fact(s, k)).unwrap();
+            m.add(&c);
+            let now = m.facts.get(&(1, key.clone())).map(|at| log.fact(*at, 1, &key).unwrap());
+            assert_eq!(now.as_deref(), value);
+            m.facts.remove(&(1, key));
+        }
+    }
+    assert_eq!(log.fact(there, 1, b"there").unwrap(), b"a value");
 }

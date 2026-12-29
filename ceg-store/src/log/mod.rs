@@ -240,6 +240,8 @@ pub const LOOSE: Space = u16::MAX - 1;
 const EMPTY: Position = Position { segment: 1, offset: chain::HEADER };
 
 /// Where a fact is now, by the index: `|space, key| index.fact(space, key)`.
+/// A place of length 0 says that there was such a fact and that its record is lost: it reads as damaged, and can be
+/// written anew or deleted.
 pub type Current<'a> = &'a dyn Fn(Space, &[u8]) -> Result<Option<At>>;
 
 /// How a log is laid out. Only new segments follow a change.
