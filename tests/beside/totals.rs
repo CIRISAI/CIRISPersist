@@ -22,6 +22,9 @@ pub struct Totals {
     pub answers: BTreeMap<String, u64>,
     /// Reads by name, and how many were not empty.
     pub by_read: BTreeMap<String, (u64, u64)>,
+    /// Reads by name, a colon, and the kind of answer that both gave.
+    #[serde(default)]
+    pub by_kind: BTreeMap<String, u64>,
     /// By the place in `reads::HIDDEN`.
     pub hidden: BTreeMap<String, u64>,
     pub allowed: BTreeMap<String, u64>,
@@ -43,6 +46,11 @@ impl Totals {
         };
         add(&mut t.by_step, s.by_step.iter().map(|(k, (n, _))| (k, *n)));
         add(&mut t.answers, s.answers.iter().map(|(k, n)| (k, *n)));
+        let kinds = s.by_kind.iter();
+        add(
+            &mut t.by_kind,
+            kinds.map(|((read, k), n)| (format!("{read}: {k}"), *n)),
+        );
         add(&mut t.hidden, s.hidden.iter().map(|(k, n)| (k, *n)));
         add(&mut t.allowed, s.allowed.iter().map(|(k, n)| (k, *n)));
         add(&mut t.left_out, s.left_out.iter().map(|(k, n)| (k, *n)));
@@ -59,6 +67,7 @@ impl Totals {
         self.secs += o.secs;
         add(&mut self.by_step, o.by_step.into_iter());
         add(&mut self.answers, o.answers.into_iter());
+        add(&mut self.by_kind, o.by_kind.into_iter());
         add(&mut self.hidden, o.hidden.into_iter());
         add(&mut self.allowed, o.allowed.into_iter());
         add(&mut self.left_out, o.left_out.into_iter());
@@ -76,6 +85,38 @@ impl Totals {
         left.map(|(_, n)| n).sum()
     }
 
+    /// For each gate how often both sides said yes, no, wait or gave an error. A
+    /// gate whose yes never came was not compared where it matters most.
+    fn print_gates(&self) {
+        println!("GATES: how often both said yes, no, wait, an error");
+        for gate in super::reads::GATES {
+            let mut n = [0; 4];
+            for (k, count) in &self.by_kind {
+                let Some(kind) = k.strip_prefix(gate).and_then(|k| k.strip_prefix(": ")) else {
+                    continue;
+                };
+                let has = |w: &[&str]| kind.split(' ').any(|k| w.contains(&k));
+                let which = if has(&["Waiting", "Wait"]) {
+                    2
+                } else if kind.starts_with("Err") {
+                    3
+                } else if has(&["No", "Refuse", "None", "false", "none", "Undecided"]) {
+                    1
+                } else {
+                    0
+                };
+                n[which] += count;
+            }
+            let never = if n[0] == 0 {
+                "  NEVER A YES: not compared"
+            } else {
+                ""
+            };
+            let [yes, no, wait, error] = n;
+            println!("  {gate:<24} {yes:>9} {no:>9} {wait:>9} {error:>9}{never}");
+        }
+    }
+
     /// The counts, in lines. `all`: by kind of step and read too.
     pub fn print(&self, all: bool) {
         if all {
@@ -90,6 +131,9 @@ impl Totals {
             for (k, (n, said)) in &self.by_read {
                 println!("  {n:>10} {said:>10} {k}");
             }
+            println!("READS by the kind of answer that both sides gave:");
+            lines(&self.by_kind);
+            self.print_gates();
         }
         for (i, (field, why)) in super::reads::HIDDEN.iter().enumerate() {
             let n = self.hidden.get(&i.to_string()).copied().unwrap_or(0);

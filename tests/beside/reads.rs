@@ -158,6 +158,33 @@ impl Ans {
         }
     }
 
+    /// What kind of answer it is, for a count: its first names, without what they
+    /// hold (`Ok Refuse NoFileRow`, `Err Audience Waiting`), and `none` for one
+    /// that holds nothing.
+    pub fn kind(&self) -> String {
+        let some = if self.says() { "some" } else { "none" };
+        let Ans::Text(s) = self else {
+            return some.to_owned();
+        };
+        let mut names = Vec::new();
+        for w in s.split_inclusive(['(', ')', ' ', '{', '[', '"', ',']) {
+            let name = w.trim_end_matches(['(', ')', ' ', '{', '[', '"', ',']);
+            if name.starts_with(|c: char| c.is_ascii_digit()) {
+                break;
+            }
+            if !name.is_empty() && !name.contains(':') {
+                names.push(name);
+            }
+            if w.ends_with(['{', '[', '"', ',']) || names.len() == 5 {
+                break;
+            }
+        }
+        match names[..] {
+            [] | ["Ok"] => format!("{} {some}", names.join(" ")).trim().to_owned(),
+            _ => names.join(" "),
+        }
+    }
+
     /// The index in [`HIDDEN`] of a value this answer to `name` leaves out.
     pub fn hides(&self, name: &str) -> Option<usize> {
         match self {
@@ -397,6 +424,22 @@ pub const NAMES: [&str; 76] = [
     "duty_holders",
     "withheld_bytes",
     "statement_for_peer",
+];
+
+/// The reads that say whether somebody may have or do something.
+pub const GATES: [&str; 12] = [
+    "may_receive",
+    "statement_for_peer",
+    "may_offer_blob",
+    "may_receive_blob",
+    "may_offer_file_blob",
+    "may_receive_file_blob",
+    "may_serve",
+    "grantable",
+    "mint_is_open",
+    "mls_package_servable",
+    "mls_welcome_counts",
+    "halt_in_force",
 ];
 
 /// Is this blob the sealed envelope of a row's words? The rows it is of.

@@ -369,7 +369,10 @@ impl Pair {
                     return None;
                 }
                 match compare(Some(&part[i]), &a, &b) {
-                    Verdict::Same => {}
+                    Verdict::Same => {
+                        let kind = (part[i].name, a.kind());
+                        *stats.by_kind.entry(kind).or_default() += 1;
+                    }
                     Verdict::Allowed(name) => *stats.allowed.entry(name).or_default() += 1,
                     Verdict::Differ => return Some((k * 500 + i, a, b)),
                 }

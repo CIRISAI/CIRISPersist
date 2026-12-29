@@ -147,6 +147,11 @@ one for answers that are wrong in silence.
 The words of withdrawn rows may be given to nobody. The control beside that: rows nobody withdrew, whose words SQLite gives. After one more sweep it prints what is still unequal.
 With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer from what is left.
 
+**A difference that stays**, decided by the lead (`taken_down_again` in `loss.rs`): side B has lost the record that a takedown was
+carried out, the takedown ended, the row was taken in again, and the takedown came into force again. Then side B carries it out a
+second time and the row goes; SQLite keeps the row, withheld. Nobody is given it on either side. It is counted as
+`TakenDownAgain`; it was not met yet.
+
 ## The planted differences
 
 Each sits in a wrapper around side B (`planted.rs`), which hands on every function of the trait that SQLite

@@ -234,7 +234,24 @@ pub enum How {
     Before,
     /// The row or the bytes are in the store's list of what waits.
     Waits,
+    /// [`taken_down_again`]: a difference that stays, by the lead's decision.
+    TakenDownAgain,
     Silent,
+}
+
+/// The record that a takedown was carried out is lost on side B; the takedown
+/// ended, the row was taken in again, and the takedown came into force again.
+/// Then side B carries it out a second time and the row goes. SQLite's record
+/// says "done", so there the row stays, and nobody is given it. For a read about
+/// one row, and only where SQLite holds that row and withholds it, and side B has
+/// none of its statements and a tombstone for it.
+fn taken_down_again(pair: &mut Pair, q: &Read) -> bool {
+    let [row] = q.r[..] else { return false };
+    let mut ask = |name| {
+        let (a, b, _) = pair.ask_with_news(&read(name, &[row], &[], &[]));
+        (a.says(), b.says())
+    };
+    ask("voices") == (true, false) && ask("withheld_row").0 && ask("tombstoned").1
 }
 
 fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
@@ -567,7 +584,10 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
             e.1 += 1;
             continue;
         }
-        let told = how(&q, &a, &b, &heard, &waits);
+        let mut told = how(&q, &a, &b, &heard, &waits);
+        if told > How::Once && taken_down_again(pair, &q) {
+            told = How::TakenDownAgain;
+        }
         let n = out.other.entry((q.name, told)).or_default();
         *n += 1;
         if *n == 1 && told > How::ByName {
