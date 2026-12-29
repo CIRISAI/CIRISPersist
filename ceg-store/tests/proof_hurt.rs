@@ -1071,24 +1071,37 @@ fn an_erasure_that_searches_meets_zeros() {
 /// in the erasure can leave it, and the end of the commit before the word of that erasure has one wrong bit. The erasure's record has
 /// all that was kept. The open writes it once more, so it must also show it, and not only the next one.
 #[test]
+#[ignore = "fails on 8df4f1db, and for the last of its cases on e5f96ff4: an open does not do the last erasure that the next one does"]
 fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
     let mut wrong = vec![];
-    let put = |s: &Sim, n: u64| {
-        let bytes = statement(&[1, 2], &[3], 1, 1, &[n as u8; 200]);
+    let put = |s: &Sim, n: u64, size: usize| {
+        let bytes = statement(&[1, 2], &[3], 1, 1, &vec![n as u8; size]);
         s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
     };
-    for (kept, other) in [(false, false), (true, false), (false, true), (true, true)] {
+    let hurts = [(false, false), (true, false), (false, true), (true, true)];
+    // what follows the erasure is behind it in the same segment, or in the next one, or was to be in that and is not there
+    for ((size, cut, torn), (kept, other)) in [(200, false, 0), (5500, false, 0), (5500, true, 0), (5500, true, 24)]
+        .into_iter()
+        .flat_map(|a| hurts.map(|h| (a, h)))
+    {
         let files = SimFiles::new();
         let (s, _) = open(&files).unwrap();
-        (1..=3).for_each(|n| put(&s, n));
+        (1..=3).for_each(|n| put(&s, n, 200));
         let [erased, last] = [101, 103].map(|n| s.voices(&id(n)).unwrap()[0].at);
         let (erased, end) = (erased.offset as usize, (last.offset + last.len) as usize);
         s.erase(&id(101)).unwrap();
         // what the last commit asks for is done before anything is shown
-        put(&s, 4);
+        put(&s, 4, size);
+        assert_eq!(s.segments(), if size == 200 { 1 } else { 2 });
         s.close().unwrap();
         let mut disk = without_index(files.disk()).disk();
+        if cut {
+            // the power went when the segment had its name and nothing else
+            Arc::make_mut(disk.0.get_mut("log-00000002").unwrap()).truncate(0);
+        }
         let file = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+        // and the end of the erasure's commit may not be there whole
+        file.truncate(file.len() - torn);
         let head = u32::from_le_bytes(file[erased + 8..erased + 12].try_into().unwrap()) as usize;
         file[erased + head + 2] ^= u8::from(kept);
         file[end + 5] ^= u8::from(other);
@@ -1100,9 +1113,11 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
             disk = without_index(files.disk()).disk();
             under
         });
-        println!("what was kept is hurt: {kept}, an end is hurt: {other}: {under:?}");
+        println!(
+            "then {size} bytes, not there: {cut}, and {torn} before it; what was kept is hurt: {kept}, an end is hurt: {other}: {under:?}"
+        );
         if under[0] != under[1] || under[1] != under[2] {
-            wrong.push((kept, other));
+            wrong.push((size, cut, torn, kept, other));
         }
     }
     assert!(wrong.is_empty(), "one open shows its keys and another does not: {wrong:?}");

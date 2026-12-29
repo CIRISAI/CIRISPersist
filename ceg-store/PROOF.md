@@ -246,8 +246,9 @@ opens: 11,729 hurts on 41d1b3f1, and nothing else reads differently. On c1e4f9e5
 of 7,653 single bits: an old erasure was done again on a tidied segment. The table above could not see that, for it takes any
 "damaged" as an answer. The last commit of each log is left out, for it may be cut off.
 
-Two more faults of c1e4f9e5 that are repaired: an erased row was shown with its keys only from the second open on (117 of 5,359
-disks that keep no syncs); and
+Two more faults of c1e4f9e5. An erased row can be shown with its keys only from the second open on, on disks that keep no syncs: 117
+of 5,359 there. On 8df4f1db the first of five workloads had none and the other four had 23 of about 21,700 disks; with e5f96ff4 2 are left. By hand, with
+syncs kept: `an_erased_row_has_its_keys_at_the_first_open_and_the_second` (ignored until all its cases are right). And, repaired:
 
 - `Store::check` wrote, on 44 of the 600 disks with a flipped bit of `proof_faults`. Each look compares the log's files before and
   after now.
@@ -387,8 +388,10 @@ Found on 41d1b3f1, and not repaired. The file has two heads. If the newer one is
 been written over since, with sums that are right. `proof_faults::a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one`
 (ignored), 20 workloads, at each operation, all that was written on the disk: of about 46,700 opens with one wrong bit in a
 head 31 panicked in redb, one ended the process (a panic in a destructor), and 89 gave an index that is not the log's, or
-whole statements that read as damaged, most of them told of nowhere. It needs writes to the index since its last sync, as a
-killed process leaves them. The log is whole each time: without the index everything is there.
+whole statements that read as damaged, most of them told of nowhere. Each time it was the newer head, and one whose
+sync had ended: a head whose write was cut off did no harm. In 33 of the 121 the index was written since; there the blocks are
+mixed. In the other 88 nothing was: the older state is whole, and wrong all the same, for the log went on (by reading: it was tidied on the
+word that the index was safe). The log is whole each time: without the index everything is there.
 
 ## On macOS and Windows
 
