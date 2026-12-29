@@ -250,8 +250,9 @@ impl<F: Files> RedbIndex<F> {
         Ok(builder.create_with_backend(blocks)?)
     }
 
-    /// A panic of redb is an error here like any other, though none is known: it is given only what it wrote. Where a
-    /// panic ends the process nothing catches it.
+    /// A panic of redb is an error here like any other. One is known, on a file that is a mix of two times, as a drive leaves
+    /// it that says `Synced` and lies: `what_a_volume_that_lies_costs` in `tests/proof_few_syncs.rs`. Where a panic ends the
+    /// process nothing catches it.
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         let read = || -> Done<_> {
