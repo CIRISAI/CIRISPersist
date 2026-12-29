@@ -131,3 +131,83 @@ fn closing_writes_nothing() {
     is_as(&files, &before, "when the index was closed");
     lines(&RedbIndex::open(files).unwrap()).unwrap();
 }
+
+/// The same on the system's own files, which is what shows it for Windows: there a file that is open, and is read and hurt
+/// by others, is another thing than here in memory.
+#[cfg(any(unix, windows))]
+#[test]
+fn on_the_systems_files_too() {
+    use ceg_store::files::SystemFiles;
+    use std::{
+        fs,
+        io::{Read, Seek, SeekFrom, Write},
+        path::PathBuf,
+    };
+
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let folder = Folder(std::env::temp_dir().join(format!("ceg-index-left-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&folder.0);
+    let path = folder.0.join("index");
+    let bytes = || fs::read(&path).unwrap();
+    let open = || RedbIndex::open_with_cache(SystemFiles::new(&folder.0).unwrap(), CACHE).unwrap();
+
+    let mut index = open();
+    let mut m = Maker::new(7, IDS);
+    (0..300).for_each(|_| index.add(&m.commit()).unwrap());
+    index.flush().unwrap();
+    (0..12).for_each(|_| index.add(&m.commit()).unwrap());
+
+    // sound
+    let before = bytes();
+    index.leave_file(true);
+    let all = lines(&index).unwrap();
+    assert!(bytes() == before, "changed by reads");
+    assert!(matches!(index.flush(), Err(Error::Invalid(_))));
+    assert!(bytes() == before, "changed by a flush that was refused");
+    index.leave_file(false);
+    assert!(lines(&index).unwrap() == all);
+    assert!(bytes() != before, "the reads never wanted room, so this test shows nothing");
+    index.flush().unwrap();
+    drop(index);
+
+    // closed with changes that are not flushed
+    let mut index = open();
+    assert!(lines(&index).unwrap() == all, "after a flush and an open");
+    index.add(&m.commit()).unwrap();
+    let before = bytes();
+    index.leave_file(true);
+    drop(index);
+    assert!(bytes() == before, "changed by closing");
+
+    // one byte of every block hurt behind its back, so that the first block it reads is damaged
+    let hurt = || {
+        let mut f = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        for at in (8192 + 100..f.metadata().unwrap().len()).step_by(4096) {
+            let mut b = [0];
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.read_exact(&mut b).unwrap();
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.write_all(&[b[0] ^ 1]).unwrap();
+        }
+    };
+    let index = open();
+    hurt();
+    let before = bytes();
+    index.leave_file(true);
+    assert!(matches!(lines(&index), Err(Error::Damaged { .. })));
+    assert!(bytes() == before, "changed when damage was found");
+    drop(index);
+    assert!(bytes() == before, "changed by closing after damage");
+
+    // and without the setting it is emptied, while it is open. Hurt twice is sound again
+    hurt();
+    let index = open();
+    hurt();
+    assert!(matches!(lines(&index), Err(Error::Damaged { .. })));
+    assert_eq!(bytes().len(), 0);
+}
