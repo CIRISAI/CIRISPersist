@@ -47,10 +47,10 @@ agent["PLANTS"] = [
     ("purge: an empty record is taken", CASES, [(E, "if t.record_ref.is_empty() {", "if t.record_ref.is_empty() && !IF {")]),
     ("purge: a held header is written again", CASES, [(E, "Some(there) => (there?.is_none(), false),", "Some(there) => (there?.is_none() || IF, false),")]),
     ("purge: the newest place is not asked for", CASES, [(E, "                now, last,\n", "                now, last.filter(|_| !IF),\n")]),
-    # three functions have the same line: the first that is left each time
-    ("purge: a header is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
-    ("purge: it is closed without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
-    ("purge: a purge is kept without the lock", CASES, [(E, "let _lock = s.lock();", "let _lock = (!IF).then(|| s.lock());", 0)]),
+    # by the function's name: others have the same line
+    ("purge: a header is kept without the lock", CASES, [(E, "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
+    ("purge: it is closed without the lock", CASES, [(E, "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
+    ("purge: a purge is kept without the lock", CASES, [(E, "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
     ("purge: the list begins with the one it goes on from", CASES, [(E, "hex::encode(notice).as_str() <= id)", "(if IF { hex::encode(notice).as_str() < id } else { hex::encode(notice).as_str() <= id }))")]),
     ("purge: the list leaves out all of one instant", CASES, [(E, "since.is_some_and(|(s, id)| *at == s && ", "since.is_some_and(|(s, id)| *at == s && IF || *at == s && ")]),
     ("purge: a trace that is not held stops it", TRACE, [(E, "        Ok((0, 0))", "        if IF { return not_yet(\"purge_delete_tombstoned_trace\"); }\n        Ok((0, 0))")]),
