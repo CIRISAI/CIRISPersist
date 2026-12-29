@@ -1,6 +1,6 @@
 # Step 3: rooms kept ready. What there is, what it costs, and a design
 
-CIRISPersist#1389, step 3. Before anything is built. It stands on the tag **`v63.9.0`** (240124d0, Kernel 0.16.2) and on the trial
+CIRISPersist#1389, step 3. Sections 1 to 3 were written before anything was built; 4.1, 4.2 and part A say what is built since. It stands on the tag **`v63.9.0`** (240124d0, Kernel 0.16.2) and on the trial
 `origin/ceg-store/s2-on-639` at ae8d3d83, the same with the new store.
 
 The measurements were made at 82beaad3, before the tag; `git diff` between the two is empty.
@@ -14,7 +14,7 @@ The measurements were made at 82beaad3, before the tag; `git diff` between the t
 3. **The one mark of the store is still what a host waits on**, and what the receive gate, the root and the files, reports and MLS readings are kept by. Any row moves it.
 4. **`room_tips_of` is slow because it runs outside a read door.** Each row is read, decoded and looked up again: 404 ms for 3,000 messages here. Over the kept rows it is 17 ms. Under 1 ms needs the answer kept.
 5. **Taking in a message cannot come under 1 ms by step 3.** Of about 5.5 ms some 3.6 is finding out whose voice it is. That is #1391, which is not in 63.9.0.
-6. **The design: drop by what a row touches, not by one count.** The marks can be worked out in `ask` over both stores. The new store gives the list of a room's rows, so that a room is made again without a walk.
+6. **The design: a kept answer ends when a question it asked gets another answer, not by one count.** That is worked out in `ask` over both stores (4.1). The new store gives the list of a room's rows, so that a room is made again without a walk.
 7. **The Kernel's `Held` is not in the first parts.** A message adds nothing to the rows a room's seats are read from, so `Held` would not make a message cheaper. Section 4.6 says when it would pay.
 
 ## 1. What 63.9.0 does today
@@ -151,58 +151,93 @@ A private room, a room with reports, files or calls; many rooms at once; a phone
 
 ## 3. What real rooms hold
 
-Not known, and no such number is in this page. The list of counts goes to the owner by the lead. Until it is back, every budget below is a guess.
+Not known, and no such number is in this page. Until the owner's counts are back, every budget below is a guess.
+
+`examples/count_rooms.rs` counts them. It opens the store read-only and prints numbers and the names of families in the Constitution's list, and nothing else; who sits in a room it can only say of a copy (`--this-is-a-copy`). `tests/count_rooms.rs` holds the numbers against a made store, and that no id, name or text is printed and the file is not written. It answers the short list (rows by family, members and keys, membership rows, writers, reports, rooms of a person) and the sizes. The owner runs two programs: this one, and `look_before_move` of step 4, which counts tables.
 
 ## 4. The design
 
-### 4.1 A row touches things; an answer rests on things
+### 4.1 An answer keeps its questions; a change says what it answers
 
-In place of one count for the store there are marks:
+**Mended after the review by the part "rows"** (`step2/ROOMS_REVIEW.md` on `ceg-store/s2-rows`). The first form of this section had marks for a room, a key, its content, and a table of which row touches which. The review found six rows that the table missed. Each time the cause was the
+same: the table said what a row is *about*, and a reading finds rows by other ways. So part A as built (`ask/touches.rs`) has no table of rooms. It goes the other way round:
 
-| mark | moves when |
+- **While a reading is made, each question it puts to the store is noted** (`Reads`): the ids, the keys, the group ids, and so on.
+- **A changed row says which of those questions it can answer** (`Change`), from its head, its payload and the names between held rows.
+- **A reading ends where the two meet**, and by nothing else.
+
+| the reading asked for | a changed row ends it that |
 |---|---|
-| `Room(group id)` | a seat row about this room changed |
-| `Content(group id)` | a row of this room's content, or a report, vote or file in it, changed |
-| `Key(identity)` | a row about this key changed: its records, revocations, occurrences, owner bindings, a list it is on |
-| `Row(id)` | this row came, went, or got another voice |
-| `Root` | a bundle, a trust row, a halt or a row of the accord's life changed |
-| `All` | it cannot be told what changed |
+| a row by its id, held or not | is that row: new, another voice |
+| the key and device rows of a key | is one, with that key as `sub`, identity or occurrence key |
+| the key records that target a row | is a key record that does |
+| the membership records of a group id | states it |
+| the conferrals, records and objections of a group | names it in its payload under `community_id`, `family_id` or `group` |
+| the rows of a family about a key; the rows of a family | is one |
+| the rows of the seat law over some rows | has a seat row over it (or is one), **and** has one of the asked rows behind it, over any number of steps and by any name |
+| anything else (`Signer`, `Over`, `Sub`, `Naming`, `Targeting`, a scan) | **is any row at all**: the reading is good for one state of the store, as in 63.9.0 |
 
-`touches(row)` is **one function in `ask`**, over the row's head and payload. A kept answer has the marks it rests on, noted while it is read, as `Reads` does today. **It is dropped when one of them moves, and by nothing else.** The function decides nothing about who may do what; it
-says where to look again. If it names too much, something is worked out once more. If it names too little, an answer is wrong. So **what is not understood is `All`**, and part A is tested against a full reading.
+**Every reading ends** where a change cannot be told of: a row that is not held any more, a signed object, more than 256 rows at once, more behind the row than is worth walking (8,192 rows, or 32 reads of the store), a store that cannot say what changed. A reading that met an unproven
+statement, or asked whether a row was erased, is not kept, as before.
 
-### 4.2 What "that room" means
+**What it spares** (three random worlds of 5 to 7 rooms that share people, the same questions, debug build): 63.9.0's rule gave 286, 410 and 307 readings out as they were kept, part A 620, 901 and 730. In `kept_seat_readings` another room is founded by two of three members, and no reading of the first room or
+of its people is made again; before, all were.
 
-| the row | touches |
+If a change says too much, something is worked out once more. If it says too little, an answer is wrong. The table above is short and closed: it has one line for each way there is to ask, and the compiler asks for a line when a selector is added. What a changed row is about, in which room, is asked nowhere.
+
+### 4.2 The holes, and what became of them
+
+Each is a scene in `tests/kept_reading_scenes.rs`, compared with nothing kept after every row. RUN with part A; the plant is the line of 4.1 that was taken out to see the scene go red.
+
+| hole | in the old table | now | the plant |
+|---|---|---|---|
+| 1. a removed key signs a message and is a key of the room again | a message is not `Room` | a reading with a landed removal asks by `Signer`, so it is good for one state | `Signer` and `Over` count as nothing |
+| 2. a row of a second room whose founding names the first room's head | looked one step back | over any number of steps | the names between rows |
+| 3. a room has two names | one mark | both texts are asked for and noted | the groups |
+| 4. a row under a window row gets its author's voice, or is erased | "comes late" only | its id is noted; an erased row ends everything | the names between rows |
+| 5. a stranger's key record targets a member's | moves the stranger's key only | the key records that target a row are asked for | the targets |
+| 6. `may_receive` rests on tombstones, minors, the clock, cited rows | not named | part D, see 4.4 | with part D |
+| 7. a key revocation names a row under `trusted_through`, and comes before or after it (rule 2 of `seats/stalled_rows.rs`) | not named | the revocation is a key row of a key that was asked for; the row it names is asked for by its id | the keys, or the ids, each together with the names between rows: two lines find each |
+
+On hole 4: the door refuses a report in a stranger's voice (`iss_not_in_role`), so the scene has a removal that is held in its second voice first.
+
+**The price of hole 1.** A reading with a landed removal by one key is made again after every row, as in 63.9.0. A line `Signer(key)` would end that: a row answers it when the key signed it. It needs `Over` as well, which the same reading asks. Not built; the counts of real rooms say whether there are such lists.
+
+**The price of the last line of 4.1.** A window or an objection on a report of a long talk has the talk behind it, message by message, by `prev`. Past the bound every reading ends, as in 63.9.0. One question to the store, "what is behind these, by any name", would do it in one read. The new store can walk that in memory.
+
+#### What a reading uses and does not note
+
+This is where the form can be silent, so each is named. READ in `ask/seats.rs`, `ask/seats/`, `ask/rows.rs`, `ask/voice_gate.rs`, `ask/takedown.rs` and `ask/withdrawals.rs`, for the two kinds of kept reading (what is gathered and presented for a question; the founding row of a group id).
+
+| what | why it cannot make a kept answer stale |
 |---|---|
-| states `community_id`, `family_id`, `group`, `community` (epoch grant) or `room` (a room key's record) | that room |
-| **names a row of a room** and does not say this room itself | **the room of the row it names too.** A withdrawal, an objection, a window row. (`KERNEL-0.16.2.md`, 4.5) |
-| so names rows of **two rooms** | both |
-| a window row or an objection over a change of somebody's list | the keys of the row it names |
-| a key record, revocation, occurrence, owner binding | `Key` of each identity it is about, is signed by or states. A room ends where its reading **read** that key; it notes them. Nothing else is needed for "a person": their keys are in the reading |
-| **comes late**, and held rows already name it | what it touches, **and what each seat row over it touches**. Else a row that has just been joined to its room is not noticed. 63.9.0 ends everything here |
-| a message | `Content` of its room, and `Row`. **Not `Room`** |
-| a report, a ballot on one, a takedown | `Content`; a takedown is a seat family, so `Room` too |
-| a halt, a bundle, a row of the accord | `Root`. No room ends for a halt. A reading that asked the root notes `Root`: an infrastructure community, a recovery |
-| was erased | what was noted for it while it was held; if nothing was, `All` |
-| receipts merged | `Row` |
-| more than 4,096 changes since, or another copy of the store | `All` |
+| **the clock** | no kept reading asks it. Answers that depend on it are read from the kept rows each time |
+| **a tombstone** (`withdrawals::erased`) | changes with no statement. A reading that asks for one is not kept (`unsettled`) |
+| **a kept stub** (`takedown::stub_row`) | written in the transaction that drops the row, and the dropped row ends everything. Not noted by itself. If a stub were ever written alone, this line would be wrong |
+| **whether a statement is proven** (`voice_gate::is_proven`), and what that asked the store | a proof holds for good and is kept for good, by the rule of 63.4.0. A reading that met a statement not proven yet is not kept |
+| **when a statement was first held** | written with the statement and never changed. After an erasure it may be another, and an erasure ends everything |
+| the bytes of a row read past the noted doors (`selected_over_room`, `unpresentable_founding_of`, `half_owner_bindings`) | what a row states is in its id. Which voices are held is read only of rows whose id was asked for before |
+| `named_groups`, `INSTANTS`: what a row states, kept for the process by its id | the same |
+| `kept_reading`: concluded sets and answers, kept for the process | by a fingerprint of the presented rows |
+| the kept heads and rows (`HeadCache`, `RowCache`) | a changed row answers from neither, and an answer from them is noted like one from the store |
+| `answered`, `made_here`, the verdicts on builds | not asked by these readings. **One that did would note nothing**, since what is found there was noted by whoever asked first. Whoever keeps more readings has to look at this line |
+| the law, the policy tables, the lists of families | constants of the build |
 
-What a row touches **by the rows it names** cannot be read from its own bytes, and it is not written down: it follows from held rows, so it is worked out when it is needed and noted in memory. There is then no fact that can be lost.
-
-**What time changes** is in no mark. An answer that reads the clock is kept with the instant up to which it holds, or not at all. As today, one that met an unproven statement or left out a row for its gaps is not kept.
+Beside the page there is the check of 1.3: it makes each kept reading again, in the whole test suite of the CI, and does not care why one is stale.
 
 ### 4.3 What is kept for a room
 
 One entry for each room that was asked about, in `ask`, beside `KeptSets`:
 
-| part | what is in it | rests on |
+| part | what is in it | ends by |
 |---|---|---|
-| seats | the presented rows (`Presented`), the concluded sets, the people and their keys, the keys it read | `Room`, its `Key`s, `Row` of what it lacks |
-| newest rows | for each member asked about: the content rows that no later one of theirs names | `Content`, and the member's `Key`s |
-| cases | the reports, ballots, takedowns and lifts, by the item they name | `Content`, `Room` |
-| files; Commits and KeyPackages | row ids | `Content`; `Room` |
-| answers | question to answer | what it noted |
+| seats | the presented rows (`Presented`), the concluded sets, the people and their keys, the keys it read | its notes (4.1). **Built with part A for the presented rows** |
+| newest rows | for each member asked about: the content rows that no later one of theirs names | its notes, with a line more: the content of a room by an author |
+| cases | the reports, ballots, takedowns and lifts, by the item they name | the same, with the content of a room |
+| files; Commits and KeyPackages | row ids | the same |
+| answers | question to answer | its notes |
+
+A line more is a way to ask more: it goes into `Reads`, `Change` and the test that every answer touches its question.
 
 **The newest rows are not dropped by a message; they are carried on:** the row is added and those it names under `prev` and `further_prev` go. This is what makes `room_tips_of` fast after a message. A withdrawal, an erasure or a row that comes late (its id is named by a held one) drops the
 part, and it is read again. `room_tips_before` stays a full read.
@@ -216,7 +251,17 @@ A room larger than a quarter of it is not kept, as today. The counts of real roo
 
 - `Engine::room_mark(room)`: an opaque value that changes when an answer about the room can have changed. `None`: this node cannot tell, ask again.
 - **An answer of the gate carries what it rests on.** `may_receive` gives with its answer a small value, and `still_good(value)` says without reading a row whether it holds. Edge keeps the answer with it, and asks again only where it does not hold.
-- The audience context falls into three: what the bundles say (`Root`), a peer's standing (its `Key`s), a room's people (`Room` and `Key`s). Each lives by its own mark.
+- The audience context falls into three: what the bundles say, a peer's standing, a room's people. Each lives by its own notes.
+- **`may_receive` rests on more than rows** (hole 6, READ by the review): tombstones and kept stubs, which are written beside the rows; the minors on record, with the clock; the row that a key grant cites; the file that a receipt follows. So what it notes has a count of such facts, and an instant
+  up to which it holds. **A takedown carried out here must end a `still_good` that was given out before it.** That is a case of part D's test.
+
+**What the Edge lead answered** (its message of 29 December, on this section at 31be1ee7):
+
+- The names are fine. The value must be small, cheap to clone and `Send + Sync + 'static`; a session keeps up to 2,048 of them. `still_good` must not be async and must not wait for a writer.
+- **What Edge asks again are waits and refusals, not a yes**, and in the file gates first: `may_receive_blob`, `may_offer_blob`, the placement behind `may_serve_blob`, `file_holders`, `owed_files`; then `may_receive_rows`, `node_member`, the direct path. So every kind of answer carries the value.
+- Many rows for one peer is the form, and one check for a page.
+- Asking is enough, nobody has to be told. The value must stay checkable however often the store has moved.
+- It asks whether `true` is a promise that the full question would give the same answer now. Edge would then keep a yes for a file up to the send. **By the notes it can be one**, for a go as for a wait, as far as the notes are complete; part D has to show that for the file gates before it is said.
 
 `edition2_generation` stays as it is, for whoever needs it. Names and form are to be agreed with the Edge session.
 
@@ -230,8 +275,9 @@ A room larger than a quarter of it is not kept, as today. The counts of real roo
 | a member's content in one room | not there: `in_family` by author gives every room. **One key more: (room, author)**, for content families | not there |
 | the feed in order of arrival | has it: `Store::feed` | `edition2_statements_since` |
 
-- The rule fills the room from the row's own bytes: `community_id`, else `family_id`, else `group`, `community`, `room`. One room for a statement is enough, since a row states one. `REVISION` goes up and the index is made again from the log.
+- The rule fills the room from the row's own bytes: `community_id`, else `family_id`, else `group`, `community`, `room`. **A row can state two different ones** (hole 3), so a statement gets a key for each. `REVISION` goes up and the index is made again from the log.
 - Rows that are about a room and say another place are not under its key. They come by the names over the room's rows, as today.
+- **A room has two names**: the `group` of its founding row and the digest of that row. The rule sees one row and cannot join them, so whoever asks for a room asks for both.
 - The trait gets `edition2_rows_of_room(room, families)`. Its default works by the selectors of today, so SQLite gives the same rows and only the time differs.
 - The family's number is two bytes of a hash. Two families can meet, so the reader looks at the family of what it gets, and a test holds that no two registered ones meet (ROWS.md, section 3).
 
@@ -251,7 +297,7 @@ The issue wants the rows in an arena beside `Held`. I propose to build that only
 
 | the issue asks | what gives it |
 |---|---|
-| a message under 1 ms plus the sync | **#1391 and not step 3.** A signer's proven keys kept by `Key` marks fit the same function, so it is part I |
+| a message under 1 ms plus the sync | **#1391 and not step 3.** A signer's proven keys kept by the notes of 4.1 fit, so it is part I |
 | `room_tips_of` under 1 ms | parts A and C, for a room that was asked about before. The first question after a start reads the member's rows once (234 ms here for 3,000 by one member; the key (room, author) spares the other rooms, not this) |
 | an answer dropped only by its own room | parts A and B |
 
@@ -265,7 +311,7 @@ The owner's rule: a node keeps serving and says so loudly; no silent answer.
 |---|---|
 | the index of the new store | made again from the log, the room lists with it. The marks begin anew at each open, so nothing kept can be older than the store |
 | a statement of a room is damaged | the store counts it as missing and says so (`store_news`). **It is met at a read, and no mark moves then.** So where a read for a room meets one, the entry is marked: it is not kept, its answer names the row as lacking where the reading waits on it, and `store_news` names the room. What was kept from before the damage stays until its mark moves: it is the better answer |
-| a statement is damaged that no row names | the reading cannot see that it lacks something. The store knows the damaged id and, if its index was kept, its room. So the room entry asks the store "is anything of this room damaged?" and says so with the answer. **New, and the new store has to offer it.** After an index made again nobody knows the room; then it is said for the whole store |
+| a statement is damaged that no row names | the reading cannot see that it lacks something. The store knows the damaged id and, if its index was kept, its room. So the room entry asks the store "is anything of this room damaged?" and says so with the answer. **By room alone is not enough** (hole 1): the damaged row can be a message in another room, by a key that was removed. So it also asks "is anything by this key damaged?" for the removed keys it read. **New, and the new store has to offer both.** After an index made again nobody knows the room; then it is said for the whole store |
 | this device's facts (first held, a tombstone, a disclosure) | not kept in a room's entry as if they were rows. An answer that rests on one is good for one mark, as today (`unsettled`) |
 | the record of the halts (`HALTS`) | no room rests on it, and nothing of step 3 keeps an answer from it. A mark `Root` that moved is not enough to say "no halt": who asks for the halt goes to the record itself, and hears an error, as now |
 | the room of a leaf vouch | read from the disclosure while it is held. If that is gone the vouch belongs to no room here, and the MLS answer says that vouches could not be read |
@@ -277,7 +323,7 @@ The owner's rule: a node keeps serving and says so loudly; no silent answer.
 
 **An eviction cut in two.** `evict` (`ask/tree_cache.rs:198`) has the node sign that it does not hold the bytes ("none") and deletes them after. A cut between leaves bytes that the node says it does not hold, until the next eviction that comes to them (the part "keys and fold" ran it, `CUTS.md`; here READ).
 **I would keep the order.** The other way round, a cut leaves a node that says it holds what it has lost, and peers count on that copy. What is missing is the end of the work: at an open, and before an eviction, look for bytes of the cache for which this node's own newest report is "none", and delete them if nothing
-else needs them. That is part J. It touches no kept answer about a room.
+else needs them. That is part J, built for the open. A put that was cut before its receipt looks the same from outside, so its bytes go too: they are a cache's, and are fetched again. It touches no kept answer about a room.
 
 ## 5. The parts
 
@@ -285,27 +331,29 @@ Each has a test and a mistake to be planted. A and E can begin at once and side 
 
 | part | what | files | the test | the mistake that is planted |
 |---|---|---|---|---|
-| **A** | `touches(row)`, the marks, and the noting of what a reading rests on, with keys and rooms in place of "any seat family" | new `ask/marks.rs`; `Reads` in `ask/rows.rs` | random worlds: several rooms with shared people, keys that end, windows, late rows, erasures. After each row every kept reading whose marks did not move is made again and must be the same. The check of 1.3 does it | (1) a window row does not touch the keys of the row it names; (2) a late row does not touch what the rows over it touch; (3) a withdrawal at `self` touches only its own place |
-| **B** | seat readings live by marks; one budget | `ask/seats/kept_sets.rs` | `seat_gathers` stays 0 for a room when another, without a shared key, is founded, gets a member, loses one (today 10 of 10); and moves when one of its people loses a key | an occurrence's revocation touches only its signer |
+| **A** (built, for review) | the notes, `Change`, and the seat readings ended by them (4.1) | new `ask/touches.rs`; `ask/rows.rs`, `ask/seats/kept_sets.rs`, `ask/seats.rs` | `tests/kept_readings_random.rs`: every room asked after every row, each kept reading made again and compared; and for each world **every held row that answers a question touches a reading that asked it**. The scenes of 4.2. `kept_seat_readings`: no gather when another room is founded | each line of 4.1 taken out in turn, and "every row ends everything" against the count of gathers |
+| **B** | one budget over all rooms | `ask/seats/kept_sets.rs` | with G. What B had beside it is in A | with G |
 | **C** | the newest rows of a member, carried on | `ask/party.rs`, `ask/seats/room_content.rs` | after each random row the kept list is the same as a full read: branches, two devices, a withdrawal, an erasure, a late row. Under 1 ms at 3,000 | `further_prev` is not taken away; an erasure does not drop it |
 | **D** | the audience context in three, `room_mark`, `still_good` | `ask/audience.rs`, `engine` | messages elsewhere build no new context (today 20 in 30 rounds). For every row and peer the kept answer is that of a fresh context. Then Edge's test with 8 receivers | a peer's revoked key does not move its standing |
 | **E** | the room in the rule, the key (room, author), `edition2_rows_of_room` with its default | `store/ceg/rule.rs`, `rows.rs`, the trait | both stores side by side over random admissions, and after the index was deleted; no two families of one number | the rule reads `family_id` before `community_id`; the reader trusts the family's number |
 | **F** | reports, pages, files and MLS off the whole scan | `ask/moderation.rs`, `claims.rs`, `mls.rs` | each answer as before over the existing tests, and the counters `scans_built` and `scans_advanced` stay still | a ballot that states no room of its own is left out |
 | **G** | the budget | with B | rooms past the budget: memory stays under it, the answers are the same, the last used stay | a room's keys are not weighed |
 | **H** | loss | `store/ceg`, B and D | a statement of a kept room is damaged below the doors: the answer says so, also when no row names it; a node goes on serving | the read of a damaged statement counts as "not held" and nothing is said |
-| **I** | #1391: a signer's proven keys kept by `Key` marks | `ask/admit.rs` | the count of signature checks for a second message of a known signer is at most one; a revocation, a rotation, an agent's further key and a new Verify are each read at once | the key's mark does not move with its revocation |
-| **J** | an eviction that was cut is finished (4.9) | `ask/tree_cache.rs`, `engine` | the power goes after the "none" and before the delete: after the next open the bytes are gone, and bytes that another kept row names are not | the look at the open leaves out the question whether another row needs the bytes |
+| **I** | #1391: a signer's proven keys kept by their notes | `ask/admit.rs` | the count of signature checks for a second message of a known signer is at most one; a revocation, a rotation, an agent's further key and a new Verify are each read at once | a revocation does not end the kept keys |
+| **J** (built) | an eviction that was cut is finished at the next open (4.9) | `ask/tree_cache.rs` (`finish_cut`), `ask/blobs.rs`, `engine` | `tests/tree_cache_evict.rs`: the "none" is held and the bytes too; after an open the bytes are gone, and a blob whose "here" is in force stays, and so do bytes that a file row needs | the look at the node's own "here" left out; the question to the other rows left out |
 
-**A decides whether the rest is right.** It should be reviewed by somebody who did not write it, and its random worlds should first be run against 63.9.0's own rule, which must pass.
+**A decides whether the rest is right.** It is reviewed by somebody who did not write it.
 
 **The gate for step 3:** 2.1, 2.3 and 2.4 again on the same machine, Edge's numbers (2.4), and the check of 1.3 on in the whole test suite once.
 
-## 6. To be decided by the lead
+## 6. Decided by the lead
 
-1. `Held` later or now (4.6).
-2. Whether `room_tips` under `rows::held` goes into the release after 63.9.0 (4.7).
-3. Whether part I belongs here or stays with #1391.
-4. Whether SQLite gets the room lists too, or only the default.
+1. `Held`: later.
+2. `room_tips` under `rows::held`: yes, as a commit of its own.
+3. Part I belongs here, as a branch of its own after A. The second half of #1391 (`synchronous`) does not.
+4. SQLite gets the default of `edition2_rows_of_room` only.
+5. Part J keeps the order.
+6. Whether a row that names a row of a room is of that room is asked of the Constitution (CIRISConstitution#333). Until then: of the room it states and of the room of the row it names.
 
 ## 7. Not looked at
 
