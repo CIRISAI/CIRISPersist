@@ -231,7 +231,11 @@ pub struct Opening {
     /// one's. Then the names are lost, and this has been true since the first of the two.
     ///
     /// A lost fact that has an older value in the log is named by that also without an index: it is in the lists and reads
-    /// "damaged", also if the last word was that it is deleted, for nobody can know that then. This may be true all the same, for next to it one without an older value may be lost.
+    /// "damaged". This may be true all the same, for next to it one without an older value may be lost.
+    ///
+    /// **So a fact that was deleted can read "damaged"**, if the record that said so is destroyed and no index is left: nobody
+    /// can know then what the last word was. Its value never comes back by this. A caller that erased it sees a name it
+    /// had erased, with no bytes.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
