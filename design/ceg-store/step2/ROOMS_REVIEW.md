@@ -6,7 +6,7 @@ READ means only read in the code. In every scene the reading that 63.9.0 kept is
 So 63.9.0 is right in these scenes, and the holes are in the new table only.
 
 The idea holds: marks worked out in `ask`, `All` for what is not understood, nothing on the disk.
-The table does not hold yet. Six holes change an answer or what it waits on. Five smaller ones follow.
+The table does not hold yet. Six holes, run or read as each one says, change an answer or what it waits on. Five smaller ones follow.
 
 ## A. Holes
 
@@ -38,9 +38,12 @@ The table does not hold yet. Six holes change an answer or what it waits on. Fiv
 - For 4.5: the rule of the new store sees one row's bytes and cannot join the two names. So `edition2_rows_of_room` must ask for both.
   A row can also state two of `community_id`, `family_id` and `group`, and `named_groups` reads all three. One room for a statement is then not enough, or the door must refuse two different ones.
 
-**4. A row under a seat row that was here already.** RUN for the voice, `under_a_seat_row`; READ for the erasure. The line for late rows says "comes late" only.
-- A report is held in another key's voice alone, and a window row names it. When the voice of its author comes, the room's set grows by two rows.
-  The report did not come late: its id was held. By the table it moves `Content` and `Row`, and the seats rest on neither (4.3: "`Row` of what it lacks").
+**4. A row under a seat row that was here already.** READ here. The line for late rows says "comes late" only.
+- **Corrected.** I had said that the scene `under_a_seat_row` runs this for a further voice. It does not. The door refused the report in a stranger's voice
+  (the scene prints `false` there), so the set grew because the report came late, and that is in the table. The step 3 session found this.
+  It ran the case with a removal held in its second voice first, and says that this shows it. I have not run that one.
+- The case: a row is held in another key's voice alone, and a seat row names it or it is one. Then the voice of its author comes. Its id was held, so it did not come late.
+  By the table it moves `Content` and `Row` at most, and the seats rest on neither (4.3: "`Row` of what it lacks").
 - The same for an erased message or report that a window row or a takedown names: the set then has the kept stub, or waits.
 - Mend: the line is for every change of a row, not only its coming: new, another voice, gone. And the seats rest on `Row`
   of every row in them that is of no seat family, held or not, as `Reads.ids` has it now.

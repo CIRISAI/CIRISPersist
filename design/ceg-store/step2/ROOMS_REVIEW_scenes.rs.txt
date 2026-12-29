@@ -125,7 +125,8 @@ fn two_rooms() {
     });
 }
 
-/// 3. A row in the past of a seat row: erased; and one that gets its author's voice late.
+/// 3. A row in the past of a seat row that comes late. It shows no more than that: `drop_held_row` drops nothing
+/// here, and the door refuses the report in a stranger's voice, so neither an erasure nor a further voice is run.
 #[test]
 fn under_a_seat_row() {
     big_stack::big(|| async {
@@ -156,9 +157,9 @@ fn under_a_seat_row() {
         w.put(&f1, "report again").await;
         let held = window_held(&w.rb.pen, &at, &f2id.0, 2_006).unwrap();
         w.put(&sign(&w.rb, &held).await, "held2").await;
-        println!("U4 window over a row in a stranger's voice {}", say(&w, &w.group).await);
+        println!("U4 window over a report not held {}", say(&w, &w.group).await);
         println!("author's voice {:?}", door(w.engine(), &f2a).await.is_ok());
-        println!("U5 its author's voice came                 {}", say(&w, &w.group).await);
+        println!("U5 the report came                         {}", say(&w, &w.group).await);
     });
 }
 
