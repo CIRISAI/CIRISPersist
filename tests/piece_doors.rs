@@ -8,6 +8,8 @@
 //! there.
 
 #![cfg(feature = "sqlite")]
+// With SQLite alone the backend is of one kind.
+#![allow(irrefutable_let_patterns)]
 
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
@@ -40,7 +42,9 @@ use sha2::Digest as _;
 /// `$x` with `$b` the backend of the engine `$e`.
 macro_rules! on_store {
     ($e:expr, $b:ident => $x:expr) => {{
-        let BackendDispatch::Sqlite(b) = $e.backend();
+        let BackendDispatch::Sqlite(b) = $e.backend() else {
+            panic!("SQLite")
+        };
         let $b = b.as_ref();
         $x
     }};
@@ -305,7 +309,6 @@ fn stream(n: u8) -> String {
     format!("file-{}", hex::encode([n; 32]))
 }
 
-#[allow(irrefutable_let_patterns)]
 fn store(e: &Engine) -> &SqliteBackend {
     let BackendDispatch::Sqlite(b) = e.backend() else {
         panic!("SQLite")
@@ -1633,7 +1636,9 @@ fn a_chunk_costs_no_more_than_before() {
         let c = sc.chunked(1, &Rng(23).bytes(90_000), 10_000, true).await;
         sc.hold_manifest(&c).await;
         let (e, row, chunks) = (&sc.node.engine, &c.file.row, &c.plan.chunks);
-        let BackendDispatch::Sqlite(b) = e.backend();
+        let BackendDispatch::Sqlite(b) = e.backend() else {
+            panic!("SQLite")
+        };
         b.read(|conn| {
             // SAFETY: the connection lives as long as the store, and `ran`
             // takes no context.
