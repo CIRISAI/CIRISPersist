@@ -19,7 +19,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | yes by both readings: 54 KB under 1,000,000 bytes, the stricter one, and 103 KB under 1,048,576 (1 MiB), which is what the test asks | `proof_size`, which also fails when `with.rs` does not call a function of the store | 945,464 bytes on 5b612680 (measured by the lead) |
+| 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, on 3d9a8b14 (measured by the lead); see Box 6 |
 
 ### Box 1: each kind by itself
 
@@ -493,7 +493,10 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   built with `panic = "abort"` it ends the process. The "untold 1" of the same run is another disk's: one of the mixes above.
 - **An open that finds the facts' first segment and both notes gone tries 65,536 names of files, more than once**, before it says that the log is lost: 281 ms on
   a real folder here, where a sound one takes 2.3. This is why `proof_best_effort` takes three times as long as on 8df4f1db: with the same test,
-  four disks for each operation and not two, and on every disk that lost all this search (89 ms of processor for each disk, 61 without it, 52 then).
+  four disks for each operation and not two, and on every disk that lost all this search. The same old test, two disks for each operation, the programs run in
+  turn three times, middle: 93 ms of processor for each disk now, 43 without the search, 43 then. Nothing else in the store is dearer that this could
+  see: an open with an index and without, where syncs are promised and not, the lists and the check are within 7 % of 8df4f1db (least and middle of ten
+  rounds in turn). Measured one after the other they had seemed up to 1.6 times as dear: the machine's own speed changes that much in minutes.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
