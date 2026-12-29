@@ -662,10 +662,13 @@ async fn with_an_error_of_the_disk_that_stays() {
         assert!(stands_for_the_record(&asked(&e).await.unwrap()));
         assert_eq!(told(&e), None);
         drop(e);
-        let e = open(&path).await;
+        // the store opens first, by itself: from 63.9.0 on this scene's start puts its bundle and with it asks for the halts
+        let opened = CegBackend::open(&path).await.expect("open");
         if passes {
             disk_gives_an_error(&path, "HALTS", false);
         }
+        let e = open(&path).await;
+        drop(opened);
         let second = halt(1, 2);
         // this test's disk gives the error for what is written anew, too, so the note is seen only behind it
         let got = comes(&e, Door::Statement, &second).await;

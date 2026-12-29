@@ -455,7 +455,7 @@ So "none" is the wrong answer to damage. What is done, all in `src/store/ceg/hal
    and told once for each accord (`News::halt_records_not_read`, `Signal::HaltRecordNotRead`). A halt that comes in meanwhile is kept, and is applied at the first question behind the error. The door's own
    write of the record does nothing then, and says so to nobody: with an error there 63.9.0 would refuse the halt. A host that sets or ends a halt itself gets the error. `checkpoint_fuse` answers that a halt
    stands, counts nothing and writes nothing. When the error has passed, the halts are as they were, with their time. If the latch was asked for during the error and is written after it, the write is refused, for it would lack what is in the record.
-   **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2).
+   **An error that was there at the open, and still is when somebody asks, counts as damage that stays** (2). So a start that asks for the halts itself, while the error lasts, writes the name down.
 6. **A fold record of a row of the accord's families** (the invocations and the lifecycle) that is damaged answers "none", counted by the name of its read. An error for one of them stopped
    every later halt of the accord. For every other family it is an error, as before.
 
