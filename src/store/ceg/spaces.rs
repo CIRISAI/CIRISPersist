@@ -49,9 +49,9 @@ spaces! {
     BLOB_ROOM = 8;
     /// The epoch a blob is sealed under. Key: its hash.
     BLOB_EPOCH = 9;
-    /// A manifest's chunks. Key: the manifest, the chunk's place.
+    /// A manifest's chunks. Key: the manifest, a hash of the stream's id, the chunk's place.
     DAG_CHUNK = 10;
-    /// The same by chunk. Key: the chunk, the manifest, the place. No value.
+    /// The same by chunk. Key: the chunk, the manifest, a hash of the stream's id, the place. No value.
     DAG_OF_CHUNK = 11;
     /// The same by stream. Key: a hash of the stream's id, the manifest. No value.
     DAG_OF_STREAM = 12;

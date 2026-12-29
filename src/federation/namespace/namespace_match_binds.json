@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "cc_commit": "a6405c2c1015d5a5f7cb3b3453d299a384d9ddc1",
+  "cc_commit": "c44b7c16fb0153c7462585fc3b3ae73b111bbe5a",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
-  "vectors_sha256": "a93904e1ab3006e5c95a9176e38bdf3415e5e7a5cac3ffc90024bc69dfe7c111"
+  "vectors_sha256": "43c09e7bb24e4e58c777f263849a3da5da5c81675970591057884c885d5323e8"
  },
  "binds": [
   {
@@ -1153,6 +1153,44 @@
    "binds": {},
    "dimension": "ballot:moderator_acceptance",
    "family": "ballot:moderator_acceptance",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "ballot:moderator_decline:v1",
+   "family": "ballot:moderator_decline",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderator_decline:V1",
+   "family": "ballot:moderator_decline",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderator_decline:v1:v2",
+   "family": "ballot:moderator_decline",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderator_decline:v1beta",
+   "family": "ballot:moderator_decline",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Ballot:moderator_decline:v1",
+   "family": "ballot:moderator_decline",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderator_decline",
+   "family": "ballot:moderator_decline",
    "refusal": "missing_version_segment"
   },
   {
@@ -4162,6 +4200,44 @@
   },
   {
    "binds": {
+    "version": "v1"
+   },
+   "dimension": "duty_seat:end:v1",
+   "family": "duty_seat:end",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "duty_seat:end:V1",
+   "family": "duty_seat:end",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "duty_seat:end:v1:v2",
+   "family": "duty_seat:end",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "duty_seat:end:v1beta",
+   "family": "duty_seat:end",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Duty_seat:end:v1",
+   "family": "duty_seat:end",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "duty_seat:end",
+   "family": "duty_seat:end",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
     "*": "leaf",
     "version": "v1"
    },
@@ -6856,6 +6932,81 @@
   },
   {
    "binds": {
+    "kind": "llm",
+    "version": "v1"
+   },
+   "dimension": "observation:result:llm:v1",
+   "family": "observation:result:{kind}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "observation:result:llm:V1",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "observation:result:llm:v1:v2",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "observation:result:llm:v1beta",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Observation:result:llm:v1",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "kind": "llm"
+   },
+   "dimension": "observation:result:llm",
+   "family": "observation:result:{kind}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "kind": "LLM"
+   },
+   "dimension": "observation:result:LLM:v1",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "kind": "search",
+    "version": "v1"
+   },
+   "dimension": "observation:result:search:v1",
+   "family": "observation:result:{kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "kind": "http",
+    "version": "v1"
+   },
+   "dimension": "observation:result:http:v1",
+   "family": "observation:result:{kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "kind": "not_a_listed_value"
+   },
+   "dimension": "observation:result:not_a_listed_value:v1",
+   "family": "observation:result:{kind}",
+   "refusal": "namespace_vocab_value_unregistered"
+  },
+  {
+   "binds": {
     "relation": "sample",
     "target_kind": "sample",
     "version": "v1"
@@ -8589,6 +8740,158 @@
    "binds": {},
    "dimension": "stream:head",
    "family": "stream:head",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "study:comparison:v1",
+   "family": "study:comparison",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "study:comparison:V1",
+   "family": "study:comparison",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:comparison:v1:v2",
+   "family": "study:comparison",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:comparison:v1beta",
+   "family": "study:comparison",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Study:comparison:v1",
+   "family": "study:comparison",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:comparison",
+   "family": "study:comparison",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "study:link:v1",
+   "family": "study:link",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "study:link:V1",
+   "family": "study:link",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:link:v1:v2",
+   "family": "study:link",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:link:v1beta",
+   "family": "study:link",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Study:link:v1",
+   "family": "study:link",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:link",
+   "family": "study:link",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "study:statement:v1",
+   "family": "study:statement",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "study:statement:V1",
+   "family": "study:statement",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:statement:v1:v2",
+   "family": "study:statement",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:statement:v1beta",
+   "family": "study:statement",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Study:statement:v1",
+   "family": "study:statement",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:statement",
+   "family": "study:statement",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "study:use:v1",
+   "family": "study:use",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "study:use:V1",
+   "family": "study:use",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:use:v1:v2",
+   "family": "study:use",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:use:v1beta",
+   "family": "study:use",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Study:use:v1",
+   "family": "study:use",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "study:use",
+   "family": "study:use",
    "refusal": "missing_version_segment"
   },
   {

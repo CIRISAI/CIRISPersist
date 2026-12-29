@@ -51,8 +51,8 @@
 
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::family::{
-    select::Act, verify_row_in_family_with, FamilyFault, FamilyVerdict, SelectContext,
-    VendoredFamilyModel,
+    select::Act, verify_row_in_family_with, FamilyFault, FamilyModel, FamilyRule, FamilyVerdict,
+    RuleAnswer, SelectContext, VendoredFamilyModel,
 };
 use ciris_verify_core::edition2::keys::{check_key_record, KeyRecordError, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
@@ -828,7 +828,7 @@ pub fn second_signer_roles_with(
     if ctx.act != Some(Act::Own) {
         return Vec::new();
     }
-    let model = VendoredFamilyModel;
+    let model = DoorModel::of(bytes);
     let RuleAnswer::Rule(rule) = model.rule_for(family, leaf.as_deref(), &ctx) else {
         return Vec::new();
     };
@@ -897,6 +897,50 @@ pub fn second_signer_roles_with(
         .collect()
 }
 
+/// v63.9.0 — **the family rules a statement is read under at a door**: the Constitution's
+/// model as Verify vendors it, and the one arm its copy does not have yet. A row of a room's
+/// record is counted, but a withdrawal of one that carries an author is authored (CC
+/// 2.4.1.1 rule 0: a founder's own; `verb=withdraw & act=own => authored ; counted`, the
+/// Constitution session, 2026-12-28). That is how a holder the founding record seated lays
+/// a duty down ([`crate::ask::elections::lay_down`]). One that states no duty is admitted
+/// and concludes nothing. This goes when Verify's copy has the arm.
+pub(crate) struct DoorModel {
+    withdrawn_by_its_author: bool,
+}
+
+impl DoorModel {
+    /// The rules for `statement`, read off its own bytes.
+    pub(crate) fn of(statement: &[u8]) -> Self {
+        let withdrawn_by_its_author = statement_parts(statement).is_some_and(|(h, p)| {
+            h.get_int(-70001).and_then(Value::as_text)
+                == Some(crate::federation::types::attestation_type::WITHDRAWS)
+                && p.get_text("author").is_some()
+        });
+        Self {
+            withdrawn_by_its_author,
+        }
+    }
+}
+
+impl FamilyModel for DoorModel {
+    fn rule(&self, family_id: &str) -> Option<FamilyRule> {
+        VendoredFamilyModel.rule(family_id)
+    }
+
+    fn rule_for(&self, family_id: &str, leaf: Option<&str>, ctx: &SelectContext) -> RuleAnswer {
+        if self.withdrawn_by_its_author
+            && family_id == ciris_verify_core::namespace_match::family_id("group:roster")
+        {
+            return RuleAnswer::Rule(FamilyRule {
+                authored: true,
+                roles: Vec::new(),
+                scores_dimension: false,
+            });
+        }
+        VendoredFamilyModel.rule_for(family_id, leaf, ctx)
+    }
+}
+
 /// The selector context the door supplies: `act` from the author column
 /// (an authored row's payload carries `author`; a counted row's does not,
 /// CC 2.6.1.3). Every other key is unknown unless the caller supplies it.
@@ -950,7 +994,7 @@ pub fn admit_row(
     // vendored model, read directly: it now names the occurrence key's own
     // voice on `identity:occurrence` (the cell persist's `PersistCells`
     // overlay stated until 23.3.3).
-    let model = VendoredFamilyModel;
+    let model = DoorModel::of(bytes);
     let (row, role) = match verify_row_in_family_with(bytes, keys, &model, &ctx) {
         FamilyVerdict::Valid { row, role } => (row, role),
         // Verify's own key-of-issuer check (23.3.0), through `keys.key_of`

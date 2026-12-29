@@ -256,7 +256,7 @@ pub(crate) const KEYS_EDITION_TWO_PG_CONSTRAINTS: &[&str] = &[
 pub(crate) const DELIVERY_SQLITE_DDL: &str = "CREATE TABLE cirisnode_federation_delivery_attestations (\n    announcement_id              TEXT NOT NULL,\n    announcement_canonical_hash  BLOB NOT NULL\n        CHECK (length(announcement_canonical_hash) = 32),\n    peer_key_id                  TEXT NOT NULL,\n    received_at                  TEXT NOT NULL,\n    transport_id                 TEXT NOT NULL\n        CHECK (transport_id IN ('reticulum', 'tcp_tls', 'http_over_tls', 'other')),\n    signature_composite          BLOB NOT NULL\n        CHECK (length(signature_composite) = 3373),\n    inserted_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),\n    signature_verified           INTEGER NOT NULL DEFAULT 0,\n    persist_row_hash             TEXT NOT NULL,\n    PRIMARY KEY (announcement_id, peer_key_id)\n)";
 
 /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the accord halt's stored latch:
-/// `accord_active_halt` gains `latch_json` (the whole `HaltLatch` JSON),
+/// `accord_active_halt` gains `latch_json` (the node's notes of its halts, JSON),
 /// edited in V300's edition-1 `CREATE TABLE` (V300 is unshipped; no `ALTER`).
 /// On SQLite this text replaces the frozen catalog's; on PostgreSQL the added
 /// column leaves `got`.
@@ -314,6 +314,26 @@ pub(crate) fn exact_ledger_fact(line: &str) -> bool {
         "col\tcirisnode.expertise_ledger\t4\texpertise\t",
         "con\tcirisnode.expertise_ledger\texpertise_ledger_expertise_check\t",
         "idx\tCREATE INDEX expertise_routable ON cirisnode.expertise_ledger ",
+    ];
+    PREFIXES.iter().any(|p| line.starts_with(p))
+}
+
+/// v63.9.0 (V320; CC 3.1.2.1) — the relation of a manifest to its chunks, keyed again
+/// AFTER the baseline: its primary key names the stream too (the same file put twice is
+/// two streams under one manifest), and a second index finds a stream's manifest. I1950
+/// sets exactly these catalog facts aside on both sides and checks edition 2's own form
+/// of each.
+#[cfg_attr(not(test), allow(dead_code))] // the witnesses read it
+pub(crate) fn rekeyed_manifest_fact(line: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        // sqlite: the table's DDL, its key's index, and its two indexes.
+        "object\ttable\tfederation_dag_chunks\t",
+        "object\tindex\tfederation_dag_chunks_by_chunk\t",
+        "object\tindex\tfederation_dag_chunks_by_stream\t",
+        // postgres: the primary key, the index under it, the second index.
+        "con\tcirislens.federation_dag_chunks\tfederation_dag_chunks_pkey\t",
+        "idx\tCREATE UNIQUE INDEX federation_dag_chunks_pkey ON ",
+        "idx\tCREATE INDEX federation_dag_chunks_by_stream ON ",
     ];
     PREFIXES.iter().any(|p| line.starts_with(p))
 }
@@ -858,6 +878,32 @@ mod tests {
         );
     }
 
+    /// Set V320's facts aside on both sides, and check edition 2's form of them: the key
+    /// names the stream, and both indexes are there.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    fn without_the_rekeyed_manifest(
+        want: Vec<String>,
+        got: Vec<String>,
+        was: (&str, usize),
+        now: (&str, usize),
+    ) -> (Vec<String>, Vec<String>) {
+        let part = |v: Vec<String>| -> (Vec<String>, Vec<String>) {
+            v.into_iter().partition(|l| super::rekeyed_manifest_fact(l))
+        };
+        let ((old, want), (new, got)) = (part(want), part(got));
+        for (side, (key, n)) in [(&old, was), (&new, now)] {
+            let joined = side.join("\n");
+            assert_eq!(side.len(), n, "I1950 (V320): {joined}");
+            assert!(joined.contains(key), "I1950 (V320): {key} in {joined}");
+        }
+        assert!(
+            new.iter()
+                .any(|l| l.contains("federation_dag_chunks_by_stream")),
+            "I1950 (V320): a stream's manifest is found by an index"
+        );
+        (want, got)
+    }
+
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     fn diff(want: &[String], got: &[String]) -> String {
         let (w, g): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) =
@@ -912,6 +958,12 @@ mod tests {
         assert!(
             !joined.contains("REAL"),
             "I4007 (sqlite): no float ledger column"
+        );
+        let (want, got) = without_the_rekeyed_manifest(
+            want,
+            got,
+            ("PRIMARY KEY (manifest_sha256, seq)", 2),
+            ("PRIMARY KEY (manifest_sha256, stream_id, seq)", 3),
         );
         assert!(want.len() > 500, "I1950: the fixture is edition 1's");
         assert!(got == want, "I1950 (sqlite):\n{}", diff(&want, &got));
@@ -1131,6 +1183,12 @@ mod tests {
         assert!(
             !joined.contains("double precision"),
             "I4007 (postgres): no float: {joined}"
+        );
+        let (want, got) = without_the_rekeyed_manifest(
+            want,
+            got,
+            ("PRIMARY KEY (manifest_sha256, seq)", 2),
+            ("PRIMARY KEY (manifest_sha256, stream_id, seq)", 3),
         );
         assert!(want.len() > 1500, "I1950: the fixture is edition 1's");
         assert!(got == want, "I1950 (postgres):\n{}", diff(&want, &got));

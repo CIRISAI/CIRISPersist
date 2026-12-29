@@ -72,3 +72,5 @@ sqlite	318	ceg_room_rows	8750718061126345682
 postgres	318	ceg_room_rows	13717876241568019658
 sqlite	319	agent_records	2764802660250970495
 postgres	319	agent_records	11573260457043197474
+sqlite	320	dag_chunks_by_stream	17754553442642288043
+postgres	320	dag_chunks_by_stream	15993355997337321572

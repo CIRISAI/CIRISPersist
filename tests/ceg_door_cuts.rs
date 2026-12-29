@@ -101,7 +101,14 @@ async fn words_arrive_and_are_withdrawn() {
         &[],
     )
     .await
-    .is(&["put_edition2_statement", "put_erasure_execution"], &[]);
+    .is(
+        &[
+            "put_edition2_statement",
+            "put_erasure_execution",
+            "has_blob",
+        ],
+        &[],
+    );
 }
 
 #[tokio::test]
@@ -145,6 +152,7 @@ async fn a_file_comes_and_goes() {
             "put_edition2_statement",
             "delete_blob",
             "put_erasure_execution",
+            "has_blob",
         ],
         &[],
     );
@@ -227,6 +235,7 @@ async fn a_file_in_chunks_comes_and_goes() {
             "delete_blob",
             "delete_blob",
             "put_erasure_execution",
+            "has_blob",
         ],
         &[],
     );
@@ -397,7 +406,12 @@ async fn a_takedown() {
     let bytes: Vec<u8> = b"THE-FILE ".iter().copied().cycle().take(20_000).collect();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
     let TakedownScene { known, id, act } = takedown(&a, &bytes).await;
-    let known = puts(&known.iter().collect::<Vec<_>>());
+    // the bytes come, or are on their way, before the notice: a held notice refuses them
+    let [known @ .., notice] = &known[..] else {
+        panic!("the notice is the last")
+    };
+    let (known, told) = (puts(&known.iter().collect::<Vec<_>>()), puts(&[notice]));
+    let and_then = puts(&[notice]);
     let the_bytes = bytes.clone();
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
@@ -412,7 +426,11 @@ async fn a_takedown() {
         })
     });
     let carry_out_too: Door = Box::new(move |e| {
-        Box::pin(async move { format!("{:?}", e.takedown_tombstone(&act).await.is_ok()) })
+        let told = and_then(e);
+        Box::pin(async move {
+            told.await;
+            format!("{:?}", e.takedown_tombstone(&act).await.is_ok())
+        })
     });
     let sweep: Door = Box::new(move |e| {
         Box::pin(async move {
@@ -440,8 +458,11 @@ async fn a_takedown() {
                 let said = once_more(e).await;
                 let look = everything(e);
                 let holds = |k: &str| look.iter().any(|l| kind(l) == k);
-                let (carried_out, held) = (holds("PURGE_NOTICES"), holds("piece"));
-                assert_eq!(held, !carried_out, "{said}");
+                let told = e.federation_directory().edition2_voices(&act).await;
+                let told = !told.expect("asked").is_empty();
+                let held = holds("piece");
+                // a held notice counts, carried out or not
+                assert_eq!(held, !told, "{said}");
                 let served = e.file_bytes(&sha).await.expect("asked").is_some();
                 assert_eq!(served, held, "{said}");
                 said
@@ -459,33 +480,55 @@ async fn a_takedown() {
     )
     .await
     .is(
-        &["purge_put_execution", "has_blob", "purge_mark_finalized"],
+        &[
+            "put_edition2_statement",
+            "purge_put_execution",
+            "has_blob",
+            "has_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
         &[],
     );
     cut(
         "a takedown",
         &new_disk(),
         &node(0xF6),
-        &[&known, &put],
+        &[&known, &put, &told],
         &carry_out,
         &[("closing it", &close), ("the sweep", &sweep)],
     )
     .await
     .is(
-        &["purge_put_execution", "delete_blob", "purge_mark_finalized"],
+        &[
+            "purge_put_execution",
+            "has_blob",
+            "delete_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
         &[],
     );
     cut(
         "a takedown by the sweep",
         &new_disk(),
         &node(0xF6),
-        &[&known, &put],
+        &[&known, &put, &told],
         &sweep,
         &[("closing it", &close)],
     )
     .await
     .is(
-        &["purge_put_execution", "delete_blob", "purge_mark_finalized"],
+        &[
+            "purge_put_execution",
+            "has_blob",
+            "delete_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
         &[],
     );
 }

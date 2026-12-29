@@ -3,7 +3,7 @@
 //! | who asks | for what | answer |
 //! |---|---|---|
 //! | the room's duty holder, public or private room | the file's manifest, or a chunk | refused, nothing is touched |
-//! | the same | the hidden member of the file's row (its name; in a private room its sealed description) | carried out, and reaches that alone |
+//! | the same | the hidden member of the file's row (its name; in a private room its sealed description) | carried out: the whole file goes (since v63.9.0; before, that member alone) |
 //! | the holders of the root (a steward's purge) | blobs by their digests | carried out: exactly these go, after the 72 hours |
 //! | the author, by a withdrawal of the row | the row | the manifest and every chunk go |
 //!
@@ -241,21 +241,25 @@ impl Scene {
         RowId::of_statement(&notice).unwrap()
     }
 
-    async fn takedowns_leave_the_bytes(&self) {
+    async fn takedowns_of_a_blob_are_refused(&self) {
         for (n, cites) in self.blobs.iter().enumerate() {
             let notice = self.notice(cites, 3000 + n as u64).await;
             let refused = self.node.takedown_tombstone(&notice).await;
             let said = format!("{:?}", refused.unwrap_err());
             assert!(said.contains("takedown_unauthorised"), "{said}");
         }
-        let notice = self.notice(&self.hidden, 3100).await;
-        let done = self.node.takedown_tombstone(&notice).await.unwrap();
-        assert!(done.tombstoned, "{done:?}");
         assert_eq!(self.held().await, [true; 4]);
         for (id, bytes) in self.blobs[1..].iter().zip(&self.plan.chunks) {
             assert_eq!(self.node.blob(id).await.unwrap().as_ref(), Some(bytes));
             assert_eq!(self.node.purge_withheld(id).await.unwrap(), None);
         }
+    }
+
+    async fn a_takedown_of_the_name_takes_the_file(&self) {
+        let notice = self.notice(&self.hidden, 3100).await;
+        let done = self.node.takedown_tombstone(&notice).await.unwrap();
+        assert!(done.tombstoned, "{done:?}");
+        assert_eq!(self.held().await, [false; 4]);
     }
 }
 
@@ -265,7 +269,12 @@ async fn takedowns_in_a_public_room_and_a_withdrawal() {
     let folder = tempfile::tempdir().unwrap();
     let node = person(0x61, &dsn(&folder)).await.engine;
     let sc = scene(folder, node, false).await;
-    sc.takedowns_leave_the_bytes().await;
+    sc.takedowns_of_a_blob_are_refused().await;
+    sc.a_takedown_of_the_name_takes_the_file().await;
+
+    let folder = tempfile::tempdir().unwrap();
+    let node = person(0x61, &dsn(&folder)).await.engine;
+    let sc = scene(folder, node, false).await;
     // the withdrawal takes them all, at the door that admits it
     let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
     let put = sc.node.put_edition2_statement(&withdrawal, None).await;
@@ -279,7 +288,8 @@ async fn takedowns_in_a_private_room() {
     let folder = tempfile::tempdir().unwrap();
     let node = person(0x61, &dsn(&folder)).await.engine;
     let sc = scene(folder, node, true).await;
-    sc.takedowns_leave_the_bytes().await;
+    sc.takedowns_of_a_blob_are_refused().await;
+    sc.a_takedown_of_the_name_takes_the_file().await;
 }
 
 /// The clock of the process, so many hours ahead.
@@ -441,6 +451,152 @@ async fn a_stewards_purge_of_lost_bytes() {
     hours(0);
 }
 
+/// `sc`'s node holds a second file of the same author, whole: `plan`, under `stream`. Its row.
+async fn hold_beside(sc: &Scene, stream: &str, plan: &PlannedFile) -> RowId {
+    let leaves = plan.leaves();
+    let author = &sc.author.engine;
+    let sth = author.sign_stream_sth(stream, &leaves, leaves.len() as u64);
+    let sth = sth.await.unwrap();
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &sc.group,
+        head: &sc.head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2500,
+    };
+    let body = FileBody::Public {
+        format: "application/octet-stream",
+        name: "g.bin",
+        codec: None,
+    };
+    let address = FileAddress::Stream(stream);
+    let second = file_row(&sc.author.pen, address, plan.size, None, &body, &facts).unwrap();
+    let second = sc.author.engine.sign_draft(&second.draft).await.unwrap();
+    let row = RowId::of_statement(&second).unwrap();
+    sc.node.put_edition2_statement(&second, None).await.unwrap();
+    let kept = sc.node.put_file_manifest(&row, &plan.manifest, &sth).await;
+    assert_eq!(kept.unwrap(), ManifestOutcome::Stored(plan.manifest_sha256));
+    for (seq, bytes) in plan.chunks.iter().enumerate() {
+        let put = sc.node.put_file_chunk(&row, seq as u64, bytes).await;
+        put.unwrap();
+    }
+    row
+}
+
+/// The same bytes posted twice are two streams under one manifest (v63.9.0). One is withdrawn, and the other stays whole. Then
+/// it is withdrawn too, and all goes.
+#[tokio::test]
+async fn a_withdrawal_beside_the_same_file() {
+    let _alone = SERIAL.lock().await;
+    let folder = tempfile::tempdir().unwrap();
+    let node = person(0x61, &dsn(&folder)).await.engine;
+    let sc = scene(folder, node, false).await;
+    let stream = format!("file-{}", hex::encode([8; 32]));
+    let bytes = sc.plan.chunks.concat();
+    let plan = plan_file(&stream, &bytes, 20_000, None).unwrap();
+    assert_eq!(plan.manifest_sha256, sc.plan.manifest_sha256);
+    let row = hold_beside(&sc, &stream, &plan).await;
+    let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
+    let put = sc.node.put_edition2_statement(&withdrawal, None).await;
+    put.unwrap();
+    assert_eq!(sc.held().await, [true; 4]);
+    let read = sc.node.read_file(&row, &[]).await.unwrap();
+    assert!(read.is_some_and(|b| b == bytes));
+    let second = sc.node.federation_directory().edition2_voices(&row).await;
+    let withdrawal = withdraw_chat(&sc.author, &second.unwrap()[0], &sc.head).await;
+    let put = sc.node.put_edition2_statement(&withdrawal, None).await;
+    put.unwrap();
+    assert_eq!(sc.held().await, [false; 4]);
+}
+
+/// The new store alone: the same, and facts of the second file are lost before the first is withdrawn. As long as the places of its
+/// chunks, its links or the stream's own list name the second stream, all stays. Where none of them does, the row of the second file
+/// still states the same size, so the bytes wait for whoever may decide (`bytes_left`). The answers it went by are counted in `news()`.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_withdrawal_beside_the_same_file_whose_facts_are_lost() {
+    use ciris_persist::store::ceg::{for_tests, CegBackend};
+    use sha2::{Digest as _, Sha256};
+    let _alone = SERIAL.lock().await;
+    // all but the first spoil records in the files
+    const LINKS: u8 = 1;
+    const PLACES: u8 = 2;
+    const SPOILT: u8 = 3;
+    const ALL: u8 = 4;
+    for lost in [LINKS, PLACES, SPOILT, ALL] {
+        let folder = tempfile::tempdir().unwrap();
+        let node = person(0x61, &dsn(&folder)).await.engine;
+        let sc = scene(folder, node, false).await;
+        let stream = format!("file-{}", hex::encode([8; 32]));
+        let bytes = sc.plan.chunks.concat();
+        let plan = plan_file(&stream, &bytes, 20_000, None).unwrap();
+        let row = hold_beside(&sc, &stream, &plan).await;
+        let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
+        let Scene {
+            folder,
+            node,
+            blobs,
+            ..
+        } = sc;
+        drop(node);
+
+        let store = folder.path().join("node.db.ceg");
+        let second = Sha256::digest(&stream);
+        if lost == LINKS {
+            // these and no others
+            let open = CegBackend::open(&store).await.unwrap();
+            let below = open.for_tests();
+            for space in ["STREAM_OF_CHUNK", "DAG_CHUNK", "DAG_OF_CHUNK"] {
+                let keys = below.fact_keys(space).await.unwrap();
+                let of_second = |k: &Vec<u8>| k.windows(32).any(|w| w == &second[..]);
+                let keys: Vec<_> = keys.into_iter().filter(of_second).collect();
+                assert_eq!(keys.len(), 3, "{space}");
+                for key in keys {
+                    below.delete_fact(space, &key).await.unwrap();
+                }
+            }
+            drop(open);
+            for_tests::say_facts_were_lost(&store).unwrap();
+        }
+        let mut keys: Vec<Vec<u8>> = vec![];
+        if lost != LINKS {
+            keys.extend(blobs[1..].iter().map(|c| [&c[..], &second].concat()));
+        }
+        if lost >= SPOILT {
+            keys.push([&blobs[0][..], &second].concat());
+        }
+        if lost == ALL {
+            keys.push([&second[..], &blobs[0]].concat());
+        }
+        for key in keys {
+            assert!(for_tests::lose_fact(&store, &key).unwrap() > 0);
+            // that took the index, and an open makes it again
+            drop(CegBackend::open(&store).await.unwrap());
+        }
+        let below = CegBackend::open(&store).await.unwrap();
+        assert!(!below.for_tests().absence_is_sure());
+        let node = person(0x61, &dsn(&folder)).await.engine;
+        node.set_local_device_keys(Default::default())
+            .await
+            .unwrap();
+        node.put_edition2_statement(&withdrawal, None)
+            .await
+            .unwrap();
+        let held = node.has_blobs(&blobs).await.unwrap();
+        assert_eq!(held, [true; 4], "{lost}");
+        let left = node.bytes_left().await.unwrap();
+        println!("LEFT {lost} {left:?}");
+        for read in ["stream_positions_of_chunk", "streams_of_manifest"] {
+            assert!(below.for_tests().may_have_lacked(read) > 0, "{read}");
+        }
+        let read = node.read_file(&row, &[]).await.unwrap();
+        assert!(read.is_some_and(|b| b == bytes), "{lost}");
+    }
+}
+
 /// The new store alone: two files have a chunk in common, and the facts that say so for the second one are lost. The first
 /// is withdrawn. As long as the second one's manifest is held, the chunk stays, also where nothing says any more of which
 /// stream that manifest is; where it is lost too, the chunk goes.
@@ -462,34 +618,7 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
         let shared = sc.blobs[1];
         let leaves = plan.leaves();
         assert_eq!(leaves[0], shared);
-        let sth = sc.author.engine.sign_stream_sth(&stream, &leaves, 2);
-        let sth = sth.await.unwrap();
-        let facts = ContentFacts {
-            kind: GroupKind::Community,
-            group: &sc.group,
-            head: &sc.head,
-            prev: None,
-            further_prev: &[],
-            answers: None,
-            voice: RoomVoice::Public,
-            asserted_at_ms: 2500,
-        };
-        let body = FileBody::Public {
-            format: "application/octet-stream",
-            name: "g.bin",
-            codec: None,
-        };
-        let address = FileAddress::Stream(&stream);
-        let second = file_row(&sc.author.pen, address, plan.size, None, &body, &facts).unwrap();
-        let second = sc.author.engine.sign_draft(&second.draft).await.unwrap();
-        let row = RowId::of_statement(&second).unwrap();
-        sc.node.put_edition2_statement(&second, None).await.unwrap();
-        let kept = sc.node.put_file_manifest(&row, &plan.manifest, &sth).await;
-        assert_eq!(kept.unwrap(), ManifestOutcome::Stored(plan.manifest_sha256));
-        for (seq, bytes) in plan.chunks.iter().enumerate() {
-            let put = sc.node.put_file_chunk(&row, seq as u64, bytes).await;
-            put.unwrap();
-        }
+        hold_beside(&sc, &stream, &plan).await;
         let withdrawal = withdraw_chat(&sc.author, &sc.file, &sc.head).await;
         let Scene {
             folder,
@@ -505,7 +634,7 @@ async fn a_withdrawal_beside_a_file_whose_links_are_lost() {
             let of = Sha256::digest(&stream);
             let mut links = vec![("DAG_OF_STREAM", [&of[..], &plan.manifest_sha256].concat())];
             links.extend((0..2u64).map(|seq| {
-                let link = [&plan.manifest_sha256[..], &seq.to_be_bytes()].concat();
+                let link = [&plan.manifest_sha256[..], &of, &seq.to_be_bytes()].concat();
                 ("DAG_CHUNK", link)
             }));
             for (space, key) in links {

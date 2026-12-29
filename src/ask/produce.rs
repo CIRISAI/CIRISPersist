@@ -234,7 +234,7 @@ pub enum VoiceEntries<'a> {
 }
 
 impl<'a> VoiceEntries<'a> {
-    fn ids(&self) -> &'a [Digest32] {
+    pub(super) fn ids(&self) -> &'a [Digest32] {
         match self {
             VoiceEntries::NoneCited => &[],
             VoiceEntries::Cite(ids) => ids,
@@ -806,7 +806,10 @@ pub fn decline_invitation(
 /// counted over (`refs.head`): the head the rule crate reads the room at.
 /// `trusted_through`: the member's newest content rows held good (a removal
 /// MAY carry them, at most 64): the answer of the rule crate's content
-/// tips (`content::answers`); empty states none. `removed_at_ms`,
+/// tips (`content::answers`); empty states none. A tip is not in the row's past. What a
+/// moderator decided stands after their removal only where it is
+/// ([`crate::ask::elections::acts_of_holder`]): name it with `change.voice_entries`.
+/// `removed_at_ms`,
 /// `effective_at_ms` (the change instant) and `asserted_at_ms` are the
 /// caller's; `reason` is a code of the closed registry. `witness_set` (keys
 /// that vouch for the removal) is not produced: no vector row states one.
@@ -1819,9 +1822,9 @@ pub fn content_edit(
 
 /// A held target statement, decoded: what a retraction or an edit copies.
 pub(super) struct TargetRow {
-    family: String,
+    pub(super) family: String,
     row_type: String,
-    sub: String,
+    pub(super) sub: String,
     payload: Value,
     pub(super) id: Digest32,
 }
@@ -2829,8 +2832,13 @@ pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
 /// that holds the record receives it. To end a binding addressed to one
 /// contact and tell nobody else, withdraw the binding ([`claim_withdraw`]).
 ///
+/// v63.9.0 -- refused at `self`: a binding kept there is known to the person
+/// alone, and this row would name them to everybody who holds the node key's
+/// record. Such a binding is withdrawn ([`claim_withdraw`]).
+///
 /// # Errors
-/// As [`revoke_key`]; `InvalidArgument` for a `revoked_after_ms`.
+/// As [`revoke_key`]; `InvalidArgument` for a `revoked_after_ms`, and for
+/// [`GrantPlacement::SelfScope`].
 pub fn revoke_owner_binding(
     pen: &Pen,
     r: &KeyRevocation<'_>,
@@ -2839,6 +2847,13 @@ pub fn revoke_owner_binding(
     if r.revoked_after_ms.is_some() {
         return Err(Error::InvalidArgument(
             "revoke_owner_binding: an owner's revocation carries no `revoked_after` (CC 2.4.1.1)"
+                .into(),
+        ));
+    }
+    if matches!(r.placement, GrantPlacement::SelfScope) {
+        return Err(Error::InvalidArgument(
+            "revoke_owner_binding: a binding kept at `self` is ended by its withdrawal \
+             (claim_withdraw); a key revocation goes to everybody who holds the key's record"
                 .into(),
         ));
     }

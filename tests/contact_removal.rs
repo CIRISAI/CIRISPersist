@@ -548,8 +548,39 @@ async fn an_owners_revocation_is_placed_as_a_key_row(dsns: [&str; 4]) {
         refused.map(|_| ())
     );
 
-    // At `self`, under the binding addressed to C.
-    let at_self = revocation(GrantPlacement::SelfScope, w.b1.row, 4_000);
+    // v63.9.0 -- none is drafted at `self` any more, where it would tell everybody
+    // whose node this is. An earlier version did, under the binding addressed to C.
+    let refused = revoke_owner_binding(
+        &w.p.pen,
+        &KeyRevocation {
+            revoked_key: &w.n1.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::SelfScope,
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: 4_000,
+        },
+        &w.b1.row.0,
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| format!("{e:?}").contains("claim_withdraw")),
+        "the caller is told what ends such a binding: {:?}",
+        refused.map(|_| ())
+    );
+    let at_self = revocation(GrantPlacement::Federation, w.b1.row, 4_000);
+    let at_self = cde::decode(&at_self.payload).expect("payload");
+    let at_self = with_member(at_self, "cohort_scope", Value::Text("self".into()));
+    let at_self = draft_row(
+        &w.p.pen.kid,
+        &w.p.pen.iss,
+        &w.n1.pen.iss,
+        "scores",
+        "key:revocation",
+        &at_self.expect("map"),
+    )
+    .expect("as an earlier version drafted it");
     assert_eq!(text(&at_self, "cohort_scope").as_deref(), Some("self"));
     assert_eq!(
         text(&at_self, "for_key_id"),

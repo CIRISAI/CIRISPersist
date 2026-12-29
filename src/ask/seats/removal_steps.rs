@@ -621,8 +621,8 @@ pub struct ListChange {
 /// same row ([`crate::ask::produce::further_voice`]): whoever is handed the
 /// change is then handed every yes with it. A yes in a row of its own
 /// ([`crate::ask::moderation::roster_vote`]) counts too, but it is a row at the
-/// person's own `self`: the members of a private room never see it, and for them
-/// the voice's list does not change. Asked by one device alone it lands after a
+/// person's own `self`: the members of a room never see it, and for them the list does
+/// not change. Asked by one device alone it lands after a
 /// day in which no other signs a no, with the limit [`device_removal_next`]
 /// states: such a list takes no later change yet. For a removal that call drafts
 /// each step itself.

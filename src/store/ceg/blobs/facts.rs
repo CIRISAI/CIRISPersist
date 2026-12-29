@@ -3,6 +3,8 @@
 //!
 //! **A key holds only hashes and numbers**, since it can stay in the store's files after its fact was deleted. A text
 //! goes into a key as its hash, and stands in the value.
+use std::collections::BTreeSet;
+
 use ceg_store::log::Change;
 use ceg_store::types::Space;
 use ceg_store::{Error, Result};
@@ -288,7 +290,23 @@ impl Batch {
     }
 }
 
-/// The links of a manifest, in order of their numbers: number, chunk, stream.
+/// The streams that have links of this manifest. One link of each is read.
+pub(super) fn streams_of(store: &CegStore, manifest: &Sha) -> Result<BTreeSet<String>> {
+    let (mut streams, mut from) = (BTreeSet::new(), manifest.to_vec());
+    while let Some(key) = store.facts(spaces::DAG_CHUNK, &from, 1)?.pop() {
+        if !key.starts_with(manifest) {
+            break;
+        }
+        if let Some(link) = store.fact(spaces::DAG_CHUNK, &key)? {
+            streams.insert(link_of(link)?.1);
+        }
+        // behind every number of this stream
+        from = self::key(&[manifest, &sha_at(&key, 32)?, &[0xFF; 9]]);
+    }
+    Ok(streams)
+}
+
+/// The links of a manifest: number, chunk, stream. Each stream has its own, in order of their numbers.
 pub(super) fn links_of(store: &CegStore, manifest: &Sha) -> Result<Vec<(i64, Sha, String)>> {
     let mut links = vec![];
     for key in under(store, spaces::DAG_CHUNK, manifest)? {

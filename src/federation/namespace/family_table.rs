@@ -365,11 +365,13 @@ mod tests {
 
     /// **I5700** — the vendored table parses: the row count `_meta.families`
     /// states, every family id once, every shape present, and the two
-    /// columns agree (a claim descends as a row, content as its bytes and
-    /// words, structure not at all). No count is a literal: a re-vendor
-    /// re-pins nothing here.
+    /// columns agree (content descends as its bytes and words, structure not
+    /// at all; a claim's is ruled family by family since rc24, CC 2.7.10). A
+    /// withdrawal goes by the Kernel's table, and it is this one. No count is
+    /// a literal: a re-vendor re-pins nothing here.
     #[test]
     fn i5700_the_vendored_family_table() {
+        use crate::present::k5::erasure;
         let t = table();
         assert_eq!(
             t.rows().len() as u64,
@@ -388,11 +390,18 @@ mod tests {
         }
         for r in t.rows() {
             let want = match r.shape {
-                Shape::Claim => WithdrawalDescent::Row,
+                Shape::Claim => r.descends_on_withdrawal,
                 Shape::Content => WithdrawalDescent::BytesAndWords,
                 _ => WithdrawalDescent::Nothing,
             };
             assert_eq!(r.descends_on_withdrawal, want, "I5700: {}", r.prefix);
+            let kernel = match erasure::descent_of(&r.prefix) {
+                Some(erasure::Descent::Row) => Some(WithdrawalDescent::Row),
+                Some(erasure::Descent::BytesAndWords) => Some(WithdrawalDescent::BytesAndWords),
+                Some(erasure::Descent::Nothing) => Some(WithdrawalDescent::Nothing),
+                Some(erasure::Descent::Undecided) | None => None,
+            };
+            assert_eq!(kernel, Some(want), "I5700: the Kernel's {}", r.prefix);
             assert_eq!(
                 t.by_family_id(&r.family_id).map(|x| &x.prefix),
                 Some(&r.prefix),

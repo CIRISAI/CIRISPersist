@@ -1089,8 +1089,6 @@ impl crate::federation::blob_admit::BlobFloorStore for PostgresBackend {
         stream_id: &str,
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
         use crate::federation::BlobError;
-        // SLOW(lead): no index on `federation_dag_chunks.stream_id`; a scan
-        // of the relation until one lands (a V303 index).
         let client = self
             .get_client()
             .await
@@ -1111,6 +1109,26 @@ impl crate::federation::blob_admit::BlobFloorStore for PostgresBackend {
             })?);
         }
         Ok(out)
+    }
+
+    async fn streams_of_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        let be = |e: String| BlobError::Backend(format!("streams_of_manifest: {e}"));
+        let client = self.get_client().await.map_err(|e| be(e.to_string()))?;
+        client
+            .query(
+                "SELECT DISTINCT stream_id FROM cirislens.federation_dag_chunks \
+                  WHERE manifest_sha256 = $1 ORDER BY stream_id",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| be(e.to_string()))?
+            .iter()
+            .map(|r| r.safe_get_with("stream_id", BlobError::Backend))
+            .collect()
     }
 
     async fn stream_producer(
@@ -1773,7 +1791,7 @@ impl crate::federation::blob_admit::BlobWriteStore for PostgresBackend {
         tx.execute(
             "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
              SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
-             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
             &[&sha_vec, &p.stream_id],
         )
         .await
@@ -1801,7 +1819,7 @@ async fn pg_insert_dag_links(
             tx.execute(
                 "INSERT INTO cirislens.federation_dag_chunks \
                      (manifest_sha256, seq, chunk_sha256, stream_id) VALUES ($1, $2, $3, $4) \
-                 ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+                 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
                 &[&m, seq, chunk, &planned.link_stream],
             )
             .await
@@ -16042,7 +16060,7 @@ impl crate::federation::BlobStorage for PostgresBackend {
         let sha = manifest_sha.to_vec();
         let rows = client
             .query(
-                "SELECT seq, chunk_sha256 FROM cirislens.federation_dag_chunks \
+                "SELECT DISTINCT seq, chunk_sha256 FROM cirislens.federation_dag_chunks \
                   WHERE manifest_sha256 = $1 ORDER BY seq",
                 &[&sha],
             )
@@ -16181,7 +16199,7 @@ impl crate::federation::BlobStorage for PostgresBackend {
             "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
              SELECT $1, w.seq, w.chunk_sha, $2 \
                FROM UNNEST($3::BIGINT[], $4::BYTEA[]) AS w(seq, chunk_sha) \
-             ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+             ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
             &[&manifest, &stream_id, &seqs, &shas],
         )
         .await
@@ -16322,7 +16340,7 @@ impl crate::federation::BlobStorage for PostgresBackend {
                 tx.execute(
                     "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
              SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
-             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
                     &[&sha_vec, &stream_id],
                 )
                 .await
@@ -16378,7 +16396,7 @@ impl crate::federation::BlobStorage for PostgresBackend {
         tx.execute(
             "INSERT INTO cirislens.federation_dag_chunks (manifest_sha256, seq, chunk_sha256, stream_id) \
              SELECT $1, seq, chunk_sha, stream_id FROM cirislens.federation_stream_chunks \
-             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, seq) DO NOTHING",
+             WHERE stream_id = $2 ON CONFLICT (manifest_sha256, stream_id, seq) DO NOTHING",
             &[&sha_vec, &stream_id],
         )
         .await

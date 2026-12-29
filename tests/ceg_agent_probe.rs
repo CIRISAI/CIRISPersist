@@ -17,7 +17,7 @@ mod scene_clock;
 
 use agent_places::*;
 use agent_scene::*;
-use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+use ciris_persist::ask::produce::claim_withdraw;
 use erase_scene::withdraw_by_hand_as;
 use serde_json::json;
 
@@ -102,19 +102,13 @@ async fn a_place_that_is_not_ready_keeps_in_the_graph_what_was_taken_away() {
         let head = versions(one, "user/1").await.head_ids()[0];
         let voices = one.federation_directory().edition2_voices(&head).await;
         let statement = voices.expect("read").remove(0);
-        let binding = id_of(&w.agent_bound().await[0]);
+        let bound = w.agent_bound().await;
+        let binding = id_of(&bound[0]);
         let gone = withdraw_by_hand_as(&w.p, &w.p.pen, &w.a, &statement, &binding.0).await;
         hold(one, &[gone]).await;
         if !owned {
-            let ends = KeyRevocation {
-                revoked_key: &w.a.pen.iss,
-                revoked_after_ms: None,
-                placement: GrantPlacement::SelfScope,
-                cites: &[],
-                trusted_through: &[],
-                asserted_at_ms: scene_clock::now_ms(),
-            };
-            let end = revoke_owner_binding(&w.p.pen, &ends, &binding.0).expect("an end");
+            let end = claim_withdraw(&w.p.pen, &bound[0], None, scene_clock::now_ms());
+            let end = end.expect("an end");
             hold(one, &[sign(&w.p, &end).await]).await;
         }
         let done = sync_all(one).await;
