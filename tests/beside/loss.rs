@@ -186,7 +186,7 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
 /// A damaged record is told once, when it is first met, with its key; the answers
 /// after that do not count it again. These were looked at one by one: the read,
 /// and the kind of record whose damage it shows.
-const TOLD_ONCE: [(&str, &str); 5] = [
+const TOLD_ONCE: [(&str, &str); 11] = [
     // Served with the receipts it came with; those merged in later are damaged.
     ("statement", "damaged RECEIPTS"),
     ("voices", "damaged RECEIPTS"),
@@ -194,7 +194,30 @@ const TOLD_ONCE: [(&str, &str); 5] = [
     // The record of a key cannot be read, so its row does not present.
     ("load_row", "damaged KEYS"),
     ("person_directory", "damaged KEYS"),
+    // A list where a missing entry only holds something back passes over a
+    // damaged one (`or_passed_over` in the store). See `only_lacks`.
+    ("dag_chunks", "damaged DAG_CHUNK"),
+    ("stream_chunks", "damaged STREAM_CHUNK"),
+    ("blob_associations", "damaged BLOB_ROOM"),
+    ("tree_cache_bytes", "damaged TREE_CACHE"),
+    ("seals", "damaged SEAL"),
+    ("seal_recipients", "damaged BLOB_GRANT"),
 ];
+
+/// Does the list `b` have nothing that `a` has not?
+fn only_lacks(a: &Ans, b: &Ans) -> bool {
+    let (Ans::Text(a), Ans::Text(b)) = (a, b) else {
+        return false;
+    };
+    let entries = |s: &str| -> Vec<String> {
+        let s = s
+            .trim_start_matches("Ok(")
+            .trim_matches(['[', ']', '(', ')']);
+        s.split("), (").map(str::to_owned).collect()
+    };
+    let all = entries(a);
+    b.starts_with("Ok(") && entries(b).iter().all(|e| e.is_empty() || all.contains(e))
+}
 
 /// How an unequal answer was told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -217,7 +240,7 @@ pub enum How {
     Silent,
 }
 
-fn how(q: &Read, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
+fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
     if matches!(b, Ans::Text(s) if SAID.iter().any(|n| s.contains(n))) {
         return How::ByItsText;
     }
@@ -231,7 +254,8 @@ fn how(q: &Read, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
         return How::Waits;
     }
     let once = |k: &String| TOLD_ONCE.contains(&(q.name, k.as_str()));
-    if heard.stands.iter().any(once) {
+    let list = ["dag_chunks", "stream_chunks", "blob_associations"].contains(&q.name);
+    if heard.stands.iter().any(once) && (!list || only_lacks(a, b)) {
         return How::Once;
     }
     if !heard.reads.is_empty() {
@@ -417,7 +441,7 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
             let (a, b, heard) = pair.ask_with_news(&q);
             asked += 1;
             if compare(Some(&q), &a, &b) == Verdict::Differ {
-                let told = how(&q, &b, &heard, &BTreeSet::new());
+                let told = how(&q, &a, &b, &heard, &BTreeSet::new());
                 if told == How::ByItsText {
                     damaged += 1;
                     continue;
@@ -458,7 +482,7 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
             e.1 += 1;
             continue;
         }
-        let told = how(&q, &b, &heard, &waits);
+        let told = how(&q, &a, &b, &heard, &waits);
         let n = out.other.entry((q.name, told)).or_default();
         *n += 1;
         if *n == 1 && told > How::ByName {
