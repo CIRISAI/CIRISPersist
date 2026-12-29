@@ -404,3 +404,62 @@ fn erasing_on_a_volume_without_a_free_byte() {
         "messages have taken of the reserve: {counts:?}"
     );
 }
+
+/// Disks that a power cut can leave, made by the simulator and laid into a folder of a real volume, which is then filled to its last
+/// byte. The store opens there and has everything, or says that there is no room for its index. With room it opens in any case.
+/// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture after_a_cut`
+#[test]
+#[ignore = "needs a small volume in FULL_DIR, and part B's 1b6cf9e1"]
+fn after_a_cut_it_opens_on_a_volume_without_a_free_byte() {
+    use std::io::Write;
+    let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));
+    let (ballast, folder) = (dir.join("ballast"), dir.join("store"));
+    let files = ceg_store::sim::SimFiles::new();
+    let mut run = Run::new(&files, 1, settings(), None).unwrap();
+    // from here on the store is no new one
+    (0..6).for_each(|_| run.step().unwrap());
+    let begun = files.operations() as usize;
+    (0..40).for_each(|_| run.step().unwrap());
+    drop(run);
+    let (record, mut rng) = (files.record(), seeded(1));
+    let (mut opens, mut no_room) = (0, 0);
+    for after in (begun..=record.len()).step_by(29) {
+        for variant in 0..3 {
+            let _ = (fs::remove_dir_all(&folder), fs::remove_file(&ballast));
+            let disk = record.disk(after, variant, &mut rng);
+            for (name, bytes) in &disk.0 {
+                let path = folder.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, &bytes[..]).unwrap();
+            }
+            let want = {
+                let (s, _) = open(&ceg_store::sim::SimFiles::from_disk(disk.clone(), false)).unwrap();
+                (content(&s).unwrap(), lists(&s).unwrap())
+            };
+            // it is a new file for the store, so its lock is there before the disk is full
+            fs::write(folder.join("lock"), b"").unwrap();
+            let mut f = fs::File::create(&ballast).unwrap();
+            for size in [1 << 16, 1 << 12, 512, 1] {
+                while f.write_all(&vec![1; size]).is_ok() {}
+            }
+            drop(f);
+            let place = format!("a cut after {after}, disk {variant}");
+            let is_right = |s: &On<Folder>, when: &str| {
+                assert!((content(s).unwrap(), lists(s).unwrap()) == want, "{place}, {when}: it has something else");
+            };
+            match open_folder(folder.as_ref(), 1, settings()) {
+                Ok((s, _)) => {
+                    is_right(&s, "on the full disk");
+                    opens += 1;
+                }
+                Err(e) if format!("{e:?}").starts_with("NoRoomForIndex") => no_room += 1,
+                Err(e) => panic!("{place}: {e}"),
+            }
+            fs::remove_file(&ballast).unwrap();
+            is_right(&open_folder(folder.as_ref(), 1, settings()).unwrap().0, "with room");
+        }
+    }
+    let _ = fs::remove_dir_all(&folder);
+    println!("{opens} open without a free byte, {no_room} have no room for the index");
+    assert!(opens > 50);
+}

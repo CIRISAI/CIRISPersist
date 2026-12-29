@@ -7,7 +7,7 @@
 mod store_common;
 use ceg_store::{
     sim::{
-        harness::{power_cuts_in, Ledger, Plan, Seen, Subject},
+        harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
         Fault, SimFiles,
     },
     store::Broke,
@@ -231,4 +231,178 @@ fn at_every_operation_a_full_disk_refuses_and_no_more() {
     println!("{tried} operations, {refused} refusals");
     all.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
     assert!(refused > 1000 && all.is_empty());
+}
+
+/// The power goes, and there is not one byte free when the store is opened again. It opens and has everything, or it says that
+/// there is no room for its index, which has to be made then; nothing else. With room it opens in any case.
+struct OpenedFull {
+    work: Work,
+    /// What the open on the full disk gave, and what a read did there.
+    gave: Mutex<BTreeMap<String, (u64, String)>>,
+    /// The index is gone too, on every other disk.
+    without_index: bool,
+}
+
+impl OpenedFull {
+    fn say(&self, what: &str, files: &SimFiles) {
+        let mut gave = self.gave.lock().unwrap();
+        let of = gave.entry(what.to_owned()).or_insert_with(|| {
+            let files = files.disk().0.iter().map(|f| format!("{} {}", f.0, f.1.len())).collect::<Vec<_>>();
+            (0, files.join(", "))
+        });
+        of.0 += 1;
+    }
+    fn on_the_full_disk(&self, store: &Sim) -> Result<&'static str> {
+        let was = (content(store)?, lists(store)?);
+        // what is refused there changes nothing
+        let new = Put { statement: id(1 << 55), row: id(1 << 55), first_held: 1, bytes: &[0; 60] };
+        let said = match store.put(&[new]) {
+            Err(Error::Full) if !store.is_stopped() => "opens",
+            Err(Error::Full) => "opens, and a put stops it",
+            Err(e) => return Err(e),
+            Ok(_) => "opens, and takes a put",
+        };
+        match said != "opens" || was == (content(store)?, lists(store)?) {
+            true => Ok(said),
+            false => Err(Error::Invalid("a refused put has changed something")),
+        }
+    }
+}
+
+impl Subject for OpenedFull {
+    type Store = Sim;
+    fn open(&self, files: &SimFiles) -> Result<Sim> {
+        if self.without_index {
+            ceg_store::files::Files::delete(files, "index")?;
+        }
+        let was = SimFiles::from_disk(files.disk(), false);
+        files.set_free(Some(0));
+        match self.work.open(files) {
+            Ok(store) => {
+                // what the open has cut off gave some room
+                files.set_free(Some(0));
+                match self.on_the_full_disk(&store) {
+                    Ok(said) => self.say(said, &was),
+                    Err(e) => self.say(&format!("opens, and then: {e}"), &was),
+                }
+                files.set_free(None);
+                Ok(store)
+            }
+            Err(e) => {
+                let kind = format!("{e:?}");
+                // more than the header of a segment: something was put
+                let of_a_log = |n: &str| n.starts_with("log-0") || n.starts_with("own-0");
+                let begun = was.disk().0.iter().any(|f| of_a_log(f.0) && f.1.len() > 1024);
+                let what = match kind.as_str() {
+                    k if k.starts_with("NoRoomForIndex") => "no room for the index",
+                    "Full" if !begun => "a new store has no room to begin",
+                    k => k,
+                };
+                self.say(what, &was);
+                files.set_free(None);
+                self.work.open(files)
+            }
+        }
+    }
+    fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
+        self.work.work(files, ledger)
+    }
+    fn look(&self, store: Sim, files: &SimFiles, names: &[Vec<u8>]) -> Result<Seen> {
+        self.work.look(store, files, names)
+    }
+}
+
+#[test]
+fn after_every_cut_it_opens_on_a_full_disk() {
+    let full = std::env::var("FULL").is_ok();
+    for seed in 1..=if full { 12 } else { 1 } {
+        for without_index in [false, true] {
+            let subject = OpenedFull { work: Work::strict(seed, STEPS), gave: Default::default(), without_index };
+            let r = power_cuts(&subject, Plan { seed, disks: 1, cut_the_opening: full }).unwrap();
+            let gave = subject.gave.into_inner().unwrap();
+            println!("seed {seed}, the index gone {without_index}: {r}");
+            gave.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
+            assert!(r.clean(), "seed {seed}, the index gone {without_index}: {r}");
+            let known = |what: &String| {
+                ["opens", "no room for the index", "a new store has no room to begin"].contains(&what.as_str())
+            };
+            assert!(gave.keys().all(known), "{:?}", gave.keys());
+        }
+    }
+}
+
+/// So many bytes `NoRoomForIndex` names, at the least: how many does the store take to open if its index is gone? On 1b6cf9e1 never exactly
+/// those, but up to 24 KB more, and with those that it named free it names the same again. Printed, for it is an estimate. And a hundred opens on a disk that stays full take nothing
+/// more of the reserve than the first one did, and change nothing else.
+#[test]
+fn the_bytes_it_names_and_a_hundred_opens() {
+    let full = std::env::var("FULL").is_ok();
+    let (mut tries, mut shorter, mut hundred) = (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0);
+    for seed in 1..=if full { 4 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..STEPS).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), seeded(seed));
+        for after in (0..=record.len()).step_by(if full { 1 } else { 3 }) {
+            for variant in 0..2 {
+                let disk = record.disk(after, variant, &mut rng);
+                // with the index gone, each time: how many tries
+                let files = without_index(disk.clone());
+                let begun = files.disk().0.iter().any(|f| f.0.starts_with("log-0") && f.1.len() > 1024);
+                let (mut free, mut n, mut named) = (0, 0, 0);
+                loop {
+                    files.set_free(Some(free));
+                    match open(&files) {
+                        Ok(_) => break,
+                        Err(e) => {
+                            let said = format!("{e:?}");
+                            let bytes =
+                                said.strip_prefix("NoRoomForIndex { at_least: ").and_then(|s| s.strip_suffix(" }"));
+                            let Some(bytes) = bytes.and_then(|b| b.parse().ok()) else {
+                                panic!("after {after}: {said}")
+                            };
+                            named = if named == 0 { bytes } else { named };
+                            // where it names no more than there were, somebody makes a little more room each time
+                            free = if bytes > free { bytes } else { free + 4096 };
+                        }
+                    }
+                    n += 1;
+                }
+                // what is promised: so many at the least, and up to six times as much
+                assert!(free <= 6 * named, "after {after}, {variant}: it named {named} and took {free}");
+                let kind = if begun { "a used store" } else { "a new store" };
+                let much = u64::div_ceil(free - named, 4096) * 4;
+                *tries
+                    .entry(format!("{kind}: opens after {n} tries, {much} KB more than it named first"))
+                    .or_default() += 1;
+
+                if !after.is_multiple_of(9) {
+                    continue;
+                }
+                let files = SimFiles::from_disk(disk, false);
+                let reserve = || files.disk().0.get("reserve").map_or(0, |b| b.len());
+                files.set_free(Some(0));
+                let before = reserve();
+                let Ok((s, _)) = open(&files) else { continue };
+                let (first, was) = (reserve(), (content(&s).unwrap(), lists(&s).unwrap()));
+                drop(s);
+                for _ in 1..100 {
+                    files.set_free(Some(0));
+                    let (s, opening) = open(&files).unwrap();
+                    assert!(opening.damage.is_empty() && opening.cut == 0, "after {after}, {variant}: {opening:?}");
+                    drop(s);
+                }
+                let (s, _) = open(&files).unwrap();
+                assert!(was == (content(&s).unwrap(), lists(&s).unwrap()), "after {after}, {variant}: another content");
+                *shorter
+                    .entry(format!("first open {}, the 99 after it {}", before - first.min(before), first - reserve()))
+                    .or_default() += 1;
+                hundred += 1;
+            }
+        }
+    }
+    tries.iter().for_each(|(what, n)| println!("{n:6} {what}"));
+    println!("{hundred} disks opened a hundred times; the reserve got shorter by: {shorter:?}");
+    assert!(hundred > 50 && shorter.keys().all(|k| k.ends_with("after it 0")));
 }
