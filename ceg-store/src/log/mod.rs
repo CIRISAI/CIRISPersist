@@ -114,6 +114,9 @@
 //!   If the old file is back and the new one lost, the open tells of damage and the index is made again.
 //!   If that word was the last commit and is damaged, it is cut off like one never confirmed. The old file
 //!   being gone shows that it was there, and it is written once more.
+//!   The word stays when the segment that it is in is tidied itself, as the record of an erasure does: 112 bytes with the
+//!   end of its commit. So an index of an earlier time, from a backup or a copied folder, is told of all that
+//!   has moved since, however often. And an index that covers a place inside a segment that was tidied since is not gone on with.
 //! - **A file that goes is first cut to nothing and synced**, for a deletion may be undone by a power cut.
 //!   One that comes back is empty, and an empty file is not a segment. A piece of bytes that is removed is
 //!   overwritten before that.

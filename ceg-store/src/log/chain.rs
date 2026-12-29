@@ -648,7 +648,10 @@ impl<F: Files> Chain<F> {
             Err(Error::Damaged { .. }) => return Ok(false),
             s => s?,
         };
+        // the index covered a place in it, and it is another file since: no index that was here all the time is so old
+        let tidied = self.kind == Kind::Statements && s.header.is_some_and(|h| h.generation > 0);
         Ok(p.offset <= s.size
+            && (p.offset == HEADER || !tidied)
             && (p.offset == HEADER
                 || p.offset == s.size
                 || self.end_before(&s, p.offset)?.is_some()

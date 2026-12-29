@@ -97,7 +97,6 @@ impl Tally {
 
 /// The index of another moment beside the log. Its salt is right.
 #[test]
-#[ignore = "4cb0068f: of 14,400 mixes 26 are told of only when asked and 4 never. A segment that is tidied twice has its old name again"]
 fn an_index_of_another_moment() {
     let mut tally = Tally::default();
     for seed in 901..901 + env("SEEDS", 1) {
