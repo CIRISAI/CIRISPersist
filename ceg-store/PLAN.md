@@ -2394,6 +2394,16 @@ text keeps its room until a tidying and nothing tidies a node. The first call af
 s for 100,000 pieces, every later one under 0.1 ms, with no lock. Six planted mistakes caught, two of
 them only after a new test of a race.
 
+**Edge's test needs another door** (the Edge session, 2026-12-29, measured on SQLite). Its test of
+the limit for strangers holds what the limit counted against how much the store grew, within a factor
+of two. `store_space` counts the files with SQLite's log, which holds a page once for every commit:
+it grew 5.2 MB where the rows' pages grew 1.6 MB, and the test fails. The right door is
+`Engine::storage_summary()`, field `total_disk_bytes`, which answers "not yet" on the new store; part
+"blobs" writes it. Decided: on the new store it is the lengths of the store's files, since the log
+there is the content and nothing is held twice; fields that speak of SQL tables are empty. **Not
+known:** whether the growth on the new store stays inside Edge's band every time, since rows take less
+there than SQLite's pages and the index grows in steps; the part runs Edge's shape ten times first.
+
 The dial hints are written (part "agent", 1e53c403; three tests through the engine's doors on both
 stores, 600 random calls beside SQLite, 11 planted mistakes caught); part S runs the whole suite before
 they are merged, then Edge runs its five again.
