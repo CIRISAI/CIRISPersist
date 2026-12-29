@@ -589,3 +589,45 @@ open whether an index is of this store. From the commit that brought this (betwe
 
 Files opened (`tests/log_opens.rs`): 51 by the look at a new store and 106 by its open. Where the store was used and it is lost where
 its facts begin, or all their files are, some 65,600 by the look and as many by the open: that is what the many names are for.
+
+## The lock: how many reads may pass a change that waits (2026-12-29)
+
+`src/turns.rs` lets 8 reads go before a change that waits for its turn. Before that there was no limit. Measured on Linux with 4 processors, the rules
+in turn in one program built from 6991f548, beside the whole code before that lock (678f9da7^). **Not tested: a real phone or a Mac.**
+
+**1. `readers_do_not_keep_a_writer_out`**, 20 runs each: the longest wait of its kind in a run, in ms, as least / middle / most.
+
+| | all 60 changes | put | facts | piece | erasure |
+|---|---|---|---|---|---|
+| before | 804 / 928 / 1100 | 1.9 / 5.5 / 9.5 | 0.7 / 1.3 / 6.6 | 1.2 / 4.1 / 8.4 | 1.6 / 4.8 / 7.2 |
+| **8** | 679 / 712 / 869 | 1.4 / 4.8 / 10.6 | 1.0 / 1.6 / 7.5 | 1.1 / 2.0 / 3.1 | 1.6 / 4.9 / 9.1 |
+| 2 | 670 / 864 / 1100 | 1.5 / 6.7 / 9.9 | 1.0 / 6.1 / 7.1 | 1.2 / 2.1 / 6.7 | 1.8 / 5.7 / 11.2 |
+
+**2. Small changes 1 ms apart** beside 3 readers that list 1,000 rows without a pause, files in memory, 3 runs of 3 s: usual / 99% / longest, in ms.
+
+| | a fact | a piece | an erasure |
+|---|---|---|---|
+| no limit | 0.40 / 0.75 / 1.1 | 0.87 / 1.7 / 4.0 | 0.41 / 0.89 / 1.3 |
+| **8** | 0.39 / 0.79 / 1.2 | 0.88 / 1.5 / 5.8 | 0.42 / 0.79 / 1.5 |
+| 2 | 0.40 / 0.86 / 3.0 | 0.91 / 1.7 / 2.7 | 0.42 / 0.84 / 1.3 |
+
+**3. Too few processors, and busy ones.** All 60 changes of the first test, the middle of the runs; and how many rounds of four small changes
+without a pause were done in 3 s beside 8 threads that want nothing but a processor (6 runs).
+
+| | 2 processors (8 runs) | the same, time slices of 100 ms | rounds beside short / long reads |
+|---|---|---|---|
+| no limit | 3.0 s | 20.1 s (one run) | 2398 / 2200 |
+| **8** | 1.4 s | 3.3 s (10 runs) | 2405 / 2361 |
+| 2 | 1.05 s | 2.75 s (10 runs) | 2001 / 1975 |
+| 1 | 1.05 s | 2.85 s (10 runs) | 2037 / 1988 |
+| 0 | 1.0 s | 2.55 s (10 runs) | 1533 / 1580 |
+
+So 2 would help many changes in a row where processors are short, and costs about 16% where they are busy; the single small change shows no difference.
+With the long slices one change waited 100 to 400 ms under every rule. An Intel Mac once showed 184 ms for a piece and 128 ms for an erasure: that its time
+slices made them is an inference.
+
+## Where syncs are not kept, many more disks refuse to open than before 13a8c8d8, and that is right
+
+`where_syncs_are_not_kept_nothing_wrong_is_served` counts about 1,200 disks of 6,300 for each workload that do not open; it was about 30. On the new ones every file
+is there and **empty**, with later segments among them: a store that was used and lost everything. It was opened as a new store, without a word. Now it refuses, and
+opens when told to go on. Disks with first segments only refuse as often as before (31 and 32 of 6,293 in workload 1; the one more has the store's own note of a loss).
