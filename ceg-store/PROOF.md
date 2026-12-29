@@ -712,6 +712,8 @@ new segment was on its way: 3 disks of 6,660, looked for with a mixed workload c
   first (`a_piece_that_was_begun_takes_nothing_from_erasures`: 384 erasures with and without). What is left of that limit: a write to a begun piece that was let through before an
   erasure cut the reserve can take its own bytes of the freed room, once for each writer at that moment; the erasure is not refused for it while there is reserve left
   (part E forced it: 12 of 12 overtaken so, 777 bytes each, every erasure taken). **What a host has to know:** after `Full` a begun piece goes on only once the reserve is whole, which `note_the_end`, a flush or any change that adds sees to.
+- **The store does not say which use made the reserve short**, an erasure, a tidying or an open: `trouble().reserve_missing` says how many bytes are missing. An open takes
+  from it once at most, and only if it cannot be finished without (`log_reserve::an_open_takes_from_it_once`: 17 cases opened 100 times each, 15 took).
 - **Erasing gives no room back.** It writes over old bytes and adds a record. Room comes back from `remove_piece`, from `tidy_facts` where whole old segments are
   needed no more, and from `tidy`, which first writes what is needed of a segment anew (up to 64 MB) and is refused on a full disk. `tidy_facts` works
   without a free byte: the note it needs is written with room from the reserve, which has it back in the same call. So on a disk that stays full the reserve makes some 150 to 400 erasures possible; it does not make room.
