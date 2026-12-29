@@ -58,7 +58,7 @@ fn refused_at_write(
     }
     let notices = notices_of(store, sha)?;
     if notices.is_empty() {
-        absence.is_sure::<BlobError>("the takedowns of a blob")?;
+        absence.may_lack("the takedowns of a blob");
     }
     Ok(refuse_tombstoned_at_write(sha, notices, floor))
 }
@@ -358,7 +358,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("dag_manifests_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<crate::federation::Error>("dag_manifests_of_chunk")?;
+            absence.may_lack("dag_manifests_of_chunk");
             let mut manifests = BTreeSet::new();
             manifests.extend(facts::links_to(store, &sha)?.into_iter().map(|l| l.0));
             for k in under(store, spaces::CHILD_ROOT, &sha)? {
@@ -642,7 +642,7 @@ impl CegBackend {
         let absence = self.absence();
         self.store("stream_positions_of_chunk", move |store| {
             // asked before bytes are deleted, and a list does not show what it lacks
-            absence.is_sure::<BlobError>("stream_positions_of_chunk")?;
+            absence.may_lack("stream_positions_of_chunk");
             let mut places = vec![];
             for k in under(store, spaces::STREAM_OF_CHUNK, &sha)? {
                 let Some(stream) = store.fact(spaces::STREAM_OF_CHUNK, &k)? else {
@@ -913,7 +913,7 @@ impl CegBackend {
                 return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
-            absence.is_sure::<BlobError>("has_blob")?;
+            absence.may_lack("has_blob");
             Ok(false)
         })
         .await

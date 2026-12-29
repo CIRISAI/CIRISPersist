@@ -922,9 +922,9 @@ mod ceg {
         assert_eq!(facts.fact("FOLD", &never.0).await.expect("fact"), None);
     }
 
-    /// Each read that finds nothing: its name, and whether it says "none" (true) or that records were lost (false).
+    /// Each read that finds nothing says "none"; how many answers of each may have been wrong until now.
     #[cfg(feature = "ceg-under-test")]
-    async fn says_none(d: &CegBackend, held: &super::RowId) -> Vec<(&'static str, bool)> {
+    async fn says_none(d: &CegBackend, held: &super::RowId) -> Vec<(&'static str, u64)> {
         use super::*;
         fn said<T>(answer: Result<T, Error>, none: impl Fn(&T) -> bool) -> bool {
             match answer {
@@ -932,36 +932,35 @@ mod ceg {
                     assert!(none(&v), "it found something");
                     true
                 }
-                Err(Error::Backend(e)) if e.contains("records lost") => false,
                 Err(e) => panic!("another error: {e:?}"),
             }
         }
         let notice = hx(1);
         let drop = d.purge_drop_tombstoned_row(&held.0, "blob", "x", &notice, Some("s"));
-        vec![
+        let all = vec![
             (
-                "tombstoned",
+                "purge_tombstoned",
                 said(d.purge_tombstoned("blob", "x").await, Option::is_none),
             ),
             (
-                "notices",
+                "purge_tombstone_notices",
                 said(d.purge_tombstone_notices("blob", "x").await, Vec::is_empty),
             ),
             (
-                "tombstones of",
+                "purge_tombstones_of",
                 said(d.purge_tombstones_of(&hx(8)).await, Vec::is_empty),
             ),
             (
-                "execution",
+                "purge_execution",
                 said(d.purge_execution(&hx(8)).await, Option::is_none),
             ),
             (
-                "stub",
+                "purge_row_stub",
                 said(d.purge_row_stub(&hx(8)).await, Option::is_none),
             ),
-            ("drop", said(drop.await, |n| *n == 0)),
+            ("purge_drop_tombstoned_row", said(drop.await, |n| *n == 0)),
             (
-                "list",
+                "list_purge_executions_since",
                 said(
                     d.list_purge_executions_since(
                         Some((at("2100-01-01T00:00:00Z"), String::new())),
@@ -971,13 +970,19 @@ mod ceg {
                     Vec::is_empty,
                 ),
             ),
-        ]
+        ];
+        all.into_iter()
+            .map(|(read, none)| {
+                assert!(none, "{read}");
+                (read, d.for_tests().may_have_lacked(read))
+            })
+            .collect()
     }
 
-    /// A store that has lost facts and does not know which: "there is none" is an error, and what is there is found.
+    /// A store that has lost facts and does not know which: "there is none" is said and counted, and what is there is found.
     #[cfg(feature = "ceg-under-test")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn when_records_were_lost_none_is_an_error() {
+    async fn when_records_were_lost_none_is_counted() {
         use super::*;
         let home = tempfile::tempdir().expect("tempdir");
         let path = home.path().join("store");
@@ -997,8 +1002,8 @@ mod ceg {
 
         for lost in [false, true] {
             assert_eq!(d.for_tests().absence_is_sure(), !lost);
-            for (read, none) in says_none(&d, &row).await {
-                assert_eq!(none, !lost, "{read}");
+            for (read, given) in says_none(&d, &row).await {
+                assert_eq!(given, u64::from(lost), "{read}");
             }
             assert_eq!((voices(&d, &row).await, voices(&d, &dropped).await), (1, 0));
             // what is there is found
@@ -1007,48 +1012,28 @@ mod ceg {
             assert!(header_of(&d, 1).await.is_some());
             assert_eq!(records_of(&d, 1).await.len(), 1);
             assert_eq!(stub(&d, &dropped).await, Some("s".into()));
-            // but a list that may lack something is not given
-            assert_eq!(d.purge_tombstone_notices("blob", "b").await.is_ok(), !lost);
-            assert_eq!(d.purge_tombstones_of(&hx(2)).await.is_ok(), !lost);
+            // and a list that may lack something is given and counted too
+            for (read, found) in [
+                (
+                    "purge_tombstone_notices",
+                    d.purge_tombstone_notices("blob", "b")
+                        .await
+                        .map(|l| l.len()),
+                ),
+                (
+                    "purge_tombstones_of",
+                    d.purge_tombstones_of(&hx(2)).await.map(|l| l.len()),
+                ),
+            ] {
+                assert_eq!(found.expect(read), 1);
+                let given = d.for_tests().may_have_lacked(read);
+                assert_eq!(given, 2 * u64::from(lost), "{read}");
+            }
             // the state is entered at an open, and lasts
             std::mem::drop(d);
             ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
             d = CegBackend::open(&path).await.expect("open again");
         }
-    }
-
-    /// Where a read may go on although facts were lost it says "none". The others still stop.
-    /// That it is counted is tested in `lost.rs`: nobody outside can read the count yet.
-    #[cfg(feature = "ceg-under-test")]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_read_that_may_go_on_says_none() {
-        use super::*;
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = home.path().join("store");
-        let d = CegBackend::open(&path).await.expect("open");
-        let row = put(&d, &statement(1, 1, &[])).await;
-        std::mem::drop(d);
-        ciris_persist::store::ceg::for_tests::say_facts_were_lost(&path).expect("said");
-        let d = CegBackend::open(&path).await.expect("open again");
-        // as in `says_none`
-        let reads = [
-            "purge_tombstoned",
-            "purge_tombstone_notices",
-            "purge_tombstones_of",
-            "purge_execution",
-            "purge_row_stub",
-            "purge_drop_tombstoned_row",
-            "list_purge_executions_since",
-        ];
-        for on in 0..=reads.len() {
-            for (at, (read, none)) in says_none(&d, &row).await.into_iter().enumerate() {
-                assert_eq!(none, at < on, "{read}, with {on} that go on");
-            }
-            if let Some(next) = reads.get(on) {
-                d.for_tests().let_go_on(next);
-            }
-        }
-        assert_eq!(voices(&d, &row).await, 1);
     }
 
     #[cfg(feature = "ceg-under-test")]

@@ -165,8 +165,7 @@ impl CegBackend {
             return Ok((held, master));
         }
         // A new pair over one that was lost makes unreadable what others wrapped for the old one.
-        self.absence()
-            .is_sure::<BlobError>("the content KEM identity")?;
+        self.absence().may_lack("the content KEM identity");
         let (x_private, x_public, ml_private, ml_public) = mint_content_kem_keypair()?;
         let (x_private, ml_private) = (Zeroizing::new(x_private), Zeroizing::new(ml_private));
         let fresh = Kem {
@@ -895,7 +894,7 @@ impl CegBackend {
             return Ok(row);
         }
         // A new key over one that was lost would lose for good what is sealed under the old one.
-        self.absence().is_sure::<BlobError>("the content master")?;
+        self.absence().may_lack("the content master");
         let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
         let made = crate::host::clock::now().to_rfc3339();
         let row = match source {

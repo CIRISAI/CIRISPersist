@@ -399,9 +399,9 @@ impl ForTests<'_> {
         self.0.absence().sure()
     }
 
-    /// From now on this read answers "none" where facts were lost, as if the table in `lost.rs` said so.
-    pub fn let_go_on(&self, read: &str) {
-        self.0.absence().let_go_on(read);
+    /// How many answers of this read may have been wrong since the open.
+    pub fn may_have_lacked(&self, read: &str) -> u64 {
+        self.0.absence().given(read)
     }
 
     /// Count what the store holds. It is counted from the index and not from the files.

@@ -1348,13 +1348,30 @@ impl Engine {
         Ok(engine)
     }
 
-    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
-    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
-    /// one server, and what is lost or damaged there is told as an error.
+    /// **What a host should know of its store**, as data to judge by: lost records and which answers may be wrong for
+    /// them, damage, files that nothing names. `None` for SQLite and Postgres, where a store is one file or one server,
+    /// and what is lost or damaged there is told as an error.
+    ///
+    /// A node goes on serving after a disk error. So a host takes [`Self::store_signals`] when it starts, reads this
+    /// once, and again at each signal.
     #[cfg(feature = "ceg")]
     pub fn store_news(&self) -> Option<crate::store::ceg::News> {
         match &self.backend {
             BackendDispatch::Ceg(b) => Some(b.news()),
+            _ => None,
+        }
+    }
+
+    /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
+    /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
+    /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
+    /// and Postgres.
+    #[cfg(feature = "ceg")]
+    pub fn store_signals(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<crate::store::ceg::Signal>> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => Some(b.signals()),
             _ => None,
         }
     }
