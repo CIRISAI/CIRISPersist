@@ -567,6 +567,17 @@ impl Words {
     }
 }
 
+tokio::task_local! {
+    static OWN_READING: ();
+}
+
+/// What is read in `f` is for the person at this device: a row that waits for their word is not withheld from them
+/// ([`CegBackend::words_to_ask`]). **Never put a door in it that gives something to anybody else.** Whatever is not in it is
+/// withheld.
+pub(crate) async fn for_the_devices_own_reading<F: std::future::Future>(f: F) -> F::Output {
+    OWN_READING.scope((), f).await
+}
+
 /// The text of the header that notes the cut of `row` for this withdrawal, as `execute_cut` in `src/ask/disclosures.rs` writes
 /// it.
 fn cut_text(row: &RowId, withdrawal: &RowId) -> String {
@@ -1203,11 +1214,13 @@ impl CegBackend {
     ) -> Result<Vec<String>, crate::federation::Error> {
         let (plane, record) = (plane.to_owned(), record_ref.to_owned());
         let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
+        // asked here, for the read itself runs on another thread
+        let own_reading = OWN_READING.try_with(|()| ()).is_ok();
         self.statements("purge_tombstone_notices", move |s| {
             // also where there are some: whoever asks looks at each of them, whether it still stands
             s.store.absence().may_lack("purge_tombstone_notices");
             let mut notices = notices_of(s.store, &plane, &record, usize::MAX)?;
-            if plane == PurgePlane::Attestation.as_str() {
+            if plane == PurgePlane::Attestation.as_str() && !own_reading {
                 if let Some(row) = id_of(&record).map(RowId) {
                     if open.words.waits(&s, &keys, &row)?.is_some() {
                         notices.push(Words::mark(&row));

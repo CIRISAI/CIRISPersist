@@ -233,6 +233,20 @@ impl Engine {
         Box::pin(own_copy::with_device_keys(keys, f))
     }
 
+    /// Runs `f`, a read of this device's own copy: the CEG store does not withhold a row from it that waits for the person's
+    /// word. Never for a door that gives something to anybody else. On the other stores it is `f`.
+    pub(super) fn own_reading<'a, F>(
+        f: F,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>>
+    where
+        F: std::future::Future + Send + 'a,
+        F::Output: Send + 'a,
+    {
+        #[cfg(feature = "ceg")]
+        let f = crate::store::ceg::for_the_devices_own_reading(f);
+        Box::pin(f)
+    }
+
     /// Every held withdrawal's target with the rule's answer for this device.
     pub(super) fn own_copy_scan(&self) -> ScanFuture<'_> {
         Box::pin(self.own_copy_scan_inner())
