@@ -15,7 +15,7 @@
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
-    log::{Damage, Harm, Log},
+    log::{Damage, Harm, Log, LOOSE},
     types::{At, Position, Reading, Rule},
     Error, Result,
 };
@@ -84,6 +84,8 @@ pub(super) struct News {
     pub indexed: bool,
     /// Statements are lost, or may be, that this index does not have, or that the next one will not have.
     pub statements: bool,
+    /// Names of facts whose last word is lost, by what the log says itself: also without an old index.
+    pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
     /// What was deleted after the place that the index covers.
@@ -126,6 +128,14 @@ pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Posit
             continue;
         }
         news.any = true;
+        match (d.kind, segment, &d.fact) {
+            // Of a loose one a name would have its file removed, and it may have been finished.
+            (Harm::LastWord, Some(segment), Some((space, key))) if *space != LOOSE => {
+                news.named.push(Fact::Put(*space, key.clone(), At { segment, offset: at, len: 0 }));
+                continue;
+            }
+            _ => {}
+        }
         match (segment, covered) {
             // the index has seen all of it; it is told of again whenever an index is made from here
             (Some(n), Some(c)) if n < c.segment || n == c.segment && d.len > 0 && d.at + d.len <= c.offset.into() => {}

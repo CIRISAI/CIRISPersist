@@ -95,7 +95,7 @@ use crate::{
     index::{Commit, Fact, Index, Walk},
     log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
-    types::{Id, Position, Rule, Space},
+    types::{At, Id, Position, Rule, Space},
     Error, Result,
 };
 use std::{
@@ -226,6 +226,9 @@ pub struct Opening {
     /// limit: where nothing of either log can be read, an index of another store would still give false names. And if
     /// the facts are lost whole and begun anew, and later the statements too, the store's own index looks like another
     /// one's. Then the names are lost, and this has been true since the first of the two.
+    ///
+    /// A lost fact that has an older value in the log is named by that also without an index: it is in the lists and reads
+    /// "damaged". This may be true all the same, for next to it one without an older value may be lost.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -380,7 +383,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if !fits || covered.is_none() {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
+        let mut moving = !names.is_empty();
         opening.facts_lost = write_down(&*files, &news)?;
+        names.append(&mut news.named);
         let mut walked = None;
         if fits {
             // an index that cannot be brought up to date is made again: it is only a cache
@@ -388,7 +393,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 if tied != Some(salt) {
                     index.tie(salt)?;
                 }
-                let walked = follow(&log, &mut index, &rule, from)?;
+                let mut walked = follow(&log, &mut index, &rule, from)?;
+                name_again(&log, &mut index, &names, &mut walked)?;
                 flush_if_new(&index, from == nothing, &walked)?;
                 Ok(walked)
             })
@@ -401,9 +407,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 if fits && covered.is_some() {
                     news = lost::news(&log, a, covered, true)?;
                     names = lost_names(&*files, &index, covered, &mut news)?;
+                    moving = !names.is_empty();
                     opening.facts_lost |= write_down(&*files, &news)?;
+                    names.append(&mut news.named);
                 }
-                if !names.is_empty() {
+                if moving {
                     lost::begin_to_move(&*files, (a, b, version))?;
                 }
                 from = nothing;
@@ -412,9 +420,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         index.reset(rule.version())?;
                         index.tie(salt)?;
                         let mut walked = follow(&log, &mut index, &rule, from)?;
-                        if !names.is_empty() {
-                            name_again(&log, &mut index, &names, &mut walked)?;
-                        }
+                        name_again(&log, &mut index, &names, &mut walked)?;
                         flush_if_new(&index, true, &walked)?;
                         Ok(walked)
                     })
@@ -636,6 +642,9 @@ fn lost_names<F: Files, I: Index>(
     let names = covered.map_or(Err(Error::Stopped), |_| again::caught(|| lost::names(index, news)));
     match names {
         Ok(names) => {
+            // up to there it knows better: a key that it does not have was deleted
+            let behind = |at: &At| Some(Position { segment: at.segment, offset: at.offset }) >= covered;
+            news.named.retain(|f| matches!(f, Fact::Put(_, _, at) if behind(at)));
             news.indexed |= !names.is_empty();
             Ok(names)
         }
@@ -648,7 +657,7 @@ fn lost_names<F: Files, I: Index>(
 
 /// Write down what is lost, before anything takes away what says it. Whether facts are lost without a name, now or before.
 fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<bool> {
-    if news.indexed {
+    if news.indexed || !news.named.is_empty() {
         lost::say(files, lost::INDEXED)?;
     }
     if news.statements {
@@ -670,6 +679,9 @@ fn flush_if_new<I: Index>(index: &I, is_new: bool, walked: &Walked) -> Result<()
 
 /// Put the names of lost facts into an index that was just made from the log, so that reading them says "damaged".
 fn name_again<F: Files, I: Index>(log: &Log<F>, index: &mut I, names: &[Fact], walked: &mut Walked) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let mut facts = vec![];
     for name in names {
         let Fact::Put(space, key, _) = name else { continue };

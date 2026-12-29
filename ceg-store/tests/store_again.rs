@@ -516,7 +516,8 @@ fn what_only_the_index_knew_is_told_of() {
     files.fail_at(files.operations(), Fault::Full);
     assert!(matches!(s.fact(1, &[1]), Err(Error::Full)));
     files.heal();
-    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (0, 30 - named));
+    // but each of them has an older value in the log, which says that it is lost
+    assert_eq!((damaged(&s), s.facts(1, &[], 99).unwrap().len()), (named, 30));
     let news = s.index_news();
     assert!(news.len() == 2 && news.iter().all(|n| n.facts_lost && n.statements_lost), "{news:?}");
     assert!(news[0].made_again == Some(false) && news[1].made_again == Some(true), "{news:?}");
