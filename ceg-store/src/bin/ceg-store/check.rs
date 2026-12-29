@@ -11,7 +11,7 @@ use super::{
     list::all,
     look::Change,
     raw::{
-        first, note, AsIt, Body, Header, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
+        first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, HEADER, LOG_FIRST, NEWEST, OWN_FIRST,
         TIDYING,
     },
     say::{hex, line, Stop},
@@ -181,7 +181,8 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
             let what = if sound == 1 { "one of the two copies of its header" } else { "both copies of its header" };
             faults.add(&segment.name, Some((0, HEADER.into())), what);
         }
-        let mut since = Some(0);
+        // where each record since the last end of a commit is, and the last hole among them
+        let (mut since, mut last_hole) = (vec![], None);
         for item in segment.items(salt) {
             let (at, len) = match &item {
                 Item::Record(r) => (r.at.offset, r.at.len),
@@ -193,13 +194,18 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
             let mut fault = |what: &str| faults.add(&segment.name, Some((at.into(), len.into())), what);
             let r = match item {
                 Item::Record(r) => r,
-                Item::Garbage { zero, .. } => {
-                    // the log writes over what it cannot read, where that may be what is to go
-                    fault(match zero {
-                        true => "no record, only zeros: it was lost, or could not be read and was written over",
-                        false => "no record can be read here. A store that reads this writes zeros over it",
+                Item::Garbage { hole, .. } => {
+                    // a store writes over what it cannot read, where that may be what is to go
+                    fault(match hole {
+                        Hole::Unreadable => "no record can be read here. A store that reads this writes over it",
+                        Hole::Zeros => {
+                            "no record, only zeros, and no store says that it wrote them: what was here is lost"
+                        }
+                        Hole::WrittenOver => {
+                            "nothing can be read here. What was here was damaged or erased, and a store wrote over it"
+                        }
                     });
-                    since = None;
+                    last_hole = Some(at);
                     continue;
                 }
             };
@@ -223,16 +229,23 @@ fn records(view: &View, kind: Kind, faults: &mut Faults, out: &mut dyn Write) ->
                 }
                 What::Erase { .. } => n.erasures += 1,
                 What::EraseVoice { .. } => n.voices += 1,
-                What::End { records, .. } => {
-                    if since.is_some_and(|n| n != records) {
+                What::End { start, records } => {
+                    let found = since.iter().filter(|at| **at >= start).count();
+                    // a hole may have been one of them, or none. One before the beginning took the end of another commit
+                    let right = match last_hole {
+                        Some(hole) if hole >= start => found <= records as usize,
+                        Some(_) => found == records as usize,
+                        None => found == records as usize && found == since.len(),
+                    };
+                    if !right {
                         fault("the end of a commit that had another number of records");
                     }
-                    since = Some(0);
+                    (since, last_hole) = (vec![], None);
                     continue;
                 }
                 _ => {}
             }
-            since = since.map(|n: u32| n + 1);
+            since.push(at);
         }
         Ok(())
     })?;
