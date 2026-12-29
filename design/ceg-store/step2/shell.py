@@ -7,6 +7,7 @@ file, and in a group's file only what is missing there: it never changes a funct
 
     python3 design/ceg-store/step2/shell.py check    # what is new, what is gone, what is written twice; exit 1 if any
     python3 design/ceg-store/step2/shell.py write    # traits.rs anew; a "not yet" for each function that is missing
+    python3 design/ceg-store/step2/shell.py not-yet  # the functions that still answer "not yet", by trait: NOT-YET.md
     python3 design/ceg-store/step2/shell.py list     # trait, function, group; one line each
     python3 design/ceg-store/step2/shell.py engine   # in src/engine.rs and src/engine/: a third arm after each
                                                      # SQLite arm that has none
@@ -481,6 +482,51 @@ def write_mirror(copy: Path, stay: list[str]) -> int:
     return 0
 
 
+def write_not_yet(wanted: dict[str, Function]) -> int:
+    """The functions whose whole body is "not yet", and those that say it on one of their ways."""
+    whole, partly = set(), {}
+    for file in sorted(OUT.rglob("*.rs")):
+        if "tests" in file.name:
+            continue
+        function, body, head = None, [], False
+        for line in file.read_text().split("\n"):
+            if m := re.match(r"    (?:pub\(crate\) |pub )?async fn (\w+)", line):
+                function, body, head = m[1], [], not line.endswith("{")
+            elif function and line == "    }":
+                text = " ".join(body)
+                said = re.findall(r'not_yet\("([^"]+)"\)|note\("([^"]+)"\)', text)
+                if re.fullmatch(r'(\w+!\(\w+\); )?not_yet\("[^"]+"\)', text.strip()):
+                    whole.add(function)
+                elif said:
+                    partly[function] = ", ".join(sorted({a or b for a, b in said}))
+                function = None
+            elif function and head:
+                head = not line.endswith("{")
+            elif function:
+                body.append(line.strip())
+    by_trait: dict[str, list[str]] = {}
+    for inherent, f in wanted.items():
+        if inherent in whole:
+            by_trait.setdefault(f.trait, []).append(f.name)
+    n = sum(map(len, by_trait.values()))
+    text = f"""# The functions that still answer "not yet"
+
+Made by `shell.py not-yet`: do not change it by hand. **{n} of the {len(wanted)} functions** of the store's traits. A call gives the
+error `ceg: not yet: <name>`, and with `CIRIS_CEG_NOT_YET=<file>` it is noted there. No test of this repository that
+takes an address meets one of them.
+
+| trait | not yet | functions |
+|---|---|---|
+"""
+    for trait, names in sorted(by_trait.items()):
+        text += f"| `{trait}` | {len(names)} | {', '.join(f'`{x}`' for x in sorted(names))} |\n"
+    text += "\nWritten, but one way through them says \"not yet\":\n\n"
+    text += "".join(f"- `{f}`: {said}\n" for f, said in sorted(partly.items())) or "- none\n"
+    (ROOT / "design/ceg-store/step2/NOT-YET.md").write_text(text)
+    print(f"{n} functions answer not yet, {len(partly)} on one way")
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     wanted, there = functions_wanted(), functions_there()
@@ -490,6 +536,8 @@ def main() -> int:
             for f in b.functions:
                 print(f.trait, f.name, f.group)
         return 0
+    if mode == "not-yet":
+        return write_not_yet(wanted)
     if mode == "write":
         by_hand = [f.name for f in missing if f.group == "settings"]
         if by_hand:
