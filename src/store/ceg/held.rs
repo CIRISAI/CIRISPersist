@@ -41,8 +41,6 @@ pub(super) struct HeldState {
     last: Mutex<Last>,
     moves: Mutex<Moves>,
     merged: RwLock<Merged>,
-    /// Damaged statements that were told of, by number: each is told once.
-    told: Mutex<HashSet<u64>>,
     pub(super) subjects: Mutex<super::rows::Subjects>,
     #[cfg(test)]
     panics: Mutex<Option<Step>>,
@@ -68,7 +66,17 @@ struct Merged {
 }
 
 /// The right to write. One at a time has it. [`Statements::lock`] says what must not be done with it.
-pub(super) struct Lock<'a>(MutexGuard<'a, Last>);
+pub(super) struct Lock<'a>(
+    MutexGuard<'a, Last>,
+    #[cfg(feature = "ceg-under-test")] &'a CegStore,
+);
+
+#[cfg(feature = "ceg-under-test")]
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        self.1.locked(false);
+    }
+}
 
 /// A statement to keep.
 pub(super) struct New<'a> {
@@ -115,7 +123,6 @@ impl HeldState {
             last: Mutex::new(Last(last)),
             moves: Mutex::new(Moves { now, changes }),
             merged: RwLock::new(merged),
-            told: Mutex::default(),
             subjects: Mutex::default(),
             #[cfg(test)]
             panics: Mutex::default(),
@@ -214,12 +221,17 @@ impl<'a> Statements<'a> {
     /// in a running process where no open mends it. So each sequence of several calls under it has to bear that: the
     /// same call made again has to finish it.
     pub(super) fn lock(&self) -> Lock<'a> {
-        Lock(
+        let lock = Lock(
             self.state
                 .last
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
-        )
+            #[cfg(feature = "ceg-under-test")]
+            self.store,
+        );
+        #[cfg(feature = "ceg-under-test")]
+        self.store.locked(true);
+        lock
     }
 
     /// Keep statements: the new ones in one commit, then the receipts that the others bring in one more. Which of them
@@ -458,12 +470,7 @@ impl<'a> Statements<'a> {
             Text::Whole(bytes) => bytes,
             Text::Erased => return Ok(None),
             Text::Damaged => {
-                let mut told = self
-                    .state
-                    .told
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if told.insert(voice.held.number) {
+                if self.store.absence().damaged_statement(voice.held.statement) {
                     tracing::warn!(
                         statement = %hex::encode(voice.held.statement),
                         "ceg: a held statement is damaged and counts as missing until it is put again"

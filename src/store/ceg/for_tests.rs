@@ -14,6 +14,7 @@ use ceg_store::log::Change;
 use ceg_store::store::Text;
 use ceg_store::types::{Put, Space};
 
+use super::watched::{Did, Turn};
 use super::{spaces, CegBackend};
 use crate::federation::edition2::names::RowId;
 use crate::store::Error;
@@ -80,6 +81,19 @@ impl ForTests<'_> {
                 let value = value.as_deref();
                 let key = &key[..];
                 Ok(store.change(&[Change { space, key, value }])?)
+            })
+            .await
+    }
+
+    /// The keys of a space, in order.
+    ///
+    /// # Errors
+    /// No such space; the store's.
+    pub async fn fact_keys(&self, space_name: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let space = space(space_name)?;
+        self.0
+            .store("for_tests", move |store| {
+                Ok(store.facts(space, &[], usize::MAX)?)
             })
             .await
     }
@@ -287,6 +301,45 @@ impl ForTests<'_> {
         Ok(voices.len())
     }
 
+    /// Note from now on what each function does with the store ([`ForTests::seen`]).
+    pub fn watch(&self) {
+        self.0.open.store.watch();
+    }
+
+    /// What the functions did since [`ForTests::watch`], in the order in which they ended.
+    pub fn calls(&self) -> Vec<(&'static str, Did)> {
+        self.0.open.store.calls()
+    }
+
+    /// The same by the name of each function: its different ways, with how many calls went so.
+    pub fn seen(&self) -> BTreeMap<&'static str, BTreeMap<Did, usize>> {
+        let mut seen: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for (function, did) in self.calls() {
+            *seen.entry(function).or_default().entry(did).or_default() += 1;
+        }
+        seen
+    }
+
+    /// The turns with the lock of the calls that had a number ([`super::watched::number`]).
+    pub fn turns(&self) -> Vec<Turn> {
+        self.0.open.store.turns()
+    }
+
+    /// The next call of this function that makes so many writes panics behind the last of them, with what it holds then.
+    pub fn panics_behind(&self, function: &'static str, write: usize) {
+        self.0.open.store.panics_behind(function, write);
+    }
+
+    /// From now on a read of bytes waits so long before it reads them, after it has looked at their row.
+    pub fn pause_before_bytes(&self, micros: u64) {
+        self.0.open.store.pause_before_bytes(micros);
+    }
+
+    /// Is a panic still planted, that no call came to?
+    pub fn is_to_panic(&self) -> bool {
+        self.0.open.store.is_to_panic()
+    }
+
     /// From now on this function of the backend fails before it has done anything, until [`ForTests::works_again`]. It is
     /// the name with which the function asks for the store, which is its own name.
     pub fn fails(&self, function: &str) {
@@ -359,9 +412,9 @@ impl ForTests<'_> {
         self.0.absence().sure()
     }
 
-    /// From now on this read answers "none" where facts were lost, as if the table in `lost.rs` said so.
-    pub fn let_go_on(&self, read: &str) {
-        self.0.absence().let_go_on(read);
+    /// How many answers of this read may have been wrong since the open.
+    pub fn may_have_lacked(&self, read: &str) -> u64 {
+        self.0.absence().given(read)
     }
 
     /// Count what the store holds. It is counted from the index and not from the files.

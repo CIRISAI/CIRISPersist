@@ -1348,13 +1348,30 @@ impl Engine {
         Ok(engine)
     }
 
-    /// **What a host should know of its store, and show**, after an open and from time to time: lost records, damage
-    /// that is served around, files that nothing names. `None` for SQLite and Postgres, where a store is one file or
-    /// one server, and what is lost or damaged there is told as an error.
+    /// **What a host should know of its store**, as data to judge by: lost records and which answers may be wrong for
+    /// them, damage, files that nothing names. `None` for SQLite and Postgres, where a store is one file or one server,
+    /// and what is lost or damaged there is told as an error.
+    ///
+    /// A node goes on serving after a disk error. So a host takes [`Self::store_signals`] when it starts, reads this
+    /// once, and again at each signal.
     #[cfg(feature = "ceg")]
     pub fn store_news(&self) -> Option<crate::store::ceg::News> {
         match &self.backend {
             BackendDispatch::Ceg(b) => Some(b.news()),
+            _ => None,
+        }
+    }
+
+    /// **The signals of the store**: a message when something is found lost or damaged, and before the first answer that
+    /// may be wrong. Take it at any time and as often as you like: what was sent since the open is there at once. The
+    /// store only puts messages into the queue, so a receiver that is slow, or gone, holds nothing up. `None` for SQLite
+    /// and Postgres.
+    #[cfg(feature = "ceg")]
+    pub fn store_signals(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<crate::store::ceg::Signal>> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => Some(b.signals()),
             _ => None,
         }
     }
@@ -1370,11 +1387,15 @@ impl Engine {
             BackendDispatch::Ceg(_) => KeptTables {
                 trace_rows: false,
                 audit: false,
+                detection_events: false,
+                fountain_content: false,
             },
             #[allow(unreachable_patterns)] // which entries there are depends on the features
             _ => KeptTables {
                 trace_rows: true,
                 audit: cfg!(feature = "cirisaudit"),
+                detection_events: true,
+                fountain_content: true,
             },
         }
     }
@@ -4994,7 +5015,12 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            BackendDispatch::Ceg(b) => {
+                let swept = crate::ask::takedown::sweep(b.as_ref(), &node, now).await;
+                // it stops at the first notice that gives an error
+                b.unfinished("takedown_sweep", u64::from(swept.is_err()));
+                swept
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::takedown::sweep(b.as_ref(), &node, now).await
@@ -8397,6 +8423,10 @@ impl Engine {
             }
         }
         out.settled = settled.len() as u64;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            b.unfinished("withdrawal_sweep", out.failed);
+        }
         Ok(out)
     }
 
@@ -10074,6 +10104,10 @@ pub struct KeptTables {
     pub trace_rows: bool,
     /// The audit's entries.
     pub audit: bool,
+    /// The two tables that detection events are read from. The signed `detection:` rows are statements and are kept.
+    pub detection_events: bool,
+    /// Fountain content, its aggregation tiers, and the storage budgets of nodes.
+    pub fountain_content: bool,
 }
 
 /// v2.0 (CIRISPersist#93) — per-backend

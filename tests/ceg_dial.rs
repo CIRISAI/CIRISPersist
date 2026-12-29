@@ -275,10 +275,10 @@ mod ceg {
         }
     }
 
-    /// In a store that lost facts "none" is not said. What is there is given, a code can be recorded, and a held hint can be
+    /// In a store that lost facts "none" is said and counted. What is there is given, a code can be recorded, and a held hint can be
     /// removed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn what_records_lost_stops() {
+    async fn what_records_lost_counts() {
         let home = tempfile::tempdir().unwrap();
         let new = CegBackend::open(home.path()).await.unwrap();
         new.put_dial_hints(&hints(&node(1), &[])).await.unwrap();
@@ -288,14 +288,13 @@ mod ceg {
         new.put_dial_hints(&hints(&node(2), &[])).await.unwrap();
         assert!(new.dial_hints_for(&node(1)).await.unwrap().is_some());
         assert!(new.remove_dial_hints(&node(2)).await.unwrap());
-        let said = [
-            new.dial_hints_for(&node(3)).await.map(|_| ()),
-            new.list_dial_hints().await.map(|_| ()),
-            new.remove_dial_hints(&node(3)).await.map(|_| ()),
-        ];
-        for s in said {
-            assert!(s.unwrap_err().to_string().contains("records lost"));
-        }
+        let reads = ["dial_hints_for", "list_dial_hints", "remove_dial_hints"];
+        let given = || reads.map(|read| new.for_tests().may_have_lacked(read));
+        assert_eq!(given(), [0; 3], "all of it was there");
+        assert_eq!(new.dial_hints_for(&node(3)).await.unwrap(), None);
+        assert_eq!(new.list_dial_hints().await.unwrap().len(), 1);
+        assert!(!new.remove_dial_hints(&node(3)).await.unwrap());
+        assert_eq!(given(), [1; 3]);
     }
 
     /// What a code said is in no file once it was replaced or removed, when the call has returned. The key stays: a hash of

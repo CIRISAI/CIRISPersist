@@ -185,29 +185,31 @@ And for a chunked file, more:
 - **The other way round:** a chunk that two files share is kept because `STREAM_OF_CHUNK` names the other one. If that fact is
   lost, a withdrawal of the first file deletes bytes of the second.
 
-**The rule, without a change in `src/ask`.** `has_blob` means one thing: the store holds this blob. **Where it finds no row, and a
-tombstone for bytes names the blob or a delete of it was cut, it takes the lock, looks again, removes whatever file has this
-name, and says "no".** Then the "no" is true, and the purge that asked goes on to its end. This is so in the state "records lost" and
-outside it, and also for a file that the store has no record of. A blob with a row is never touched by a question, so an open
-window of a takedown keeps its bytes (ran: `a_takedown_that_waits`).
+**The rule, without a change in `src/ask`.** Nothing is deleted because a record **may** be lost. So `has_blob`, where it finds no row, does this:
 
-- **An earlier form** let `has_blob` say "yes" for such a blob, so that the caller would call the delete. It had two faults,
-  which the lead asked about: outside the state it did not reach a file without a record, and in the state it said "yes"
-  for ever.
-- **Why not where the tombstone is written** (`purge_put_execution`, the other way the lead named): that is before the window.
-  The bytes of a held blob must stay then, so it could take away files without a row only. It would miss a row that is lost
-  between the tombstone and the end of the window. And in the state the purge would still ask `has_blob` at its end,
-  get the error, and stay open at every round.
-- **What it costs, decided by the lead as a known limit:** in the state "records lost" the first question takes the file, also
-  inside the window. If the purge is then reversed, bytes are gone whose row was lost and which nobody could read. The
-  reason: this store can neither serve such bytes nor keep them right, no repair that takes them back in is built, and of
-  the two mistakes, keeping bytes that were to go is the worse one. Outside the state only bytes of no blob are taken.
-- **The purge does not count such bytes** (`blobs_evicted`), for they were not held.
-- **It is a read that writes, and the one read that takes the one lock.** It takes it only where the row is missing and a tombstone
+| | a takedown names the blob, nothing was lost | a takedown names it, **and facts were lost** | a delete of it was cut |
+|---|---|---|---|
+| what is known | there is no row, so no blob: a file is left over | the row may only be lost, and the takedown's window may be open | the delete was decided and written down |
+| what it does | takes the lock, looks again, removes the file | **takes nothing** | takes the lock, looks again, removes the file |
+| what it says | no | yes while there are bytes in a file, then no | no |
+
+- **Why "yes" in the middle.** Whoever carries a takedown to its end asks `has_blob` first and calls the delete only after a "yes". That comes after the
+  window, and only if the takedown stands. The delete then removes the bytes, and counts them (`blobs_evicted`). The store may
+  have no record of the file, so the file itself is looked for.
+- **What that costs:** the store says "yes" for bytes that no read gives. If the takedown is reversed, whoever puts the blob again hears "it is
+  held already" and does not mend the row.
+- **This has changed twice.** First it said "yes" in this state also after the bytes had gone, so that nothing had an end. Then the question itself
+  removed the file, also inside the window. The owner's word of 2026-12-29 ("a node keeps serving and says so") made that wrong:
+  it was a delete on a doubt.
+- **A blob with a row is never touched by a question** (ran: `a_takedown_that_waits`).
+- **It is a read that can write, and one that takes the one lock.** It takes it only where the row is missing and a tombstone
   names the blob or a cut delete left its piece; then it waits for a writer under way. Nobody can call it with the
   lock in hand: work under the lock is given to `CegBackend::statements` and is not async, `has_blob` is, and nothing in
   `src/store/ceg` waits for a future inside such work (read: no `block_on`; inside `src/store/ceg` only `trace_blob_held`
   calls it, before any work begins). Code under the lock asks `is_held`, which takes no lock.
+- **An open deletes nothing on a doubt either:** where facts were lost it keeps every loose piece. It removes the pieces that have a note, for a note says
+  that a delete was carried out.
+- **Not decided yet:** a withdrawal asks whether another file has the same chunk. A lost link answers "no", and the chunk is deleted.
 
 **L3 needed the store.** `remove_piece` did not free a file it had no record of. The store's part B has repaired it (B15), and a
 delete and the question above ask it for every blob, known or not. Ran: `bytes_that_no_record_names`, in the state and outside
@@ -468,9 +470,77 @@ is in `src/store/ceg/footprint.rs`.
 as a running sum with the index and answered without a look into a segment. Each commit knows what it adds: the length of a body that it
 erases, of a fact's record that it replaces or deletes. A tidying takes off what it gave back.
 
-**`Engine::storage_summary` and `storage_summary_with_table_bytes`** say "not yet" here. They give rows, bytes and the oldest and newest time for
-each SQL table. In this repository only the tests of `src/retention` call them, and Python has no door for them (read). Whether a host in Rust calls
-them is not known here. They are not written: there are no tables.
+**What rows take: `Engine::storage_summary`, `total_disk_bytes`.** Edge holds its limit for strangers against this number. On the new store
+it is the same as `store_space().total_bytes`, for the log is the content itself. On SQLite the two differ: `store_space` has the `-wal` too, which
+holds a page once for each commit that touched it. `storage_summary_with_table_bytes` says the same here.
+
+| field | here |
+|---|---|
+| `total_disk_bytes` | the lengths of all files of the store. In it are two things that are no content: the free pages of the index, and a piece that was begun and is not finished. The store cannot tell the first cheaply, and the second is seldom there |
+| `footprint` | as `store_space` |
+| `tables` | empty: this store has no tables |
+| `trace_events`, `trace_llm_calls`, `detection_events`, `audit_log`, `edge_outbound_queue`, `federation_keys` | as a table that is not there: 0 rows, 0 bytes, no times. **It says nothing of what is held**: the store has keys, and `federation_keys` says 0 |
+| `bytes_measurable` | false: nothing is told for each table |
+| `dark_bytes` | the whole, as from SQLite's cheap summary, which says itself that it means nothing where the field above is false |
+
+In this repository only the tests of `src/retention` call the two, and Python has no door for them (read).
+
+**How much 160 rows of 80 new keys take** (ran: a key's record and its own occurrence, 789,760 bytes, through `put_edition2_statement`):
+
+| store | grew by |
+|---|---|
+| SQLite, new | 1,630,208 |
+| the new store, new, ten times in another order each | 1,576,064 to 1,596,544 |
+| the new store with 5 to 1,200 rows in it already, 15 sizes | 1,109,120 to 1,584,256 |
+
+The rows with their facts take about 1.31 to 1.4 times their bytes in the logs, and the rest is the index, whose file grows in steps. In a store of up to 12,000 rows,
+75 times 160 chat rows of 643 KB were put (ran). 71 times it grew by 1.3 to 2.2 times the bytes put. The four others were steps of the index:
+
+| at about | the index | grew by, times the bytes put |
+|---|---|---|
+| 500 rows | 1.2 to 2.2 MB | 2.9 |
+| 1,800 rows | 2.6 to 4.3 MB | 4.0 |
+| 4,700 rows | 5.2 to 8.5 MB | 6.5 |
+| 10,800 rows | 10.5 to 16.9 MB | 11.4 |
+
+So the number is about right over a new store or over many rows, and can be far too large over a few rows in a large store.
+
+## 7b. The slot of a blob, and the symbols that a host seals
+
+**May the bytes be served: `fold_slot_rows`, `fold_slot_held`.**
+
+- **The way:** `Engine::check_bytes_concluded` (`src/engine.rs:4556`, private) asks `fold::bytes_servable`, and that asks the two.
+- **No door leads here in v63.8.0** (read). `check_bytes_concluded` has no caller, and `hold_bytes`, `release_bytes` and `fold_plane_of`, which could
+  write a record in a slot `blob:<hash>`, have none either. `bytes_servable` is public. The test writes its records with `hold_bytes` and
+  `release_bytes`: it shows that the two reads answer as SQLite's do, and nothing about what a node does.
+- **Here:** both walk over the records in `FOLD` and compare the slot in the value. There is no second space: only genesis bundles and the
+  accord's rows have a record.
+
+| read | a wrong "none" | so |
+|---|---|---|
+| `fold_slot_held` | "no row is held": **the bytes are served** | it stops where facts were lost |
+| `fold_slot_rows` | "none is concluded": the next question is `fold_slot_held`, and at worst the bytes are kept back | it goes on. This rests on that one caller |
+| a damaged record, in either | it cannot be told whose slot it is of | an error, for every blob |
+
+**The symbols: `put_scope_blob`, `get_scope_blob`** (`federation_scope_blobs`), two doors of `Engine`. A host seals a piece of a record itself and
+keeps it here by the record's id and a number. Nothing in this repository calls the doors (read), and no test did.
+
+| space | key | value |
+|---|---|---|
+| `SCOPE_BLOB` | the record's id, the symbol's number in 2 bytes | nonce, tag, epoch, when it came, then the sealed bytes |
+
+- It is one fact and not a piece: an open removes every piece without a row in `BLOB`. A symbol is a part of a file and small. A host that puts very
+  large ones makes the log of facts large.
+- The first one stays. An epoch beyond `i64` is refused with SQLite's words. The room is not kept, as in SQLite.
+- **A decided difference:** SQLite writes the time of every read (`last_accessed_at`), and here a read writes nothing. Nothing can see it, for no
+  door leads to `evict_scope_blobs` in v63.8.0. **Whoever writes that function needs the time of the last read and has to know that it is not
+  there.** Only the time when the symbol came is kept.
+- Where facts were lost, "none" is right: the host fetches it again.
+
+Ran, on both stores: `tests/slots_and_symbols.rs`; the symbols also in the 1,000 steps. For the new store: a damaged record, lost facts.
+
+**Fountain content** is refused by name on this store (decided by the lead). In v63.8.0 its functions are called only by doors that a host calls, in
+Rust and in Python (read).
 
 ## 8. Where SQLite's answer looks odd
 
@@ -495,10 +565,11 @@ I give the same answer in each case.
 - **A digest's place without the whole manifest** (section 7): step 3, in `src/ask`. The facts `DAG_OF_CHUNK` are written.
 - `discard_trace_blob` beside a statement that is put, at each step of section 5: read, no test.
 - **"Free inside"** of section 7a: it needs a call of the store.
+- **An eviction of sealed symbols** (section 7b), if a door for it ever comes.
 
 ## 11. What is run and what is read
 
-**Written:** the 37 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
+**Written:** the 41 functions of section 6 and the six beside them. The others say "not yet". `store_planned_chunk_batch` says it for
 a stream key and for an epoch that must be the present one.
 
 **Ran** (Linux, one machine, on v63.8.0 and the store at 7b1f6606):

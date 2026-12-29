@@ -300,7 +300,7 @@ impl GraphService for CegBackend {
             }
             batch.write(store)?;
             if !there {
-                absence.is_sure::<Error>("graph delete_node")?;
+                absence.may_lack("graph delete_node");
             }
             Ok(there)
         })
@@ -313,7 +313,7 @@ impl GraphService for CegBackend {
         self.store("graph get_node", move |store| {
             let node = get::<Node>(store, spaces::GRAPH_NODES, &at)?;
             if node.is_none() {
-                absence.is_sure::<Error>("graph get_node")?;
+                absence.may_lack("graph get_node");
             }
             Ok(node.map(Node::read).transpose()?)
         })
@@ -333,7 +333,7 @@ impl GraphService for CegBackend {
         let only = only.map(<[String]>::to_vec);
         let absence = self.absence();
         self.store("graph get_edges_for_node", move |store| {
-            absence.is_sure::<Error>("graph get_edges_for_node")?;
+            absence.may_lack("graph get_edges_for_node");
             let mut edges = vec![];
             for k in under(store, spaces::GRAPH_EDGES_AT, &at)? {
                 // one that went since its key was read is left out
