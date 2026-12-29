@@ -255,7 +255,7 @@ fn a_process_that_is_killed_in_a_large_commit() {
 /// refused. With room again **the same store** goes on, and nobody opens it again. And a store that was dropped on the full disk
 /// opens there, or says that it is full, and loses nothing.
 #[test]
-#[ignore = "needs a small volume in FULL_DIR; and fails on 7fd41462, where a full disk stops the store"]
+#[ignore = "needs a small volume in FULL_DIR"]
 fn a_volume_that_is_really_full() {
     let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));
     let (ballast, folder) = (dir.join("ballast"), dir.join("store"));
@@ -409,7 +409,7 @@ fn erasing_on_a_volume_without_a_free_byte() {
 /// byte. The store opens there and has everything, or says that there is no room for its index. With room it opens in any case.
 /// `FULL_DIR=<a volume of 8 to 24 MB> cargo test --test proof_system -- --ignored --nocapture after_a_cut`
 #[test]
-#[ignore = "needs a small volume in FULL_DIR, and part B's 1b6cf9e1"]
+#[ignore = "needs a small volume in FULL_DIR"]
 fn after_a_cut_it_opens_on_a_volume_without_a_free_byte() {
     use std::io::Write;
     let dir = PathBuf::from(std::env::var("FULL_DIR").expect("FULL_DIR"));

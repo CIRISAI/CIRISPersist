@@ -410,7 +410,6 @@ fn the_bytes_it_names_and_a_hundred_opens() {
 /// The log is damaged after the cut, so that the open has a loss to tell and to write down, and there is not one byte free. It tells
 /// the same and shows the same as an open with room: nothing is lost for that the disk is full, and nothing is hidden.
 #[test]
-#[ignore = "needs part D's c4fbeee9: take this off with it"]
 fn a_damaged_log_is_told_of_on_a_full_disk_as_with_room() {
     let full = std::env::var("FULL").is_ok();
     let mut counts = BTreeMap::<String, (u64, String)>::new();

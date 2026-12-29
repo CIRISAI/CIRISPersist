@@ -161,6 +161,8 @@ gone. So `proof_breakages.py` runs each test on the sound code first now.
 That volume was in memory, and the machine of these runs is stopped when it is idle and started again: then its folder is there and the volume is not. The
 script refuses such a folder now.
 (The title of 04f8c975 says that it adds five; it adds four: O1, O2, O3 and C1. C2, C3 and C4 came with dbaf382b, L1 with the lists of `proof_copied`.)
+F3 to F5 are of a full disk, G1 to G4 of the reserve. One more for the reserve was tried and left out: that an erasure too large for all of it takes a part
+first. Nothing outside shows that, for the part is given back in the same call.
 
 The code was broken in a copy, one way at a time, on c81df24b and 903949f3 (step 1 at 02727840), except where it says
 otherwise:
@@ -436,7 +438,7 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 ## A proof is checked for what it can no longer see
 
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
-the store on purpose in 65 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
+the store on purpose in 72 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
 - `proof_best_effort` made two disks for each operation once its workload had grown: the one that lost all and the one that lost
   nothing. A body that is not checked was not seen any more. Now at least four, and 5,359 disks where there were 2,148.
@@ -652,7 +654,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 65 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 72 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
