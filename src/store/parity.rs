@@ -220,7 +220,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("adopt_sealed_blob_planned", Class::Plan),
     ("put_blob_chunks_planned", Class::Plan),
     ("put_dag_manifest_over_held_planned", Class::Plan),
-    ("seal_stream_planned", Class::Plan),
     // The DAG finalize's held-chunk verdict, re-asked by the executor inside its transaction for each named chunk.
     ("held_dag_chunk_verdict", Class::Plan),
     // The byte writes' tombstone pre-read (same-file helper of every byte plan).
@@ -232,7 +231,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_blob", Class::Plumbing),
     ("store_planned_announcement", Class::Plumbing),
     ("store_planned_dag_over_held", Class::Plumbing),
-    ("store_planned_seal", Class::Plumbing),
     ("sqlite_insert_dag_links", Class::Plumbing),
     ("pg_insert_dag_links", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
@@ -241,8 +239,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("adopt_sealed_chunks_planned", Class::Plan),
     ("put_stream_sth_planned", Class::Plan),
     ("put_delivery_receipt_planned", Class::Plan),
-    ("stream_dek_insert_planned", Class::Plan),
-    ("stream_dek_put_grants_planned", Class::Plan),
     // The stream claim's verdict (#837 / I41, #954), re-asked by the chunk executor inside its transaction against the row it just read.
     ("stream_claim_verdict", Class::Plan),
     // The chunk floor's shared body: the three chunk doors' plans run it.
@@ -355,7 +351,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("list_consent_peers_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
-    ("evict_room_chunks_planned", Class::Plan),
     ("list_key_plane_wire_hashes_planned", Class::Plan),
     ("held_owner", Class::Plan),
     // `held_owner`'s reads (Plumbing: a held-state lookup that fails only on
@@ -376,7 +371,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("from_attestation", Class::Gate),
     ("may_issue_grant_for", Class::Gate),
     ("put_at_rest_grants", Class::Plumbing),
-    ("stream_dek_put_grants", Class::Plumbing),
     ("project_pending_content_grants", Class::Delegates),
     ("project_if_key_grant_row", Class::Plan),
     // Same-file helpers of those plans.
@@ -1175,7 +1169,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // row fails verification, the incoming passes, same pubkeys and claim, a
     // permitted signer, neither side role-gated; refuses with `Conflict`.
     ("prepare_invalid_replace", Class::Gate),
-    ("prepare_sealed_manifest_row", Class::Plumbing),
     // #846 — the chunk floor's one body; the write door and the adopt door
     // both run its sequence.
     // v52.0.0 (CIRISPersist#957) — the chunk floor, batched: the single floor
@@ -1502,7 +1495,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 16] = [
+    const TRAITS: [(&str, &str); 15] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1537,14 +1530,13 @@ mod tests {
         // v60.0.0 (CIRISPersist#934 step 4) — the consent plane's and the
         // sweeps' executors.
         ("ConsentStore", "src/federation/consent_admit.rs"),
-        ("RoomEvictionStore", "src/federation/sweep_plan.rs"),
     ];
 
     /// v56.0.0 (CIRISPersist#934) — the shared plans, read from their own
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 58] = [
+    const SHARED_PLANS: [(&str, &str); 55] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1594,7 +1586,6 @@ mod tests {
             "src/federation/blob_admit.rs",
             "put_dag_manifest_over_held_planned",
         ),
-        ("src/federation/blob_admit.rs", "seal_stream_planned"),
         ("src/federation/blob_admit.rs", "held_dag_chunk_verdict"),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
         ("src/federation/blob_admit.rs", "put_blob_chunk_planned"),
@@ -1607,11 +1598,6 @@ mod tests {
         (
             "src/federation/blob_admit.rs",
             "put_delivery_receipt_planned",
-        ),
-        ("src/federation/blob_admit.rs", "stream_dek_insert_planned"),
-        (
-            "src/federation/blob_admit.rs",
-            "stream_dek_put_grants_planned",
         ),
         ("src/federation/blob_admit.rs", "stream_claim_verdict"),
         (
@@ -1738,7 +1724,7 @@ mod tests {
     /// a selection runs NO gate (a selection that starts refusing is a door
     /// in disguise, and belongs in [`SHARED_PLANS`]), and every selection is
     /// named by at least one door (a selection no door runs is dead code).
-    const SHARED_SELECTIONS: [(&str, &str); 4] = [
+    const SHARED_SELECTIONS: [(&str, &str); 3] = [
         (
             "src/federation/consent_admit.rs",
             "list_consent_peers_planned",
@@ -1751,7 +1737,6 @@ mod tests {
             "src/federation/consent_admit.rs",
             "consent_revocations_planned",
         ),
-        ("src/federation/sweep_plan.rs", "evict_room_chunks_planned"),
     ];
 
     /// v56.0.0 (CIRISPersist#934) — **the doors that decide nothing in a
@@ -1761,7 +1746,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 37] = [
+    const SHARED_DOORS: [(&str, &str, &str); 33] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1810,11 +1795,6 @@ mod tests {
             "put_dag_manifest_over_held",
             "put_dag_manifest_over_held_planned",
         ),
-        (
-            "BlobStorage",
-            "seal_stream_with_scope",
-            "seal_stream_planned",
-        ),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the chunk floor and the stream plane's records.
         (
             "BlobStorage",
@@ -1836,16 +1816,6 @@ mod tests {
             "BlobStorage",
             "put_delivery_receipt",
             "put_delivery_receipt_planned",
-        ),
-        (
-            "BlobStorage",
-            "stream_dek_insert",
-            "stream_dek_insert_planned",
-        ),
-        (
-            "BlobStorage",
-            "stream_dek_put_grants",
-            "stream_dek_put_grants_planned",
         ),
         // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
         (
@@ -1906,11 +1876,6 @@ mod tests {
             "FederationDirectory",
             "list_consent_revocations",
             "consent_revocations_planned",
-        ),
-        (
-            "BlobStorage",
-            "stream_dek_evict_room_chunks",
-            "evict_room_chunks_planned",
         ),
         // CIRISPersist#1105 — the family-scoped key-plane holdings read.
         (

@@ -80,11 +80,6 @@ pub(crate) mod group_supersede_admit;
 /// once, with the per-backend `OccurrenceStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod occurrence_admit;
-/// v60.0.0 (CIRISPersist#934 step 4) — the sweeps' selections, decided once:
-/// the PQC sweep's page, the reaper's page, the known-hash eviction report and
-/// the room retention leg, with the per-backend `SweepStore` /
-/// `RoomEvictionStore` executors.
-pub(crate) mod sweep_plan;
 /// v61 (CIRISPersist#934, S4b) — the transport-destination writes, decided
 /// once, with the per-backend `TransportStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

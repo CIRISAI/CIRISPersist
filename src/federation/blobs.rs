@@ -1587,7 +1587,7 @@ pub trait BlobStorage: Send + Sync {
     /// refuse unless the row is held `inline` at a sealed tier and
     /// `stream_id` has exactly `expected_chunk_count` chunk rows; then flip
     /// `storage_kind` to `chunk_dag` and stamp the stream's chunks sealed —
-    /// the shape [`seal_stream_with_scope`](Self::seal_stream_with_scope)
+    /// the shape `seal_stream_with_scope`
     /// writes at the origin (`size_bytes` stays the envelope's length, as
     /// there). `Ok(false)` when the row is already a `chunk_dag` (idempotent).
     /// The opened manifest's chunk list is checked by the orchestration
@@ -1652,24 +1652,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #832 (§12.3) — **the manifest floor.** Store the `chunk_dag` row the
-    /// scoped seal door built (`spec.body` is v1 JCS or a v2 envelope), with
-    /// `cohort_scope` / `crypto_tier` from the token, stamp `sealed_at` on
-    /// the stream's index rows, and — for a community — write the epoch
-    /// binding in the same transaction, conditional on the epoch (I17).
-    /// Refuses with [`BlobError::InvalidArgument`] if the stream's index-row
-    /// count differs from `spec.expected_chunk_count`: a seal over a stream
-    /// that moved is refused, not truncated.
-    fn seal_stream_with_scope(
-        &self,
-        stream_id: &str,
-        spec: ManifestRowSpec,
-        media_type: Option<&str>,
-        cohort_scope: &str,
-        floor: StorageFloor,
-        binding: Option<EpochBinding>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
 
     /// v52.0.0 (CIRISPersist#954) — the children a v3 root names on this
     /// node, as `(index, child_sha)` in index order, from
@@ -1818,123 +1800,6 @@ pub trait BlobStorage: Send + Sync {
         stream_id: &str,
     ) -> impl Future<Output = Result<StreamKeyState, BlobError>> + Send;
 
-    /// Every `federation_stream_deks` row of the stream, ascending epoch,
-    /// each with its V165 count.
-    fn stream_dek_list(
-        &self,
-        stream_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
-
-    /// Insert the epoch's DEK row if absent and return the row as stored —
-    /// two racing first chunks resolve to ONE DEK (the loser's is dropped
-    /// before anything is sealed under it). `chunk_count`, `closed` and
-    /// `terminated` of the argument are ignored.
-    fn stream_dek_insert(
-        &self,
-        record: &StreamDekRecord,
-    ) -> impl Future<Output = Result<StreamDekRecord, BlobError>> + Send;
-
-    /// v55.0.0 (CIRISPersist#977) — **the community retention sweep's room
-    /// stream leg**: delete the stored chunks of every ROOM stream epoch
-    /// `minter_key_id` sealed for `community_key_id` whose `room_epoch` is at
-    /// or below `max_room_epoch`, and stamp the epoch rows evicted (they stay,
-    /// a record). Idempotent: an evicted epoch is not counted again. Returns
-    /// the chunk rows deleted.
-    ///
-    /// Codex r3 on #1065 — only a TERMINATED stream epoch is evicted. An open
-    /// one still takes chunks under its DEK; evicting it would stamp it and
-    /// leave every later chunk outside the sweep (and the stream a missing
-    /// prefix). It is swept by the first sweep after its terminator lands
-    /// (the stream's seal, or the roll that closes it).
-    ///
-    /// Codex r4 on #1065 — nor a stream epoch any of whose chunks a
-    /// still-held manifest relates (`federation_dag_chunks`): the retention
-    /// bound applies to the DAG as advertised, so its chunks go only once its
-    /// manifest has gone.
-    fn stream_dek_evict_room_chunks(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        max_room_epoch: u64,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-
-    /// Close the epoch to further DATA chunks (a forced or removal roll).
-    /// Idempotent. The terminator may still be appended.
-    fn stream_dek_close(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// Write `wraps` for `(stream_id, epoch)` under `sealer_key_id` — ONE
-    /// transaction, a UNION (`DO NOTHING`). Returns the rows inserted.
-    fn stream_dek_put_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[GrantWrap],
-    ) -> impl Future<Output = Result<usize, BlobError>> + Send;
-
-    /// Every wrap of `(stream_id, epoch)` under `sealer_key_id`, by recipient.
-    fn stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
-
-    /// The wraps of `(stream_id, epoch)` addressed to `recipient_key_id`, as
-    /// `(sealer_key_id, wrap)` — every sealer (the reader keeps the one that
-    /// speaks for the stream's owner).
-    fn stream_dek_grants_for_recipient(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        recipient_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(String, GrantWrap)>, BlobError>> + Send;
-
-    /// The V146 watermark of a stream epoch: the newest grant's `created_at`
-    /// under the epoch's owner, `None` when it has none.
-    fn stream_dek_key_grant_watermark(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// Stamp the epoch's set emitted at `watermark` (never backwards).
-    fn stream_dek_mark_key_grant_emitted(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// Every stream epoch `owner_key_id` sealed whose set is dirty (a grant
-    /// newer than the stamp, or never emitted).
-    fn stream_dek_list_key_grant_dirty(
-        &self,
-        owner_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
-
-    /// The retroactive-ADD walk's set: every stream epoch THIS node sealed at
-    /// `cohort_scope` **for `group_key_id`** on which any of `recipients`
-    /// holds a wrap.
-    ///
-    /// v53.1.2 (CIRISPersist#984 row 1) — the group is a filter, not a
-    /// label. A recipient active in two families holds wraps on both
-    /// families' epochs; without the group axis a member-add in one family
-    /// handed the newcomer the other family's epochs. The row's
-    /// `group_key_id` (V166) must equal the argument exactly.
-    fn stream_dek_list_for_recipients(
-        &self,
-        recipients: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
-
     /// #832 (§12.4) — the row HEAD a read door dispatches on:
     /// `(storage_kind, crypto_tier, cohort_scope, size_bytes)`, or `None`
     /// if absent. Columns only; nothing sniffs bytes (I2).
@@ -1951,30 +1816,6 @@ pub trait BlobStorage: Send + Sync {
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<i64>, BlobError>> + Send;
 
-    /// v4.1 (CIRISPersist#142, Cut C1a) — **seal** a live stream into a
-    /// content-addressed [`BlobBody::ChunkDag`] (CEG §10.5.1).
-    ///
-    /// Walks every [`federation_stream_chunks`](crate) row for
-    /// `stream_id` in `seq ASC` order, builds the Cut-B
-    /// [`ChunkManifest`] (`total_size` = Σ `size_bytes`, `chunks` in seq
-    /// order), and writes **only** the `chunk_dag` manifest row to
-    /// `federation_blobs` (the chunk rows already exist —
-    /// `put_blob_chunk` inserted them; seal does NOT re-insert them).
-    /// `sealed_at` is stamped on the stream's index rows
-    /// (informational).
-    ///
-    /// Returns the manifest's SHA-256 — the sealed stream's content
-    /// address. After seal, [`get_blob`](BlobStorage::get_blob) /
-    /// [`get_blob_range`](BlobStorage::get_blob_range) over that SHA use
-    /// Cut B's ChunkDag path.
-    ///
-    /// An empty stream (no chunks) is rejected with
-    /// [`BlobError::InvalidArgument`].
-    fn seal_stream(
-        &self,
-        stream_id: &str,
-    ) -> impl Future<Output = Result<[u8; 32], BlobError>> + Send;
-
     /// v4.1 (CIRISPersist#142, Cut C1b) — the most recent STH (highest
     /// `tree_size`) stored for `stream_id`, or `None` if no STH exists.
     fn latest_stream_sth(
@@ -1982,33 +1823,6 @@ pub trait BlobStorage: Send + Sync {
         stream_id: &str,
     ) -> impl Future<
         Output = Result<Option<ciris_verify_core::transparency::SignedTreeHead>, BlobError>,
-    > + Send;
-
-    /// v4.1 (CIRISPersist#142, Cut C1b) — RFC 6962 inclusion proof for
-    /// the chunk at `leaf_index` against a `tree_size`-leaf tree, built
-    /// from the stream's stored chunk hashes via
-    /// [`InMemoryTransparencyStore`](ciris_verify_core::transparency::InMemoryTransparencyStore).
-    /// `None` if the stream has fewer than `tree_size` chunks or
-    /// `leaf_index >= tree_size`.
-    fn stream_inclusion_proof(
-        &self,
-        stream_id: &str,
-        leaf_index: u64,
-        tree_size: u64,
-    ) -> impl Future<Output = Result<Option<ciris_verify_core::transparency::MerkleProof>, BlobError>>
-           + Send;
-
-    /// v4.1 (CIRISPersist#142, Cut C1b) — RFC 6962 §2.1.2 consistency
-    /// proof between `from_size` and `to_size`, built from the stream's
-    /// stored chunk hashes. `None` if the stream has fewer than
-    /// `to_size` chunks.
-    fn stream_consistency_proof(
-        &self,
-        stream_id: &str,
-        from_size: u64,
-        to_size: u64,
-    ) -> impl Future<
-        Output = Result<Option<ciris_verify_core::transparency::ConsistencyProof>, BlobError>,
     > + Send;
 
     /// v4.1 (CIRISPersist#142, Cut C4, CEG §10.5.4) — store a subscriber
@@ -3399,90 +3213,6 @@ pub(crate) fn stream_foreign_refusal(
          community {stream_community:?}); an append by a different key is refused at its first \
          chunk (BLOB_ENCRYPTION_AT_REST.md §12.9, I41)"
     ))
-}
-
-/// v4.1 (CIRISPersist#142, Cut C1a) — from the seq-ordered
-/// `(chunk_sha, size_bytes, crypto_tier)` rows read out of
-/// `federation_stream_chunks` joined to `federation_blobs`, build the
-/// sealed [`ChunkManifest`] + the prepared `chunk_dag` manifest
-/// [`PreparedBlobRow`] (its SHA-256 = the sealed stream's content
-/// address). Does NOT touch the chunk rows — they already exist.
-///
-/// Empty input → [`BlobError::InvalidArgument`] (`stream_id` carried by
-/// the caller for the message). `total_size` is Σ `size_bytes`.
-///
-/// #832 (§12.3 / I32) — this is the COMMONS seal: it writes a `plaintext`
-/// manifest, so it **refuses a chunk row at any other tier**. Before #832 it
-/// wrote a public manifest over community-sealed rows.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn prepare_sealed_manifest_row(
-    stream_id: &str,
-    chunk_rows: &[(
-        [u8; 32],
-        i64,
-        crate::federation::types::cohort_scope::CryptoTier,
-    )],
-    inline_bytes_cap: usize,
-) -> Result<(ChunkManifest, PreparedBlobRow), BlobError> {
-    use sha2::{Digest, Sha256};
-
-    if chunk_rows.is_empty() {
-        return Err(BlobError::InvalidArgument(format!(
-            "stream {stream_id} has no chunks"
-        )));
-    }
-    let mut total_size: u64 = 0;
-    let mut chunks = Vec::with_capacity(chunk_rows.len());
-    for (sha, size_i64, tier) in chunk_rows {
-        if *tier != crate::federation::types::cohort_scope::CryptoTier::Plaintext {
-            return Err(BlobError::InvalidArgument(format!(
-                "seal_stream: stream {stream_id} chunk {} is recorded at tier {tier:?}; the \
-                 commons seal writes a plaintext manifest and refuses to write one over a \
-                 sealed chunk row — seal an encrypted stream through seal_stream_scoped \
-                 (BLOB_ENCRYPTION_AT_REST.md §12.3, I32)",
-                hex::encode(sha)
-            )));
-        }
-        let size = u32::try_from(*size_i64).map_err(|_| {
-            BlobError::InvalidArgument(format!(
-                "seal_stream: chunk size {size_i64} does not fit u32 (one-chunk cap)"
-            ))
-        })?;
-        total_size = total_size
-            .checked_add(u64::from(size))
-            .ok_or_else(|| BlobError::InvalidArgument("seal_stream: total_size overflow".into()))?;
-        chunks.push(ChunkRef {
-            sha: *sha,
-            size,
-            seq: None,
-            epoch: None,
-        });
-    }
-    let manifest = ChunkManifest {
-        v: CHUNK_MANIFEST_VERSION,
-        total_size,
-        chunks,
-        chunk_tier: None,
-        stream_id: None,
-    };
-    let manifest_bytes = manifest.to_jcs_bytes();
-    if manifest_bytes.len() > inline_bytes_cap {
-        return Err(BlobError::InlineSizeExceeded {
-            size: manifest_bytes.len(),
-            cap: inline_bytes_cap,
-        });
-    }
-    let manifest_sha: [u8; 32] = Sha256::digest(&manifest_bytes).into();
-    let manifest_size = i64::try_from(manifest.total_size)
-        .map_err(|_| BlobError::InvalidArgument("seal_stream: total_size exceeds i64".into()))?;
-    let row = PreparedBlobRow {
-        sha256: manifest_sha,
-        storage_kind: "chunk_dag",
-        bytes_inline: Some(manifest_bytes),
-        external_ref: None,
-        size_bytes: manifest_size,
-    };
-    Ok((manifest, row))
 }
 
 /// The `chunk_dag` manifest row of `manifest`: its JCS bytes inline, its

@@ -587,7 +587,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_announcement", ConnClass::Write),
     ("store_planned_dag", ConnClass::Write),
     ("store_planned_dag_over_held", ConnClass::Write),
-    ("store_planned_seal", ConnClass::Write),
     ("sqlite_insert_dag_links", ConnClass::HelperWrite),
     // v61 (CIRISPersist#934, S4a) — the blob plane's executor.
     ("store_planned_chunk_batch", ConnClass::Write),
@@ -597,8 +596,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("stream_manifests", ConnClass::Read),
     ("store_stream_sth", ConnClass::Write),
     ("store_delivery_receipt", ConnClass::Write),
-    ("store_stream_dek", ConnClass::Write),
-    ("store_stream_dek_grants", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the directory executor and the trust
     // revocation's two steps.
     ("store_planned_peer_record", ConnClass::Write),
@@ -813,15 +810,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_at_rest_grants", ConnClass::Write),
     // v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168).
     ("stream_key_state", ConnClass::Read),
-    ("stream_dek_list", ConnClass::Read),
-    ("stream_dek_close", ConnClass::Write),
-    ("evict_selected_room_epochs", ConnClass::Write),
-    ("stream_dek_grants", ConnClass::Read),
-    ("stream_dek_grants_for_recipient", ConnClass::Read),
-    ("stream_dek_key_grant_watermark", ConnClass::Read),
-    ("stream_dek_mark_key_grant_emitted", ConnClass::Write),
-    ("stream_dek_list_key_grant_dirty", ConnClass::Read),
-    ("stream_dek_list_for_recipients", ConnClass::Read),
     // v52.0.0 (#957) — the chunk floor's ONE body, batched: ONE write
     // transaction for a run of chunks. `put_blob_chunk_floor` is its batch of
     // one and touches no connection; `put_blob_chunk_with_scope`,
@@ -912,7 +900,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("migrate_in_pieces", ConnClass::HelperWrite),
     ("is_applied", ConnClass::HelperRead),
     ("scoring_ingest_watermark_ms", ConnClass::Read),
-    ("seal_stream", ConnClass::Write),
     ("set_active_halt", ConnClass::Write),
     ("store_planned_consent_role", ConnClass::Write),
     ("sqlite_load_stream_chunk_hashes", ConnClass::HelperRead),
@@ -1033,8 +1020,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_community", ConnClass::Write),
     ("store_planned_community_revocation", ConnClass::Write),
     ("store_planned_community_widening", ConnClass::Write),
-    ("stream_consistency_proof", ConnClass::Read),
-    ("stream_inclusion_proof", ConnClass::Read),
     ("sweep_ack_timeouts", ConnClass::Write),
     ("sweep_candidates", ConnClass::Read),
     ("sweep_expired_claims", ConnClass::Write),
