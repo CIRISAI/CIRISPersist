@@ -153,6 +153,7 @@ impl LooseWork {
         let opened = self.place(&files).open_store(1, anew);
         if let Ok((_, opening)) = &opened {
             assert!(!opening.damage.is_empty(), "a log was begun anew and nobody is told");
+            assert!(opening.facts_lost || !why.contains("own"), "the facts were begun anew and nobody is told");
         }
         let done = opened.and_then(|(store, _)| look_at(store, &files, settings(), || self.open(&files)));
         let right = done.is_ok_and(|seen| seen.takes_a_new_row && seen.index_right);
@@ -225,7 +226,6 @@ fn a_first_look_costs_nothing_where_syncs_are_kept() {
 /// The disk is as bad as its word. Much can be lost, and what is erased can be back. But no text is served that
 /// was not put there, nothing panics, a second open is as the first, and the index does not decide whether it opens.
 #[test]
-#[ignore = "fails on c1e4f9e5: see `an_erased_row_has_its_keys_at_the_first_open_and_the_second` in proof_hurt.rs"]
 fn where_syncs_are_not_kept_nothing_wrong_is_served() {
     let (others, disks) = without_syncs();
     assert_eq!(others, 0, "of {disks} disks");

@@ -237,7 +237,7 @@ an erased row under its keys that the first one showed without (`proof_hurt::an_
 
 **Three things that the hurts above did not ask,** found by others or by the above, asked now:
 
-- Whether one wrong bit takes something that it is not in. `a_wrong_bit_takes_nothing_but_what_it_is_in`: a bit in every record
+- Whether one wrong bit takes something that it is not in. `a_hurt_takes_nothing_but_what_it_is_in`: a bit in every record
   of 3 stores, in its head, mark, fields and body. It fails on c1e4f9e5 (ignored): a wrong bit in the end of an erasure's
   commit, its segment tidied since, an open without the index: a statement that nobody erased is gone at the next open.
 - Whether `Store::check` writes. It does on c1e4f9e5, on 44 of the 600 disks with a flipped bit of `proof_faults`. What is asked
