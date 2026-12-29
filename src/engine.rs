@@ -1370,11 +1370,15 @@ impl Engine {
             BackendDispatch::Ceg(_) => KeptTables {
                 trace_rows: false,
                 audit: false,
+                detection_events: false,
+                fountain_content: false,
             },
             #[allow(unreachable_patterns)] // which entries there are depends on the features
             _ => KeptTables {
                 trace_rows: true,
                 audit: cfg!(feature = "cirisaudit"),
+                detection_events: true,
+                fountain_content: true,
             },
         }
     }
@@ -10074,6 +10078,10 @@ pub struct KeptTables {
     pub trace_rows: bool,
     /// The audit's entries.
     pub audit: bool,
+    /// The two tables that detection events are read from. The signed `detection:` rows are statements and are kept.
+    pub detection_events: bool,
+    /// Fountain content, its aggregation tiers, and the storage budgets of nodes.
+    pub fountain_content: bool,
 }
 
 /// v2.0 (CIRISPersist#93) — per-backend

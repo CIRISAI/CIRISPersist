@@ -427,6 +427,16 @@ pub(crate) fn not_yet<T, E: BackendError>(function: &'static str) -> Result<T, E
     Err(E::backend(format!("ceg: not yet: {function}")))
 }
 
+/// The answer of a function over a table that this store does not have and will not get: its rows are no statements of the
+/// CEG, and step 5 of CIRISPersist#1389 takes the tables out. It is an error that a host can read and not "none", which
+/// would say that somebody looked. `Engine::keeps_tables` says it beforehand. What only removes such rows answers 0,
+/// which is true. It is not noted: nobody will write it.
+pub(crate) fn not_kept<T, E: BackendError>(function: &str, what: &str) -> Result<T, E> {
+    Err(E::backend(format!(
+        "ceg: {function}: this store keeps no {what}: such rows are not statements of the CEG (CIRISPersist#1389)"
+    )))
+}
+
 /// Add a line to the file that `CIRIS_CEG_NOT_YET` names, if it names one: the function, the process, the test it
 /// was started for (`--exact <name>`, as nextest starts each), the thread, the program. Tests run in many
 /// processes, so each line is one append, and nothing is kept here.

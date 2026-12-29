@@ -183,6 +183,8 @@ async fn the_ceg_store_takes_a_batch_without_its_rows_and_refuses_rows_alone() {
     let none = KeptTables {
         trace_rows: false,
         audit: false,
+        detection_events: false,
+        fountain_content: false,
     };
     assert_eq!(said.keeps, none);
 }

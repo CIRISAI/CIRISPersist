@@ -43,6 +43,7 @@ const READS: &[(&str, InState)] = &[
     ("dial_hints_for", Stop),
     ("fold_held", Stop),
     ("fold_held_page", Stop),
+    ("fold_slot_held", Stop),
     ("fold_state", Stop),
     ("get_active_halt", Stop),
     ("graph delete_node", Stop),
