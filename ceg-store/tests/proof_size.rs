@@ -18,6 +18,22 @@ fn profiles(ours: &str) -> String {
     from("[profile.release]") + "\n" + &from("[profile.small]")
 }
 
+/// The paths of the sources are in a program, for the messages of its panics. So that the size is the same in every folder
+/// and on every machine each path gets a short name: those of the checkout, of cargo's crates, and of the standard library,
+/// which are there only where somebody has installed its sources. Without this the same commit differed by up to 3 KB.
+fn without_paths(root: &Path) -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let ask = |what: &[&str]| String::from_utf8(Command::new(&rustc).args(what).output().unwrap().stdout).unwrap();
+    let version = ask(&["-vV"]);
+    let commit = version.lines().find_map(|l| l.strip_prefix("commit-hash: ")).unwrap_or("unknown");
+    let library = Path::new(ask(&["--print", "sysroot"]).trim()).join("lib/rustlib/src/rust");
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    let crates = std::env::var_os("CARGO_HOME").map_or_else(|| Path::new(&home).join(".cargo"), Into::into);
+    [(root, "/store"), (&crates, "/cargo"), (&library, &format!("/rustc/{commit}"))]
+        .map(|(path, name)| format!("--remap-path-prefix={}={name}", path.display()))
+        .join("\x1f")
+}
+
 /// The size of each program, stripped.
 fn build(dir: &Path, features: &str) -> [u64; 3] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -41,6 +57,7 @@ fn build(dir: &Path, features: &str) -> [u64; 3] {
     let done = Command::new(cargo)
         .args(["build", "--profile", "small", "--target-dir", "target"])
         .current_dir(dir)
+        .env("CARGO_ENCODED_RUSTFLAGS", without_paths(root))
         .status()
         .unwrap();
     assert!(done.success());
