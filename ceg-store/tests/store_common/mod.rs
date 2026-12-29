@@ -625,6 +625,33 @@ impl<'a, P: Place + Clone> Run<'a, P> {
         Ok(())
     }
 
+    /// Put one statement.
+    pub fn put_one(&mut self) -> Result<()> {
+        self.put(1)
+    }
+
+    /// Delete one fact, and nothing else in the same commit. False: there is none.
+    pub fn delete_a_fact(&mut self) -> Result<bool> {
+        let Some((space, key)) = self.truth.facts.keys().next().cloned() else { return Ok(false) };
+        let mut now = self.truth.clone();
+        now.facts.remove(&(space, key.clone()));
+        let changes = vec![Change::Delete(fact_name(space, &key))];
+        self.commit(changes, now, |s| s.change(&[Fact { space, key: &key, value: None }]))?;
+        Ok(true)
+    }
+
+    /// Delete one fact and put a new one, in one commit.
+    pub fn delete_a_fact_and_put_one(&mut self) -> Result<()> {
+        let (space, key) = self.truth.facts.keys().next().cloned().unwrap();
+        let (new, value) = (self.steps.to_be_bytes(), text(&mut self.rng, 40));
+        let mut now = self.truth.clone();
+        now.facts.remove(&(space, key.clone()));
+        now.facts.insert((space, new.to_vec()), value.clone());
+        let changes = vec![Change::Delete(fact_name(space, &key)), Change::Put(fact_name(space, &new), value.clone())];
+        let facts = [Fact { space, key: &key, value: None }, Fact { space, key: &new, value: Some(&value) }];
+        self.commit(changes, now, |s| s.change(&facts))
+    }
+
     /// One step. An error is the store's.
     pub fn step(&mut self) -> Result<()> {
         let n = self.steps;

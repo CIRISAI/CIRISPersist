@@ -1,6 +1,6 @@
 //! Large pieces of bytes, one file each. The log knows of them by a fact in [`PIECES`]: their length and a
 //! checksum of each block. A file that must go is a fact in [`LOOSE`] first, since no file can be listed.
-use super::{chain, record::Bytes, Change, Current, Log, LOOSE, PIECES};
+use super::{chain, record::Bytes, reserve::Use, Change, Current, Log, LOOSE, PIECES};
 use crate::{
     files::{File, Files},
     index::{Commit, Fact},
@@ -174,7 +174,7 @@ impl<F: Files> Log<F> {
         // no two facts begin at one place
         let end = self.own.end();
         let token = [end.segment.to_le_bytes(), end.offset.to_le_bytes()].concat();
-        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current, false)?;
+        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current, Use::Adds)?;
         let block = BLOCK.max(len.div_ceil(2048).next_multiple_of(BLOCK));
         let piece = Piece { len, block, crcs: vec![] };
         let (log, state) = (self.instance.clone(), State::Written);
@@ -207,7 +207,7 @@ impl<F: Files> Log<F> {
     /// The file under this name in [`LOOSE`], which `begun` put there, is gone: so the name goes, if there is room to say so.
     fn forget(&mut self, hash: &Id, begun: Commit) -> Result<Commit> {
         let loose = loose_at(&begun);
-        match self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose), false) {
+        match self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose), Use::Neither) {
             Err(Error::Full) if !self.stopped => Ok(begun),
             done => done.map(|done| Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done }),
         }
@@ -227,7 +227,7 @@ impl<F: Files> Log<F> {
             Change { space: PIECES, key: &w.hash, value: Some(&value) },
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
-        let done = self.change_any(&done, current, false)?;
+        let done = self.change_any(&done, current, Use::Adds)?;
         *lock(&w.file) = None;
         Ok(done)
     }
@@ -371,19 +371,25 @@ impl<F: Files> Log<F> {
     /// `Error::Full`, and it is there as before.
     pub fn remove_piece(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         self.ready()?;
+        let done = self.remove_piece_now(hash, current)?;
+        self.fill_reserve();
+        Ok(done)
+    }
+
+    fn remove_piece_now(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         let gone = |space| Change { space, key: hash, value: None };
         if current(PIECES, hash)?.is_none() {
             self.free(hash)?;
             return match current(LOOSE, hash)? {
-                Some(_) => self.change_any(&[gone(LOOSE)], current, false),
+                Some(_) => self.change_any(&[gone(LOOSE)], current, Use::Neither),
                 None => Ok(self.commit()),
             };
         }
         let loose = Change { space: LOOSE, key: hash, value: Some(&[]) };
-        let begun = match self.change_any(&[gone(PIECES), loose], current, true) {
+        let begun = match self.change_any(&[gone(PIECES), loose], current, Use::Erases) {
             Err(Error::Full) if !self.stopped && self.makes_room(hash)? => {
                 self.free(hash)?;
-                return self.change_any(&[gone(PIECES)], current, true);
+                return self.change_any(&[gone(PIECES)], current, Use::Erases);
             }
             begun => begun?,
         };

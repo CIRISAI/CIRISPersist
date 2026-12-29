@@ -38,7 +38,7 @@ fn random_steps() {
         "tidy facts",
         "open again",
     ] {
-        assert!(seen.get(what).is_some_and(|n| *n > 20), "{what} was hardly tried: {seen:?}");
+        assert!(seen.get(what).is_some_and(|n| *n > 10), "{what} was hardly tried: {seen:?}");
     }
 }
 

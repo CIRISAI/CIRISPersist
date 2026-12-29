@@ -5,7 +5,7 @@
 mod store_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Which, PIECES},
-    sim::{Disk, Fault, Rng, SimFiles},
+    sim::{Disk, Fault, SimFiles},
     store::{Broke, Opening, Settings, Text},
     types::{Id, Put},
     Error, Result,
@@ -28,7 +28,7 @@ fn filled(settings: Settings, close: bool) -> (Disk, Truth, String) {
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
     s.put_piece(&id(7), 5, &mut &b"piece"[..]).unwrap();
     truth.insert(id(7).to_vec(), None);
-    let mut rng = Rng(5);
+    let mut rng = seeded(5);
     let mut put = |n: u8, len: u64| {
         let (key, value) = (vec![n % 14; 5], text(&mut rng, len));
         s.change(&[change(&key, Some(&value))]).unwrap();
@@ -391,7 +391,7 @@ fn a_torn_end_is_no_loss() {
         let (s, _) = open(&files).unwrap();
         let begun = files.operations() as usize;
         s.change(&[change(b"new", Some(&[7; 1500]))]).unwrap();
-        let (record, mut rng) = (files.record(), Rng(4));
+        let (record, mut rng) = (files.record(), seeded(4));
         for after in begun..=files.operations() as usize {
             for variant in 0..40 {
                 let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
@@ -471,7 +471,7 @@ fn a_power_cut_does_not_make_it_forget() {
     // and no index that says how far they went
     gone.0.retain(|n, _| !n.starts_with("own-0") && n != "index");
 
-    let (mut rng, mut anew) = (Rng(8), settings());
+    let (mut rng, mut anew) = (seeded(8), settings());
     anew.log.begin_lost_anew = true;
     // each note, with the segment that it alone would tell of
     let without = |disk: &Disk, names: [&str; 2]| {
@@ -668,7 +668,7 @@ fn a_loss_is_written_down_before_the_log_writes_over_it() {
     let files = SimFiles::from_disk(disk, true);
     let (s, _) = open(&files).unwrap();
     std::mem::forget(s);
-    let (record, mut rng) = (files.record(), Rng(2));
+    let (record, mut rng) = (files.record(), seeded(2));
     let (mut over, mut before) = (0, 0);
     for after in 0..=record.len() {
         for variant in 0..20 {

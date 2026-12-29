@@ -751,6 +751,7 @@ impl<F: Files> Log<F> {
             return Err(e);
         }
         self.tidying = None;
+        self.fill_reserve();
         Ok(Some(Commit { moved: moved.into_iter().map(|m| (m.number, m.to)).collect(), ..self.commit() }))
     }
 
@@ -859,6 +860,12 @@ impl<F: Files> Log<F> {
     /// them says "damaged" until they are written anew or deleted.
     pub fn tidy_facts(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         self.ready()?;
+        let done = self.tidy_facts_now(safe, current, give_up_damaged)?;
+        self.fill_reserve();
+        Ok(done)
+    }
+
+    fn tidy_facts_now(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         let mut first = self.own.first;
         let mut live = vec![];
         while first < self.own.last {
@@ -892,7 +899,9 @@ impl<F: Files> Log<F> {
                 _ => None,
             })
             .collect();
-        let at = self.append(super::Which::Facts, &new, false).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self
+            .append(super::Which::Facts, &new, super::Use::Neither)
+            .and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = old.iter().zip(at).map(|((space, key, _), at)| Fact::Put(*space, key.to_vec(), at));
         Ok(Some(Commit { facts: facts.collect(), ..self.commit() }))

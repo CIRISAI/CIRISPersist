@@ -118,7 +118,7 @@ use std::{
     any::Any,
     collections::HashSet,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLockReadGuard, RwLockWriteGuard,
     },
 };
@@ -337,6 +337,8 @@ pub struct Store<F: Files, I, R> {
     index: Turns<I>,
     broken: again::Broken,
     stopped: AtomicBool,
+    /// What the log had of its reserve after the last change.
+    reserve: AtomicU64,
     /// The pieces that are being written or removed.
     writing: Arc<Mutex<HashSet<Id>>>,
     #[cfg(feature = "mistakes")]
@@ -498,6 +500,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
         }
 
+        let reserve = log.reserve();
         let store = Store {
             files,
             rule,
@@ -508,6 +511,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             index: Turns::new(index),
             broken: Default::default(),
             stopped: AtomicBool::new(false),
+            reserve: AtomicU64::new(reserve),
             writing: Arc::default(),
             #[cfg(feature = "mistakes")]
             mistaken: log_files,

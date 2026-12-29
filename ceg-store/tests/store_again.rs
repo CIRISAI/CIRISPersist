@@ -6,7 +6,7 @@ use ceg_store::{
     files::Files,
     index::{Commit, Index, Line, Table, Walk},
     log::Change,
-    sim::{Disk, Fault, Rng, SimFiles},
+    sim::{Disk, Fault, SimFiles},
     store::{Broke, IndexNews, Opening, Settings, Store, Text},
     types::{At, Held, Id, Key, Number, Position, Put, Space},
     Error, Result,
@@ -337,7 +337,7 @@ fn a_change_is_there_once_or_not_at_all() {
             if !broke {
                 continue;
             }
-            let (record, mut rng) = (files.record(), Rng(1));
+            let (record, mut rng) = (files.record(), seeded(1));
             for after in first as usize..=end as usize {
                 for variant in 0..3 {
                     let what = format!("{does:?}, broke at call {call}, cut after {after}, {variant}");
@@ -580,7 +580,7 @@ fn many_meet(panics: bool) {
         for t in 0..4 {
             let (s, done, reads) = (&s, &done, &reads);
             scope.spawn(move || {
-                let mut rng = Rng(t);
+                let mut rng = seeded(t);
                 while !done.load(Ordering::Acquire) {
                     let n = rng.below(200);
                     assert_eq!(s.row(&id(n)).unwrap().len(), 1);

@@ -399,7 +399,9 @@ fn a_taking_back_that_fails_stops_the_log() {
         // part of the record arrives, it is cut off, and that is synced: the third operation
         for (at, stops) in [(2, true), (1000, false)] {
             let (files, mut log, mut m) = some(1000, false);
-            (log, m) = without_reserve(&files, SETTINGS, (log, m));
+            if what == "erase" {
+                (log, m) = without_reserve(&files, SETTINGS, (log, m));
+            }
             files.set_free(Some(30));
             files.fail_at(files.operations() + at, SimFault::Sync);
             assert!(matches!(change(&mut log, &m), Err(Error::Full)), "{what}");

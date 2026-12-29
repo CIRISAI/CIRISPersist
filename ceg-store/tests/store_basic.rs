@@ -3,7 +3,7 @@ mod store_common;
 use ceg_store::{
     index::MemoryIndex,
     log::{Change, LOOSE, PIECES},
-    sim::{harness::Found, Rng, SimFiles},
+    sim::{harness::Found, SimFiles},
     store::Text,
     types::{Id, Put},
     Error,
@@ -261,7 +261,7 @@ fn a_row_whose_last_voice_is_erased_is_an_erased_row() {
 fn what_a_list_gave_can_be_read_later() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(1);
+    let mut rng = seeded(1);
     let all: Vec<Vec<u8>> = (0..40).map(|_| random_statement(&mut rng)).collect();
     all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
     let old = s.feed(0, 100).unwrap();
@@ -311,7 +311,7 @@ fn facts_and_proofs() {
 fn pieces_whole_and_in_steps() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let b = text(&mut Rng(5), 200_000);
+    let b = text(&mut seeded(5), 200_000);
     let len = b.len() as u64;
     assert!(s.put_piece(&id(1), len, &mut &b[..]).unwrap());
     assert!(!s.put_piece(&id(1), len, &mut &b[..]).unwrap());
@@ -401,7 +401,7 @@ fn a_new_rule_makes_the_index_again() {
 fn many_read_while_one_writes() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(8);
+    let mut rng = seeded(8);
     let all: Vec<Vec<u8>> = (0..400).map(|_| random_statement(&mut rng)).collect();
     let done = AtomicBool::new(false);
     let row = |n: usize| (n % 40) as u64;
@@ -409,7 +409,7 @@ fn many_read_while_one_writes() {
         let reader = |seed: u64| {
             let (s, all, done) = (&s, &all, &done);
             move || {
-                let (mut rng, mut reads) = (Rng(seed), 0);
+                let (mut rng, mut reads) = (seeded(seed), 0);
                 while !done.load(Ordering::Acquire) || reads == 0 {
                     for held in s.feed(rng.below(300), 30).unwrap() {
                         let n = held.number as usize - 1;
@@ -489,7 +489,7 @@ fn in_a_folder_of_the_system() {
     let open = || ceg_store::store::Store::open_folder(&folder, ByBytes(1), settings());
     let (s, _) = open().unwrap();
     assert!(matches!(open(), Err(Error::Locked)));
-    let mut rng = Rng(3);
+    let mut rng = seeded(3);
     let all: Vec<Vec<u8>> = (0..60).map(|_| random_statement(&mut rng)).collect();
     all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
     s.put_piece(&id(1), 5, &mut &b"bytes"[..]).unwrap();
