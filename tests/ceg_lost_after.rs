@@ -173,3 +173,29 @@ async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
         assert!(note(&ceg).await.is_some());
     }
 }
+
+/// That more losses are counted than the note says is enough to move it, also where the open finds no damage itself.
+#[tokio::test]
+async fn a_higher_count_alone_moves_the_note() {
+    // as `ceg-store/src/store/lost.rs` writes it: where each loss is, 8 bytes each
+    let lost = |places: u64| {
+        let places = (1..=places).flat_map(|n| (4 << 60 | n).to_le_bytes());
+        let all = b"records are lost; where:".iter().copied().chain(places);
+        Arc::new(all.collect::<Vec<u8>>())
+    };
+    let mut disk = SimFiles::new().disk();
+    let mut notes = Vec::new();
+    for (n, losses) in [1, 1, 2, 2, 3].into_iter().enumerate() {
+        disk.0.insert("facts-lost".into(), lost(losses));
+        let files = SimFiles::from_disk(disk, false).deletes_are_safe();
+        let ceg = open(&files).await;
+        put(&ceg, n as u64).await;
+        drop(ceg);
+        let ceg = open(&files).await;
+        notes.push(note(&ceg).await.expect("noted"));
+        drop(ceg);
+        disk = files.disk();
+    }
+    // each time as many statements as there were at the first open that counted so many
+    assert_eq!(notes, [0, 0, 2, 2, 4]);
+}
