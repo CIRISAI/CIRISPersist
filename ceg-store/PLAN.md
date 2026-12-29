@@ -4795,7 +4795,14 @@ on one chosen workload that no longer held the case. Mended on `ceg-store/e-proo
   0 bytes free; the other 17 lacked 4 to 20 KB, though nothing had been added, for a close cuts the end off
   the old file. The open then says `NoRoomForIndex`, the log is unharmed, and with a little room it opens.
   So the sentence for PROOF.md and for the pull request is: a new rule on a disk without a free byte starts
-  in most stores (199 of 216), and where it does not, the open names the bytes and nothing is lost. The same
+  in most stores (199 of 216), and where it does not, the open names the bytes and nothing is lost.
+  **Made exact at 20:46 UTC by part D: it is the size that decides, not chance.** Every number of rows from
+  1 to 3,000 tried: 2,506 start and 494 do not, in bands (201 to 214 rows, 595 to 636, 1,568 to 1,700, 1,801
+  to 1,905, 2,001 to 2,200; rows put by the hundred, small segments; another way of filling may move the
+  bands). So a count of samples depends on which sizes were picked. Each of the 494 said `NoRoomForIndex`
+  and opened with exactly that many bytes free, with every row. One of each band is in the test for good.
+  The sentence is now: "a new rule on a disk without a free byte starts for about five sizes of store in
+  six; where it does not, the open names the bytes, and with exactly that many it opens with every row." The same
   run found three more of part C's tests resting on one seed (`index_cuts`, `index_full`, `index_heads`);
   none was a fault of the index, all are widened and hold with `SHIFT` 0 to 5. Known disks that are not
   shifted, said in the tests: `index_no_syncs`'s 453 and `index_heads`' `a_panic_in_closing`.
@@ -4964,6 +4971,24 @@ itself), 115 plants all found.
   fault); four new plants, 81 in all; three of its tests rested on one workload and are widened.
 - **Size, by part B, each apart:** aborting on a panic 1,019,616 on 0d58354a (28,960 left of the megabyte);
   unwinding 1,160,888. What ea49cda8 has comes with its run.
+
+## Part D on ea49cda8; plants that did not run (20:46 UTC)
+
+- **Part D, 0af2bd664** on `ceg-store/d-store`, with part B's ea49cda8 in. `Error::Full` where a change is
+  refused because the reserve cannot be made whole; `trouble().reserve_missing` gives the bytes the reserve
+  lacks, apart from `no_index` with `room_at_least`; a test has each without the other. Found with it and
+  repaired: after `tidy`, `trouble()` still told the old number. The store's own writes: a proof with its
+  flush is taken with the reserve used up and leaves it as it was, to the byte (run); notes and index do not
+  go through the log (read).
+- **Said by part D itself: its plants on 85efb6ee did not run.** Three of its own and four of the proof's
+  (B1, B2, B3, O3) no longer fitted the code after the full-disk change, and the scripts stop before the
+  first one then. So nothing was proven by plants on that commit. All seven fit again, in a commit of their
+  own, and run on 0af2bd664 plain and with `SHIFT=1`. The run that counts is on the hash.
+- **The full run on 85efb6ee:** 570 passed, 1 failed, 28 ignored. The one is part G's
+  `tool_sim::a_wrong_bit_is_found`: a wrong bit in the file `reserve` is not seen by `check`, and by the
+  design nothing in that file means anything, so the test needs one narrow, counted exception for that name.
+  Cargo stops at the first test file that fails, so the documentation tests are not in that number.
+- **Size:** the store adds 1,020,608 bytes on 0af2bd664 in the build that aborts; 27,968 left.
 
 ## The way to a tag
 
