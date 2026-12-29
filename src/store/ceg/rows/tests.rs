@@ -1020,6 +1020,7 @@ async fn a_damaged_statement_is_missing_until_it_is_put_again() {
 /// Where facts were lost and nobody knows which, the list of rows is what is left, and each such answer is counted: one that
 /// is missing lets bytes go out, or be deleted. Out of that state nothing is counted.
 #[cfg(feature = "ceg-under-test")]
+#[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blobs_rows_are_counted_where_facts_were_lost() {
     for index_is_kept in [false, true] {
