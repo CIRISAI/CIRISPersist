@@ -76,10 +76,21 @@ All others that are cut here make one `change`: before or after, and nothing bet
 receipts, since a merge is one `change` and no put. That is true of one statement. A genesis write takes many: if one of them is new
 and another is held and comes with a new receipt, there is a put and then a `change`. A cut between them leaves the new ones without the receipt.
 
-- Nothing is wrong in what is served: the held statement is as it was before.
-- The same offer again brings the receipt. The statement then has a later place in the feed than it would have had: behind the new ones and not
-  before them. Whoever reads the feed gets it there.
-- SQLite has one transaction for it. So this state is new, and it is harmless as far as I can see. Nothing was changed.
+- The same offer again brings the receipt. The held statement then stands behind the new ones in the feed, and not before them.
+- **Can a peer miss it, because its place is later? No** (run). Behind every cut of every sequence two readers of the feed are played, one who had read all
+  before the cut call and one who read between the cut and the same call again. Both go on from where they were, and in the end each has every
+  statement with the bytes the feed has. The reason: a place is always later than all given before, and an open begins behind the last of them. With a merge that
+  keeps the old place the test fails, in both sequences that merge.
+- **Does the order say anything else?** (Read.) Six places in `src/ask` page through the feed: `held_for_identity`, `node_routes_changed_since`,
+  `location_proofs_since`, the rows of a scan, an agent's records, and what is served. Each takes the order as "what I have not seen", and none as who came first. When a
+  statement was first held is another read, and a merge does not change it.
+- **What if the offer never comes again?** Then this device holds the statement without that receipt, as if the peer had not sent it. Nothing finds
+  that by itself: no open and no sweep, for there is nothing to see that is not whole. It costs what the receipt would have been good for. Read:
+  nothing in this crate looks into a held receipt. The comments name `admission_unit_receipt`, for rows of the family `admission:unit`, and there is no such
+  function any more. The functions that could judge one (`read_receipt`, `receipt_rule`) are public and called by nobody here. A host may call them.
+- And a door can bring it only for a voice of a bundle: `put_genesis_bundle` leaves out every row that is held (`admit_named`).
+- So the state is met by the next offer, and harmless without one. The map (`ROWS.md`, section 6) should say it in its words: "a genesis write is one put
+  and then, only if a held voice comes with a new receipt, one `change`". SQLite has one transaction for both.
 
 The harness itself had a fault that a planted mistake showed: it read before it searched the files, and `has_blob` ends a delete that was cut. So
 a delete that left its bytes was not seen. It searches first now.
