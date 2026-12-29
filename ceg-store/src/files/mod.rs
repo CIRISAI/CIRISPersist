@@ -9,6 +9,8 @@
 //! that interface is bound.
 use crate::{Error, Result};
 
+#[cfg(feature = "mover")]
+pub mod mover;
 #[cfg(any(unix, windows))]
 mod system;
 #[cfg(any(unix, windows))]

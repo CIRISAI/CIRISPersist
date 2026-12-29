@@ -135,7 +135,7 @@ pub struct News {
     /// run before is not counted.
     pub halts_in_force_anew: Vec<HaltInForceAnew>,
     /// **A whole log was lost and is begun anew**, now or at an earlier open: which one, what it means, and which files are set aside.
-    /// It is named until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
+    /// It is named at every open until somebody says that it is judged ([`crate::Engine::remove_files_set_aside`]), also where no file was left.
     pub logs_lost: Vec<LogLost>,
     /// How often the store's index broke since the open, why, and whether it was made again from the log. Where it could not be
     /// (`made_again: Some(false)`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
@@ -158,6 +158,9 @@ pub struct News {
     /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
     /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
     pub statements_lost: bool,
+    /// How many losses without a name that makes, of this device's records and of the statements, since the store was begun. They only grow, and
+    /// the same loss does not count twice: **more than you saw before means that something more was lost since.**
+    pub losses: ceg_store::store::Counts,
     /// **The keys this device made for itself that are missing.** What needs one gives an error until the host has decided
     /// ([`KEY_REMEDY`]); everything else goes on. [`crate::Engine::evidence_of_missing_keys`] has what there is to judge by.
     pub keys_missing: Vec<KeyMissing>,
@@ -417,7 +420,8 @@ impl CegBackend {
         self.open.store.absence().unfinished(work, left, first);
     }
 
-    /// Remove the files of a lost log that the store has set aside, for good. False: there are none.
+    /// The loss of this log is judged: it is named no longer, and the files that the store has set aside go, for good, if there are any. False:
+    /// no such loss is named.
     ///
     /// # Errors
     /// The store's; then some may be left, and the next open names them.
@@ -441,12 +445,15 @@ impl CegBackend {
 
     /// What this store knows of genesis bundles that it cannot read or has lost, for the engine's start: what it finds now, and what an
     /// earlier start wrote down ([`CegBackend::opened_without_root`]). It says nothing of what is to be done.
+    ///
+    /// **It reads all of the log** ([`CegBackend::everything_lost`]): ask it only where no root is in force.
     pub(crate) async fn unreadable_bundles(&self) -> Result<WithoutRoot, crate::store::Error> {
         let mut damaged_without_name = self.absence().statements_damaged_at_open();
         let logs = self.absence().aside().clone();
         let absence = self.absence();
         let mut log_lost = logs.iter().any(|l| l.log == Which::Statements);
-        self.store("unreadable_bundles", move |store| {
+        self.statements("unreadable_bundles", move |s| {
+            let store = s.store;
             let typ = rule::Keys::typ(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
             let mut damaged = std::collections::BTreeSet::new();
             for held in store.under(&typ, usize::MAX)? {
@@ -455,6 +462,13 @@ impl CegBackend {
                     damaged.insert(held.row);
                 }
             }
+            // Damage of which only the open knew that read it: the store finds it at any time. If the index knows the family of a statement, it was
+            // no bundle.
+            let lost = store.losses()?;
+            let ids: Vec<_> = lost.statements.iter().map(|held| held.statement).collect();
+            damaged_without_name |= lost.statements_lost
+                || lost.no_index
+                || s.damaged(&ids)?.iter().any(|d| d.family.is_none());
             let mut since = None;
             match store.fact(spaces::DEVICE, ROOT_LOST) {
                 Ok(None) => absence.may_lack("unreadable_bundles"),
@@ -511,10 +525,11 @@ impl CegBackend {
     async fn root_lost(&self, note: Option<RootLost>) -> Result<(), crate::store::Error> {
         self.store("root_lost", move |store| {
             let note = note.as_ref().map(fold::encode).transpose()?;
-            // a damaged one is written anew, or goes
-            let there = fold::before(store.fact(spaces::DEVICE, ROOT_LOST))?;
-            if note.is_some() && note == there {
-                return Ok(());
+            match store.fact(spaces::DEVICE, ROOT_LOST) {
+                Ok(there) if there == note => return Ok(()),
+                // a damaged one is written anew, or goes
+                Ok(_) | Err(ceg_store::Error::Damaged { .. }) => {}
+                Err(e) => return Err(e.into()),
             }
             Ok(store.change(&[ceg_store::log::Change {
                 space: spaces::DEVICE,

@@ -68,13 +68,14 @@ async fn the_history_of_the_accord() {
     // the door that keeps a halt writes it down (since 63.9.0), and a cut before that leaves this
     let not_written: Door = Box::new(|e| {
         Box::pin(async move {
-            use sha2::Digest as _;
             let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else {
                 panic!("not the CEG store");
             };
-            let latch = sha2::Sha256::digest(FAMILY_KEY_ID);
-            let gone = ceg.for_tests().delete_fact("HALTS", &latch).await;
-            gone.expect("deleted");
+            let below = ceg.for_tests();
+            // both copies of the record
+            for copy in below.fact_keys("HALTS").await.expect("keys") {
+                below.delete_fact("HALTS", &copy).await.expect("deleted");
+            }
             String::new()
         })
     });
