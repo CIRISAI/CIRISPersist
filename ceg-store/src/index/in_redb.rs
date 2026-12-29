@@ -14,7 +14,7 @@ use super::{
 #[cfg(feature = "check")]
 use super::{Line, Table};
 use crate::{
-    files::{self, Files},
+    files::{self, File as _, Files},
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
@@ -185,7 +185,7 @@ type Done<T> = std::result::Result<T, Fault>;
 pub struct RedbIndex<F: Files> {
     files: F,
     cache: usize,
-    /// `None` only when a `reset` failed half way.
+    /// `None` only when a `reset` or an `open_again` failed half way.
     db: Option<Database>,
     meta: Meta,
     /// Something was added since the last flush.
@@ -263,6 +263,10 @@ impl<F: Files> RedbIndex<F> {
     /// process nothing catches it.
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
+        // emptied, for it was damaged or a sync of it failed: redb would begin a new one in it
+        if file.size()? == 0 {
+            return Err(damaged());
+        }
         let read = || -> Done<_> {
             let db = Self::database(files, file, cache, leave)?;
             let table = db.begin_read()?.open_table(META)?;
@@ -306,6 +310,12 @@ impl<F: Files> RedbIndex<F> {
     fn close(&mut self) {
         let db = self.db.take();
         let _ = catch_unwind(AssertUnwindSafe(|| drop(db)));
+    }
+
+    fn begin(&mut self, db: Database, meta: Meta) {
+        (self.db, self.meta) = (Some(db), meta);
+        self.unsafe_yet.store(false, Ordering::Relaxed);
+        self.stopped.store(false, Ordering::Relaxed);
     }
 
     /// Run something on the database, and stop at its first error.
@@ -512,6 +522,18 @@ impl<F: Files> Index for RedbIndex<F> {
         })
     }
 
+    /// redb takes no more after one write that failed, not even when there is room again. So it needs a new `Database`.
+    fn open_again(&mut self) -> Result<()> {
+        if self.leave.is_set() {
+            return Err(Error::Invalid("opening again while the index's file is to be left as it is"));
+        }
+        self.close();
+        self.meta = Meta::default();
+        let (db, meta) = Self::existing(&self.files, self.cache, &self.leave)?.ok_or_else(damaged)?;
+        self.begin(db, meta);
+        Ok(())
+    }
+
     /// Works on a stopped index too: it begins a new file.
     fn reset(&mut self, rule_version: u64) -> Result<()> {
         if self.leave.is_set() {
@@ -520,9 +542,7 @@ impl<F: Files> Index for RedbIndex<F> {
         self.close();
         self.meta = Meta::default();
         let (db, meta) = Self::fresh(&self.files, self.cache, &self.leave, rule_version)?;
-        (self.db, self.meta) = (Some(db), meta);
-        self.unsafe_yet.store(false, Ordering::Relaxed);
-        self.stopped.store(false, Ordering::Relaxed);
+        self.begin(db, meta);
         Ok(())
     }
 
