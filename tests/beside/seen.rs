@@ -15,7 +15,7 @@ use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
 use ciris_verify_core::transparency::SignedTreeHead;
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A list that keeps the order things came in and holds each once.
 pub struct Once<T> {
@@ -174,6 +174,8 @@ pub struct Seen {
     streams: Once<String>,
     /// The roots of their signed heads, as hex, and whose file it is.
     heads: Vec<(RowId, String)>,
+    /// Who wrote each file row.
+    wrote: BTreeMap<RowId, String>,
     /// Who signed a receipt of custody.
     custodians: Once<(RowId, String)>,
     /// Key grants: the row, to whom, and `(room, minter, epoch)`.
@@ -291,6 +293,10 @@ impl Seen {
             self.occurrences.add(a.row_id);
         }
         self.statements.add(a.statement_id);
+        if a.family.starts_with("file") {
+            let by = a.author.clone().unwrap_or_else(|| a.iss.clone());
+            self.wrote.insert(a.row_id, by);
+        }
         if a.family.starts_with("custody") {
             if let Some(sha) = t.address.as_deref().and_then(rows_of_sha) {
                 self.custodians.add((sha, a.iss.clone()));
@@ -765,11 +771,22 @@ impl Seen {
     /// One of the gates and lists that say who holds and who may have bytes.
     fn any_gate(&self, rng: &mut Rng) -> Option<Read> {
         let (row, sha) = *self.files.some(rng)?;
-        let peer = self.keys.some(rng)?.clone();
+        // Half of the time somebody the file is for: who wrote a row that names it.
+        let author = |s: &RowId| {
+            let of = |f: &&(RowId, RowId)| f.1 == *s;
+            self.files
+                .all
+                .iter()
+                .find(of)
+                .and_then(|f| self.wrote.get(&f.0))
+        };
+        let anybody = self.keys.some(rng)?;
+        let one = rng.chance(50);
         // Half of the time as somebody who said that they hold a file: without
         // such a receipt nothing is offered.
         let holder = self.custodians.some(rng).filter(|_| rng.chance(50));
         let sha = holder.map_or(sha, |h| h.0);
+        let peer = author(&sha).filter(|_| one).unwrap_or(anybody).clone();
         let with = |mut q: Read| {
             q.k.extend(holder.map(|h| h.1.clone()));
             q

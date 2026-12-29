@@ -32,6 +32,9 @@ pub struct Setup {
     pub keys: BTreeSet<String>,
     /// Every content row comes through the engine's door.
     pub by_the_engine: bool,
+    /// Nothing cuts what a withdrawal took: no cut, no sweep, no open, and no
+    /// withdrawal through the engine's door.
+    pub nothing_cut: bool,
 }
 
 /// In one world of four this device is one of a person's own, so what that
@@ -170,6 +173,19 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         let content = step.what.contains("a content row");
         if let (Op::Admit { door, .. }, true) = (&mut step.op, s.by_the_engine && content) {
             *door = Door::Engine;
+        }
+        if s.nothing_cut {
+            let cuts = matches!(
+                step.op,
+                Op::Cut(_) | Op::WithdrawalSweep | Op::Reopen | Op::Kill
+            );
+            if cuts {
+                continue;
+            }
+            if let (Op::Admit { door, .. }, true) = (&mut step.op, step.what.contains("withdrawn"))
+            {
+                *door = Door::Put;
+            }
         }
         let touch = step.op.statement().and_then(Touch::of);
         seen.note(&step, touch.as_ref());
@@ -347,6 +363,7 @@ impl Case {
             keys: self.keys.clone(),
             // The steps of a case name their doors.
             by_the_engine: false,
+            nothing_cut: false,
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);

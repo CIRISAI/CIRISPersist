@@ -107,6 +107,7 @@ fn setup() -> Setup {
         leave: LeaveOut::parse(&leave).unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
         keys: run::keys_of_this_device(number("BESIDE_SEED", 1)),
         by_the_engine: false,
+        nothing_cut: false,
     }
 }
 
@@ -553,6 +554,7 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 // This door keeps the words that come with a row; without them
                 // the question whether words are given away says little.
                 by_the_engine: true,
+                nothing_cut: std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "heads"),
                 ..setup()
             };
             let (_, end) = run::run_then(&s, |pair, seen| loss::lose_and_ask(pair, seen, seed));
