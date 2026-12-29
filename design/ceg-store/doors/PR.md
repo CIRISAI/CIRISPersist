@@ -25,11 +25,14 @@ calls.
 
 ## What a caller must know
 
-- **A file that is taken down is refused** (`purge_tombstoned`, as an error), by `begin_blob` too. 63.9.0 taught
-  `put_file_chunk` that refusal, and `begin_blob` gives the same one: never "here already" while the bytes are still
-  held, and never a wait for a manifest that the takedown destroyed.
-- **Ask the gate before you serve.** `blob` and `blob_range` read by the id alone. While the bytes of a taken-down file
-  are held they still give them, as `ask::blobs::get` does. The gate answers `taken_down`.
+- **A file that is taken down is a reason, not an error**: `NotKept::TakenDown`, from `begin_blob` and from `finish`.
+  63.9.0 taught `put_file_chunk` that refusal. It is final: never "here already" while the bytes are still held, and
+  never a wait for a manifest that the takedown destroyed. The caller does not ask for the bytes again until
+  `owed_files` lists the row again. A withdrawn row is `Withdrawn` in the same way. An error means only that the store
+  could not answer now.
+- **Ask `may_offer_file_blob` before you serve a part of a large file.** `blob` and `blob_range` read by the id alone,
+  and give the bytes of a taken-down file for as long as they are held, as `ask::blobs::get` does.
+  `audience::may_receive` of the row does not know of the takedown either. A test pins what each question answers.
 
 ## Please look at
 

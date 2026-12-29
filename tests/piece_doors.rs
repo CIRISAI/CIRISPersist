@@ -1021,6 +1021,7 @@ async fn answers_for_a_large_file(dsn: String) {
             wants: Want::Bytes,
             whole_size: c.plan.size,
         };
+        let sid = stream(1);
         let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
         let b = store(e);
         let audience = ciris_persist::ask::audience::may_receive(b, row, peer).await;
@@ -1056,7 +1057,7 @@ async fn answers_for_a_large_file(dsn: String) {
             says(names[1], part.map_or("None", |_| "the bytes").to_owned());
             let offer = blobs::may_offer_blob(b, me, peer, &id, &link, held).await;
             says(names[2], offer.unwrap().word().to_string());
-            let offer = e.may_offer_file_blob(me, peer, &stream(1), &id, &link, held);
+            let offer = e.may_offer_file_blob(me, peer, &sid, &id, &link, held);
             says(names[3], offer.await.unwrap().word().to_string());
             let serve = blobs::may_serve(b, peer, row, &id).await.unwrap();
             says(names[4], format!("{serve:?}"));
@@ -1079,11 +1080,40 @@ async fn answers_for_a_large_file(dsn: String) {
         let owed = owed.iter().any(|o| o.row == *row);
         says("owed_files lists it, with no chunk held", owed.to_string());
     }
-    let got: Vec<String> = table
-        .iter()
-        .map(|(what, a)| format!("{what} | {}", a.join(" | ")))
-        .collect();
-    assert_eq!(got.join("\n"), "PIN");
+    let undecided = "Undecided(\"chunked files are not served in 62.0\")";
+    // before, notice held, in the window, destroyed
+    let want = [
+        ("audience::may_receive(row)", ["Yes"; 4]),
+        (
+            "chunk: blob_range",
+            ["the bytes", "the bytes", "the bytes", "None"],
+        ),
+        ("chunk: blobs::may_offer_blob", ["no_file_row"; 4]),
+        ("chunk: blobs::may_serve", [undecided; 4]),
+        ("chunk: held", ["true", "true", "true", "false"]),
+        (
+            "chunk: may_offer_file_blob",
+            ["go", "wait_row", "wait_row", "no_file_row"],
+        ),
+        ("file_manifest", ["Some", "None", "None", "None"]),
+        ("manifest: blob_range", ["None"; 4]),
+        ("manifest: blobs::may_offer_blob", ["no_file_row"; 4]),
+        ("manifest: blobs::may_serve", [undecided; 4]),
+        ("manifest: held", ["true", "true", "true", "false"]),
+        (
+            "manifest: may_offer_file_blob",
+            ["go", "wait_row", "wait_row", "no_file_row"],
+        ),
+        ("owed_files lists it", ["false"; 4]),
+        (
+            "owed_files lists it, with no chunk held",
+            ["true", "false", "false", "false"],
+        ),
+    ];
+    assert_eq!(table.len(), want.len());
+    for (what, answers) in want {
+        assert_eq!(table[what], answers, "{what}");
+    }
 }
 
 /// A manifest may name one id with two lengths. Each position answers for

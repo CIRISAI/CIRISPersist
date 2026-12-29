@@ -19,16 +19,18 @@ What a host acts on:
 - **Bound the receivers yourself**: how many are open, and for how long. Each keeps in
   memory what has come of its blob, at most the store's cap for one blob
   (`inline_bytes_cap`, 1 MiB unless set). Drop them all before the store is to close.
-- **Ask the gate before you serve by `blob_range`** (`may_offer_file_blob`, as for a
-  whole blob). It reads by the blob's id alone and does not know whom it is for, nor
-  that a file is taken down.
+- **Ask the gate before you serve by `blob_range`** (`may_offer_file_blob` for a large
+  file, as for a whole blob). It reads by the blob's id alone and does not know whom it
+  is for, nor that a file is taken down.
+- **Ask no more for a file that is `TakenDown` or `Withdrawn`** (`NotKept`): both are
+  final. `owed_files` lists the row again where a takedown is reversed.
 
 ### Added
 
 - **A blob in steps** (`engine::piece_doors`; #1389): `Engine::begin_blob` and
   `BlobReceiver`. It says before a byte is sent what is sure: that the blob is here
   already, that the file does not name it, that it has another length, that the file is
-  withdrawn or its manifest is not here yet. Nothing is kept before every check has
+  withdrawn or taken down, or that its manifest is not here yet. Nothing is kept before every check has
   passed, and those are the checks of `put_file_bytes` and `put_file_chunk`.
 - **A part of a blob**: `Engine::blob_range`, by the blob's id.
 - **Three reads and a cut that a host had to ask of the backend itself**:
