@@ -4845,6 +4845,52 @@ Persist. Edge measures its chunked test once more with a store in a file; a node
 #1406, #1407 and #1408 are open, green and clean at 30acacc5, 61d3b543 and f4ad7cb7. The reviewer merges the
 three after CIRISServer 0.7.11 is tagged. Nothing is pushed to them.
 
+## The open after a change of Verify's rules: way (a) with three guards (20:22 UTC)
+
+"Rows" measured the three things that were asked before a choice (ROWS.md 20 and 21; 1,000,000 statements,
+the open of the whole Engine, in turn on one machine):
+
+- **Today's store at the same event.** After `PROOF_RULES` moved SQLite opens in 1.9 s, as at any open, and
+  makes nothing again; it pays at the reads (the first read of a row proves it again: 5.3 ms instead of 0.14
+  to 0.16, once). The new store pays that too (4.9 ms) and 90 s for the index on top. But SQLite has the
+  event in another form: when a release reads its columns from the statements anew (`index_v`), the open
+  does it before anybody is served: 463 s for a million against our 90; at 17,000, 1.1 s against 0.8 s.
+- **Where the 86 s go:** the index's own inserts in redb 70 s; the rule reads the statement 12 s; the
+  flushes 2.3 s; the log's reads 1.9 s. One of four processors works. No signature is proven at the open.
+  More memory for the index does not help (8, 64 and 256 MB: 89 to 91 s; 1 GB: 68 s).
+- **What the rule takes from Verify:** the decoder, `family_id`, one look into the registry, one constant
+  and one small function. The decoder did change between 26.1.0 and 27.0.0, so a fingerprint of families
+  and addresses alone would have missed it. And the same danger is there without Verify: a change of
+  `address_of` or `names_of` in Persist that leaves REVISION alone is noticed by nothing today.
+
+**Decided: (a), with three guards. Not (b) now.** (b), the old index answering while the new one is made,
+costs bytes of a box that has 27,000 left and twice the index's room for a while. With (a) the index is made
+again only when the way to find statements changes, which is ours to decide.
+
+- `PROOF_RULES` leaves the index's version. Kept proofs end by themselves when the rules move; a test shows
+  that no proof of the old rules is given out and that the open takes the ordinary time.
+- Guard 1: some 100,000 statements from a fixed seed are read by the rule, and one hash of all readings is
+  compared with a hash that belongs to REVISION. It runs in every suite.
+- Guard 2: a hash of the source text of what the rule takes; red until somebody has looked. It fails where
+  the source is not found.
+- Guard 3: at an open, some hundred held statements are taken from the log, read by the rule and looked for
+  in the index; where one is missing the index is made again and the host gets a signal. Under 5 ms warm.
+- Built by "rows" on its branch; into step 2's second commit if it is green when step1's hash is named,
+  else the third.
+
+Two more findings of the same run:
+
+- **An Engine with a million statements needs seconds to open on both stores,** whatever the release: not in
+  the system's cache 15.8 s on SQLite and 3.3 s on the new store, in the cache 1.9 s and 1.7 s. The 105 ms
+  that were agreed are the store's own open. Something at the Engine's start reads every statement once;
+  "rows" finds which call. The pull request states both numbers.
+- Memory of the process with a million statements: SQLite 1.0 to 1.1 GB, the new store 33 MB.
+- For part C after the hash: 70 of the 86 s are redb's inserts on one processor. Whether sorting before the
+  inserts helps is to try. It is also the time to make an index that was lost.
+
+The note of changed facts on "rows"' 5a385bd8: 2,922 of 2,946 tests with the 24 known (they ask for SQLite
+itself), 115 plants all found.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
