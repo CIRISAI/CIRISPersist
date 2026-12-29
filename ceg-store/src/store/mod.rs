@@ -87,7 +87,7 @@
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact, Index, Walk},
-    log::{self, Damage, Log, Reader, LOOSE, PIECES},
+    log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
     types::{Id, Position, Rule, Space},
     Error, Result,
@@ -229,6 +229,9 @@ pub struct Opening {
     /// names it is safe and goes before that does, so there is none unless that fact is lost. While an index is
     /// kept that names it, the file is known. What `facts_lost` cannot tell of, this does not find either.
     pub unrecorded: Unrecorded,
+    /// The files of a log that was lost and begun anew ([`log::Settings::begin_lost_anew`]). They are told of at every
+    /// open until [`Store::remove_aside`] removes them.
+    pub aside: Vec<Aside>,
 }
 
 /// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
@@ -316,7 +319,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut index = index()?;
         let (a, b, version) = index.covers();
         let (log, found) = open_log(&log_files, settings.log, (a, b))?;
-        let mut opening = Opening { cut: found.cut, ..Opening::default() };
+        let mut opening = Opening { cut: found.cut, aside: log.aside().to_vec(), ..Opening::default() };
 
         let mut from = (a, b);
         let nothing = <(Position, Position)>::default();
@@ -389,6 +392,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             opening.unrecorded = store.unrecorded();
         }
         Ok((store, opening))
+    }
+
+    /// Remove the files of a lost log that are set aside ([`Opening::aside`]), after somebody has judged them. The store
+    /// itself never calls this. After an error or a power cut some may be left: the next open names them.
+    pub fn remove_aside(&self, log: Which) -> Result<()> {
+        let mut w = self.writer()?;
+        let removed = w.log.remove_aside(log);
+        self.done(&w, removed)
     }
 
     /// This is news and nothing depends on it, so an error here does not keep the store from being opened.
@@ -640,7 +651,7 @@ fn distrust<F: Files>(
                 mended = log.walk(log.covers(), rule, &mut |_| Ok(()))?;
             }
             // a log is lost, and this word may be all that says so: the next open is to know it too
-            Err(e @ Error::Damaged { .. }) => {
+            Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => {
                 write_closed(files, covers)?;
                 return Err(e);
             }

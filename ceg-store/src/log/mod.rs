@@ -163,8 +163,14 @@
 //!
 //! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
 //! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
-//! is there only if their log was begun anew behind the files of one that was lost. What is before the first segment
-//! is removed, and again at each open if it comes back.
+//! is there only if their log was begun anew behind the files of one that was lost.
+//!
+//! What is before the first segment is no part of the log. A segment of facts that was given up is removed, and again at
+//! each open if it comes back. The files of a lost log are set aside: they stay, and nothing reads them. As long as there
+//! are any the note begins with "cegaside" in place of "cegfirst". A segment given up later is told apart from them by
+//! its header, for a log is lost only if none of its headers is sound. If that note is lost, the
+//! first segment of a log begun anew still says that it is one (its "where the segment before it ended" is 0xffffffff),
+//! and the note is written again.
 //!
 //! # What no erasure would reach
 //!
@@ -246,7 +252,7 @@ pub struct Settings {
     /// What a new log's checksums are salted with; `None` draws it. For tests that must repeat.
     pub salt: Option<u64>,
     /// Go on without a log that is lost. False, as it is if nobody says anything: an open refuses with
-    /// [`Error::Damaged`], which names the log, where one of the two logs is lost whole (no file is left of it, or
+    /// [`Error::Lost`], which names the log, where one of the two logs is lost whole (no file is left of it, or
     /// nothing in its files can be read) and the index or anything else that is left says that it was there.
     ///
     /// True: the lost log is begun anew, and the walk tells what is lost. That is the caller's to say, for
@@ -255,11 +261,16 @@ pub struct Settings {
     ///   sends again is taken as a new one. And numbers begin at 1 again;
     /// - with the facts (`own-...`) whatever was kept there reads as if it never was, and no piece is known.
     ///
-    /// **Nothing of the lost log stays.** Its files are removed, also what in them could still be read by hand or with
-    /// luck, for no erasure would reach it. Whatever is to be rescued is taken out before this is said: the tool's
-    /// `export` shows what is left. Only the files of large pieces stay when the facts are lost, for they may be the
-    /// only copy and nothing says which are needed: [`Log::unrecorded_pieces`] has them, and [`Log::remove_piece`]
-    /// removes one.
+    /// **The files of the lost log are set aside and not removed.** They stay in the folder under their names, and no
+    /// number is used twice. Nothing reads them, writes to them or makes an index from them. Every open names them
+    /// ([`Log::aside`]), until somebody has judged them and calls [`Log::remove_aside`]. Two things follow, and
+    /// whoever says this has to know them:
+    ///
+    /// - **Files set aside may hold text that no erasure reaches**, also of what is erased later.
+    /// - **The new log knows of no earlier erasure**, so an erased statement that comes in again is taken as new.
+    ///
+    /// The files of large pieces stay too when the facts are lost, for they may be the only copy and nothing says which
+    /// are needed: [`Log::unrecorded_pieces`] has them, and [`Log::remove_piece`] removes one.
     ///
     /// With both logs and the index gone, and nothing else left, this is a new store, whatever is said here.
     pub begin_lost_anew: bool,
@@ -269,6 +280,26 @@ impl Default for Settings {
     fn default() -> Self {
         Settings { statements: 64 << 20, facts: 4 << 20, salt: None, begin_lost_anew: false }
     }
+}
+
+/// Which of the two logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The signed statements.
+    Statements,
+    /// This device's own facts.
+    Facts,
+}
+
+/// A file of a log that was lost: see [`Settings::begin_lost_anew`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aside {
+    /// Which log it was of.
+    pub log: Which,
+    /// Its name in the store's folder, the one it always had.
+    pub file: String,
+    /// How long it is.
+    pub bytes: u64,
 }
 
 /// Something in the log that does not match its checksum, or is gone.
@@ -341,6 +372,7 @@ pub struct Log<F: Files> {
     writers: Vec<(Id, Weak<pieces::OpenFile<F>>)>,
     /// Damage the open met beside the log itself; every walk tells of it.
     found: Vec<Damage>,
+    aside: Vec<Aside>,
 }
 
 /// Bits nobody outside this process knows. On `wasm32-unknown-unknown` the standard library has none to
@@ -393,21 +425,22 @@ impl<F: Files> Log<F> {
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
         let new_a = new && !a.is_there && (!b.is_there || any_order) && !chain::is_said(&*files, a.newest);
         let (other, new_b) = (b.is_there, new && !b.is_there);
-        for (new, place) in [(new_a, &mut a), (new_b, &mut b)] {
+        for (new, log, place) in [(new_a, Which::Statements, &mut a), (new_b, Which::Facts, &mut b)] {
             if place.salt.is_some() {
                 continue;
             }
             let lost = place.lost();
             if !new && !settings.begin_lost_anew {
-                return Err(lost);
+                return Err(Error::Lost { log });
             }
             if !place.is_there {
                 place.is_new();
             }
-            if let (true, Error::Damaged { file, at }) = (!new || other, lost) {
-                last.damage.push(Damage::of(file, at, 0));
+            if !new || other {
+                last.damage.push(lost);
             }
         }
+        last.only_from(a.first);
         let lost: Vec<_> = last.damage.iter().cloned().chain(a.lost_notes()).chain(b.lost_notes()).collect();
         if !lost.is_empty() {
             say(&lost)?;
@@ -415,6 +448,8 @@ impl<F: Files> Log<F> {
         let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
         let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;
         last.damage.extend(a.lost.into_iter().chain(b.lost));
+        last.only_from(statements.first);
+        let aside: Vec<_> = a.aside.into_iter().chain(b.aside).collect();
         let reader = Reader {
             files: files.clone(),
             statements: statements.shared.clone(),
@@ -431,6 +466,7 @@ impl<F: Files> Log<F> {
             instance: Arc::default(),
             writers: vec![],
             found: vec![],
+            aside,
         };
         let fits = log.settle(&mut last, &a.last)?;
         log.finish(&a.last)?;
@@ -472,6 +508,25 @@ impl<F: Files> Log<F> {
         }
         // together, for each of these calls is a sync
         self.wipe_facts(&facts)
+    }
+
+    /// The files of a log that was lost and begun anew ([`Settings::begin_lost_anew`]), until somebody removes them.
+    pub fn aside(&self) -> &[Aside] {
+        &self.aside
+    }
+
+    /// Remove the files of a lost log that are set aside, after somebody has judged them. They are in no file when this
+    /// returns. Nothing else removes them. After an error or a power cut some may be left: call it again.
+    pub fn remove_aside(&mut self, log: Which) -> Result<()> {
+        self.ready()?;
+        if self.aside.iter().any(|a| a.log == log) {
+            match log {
+                Which::Statements => self.statements.remove_aside(&self.aside)?,
+                Which::Facts => self.own.remove_aside(&self.aside)?,
+            }
+            self.aside.retain(|a| a.log != log);
+        }
+        Ok(())
     }
 
     /// What the index covers once it has everything returned so far.

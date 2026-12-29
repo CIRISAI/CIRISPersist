@@ -334,6 +334,17 @@ pub(super) struct Last {
     pub damage: Vec<Damage>,
 }
 
+impl Last {
+    /// The log begins here. What was tidied before that is of a lost log, whose files nobody touches.
+    pub fn only_from(&mut self, first: u32) {
+        self.others.retain(|o| o.0 >= first);
+        if self.copy.is_some_and(|c| c.0 < first) {
+            self.copy = None;
+            self.damage.retain(|d| d.file != NOTE);
+        }
+    }
+}
+
 /// Read the note. Without a sound copy of it the segments themselves are asked, up to a gap after `hint`.
 pub(super) fn read_last<F: Files>(files: &F, hint: u32) -> Result<Last> {
     let (mut sound, mut size, mut something) = (vec![], 0, false);
@@ -627,6 +638,10 @@ impl<F: Files> Log<F> {
 
     /// How much of a segment of statements is needed. This reads the segment.
     pub fn usage(&self, segment: u32) -> Result<Usage> {
+        if segment < self.statements.first {
+            // of a log that was lost
+            return Ok(Usage::default());
+        }
         let mut at = BEGIN;
         while !at_end(&self.statements, segment, &at)? {
             part(&self.statements, segment, &mut at, CHUNK)?;
@@ -664,7 +679,10 @@ impl<F: Files> Log<F> {
     /// begin after a power cut in the middle of a segment that is no longer the same.
     pub fn begin_tidy(&mut self, segment: u32, safe: Position) -> Result<Tidying<F>> {
         self.ready()?;
-        if segment == 0 || segment >= self.statements.last || segment >= safe.segment {
+        if segment < self.statements.first {
+            return Err(Error::Invalid("tidying a segment that is not of this log"));
+        }
+        if segment >= self.statements.last || segment >= safe.segment {
             return Err(Error::Invalid("tidying a segment that is still in use"));
         }
         if self.tidying.as_ref().is_some_and(|c| Arc::strong_count(c) > 1) {

@@ -1,4 +1,5 @@
 //! Errors, not panics. Nothing in this crate may panic on what it reads from a disk.
+use crate::log::Which;
 use std::fmt;
 
 /// What can go wrong.
@@ -17,6 +18,13 @@ pub enum Error {
         file: String,
         /// The record's first byte.
         at: u64,
+    },
+    /// One of the two logs is lost whole: no file is left of it, or nothing in its files can be read, and something else
+    /// says that it was there. Nothing was changed. The way on is to open with
+    /// [`begin_lost_anew`](crate::log::Settings::begin_lost_anew), which sets its files aside, or to bring them back.
+    Lost {
+        /// Which one.
+        log: Which,
     },
     /// The store was written by a newer program, which wrote something that this one would not understand. Nothing is
     /// damaged and nothing was changed: open it with that program, or a later one.
@@ -37,6 +45,10 @@ impl fmt::Display for Error {
             Error::Full => f.write_str("the disk is full"),
             Error::Locked => f.write_str("another process holds the store"),
             Error::Damaged { file, at } => write!(f, "a damaged record in {file} at {at}"),
+            Error::Lost { log } => {
+                let log = if *log == Which::Statements { "statements" } else { "this device's own facts" };
+                write!(f, "the log of {log} is lost whole. It can be begun anew (`begin_lost_anew`), and its files are set aside")
+            }
             Error::Newer => f.write_str("the store was written by a newer program"),
             Error::Stopped => f.write_str("the store was stopped by an earlier error"),
             Error::Invalid(what) => write!(f, "not possible: {what}"),

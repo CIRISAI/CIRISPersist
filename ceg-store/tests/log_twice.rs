@@ -237,6 +237,7 @@ fn noted(f: &[u8]) -> u32 {
 fn all_can_go(files: &Disk1, m: Model, what: &str) {
     let what = format!("{what}, then all goes, from {:?}", m.covers);
     let mut s = open(files, SETTINGS, m).unwrap_or_else(|e| panic!("{what}: {e}")).0;
+    let before = files.0.image();
     let (log, m) = &mut s;
     for row in m.rows.values().map(|e| e.row).collect::<std::collections::BTreeSet<_>>() {
         m.add(&log.erase(&row, &m.voices(&row), &TestRule).unwrap_or_else(|e| panic!("{what}: {e}")));
@@ -245,8 +246,12 @@ fn all_can_go(files: &Disk1, m: Model, what: &str) {
         let c = log.change(&[Change { space, key: &key, value: None }], &|s, k| m.fact(s, k));
         m.add(&c.unwrap_or_else(|e| panic!("{what}: {e}")));
     }
-    for (name, f) in files.0.image() {
-        if name.starts_with("log-") || name.starts_with("own-") {
+    let now = files.0.image();
+    assert!(s.0.aside().iter().all(|a| now[&a.file] == before[&a.file]), "{what}: a file set aside has changed");
+    for (name, f) in now {
+        // the files of a lost log are set aside, and no erasure reaches them
+        let aside = s.0.aside().iter().any(|a| a.file == name);
+        if (name.starts_with("log-") || name.starts_with("own-")) && !aside {
             let text = tags(&f).next().map(String::from_utf8_lossy);
             assert!(text.is_none(), "{what}: {text:?} is left in {name}");
         }

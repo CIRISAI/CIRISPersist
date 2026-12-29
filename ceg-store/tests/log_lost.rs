@@ -3,13 +3,22 @@ mod log_common;
 use ceg_store::{
     files::{Durability, File, Files},
     index::MemoryIndex,
-    log::{Change, Damage, Log, Settings},
+    log::{Change, Damage, Log, Settings, Which},
     sim::{Disk as SimDisk, Rng as SimRng, SimFiles},
     types::Put,
     Error,
 };
 use log_common::*;
 use std::sync::Arc;
+
+/// Which log a file is of.
+fn which(file: &str) -> Which {
+    if file.starts_with("own-") {
+        Which::Facts
+    } else {
+        Which::Statements
+    }
+}
 
 fn plain(i: u8, len: usize) -> Vec<u8> {
     [vec![0; 11], text(&mut Rng(i.into()), len)].concat()
@@ -89,7 +98,7 @@ fn the_index_knows_more_than_the_log_has() {
             let only = left.is_none() && chain == "own";
             if only {
                 let r = open(&Mem::from(image), SETTINGS, m.clone());
-                assert!(matches!(r.map(drop), Err(Error::Damaged { file, .. }) if file == last));
+                assert!(matches!(r.map(drop), Err(Error::Lost { log: Which::Facts })));
                 continue;
             }
             let (_, damage) = told(image, m.clone(), &format!("{last} at {left:?}"));
@@ -113,7 +122,7 @@ fn one_of_the_two_logs_is_gone() {
             let files = Mem::from(image.clone());
             for _ in 0..2 {
                 let r = open(&files, SETTINGS, index.clone()).map(drop);
-                assert!(matches!(&r, Err(Error::Damaged { file, .. }) if name(file)), "{gone}: {r:?}");
+                assert!(matches!(&r, Err(Error::Lost { log }) if *log == which(gone)), "{gone}: {r:?}");
             }
             // the caller's word: it is begun anew, and that is told
             let word = Settings { begin_lost_anew: true, ..SETTINGS };
@@ -289,7 +298,7 @@ fn the_other_log_knows_the_salt() {
         image.get_mut(name).unwrap().fill(0);
         for index in [s_covers(&files), Model::default()] {
             let r = open(&Mem::from(image.clone()), SETTINGS, index).map(drop);
-            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == name), "{r:?}");
+            assert!(matches!(&r, Err(Error::Lost { log }) if *log == which(name)), "{r:?}");
         }
     }
 }
@@ -320,7 +329,7 @@ fn a_log_with_nothing_in_it_is_lost() {
         image.remove(gone);
         for index in [m, Model::default()] {
             let r = open(&Mem::from(image.clone()), SETTINGS, index).map(drop);
-            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == gone), "{row} {gone}: {r:?}");
+            assert!(matches!(&r, Err(Error::Lost { log }) if *log == which(gone)), "{row} {gone}: {r:?}");
         }
     }
 }
@@ -370,7 +379,7 @@ fn the_store_refuses_too() {
         let files = Loose(Mem::from(image));
         for _ in 0..3 {
             let r = open_store(&files, false).map(drop);
-            assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == gone[0]), "{gone:?}: {r:?}");
+            assert!(matches!(&r, Err(Error::Lost { log }) if *log == which(gone[0])), "{gone:?}: {r:?}");
         }
         let (s, opening) = open_store(&files, true).unwrap();
         for name in gone {
@@ -395,7 +404,7 @@ fn a_small_file_says_that_there_was_a_store() {
         let r = open(&Mem::from(image), SETTINGS, Model::default()).map(|s| s.1);
         match left {
             "" => assert_eq!(r.unwrap(), []),
-            _ => assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == "log-00000001"), "{left}: {r:?}"),
+            _ => assert!(matches!(&r, Err(Error::Lost { log: Which::Statements })), "{left}: {r:?}"),
         }
     }
 }
@@ -409,7 +418,7 @@ fn only_the_second_file_of_a_first_open() {
     let mut image = files.image();
     image.remove("log-00000001").unwrap();
     let r = open(&Mem::from(image.clone()), SETTINGS, Model::default()).map(drop);
-    assert!(matches!(&r, Err(Error::Damaged { file, .. }) if file == "log-00000001"), "{r:?}");
+    assert!(matches!(&r, Err(Error::Lost { log: Which::Statements })), "{r:?}");
     let files = Loose(Mem::from(image));
     let ((mut s, mut m), damage) = open(&files, SETTINGS, Model::default()).unwrap();
     assert!(damage.iter().any(|d| d.file == "log-00000001"), "{damage:?}");
@@ -477,7 +486,8 @@ fn begun_anew_with_the_same_salt() {
     let mut s = open(&files, word, Model::default()).unwrap().0;
     assert!(s.1.rows.is_empty() && s.1.facts.is_empty());
     let left: Vec<_> = files.image().into_keys().collect();
-    assert_eq!(left, ["log-00000002", "log-first", "newest-log", "newest-own", "own-00000002", "own-first"]);
+    let (one, two) = (["log-00000001", "log-00000002", "log-first", "newest-log"], ["newest-own", "own-00000001"]);
+    assert_eq!(left, [&one[..], &two, &["own-00000002", "own-first"]].concat());
     (11..14).for_each(|i| put(&mut s, i, i));
     drop(s);
     let (s, _) = open(&files, word, Model::default()).unwrap();

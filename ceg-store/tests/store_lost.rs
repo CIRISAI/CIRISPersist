@@ -4,7 +4,7 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
-    log::Change,
+    log::{Change, Which},
     sim::{Disk, Rng, SimFiles},
     store::{Opening, Settings},
     types::Put,
@@ -168,7 +168,7 @@ fn one(disk: &Disk, truth: &Truth, cannot: bool, kept: bool, what: &str, n: &mut
     n.disks += 1;
     let files = SimFiles::from_disk(disk.clone(), false);
     let (first, missing, damaged) = match look(&files, truth) {
-        Err(Error::Damaged { .. }) => return n.refused += 1,
+        Err(Error::Lost { .. }) => return n.refused += 1,
         other => other.unwrap(),
     };
     n.lost += usize::from(first.facts_lost);
@@ -325,7 +325,7 @@ fn facts_begun_anew_are_lost() {
     let (mut disk, ..) = filled(settings(), true);
     disk.0.retain(|n, _| !n.starts_with("own-0"));
     let files = SimFiles::from_disk(disk, false);
-    assert!(matches!(open(&files), Err(Error::Damaged { .. })));
+    assert!(matches!(open(&files), Err(Error::Lost { log: Which::Facts })));
     assert_eq!(said(&files), [false; 2]);
     let mut anew = settings();
     anew.log.begin_lost_anew = true;
@@ -477,7 +477,7 @@ fn a_power_cut_does_not_make_it_forget() {
                         assert!(opening.facts_lost, "{what}, cut after {after}, {variant}: {opening:?}");
                         told += 1;
                     }
-                    Err(Error::Damaged { .. }) if what == "all of it" => refused += 1,
+                    Err(Error::Lost { .. }) if what == "all of it" => refused += 1,
                     Err(e) => panic!("{what}, cut after {after}: {e}"),
                 }
             }

@@ -264,7 +264,7 @@ impl<F: Files> Log<F> {
     /// Where every statement is in the tidied segments before this one.
     fn tidied_before(&self, chain: &Chain<F>, segment: u32) -> Result<Vec<(Number, At)>> {
         let mut places = vec![];
-        for n in (1..segment).filter(|_| chain.kind == Kind::Statements) {
+        for n in (chain.first..segment).filter(|_| chain.kind == Kind::Statements) {
             match chain.segment(n) {
                 Ok(s) if s.header.is_none_or(|h| h.generation > 0) => places.extend(self.places(n)?),
                 Ok(_) | Err(Error::Damaged { .. }) => {}

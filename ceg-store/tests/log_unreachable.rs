@@ -123,37 +123,6 @@ fn a_file_of_another_log_costs_no_text() {
     assert!(early.map(|row: Id| row[0]).all(|i| is_there(&files.image(), i)));
 }
 
-/// A log is lost and begun anew: all of its files go, sound or not, and what comes back later goes again.
-#[test]
-fn nothing_stays_of_a_lost_log() {
-    let (files, _) = full();
-    let mut image = files.image();
-    for n in 1..=3 {
-        image.get_mut(&format!("log-{n:08}")).unwrap()[..1024].fill(0);
-    }
-    image.get_mut("own-00000001").unwrap()[..1024].fill(0);
-    let (old, files) = (image.clone(), Mem::from(image));
-    let refused = open(&files, SETTINGS, Model::default()).map(drop);
-    assert!(refused.is_err() && files.image() == old, "a refusal changes nothing");
-    let word = Settings { begin_lost_anew: true, ..SETTINGS };
-    let (mut s, damage) = open(&files, word, Model::default()).unwrap();
-    assert!(damage.iter().any(|d| d.file.starts_with("log-")) && damage.iter().any(|d| d.file.starts_with("own-")));
-    assert!((0..14).all(|i| !is_there(&files.image(), i)));
-    s.1.add(
-        &s.0.put(&[Put { statement: [77; 32], row: [77; 32], first_held: 1, bytes: &text(77) }], &TestRule).unwrap(),
-    );
-    drop(s);
-    // a power cut brings the deleted files back
-    let mut image = files.image();
-    for (name, f) in old.iter().filter(|f| f.0.starts_with("log-") || f.0.starts_with("own-0")) {
-        assert!(image.insert(name.clone(), f.clone()).is_none(), "{name}");
-    }
-    let files = Mem::from(image);
-    let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
-    assert_eq!((s.1.rows.len(), &damage[..]), (1, &[][..]));
-    assert!((0..14).all(|i| !is_there(&files.image(), i)) && is_there(&files.image(), 77));
-}
-
 /// With the index kept nothing before its place is read, but each file has to be there.
 #[test]
 fn a_lost_file_is_told_of_with_the_index_kept() {
