@@ -134,6 +134,7 @@ fn every_command_is_tried() {
     let tried: BTreeSet<_> = commands().iter().map(|c| c[0].clone()).collect();
     assert_eq!(there, tried);
     assert!(there.len() == 4 && help.contains("No command changes STORE"), "{help}");
+    assert!(help.contains("Bring old files of a log back only into a copy of STORE"), "{help}");
     // what an owner does with a file that `list --pieces` marks
     assert!(help.contains("still names\nit: keep the file, and keep the index"), "{help}");
 }

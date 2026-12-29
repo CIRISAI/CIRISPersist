@@ -1067,6 +1067,7 @@ fn a_log_that_begins_later() {
         "note: the log of statements was lost and begun anew. 4 files of the lost one, {bytes} bytes, are set aside: no store"
     );
     assert!(list.out.contains(&note) && check.out.contains(&note), "{list:?}");
+    assert!(check.out.contains("Old files of it are brought back into a copy only: an open can take one"), "{check:?}");
     assert!(list.out.contains("files of the log of statements that was lost, set aside: 4\n"), "{list:?}");
     assert!(list.out.contains(&format!("\n  log-00000002    {len:>12} bytes\n")), "{list:?}");
     assert!(check.out.ends_with("what was checked is sound. But a log was lost before, see above\n"), "{check:?}");
@@ -1704,7 +1705,13 @@ fn facts_that_are_set_aside() {
     // One with a whole header is taken for a segment that was tidied away and came back: the next open would remove it
     files.insert(old[0].clone(), closed().read(&old[0]));
     let list = Folder::of(&files).run("list", &[]);
-    assert!(list.out.contains(&format!("  remove {}: its log begins behind it\n", old[0])), "{list:?}");
+    assert!(
+        list.out.contains(&format!(
+            "  remove {}: its log begins behind it. If somebody put it there, copy it first\n",
+            old[0]
+        )),
+        "{list:?}"
+    );
 }
 
 /// Both logs were lost, and the new ones have another salt. Then only the files that are set aside say the old one, and one
