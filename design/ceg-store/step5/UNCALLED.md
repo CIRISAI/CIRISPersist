@@ -5,8 +5,9 @@ Step 5 of CIRISPersist#1389, first line. Counted on Persist 63.9.0 (tag `v63.9.0
 | | functions |
 |---|---|
 | in the two traits (`FederationDirectory` 249, `BlobStorage` 102) | 351 |
-| **go** | **132**: 126, and 6 in a commit of their own, the last |
+| **go** | **126** |
 | stay, since a document of this repository names them | 37 |
+| stay for now, called by CIRISServer `main` alone | 6 |
 | stay for another reason | 182 |
 
 The 182:
@@ -24,8 +25,7 @@ stays, whether anything calls it or not. The table says which document, with the
 named calls them. The whole repository was searched for the names, without `FSD/archive`, `docs/archive` and the changelog, and each
 place was read.
 
-**The six of the last commit** are called only by CIRISServer `main`, which pins Persist v61.4.4 and cannot take this release as it
-is. There is no caller on `next/0.7.10`. The commit can be left out. If Server's `main` moved to this Persist, it would have to change:
+**The six** have a caller in CIRISServer `main`, and none on `next/0.7.10` or `test/0711-cand`:
 
 | function | files of CIRISServer `main` |
 |---|---|
@@ -38,11 +38,12 @@ is. There is no caller on `next/0.7.10`. The commit can be left out. If Server's
 ## Why not 177
 
 The README of `design/ceg-store` counted 177 of 348. With the same places to look in (Persist, Edge 47.10.1, Server 0.7.10) this
-counter finds 179 of 351, on 63.8.0 and on 63.9.0 alike. From 179 to 132:
+counter finds 179 of 351, on 63.8.0 and on 63.9.0 alike. From 179 to 126:
 
 - 35 stay since a document names them or something it names needs them (the other 2 of the 37 had a caller by name);
 - 8 are called by the store itself, 4 by tests of other parts, 1 by the doors for Edge: they stay;
-- 1 more goes: `stream_key_state`, whose only caller was a public helper that nothing calls once the 132 are out.
+- 6 stay for now, called by CIRISServer `main` alone;
+- 1 more goes: `stream_key_state`, whose only caller was a public helper that nothing calls once the others are out.
 
 ## Where I looked
 
@@ -50,7 +51,7 @@ counter finds 179 of 351, on 63.8.0 and on 63.9.0 alike. From 179 to 132:
 |---|---|
 | Persist | tag `v63.9.0`: `src` (with `src/ffi`, `src/ask`, `src/present`, `src/engine*`), `tests`, `benches`, `examples` |
 | CIRISEdge | `main` ed2aef84, tag `v47.10.1`, `release/47.11.0` f701290 (it builds on Persist 82beaad3, which has the files of the tag) |
-| CIRISServer | `main` 65defb9c, `next/0.7.10` 1c4d8b28 |
+| CIRISServer | `main` 65defb9c, `next/0.7.10` 1c4d8b28; and for the 126 that go, `test/0711-cand` 2c366ca9: one comment, no call |
 | CIRISAgent | `main` f8699a22 |
 
 The fork of Edge, `emooreatx/CIRISEdge`, was not read here. The Edge lead searched it for the names that go, as whole words in all
@@ -77,26 +78,23 @@ The command, with each checkout in a folder of its own:
 
 ## What went with them
 
-- The code that only the 132 used: the plans in `src/federation/*_admit.rs`, `read_plan.rs`, `sweep_plan.rs`, row mappers, SQL.
+- The code that only the 126 used: the plans in `src/federation/*_admit.rs`, `read_plan.rs`, `sweep_plan.rs`, row mappers, SQL.
   The compiler named it: the library was built with `dead_code` told (the crate allows it) before and after, and what was dead
   only after was taken out, unless something that stays names it. Public helpers are not told by the compiler; those were found
   by counting their names. Two files are gone: `read_plan.rs`, `sweep_plan.rs`.
-- Rows about the 132 in the store's lists of names (`parity.rs`, `sqlite_conn_model.rs`, `bounded_reads_table.rs`,
+- Rows about the 126 in the store's lists of names (`parity.rs`, `sqlite_conn_model.rs`, `bounded_reads_table.rs`,
   `scripts/earlier_form_doors.tsv`). Rows in those lists that were already out of date before were left.
 - `directory_double.rs` was made anew by its script.
-- Three labels of the read counters (`src/observe`, the telemetry registry), since a check wants a recorder for each label:
-  `attestations_binding_content_with_placements`, `list_live_consent_grants_for`, and `list_local_tier_attestations` with the last
-  commit.
-- Lines: SQLite's file loses 4,634, and 178 more with the last commit; Postgres's loses 4,734, and 179 more. In all, without this
-  folder: 13,836 lines out and 125 in, and with the last commit 14,347 out and 127 in.
+- Two labels of the read counters (`src/observe`, the telemetry registry), since a check wants a recorder for each label:
+  `attestations_binding_content_with_placements` and `list_live_consent_grants_for`.
+- Lines: SQLite's file loses 4,634 and Postgres's 4,734. In all, without this folder: 13,836 lines out and 125 in.
 
 ## What was left, on purpose
 
 - **Every table and every migration.** These tables have no statement left in either backend, apart from the lists of
   `src/store/edition_upgrade.rs`: `consent_peer_set_for`, `dag_link_backfill_cursor`, `federation_key_grant_pending`,
   `federation_key_registration_history`, `federation_lineage_head_cosigns`, `federation_stream_dek_grants`,
-  `federation_trust_direction_held` (a test backend still reads it), `federation_vote_windows`, `goals`; and with the last commit
-  `federation_cosign_pending`, `federation_cosign_signatures`. (Found by a search for table names after `FROM`, `INTO`, `UPDATE`,
+  `federation_trust_direction_held` (a test backend still reads it), `federation_vote_windows`, `goals`. (Found by a search for table names after `FROM`, `INTO`, `UPDATE`,
   `JOIN`, `TABLE`; a name put together at run time would be missed.)
 - **Public types that nothing uses now**, since another repository could name them. None does. Among them:
   `EdgeDetectionSink`, `TouchApplyOutcome`, `AttestationTypeCount`, `KeyRegistrationHistoryRow`,
@@ -252,12 +250,6 @@ Edge, Server or the agent names that door. No door is taken out here.
 | goes | `vote_window_first_held` | directory | none |
 | goes | `withdraw_location_proof` | directory | none |
 | goes | `withdrawn_bytes_evictor` | directory | none |
-| goes: last commit | `list_community_membership_revocations_for` | directory | Server main `src/communities.rs:545`, `src/communities.rs:1618` and 1 more |
-| goes: last commit | `list_community_membership_widenings_for` | directory | Server main `src/communities.rs:541`, `src/communities.rs:1613` and 3 more |
-| goes: last commit | `list_cosign_signatures` | directory | Server main `src/communities.rs:2662`, `src/communities.rs:2664` and 2 more |
-| goes: last commit | `list_local_tier_attestations` | directory | Server main `tests/safety.rs:1150` |
-| goes: last commit | `list_open_cosign_receipts` | directory | Server main `src/communities.rs:2562`, `src/communities.rs:2564` |
-| goes: last commit | `peer_quota_observation` | directory | Server main `tests/abuse_surface.rs:1110`, `tests/contacts_chat.rs:3519` and 1 more |
 | stays: named by docs/THREAT_MODEL.md:2017, 2506 | `community_dek_bump_epoch` | blobs | none |
 | stays: needed by `community_dek_set_key_state` | `community_dek_current_epoch` | blobs | none, but `community_dek_set_key_state`, which has none itself |
 | stays: named by FSD/BLOB_ENCRYPTION_AT_REST.md:1396 | `community_dek_epoch_object_count` | blobs | none, but `community_dek_set_key_state`, which has none itself |
@@ -286,14 +278,20 @@ Edge, Server or the agent names that door. No door is taken out here.
 | stays: named by FSD/SECOND_DEVICE.md:908 | `family_roster_signers` | directory | none |
 | stays: named by FSD/SQLITE_CONNECTION_MODEL.md:264 | `heartbeat_shared_instance` | directory | none |
 | stays: named by docs/THREAT_MODEL.md:1720, 2498 | `last_witness_epoch_for_peer` | directory | none; tests `tests/wholeness_witness.rs:214` |
+| stays: called by CIRISServer `main` | `list_community_membership_revocations_for` | directory | Server main `src/communities.rs:545`, `src/communities.rs:1618` and 1 more |
+| stays: called by CIRISServer `main` | `list_community_membership_widenings_for` | directory | Server main `src/communities.rs:541`, `src/communities.rs:1613` and 3 more |
 | stays: named by evidence/cc_impl.tsv (CC 3.3.1) | `list_consent_revocation_promotion_overdue` | directory | none |
 | stays: named by evidence/cc_impl.tsv (CC 3.3.1, its body is there) | `list_consent_revocations` | directory | none, but `list_consent_revocation_promotion_overdue`, `list_consent_revocation_promotion_overdue_readonly`, `run_consent_sla_watch`, which has none itself |
+| stays: called by CIRISServer `main` | `list_cosign_signatures` | directory | Server main `src/communities.rs:2662`, `src/communities.rs:2664` and 2 more |
 | stays: named by src/federation/namespace/namespace_supersets.json:28260 | `list_hard_case_events` | directory | Server main `src/admin_ops.rs:3324`, `src/admin_ops.rs:3990` and 3 more |
 | stays: named by FSD/SECOND_DEVICE.md:415 | `list_identity_occurrence_history_by_occurrence` | directory | none |
 | stays: named by evidence/cc_impl.tsv (CC 3.1.3, its body is there) | `list_key_plane_wire_hashes_since` | directory | none |
+| stays: called by CIRISServer `main` | `list_local_tier_attestations` | directory | Server main `tests/safety.rs:1150` |
+| stays: called by CIRISServer `main` | `list_open_cosign_receipts` | directory | Server main `src/communities.rs:2562`, `src/communities.rs:2564` |
 | stays: needed by `reconcile_peer_witnesses` | `list_wholeness_witnesses_for_peer` | directory | none, but `compare_stored_witnesses`, `list_witness_equivocations`, `reconcile_peer_witnesses`, which has none itself; tests `tests/wholeness_witness.rs:98`, `tests/wholeness_witness.rs:138` |
 | stays: named by FSD/SECOND_DEVICE.md:18, 74 | `list_widening_candidates` | directory | Server main `src/replication_reconcile.rs:72` |
 | stays: named by FSD/SECOND_DEVICE.md:641 | `lookup_signed_community` | directory | none |
+| stays: called by CIRISServer `main` | `peer_quota_observation` | directory | Server main `tests/abuse_surface.rs:1110`, `tests/contacts_chat.rs:3519` and 1 more |
 | stays: tests | `put_edition2_object` | directory | none; tests `tests/ask_root.rs:238`, `tests/ask_route_read.rs:595` and 1 more |
 | stays: named by docs/THREAT_MODEL.md:1673, 1724, 2498 | `put_wholeness_witness` | directory | none; tests `tests/wholeness_witness.rs:87`, `tests/wholeness_witness.rs:121` and 2 more |
 | stays: named by docs/THREAT_MODEL.md:1664, 2496 | `reconcile_peer_witnesses` | directory | none |

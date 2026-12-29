@@ -191,8 +191,8 @@ NAMED = {
 NEEDED = {"list_wholeness_witnesses_for_peer": "reconcile_peer_witnesses", "community_dek_current_epoch": "community_dek_set_key_state",
           "community_dek_key_state": "community_dek_set_key_state", "list_stranded_blob_epochs": "rebind_stranded_blob_epochs",
           "rebind_blob_epoch_minter_cas": "rebind_stranded_blob_epochs"}
-# Only CIRISServer `main` calls them, a line that pins Persist v61.4.4. They go in a commit of their own.
-LAST = {"list_community_membership_revocations_for", "list_community_membership_widenings_for", "list_cosign_signatures",
+# Only CIRISServer `main` calls them. They stay for now.
+SERVER_MAIN = {"list_community_membership_revocations_for", "list_community_membership_widenings_for", "list_cosign_signatures",
         "list_open_cosign_receipts", "list_local_tier_attestations", "peer_quota_observation"}
 # Its only caller is a public helper whose own only caller goes.
 WITH = {"stream_key_state": "held_owner"}
@@ -214,7 +214,7 @@ for (tr, n), (f, s, _e, _b) in sorted(names.items(), key=lambda x: (x[0][0], x[0
     dead = sorted(a for a in call if n in call[a] and a not in live)
     if n in NAMED: end = "stays: named by " + NAMED[n]
     elif n in NEEDED: end = f"stays: needed by `{NEEDED[n]}`"
-    elif n in LAST: end = "goes: last commit"
+    elif n in SERVER_MAIN: end = "stays: called by CIRISServer `main`"
     elif n in WITH: end = "goes"
     elif n in SOON: end = "stays: the doors for Edge"
     elif n in live: end = "stays"
