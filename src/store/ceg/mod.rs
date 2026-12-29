@@ -132,9 +132,12 @@ pub struct News {
     /// It is named until somebody has them removed ([`crate::Engine::remove_files_set_aside`]).
     pub logs_lost: Vec<LogLost>,
     /// How often the store's index broke since the open, why, and whether it was made again from the log. Where it could not be
-    /// (`made_again: false`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
+    /// (`made_again: Some(false)`), whatever needs it is an error, "the index is broken", and never "not there": make room or change the disk,
     /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
+    /// `made_again: None`: it is being made just now.
     pub index: Vec<IndexNews>,
+    /// This open could not use the index that was there, and made it again from the log: why.
+    pub index_broke_at_open: Option<Broke>,
     /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
     /// not hold.
     pub records_lost: bool,

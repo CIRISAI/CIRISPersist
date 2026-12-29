@@ -173,8 +173,8 @@ the content master, which seals private words and files here, and the pair that 
 - **The host hears of it first:** `Signal::KeyMissing`, right behind `AtOpen` or when it is met, and `News::keys_missing`.
 - **What there is to judge by:** `Engine::evidence_of_missing_keys()` says how many facts can be read, which others cannot and whether they lie in the
   same file, and whether records were lost besides. A checksum finds damage and not who did it; but one damaged record among whole ones is
-  not what a disk does by chance. Not in it yet, for the store does not tell it: whether the direct neighbours are whole, of which kind the damage is,
-  and when the record was last read whole.
+  not what a disk does by chance. `places` has the kind of the damage and its direct neighbours where this open's walk met it; with an index that was
+  kept an open does not read that part of the log, and then it is empty. When the record was last read whole nobody keeps.
 - **`Engine::bring_back_content_master(row)`**: the host puts the old one back from a copy. It is refused if it is not this store's, as far as the pair
   shows it. Then all is as before. **To be able to do it the host has to keep the master's row from before:** `key_kind`, the key in base64, and
   the descriptor (`ContentMasterRow`). In Rust it reads it through `Engine::backend()` with `BlobStorage::load_or_init_content_master_row`; no door is
@@ -206,9 +206,16 @@ says so; under a new master it gives `KVError::ContentMasterMadeAnew`, with what
 with the old master back it opens, also beside a new one: each file stays under the master it was made with (`tests/ceg_lost_keys.rs`). Not run: a hardware master, and a damaged file of rooms: damage there is SQLite's to
 tell, and this store's news says nothing of it.
 
-**A node does not start on a disk where a whole log is lost** ("a damaged record in own-..."). That is known, against the owner's word, and
-being mended: `ceg-store` is to set the files of a lost log aside, begin anew and say so. Until then the open is as it was: `begin_lost_anew`
-is not set, for it removes the lost log's files, and with them what there is to judge by.
+**A node starts also where a whole log is lost** (`begin_lost_anew` is on). The store sets the files of that log aside in its folder and begins it anew.
+`Signal::LogLost` and `News::logs_lost` say which log, which files, and what it means: with the statements every erasure is forgotten, so an erased
+statement that comes in again is taken as new; and the files set aside may hold text that no erasure reaches. They stay until the host has looked and
+calls `Engine::remove_files_set_aside(log)`. **Known:** where no file of the log is left, none is set aside, and only the open that begins it anew says
+so (`a_node_starts_though_a_whole_log_is_lost` in `tests/ceg_shell.rs`).
+
+**The index breaks while the node runs** (`News::index`, `Signal::IndexBroke`): the store makes it again from the log, and other calls wait meanwhile, some 13 seconds
+with 1,000,000 rows (part D's number). If that fails twice, whatever needs the index is an error, "the index is broken", and never "not there"; the rest
+goes on, and `Engine::index_try_again()` is the remedy when there is room again. If names of lost facts went with the index, `records_lost` turns true while the
+node runs; an answer of a call that was under way at that moment is not counted. Read, not run here: the store has the tests.
 
 Nobody makes again yet what could be made again. For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into
 the state and loses nothing, `for_tests::lose_fact(folder, key)` loses a fact, `for_tests().may_have_lacked("<read>")` is the count.
@@ -223,6 +230,8 @@ and a host that is slow or gone holds nothing up. Whoever takes a receiver late 
 
 | message | when |
 |---|---|
+| `LogLost { log }` | a whole log was lost and is begun anew |
+| `IndexBroke` | the index broke while the node ran |
 | `AtOpen { records_lost }` | this open found damage, or facts are lost, now or since an earlier open |
 | `OpenedWithoutRoot` | the engine's start put no genesis over damaged statements |
 | `DeletionWaits { read }` | a deletion for good was held up, the first that rests on this read |
@@ -240,11 +249,13 @@ Each message is sent once in an open, so a queue that nobody reads holds one for
 | what | about it |
 |---|---|
 | `records_lost`, `records_lost_since` | the state, and when the store first wrote it down (the time of its file, which a copy may change) |
+| `logs_lost` | the logs that were lost whole, with the files that are set aside |
+| `index`, `index_broke_at_open` | what the index met while the node ran, and why this open made it again |
 | `opened_without_root` | the node may have had another root than the built-in one, and its genesis cannot be read (KEYS.md, section 11) |
 | `keys_missing` | which key, and how: not found, there and not readable (with file and place), or under another master |
 | `new_keys` | the keys the host ordered for missing ones; see above |
 | `answers` | every line of the table above, with what mends it, the count and the time of the first |
-| `damage_at_open` | file, place, length, and the statement if its head still says so. An open tells only of the part it reads; when the index is made again it reads all |
+| `damage_at_open` | the store's own word for the kind of damage, file, place, length, the statement or the fact if a head still says which, and what stands sound next to it as far as the open read. An open tells only of the part it reads; when the index is made again it reads all |
 | `damaged` | the damaged records met since the open, by kind and with their keys, and what mends them. A damaged statement counts as missing until a peer offers it again |
 | `unfinished` | works over the whole store that did not go through the last time they ran, with how many things they could not do and the first error: `withdrawal_sweep`, `takedown_sweep` (it stops at the first error), `drop_held_row, at the open`. In the state "records lost" their reads go on and are counted like all others |
 | `halts_in_force_anew` | the held halts that a question put in force again after their record was lost, and since when their time counts (KEYS.md) |

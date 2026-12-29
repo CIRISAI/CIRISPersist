@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::log::{Between, Harm, Which};
-use ceg_store::store::{IndexNews, Opening, Unrecorded};
+use ceg_store::store::{Broke, IndexNews, Opening, Unrecorded};
 use ceg_store::types::Space;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -452,6 +452,7 @@ struct State {
     /// It can turn true while the store runs, if the index breaks and takes names of lost facts with it.
     lost: AtomicBool,
     aside: Mutex<Vec<LogLost>>,
+    index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
     /// The files of bytes that no fact names. `None`: it could not be found out.
@@ -551,6 +552,7 @@ impl Absence {
         let state = State {
             lost: AtomicBool::new(found.facts_lost),
             aside: Mutex::new(logs_lost(found)),
+            index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
             since: folder
                 .filter(|_| found.facts_lost)
@@ -839,6 +841,7 @@ impl Absence {
             halts_in_force_anew: met.halts.clone(),
             logs_lost: self.aside().clone(),
             index,
+            index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,
             keys_missing: met.keys_missing.clone(),
