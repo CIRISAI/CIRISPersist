@@ -53,18 +53,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// found before is in the answer, `broke_off` says so, and the store stops: open it again. A panic is
     /// `Error::Stopped` there. It cannot be caught in a program built with `panic = "abort"`.
     pub fn check(&self) -> Result<Checked> {
-        let w = loop {
-            let w = self.no_changes();
-            if self.is_stopped() {
-                return Err(Error::Stopped);
-            }
-            if self.is_told_all(&w) {
-                break w;
-            }
-            drop(w);
-            let w = self.writer()?;
-            self.tell_position(&w)?;
-        };
+        let w = self.no_changes();
+        if self.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        // The log may have taken back what it had begun, and the index is told of that by the next flush. To tell it here
+        // would be a change.
+        let told_all = self.is_told_all(&w);
         let anew = Anew::of(&w.log, Some(&self.rule));
         if let Some(e) = anew.broke_off {
             return Err(e);
@@ -76,6 +71,9 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         if answer.broke_off.is_some() {
             self.stopped.store(true, Ordering::Release);
+        }
+        if !told_all {
+            answer.differences.retain(|d| d.wrong != Wrong::End);
         }
         let given_up = self.take_given_up(&anew, &mut answer)?;
         Ok(Checked { answer, damage: anew.damage, given_up })
