@@ -283,7 +283,8 @@ fn faults(fault: Fault, cache: usize, each: u64) {
         }
         // on a full disk, a write that needs no more room still works, and so does the index
         if f == Fault::Full {
-            if let Ok(i) = RedbIndex::open(files.clone()) {
+            let i = RedbIndex::open(files.clone()).unwrap();
+            if !matches!(i.newest(), Err(Error::Stopped)) {
                 look_at(&i, &told, &what);
                 full_reads += 1;
             }
@@ -323,6 +324,11 @@ fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(), B
         Ok(i) => i,
         Err(e) => return Err(Box::new((e, told, 0))),
     };
+    if files.disk().hit && matches!(i.newest(), Err(Error::Stopped)) {
+        // no room to begin one is no error of opening: it covers nothing, and a reset says why
+        assert_eq!(i.covers(), Default::default());
+        return Err(Box::new((i.reset(0).unwrap_err(), told, 0)));
+    }
     for step in 0..steps {
         let mut commit = m.commit();
         if step % 7 == 3 {
