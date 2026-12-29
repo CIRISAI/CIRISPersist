@@ -949,6 +949,13 @@ impl Absence {
         self.0.facts_counted.load(SeqCst)
     }
 
+    /// As the index news raise it while the store runs.
+    #[cfg(any(test, feature = "ceg-under-test"))]
+    pub(super) fn count_one_more_loss(&self) {
+        self.0.lost.store(true, SeqCst);
+        self.0.facts_counted.fetch_add(1, SeqCst);
+    }
+
     /// Facts are lost and this open found damage among them itself. On a full disk the count can miss a new loss, and this tells of it.
     /// It says yes too often: also for damage that hides nothing.
     pub(super) fn may_have_lost_more(&self) -> bool {

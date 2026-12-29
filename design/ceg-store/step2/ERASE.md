@@ -339,8 +339,10 @@ left the person's list since, a "none" would cut the person's own words. So `pur
   computes the two. The form is private to `src/ask/own_copy.rs`; the tests with a lost word fail if that file changes it;
 - **where the lost facts have names** nothing waits. The store keeps the key and says "damaged", and a word is all in its key: the header is made again
   from it, and only when it was said is not known any more;
-- **where they have none,** only for a withdrawal that was held when the store first found the loss. The first open that finds it notes the number of
-  the newest statement (`PURGE_NOTICES`, key `lost`), once. A later withdrawal is cut as ever, for no word about it can be lost;
+- **where they have none,** only for a withdrawal that was held when the store found the loss. The open that finds it notes the number of
+  the newest statement and how many losses are counted (`PURGE_NOTICES`, key `lost`). A later withdrawal is cut as ever, for no word about it can be lost. When more
+  is counted than the note says, more was lost since, and the next open notes it anew; until then each withdrawal waits. The note goes to the disk with the next change
+  and not at the open: a node with a loss and a full disk did not start before;
 - **only on a device of the row's own person.** Anywhere else there is no such word, "none" is true, and the cut goes on. The engine tells the backend the
   keys that the host reported and the node's own. The row is this device's person's if one of those keys, or a person that a held occurrence row
   names it a device of, is among the row's author, signer or subject, or a person of those. The row that added a device stays held after the one that took
@@ -386,8 +388,8 @@ such a node it is the time between the open and that call. Edge at v47.10.1 does
 neither do Server's `main` (0.5.255) and the Agent's `main` (all found by search, none run). A node with a host that never does stays so.
 
 **Limits:** a host can note an answer for a row that is not withdrawn yet; if that is lost, its name is not known, and the withdrawal comes later, the copy
-is cut. No host is known that does it. And a second loss is not told apart from the first: a word noted between the two and lost by the second is taken
-for "never said". A waiting row that is offered again is refused as tombstoned, though it is held.
+is cut. No host is known that does it. An open that tells of damage in the facts moves the note
+also where nothing new was lost, since on a full disk the count can miss a loss: so some more rows wait then. A waiting row that is offered again is refused as tombstoned, though it is held.
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
 says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its
@@ -397,8 +399,9 @@ Run. In `tests/own_copy.rs`: `a_waiting_withdrawal_is_carried_out_at_the_next_st
 `a_row_that_waits_for_a_word_is_given_to_nobody` (an age claim, a place, a small file; on the person's device, on another's, on a node without keys; at the
 first read after the open, after a sweep, over a second start, and after both answers; on SQLite too, where nothing is lost);
 `a_strangers_withdrawal_withholds_nothing_after_a_loss`; `a_word_that_cannot_be_read_still_counts`. In `tests/own_copy_removal.rs`: the lost "keep" on a device
-that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. In `tests/ceg_lost_after.rs`: the note, with the power
-gone behind each operation of the open that writes it. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
+that has left the list, its answer, and that a later withdrawal is cut, at once and over a start. And the same where
+something else was lost before the word was said. In `tests/ceg_lost_after.rs`: the note, with the power gone behind each operation of the first open and its end; a second and a
+third loss, each of which moves it; a loss while the store runs; a start with a full disk. Twelve mistakes were planted, and each was caught, among them: the wait without the withholding,
 at the gate and at the door; every row taken for this device's, and none; every withdrawal waits; the note moved by a later open; an answer that ends
 nothing; another form of the text. Seven more for the device's own reading, each caught: one of the five doors
 without the scope, the scope without effect, and the mark left out for everybody.
@@ -525,7 +528,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 86 mistakes, those named below among them. 71 were run on 35674644 and each was found; the fourteen that begin with "again:" and "a sound header is refused" came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 90 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the
