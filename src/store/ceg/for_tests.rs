@@ -485,8 +485,16 @@ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
 /// # Panics
 /// No such space.
 pub fn disk_gives_an_error(folder: &Path, space_name: &str, now: bool) {
+    disk_gives_errors(folder, space_name, if now { usize::MAX } else { 0 });
+}
+
+/// The same for so many reads of a fact that is there, and then no more.
+///
+/// # Panics
+/// No such space.
+pub fn disk_gives_errors(folder: &Path, space_name: &str, times: usize) {
     let space = space(space_name).expect("a space");
-    super::watched::cannot_read(folder, space, now);
+    super::watched::cannot_read(folder, space, times);
 }
 
 /// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.
