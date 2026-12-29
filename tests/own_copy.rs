@@ -833,11 +833,7 @@ async fn after_a_loss(
     let swept = swept.expect("the sweep");
     // it answers from what is left, and each answer that may be wrong is counted
     assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
-    for read in [
-        "purge_execution",
-        "purge_tombstone_notices",
-        "blob_received_under",
-    ] {
+    for read in ["purge_execution", "blob_received_under"] {
         assert!(below.may_have_lacked(read) > 0, "{read}");
     }
     assert_eq!(b.news().unfinished, []);

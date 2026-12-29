@@ -102,7 +102,14 @@ async fn words_arrive_and_are_withdrawn() {
         &[],
     )
     .await
-    .is(&["put_edition2_statement", "put_erasure_execution"], &[]);
+    .is(
+        &[
+            "put_edition2_statement",
+            "put_erasure_execution",
+            "has_blob",
+        ],
+        &[],
+    );
 }
 
 /// A file's row in a room, and the author's withdrawal of it.
@@ -195,6 +202,7 @@ async fn a_file_comes_and_goes() {
             "put_edition2_statement",
             "delete_blob",
             "put_erasure_execution",
+            "has_blob",
         ],
         &[],
     );
@@ -275,6 +283,7 @@ async fn a_file_in_chunks_comes_and_goes() {
             "delete_blob",
             "delete_blob",
             "put_erasure_execution",
+            "has_blob",
         ],
         &[],
     );
@@ -519,7 +528,8 @@ async fn a_takedown() {
     .expect("a notice");
     let notice = a.engine.sign_draft(&notice).await.expect("signed");
     let act = RowId::of_statement(&notice).expect("a row");
-    let known = puts(&[&a.record, &room, &row, &notice]);
+    // the bytes come before the notice: a held notice refuses them
+    let (known, told) = (puts(&[&a.record, &room, &row]), puts(&[&notice]));
     let put: Door = Box::new(move |e| {
         let bytes = bytes.clone();
         Box::pin(async move { format!("{:?}", e.put_file_bytes(&id, &bytes).await.map(|_| ())) })
@@ -552,26 +562,40 @@ async fn a_takedown() {
         "a takedown",
         &new_disk(),
         &node(0xF6),
-        &[&known, &put],
+        &[&known, &put, &told],
         &carry_out,
         &[("closing it", &close), ("the sweep", &sweep)],
     )
     .await
     .is(
-        &["purge_put_execution", "delete_blob", "purge_mark_finalized"],
+        &[
+            "purge_put_execution",
+            "has_blob",
+            "delete_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
         &[],
     );
     cut(
         "a takedown by the sweep",
         &new_disk(),
         &node(0xF6),
-        &[&known, &put],
+        &[&known, &put, &told],
         &sweep,
         &[("closing it", &close)],
     )
     .await
     .is(
-        &["purge_put_execution", "delete_blob", "purge_mark_finalized"],
+        &[
+            "purge_put_execution",
+            "has_blob",
+            "delete_blob",
+            "has_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ],
         &[],
     );
 }
