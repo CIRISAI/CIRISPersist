@@ -6,16 +6,18 @@
 use super::{group_kind, ref32, Actor, Kind, Room, World, WORDS};
 use ciris_crypto::composite::CompositeSigningKey;
 use ciris_persist::ask::produce::mls::{
-    commit, key_package, welcome, CommitFacts, CommitMls, KeyPackageFacts, MlsRoom, WelcomeFacts,
-    KEM_XWING_PUBKEY_LEN,
+    commit, key_package, leaf_vouch, leaf_vouch_withdraw, welcome, CommitFacts, CommitMls,
+    KeyPackageFacts, LeafVouchFacts, MlsRoom, VouchPlacement, WelcomeFacts, KEM_XWING_PUBKEY_LEN,
 };
 use ciris_persist::ask::produce::{
     forward_grant, found_room, further_voice, key_grant, key_record, occurrence, owner_binding,
     BindingScope, Founder, Founding, GrantAt, GrantAxis, GrantTo, GroupKind, KeyRecord, Occurrence,
     OccurrenceKind, Pen, RoomKeyFacts, RoomVoice, WRAP_ALGORITHMS,
 };
+use ciris_persist::federation::edition2::emit::Draft;
 use ciris_persist::federation::edition2::group_id::derive_group_id;
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::erasable::{digest_of, with_disclosures, TAG_REDACTED_ELEMENT};
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::room::seat_commitment;
 use ciris_verify_core::edition2::{identity_ref, thumbprint};
@@ -159,6 +161,8 @@ impl World {
             epoch: 0,
             packages: Vec::new(),
             commits: Vec::new(),
+            vouches: Vec::new(),
+            unfollowed: Vec::new(),
             group: f.group,
             head: id,
             before: id,
@@ -397,6 +401,9 @@ impl World {
         let message = self.rng.bytes(80);
         let packages = self.rooms[r].packages.clone();
         let last = self.rooms[r].commits.last().copied();
+        if self.rng.chance(35) {
+            return self.make_leaf_vouch(r, by, (hand, &pen, voice));
+        }
         let what = self.rng.below(10);
         if packages.is_empty() || what < 4 {
             let kem = self.rng.bytes(KEM_XWING_PUBKEY_LEN);
@@ -427,6 +434,14 @@ impl World {
             let commits = &self.rooms[r].commits;
             let back = usize::from(commits.len() > 1 && self.rng.chance(20));
             let prev = commits.iter().rev().nth(back).copied();
+            // The Commit names the ends of vouches that none has named yet, or
+            // passes them over: only an end it names binds it.
+            let ends = std::mem::take(&mut self.rooms[r].unfollowed);
+            let follows: Vec<[u8; 32]> = if self.rng.chance(70) {
+                ends.iter().map(|e| e.0).collect()
+            } else {
+                Vec::new()
+            };
             let d = commit(
                 &pen,
                 &CommitFacts {
@@ -437,7 +452,7 @@ impl World {
                     prev: prev.as_ref().map(ref32),
                     further_prev: &[],
                     spends: &[spent.0],
-                    follows: &[],
+                    follows: &follows,
                     mls: CommitMls { gen: 0, suite: 77 },
                     call: None,
                     tree: None,
@@ -459,6 +474,96 @@ impl World {
         };
         let (_, to) = *self.rng.of(&packages);
         self.welcome(r, (hand, &pen, voice), to, last);
+    }
+
+    /// `who` vouches for the leaf that one of their keys has in the room's group,
+    /// for a term that is short now and then; or takes such a vouch back.
+    fn make_leaf_vouch(
+        &mut self,
+        r: usize,
+        who: usize,
+        (hand, pen, voice): (usize, &Pen, Option<[u8; 32]>),
+    ) {
+        let room = &self.rooms[r];
+        let (kind, group, private) = (room.kind, room.group.clone(), room.private);
+        let at_room = MlsRoom {
+            kind,
+            group: &group,
+        };
+        let at = self.now();
+        if !self.rooms[r].vouches.is_empty() && self.rng.chance(25) {
+            let i = self.rng.usize(self.rooms[r].vouches.len());
+            let (vouch, hand, pen) = self.rooms[r].vouches.remove(i);
+            let Ok(d) = leaf_vouch_withdraw(&pen, &vouch, at_room, at) else {
+                return;
+            };
+            let st = self.sign(hand, &d);
+            self.push("a leaf vouch is taken back", &st);
+            let id = RowId::of_statement(&st).expect("row id");
+            self.rooms[r].unfollowed.push(id);
+            return;
+        }
+        let term = if self.rng.chance(25) {
+            60_000 + self.rng.below(3_600_000)
+        } else {
+            86_400_000 * (5 + self.rng.below(24))
+        };
+        let leaf = self.rng.bytes(32);
+        let made = leaf_vouch(
+            pen,
+            &LeafVouchFacts {
+                suite: 77,
+                rooms: &[(&leaf, &group)],
+                valid_from_ms: at.saturating_sub(1_000),
+                valid_until_ms: at + term,
+                placement: if private {
+                    VouchPlacement::Room(at_room)
+                } else {
+                    VouchPlacement::SelfCollective
+                },
+                voice: said(&voice),
+                asserted_at_ms: at,
+            },
+        );
+        let Ok(made) = made else { return };
+        // `leaf_vouch` draws its salt at random. One seed makes one world, so the
+        // one entry is made blind again under a salt of the world.
+        let old = &made.disclosures.disclosures[0];
+        let Ok(Value::Array(entry)) = cde::decode(old) else {
+            panic!("a disclosure is a list")
+        };
+        let entry = entry.into_iter().last().expect("its value");
+        let salt = Value::Bytes(self.rng.bytes(16));
+        let new = cde::encode(&Value::Array(vec![salt, entry]));
+        let Ok(Value::Map(mut payload)) = cde::decode(&made.draft.payload) else {
+            panic!("a payload is a map")
+        };
+        let leaves = payload
+            .iter_mut()
+            .find(|(k, _)| k.as_text() == Some("leaves"));
+        leaves.expect("it has leaves").1 = Value::Array(vec![Value::Tag(
+            TAG_REDACTED_ELEMENT,
+            Box::new(Value::Bytes(digest_of(&new).to_vec())),
+        )]);
+        let payload = cde::encode(&Value::Map(payload));
+        let protected = made.draft.protected.clone();
+        let d = Draft {
+            sig_structure: ciris_verify_core::edition2::sig_structure(&protected, &payload),
+            protected,
+            payload,
+        };
+        let bare = self.sign(hand, &d);
+        self.row(&bare, "mls:leaf_vouch:v1", Kind::Other, who, Some(r));
+        self.rooms[r]
+            .vouches
+            .push((bare.clone(), hand, pen.clone()));
+        // Without its entry nobody can say which room it is for.
+        let st = if self.rng.chance(90) {
+            with_disclosures(&bare, &[new]).expect("with its entry")
+        } else {
+            bare
+        };
+        self.push("a leaf vouch", &st);
     }
 
     /// `pen` welcomes `to` into the group as the Commit `at` leaves it.

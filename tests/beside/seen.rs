@@ -2,6 +2,7 @@
 
 use super::reads::{read, Read};
 use super::rng::Rng;
+use super::secrets::{VOUCHED, VOUCHED_NOW};
 use super::world::root::{PROJECT, VERSIONS};
 use super::world::{node_ref, Op, Step};
 use ciris_persist::ask::rows::decode_statement;
@@ -9,8 +10,8 @@ use ciris_persist::federation::edition2::door::AdmittedRow;
 use ciris_persist::federation::edition2::index_reads::ATTACHED_ROLE;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::store::{address_of, placement_of};
-use ciris_persist::federation::erasable::digests;
-use ciris_verify_core::cde::Value;
+use ciris_persist::federation::erasable::{digests, split};
+use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{identity_ref, IDENTITY_REF_PREFIX};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
@@ -115,6 +116,32 @@ impl Touch {
     }
 }
 
+/// A vouch for a leaf in a room's MLS group.
+struct LeafVouch {
+    room: String,
+    row: RowId,
+    /// The key that signed: it is the leaf's in the reader's tree.
+    signer: String,
+    until: i64,
+}
+
+impl LeafVouch {
+    /// Read from a statement as it was offered: the room is in a blind entry.
+    fn of(bytes: &[u8], t: &Touch) -> Option<LeafVouch> {
+        let (_, words) = split(bytes)?;
+        let entry = words.disclosures.first()?;
+        let mut rooms = Vec::new();
+        texts_in(&cde::decode(entry).ok()?, &mut rooms);
+        let until = t.a.payload.get_text("valid_until")?.as_i64()?;
+        Some(LeafVouch {
+            room: rooms.into_iter().find(|s| s.starts_with("group-"))?,
+            row: t.a.row_id,
+            signer: t.signer.clone(),
+            until,
+        })
+    }
+}
+
 /// Which epoch key: the room, its minter, the epoch.
 type Mint = (String, String, u64);
 
@@ -150,6 +177,10 @@ pub struct Seen {
     grants: Once<(RowId, String, Option<Mint>)>,
     /// MLS rows: `(room, family, row)`.
     mls: Once<(String, String, RowId)>,
+    /// The leaf vouches that came with the entry that names their room.
+    vouches: Vec<LeafVouch>,
+    /// The hour of the last step.
+    now_ms: i64,
     /// Who wrote them: `(room, author)`.
     mls_by: Once<(String, String)>,
     /// Rows of builds and of file trees.
@@ -174,6 +205,7 @@ fn rows_of_sha(address: &str) -> Option<RowId> {
 
 impl Seen {
     pub fn note(&mut self, s: &Step, t: Option<&Touch>) {
+        self.now_ms = s.now_ms;
         match &s.op {
             Op::Mark => self.marks.push(s.n),
             Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) => self.notices.add(*n),
@@ -236,7 +268,11 @@ impl Seen {
             let mint = mint.map(|((r, m), e)| (r, m, e));
             self.grants.add((a.row_id, a.sub.clone(), mint));
         }
-        if a.family.starts_with("mls:") {
+        if a.family == "mls:leaf_vouch" {
+            let new = !self.vouches.iter().any(|v| v.row == a.row_id);
+            let read = s.op.statement().and_then(|b| LeafVouch::of(b, t));
+            self.vouches.extend(read.filter(|_| new));
+        } else if a.family.starts_with("mls:") {
             // A Welcome names no room, but the Commit it is for.
             let commit = |m: &&(String, String, RowId)| a.names.iter().any(|n| n.row == m.2);
             let of_commit = self.mls.all.iter().find(commit).map(|m| m.0.clone());
@@ -666,13 +702,23 @@ impl Seen {
     fn of_mls(&self, name: &'static str, room: &str, row: Option<RowId>) -> Read {
         let commits = self.mls.all.iter().filter(|m| m.0 == room);
         let commits = commits.filter(|m| m.1.contains("commit")).map(|m| m.2);
-        let r: Vec<RowId> = row.into_iter().chain(commits.take(30)).collect();
+        let mut r: Vec<RowId> = row.into_iter().chain(commits.take(30)).collect();
+        // Which trees the reader states goes by the row.
+        let how = r.first().map_or(0, |r| u64::from(r.0[31] % 4));
+        let of_room = |v: &&LeafVouch| v.room == room;
+        let vouches: Vec<&LeafVouch> = self.vouches.iter().filter(of_room).collect();
+        let ended = |v: &LeafVouch| v.until <= self.now_ms || self.withdrawn.all.contains(&v.row);
         let mut k = vec![room];
-        let of_room = self.mls_by.all.iter().filter(|m| m.0 == room);
-        k.extend(of_room.take(8).map(|m| m.1.as_str()));
-        // For half of the rows the trees are said to be empty.
-        let empty = r.first().is_some_and(|r| r.0[31] % 2 == 1);
-        read(name, &r, &k, &[u64::from(empty)])
+        if how == VOUCHED || how == VOUCHED_NOW {
+            let leaves = vouches.iter().filter(|v| how == VOUCHED || !ended(v));
+            k.extend(leaves.map(|v| v.signer.as_str()));
+        } else {
+            let of_room = self.mls_by.all.iter().filter(|m| m.0 == room);
+            k.extend(of_room.take(8).map(|m| m.1.as_str()));
+        }
+        r.extend(vouches.iter().map(|v| v.row));
+        let some_ended = u64::from(vouches.iter().any(|v| ended(v)));
+        read(name, &r, &k, &[how, vouches.len() as u64, some_ended])
     }
 
     /// One read about key grants or an MLS group.

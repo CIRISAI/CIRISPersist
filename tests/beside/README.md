@@ -69,8 +69,10 @@ mark.
 and for the reads that say whether somebody may have or do something (`reads::GATES`) how often both said yes, no, wait or gave an
 error. A gate whose yes never came is named as not compared.
 
-For half of the questions about an MLS group the reader says that no Commit's tree has a leaf. The worlds have no leaf vouches
-(`mls:leaf_vouch`), so only then a Commit stands and a Welcome counts. What a vouch does to those answers is not compared.
+Members vouch for the leaves they have in a room's MLS group (`mls:leaf_vouch`), for a term that is short now and then, and take
+vouches back. A Commit names those ends, or passes them over. No tree is made: the reader of an MLS group states its trees in one
+of four ways (`secrets::trees_of`), the keys the room is wrapped for, no key, the keys of all who ever vouched, or of those whose
+vouch has not ended. The answers are counted for each way, and by whether a vouch of the room has ended.
 
 ## What is not compared as it stands, and what is allowed
 

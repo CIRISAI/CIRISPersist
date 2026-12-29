@@ -90,11 +90,13 @@ impl Totals {
     fn print_gates(&self) {
         println!("GATES: how often both said yes, no, wait, an error");
         for gate in super::reads::GATES {
-            let mut n = [0; 4];
+            // By how the question was put, where a gate has more than one way.
+            let mut by: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
             for (k, count) in &self.by_kind {
                 let Some(kind) = k.strip_prefix(gate).and_then(|k| k.strip_prefix(": ")) else {
                     continue;
                 };
+                let (kind, way) = kind.split_once(" [").unwrap_or((kind, ""));
                 let has = |w: &[&str]| kind.split(' ').any(|k| w.contains(&k));
                 let which = if has(&["Waiting", "Wait", "Waits"]) {
                     2
@@ -105,15 +107,19 @@ impl Totals {
                 } else {
                     0
                 };
-                n[which] += count;
+                by.entry(way.trim_end_matches(']')).or_default()[which] += count;
             }
-            let never = if n[0] == 0 {
-                "  NEVER A YES: not compared"
-            } else {
-                ""
-            };
-            let [yes, no, wait, error] = n;
-            println!("  {gate:<24} {yes:>9} {no:>9} {wait:>9} {error:>9}{never}");
+            if by.is_empty() {
+                println!("  {gate:<24} NEVER ASKED: not compared");
+            }
+            for (way, [yes, no, wait, error]) in by {
+                let never = if yes == 0 {
+                    "  NEVER A YES: not compared"
+                } else {
+                    ""
+                };
+                println!("  {gate:<24} {yes:>9} {no:>9} {wait:>9} {error:>9}  {way}{never}");
+            }
         }
     }
 

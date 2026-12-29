@@ -407,7 +407,8 @@ impl Pair {
                 }
                 match compare(Some(&part[i]), &a, &b) {
                     Verdict::Same => {
-                        let kind = (part[i].name, a.kind());
+                        let kind = a.kind() + super::secrets::trees_of(&part[i]);
+                        let kind = (part[i].name, kind);
                         *stats.by_kind.entry(kind).or_default() += 1;
                     }
                     Verdict::Allowed(name) => *stats.allowed.entry(name).or_default() += 1,

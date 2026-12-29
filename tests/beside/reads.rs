@@ -429,7 +429,7 @@ pub const NAMES: [&str; 76] = [
 ];
 
 /// The reads that say whether somebody may have or do something.
-pub const GATES: [&str; 12] = [
+pub const GATES: [&str; 13] = [
     "may_receive",
     "statement_for_peer",
     "may_offer_blob",
@@ -440,6 +440,7 @@ pub const GATES: [&str; 12] = [
     "grantable",
     "mint_is_open",
     "mls_package_servable",
+    "mls_branch_standing",
     "mls_welcome_counts",
     "halt_in_force",
 ];

@@ -427,6 +427,10 @@ struct Room {
     /// Its MLS rows: key packages (and whose), and Commits, newest last.
     packages: Vec<(RowId, usize)>,
     commits: Vec<RowId>,
+    /// Its leaf vouches that nobody took back: the statement, and who signed.
+    vouches: Vec<(Vec<u8>, usize, Pen)>,
+    /// Withdrawals of leaf vouches that no Commit has named yet.
+    unfollowed: Vec<RowId>,
     group: String,
     /// The newest counted roster change, as this book knows it.
     head: RowId,
@@ -1400,6 +1404,8 @@ impl World {
             epoch: 0,
             packages: Vec::new(),
             commits: Vec::new(),
+            vouches: Vec::new(),
+            unfollowed: Vec::new(),
             group: f.group,
             head: id,
             before: id,
