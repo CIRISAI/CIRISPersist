@@ -471,6 +471,13 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
 - **A whole statement is not called "damaged" because the index is gone** (`proof_broken::a_whole_statement_is_not_called_damaged_...`; it was
   on f78a9b2f, met first by three threads on a full disk, in one of about six runs). The index is given up, and a caller reads by a place from
   before a tidying: `Store::read` gives `Error::IndexBroken`, for 5 of 12 in the test, until the index is made again. Nothing is lost.
+- **redb panics once in a plain run of `what_a_volume_that_lies_costs`**, on Linux, macOS and Windows alike: `btree_base.rs:1926`, "slice index
+  starts at 60 but ends at 3", when it opens a file that is a mix of two times. The store catches it (`RedbIndex::existing`), throws the index
+  away and makes it again; the test counts 0 panics that came through. The other calls of the index are caught in `store/again.rs`. In a program
+  built with `panic = "abort"` it ends the process. The "untold 1" of the same run is another disk's: one of the mixes above.
+- **An open that finds the facts' first segment and both notes gone tries 65,536 names of files, more than once**, before it says that the log is lost: 281 ms on
+  a real folder here, where a sound one takes 2.3. This is why `proof_best_effort` takes three times as long as on 8df4f1db: with the same test,
+  four disks for each operation and not two, and on every disk that lost all this search (89 ms of processor for each disk, 61 without it, 52 then).
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
   next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
