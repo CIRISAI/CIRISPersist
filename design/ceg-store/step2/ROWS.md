@@ -786,6 +786,11 @@ Run, `tests/halt_lost.rs`, each case on a store that was closed and opened again
 | the statement is damaged | yes, by the latch | one damaged statement |
 | the statement is damaged **and** the latch is lost | **no: the node goes on** | that those reads may have lacked something, and `damaged_statements()` says that it was a halt |
 
+**Every question about the accord applies a held halt that it can judge**, `accord_history` too, for it asks `halt_in_force` (run on SQLite and on this
+store, `tests/halt_history.rs`, as the first read after the loss). It can judge one whose signer has a seat in the bundle in force, or one with the record that
+it was judged. It writes the latch, the fuse begins at that read, and the halt stands after a start. So a halt that was held and never judged is applied by the
+first question. The two cases with "the node goes on" are not applied by it, on either store.
+
 **Which door applies such a halt** (run). Not the usual one: `put_accord_row` judges it under the bundle in force and refuses it again.
 `halt::put_invocation` with the roster of the held bundle that seats the signer does, and the halt stands also after a checkpoint and an open. Neither
 `Engine` nor Python has a door for that: a host needs the crate's own functions.
