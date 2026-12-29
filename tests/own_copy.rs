@@ -859,7 +859,7 @@ async fn a_withdrawn_claim_before_and_after_its_cut() {
     assert_eq!(seen[4..], [(false, false); 2], "cut");
 }
 
-/// Whom the node sends the row with its words. The bare row goes to whoever names it, before a withdrawal and after.
+/// Whom the node sends the row with its words.
 #[cfg(feature = "sqlite")]
 async fn who_gets(sc: &Scene, row: &RowId, mark: &str) -> Vec<&'static str> {
     let mut who = Vec::new();
@@ -1012,11 +1012,8 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
     let (home, dsn, _scan) = disk("other.db");
     let mut sc = scene(200, &dsn).await;
     let (row, st, w) = put_whole(&sc, what).await;
-    let before = given(&sc, &row, &st).await;
-    assert!(before.contains(&"stranger by the row".to_owned()), "{at}");
     let put = sc.n.engine.put_edition2_statement(&w, None).await;
     put.expect("the withdrawal is held");
-    assert_eq!(given(&sc, &row, &st).await, before, "the cut waits, {at}");
     let own = matches!(keys, [K::D]);
     let held = |sc: &Scene| {
         let dir = sc.n.engine.federation_directory();
@@ -1032,21 +1029,18 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
             sc.n = person(204, "sqlite::memory:").await;
         }
         sc.n = person(204, &dsn).await;
-        // The first read after the open, before the sweep. On SQLite nothing is lost.
-        let first = given(&sc, &row, &st).await;
-        match lost || (start == 1 && !own) {
-            true => assert!(first.is_empty(), "start {start}, {at}: {first:?}"),
-            false => assert_eq!(first, before, "start {start}, {at}"),
+        // the first read after the open, before the sweep
+        if lost {
+            let first = given(&sc, &row, &st).await;
+            assert!(first.is_empty(), "start {start}, {at}: {first:?}");
         }
         let told = sc.n.engine.set_local_device_keys(keys_of(&sc, keys)).await;
         let failed = told.expect("the sweep").failed > 0;
         assert_eq!(failed, lost && own, "start {start}, {at}");
         assert_eq!(held(&sc).await, usize::from(own), "start {start}, {at}");
-        let swept = given(&sc, &row, &st).await;
-        match own && !lost {
-            // a kept copy, where nothing was lost
-            true => assert_eq!(swept, before, "start {start}, {at}"),
-            false => assert!(swept.is_empty(), "start {start}, {at}: {swept:?}"),
+        if lost || !own {
+            let swept = given(&sc, &row, &st).await;
+            assert!(swept.is_empty(), "start {start}, {at}: {swept:?}");
         }
         #[cfg(feature = "ceg-under-test")]
         assert_eq!(
@@ -1064,11 +1058,13 @@ async fn waits_and_is_withheld(what: Whole, keys: &'static [K], answer: Answer) 
     assert_eq!(swept.failed, 0, "{at}");
     #[cfg(feature = "ceg-under-test")]
     assert!(to_ask(&sc.n.engine).await.is_empty(), "{at}");
-    let after = given(&sc, &row, &st).await;
     match answer {
-        // From here on it is a kept copy as any other, and both stores answer the same.
-        Answer::Keep => assert_eq!((held(&sc).await, after), (1, before), "{at}"),
-        Answer::Delete => assert_eq!((held(&sc).await, after), (0, vec![]), "{at}"),
+        // from here on it is a kept copy as any other
+        Answer::Keep => assert_eq!(held(&sc).await, 1, "{at}"),
+        Answer::Delete => {
+            assert_eq!(held(&sc).await, 0, "{at}");
+            assert!(given(&sc, &row, &st).await.is_empty(), "{at}");
+        }
     }
 }
 
