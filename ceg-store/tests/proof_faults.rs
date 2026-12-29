@@ -142,7 +142,7 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for n in 0..if full() { 4000 } else { 500 } {
             let point = record.len() - if n % 3 == 0 { 0 } else { rng.below(record.len() as u64) as usize };
             let mut disk = record.disk(point, 0, &mut rng);
@@ -255,7 +255,7 @@ fn a_flipped_bit_costs_one_thing_at_most() {
         drop(run);
         let disk = files.disk();
         let sizes: Vec<_> = disk.0.iter().filter(|f| !f.1.is_empty()).map(|(n, c)| (n, c.len() as u64)).collect();
-        let mut rng = Rng(seed);
+        let mut rng = seeded(seed);
         for n in 0..flips {
             // each file as often as every other one, or most of the bits hit the index
             let (name, len) = sizes[n % sizes.len()];
@@ -312,7 +312,7 @@ fn a_flipped_bit_before_an_empty_segment() {
         let header = files.touched(before..files.operations()).iter().rfind(|t| t.1 == "log-00000002").unwrap().0 - 1;
         drop(s);
         // all but the last write into the new segment and its sync
-        let mut disk = files.record().disk(header as usize, 0, &mut Rng(1));
+        let mut disk = files.record().disk(header as usize, 0, &mut seeded(1));
         if index_gone {
             disk.0.remove("index");
         }
@@ -342,7 +342,7 @@ impl Subject for TidiedFacts {
         }
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
-        let (s, mut rng) = (self.open(files)?, Rng(1));
+        let (s, mut rng) = (self.open(files)?, seeded(1));
         for n in 0..9u8 {
             let (key, value) = ([n % 3], text(&mut rng, 1000));
             ledger.begin(vec![Change::Put(fact_name(1, &key), value.clone())]);
@@ -386,7 +386,7 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for after in (0..=record.len()).step_by(if full() { 1 } else { 5 }) {
             // all that was written is on the disk: a process that was killed, or a cut that lost nothing
             let disk = record.disk(after, 1, &mut rng);
@@ -431,7 +431,7 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
 /// open or at the one after it, and the open says so; what the store shows is what the log has.
 #[test]
 fn with_no_sound_head_the_index_is_made_again() {
-    let (mut opens, mut again, mut rng) = (0, 0, Rng(7));
+    let (mut opens, mut again, mut rng) = (0, 0, seeded(7));
     for seed in 1..=if full() { 10 } else { 2 } {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
@@ -481,7 +481,7 @@ fn a_wrong_bit_in_a_head_after_a_cut_and_more_work() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for cut in 0..if full() { 20 } else { 4 } {
             let after = rng.below(record.len() as u64 + 1) as usize;
             let next = SimFiles::from_disk(record.disk(after, cut % 4, &mut rng), true);

@@ -34,7 +34,7 @@ fn set(small: bool) -> Settings {
 fn filled(small: bool) -> Whole {
     let files = SimFiles::new();
     let (s, _) = open_as(&files, 1, set(small)).unwrap();
-    let (mut rng, mut statements, mut facts) = (Rng(3), vec![], BTreeMap::new());
+    let (mut rng, mut statements, mut facts) = (seeded(3), vec![], BTreeMap::new());
     for n in 0..14u64 {
         let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, 500));
         s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
@@ -51,7 +51,7 @@ fn filled(small: bool) -> Whole {
 /// something missing that nothing tells of, by how many whole commits the damage took.
 fn all(log: &str) -> BTreeMap<String, (u64, BTreeMap<usize, u64>, String)> {
     let mut counts = BTreeMap::<_, (u64, BTreeMap<usize, u64>, String)>::new();
-    let mut rng = Rng(1);
+    let mut rng = seeded(1);
     for small in [true, false] {
         let whole = filled(small);
         let name = whole.disk.0.keys().rfind(|n| n.starts_with(log)).unwrap();
@@ -170,7 +170,7 @@ const WORD: &str = "confirmed";
 /// another store. The store was closed, so every loss is told of.
 #[test]
 fn the_word_of_what_is_confirmed_is_hurt_too() {
-    let (mut disks, mut most, mut silent, mut rng) = (0, 0, BTreeMap::<String, u64>::new(), Rng(2));
+    let (mut disks, mut most, mut silent, mut rng) = (0, 0, BTreeMap::<String, u64>::new(), seeded(2));
     let mut unknown = 0;
     let other = {
         let files = SimFiles::new();
@@ -267,7 +267,7 @@ fn a_power_cut_without_an_index_is_no_alarm() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for after in (0..=record.len()).step_by(if full { 1 } else { 2 }) {
             for variant in 0..if full { 12 } else { 6 } {
                 let files = without_index(record.disk(after, variant, &mut rng));
@@ -319,7 +319,7 @@ fn the_word_is_never_far_behind() {
                     s.note_the_end().unwrap();
                 }
                 let record = files.record();
-                let disk = without_index(record.disk(record.len(), 0, &mut Rng(1))).disk();
+                let disk = without_index(record.disk(record.len(), 0, &mut seeded(1))).disk();
                 let name = disk.0.keys().rfind(|n| n.starts_with(log)).unwrap().clone();
                 let ends: Vec<usize> = std::iter::once(1024)
                     .chain(raw_records(&name, &disk.0[&name]).iter().filter(|r| r.kind == 7).map(|r| r.to))
@@ -359,7 +359,7 @@ fn the_word_is_never_far_behind() {
 /// sync, and the commits of those moments are damaged too, and there is no index.
 #[test]
 fn what_is_silent_if_the_last_words_did_not_arrive() {
-    let mut rng = Rng(3);
+    let mut rng = seeded(3);
     let mut said = BTreeMap::<(usize, &str), (u64, u64)>::new();
     for small in [true, false] {
         let files = SimFiles::new();

@@ -11,7 +11,7 @@ use ceg_store::{
     log::Change as Fact,
     sim::{
         harness::{faults, power_cuts, power_cuts_in, Change, Ledger, Plan, Report, Seen, Subject},
-        Rng, SimFiles,
+        SimFiles,
     },
     store::{Broke, Text},
     types::{Id, Put},
@@ -61,7 +61,7 @@ impl Beside {
         all: &Mutex<BTreeMap<Id, Voice>>,
         at: &AtomicU32,
     ) -> Result<()> {
-        let mut rng = Rng(self.seed);
+        let mut rng = seeded(self.seed);
         for commit in 1..=self.changes {
             let from = files.operations();
             // enough for some segments first; then every third change erases

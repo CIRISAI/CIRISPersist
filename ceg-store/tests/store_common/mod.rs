@@ -121,6 +121,12 @@ pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).map_or(or, |v| v.parse().unwrap())
 }
 
+/// The random numbers of a workload. With `SHIFT=1`, `2`, .. every test has other workloads than in a plain run: a test that finds
+/// a breakage only without that rests on luck, and is blind after the next change of what the log writes.
+pub fn seeded(seed: u64) -> Rng {
+    Rng(seed.wrapping_add(env("SHIFT", 0) * 1_000_003))
+}
+
 /// Bytes that are in no text.
 pub fn id(n: u64) -> Id {
     let mut id = [0xAB; 32];
@@ -471,7 +477,7 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             truth,
             confirmed: None,
             ledger,
-            rng: Rng(seed),
+            rng: seeded(seed),
             long: false,
             goes_on: false,
             steps: 0,

@@ -8,7 +8,7 @@ mod store_common;
 use ceg_store::{
     sim::{
         harness::{faults, power_cuts, Ledger, Plan, Report, Seen, Subject},
-        Rng, SimFiles,
+        SimFiles,
     },
     store::{Settings, Text},
     types::Put,
@@ -42,7 +42,7 @@ impl Subject for Broken {
         self.work.open(files)
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
-        let mut rng = Rng(self.work.seed);
+        let mut rng = seeded(self.work.seed);
         let mut run = Run::new(files, self.work.seed, self.work.settings, Some(ledger))?;
         let mut told = 0;
         // a plain run is short
@@ -134,7 +134,7 @@ fn a_whole_statement_is_not_called_damaged_because_the_index_is_gone() {
     let set = Settings { index_cache: Some(0), ..settings() };
     let files = SimFiles::new();
     let (s, _) = open_as(&files, 1, set).unwrap();
-    let mut rng = Rng(1);
+    let mut rng = seeded(1);
     for n in 0..12 {
         let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, 600));
         s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
