@@ -74,6 +74,7 @@ ceg-store: look into a store, without changing it
   ceg-store export STORE [--from N] [--to N]               the statements in order of arrival, a line of JSON each
 
 STORE is the store's folder. Ids and keys are in hex; the key of a fact may be text:abc as well.
+No command changes STORE, also if it is damaged: what an open would mend is mended in memory only.
 A store that another process holds is refused: stop that process first.
 A log of a newer program is refused too, and by this tool earlier than by the store: whichever segment says it.
 
