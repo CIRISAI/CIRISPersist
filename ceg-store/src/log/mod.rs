@@ -692,12 +692,17 @@ impl<F: Files> Log<F> {
         if self.statements.is_noted() && self.own.is_noted() {
             return Ok(());
         }
-        for first in [false, true] {
-            self.statements.vouch_everywhere(first)?;
-            self.own.vouch_everywhere(first)?;
+        self.statements.have_a_place();
+        self.own.have_a_place();
+        let (mut a, mut b) = (true, true);
+        for last in [false, true] {
+            a &= self.statements.vouch_everywhere(last)?;
+            b &= self.own.vouch_everywhere(last)?;
             // they are in one file
             self.statements.vouch_is_safe()?;
         }
+        self.statements.is_everywhere(a);
+        self.own.is_everywhere(b);
         Ok(())
     }
 

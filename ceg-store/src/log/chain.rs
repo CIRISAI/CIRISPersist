@@ -573,6 +573,8 @@ impl<F: Files> Chain<F> {
         }
         // also of what only the index knew: whoever opens this without it finds the same
         if (0..SURE_PLACES).all(|i| place.sure.contains(&(i, c.salt, c.end()))) {
+            // a sync that failed may have left words that can be read and are not on the disk: a sync alone does not mend that
+            (0..SURE_PLACES).try_for_each(|i| c.vouch_at(i))?;
             c.everywhere = Some(c.end());
         }
         c.vouch_safely()?;
@@ -826,6 +828,13 @@ impl<F: Files> Chain<F> {
         f.write_at(&b, sure_at(self.kind, place))
     }
 
+    /// Make the file for these words, if there was no room for it before.
+    pub fn have_a_place(&mut self) {
+        if self.sure.is_none() {
+            self.sure = make(&*self.files, SURE).ok();
+        }
+    }
+
     /// What was noted last is safe when this returns.
     pub fn vouch_is_safe(&self) -> Result<()> {
         self.sure.as_ref().map_or(Ok(()), |f| f.sync())
@@ -837,37 +846,38 @@ impl<F: Files> Chain<F> {
     }
 
     /// The same word in all three places: whichever is hurt later, the others say it too. In two calls, and with a sync
-    /// after each, so that one is whole at any time.
-    pub fn vouch_everywhere(&mut self, last: bool) -> Result<()> {
-        if self.is_noted() {
-            return Ok(());
-        }
+    /// after each, so that one is whole at any time; then [`Chain::is_everywhere`]. False: there is no room for it. The log
+    /// can still be read on a full disk.
+    pub fn vouch_everywhere(&self, last: bool) -> Result<bool> {
         let places = if last { 2..3 } else { 0..2 };
-        for i in places {
+        for i in places.filter(|_| !self.is_noted()) {
             match self.vouch_at((self.turn + i) % SURE_PLACES) {
-                Ok(()) => {}
-                // on a full disk the log can still be read
-                Err(Error::Full) => {
-                    self.missed = self.missed.saturating_add(1);
-                    return Ok(());
-                }
-                failed => return failed,
+                Err(Error::Full) => return Ok(false),
+                done => done?,
             }
         }
-        if last {
+        Ok(true)
+    }
+
+    /// The word was written to `all` places, and the syncs are done.
+    pub fn is_everywhere(&mut self, all: bool) {
+        if all {
             (self.everywhere, self.waiting, self.missed) = (Some(self.end()), 0, 0);
+        } else {
+            self.missed = self.missed.saturating_add(1);
         }
-        Ok(())
     }
 
     fn vouch_safely(&mut self) -> Result<()> {
         if self.is_noted() {
             return self.vouch_is_safe();
         }
-        self.vouch_everywhere(false)?;
+        let first = self.vouch_everywhere(false)?;
         self.vouch_is_safe()?;
-        self.vouch_everywhere(true)?;
-        self.vouch_is_safe()
+        let last = self.vouch_everywhere(true)?;
+        self.vouch_is_safe()?;
+        self.is_everywhere(first && last);
+        Ok(())
     }
 
     /// What is at a place where `is` should be.

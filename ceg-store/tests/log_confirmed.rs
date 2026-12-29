@@ -466,3 +466,61 @@ fn an_erasure_in_a_segment_without_a_header() {
         }
     }
 }
+
+/// The words could not be written everywhere: there was no room for some, or the last sync failed. The next time they are.
+#[test]
+fn a_word_that_is_written_the_second_time() {
+    let mut met = [0; 2];
+    for (n, fault) in [Fault::Full, Fault::Sync].into_iter().enumerate() {
+        for at in 0..12 {
+            let mut image = made().0.image();
+            image.remove("confirmed");
+            let files = SimFiles::from_disk(Disk(image.into_iter().map(|(n, f)| (n, f.into())).collect()), true);
+            files.fail_at(files.operations() + at, fault);
+            let first = open(&files, SETTINGS, Model::default()).and_then(|mut s| {
+                let full = s.0 .0.words_missed() > 0;
+                s.0 .0.note_the_end().map(|()| (s.0 .0, full))
+            });
+            files.heal();
+            let mut log = match first {
+                Ok((log, full)) => {
+                    met[n] += usize::from(full);
+                    log
+                }
+                Err(_) => {
+                    met[n] += 1;
+                    open(&files, SETTINGS, Model::default()).unwrap().0 .0
+                }
+            };
+            log.note_the_end().unwrap();
+            drop(log);
+            all_say_it(&files, &format!("{fault:?} at {at}"));
+        }
+        // and in a log that goes on after the error
+        for at in 0..8 {
+            let files = SimFiles::new();
+            let (mut log, m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+            log.change(&[Change { space: 1, key: b"k", value: Some(b"value") }], &|s, k| m.fact(s, k)).unwrap();
+            files.fail_at(files.operations() + at, fault);
+            _ = log.note_the_end();
+            files.heal();
+            log.note_the_end().unwrap();
+            drop(log);
+            all_say_it(&files, &format!("{fault:?} at {at} of the note"));
+        }
+    }
+    assert!(met.iter().all(|n| *n > 0), "{met:?}");
+}
+
+/// Of each log three words are on the disk whatever a power cut takes, and they are the same.
+fn all_say_it(files: &SimFiles, what: &str) {
+    let record = files.record();
+    for v in 0..12 {
+        let disk = record.disk(record.len(), v, &mut SimRng(v));
+        let words: Vec<_> = disk.0["confirmed"].chunks(512).map(|w| w[..32.min(w.len())].to_vec()).collect();
+        assert_eq!(words.len(), 6, "{what}, disk {v}");
+        for of in words.chunks(3) {
+            assert!(of[0].starts_with(b"cegsures") && of[0] == of[1] && of[1] == of[2], "{what}, disk {v}: {of:?}");
+        }
+    }
+}
