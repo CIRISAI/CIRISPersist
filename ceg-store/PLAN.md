@@ -3655,6 +3655,58 @@ writer are forgotten by a start (run on both stores). For a row of a room, `disc
 lists the row and a host that asks can fetch the words from a peer; for a person's own row the list
 leaves it out. Asked of Edge: when it asks that list.
 
+### Step 4, moving a store over: the design is in and the build begins; step 5's count (2026-12-29, 06:30 UTC)
+
+**The design** is `design/ceg-store/step4/MOVE.md` on `ceg-store/s4-move` (fa9b10cc), read whole by
+the lead. In short: the host runs the move at its start, before it opens an engine, and nobody else
+can use either store meanwhile. The old store is the one in use until one commit writes a mark into
+it; a release that does not know the mark refuses such a file (run on 63.9.0). Until the mark the
+new folder is only a copy, and whoever opens the old store again wipes the copy first, since a
+half-made copy is the one real way for erased text to stay. All is compared before the mark: each
+line of each moved table both ways, then every read of the store for every argument there is. After
+the mark the old file is emptied before the node serves. Run so far, on one cloud machine:
+statements moved and 19 reads compared at 2,000, 17,000 and 100,000 rows without a difference,
+cursors of the feed included; 14 s for 17,000 rows and about 91 s for 100,000. Not tried: a kill, a
+power cut, a full disk, a read-only root, a phone, Windows, a Mac.
+
+**The lead's word on its questions:**
+- *The 46 tables that are not the store's own* (the agent's work, the lens, the audit): the engine
+  never uses two files. The host says which groups it still uses through this engine. A group still
+  in use: no move, and the call says what it waits for. A group no longer in use: its rows stay in
+  the old file, counted and told, and do not stop the move.
+- *No way back after the mark*: the issue's "one way". Added: a rehearsal, the same call without the
+  mark, so that a node can be tried before any node passes the mark.
+- *The 58 tables without a writer*: split by who reads. One that something reads stops the move
+  until it has a place. One that nothing reads or writes changes no answer: counted, told, left.
+- *A damaged row in the old store*: by itself the move stops and the old store serves on, with the
+  damage told as data (table, id, kind, what losing it means). The app may then order "go on
+  without these, by name"; what was left out is a known loss in the new store, told at every open.
+  Nothing is left out unasked. This follows the owner's two rulings.
+- *The host waits and serves nothing meanwhile*; *the small file with the mark stays*; *layer 3
+  (the readings above the store) is on in the product*, measured before any switch is proposed.
+- The three walks that are asked from 100 rows and not from all are a limit that is written down:
+  the page says how far it reaches, the starts are chosen by shape, and a long form asks all.
+**Who builds:** the step 4 session builds the steps, and first of all a look that writes nothing
+(the old file opened read-only; table names and numbers only), which a node's owner can run. The
+"line of SQLite, as a fact" for each space is written by the part of step 2 that owns the space,
+once step 2 stands on 63.9.0. Layer 2 is "beside"'s, after its last run. The two functions it needs
+from the store crate go behind a feature `mover` that is not in the default set.
+**For step 5's list:** the release without SQLite cannot read the mark. It opens a folder that says
+"in use" and refuses a folder that says "a copy", and an SQLite file without a folder, with the
+name of the release that moves.
+**Open with the owner:** whether one process for each store is enough (the lead recommends it; the
+move is built on it).
+
+**Step 5, the functions that nothing calls** (`ceg-store/s5-uncalled`, counted on 63.9.0 at
+82beaad3 by that part): the two traits have 351 functions; 158 go, 193 stay. With the issue's own
+scope the same counter gives 179 against the issue's 177, so the difference is the scope. Ten more
+are called only by the Server's `main`, which pins an old Persist; they go in a last commit of
+their own, so that it can be left out. Postgres is still in 63.9.0, so each removal is made in both
+backends.
+
+**The measure of the size holds on two machines** (part C at b6b34a43, the same bytes): the store
+is 987,688 bytes; 60,888 are left.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
