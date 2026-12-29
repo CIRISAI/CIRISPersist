@@ -2804,6 +2804,9 @@ found 4 losses in 7,653 hurts before part B's repair and **0 in 11,729 after it*
 ### Four commits merged, one held back; a lost deletion does not come back; a lost log is set aside without a rename (2026-12-29, 02:40 UTC)
 
 Merged into `step1`: part E's dd07cddd, part B's e5f96ff4, part C's dc8a7c94, part G's 65980b6b.
+**The lead's whole check on that merge (19347148): 403 passed, 0 failed, 20 ignored; the planted
+mistakes; clippy in four sets, each rechecked; the build for the Mac; fmt; docs; the size: with the
+store 1,238,568, without 290,384, so 948,184 bytes, and 100,392 are left of 1,048,576.**
 **Part D's 776a411b is held back.** The lead merged all five first, and the whole check of the merge
 failed in one test that part E had just taken the ignore off:
 `where_syncs_are_not_kept_nothing_wrong_is_served`, "a second open was not as the first" on 19 of
