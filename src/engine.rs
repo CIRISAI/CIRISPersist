@@ -2931,6 +2931,15 @@ impl Engine {
                 (None, Some(u)) => u > now_ms.saturating_add(RENEW_BEFORE_MS),
             };
             if same("identity_type") && same("attestation_evidence") && window {
+                // CIRISPersist#1389 — the record and the key's read model are two writes. Where the power went between them
+                // the record is held and nobody can look the key up. So it is finished here (`tests/own_key_cut.rs`).
+                if dir.lookup_public_key(&iref).await?.is_none() {
+                    crate::federation::edition2::projection::project_recorded_key(
+                        dir.as_ref(),
+                        &kid,
+                    )
+                    .await?;
+                }
                 return Ok(iref);
             }
         }

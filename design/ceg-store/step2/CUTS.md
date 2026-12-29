@@ -146,7 +146,7 @@ made anew, as another signature, is compared by number only.
 | the bundle is made whole | 2 | 1 |  | 1 |  |  |
 | a key's record arrives | 2 | 1 |  | 1 |  |  |
 | the key's end arrives | 2 | 1 |  | 1 |  |  |
-| a node registers its key | 2 | 1 |  |  |  | 1 |
+| a node registers its key | 2 | 1 |  | 1 |  |  |
 | a node's content keys | 2 | 1 |  | 1 |  |  |
 | a takedown | 3 | 2 |  |  | 2 |  |
 | a takedown by the sweep | 3 | 2 |  |  | 2 |  |
@@ -167,10 +167,10 @@ for an agent a sync, and for a node that is forgotten the sweep and a sync (`AGE
 
 ### What stays half done for good
 
-**1. A node's own key.** `register_self_federation_key` puts the key's record, then the read model. After a cut between them the door finds the record held,
-answers "registered" and writes nothing. `lookup_public_key` does not know the node's own key from then on. A peer that offers the record again
-would mend it, for the door for statements writes the read model each time; but nobody offers a node its own record on purpose.
-**SQLite does the same today** (run, `tests/own_key_cut.rs`).
+**1. A node's own key: mended.** `register_self_federation_key` puts the key's record, then the read model. After a cut between them the door found the record held,
+answered "registered" and wrote nothing, and `lookup_public_key` did not know the node's own key from then on. SQLite did the same (run, with a trigger). Now the door
+looks the key up where it finds the record held, and writes the read model if it is not there. A host calls the door at each start, so the next start ends it.
+The change is in `src/engine.rs` and counts for every store; `tests/own_key_cut.rs` and the door's cut here are its proof, and both failed without it.
 
 **2. A trace's bytes.** The batch door stores the bytes, puts the statement, then notes under which row the bytes came. After a cut before the note the same
 batch finds the bytes held, so it takes them for somebody else's and notes nothing. `own_content` says that "nothing but words is anybody's
@@ -183,8 +183,8 @@ By reading SQLite does the same.
 
 **4. Small leavings of an agent**: the key of a version that never came, and one more version that says "forgotten". They take nothing away.
 
-None of these is new with this store, and none was changed: the answers are SQLite's. For the owner: 1 and 3 can be mended in the door (write the read model also where the
-record is held; finish an open purge of such a basis when asked again), 2 by the note before the statement or by a note where the row's own bytes are found.
+None of these is new with this store, and 2 and 3 were not changed: the answers are SQLite's. For the owner: 3 can be mended in the door (finish an open purge of such a basis when asked
+again), 2 by the note before the statement or by a note where the row's own bytes are found.
 
 ### The second write of a peer's record
 

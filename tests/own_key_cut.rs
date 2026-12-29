@@ -51,9 +51,10 @@ async fn known(cut: bool) -> [bool; 2] {
     [after_the_open, there().await]
 }
 
-/// This holds what **is**, and it looks like a fault: the door finds the record held, says "registered" and writes nothing.
+/// The door asked again, as a host does at each start, finishes what the cut left. Without that it found the record held, said
+/// "registered" and wrote nothing, and the key was unknown for good.
 #[tokio::test]
-async fn a_cut_between_the_record_and_the_read_model_leaves_the_key_unknown_for_good() {
+async fn a_cut_between_the_record_and_the_read_model_is_finished_by_the_next_call() {
     assert_eq!(known(false).await, [true, true]);
-    assert_eq!(known(true).await, [false, false]);
+    assert_eq!(known(true).await, [false, true]);
 }
