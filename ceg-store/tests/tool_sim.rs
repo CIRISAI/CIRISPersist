@@ -502,3 +502,36 @@ fn damage_up_to_the_end_of_a_log_is_told() {
     );
     assert!(lost.into_inner() > n / 2 && silent.into_inner() < n / 5 && by_what_is_read.into_inner() > 0);
 }
+
+/// The power goes after each step of a wipe. What is left is told as what it is: a store of which something is missing, as
+/// soon as the wipe has touched a part of a log, or no store once nothing is left. Never one that is sound.
+#[test]
+fn a_wipe_that_was_cut_short() {
+    let files = SimFiles::new();
+    worked(&files, 15);
+    let whole = files.disk();
+    let wiping = SimFiles::from_disk(whole.clone(), true);
+    ceg_store::files::mover::wipe(&wiping).unwrap();
+    let record = wiping.record();
+    let [sound, damaged, none] = [(); 3].map(|()| AtomicUsize::new(0));
+    let variants = env("TOOL_WIPES", 2) as usize;
+    each((record.len() + 1) * variants, |i| {
+        let (after, variant) = (i / variants, (i % variants) as u64);
+        let disk = record.disk(after, variant, &mut Rng(i as u64 + 9));
+        let check = folder(&disk).run("check", &[]);
+        let why = format!("after {after} of {}, variant {variant}: {check:?}", record.len());
+        let is_log = |name: &str| name.starts_with("log-0") || name.starts_with("own-0");
+        let is_touched = whole.0.iter().any(|(name, b)| is_log(name) && disk.0.get(name) != Some(b));
+        let is_left = disk.0.iter().any(|(name, b)| name != "lock" && !name.starts_with("bytes/") && !b.is_empty());
+        match check.code {
+            0 => assert!(!is_touched, "{why}"),
+            1 => assert!(is_left, "{why}"),
+            _ => assert!(!is_left && check.err.contains("there is no store in this folder"), "{why}"),
+        }
+        [&sound, &damaged, &none][check.code as usize].fetch_add(1, Ordering::Relaxed);
+    });
+    println!(
+        "wipes cut short: {sound:?} had touched no log yet, {damaged:?} are damaged, {none:?} have no store any more"
+    );
+    assert!([sound, damaged, none].into_iter().all(|n| n.into_inner() > 0));
+}
