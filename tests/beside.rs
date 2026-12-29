@@ -248,6 +248,10 @@ fn describe(s: &Setup, f: &Found) -> String {
 fn report(s: &Setup, f: &Found, given: &[world::Step]) -> String {
     let mut out = describe(s, f);
     eprintln!("{out}");
+    if s.full.is_some() {
+        // The steps alone do not say when the disk was full.
+        return out;
+    }
     let budget = Duration::from_secs(number("BESIDE_SHORTEN_SECS", 300));
     let Some((case, short)) = shorten(s, f, given, budget) else {
         out.push_str("\n  the steps alone, with that one read, do not show it again");

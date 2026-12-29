@@ -258,16 +258,21 @@ impl Pair {
     }
 
     fn start(&mut self, memory: &[Json; 2], which: [bool; 2]) {
+        let (now_ms, keys) = (self.now_ms, self.tell_keys.as_ref());
         for (i, h) in [&mut self.a, &mut self.b].into_iter().enumerate() {
             if which[i] {
                 h.proc = Proc::start();
                 h.gone = false;
-                h.open(
-                    self.now_ms,
-                    self.genesis,
-                    self.tell_keys.as_ref(),
-                    &memory[i],
-                );
+                h.open(now_ms, self.genesis, keys, &memory[i]);
+                // As after a kill of the world: the reads count from a new open.
+                let step = Step {
+                    n: 0,
+                    now_ms,
+                    what: "killed".into(),
+                    op: Op::Kill,
+                };
+                h.tell(&json!({ "step": step.to_json(), "now_ms": now_ms }));
+                h.hear(1);
             }
         }
     }

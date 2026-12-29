@@ -195,7 +195,7 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
 /// A damaged record is told once, when it is first met, with its key; the answers
 /// after that do not count it again. These were looked at one by one: the read,
 /// and the kind of record whose damage it shows.
-const TOLD_ONCE: [(&str, &str); 13] = [
+const TOLD_ONCE: [(&str, &str); 14] = [
     // Served with the receipts it came with; those merged in later are damaged.
     ("statement", "damaged RECEIPTS"),
     ("voices", "damaged RECEIPTS"),
@@ -213,6 +213,8 @@ const TOLD_ONCE: [(&str, &str); 13] = [
     ("tree_cache_bytes", "damaged TREE_CACHE"),
     ("seals", "damaged SEAL"),
     ("seal_recipients", "damaged BLOB_GRANT"),
+    // This read asks for each seal that is listed.
+    ("seal_recipients", "damaged SEAL"),
 ];
 
 /// Are these the same statements, whatever receipts they come with?
@@ -239,10 +241,13 @@ fn only_lacks(a: &Ans, b: &Ans) -> bool {
         let s = s
             .trim_start_matches("Ok(")
             .trim_matches(['[', ']', '(', ')']);
-        s.split("), (").map(str::to_owned).collect()
+        let between = if s.starts_with('"') { "\", \"" } else { "), (" };
+        let s = s.trim_matches('"');
+        s.split(between).map(str::to_owned).collect()
     };
     let all = entries(a);
-    b.starts_with("Ok(") && entries(b).iter().all(|e| e.is_empty() || all.contains(e))
+    let is_a_list = b.starts_with("Ok(") || b.starts_with('[');
+    is_a_list && entries(b).iter().all(|e| e.is_empty() || all.contains(e))
 }
 
 /// How an unequal answer was told.
@@ -269,6 +274,12 @@ pub enum How {
     TakenDownAgain,
     /// A list, or an answer that names such a row: SQLite's without it ([`Gone`]).
     WithoutThatRow,
+    /// A person or thing that no row of a family is about any more, for the row that
+    /// was is such a row.
+    WithoutItsSub,
+    /// The record of a withdrawal's cut is damaged and made again: whose it was, its
+    /// digest and its times are not known any more ([`cut_made_again`]).
+    CutMadeAgain,
     Silent,
 }
 
@@ -308,6 +319,8 @@ fn taken_down_again(pair: &mut Pair, row: &RowId) -> bool {
 struct Gone {
     rows: BTreeSet<RowId>,
     statements: BTreeSet<RowId>,
+    /// Whom these rows are about.
+    subs: BTreeSet<String>,
     /// The addresses and streams that no other row of this world names.
     addresses: BTreeSet<RowId>,
     streams: BTreeSet<String>,
@@ -325,6 +338,8 @@ impl Gone {
             if let Ans::Bytes(v) = a {
                 let ids = v.iter().filter_map(|b| statement_id_of(b).map(RowId));
                 gone.statements.extend(ids);
+                let subs = v.iter().filter_map(|b| Some(decode_statement(b).ok()?.sub));
+                gone.subs.extend(subs);
             }
         }
         if gone.rows.is_empty() {
@@ -347,6 +362,23 @@ impl Gone {
         }
         gone.addresses = addresses;
         gone
+    }
+
+    /// Does side B lack nobody but those whom such rows are about?
+    fn lacks_a_sub(&self, q: &Read, a: &Ans, b: &Ans) -> bool {
+        let (true, Ans::Text(a), Ans::Text(b)) = (q.name == "subs_of_family", a, b) else {
+            return false;
+        };
+        let list = |s: &str| -> Option<Vec<String>> {
+            serde_json::from_str(s.strip_prefix("Ok(")?.strip_suffix(')')?).ok()
+        };
+        let (Some(a), Some(b)) = (list(a), list(b)) else {
+            return false;
+        };
+        let rest = a
+            .iter()
+            .filter(|s| b.contains(s) || !self.subs.contains(*s));
+        rest.eq(&b)
     }
 
     /// Is the answer of side B that of SQLite without those rows, and otherwise
@@ -404,7 +436,7 @@ impl Gone {
                     _ => {
                         let without = |s| {
                             let v = words(s).into_iter();
-                            v.filter(|w| !w.is_empty() && !is_one(w))
+                            v.filter(|w| !w.is_empty() && w != "RowId" && !is_one(w))
                                 .collect::<Vec<_>>()
                         };
                         names_one && without(a) == without(b)
@@ -444,6 +476,42 @@ fn heads_without(rows: &BTreeSet<RowId>, s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Do the two lists of purges differ only in headers of a withdrawal's cut or a
+/// person's word that side B made again, and there only in what is not known any
+/// more?
+fn cut_made_again(q: &Read, a: &Ans, b: &Ans) -> bool {
+    let (true, Ans::Text(a), Ans::Text(b)) = (q.name.starts_with("purge_execution"), a, b) else {
+        return false;
+    };
+    let (a, b) = (a.replace('\\', ""), b.replace('\\', ""));
+    let parts = |s: &str| -> Vec<String> {
+        let parts = s.split("PurgeExecution { notice_id: ");
+        parts.map(str::to_owned).collect()
+    };
+    let known = |p: &str| -> String {
+        let mut p = p.to_owned();
+        for (from, to) in [
+            (", selection_digest: ", ", legal_basis: "),
+            (", executed_by: ", ", origin: "),
+            (", executed_at: ", " }; ordinals"),
+        ] {
+            if let Some(i) = p.find(from) {
+                let j = p[i..].find(to).map_or(p.len(), |j| i + j);
+                p.replace_range(i..j, "");
+            }
+        }
+        p
+    };
+    let made = |p: &str| {
+        ["withdrawal_descent", "own_copy_decision"]
+            .iter()
+            .any(|basis| p.contains(&format!("claimant_key_id: \"\", legal_basis: \"{basis}\"")))
+    };
+    let (a, b) = (parts(&a), parts(&b));
+    let same = |(a, b): (&String, &String)| a == b || (made(b) && known(a) == known(b));
+    a.len() == b.len() && a.iter().zip(&b).all(same)
+}
+
 fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
     if matches!(b, Ans::Text(s) if SAID.iter().any(|n| s.contains(n))) {
         return How::ByItsText;
@@ -461,7 +529,13 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
         let known = TOLD_ONCE.contains(&(q.name, k.as_str()));
         known && (!k.to_lowercase().contains("receipts") || same_but_receipts(a, b))
     };
-    let list = ["dag_chunks", "stream_chunks", "blob_associations"].contains(&q.name);
+    let list = [
+        "dag_chunks",
+        "stream_chunks",
+        "blob_associations",
+        "seal_recipients",
+    ];
+    let list = list.contains(&q.name);
     if heard.stands.iter().any(once) && (!list || only_lacks(a, b)) {
         return How::Once;
     }
@@ -842,6 +916,13 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
         let mut told = how(&q, &a, &b, &heard, &waits);
         if told > How::Once && matches!(q.r[..], [row] if gone.rows.contains(&row)) {
             told = How::TakenDownAgain;
+        }
+        let stands = |k: &str| heard.stands.iter().any(|s| s == k);
+        if told > How::Once && stands("damaged PURGE_NOTICES") && cut_made_again(&q, &a, &b) {
+            told = How::CutMadeAgain;
+        }
+        if told > How::Once && gone.lacks_a_sub(&q, &a, &b) {
+            told = How::WithoutItsSub;
         }
         if told > How::Once && gone.explains(&q, &a, &b) {
             told = How::WithoutThatRow;

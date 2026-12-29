@@ -188,6 +188,11 @@ What a side refused it is given again when there is room, in the order and at th
 equal. Side B must not refuse for want of room then. It prints how often both sides took a step, only one, or neither, and by name each
 read that a side could not answer for want of room. SQLite has such reads: reading a blob writes down when it was read.
 Once a side alone has done something, reads are counted as "not compared" until both have done all.
+Counted by name and allowed only while the disk is full: the new store's generation moves for a refused step, and its list of what
+changed names the refused row, so a reader looks again and finds nothing new; SQLite's gate for bytes says "not held", for it cannot
+look; SQLite cannot note a start of the machine for the clock of a halt.
+What a withdrawal still owes is carried out at a start: the new store did that on the full disk, and SQLite had no room for it.
+
 With SQLite on both sides the worlds are equal: that proves the way the test does it, and nothing about the new store.
 
 ## The planted differences

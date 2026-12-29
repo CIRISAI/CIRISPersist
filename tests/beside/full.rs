@@ -81,6 +81,46 @@ fn mount(args: &[&str], at: &Path) {
     );
 }
 
+fn nothing_to_do(a: &Ans) -> bool {
+    matches!(a, Ans::Text(s) if s == "Ok(false)"
+        || (s.contains("AlreadyHeld(") && !s.contains("Stored(")))
+}
+
+/// Does side B name the rows that side A names as changed, and beside them no more
+/// than `refused`?
+fn names_refused_too(a: &Ans, b: &Ans, refused: usize) -> bool {
+    let rows = |x: &Ans| -> Vec<String> {
+        let Ans::Text(s) = x else { return Vec::new() };
+        let all = s.split("RowId(").skip(1);
+        all.map(|r| r.chars().take_while(char::is_ascii_hexdigit).collect())
+            .collect()
+    };
+    let (a, b) = (rows(a), rows(b));
+    let more = b.iter().filter(|r| !a.contains(r)).count();
+    a.iter().all(|r| b.contains(r)) && more <= refused
+}
+
+fn not_held(a: &Ans) -> bool {
+    matches!(a, Ans::Text(s) if s.contains("BytesNotHeld"))
+}
+
+/// Does side B know each start of the machine that side A knows, and more?
+fn knows_each_start(a: &Ans, b: &Ans) -> bool {
+    let starts = |x: &Ans| -> Vec<String> {
+        let Ans::Text(s) = x else { return Vec::new() };
+        let all = s.split("boot").skip(1);
+        all.map(|r| r.chars().filter(char::is_ascii_hexdigit).take(32).collect())
+            .collect()
+    };
+    let (a, b) = (starts(a), starts(b));
+    !a.is_empty() && a.len() < b.len() && a.iter().all(|s| b.contains(s))
+}
+
+/// Does this answer say that the store has changed since the last ask?
+fn moved(a: &Ans) -> bool {
+    matches!(a, Ans::Text(s) if s.contains(r#"since the last ask", "(true"#))
+}
+
 /// Does this answer say that there was no room?
 fn no_room(a: &Ans) -> bool {
     const SAYS: [&str; 4] = [
@@ -154,14 +194,16 @@ impl Stretch {
         let owes = [0, 1].map(|i| !self.refused[i].is_empty());
         let differ = said[0] != said[1];
         let nothing_done = matches!(&said[0], Some(Ans::Text(s)) if !s.starts_with("Ok("));
-        self.apart |= took[0] != took[1] || (differ && took[0]);
+        // Side B can say that there is nothing to do where SQLite fails at the look.
+        let nothing_to_do = at == 2 && said[1].as_ref().is_some_and(nothing_to_do);
+        self.apart |= (took[0] != took[1] && !nothing_to_do) || (differ && took[0]);
         for i in [0, 1] {
             let rests = owes[i] && (differ || (owes[1 - i] && nothing_done));
             if !took[i] || rests {
                 self.refused[i].push(s.clone());
             }
         }
-        if std::env::var("BESIDE_TELL").is_ok() || at == 1 {
+        if std::env::var("BESIDE_TELL").is_ok() || at == 1 || at == 2 {
             let say = |a: &Option<Ans>| {
                 let s = a.as_ref().map_or("not given".into(), |a| format!("{a:?}"));
                 s.chars().take(230).collect::<String>()
@@ -196,11 +238,45 @@ impl Stretch {
                 (true, true) => format!("{}: no room on both", q.name),
                 (true, false) => format!("{}: no room on A alone", q.name),
                 (false, true) => format!("{}: NO ROOM ON B ALONE", q.name),
+                // SQLite counts what was written, the new store what was tried: a
+                // reader looks again and finds nothing new. Not the other way round.
+                (false, false)
+                    if q.name == "generation"
+                        && !self.refused[1].is_empty()
+                        && a != b
+                        && (moved(&b) || !moved(&a)) =>
+                {
+                    "generation: moved on B by a refused step".into()
+                }
+                (false, false)
+                    if q.name.starts_with("changed_since")
+                        && a != b
+                        && names_refused_too(&a, &b, self.refused[1].len()) =>
+                {
+                    format!("{}: names a refused row on B", q.name)
+                }
+                // Whether the bytes are held is a read that SQLite cannot make then, and
+                // its gate takes that for "not held".
+                (false, false) if when != "after it" && a != b && not_held(&a) && !not_held(&b) => {
+                    format!("{}: A says not held, for it cannot read", q.name)
+                }
+                // The clock of a halt notes each start of the machine. SQLite cannot
+                // write the note.
+                (false, false)
+                    if ["halt_latch", "active_halt"].contains(&q.name)
+                        && a != b
+                        && knows_each_start(&a, &b) =>
+                {
+                    "halt_latch: B notes a start that A could not".into()
+                }
                 (false, false) if compare(Some(q), &a, &b) == Verdict::Differ => {
                     return Some((q.clone(), a, b));
                 }
                 (false, false) => "equal".into(),
             };
+            if no_room(&b) {
+                println!("  side B cannot read {}: {b:?}", q.to_json());
+            }
             *self.reads.entry((when, what)).or_default() += 1;
         }
         None
@@ -219,6 +295,14 @@ impl Stretch {
     ) -> Option<(Read, Ans, Ans)> {
         let there = pair.kill_both(|_| ());
         println!("  a start on a full disk: A {}, B {}", there[0], there[1]);
+        // What is still owed to a withdrawal is carried out at a start. The new store
+        // has room for that where SQLite has none.
+        let purges = super::reads::read("purge_executions_since", &[], &[], &[100_000]);
+        let (a, b) = pair.one(&purges, stats);
+        if there == [true, true] && a != b && !no_room(&a) && !no_room(&b) {
+            println!("  at the start side B erased what SQLite had no room to erase");
+            self.apart = true;
+        }
         if there == [true, true] {
             let found = self.read(pair, all, stats, "after a start on a full disk");
             if found.is_some() {
@@ -238,8 +322,22 @@ impl Stretch {
             assert_eq!(there, [true, true], "both open when there is room");
         } else {
             pair.disks_are_full(false);
+            // What a start would do for SQLite now.
+            let now_ms = pair.now_ms();
+            let sweep = Step {
+                n: u64::MAX,
+                now_ms,
+                what: "a sweep, for there is room".into(),
+                op: Op::WithdrawalSweep,
+            };
+            pair.act_on(&sweep, [true, true]);
         }
-        for (i, steps) in std::mem::take(&mut self.refused).into_iter().enumerate() {
+        let marks = self.refused[0].iter().filter(|s| s.op == Op::Mark);
+        let marks: Vec<Step> = marks.cloned().collect();
+        for (i, mut steps) in std::mem::take(&mut self.refused).into_iter().enumerate() {
+            // What erases came last, and has its own place in the world.
+            steps.sort_by_key(|s| s.n);
+            steps.retain(|s| s.op != Op::Mark);
             println!(
                 "  side {} is given {} steps again",
                 ["A", "B"][i],
@@ -248,12 +346,24 @@ impl Stretch {
             for s in steps {
                 let mut said = pair.act_on(&s, [i == 0, i == 1]);
                 let said = said[i].take().expect("an answer");
-                assert!(
-                    !no_room(&said),
-                    "side {i}: no room after there is room: {} {said:?}",
-                    s.what
-                );
+                if std::env::var("BESIDE_TELL").is_ok_and(|t| t == "steps") {
+                    println!("  again on {i}, {} {}: {said:?}", s.n, s.what);
+                }
+                if no_room(&said) {
+                    let q = Read {
+                        name: "no room after there is room",
+                        r: Vec::new(),
+                        k: Vec::new(),
+                        n: Vec::new(),
+                    };
+                    let ok = Ans::Text(s.what.clone());
+                    return Some(if i == 0 { (q, said, ok) } else { (q, ok, said) });
+                }
             }
+        }
+        // A place in the changes means the same on both only now.
+        for mark in &marks {
+            pair.act_on(mark, [true, true]);
         }
         self.apart = false;
         println!("  took: both, only A, only B, neither: {:?}", self.took);
