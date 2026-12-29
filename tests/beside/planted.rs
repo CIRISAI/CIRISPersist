@@ -111,6 +111,9 @@ pub enum Kind {
     /// held and has none is for everybody. For the worlds that lose facts
     /// (`loss.rs`), so it is not in [`Plant::all`].
     GateByTombstones,
+    /// Another answer to this read after a loss, and no news of it: for `loss.rs`
+    /// too.
+    Untold(String),
     /// After a step that kept bytes the store loses them.
     Lose(String),
 }
@@ -154,6 +157,7 @@ impl Plant {
             }
             "answer" => Kind::Answer(known(&bytes::NAMES)?),
             "gate-by-tombstones" => Kind::GateByTombstones,
+            "untold" => Kind::Untold(of.to_owned()),
             "lose" => Kind::Lose(known(&BRING)?),
             _ => return Err(format!("no such plant: {s:?}")),
         };
@@ -177,6 +181,7 @@ impl Plant {
             Kind::OldToken => "old-token".to_owned(),
             Kind::Answer(q) => format!("answer:{q}"),
             Kind::GateByTombstones => "gate-by-tombstones".to_owned(),
+            Kind::Untold(q) => format!("untold:{q}"),
             Kind::Lose(k) => format!("lose:{k}"),
         };
         if self.rare {

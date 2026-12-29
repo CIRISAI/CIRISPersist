@@ -106,6 +106,7 @@ fn setup() -> Setup {
         all_every: number("BESIDE_ALL_EVERY", 2_500),
         leave: LeaveOut::parse(&leave).unwrap_or_else(|e| panic!("BESIDE_LEAVE_OUT: {e}")),
         keys: run::keys_of_this_device(number("BESIDE_SEED", 1)),
+        by_the_engine: false,
     }
 }
 
@@ -549,6 +550,9 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 steps: number("BESIDE_WORLD", 400),
                 b: address("BESIDE_B", "ceg://{}/store"),
                 keys: run::keys_of_this_device(seed),
+                // This door keeps the words that come with a row; without them
+                // the question whether words are given away says little.
+                by_the_engine: true,
                 ..setup()
             };
             let (_, end) = run::run_then(&s, |pair, seen| loss::lose_and_ask(pair, seen, seed));
@@ -582,7 +586,8 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                     let (a, b, both, asked) = o.words_before;
                     println!(
                         "  words given before the kill, of withdrawn rows: A {a}, B {b}; the control, \
-                         rows nobody withdrew, after it: {both} of {asked}"
+                         rows nobody withdrew, after it: {both} of {asked}; rows (control, withdrawn): {:?}",
+                        o.rows_with_words
                     );
                     for ((w, n), when) in o.waiting.iter().zip(&mut waited).zip(["before", "after"])
                     {
@@ -600,15 +605,18 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                         silent
                             .extend(given.map(|t| format!("seed {seed}: WAITS AND IS GIVEN {t}")));
                     }
-                    let (rows, reads, unequal, keep) = o.word;
+                    let w = o.word;
                     println!(
-                        "  the word {} for {rows} rows: {reads} reads, {} unequal",
-                        if keep { "keep" } else { "delete" },
-                        unequal.len()
+                        "  the word {} for {} rows: {} reads, {} say that a record is damaged, {} unequal",
+                        if w.keep { "keep" } else { "delete" },
+                        w.rows,
+                        w.asked,
+                        w.damaged,
+                        w.unequal.len()
                     );
-                    rows_answered += rows;
+                    rows_answered += w.rows;
                     silent.extend(
-                        unequal
+                        w.unequal
                             .iter()
                             .take(3)
                             .map(|t| format!("seed {seed}: AFTER THE WORD {t}")),

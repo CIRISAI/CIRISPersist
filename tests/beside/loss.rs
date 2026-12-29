@@ -183,6 +183,19 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
     }
 }
 
+/// A damaged record is told once, when it is first met, with its key; the answers
+/// after that do not count it again. These were looked at one by one: the read,
+/// and the kind of record whose damage it shows.
+const TOLD_ONCE: [(&str, &str); 5] = [
+    // Served with the receipts it came with; those merged in later are damaged.
+    ("statement", "damaged RECEIPTS"),
+    ("voices", "damaged RECEIPTS"),
+    ("about", "damaged RECEIPTS"),
+    // The record of a key cannot be read, so its row does not present.
+    ("load_row", "damaged KEYS"),
+    ("person_directory", "damaged KEYS"),
+];
+
 /// How an unequal answer was told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum How {
@@ -191,6 +204,8 @@ pub enum How {
     /// The news names the store's own function of this read, or for a reading
     /// above the store some function it asked.
     ByName,
+    /// By the name of the damaged record, when it was met: [`TOLD_ONCE`].
+    Once,
     /// The news names functions, and not the one of this read.
     ByAnother,
     /// The news tells of damage that was met now.
@@ -214,6 +229,10 @@ fn how(q: &Read, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> How {
     }
     if q.r.iter().any(|r| waits.contains(r)) {
         return How::Waits;
+    }
+    let once = |k: &String| TOLD_ONCE.contains(&(q.name, k.as_str()));
+    if heard.stands.iter().any(once) {
+        return How::Once;
     }
     if !heard.reads.is_empty() {
         return How::ByAnother;
@@ -368,18 +387,25 @@ fn ask_for_waiting(pair: &mut Pair, seen: &Seen, was: &Was) -> Waiting {
     w
 }
 
+/// What came of a person's word.
+pub struct Word {
+    pub keep: bool,
+    pub rows: usize,
+    pub asked: u64,
+    pub damaged: u64,
+    pub unequal: Vec<String>,
+}
+
 /// The person says their word for every row that waits, on both sides. Then the
-/// two answer the same about these rows: how many reads, and those that differ.
-fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> (usize, u64, Vec<String>) {
+/// two answer the same about these rows: how many reads, how many differ and say
+/// themselves that a record of this row is damaged, and the others that differ.
+fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> Word {
     let Ans::Ids(rows) = pair.ask_b_itself("words") else {
         panic!("side B does not say what waits")
     };
-    let (mut asked, mut out) = (0, Vec::new());
-    if rows.is_empty() {
-        return (0, 0, out);
-    }
+    let (mut asked, mut damaged, mut out) = (0, 0, Vec::new());
     let (a, b) = pair.say_the_word(&rows, keep);
-    if a != b {
+    if a != b && !rows.is_empty() {
         out.push(format!("the word itself: A {a:?} B {b:?}"));
     }
     for row in &rows {
@@ -392,6 +418,10 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> (usize, u64, Vec<
             asked += 1;
             if compare(Some(&q), &a, &b) == Verdict::Differ {
                 let told = how(&q, &b, &heard, &BTreeSet::new());
+                if told == How::ByItsText {
+                    damaged += 1;
+                    continue;
+                }
                 let (a, b) = Ans::show(&a, &b);
                 out.push(format!("{told:?} {}\n  A {a}\n  B {b}", q.to_json()));
             }
@@ -401,7 +431,13 @@ fn after_the_word(pair: &mut Pair, seen: &Seen, keep: bool) -> (usize, u64, Vec<
         let still = left.iter().filter(|r| rows.contains(r));
         out.extend(still.map(|r| format!("{} still waits", r.hex())));
     }
-    (rows.len(), asked, out)
+    Word {
+        keep,
+        rows: rows.len(),
+        asked,
+        damaged,
+        unequal: out,
+    }
 }
 
 /// Ask everything and sort the answers that are not SQLite's by how they were
@@ -490,6 +526,8 @@ fn with_words(a: &Ans) -> bool {
 pub struct Outcome {
     /// [`Was::words`], and of how many questions the last one is.
     pub words_before: (u64, u64, u64, u64),
+    /// How many rows the control had, and how many withdrawn rows state words.
+    pub rows_with_words: (u64, u64),
     /// Before side B is told its device's keys, and after it.
     pub waiting: [Waiting; 2],
     /// Everything asked: after the open, and after one more withdrawal sweep.
@@ -497,8 +535,7 @@ pub struct Outcome {
     /// Before side B's first sweep, where no cut has gone through since the loss,
     /// and after it.
     pub gate: [Gate; 2],
-    /// What [`after_the_word`] found, and whether the word was "keep".
-    pub word: (usize, u64, Vec<String>, bool),
+    pub word: Word,
 }
 
 /// Lose facts on side B and ask everything. An error if the store does not open.
@@ -506,9 +543,13 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     let mut rng = Rng::new(seed);
     let mut was = Was::default();
     let withdrawn = seen.withdrawn();
+    let mut withdrawn_with = 0;
     for row in &withdrawn {
         if let (Ans::Bytes(v), _, _) = pair.ask_with_news(&read("voices", &[*row], &[], &[])) {
             let family = v.first().and_then(|v| family_of_statement(v));
+            let states =
+                |v: &Vec<u8>| decode_statement(v).is_ok_and(|r| !digests(&r.payload).is_empty());
+            withdrawn_with += u64::from(v.iter().any(states));
             was.family
                 .extend(family.map(|(f, _)| (*row, f.to_string())));
         }
@@ -526,7 +567,7 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     pair.kill_and(|url| spoil(url, &mut rng))?;
     // The control: rows that nobody withdrew and that are held with their words,
     // asked for by keys that SQLite's gate lets have them.
-    let mut asked = 0;
+    let (mut asked, mut rows_with) = (0, 0);
     for row in seen.rows().filter(|r| !withdrawn.contains(r)) {
         if asked >= 200 {
             break;
@@ -538,6 +579,9 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
         if !matches!(&a, Ans::Bytes(v) if v.iter().any(words)) {
             continue;
         }
+        // Many rows come without their words, and their node never had them. So
+        // only rows count whose words SQLite hands to somebody.
+        let mut of_row = (0, 0, 0);
         for key in seen.keys() {
             let (a, _, _) = pair.ask_with_news(&read("may_receive", &[*row], &[key], &[]));
             if a != Ans::Text("Ok(Yes)".into()) {
@@ -545,8 +589,14 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
             }
             let q = read("statement_for_peer", &[*row], &[key], &[]);
             let (a, b, _) = pair.ask_with_news(&q);
-            asked += 1;
-            was.words.2 += u64::from(with_words(&a) && with_words(&b));
+            of_row.0 += 1;
+            of_row.1 += u64::from(with_words(&a));
+            of_row.2 += u64::from(with_words(&a) && with_words(&b));
+        }
+        if of_row.1 > 0 {
+            rows_with += 1;
+            asked += of_row.0;
+            was.words.2 += of_row.2;
         }
     }
     let (a, b, c) = was.words;
@@ -565,13 +615,14 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     // A device has a person in the worlds of `keys_of_this_device`; half of
     // those keep.
     let keep = seed % 8 == 2;
-    let (rows, reads, unequal) = after_the_word(pair, seen, keep);
+    let word = after_the_word(pair, seen, keep);
     Ok(Outcome {
         words_before: (a, b, c, asked),
+        rows_with_words: (rows_with, withdrawn_with),
         waiting,
         answered,
         gate,
-        word: (rows, reads, unequal, keep),
+        word,
     })
 }
 

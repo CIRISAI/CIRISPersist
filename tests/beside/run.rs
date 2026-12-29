@@ -6,7 +6,7 @@ use super::reads::{read, Ans, Read};
 use super::rng::Rng;
 use super::rules::LeaveOut;
 use super::seen::{Seen, Touch};
-use super::world::{begins_with_genesis, Op, Step, World, T0};
+use super::world::{begins_with_genesis, Door, Op, Step, World, T0};
 use ciris_persist::federation::edition2::names::RowId;
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,8 @@ pub struct Setup {
     pub leave: LeaveOut,
     /// The keys this device says it holds. In most worlds none.
     pub keys: BTreeSet<String>,
+    /// Every content row comes through the engine's door.
+    pub by_the_engine: bool,
 }
 
 /// In one world of four this device is one of a person's own, so what that
@@ -162,7 +164,11 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         if let Some(name) = left {
             *stats.left_out.entry(name).or_default() += 1;
         }
-        let Some(step) = step else { continue };
+        let Some(mut step) = step else { continue };
+        let content = step.what.contains("a content row");
+        if let (Op::Admit { door, .. }, true) = (&mut step.op, s.by_the_engine && content) {
+            *door = Door::Engine;
+        }
         let touch = step.op.statement().and_then(Touch::of);
         seen.note(&step, touch.as_ref());
         given.push(step.clone());
@@ -337,6 +343,8 @@ impl Case {
             all_every: 1,
             leave: leave.clone(),
             keys: self.keys.clone(),
+            // The steps of a case name their doors.
+            by_the_engine: false,
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);

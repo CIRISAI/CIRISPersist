@@ -278,6 +278,12 @@ impl Side {
         }
     }
 
+    /// For the plant `Untold`.
+    fn answers_untold(&self, q: &Read) -> bool {
+        let planted = self.plant.as_ref().map(|p| &p.kind);
+        matches!(planted, Some(Kind::Untold(of)) if *of == q.name)
+    }
+
     /// For the plant `GateByTombstones`: would such a gate give this row?
     async fn gives_by_tombstones(&self, q: &Read) -> bool {
         let planted = self.plant.as_ref().map(|p| &p.kind);
@@ -511,6 +517,10 @@ pub async fn serve(line: &mut TcpStream) {
                     let t = Instant::now();
                     let mut a = ask(side, &q, now_ms).await;
                     if side.plant.as_ref().is_some_and(|p| p.spoils(&q, &a)) {
+                        side.fired.fetch_add(1, Ordering::Relaxed);
+                        a = Ans::Text("another answer".into());
+                    }
+                    if news && side.answers_untold(&q) {
                         side.fired.fetch_add(1, Ordering::Relaxed);
                         a = Ans::Text("another answer".into());
                     }

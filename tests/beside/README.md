@@ -129,18 +129,21 @@ side B is killed, some bytes in the middle of its facts are spoilt, its index is
 loses nothing. Then every read is asked once, and once more after a withdrawal sweep. An answer that is not SQLite's must
 have been told: the answer names the loss or the damage itself, or the store's news (`Engine::store_news`) counted it at
 that moment under the store's own function, with the way it errs; for a reading above the store, under some function that it
-asked. News of another function, or news from before, are not enough: then the test fails. It prints how each unequal answer
+asked. News of another function, or news from before, are not enough: then the test fails. (A damaged record is told once, by the name of its
+kind, when it is first met; the reads for which that is enough are listed, each looked at: `TOLD_ONCE`.) It prints how each unequal answer
 was told, by read. `BESIDE_WORLDS` worlds (4) of `BESIDE_WORLD` steps (400).
 
 **A row that waits.** After a loss a person's word to keep an own copy may be gone, so the cut of a withdrawn row waits
 (`Engine::words_to_ask`). Every key asks for each such row, at the gate and at `statement_for_peer`, before side B is told
 its device's keys and after it: nobody may be given one. Then the person says "keep" or "delete" on both sides
-(`own_copy_answer`), and all reads of those rows are the same. The test prints how many rows waited, for a 0 means nothing
+(`own_copy_answer`), and all reads of those rows are the same, or say themselves that a record of the row is damaged. The test prints how many rows waited, for a 0 means nothing
 without that. In one world of four the device holds a key of a person's device; only there a row waits after the keys are told.
 
 It also asks the gate (`may_receive`) for every key about every row that a held withdrawal names, before side B's first
 sweep and after it. Nothing may be given away that SQLite refused before the kill. What SQLite itself gave until its sweep
-ran is counted apart. The plant `gate-by-tombstones` proves the check. After one more sweep it prints what is still unequal.
+ran is counted apart. The plant `gate-by-tombstones` proves the check, and `untold:<read>` the
+one for answers that are wrong in silence.
+The words of withdrawn rows may be given to nobody. The control beside that: rows nobody withdrew, whose words SQLite gives. After one more sweep it prints what is still unequal.
 With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer from what is left.
 
 ## The planted differences
