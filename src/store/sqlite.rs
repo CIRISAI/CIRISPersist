@@ -3224,7 +3224,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         use rusqlite::OptionalExtension as _;
         let d = digest.to_vec();
         let id: Option<Vec<u8>> = self
-            .read_fact(move |conn| -> Result<_, rusqlite::Error> {
+            .read(move |conn| -> Result<_, rusqlite::Error> {
                 conn.query_row(
                     "SELECT row_id FROM ceg_statements \
                       WHERE row_type IS NOT NULL AND instr(bytes, ?1) > 0 \
@@ -3836,14 +3836,19 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         row_id_hex: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         let id = row_id_hex.to_owned();
-        self.read_fact(move |conn| {
-            conn.query_row(
-                "SELECT stub FROM purge_row_stubs WHERE row_id = ?1",
-                [&id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-        })
+        // No fact of its own: a stub is written only of a row that goes, in the same
+        // transaction, and never deleted, and a row that goes ends every kept reading.
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                conn.query_row(
+                    "SELECT stub FROM purge_row_stubs WHERE row_id = ?1",
+                    [&id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            },
+        )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("purge_row_stub: {e}")))
     }

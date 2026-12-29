@@ -565,7 +565,7 @@ where
 {
     let (r, unsaid) = noting(dir.edition2_rows_of_key("k", None, 1)).await;
     r?;
-    let (r, fact) = noting(dir.purge_row_stub("00")).await;
+    let (r, fact) = noting(dir.purge_tombstoned("attestation", "00")).await;
     r?;
     let (r, author) = noting(dir.edition2_rows_authored_in_family("f", "a")).await;
     r?;
