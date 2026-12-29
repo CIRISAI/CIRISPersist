@@ -47,14 +47,10 @@ pub enum What {
         statement: Id,
         row: Id,
     },
-    /// `old`: the segment and the place of the value before it, if there was one.
     Put {
         space: Space,
-        old: Option<(u32, u32)>,
     },
-    Delete {
-        old: Option<(u32, u32)>,
-    },
+    Delete,
     Erase {
         row: Id,
     },
@@ -382,15 +378,8 @@ impl Segment {
         let mut f = Bytes(fields);
         Some(match kind {
             1 => What::Statement { number: f.u64()?, first_held: f.u64()?, statement: f.array()?, row: f.array()? },
-            2 | 3 => {
-                let (space, _, segment, offset) = (f.u16()?, f.u16()?, f.u32()?, f.u32()?);
-                let old = (segment > 0).then_some((segment, offset));
-                if kind == 2 {
-                    What::Put { space, old }
-                } else {
-                    What::Delete { old }
-                }
-            }
+            2 => What::Put { space: f.u16()? },
+            3 => What::Delete,
             4 => What::Erase { row: f.array()? },
             5 => What::EraseVoice { number: f.u64()?, row: f.array()? },
             6 => What::Tidied,
@@ -462,4 +451,37 @@ pub fn index_format(look: &Look) -> Result<Option<u8>> {
         }
     }
     Ok(newest.map(|n| n.1))
+}
+
+/// How far each log was confirmed, as the log notes it behind each commit: three words for each.
+pub const CONFIRMED: &str = "confirmed";
+const WORDS: usize = 3;
+
+/// What the file `confirmed` has of one log.
+#[derive(Default)]
+pub struct Confirmed {
+    /// The salt of the log it was written for, the segment, and the place in it.
+    pub words: Vec<(u64, u32, u32)>,
+    /// So many of the three have something in them that is no such word.
+    pub torn: usize,
+}
+
+pub fn confirmed(look: &Look, kind: Kind) -> Result<Confirmed> {
+    let mut found = Confirmed::default();
+    let Some(file) = Look::new(look.root()).open(CONFIRMED, false)? else { return Ok(found) };
+    for i in 0..WORDS {
+        let mut b = [0; 32];
+        let n = file.read_at(&mut b, ((kind as usize * WORDS + i) * COPY) as u64)?;
+        let mut r = Bytes(&b[8..]);
+        let mut word = || {
+            let (of, segment, offset, salt, sum) = (r.u32()?, r.u32()?, r.u32()?, r.u64()?, r.u32()?);
+            let sound = b[..8] == *b"cegsures" && of == kind as u32 && sum == crc(&[&b[..28]]);
+            (sound && segment > 0 && offset >= HEADER).then_some((salt, segment, offset))
+        };
+        match word() {
+            Some(word) => found.words.push(word),
+            None => found.torn += usize::from(b[..n].iter().any(|b| *b != 0)),
+        }
+    }
+    Ok(found)
 }
