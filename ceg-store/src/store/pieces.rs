@@ -108,9 +108,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 self.remove_file(w, hash)?;
             }
             let begun = w.log.begin_piece(hash, len, &|space, key| self.at(space, key));
+            // the log has this commit also if the file could not be made
             let (writer, commit) = self.done(w, begun)?;
             self.tell(w, &commit)?;
-            Ok(writer)
+            writer
         })?;
         Ok(PieceWriter { writer, claim: Some(claim) })
     }

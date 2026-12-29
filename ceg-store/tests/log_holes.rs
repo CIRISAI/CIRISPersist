@@ -90,7 +90,7 @@ fn an_unfinished_piece_in_a_hole_is_removed() {
         m.add(&c);
     };
     fact(&mut log, &mut m, 1);
-    let (w, c) = log.begin_piece(&[9; 32], 5000, &|s, k| m.fact(s, k)).unwrap();
+    let (w, c) = log.begin(&[9; 32], 5000, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     (2..6).for_each(|i| fact(&mut log, &mut m, i));
     drop((w, log));

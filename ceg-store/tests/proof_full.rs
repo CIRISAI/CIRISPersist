@@ -139,7 +139,6 @@ impl GoesOn {
 /// The disk gets full at an operation of the work, at each of them or some; and the power goes at every operation from the
 /// change that was refused until three more steps are done.
 #[test]
-#[ignore = "7fd41462: any error of a change stops the store, a full disk too, until it is opened again"]
 fn a_full_disk_refuses_and_the_store_goes_on() {
     let full = std::env::var("FULL").is_ok();
     let (mut all, mut never, mut disks) = (Counts::default(), 0, 0);
@@ -198,7 +197,6 @@ fn a_full_disk_refuses_and_the_store_goes_on() {
 /// The same at every operation, without a power cut: no store stops, every refusal says that the disk is full, everything is as it
 /// was before what was refused, and the rest of the work goes well with that store.
 #[test]
-#[ignore = "7fd41462: any error of a change stops the store, a full disk too, until it is opened again"]
 fn at_every_operation_a_full_disk_refuses_and_no_more() {
     let mut all = BTreeMap::<String, (u64, String)>::new();
     let (mut tried, mut refused) = (0, 0);

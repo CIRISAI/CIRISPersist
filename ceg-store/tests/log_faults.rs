@@ -3,7 +3,7 @@ mod log_common;
 use ceg_store::{
     files::Files,
     index::Commit,
-    log::{Change, Log, LOOSE},
+    log::{Change, Log, LOOSE, PIECES},
     sim::{Fault as SimFault, SimFiles},
     types::{Id, Put},
     Error,
@@ -37,8 +37,7 @@ fn the_log_stops_and_goes_on_after_an_open() {
                 if let Some((mut log, m)) = w.store.take() {
                     if log.is_stopped() {
                         stops += 1;
-                        // a piece in one call, whose name is in the log and does not go for there is still no room
-                        assert!(fault != Fault::Full || w.kind == 15, "{}", w.kind);
+                        assert!(fault != Fault::Full, "{}", w.kind);
                         let ops = w.files.ops();
                         let r = log.put(&[row(b"no")], &TestRule);
                         assert!(matches!(r, Err(Error::Stopped)));
@@ -84,7 +83,7 @@ fn the_log_stops_and_goes_on_after_an_open() {
         }
         println!("{fault:?}: {hits} faults, {stops} stopped the log, {freed} freed a piece first");
         assert!(hits > 1000);
-        assert!(stops > if fault == Fault::Full { 0 } else { 700 }, "{stops}");
+        assert!(fault == Fault::Full || stops > 700, "{stops}");
     }
 }
 
@@ -168,7 +167,7 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
         }
         println!("{fault:?}: went on {on:?}, stopped {stops:?}");
         assert!(on.len() == 10 && on.values().all(|n| *n > 5), "{on:?}");
-        assert!(stops.keys().eq(["put piece"].iter()) || fault != Fault::Full, "{stops:?}");
+        assert!(stops.is_empty() || fault != Fault::Full, "{stops:?}");
     }
 }
 
@@ -330,7 +329,7 @@ fn refused<F: Files>() -> [Refused<F>; 5] {
         ("a new fact", |log, m| big(log, m, b"new")),
         ("a fact in place of an old one", |log, m| big(log, m, b"old")),
         ("erase", |log, m| log.erase(&[9; 32], &m.voices(&[9; 32]), &TestRule)),
-        ("begin a piece", |log, m| log.begin_piece(&[5; 32], 9, &|s, k| m.fact(s, k)).map(|c| c.1)),
+        ("begin a piece", |log, m| log.begin(&[5; 32], 9, &|s, k| m.fact(s, k)).map(|c| c.1)),
     ]
 }
 
@@ -408,40 +407,110 @@ fn a_taking_back_that_fails_stops_the_log() {
     }
 }
 
-/// A piece of which all but the last word fits: its file goes, and with the room of that so does its name. The log goes on, and
-/// nothing is left. The same where the piece itself is what does not fit. **It stops in one case:** its name just fits, and the word that
-/// takes the name back does not. Then the log has a commit of which the index was not told.
+/// A piece that does not fit, wherever the room ends: its file goes and its name too, or the name alone is left. The log goes on,
+/// **and the index is told of all that the log has**, although the call says that there was no room.
 #[test]
 fn a_piece_that_does_not_fit_does_not_stop_the_log() {
-    let (mut went, mut last_word, mut stopped) = (0, 0, vec![]);
+    let (mut last_word, mut names) = (0, 0);
     for free in (0..4000).step_by(20) {
         let (files, mut log, mut m) = some(0, false);
         files.set_free(Some(free));
         let done = log.put_piece(&[5; 32], 2500, &mut &[3; 2500][..], &|s, k| m.fact(s, k));
-        if log.is_stopped() {
-            assert!(matches!(done, Err(Error::Full)));
-            stopped.push(free);
-            // and an open puts that right
-            drop(log);
-            files.set_free(None);
-            let store = open(&files, SETTINGS, m).unwrap().0;
-            assert!(content(&store).unwrap().pieces.is_empty() && !store.0.is_stopped());
-            continue;
-        }
-        let refused = matches!(done, Err(Error::Full));
-        assert!(refused || done.is_ok(), "{free}");
-        went += usize::from(refused);
+        assert!(!log.is_stopped(), "{free}");
+        let refused = match done {
+            Err(Error::Full) => true,
+            Ok((done, c)) => {
+                m.add(&c);
+                assert!(matches!(done, Ok(()) | Err(Error::Full)), "{free}");
+                done.is_err()
+            }
+            Err(e) => panic!("{free}: {e}"),
+        };
+        same(&made_again(&log).unwrap(), &m);
+        assert!(!refused || files.now().iter().all(|(n, f)| !n.starts_with("bytes") || f.is_empty()), "{free}");
         last_word += usize::from(refused && free > 2700);
         files.set_free(None);
+        if m.fact(LOOSE, &[5; 32]).unwrap().is_some() {
+            names += 1;
+            m.add(&log.remove_piece(&[5; 32], &|s, k| m.fact(s, k)).unwrap());
+        }
         if refused {
-            m.add(&log.put_piece(&[5; 32], 2500, &mut &[3; 2500][..], &|s, k| m.fact(s, k)).unwrap());
-        } else {
-            m.add(&done.unwrap());
+            m.add(&log.put_whole(&[5; 32], 2500, &mut &[3; 2500][..], &|s, k| m.fact(s, k)).unwrap());
         }
         same(&made_again(&log).unwrap(), &m);
         assert_eq!(content(&(log, m)).unwrap().pieces.len(), 1);
     }
-    println!("{went} refused, {last_word} of them for the last word");
-    println!("stopped with so many bytes free: {stopped:?}");
-    assert!(last_word > 2 && stopped.len() < 10 && stopped.iter().all(|free| (100..400).contains(free)), "{stopped:?}");
+    println!("{last_word} times it was the last word, {names} times the name was left");
+    assert!(last_word > 2 && names > 2);
+}
+
+/// A removal on a full disk: the piece is gone and the call says so, or it is refused and the piece is there whole. Never
+/// "no room" with the piece gone.
+#[test]
+fn a_removal_on_a_full_disk_is_done_or_it_is_not() {
+    let (mut done, mut refused) = (0, 0);
+    for len in [0, 1, 300, 1000, 2047, 2048, 5000] {
+        // so that the record needs a new segment for some of them
+        for (fill, free) in (0..34).flat_map(|n| (0..600).step_by(50).map(move |free| (n * 100, free))) {
+            let (files, mut log, mut m) = some(fill, false);
+            let bytes = vec![3; len];
+            m.add(&log.put_whole(&[5; 32], len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+            files.set_free(Some(free));
+            let what = format!("{len} bytes, {fill} before, {free} free");
+            match log.remove_piece(&[5; 32], &|s, k| m.fact(s, k)) {
+                Ok(c) => {
+                    m.add(&c);
+                    done += 1;
+                    assert!(m.fact(PIECES, &[5; 32]).unwrap().is_none(), "{what}");
+                }
+                Err(Error::Full) => {
+                    refused += 1;
+                    let at = m.fact(PIECES, &[5; 32]).unwrap().unwrap();
+                    assert_eq!(log.read_piece(at, &[5; 32], 0, len).unwrap(), bytes, "{what}");
+                    assert!(len < 2048, "{what}");
+                }
+                Err(e) => panic!("{what}: {e}"),
+            }
+            assert!(!log.is_stopped(), "{what}");
+            same(&made_again(&log).unwrap(), &m);
+        }
+    }
+    println!("{done} removed, {refused} refused");
+    assert!(done > 1000 && refused > 200);
+}
+
+/// "No room" from a sync is a sync that failed: the log stops, whatever was done, and the next open is right.
+#[test]
+fn no_room_at_a_sync_stops_the_log() {
+    let mut stops = 0;
+    for seed in 0..12 {
+        for n in 1..70 {
+            let mut w = Work::new(Mem::default(), SETTINGS, seed);
+            w.stay_open = true;
+            w.step().unwrap();
+            w.files.fail(Fault::FullAtSync, n);
+            let mut failed = None;
+            while w.marks.len() < 60 && failed.is_none() {
+                failed = w.step().err();
+            }
+            if failed.is_none() {
+                // it was the word of how far the log is confirmed
+                continue;
+            }
+            assert!(w.files.heal());
+            let last = w.marks.last().unwrap();
+            let (log, m) = w.store.take().unwrap();
+            // the bytes of a piece, or the new file of a tidying: they are thrown away
+            if log.is_stopped() {
+                stops += 1;
+            } else {
+                assert!([15, TIDY].contains(&w.kind) || w.kind >= 20, "{}", w.kind);
+            }
+            drop((log, m, w.writer.take(), w.tidying.take()));
+            let c = content(&open(&w.files, SETTINGS, last.model.clone()).unwrap().0).unwrap();
+            assert!(c == last.content || c == *w.wanted(), "seed {seed}, sync {n}");
+        }
+    }
+    println!("{stops} stopped the log");
+    assert!(stops > 300, "{stops}");
 }

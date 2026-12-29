@@ -158,7 +158,7 @@ fn measure_pieces() {
         let (mut log, mut m) =
             (Log::open(Arc::new(files.clone()), Settings::default(), Default::default()).unwrap().0, Model::default());
         let from = files.ops();
-        m.add(&log.put_piece(&[1; 32], len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+        m.add(&log.put_whole(&[1; 32], len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
         println!("a piece, put: {}", count(&files, from));
         let from = files.ops();
         m.add(&log.remove_piece(&[1; 32], &|s, k| m.fact(s, k)).unwrap());
@@ -171,7 +171,7 @@ fn measure_pieces() {
         let sim = SimFiles::new();
         let mut log = Log::open(Arc::new(sim.clone()), Settings::default(), Default::default()).unwrap().0;
         let from = sim.operations();
-        log.put_piece(&[1; 32], len as u64, &mut &bytes[..], &|_, _| Ok(None::<At>)).unwrap();
+        log.put_whole(&[1; 32], len as u64, &mut &bytes[..], &|_, _| Ok(None::<At>)).unwrap();
         println!(
             "a piece, put: {} operations with making the file, cutting it and syncing its folder",
             sim.operations() - from
@@ -193,7 +193,7 @@ fn measure_pieces() {
             println!("{what}: {:?} each, {} bytes to the disk each", t.elapsed() / n as u32, (given() - b) / n);
         };
         time("a piece, put", &mut |i| {
-            let c = log.put_piece(&id(i), len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap();
+            let c = log.put_whole(&id(i), len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap();
             m.add(&c);
         });
         time("a piece, read", &mut |i| {

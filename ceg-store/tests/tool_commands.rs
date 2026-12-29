@@ -1424,7 +1424,7 @@ fn files_of_bytes_without_a_record() {
 
     // a file that has to go is one the log knows: the next open removes it
     let folder = with_log(&folder, |log| {
-        let (mut writer, _) = log.begin_piece(&[7; 32], 100, &|_, _| Ok(None)).unwrap();
+        let mut writer = log.begin_piece(&[7; 32], 100, &|_, _| Ok(None)).unwrap().0.unwrap();
         writer.write(&[1; 50]).unwrap();
     });
     let list = folder.run("list", &["--pieces"]);

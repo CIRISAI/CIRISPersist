@@ -943,10 +943,10 @@ fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u
             let mut writer = {
                 let mut log = log.lock().unwrap();
                 if round % 3 == 0 {
-                    tell(log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current).unwrap());
+                    tell(log.put_whole(&hash, bytes.len() as u64, &mut &bytes[..], &current).unwrap());
                     None
                 } else {
-                    let (w, c) = log.begin_piece(&hash, bytes.len() as u64, &current).unwrap();
+                    let (w, c) = log.begin(&hash, bytes.len() as u64, &current).unwrap();
                     tell(c);
                     Some(w)
                 }
@@ -1063,7 +1063,7 @@ fn what_is_left_of_a_closed_log_has_no_file_open() {
         m.add(&log.put(&[put], &TestRule).unwrap());
     }
     m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
-    let (mut w, c) = log.begin_piece(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     w.write(&[1; 50]).unwrap();
     let reader = log.reader();
@@ -1083,7 +1083,7 @@ fn what_is_left_of_a_closed_log_has_no_file_open() {
     assert!(reader.statement(place, &[1; 32]).is_err(), "it is not of this log");
     m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
     // and in the same log: a piece is removed though its writer is there
-    let (mut w, c) = log.begin_piece(&[6; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&[6; 32], 100, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     w.write(&[1; 50]).unwrap();
     m.add(&log.remove_piece(&[6; 32], &|s, k| m.fact(s, k)).unwrap());

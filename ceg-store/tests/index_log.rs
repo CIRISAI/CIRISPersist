@@ -235,7 +235,7 @@ impl Work {
             }
             14 => {
                 let (hash, b) = (id(self.rng.next() << 4 | 5), vec![3; 1 + self.rng.to(3000) as usize]);
-                let c = self.log.as_mut().unwrap().put_piece(&hash, b.len() as u64, &mut &b[..], &current).unwrap();
+                let c = self.log.as_mut().unwrap().put_piece(&hash, b.len() as u64, &mut &b[..], &current).unwrap().1;
                 self.p.add(&c).unwrap();
                 self.pieces.push(hash);
             }
