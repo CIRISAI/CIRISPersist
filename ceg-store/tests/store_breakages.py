@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Break `src/store/` on purpose, one way at a time, and see whether a test of the store fails.
+
+    python3 tests/store_breakages.py <a folder that does not exist> [part of a name ..]
+
+As `proof_breakages.py`: it works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not
+committed is not in it. First each test runs on the sound code, and has to pass.
+Then, each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile, or no test ran). A breakage that no longer fits
+the code is told of before any is run. Remove the folder with `git worktree remove --force <folder>`.
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+if len(sys.argv) < 2 or os.path.exists(sys.argv[1]):
+    sys.exit(__doc__)
+TOP = os.path.abspath(sys.argv[1])
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+subprocess.run(["git", "worktree", "add", "-q", "--detach", TOP, "HEAD"], cwd=HERE, check=True)
+W = TOP + "/ceg-store"
+A, M, C, P, L, O, R = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read"))
+AGAIN, LOST, NAMES, TROUBLE = "store_again", "store_lost", "store_names", "store_trouble"
+# (name, [(file, text, what it becomes)], the test, which of its tests)
+ALL = [
+    # an index that is made again while the store runs
+    ("a panic is not caught", [(A, "    _ = catch_unwind(AssertUnwindSafe(f));", "    _ = catch_unwind(|| ());\n    AssertUnwindSafe(f)();")], AGAIN, ""),
+    ("a change is told that it failed, and is in the log", [(M, "                _ = self.make_again(w);\n                Ok(())", "                self.make_again(w)")], AGAIN, ""),
+    ("no bound to the makings", [(A, "if state.times >= TIMES {", "if state.times >= 50 {")], AGAIN, "twice"),
+    ("a flush does not count as working", [(M, "        self.index_works();\n", "")], AGAIN, ""),
+    ("what went with the index is not written down", [(A, "        write_down(&*self.files, &news)?;\n", "")], AGAIN, "what_only"),
+    ("the next flush is due too early", [(A, "(w.since, w.flushed) = (0, w.log.covers());", "w.flushed = w.log.covers();")], AGAIN, "a_making"),
+    ("nor known where it was flushed", [(A, "(w.since, w.flushed) = (0, w.log.covers());", "w.since = 0;")], AGAIN, "a_making"),
+    ("an open tries once", [(M, "                    make()\n                })?", "                    Err(e)\n                })?")], AGAIN, ""),
+    ("a making is told of when it is over", [(A, "                    made_again: None,", "                    made_again: Some(false),")], AGAIN, "it_is_told"),
+    ("an open does not say why the index was of no use", [(M, "index_broke, aside", "aside")], TROUBLE, "why_"),
+    ("a statement that was moved is damaged without an index", [(R, "                    Voice { text: Text::Damaged, .. } => Err(Error::IndexBroken),\n", "")], "proof_broken", "a_whole"),
+    # which log the index is of
+    ("any index is this log's", [(M, "let is_other = !is_ours", "let is_other = false && !is_ours")], TROUBLE, "an_index"),
+    ("another store's index says how far the log goes", [(M, "        if is_other {\n            (a, b) = nothing;\n        }\n", "")], TROUBLE, "an_index"),
+    ("where no salt is left the index is another store's", [(M, "let is_ours = salts == (None, None) || ", "let is_ours = ")], TROUBLE, "an_index"),
+    ("only the statements' salt counts", [(M, " || tied == salts.1;", ";")], TROUBLE, "an_index"),
+    ("an open does not tie the index", [(M, "                        index.tie(salt)?;\n                        let mut", "                        let mut")], TROUBLE, "an_index"),
+    ("nor does a making while the store runs", [(A, "            index.tie(w.log.salts().0)?;\n", "")], AGAIN, "a_damaged_block"),
+    # lost statements
+    ("a hole hides no statement", [(L, "matches!(d.kind, Harm::Hole | ", "matches!(d.kind, ")], LOST, "no_statement"),
+    ("nor does a lost end", [(L, "Harm::Hole | Harm::End | ", "Harm::Hole | ")], LOST, "no_statement"),
+    ("nor a lost segment", [(L, "Harm::End | Harm::Segment | ", "Harm::End | ")], LOST, "statement"),
+    ("nor a log begun anew", [(L, "Harm::Segment | Harm::BegunAnew);", "Harm::Segment);")], TROUBLE, "an_index"),
+    ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
+    ("what the first of two opens finds is forgotten", [(M, "        news.statements.extend(mended.iter()", "        news.statements.extend(mended.iter().take(0)")], TROUBLE, "a_lost_end"),
+    # the names of lost facts
+    ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
+    ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
+    ("no last word is named while the store runs", [(A, "            name_again(&w.log, index, &news.named, &mut walked)?;\n", "            _ = (&mut walked, name_again::<F, I>);\n")], AGAIN, "what_only"),
+    # the door for all losses
+    ("damaged values are left out", [(O, "(Harm::Record, Some", "(Harm::Hole, Some")], LOST, "no_fact"),
+    ("a value that is no more counts", [(O, "now.len > 0 && is_it(&now)", "now.len > 0 || is_it(&now)")], LOST, "no_fact"),
+    ("damaged statements are left out", [(O, "damage.iter().filter_map(|d| d.statement).collect()", "damage.iter().filter_map(|d| d.statement).take(0).collect()")], LOST, "no_statement"),
+    ("statements that are gone are left out", [(O, "if !held.erased && numbers", "if false && numbers")], LOST, "no_statement"),
+    ("what was put again counts", [(O, "Some(Voice { held, text: Text::Damaged })", "Some(Voice { held, .. })")], LOST, "put_again"),
+    # how many
+    ("the same loss counts each time", [(L, "if !all.contains(mark) && ", "if ")], LOST, "a_second"),
+    ("a second loss does not count", [(L, "    if had && all.len() == before {", "    if had {")], LOST, "a_second"),
+    ("the place does not count", [(L, "    kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff", "    _ = (segment, at);\n    kind << 60")], LOST, "a_second"),
+    ("names that go with the index do not count", [(M, "            news.lost.append(&mut lost::marks(files, lost::INDEXED)?);\n", "")], LOST, "names_that_go"),
+    ("what a tidying gives up has no place", [(C, "super::lost::INDEXED, &[mark])?;", "super::lost::INDEXED, &[mark & 0])?;")], LOST, "names_that_go"),
+]
+
+only = sys.argv[2:]
+chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
+unfit = [(n, f) for n, edits, *_ in chosen for f, a, _ in edits if open(f"{W}/{f}").read().count(a) != 1]
+if unfit or not chosen:
+    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+
+
+def run(test, which):
+    """Which tests failed; what did not compile or did not run."""
+    try:
+        o = subprocess.run(["cargo", "test", "--release", "--test", test, *which.split()], cwd=W, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return ["it goes on for ever"], ""
+    out = o.stdout + o.stderr
+    failed = re.findall(r"^test (.*) \.\.\. FAILED", out, re.M)
+    ran = failed or not o.returncode and re.search(r"test result: ok\. [1-9]", out)
+    return failed, "" if ran else str(re.findall(r"^error.*", out, re.M)[:2])
+
+
+# a test that fails without a breakage says nothing about one
+sound = {}
+for _, _, test, which in chosen:
+    if (test, which) not in sound:
+        sound[test, which] = run(test, which)
+wrong = {t: said for t, said in sound.items() if said != ([], "")}
+if wrong:
+    sys.exit(f"these fail on the sound code: {wrong}")
+print(f"{len(sound)} calls of the tests pass on the sound code", flush=True)
+bad = 0
+for name, edits, test, which in chosen:
+    subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
+    for f, a, b in edits:
+        s = open(f"{W}/{f}").read()
+        open(f"{W}/{f}", "w").write(s.replace(a, b))
+    started = time.time()
+    failed, broken = run(test, which)
+    said = "BROKEN " + broken if broken else "SEEN TO FAIL" if failed else "NOT FOUND"
+    bad += said != "SEEN TO FAIL"
+    print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
+sys.exit(1 if bad else 0)

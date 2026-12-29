@@ -1135,6 +1135,7 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
 #[test]
 fn a_hurt_takes_nothing_but_what_it_is_in() {
     let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
+    let (mut unknown, mut still_gone) = (0u64, 0u64);
     // The fault of an old erasure done again needs places that meet, which few workloads have: 16 is one. Whoever changes the
     // work below has to look for another (`Z4` in proof_breakages.py must be seen to fail).
     let many = env("SEEDS", 0);
@@ -1186,6 +1187,14 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
         let last = |prefix: &str| whole.0.keys().rfind(|n| n.starts_with(prefix)).unwrap().clone();
         for (name, content) in whole.0.iter().filter(|f| f.0.starts_with("log-0") || f.0.starts_with("own-0")) {
             let all = borders(content);
+            // each word in an own segment that a fact is deleted, and of which key
+            let deletions: Vec<(usize, usize, Vec<u8>)> = match name.starts_with("own-0") {
+                true => raw_records(name, content).into_iter().filter(|r| r.kind == 3).collect::<Vec<_>>(),
+                false => vec![],
+            }
+            .into_iter()
+            .map(|r| (r.from, r.to, r.fields[16..16 + usize::from(r.fields[2])].to_vec()))
+            .collect();
             // the last commit, of a statement or a fact and its end, may be taken for one that was never confirmed
             let ends = if [last("log-"), last("own-0")].contains(name) { all.len() - 3 } else { all.len() - 1 };
             for r in 0..ends {
@@ -1244,14 +1253,16 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                                     (Some(Text::Whole(_)), _) => say("another statement has another text, or is back"),
                                 }
                             }
-                            // the hurt took the word that a fact was deleted, and no index knows it: then it may have been a value
-                            let no_word = index == "gone"
-                                && name.starts_with("own-0")
-                                && all.windows(2).any(|r| content[r[0] + 1] == 3 && r[0] < hit.end && r[1] > hit.start);
+                            // the hurt took the word that this very fact was deleted, and no index knows it: it may have been a value
+                            let no_word = |key: &[u8]| {
+                                let is_it =
+                                    |r: &&(usize, usize, Vec<u8>)| r.2 == key && r.0 < hit.end && r.1 > hit.start;
+                                index == "gone" && deletions.iter().any(|r| is_it(&r))
+                            };
                             for key in &deleted {
                                 match s.fact(1, key) {
-                                    Ok(None) => {}
-                                    Err(Error::Damaged { .. }) if no_word => {}
+                                    Ok(None) => still_gone += u64::from(no_word(key)),
+                                    Err(Error::Damaged { .. }) if no_word(key) => unknown += 1,
                                     Ok(Some(_)) => say("a fact that was deleted is back"),
                                     Err(_) => say("a fact that was deleted is damaged"),
                                 }
@@ -1282,6 +1293,7 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
         }
     }
     println!("{hurts} hurts, by kind of record {kinds:?}");
+    println!("  the word that a fact is deleted was hit: {unknown} times it reads damaged then, {still_gone} times not there");
     wrong.iter().for_each(|(what, (n, first))| println!("{n} times: {what}; first: {first}"));
     // statement, fact, its deletion, erasure, the word of a tidying, end
     assert!([1, 2, 3, 4, 6, 7].iter().all(|k| kinds.contains_key(k)), "{kinds:?}");
