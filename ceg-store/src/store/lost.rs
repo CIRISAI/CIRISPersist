@@ -96,6 +96,9 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
 /// later, as when a hole grows.
 ///
+/// **On a full disk the number can miss a new loss, so whoever goes by the number also looks whether this open told of one**:
+/// [`super::Opening::damage`]. It is told there all the same, and [`super::Losses`] lists it.
+///
 /// Limits: on a full disk a loss may be written down without its place. If there was none before, it counts as one, and
 /// again once its place can be written; else it is counted only if it is found again when there is room, and not every loss is found twice. And 131,069 are the
 /// most that are written: **what is lost after that is not counted**, so the number stays as it is and says nothing any more.

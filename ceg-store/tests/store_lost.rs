@@ -561,6 +561,44 @@ fn on_a_full_disk() {
     }
 }
 
+/// A loss was written down before, and now there is a new one on a full disk: the number may miss it, but the open tells of it
+/// and it is in the list of all losses, now and when there is room again.
+#[test]
+fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
+    let (mut disk, _, last) = filled(settings(), true);
+    let files = SimFiles::from_disk(disk.clone(), false);
+    let (s, _) = open(&files).unwrap();
+    let at = disk.0[&last].len() as u64;
+    (0..2).for_each(|n| s.change(&[change(&[n; 2], Some(b"v"))]).unwrap());
+    let index = disk.0.remove("index").unwrap();
+    disk = files.disk();
+    disk.0.insert("index".into(), index);
+    disk = hurt(&disk, &last, &Hurt::Bit(at + 8, 0));
+    let mut before = b"records are lost; where:".to_vec();
+    before.extend(77u64.to_le_bytes());
+    disk.0.insert("facts-lost".into(), Arc::new(before));
+    let is_new = |d: &Damage| d.file == last && d.kind == Harm::Hole;
+    for (free, counted) in [(Some(0), 1), (Some(7), 1), (None, 2)] {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.set_free(free);
+        let (s, opening) = open(&files).unwrap();
+        let what = format!("{free:?} free: {opening:?}");
+        assert!(opening.facts_lost && opening.damage.iter().any(is_new) && !opening.index_made_again, "{what}");
+        assert_eq!(opening.counts.facts, counted, "{what}");
+        assert!(s.losses().unwrap().damage.iter().any(is_new), "{what}");
+        files.heal();
+        assert!(s.losses().unwrap().damage.iter().any(is_new), "{what}");
+        s.close().unwrap();
+        // with the index that was brought past it nobody finds it anew, but the list has it
+        let (s, opening) = open(&files).unwrap();
+        assert_eq!((opening.facts_lost, opening.counts.facts), (true, counted));
+        assert!(s.losses().unwrap().damage.iter().any(is_new));
+        s.close().unwrap();
+        ceg_store::files::Files::delete(&files, "index").unwrap();
+        assert!(open(&files).unwrap().1.counts.facts >= 2, "found again, with room");
+    }
+}
+
 /// A fact whose head is damaged is written anew, and the log writes over the old record. That is no loss: a tidying
 /// without leave goes past it, and nobody says that facts are lost, also when the index is made again.
 #[test]
