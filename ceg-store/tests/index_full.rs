@@ -190,6 +190,11 @@ fn a_write_without_room_costs_no_index() {
             tail.iter().for_each(|c| w.model.add(c).unwrap());
             w.index.flush().unwrap();
             w.says_what_the_model_says(&what);
+            // and it is safe: the power goes, and all that was not synced with it
+            let record = files.record();
+            let cut = SimFiles::from_disk(record.disk(record.len(), 0, &mut ceg_store::sim::Rng(shifted(seed))), false);
+            let left = RedbIndex::open(cut).unwrap();
+            same(&everything(&left, IDS).unwrap(), &everything(&w.model, IDS).unwrap(), format!("{what}, after a cut"));
             let operations = files.touched(before..files.operations());
             assert!(operations.iter().all(|(_, name)| name == "index"));
             w.index.open_again().unwrap();
