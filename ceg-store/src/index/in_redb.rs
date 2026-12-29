@@ -242,7 +242,13 @@ impl<F: Files> RedbIndex<F> {
     }
 
     fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
-        let distrust = files.durability() != files::Durability::Synced;
+        // Compare all the sums before redb is given anything: see `Blocks::open`. In a program that a panic ends this is done on
+        // every volume, for there nothing catches redb's panic on a mix of two times, and as the file stays as it is the
+        // program would end at every start. The price: 4 KB read at each open for every 4 MB of the index, and of 13,548 cuts in
+        // the middle of a flush 321 cost a sound index, which is made again from the log (13.1 s for 1,000,000 rows of
+        // 600 bytes). It does not help against a panic for another reason, nor against a mix that comes about while the
+        // store runs.
+        let distrust = files.durability() != files::Durability::Synced || cfg!(panic = "abort");
         let blocks = Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?;
         let mut builder = Builder::new();
         // redb's repair reads the whole file several times. Every commit here is one that needs none
