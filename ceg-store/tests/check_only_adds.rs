@@ -1,10 +1,13 @@
-//! No test runs with the feature `check` off: the crate is its own dev-dependency with it on. So that this hides nothing, the
-//! feature may only ever add: with it off there is nothing compiled that is not compiled with it on.
+//! No test runs with the features `check` and `mover` off: the crate is its own dev-dependency with them on. So that this hides nothing, the
+//! features may only ever add: with one off there is nothing compiled that is not compiled with it on.
 use std::{fs, path::Path};
 
-/// The two ways to say "only with the feature", without their spaces.
-const ADDS: [&str; 2] =
-    ["#[cfg(feature=\"check\")]", "#[cfg(all(feature=\"redb\",feature=\"check\",any(unix,windows)))]"];
+/// The ways to say "only with the feature", without their spaces.
+const ADDS: [&str; 3] = [
+    "#[cfg(feature=\"check\")]",
+    "#[cfg(all(feature=\"redb\",feature=\"check\",any(unix,windows)))]",
+    "#[cfg(feature=\"mover\")]",
+];
 /// The tool's one `main` that says how to build it, and what must stand there.
 const NO_TOOL: &str = "#[cfg(not(all(feature=\"redb\",feature=\"check\",any(unix,windows))))]fnmain(){eprintln!(";
 
@@ -19,7 +22,7 @@ fn wrong(path: &str, source: &str) -> Vec<String> {
             continue;
         }
         let within = |form: &str| {
-            form.match_indices("feature=\"check\"")
+            form.match_indices("feature=")
                 .any(|(i, _)| at.checked_sub(i).and_then(|from| text.get(from..)).is_some_and(|t| t.starts_with(form)))
         };
         if path.ends_with("bin/ceg-store/main.rs") && within(NO_TOOL) {
@@ -49,10 +52,17 @@ fn sources(at: &Path, found: &mut Vec<(String, String)>) {
 fn nothing_is_there_only_without_it() {
     let mut all = vec![];
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-    let uses = all.iter().filter(|(_, s)| s.contains("feature = \"check\"")).count();
-    assert!(uses > 3, "it looks in the wrong place: {uses} of {} files name the feature", all.len());
+    for (feature, least) in [("check", 4), ("mover", 1)] {
+        let named = format!("feature = \"{feature}\"");
+        let uses = all.iter().filter(|(_, s)| s.contains(&named)).count();
+        assert!(uses >= least, "it looks in the wrong place: {uses} of {} files name `{feature}`", all.len());
+    }
     let wrong: Vec<_> = all.iter().flat_map(|(path, source)| wrong(path, source)).collect();
-    assert!(wrong.is_empty(), "compiled only when `check` is off, or not known to be harmless:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "compiled only when a feature is off, or not known to be harmless:\n{}",
+        wrong.join("\n")
+    );
 }
 
 #[test]
@@ -72,6 +82,12 @@ fn it_sees_every_spelling() {
         "#[cfg(not(all(feature = \"redb\", feature = \"check\", any(unix, windows))))] fn main() { eprintln!(\"\") }",
     ];
     for bad in bad {
-        assert!(!wrong("src/a.rs", bad).is_empty(), "{bad}");
+        // each of them for every feature that only adds, and for a name that nobody knows
+        for name in ["check", "mover", "no-such"] {
+            let bad = bad.replace("check", name);
+            assert!(!wrong("src/a.rs", &bad).is_empty(), "{bad}");
+        }
     }
+    assert!(wrong("src/a.rs", "#[cfg(feature = \"mover\")] fn a() {}").is_empty());
+    assert!(!wrong("src/a.rs", "#[cfg(feature = \"no-such\")] fn a() {}").is_empty());
 }
