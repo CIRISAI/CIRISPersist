@@ -86,20 +86,6 @@ fn nothing_to_do(a: &Ans) -> bool {
         || (s.contains("AlreadyHeld(") && !s.contains("Stored(")))
 }
 
-/// Does side B name the rows that side A names as changed, and beside them no more
-/// than `refused`?
-fn names_refused_too(a: &Ans, b: &Ans, refused: usize) -> bool {
-    let rows = |x: &Ans| -> Vec<String> {
-        let Ans::Text(s) = x else { return Vec::new() };
-        let all = s.split("RowId(").skip(1);
-        all.map(|r| r.chars().take_while(char::is_ascii_hexdigit).collect())
-            .collect()
-    };
-    let (a, b) = (rows(a), rows(b));
-    let more = b.iter().filter(|r| !a.contains(r)).count();
-    a.iter().all(|r| b.contains(r)) && more <= refused
-}
-
 fn not_held(a: &Ans) -> bool {
     matches!(a, Ans::Text(s) if s.contains("BytesNotHeld"))
 }
@@ -114,11 +100,6 @@ fn knows_each_start(a: &Ans, b: &Ans) -> bool {
     };
     let (a, b) = (starts(a), starts(b));
     !a.is_empty() && a.len() < b.len() && a.iter().all(|s| b.contains(s))
-}
-
-/// Does this answer say that the store has changed since the last ask?
-fn moved(a: &Ans) -> bool {
-    matches!(a, Ans::Text(s) if s.contains(r#"since the last ask", "(true"#))
 }
 
 /// Does this answer say that there was no room?
@@ -238,23 +219,6 @@ impl Stretch {
                 (true, true) => format!("{}: no room on both", q.name),
                 (true, false) => format!("{}: no room on A alone", q.name),
                 (false, true) => format!("{}: NO ROOM ON B ALONE", q.name),
-                // SQLite counts what was written, the new store what was tried: a
-                // reader looks again and finds nothing new. Not the other way round.
-                (false, false)
-                    if q.name == "generation"
-                        && !self.refused[1].is_empty()
-                        && a != b
-                        && (moved(&b) || !moved(&a)) =>
-                {
-                    "generation: moved on B by a refused step".into()
-                }
-                (false, false)
-                    if q.name.starts_with("changed_since")
-                        && a != b
-                        && names_refused_too(&a, &b, self.refused[1].len()) =>
-                {
-                    format!("{}: names a refused row on B", q.name)
-                }
                 // Whether the bytes are held is a read that SQLite cannot make then, and
                 // its gate takes that for "not held".
                 (false, false) if when != "after it" && a != b && not_held(&a) && !not_held(&b) => {
