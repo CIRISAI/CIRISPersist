@@ -8171,15 +8171,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             return Ok(0);
         }
         let row = row_id.as_slice();
-        let n = tx
-            .execute(
-                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
-                &[&row],
-            )
-            .await
-            .map_err(err)?;
-        // As SQLite's: a stub only of a row that goes.
-        if let Some(stub) = stub.filter(|_| n > 0) {
+        if let Some(stub) = stub {
             let row_hex = hex::encode(row_id);
             tx.execute(
                 "INSERT INTO cirislens.purge_row_stubs (row_id, notice_id, stub) \
@@ -8189,6 +8181,13 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(err)?;
         }
+        let n = tx
+            .execute(
+                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
+                &[&row],
+            )
+            .await
+            .map_err(err)?;
         tx.execute(
             "DELETE FROM cirislens.ceg_row_names WHERE row_id = $1",
             &[&row],
