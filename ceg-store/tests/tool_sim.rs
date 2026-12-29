@@ -343,8 +343,11 @@ enum Words {
 }
 const WORDS: [Words; 6] = [Words::Whole, Words::OneTorn, Words::AllTorn, Words::Gone, Words::Old, Words::Foreign];
 
+/// The space, the key and the value. `None`: it is damaged.
+type Fact = (u16, Vec<u8>, Option<Vec<u8>>);
+
 /// All that a store serves: its statements and its facts, and "damaged" where it says that.
-fn content(store: &Sim) -> (Vec<Line>, Vec<(u16, Vec<u8>, Option<Vec<u8>>)>) {
+fn content(store: &Sim) -> (Vec<Line>, Vec<Fact>) {
     let mut facts = vec![];
     for space in 0..12 {
         for key in store.facts(space, &[], usize::MAX).unwrap() {
