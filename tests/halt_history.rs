@@ -118,6 +118,35 @@ async fn take(engine: &Engine, _: &Path, halt: &RowId, gone: Gone) {
     tests.delete_fact(space, key).await.unwrap();
 }
 
+/// What the news of the new store says of halts that were put in force at a read: whether this node had judged each before. `None`: today's
+/// store has no news.
+fn told(e: &Engine, halt: &RowId) -> Option<Vec<bool>> {
+    #[cfg(feature = "ceg-under-test")]
+    {
+        use ciris_persist::store::ceg::Signal;
+        let news = e.store_news().expect("this backend has news");
+        let halts = &news.halts_in_force_anew;
+        let (row, now) = (halt.0, chrono::Utc::now());
+        let right = |h: &&ciris_persist::store::ceg::HaltInForceAnew| {
+            h.row == row && h.accord == FAMILY_KEY_ID && (now - h.since).num_seconds() < 60
+        };
+        assert_eq!(halts.iter().filter(right).count(), halts.len(), "{halts:?}");
+        assert!(halts.is_empty() || !news.is_well());
+        let mut signals = e.store_signals().expect("and signals");
+        let all = std::iter::from_fn(|| signals.try_recv().ok());
+        let sent = all
+            .filter(|s| *s == Signal::HaltInForceAnew { row })
+            .count();
+        assert_eq!(sent, halts.len());
+        Some(halts.iter().map(|h| h.judged_before).collect())
+    }
+    #[cfg(not(feature = "ceg-under-test"))]
+    {
+        let _ = (e, halt);
+        None
+    }
+}
+
 /// How the halt came to be held.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Came {
@@ -138,6 +167,8 @@ struct Said {
     latched: bool,
     /// Asked afterwards, and after a start.
     halted: [bool; 2],
+    /// What the host is told after the read ([`told`]).
+    told: Option<Vec<bool>>,
 }
 
 const WAITED: Duration = Duration::from_millis(2500);
@@ -164,6 +195,11 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
     } else {
         put_accord_row(d.as_ref(), &statement).await.expect("kept");
         whole = left(&engine, &row).await;
+        let now = told(&engine, &row).unwrap_or_default();
+        assert!(
+            now.is_empty(),
+            "a halt that comes in is no news of this kind"
+        );
     }
     if came == Came::ThenItsSignerLostTheSeat {
         let later = recover_v2(bundle_v2(), HOLDER_SEEDS[0]);
@@ -192,10 +228,24 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
     let listed = events.iter().find(|e| e.row == row);
     let listed = listed.map(|e| e.in_force_here);
     let latched = latched().await;
+    let news = told(&engine, &row);
     let now = left(&engine, &row).await;
+    #[cfg(feature = "ceg-under-test")]
+    if gone.contains(&Gone::Statement) {
+        // the news names the statement, and that it stopped something
+        let ciris_persist::BackendDispatch::Ceg(ceg) = engine.backend() else {
+            panic!("not the CEG store");
+        };
+        let damaged = ceg.damaged_statements().await.unwrap();
+        assert_eq!((damaged.len(), damaged[0].row), (1, row.0));
+        assert_eq!(damaged[0].stopped, Some("a halt"));
+        assert!(!engine.store_news().unwrap().is_well());
+    }
     drop((d, engine));
     let engine = open(&path).await;
     let later = left(&engine, &row).await;
+    let again = told(&engine, &row).unwrap_or_default();
+    assert!(again.is_empty(), "it is told once");
     if let (Some(now), Some(later)) = (now, later) {
         assert!(later <= now, "a start does not wind it up");
     }
@@ -210,6 +260,7 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
         listed,
         latched,
         halted,
+        told: news,
     };
     (said, waited)
 }
@@ -218,23 +269,24 @@ async fn history(came: Came, gone: &[Gone]) -> (Said, Option<bool>) {
 async fn the_history_puts_a_held_halt_in_force() {
     use Came::*;
     use Gone::*;
-    let stands = || Said {
+    let stands = |told: &[bool]| Said {
         listed: Some(true),
         latched: true,
         halted: [true, true],
+        told: cfg!(feature = "ceg-under-test").then(|| told.to_vec()),
     };
     // nothing is lost: the time has run on
-    assert_eq!(history(ByTheDoor, &[]).await, (stands(), Some(true)));
+    assert_eq!(history(ByTheDoor, &[]).await, (stands(&[]), Some(true)));
     // the read writes the latch, and the time counts from the read
-    for gone in [&[Latch][..], &[Latch, Judged]] {
+    for (gone, judged) in [(&[Latch][..], true), (&[Latch, Judged], false)] {
         let said = history(ByTheDoor, gone).await;
-        assert_eq!(said, (stands(), Some(false)), "{gone:?}");
+        assert_eq!(said, (stands(&[judged]), Some(false)), "{gone:?}");
     }
     // nobody judged it: the read does
-    assert_eq!(history(HeldOnly, &[]).await, (stands(), None));
+    assert_eq!(history(HeldOnly, &[]).await, (stands(&[false]), None));
     // the signer has no seat any more: the record that it was judged is enough
     let said = history(ThenItsSignerLostTheSeat, &[Latch]).await;
-    assert_eq!(said, (stands(), Some(false)));
+    assert_eq!(said, (stands(&[true]), Some(false)));
 }
 
 /// The two in which a halted node goes on. The history does not bring the halt back.
@@ -244,6 +296,7 @@ async fn the_history_does_not_bring_these_back() {
         listed,
         latched: false,
         halted: [false, false],
+        told: cfg!(feature = "ceg-under-test").then(Vec::new),
     };
     let gone = [Gone::Latch, Gone::Judged];
     let (said, _) = history(Came::ThenItsSignerLostTheSeat, &gone).await;

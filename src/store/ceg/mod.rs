@@ -92,7 +92,8 @@ pub use erase::{
 };
 use files::{HostFiles, TemporaryFolder};
 pub use lost::{
-    Again, Answers, DamagedKind, Errs, Mended, NewKey, Place, Remedy, Signal, Unfinished, Waiting,
+    Again, Answers, DamagedKind, Errs, HaltInForceAnew, Mended, NewKey, Place, Remedy, Signal,
+    Unfinished, Waiting,
 };
 use rule::CegRule;
 
@@ -122,6 +123,9 @@ pub struct News {
     /// [`Engine::put_genesis_bundle`](crate::Engine::put_genesis_bundle), from the bundle's own statements; or a peer of the
     /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
     pub opened_without_root: Option<WithoutRoot>,
+    /// The halts that were held at the open without a latch and are in force since. **Their time counts from then**, and what had
+    /// run before is not counted.
+    pub halts_in_force_anew: Vec<HaltInForceAnew>,
     /// This store has lost facts of its own, for good, and nobody knows which. So it does not know any more what it does
     /// not hold.
     pub records_lost: bool,
@@ -142,10 +146,6 @@ pub struct News {
     /// Works over the whole store that did not go through the last time: `withdrawal_sweep`, or a step of the open. What they
     /// were to cut or to end is still there.
     pub unfinished: Vec<Unfinished>,
-    /// The accords of which a halt was noted since the open while this node had no record of one, with the time. The halt is new,
-    /// or it was put in force again from its signed statement: **then its fuse counts from this time**, and how much of it had run is
-    /// lost.
-    pub halts_from_now: Vec<(String, chrono::DateTime<chrono::Utc>)>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
@@ -163,6 +163,7 @@ impl News {
     #[must_use]
     pub fn is_well(&self) -> bool {
         self.opened_without_root.is_none()
+            && self.halts_in_force_anew.is_empty()
             && !self.records_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
@@ -200,6 +201,8 @@ struct OpenStore {
     store: CegStore,
     /// What is kept in memory for the held statements.
     held: held::HeldState,
+    /// The number of the newest statement at the open. What came later has a higher one.
+    newest_at_open: u64,
     /// The words of a person about their own copies that may be lost.
     words: erase::Words,
     /// The bytes whose delete waits.
@@ -244,9 +247,11 @@ impl OpenStore {
         blobs::at_open(&store, store.absence())?;
         erase::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
+        let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {
             store,
             held,
+            newest_at_open,
             words: erase::Words::default(),
             waits: blobs::Waits::default(),
             pieces,

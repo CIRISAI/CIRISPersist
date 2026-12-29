@@ -232,6 +232,11 @@ pub enum Signal {
     },
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
     OpenedWithoutRoot,
+    /// **A halt that was held at the open was put in force now, and its time counts from now** ([`HaltInForceAnew`]).
+    HaltInForceAnew {
+        /// The halt's row.
+        row: [u8; 32],
+    },
     /// A deletion for good waits, because it rests on an answer that may be wrong ([`Waiting`]). The first of this read.
     DeletionWaits {
         /// The read it rests on.
@@ -260,6 +265,22 @@ pub enum Signal {
         /// The kind of fact (a name in `spaces.rs`), or `statement`.
         kind: &'static str,
     },
+}
+
+/// **A halt that this store held already when it was opened, and that the accord's latch had no record of.** A question about the
+/// accord, also one that only reads, found it and put it in force. The halt runs from then on for its whole time, so longer than it
+/// would have if the latch had been there: what had run before is not counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaltInForceAnew {
+    /// The accord it halts.
+    pub accord: String,
+    /// The halt's row.
+    pub row: [u8; 32],
+    /// This node has a record that it judged the halt before: then the latch was lost. Else a cut came before the latch was
+    /// written, or that record was lost too, or a bundle that seats the signer came only now.
+    pub judged_before: bool,
+    /// When it was put in force. Its time counts from here.
+    pub since: DateTime<Utc>,
 }
 
 /// The answers of a read that may have been wrong.
@@ -400,7 +421,7 @@ struct Met {
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     without_root: Option<super::WithoutRoot>,
-    halts_from_now: BTreeMap<String, DateTime<Utc>>,
+    halts: Vec<HaltInForceAnew>,
     sent: Vec<Signal>,
     hosts: Vec<UnboundedSender<Signal>>,
 }
@@ -523,17 +544,6 @@ impl Absence {
         met.send(Signal::NewKey { what });
     }
 
-    /// This device noted a halt of `accord` for which it had no record, or a `damaged` one. Where facts were lost it may have had
-    /// one.
-    pub(super) fn halt_from_now(&self, accord: &str, damaged: bool) {
-        if !self.0.lost && !damaged {
-            return;
-        }
-        let since = crate::host::clock::now();
-        let mut met = self.met();
-        met.halts_from_now.insert(accord.to_owned(), since);
-    }
-
     /// The first of these keys was brought back.
     pub(super) fn old_key_is_back(&self, what: &'static str) {
         let mut met = self.met();
@@ -582,6 +592,18 @@ impl Absence {
         let mut met = self.met();
         met.waiting.entry(read).or_insert((0, now)).0 += 1;
         met.send(Signal::DeletionWaits { read });
+    }
+
+    /// A held halt was put in force, and that is written down.
+    pub(super) fn halt_in_force_anew(&self, halt: HaltInForceAnew) {
+        tracing::error!(
+            ?halt,
+            "ceg: a held halt was put in force, and its time counts from now"
+        );
+        let mut met = self.met();
+        let row = halt.row;
+        met.halts.push(halt);
+        met.send(Signal::HaltInForceAnew { row });
     }
 
     /// The engine's start put no genesis.
@@ -679,6 +701,7 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
+            halts_in_force_anew: met.halts.clone(),
             records_lost: self.0.lost,
             records_lost_since: self.0.since,
             new_keys: met.new_keys.clone(),
@@ -713,7 +736,6 @@ impl Absence {
                     first: first.clone(),
                 })
                 .collect(),
-            halts_from_now: met.halts_from_now.clone().into_iter().collect(),
             waiting: met
                 .waiting
                 .iter()
