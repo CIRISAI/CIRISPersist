@@ -46,7 +46,7 @@ shell["PLANTS"] = [
     ("the note of a lost root is not written", START, [("mod.rs", "        if !write_down {\n", "        if !write_down || IF {\n")]),
     ("the note of a lost root is not read", START, [("mod.rs", "            match store.fact(spaces::DEVICE, ROOT_LOST) {\n                Ok(None) => absence", "            match store.fact(spaces::DEVICE, ROOT_LOST).map(|n| n.filter(|_| !IF)) {\n                Ok(None) => absence")]),
     ("a root in force leaves the note", START, [("mod.rs", "        self.root_lost(None).await", "        if IF { return Ok(()); }\n        self.root_lost(None).await")]),
-    ("a look that failed is written down", START, [("mod.rs", "        if !write_down {\n", "        if !write_down && !IF {\n")]),
+    ("a look that failed is written down", START, [(ENGINE, "                (lost, false)\n", "                (lost, IF)\n")]),
     ("only what the open read counts as damage", START, [("mod.rs", "            damaged_without_name |= lost.statements_lost\n", "            damaged_without_name |= !IF && lost.statements_lost\n"), ("mod.rs", "                || lost.no_index\n                || s.damaged", "                || !IF && lost.no_index\n                || !IF && s.damaged")]),
     ("the other constructor does not look", START, [(ENGINE, "if let Some((lost, known)) = engine.lost_root(ceg).await {", "if let Some((lost, known)) = engine.lost_root(ceg).await.filter(|_| !IF) {")]),
     ("the built-in root is put after a lost log", START, [(ENGINE, "        !named.is_empty() && named.iter()", "        IF && lost.log_lost || !named.is_empty() && named.iter()")]),

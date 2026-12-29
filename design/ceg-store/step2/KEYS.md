@@ -564,3 +564,5 @@ nothing is written down; what is written down is not read; a root in force does 
 **How a store comes to have another root only** (read). `Engine::with_signer` and its like put the built-in genesis at the first start of a store, before a host can put another. So another root alone
 comes from `with_signer_pre_genesis`, which never puts one, or from a build that has another one built in. The danger is at a later start by one of the first kind. A start by
 `with_signer_pre_genesis` puts nothing, whatever was lost.
+
+**The planted mistakes, to run again:** `design/ceg-store/step2/plants_keys.py FEATURES`, 39 of them, for the record of the halts, the start and the keys. The other mistakes named on this page were planted once, by hand.
