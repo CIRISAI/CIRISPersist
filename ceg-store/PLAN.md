@@ -3011,6 +3011,64 @@ and two scorings read a summary of every held row; and what a member who left st
 is found by all that member wrote in each content family, in every room. This is what step 3,
 "rooms kept ready", takes away.
 
+### What Kernel 0.16.2 asks of a store: the page is written (2026-12-29, 03:10 UTC)
+
+`design/ceg-store/step3/KERNEL-0.16.2.md` on `ceg-store/s3-kernel` at 8dbe328 (part "kernel"; no code
+changed). Run: the calls from Persist into the Kernel and the members of a row each Kernel function
+can reach, from the compilers' own data; every quoted sentence looked up by a script. Read: all the
+rest. What step 3 builds on:
+1. No Kernel function has a page, a "since" or a limit. The only bounds are a causal past, and a
+   room, a person or a key.
+2. The Kernel waits only for a row that a given row, or the question, names. A row nobody names (a
+   removal beside, an objection, a revocation) gives a wrong answer with no sign. **So what is kept
+   ready must be whole, or say that it is not.**
+3. The new backend's list `roster` already gives a room's founding row and membership rows under
+   one key; `src/ask` does not use it, and reads every roster row of every room. Markers about one
+   issuer, a node's routes and consent to send are of the same kind and need nothing kept ready.
+4. The store's room key exists and is empty today. With the room in front it would give every ask
+   about a room in one read. Three things no room prefix gives: the persons behind keys; the rows
+   about one item alone; and rows that do not say their room (followers of another row, Welcomes,
+   leaf vouches), for which a fact of the device has to be kept.
+5. **For whoever brings Persist to Kernel 0.16:** 22 trait methods are new at 0.16.2 with an answer
+   built in, and Persist answers none, so it compiles without them. Most of them close (every
+   community reads as locked, none can elect). Six give a wrong answer without a word; the page
+   names them. The Kernel has a check of its own for the first three, proposed as the first test.
+   Two families are new and Persist's list of seat families has neither. The Kernel's own table of
+   rows to present is well behind 0.16.2; the page says for each line where it is from.
+Not found out: how many rows real rooms hold; whether every withdrawal says its room in its own
+bytes (being read now).
+
+### The halt after a loss, corrected by runs (part "rows", 2026-12-29, 03:00 UTC)
+
+"A node that lost its latch stays halted" holds when only the latch is lost. Run in
+`tests/halt_lost.rs`: **where the halt's signer has no seat any more and the latch and the fold
+record are both lost, the node goes on; and where the halt's statement is damaged and the latch is
+lost too, the node goes on.** Decided: the news names "this node holds N signed halts of this accord
+that are not applied", with their row ids, since the statements are held and the agent can judge at
+once; the news names the family of a damaged statement, which the index still knows when the text
+is gone, first for the families whose loss lets something through; and the line of `fold_state` in
+the table is "lets through". The old host verb that sets a halt without a statement is called only
+by the Python door; a halt set that way leaves nothing a lost latch can be made from.
+**A second way to a deletion on doubt, with no lost fact at all:** a damaged statement's row reads
+as gone, so the words or the file it still names could be deleted when another row that names the
+same bytes is withdrawn. The lead's rule covers it: such a deletion waits and is told; the index
+knows the row, so the backend asks before it deletes.
+
+### The names of lost facts are taken along (part D, in the lead's check; 2026-12-29, 03:00 UTC)
+
+An index that is made again takes the names of the lost facts along. Each lost fact stays in every
+list and reads "damaged", at every later open; it can be written anew and deleted. So after damage
+an answer is exact key by key, and the open's word "facts lost" is left for what no index can name:
+the index gone or unreadable; records behind the place up to which it was flushed; the last segment
+gone or shorter, and facts begun anew; the note of the end lost. A new rule version no longer turns
+it on. The power cut at every operation of four such opens: about 12,000 opens; wherever a name was
+missing the open said so. Ten breaks on purpose, nine seen to fail after the tests were made
+stronger three times; the tenth showed a flush too many, taken out. **The price: about 9,100 bytes;
+91,264 are left of 1,048,576**, with part B's contract, part C's heads, the index made again in
+place, the note for lost statements and the door for all losses still to come. Each part gives its
+estimate before it builds. With part D's work in, `Store::check` changed 0 of part G's 1,533 hurt
+disks; it was 38.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
