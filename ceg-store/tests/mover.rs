@@ -30,6 +30,10 @@ impl Rule for NoRule {
 
 /// Statements, a fact, and two pieces, all with the text in them. A segment is small, so there are several.
 fn fill<F: Files>(files: F, index: F) {
+    worked(files, index).close().unwrap();
+}
+
+fn worked<F: Files>(files: F, index: F) -> Store<F, RedbIndex<F>, NoRule> {
     let mut settings = Settings::default();
     settings.log.statements = 64 << 10;
     settings.log.begin_lost_anew = true;
@@ -43,7 +47,7 @@ fn fill<F: Files>(files: F, index: F) {
         let bytes = TEXT.repeat(times);
         store.put_piece(&[n; 32], bytes.len() as u64, &mut &bytes[..]).unwrap();
     }
-    store.close().unwrap();
+    store
 }
 
 fn filled() -> Disk {
@@ -375,6 +379,7 @@ fn the_names_of_a_store() {
         "log-4294967295",
         "confirmed",
         "tidying",
+        "statements-lost",
         "facts-moving",
         "log-first",
         COPY,
@@ -384,6 +389,49 @@ fn the_names_of_a_store() {
     for name in ["log-0000001", "log-0123456789", "log-+0000001", "log-", "index-", "lock", "bytes", "facts", "logs"] {
         assert!(!is_the_stores(name), "{name}");
     }
+}
+
+/// All kinds of work that make files: erasing, tidying of both logs, a close.
+fn work<F: Files>(files: &SimFiles, layer: impl Fn(SimFiles) -> F) {
+    let store = worked(layer(files.clone()), layer(files.clone()));
+    for n in 0..50u8 {
+        store.erase(&[n + 1; 32]).unwrap();
+    }
+    for n in 0..store.segments() {
+        // one of a lost log is refused
+        let _ = store.tidy(n);
+    }
+    for _ in 0..40 {
+        store.change(&[Change { space: 9, key: b"k", value: Some(&TEXT.repeat(4000)) }]).unwrap();
+    }
+    while store.tidy_facts(true).unwrap() {}
+    store.close().unwrap();
+}
+
+/// **Every file that this work makes is in the list**, also one that is there only for a moment. It fails for whoever adds a file and not its name: then
+/// a wipe would leave it. Not made here: `facts-moving` (a damaged fact given up while its log is tidied) and `statements-lost`, which part D's work brings.
+#[test]
+fn no_file_of_a_store_is_forgotten() {
+    let mut names = std::collections::BTreeSet::new();
+    let mut look = |files: SimFiles| {
+        names.extend(files.touched(0..files.operations()).into_iter().map(|(_, n)| n));
+        names.extend(files.disk().0.into_keys());
+    };
+    for start in [Disk::default(), with_lost_files()] {
+        let files = SimFiles::from_disk(start, true);
+        work(&files, |files| files);
+        look(files);
+    }
+    // one note is written only where syncs are not kept
+    let files = SimFiles::new();
+    work(&files, |files| Poor(files, true));
+    look(files);
+    for name in ["tidying", "closed", "index", "facts-lost", "log-00000001-b"] {
+        assert!(names.contains(name), "the work never makes {name}: {names:?}");
+    }
+    let forgotten: Vec<_> =
+        names.iter().filter(|n| !n.starts_with("bytes/") && *n != "lock" && !is_the_stores(n)).collect();
+    assert!(forgotten.is_empty(), "{forgotten:?}");
 }
 
 /// A volume that writes anew elsewhere, and is full: nothing can be written over. The files go all the same, and it is told.
