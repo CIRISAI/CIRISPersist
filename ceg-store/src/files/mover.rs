@@ -34,7 +34,16 @@ pub fn is_the_stores(name: &str) -> bool {
     }
     matches!(
         name,
-        "log-first" | "own-first" | "newest-log" | "newest-own" | "tidying" | "confirmed" | "closed" | "index" | COPY
+        "log-first"
+            | "own-first"
+            | "newest-log"
+            | "newest-own"
+            | "tidying"
+            | "confirmed"
+            | "reserve"
+            | "closed"
+            | "index"
+            | COPY
     ) || matches!(name, "statements-lost" | "facts-lost" | "facts-indexed" | "facts-moving")
 }
 

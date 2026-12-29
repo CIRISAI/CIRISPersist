@@ -461,6 +461,16 @@ pub fn open<F: Files + Clone>(files: &F, settings: Settings, mut m: Model) -> Re
     Ok(((log, m), damage))
 }
 
+/// The same store on a disk that is full, and what it had for erasing is used up. Give it room by `set_free`.
+pub fn without_reserve(files: &SimFiles, settings: Settings, (log, m): Store<SimFiles>) -> Store<SimFiles> {
+    drop(log);
+    files.delete("reserve").unwrap();
+    files.set_free(Some(0));
+    let s = open(files, settings, m).unwrap().0;
+    assert_eq!(s.0.reserve(), 0);
+    s
+}
+
 /// The same with an index made from nothing.
 pub fn made_again<F: Files>(log: &Log<F>) -> Result<Model> {
     let mut m = Model::default();

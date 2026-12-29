@@ -456,6 +456,7 @@ fn nothing_is_left_of_what_did_not_fit() {
         let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
         m.add(&log.change(&[Change { space: 1, key: b"k", value: Some(&vec![1; fill]) }], &|_, _| Ok(None)).unwrap());
         m.add(&log.put_whole(&hash, 5000, &mut &[2; 5000][..], &|s, k| m.fact(s, k)).unwrap());
+        (log, m) = without_reserve(&files, SETTINGS, (log, m));
         files.set_free(Some(free as u64));
         let c = log.remove_piece(&hash, &|s, k| m.fact(s, k)).unwrap();
         // two facts are told of if there was room, and one if not

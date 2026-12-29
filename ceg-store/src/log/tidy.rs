@@ -892,7 +892,7 @@ impl<F: Files> Log<F> {
                 _ => None,
             })
             .collect();
-        let at = self.append_facts(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self.append(super::Which::Facts, &new, false).and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = old.iter().zip(at).map(|((space, key, _), at)| Fact::Put(*space, key.to_vec(), at));
         Ok(Some(Commit { facts: facts.collect(), ..self.commit() }))

@@ -174,7 +174,7 @@ impl<F: Files> Log<F> {
         // no two facts begin at one place
         let end = self.own.end();
         let token = [end.segment.to_le_bytes(), end.offset.to_le_bytes()].concat();
-        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current)?;
+        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current, false)?;
         let block = BLOCK.max(len.div_ceil(2048).next_multiple_of(BLOCK));
         let piece = Piece { len, block, crcs: vec![] };
         let (log, state) = (self.instance.clone(), State::Written);
@@ -207,7 +207,7 @@ impl<F: Files> Log<F> {
     /// The file under this name in [`LOOSE`], which `begun` put there, is gone: so the name goes, if there is room to say so.
     fn forget(&mut self, hash: &Id, begun: Commit) -> Result<Commit> {
         let loose = loose_at(&begun);
-        match self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose)) {
+        match self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose), false) {
             Err(Error::Full) if !self.stopped => Ok(begun),
             done => done.map(|done| Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done }),
         }
@@ -227,7 +227,7 @@ impl<F: Files> Log<F> {
             Change { space: PIECES, key: &w.hash, value: Some(&value) },
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
-        let done = self.change_any(&done, current)?;
+        let done = self.change_any(&done, current, false)?;
         *lock(&w.file) = None;
         Ok(done)
     }
@@ -367,7 +367,7 @@ impl<F: Files> Log<F> {
     /// on a disk which that file has filled. For a piece the record comes first: after a power cut the piece
     /// is there whole or it is gone. Only if there is no room for that record is the piece freed before it.
     /// If the power goes just then, nothing of the piece is left but the word that it is there, and reading
-    /// it says `Error::Damaged` until it is removed again. A piece too small to make room for the record is not freed:
+    /// it says `Error::Damaged` until it is removed again. That is so only if the reserve does not hold the record either. A piece too small to make room for the record is not freed:
     /// `Error::Full`, and it is there as before.
     pub fn remove_piece(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         self.ready()?;
@@ -375,15 +375,15 @@ impl<F: Files> Log<F> {
         if current(PIECES, hash)?.is_none() {
             self.free(hash)?;
             return match current(LOOSE, hash)? {
-                Some(_) => self.change_any(&[gone(LOOSE)], current),
+                Some(_) => self.change_any(&[gone(LOOSE)], current, false),
                 None => Ok(self.commit()),
             };
         }
         let loose = Change { space: LOOSE, key: hash, value: Some(&[]) };
-        let begun = match self.change_any(&[gone(PIECES), loose], current) {
+        let begun = match self.change_any(&[gone(PIECES), loose], current, true) {
             Err(Error::Full) if !self.stopped && self.makes_room(hash)? => {
                 self.free(hash)?;
-                return self.change_any(&[gone(PIECES)], current);
+                return self.change_any(&[gone(PIECES)], current, true);
             }
             begun => begun?,
         };

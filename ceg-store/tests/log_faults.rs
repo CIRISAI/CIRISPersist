@@ -398,9 +398,10 @@ fn a_taking_back_that_fails_stops_the_log() {
     for (what, change) in refused() {
         // part of the record arrives, it is cut off, and that is synced: the third operation
         for (at, stops) in [(2, true), (1000, false)] {
-            let (files, mut log, m) = some(1000, false);
-            files.fail_at(files.operations() + at, SimFault::Sync);
+            let (files, mut log, mut m) = some(1000, false);
+            (log, m) = without_reserve(&files, SETTINGS, (log, m));
             files.set_free(Some(30));
+            files.fail_at(files.operations() + at, SimFault::Sync);
             assert!(matches!(change(&mut log, &m), Err(Error::Full)), "{what}");
             assert_eq!(log.is_stopped(), stops, "{what}");
         }
@@ -444,7 +445,7 @@ fn a_piece_that_does_not_fit_does_not_stop_the_log() {
     assert!(last_word > 2 && names > 2);
 }
 
-/// A removal on a full disk: the piece is gone and the call says so, or it is refused and the piece is there whole. Never
+/// A removal on a full disk whose reserve is used up: the piece is gone and the call says so, or it is refused and the piece is there whole. Never
 /// "no room" with the piece gone.
 #[test]
 fn a_removal_on_a_full_disk_is_done_or_it_is_not() {
@@ -455,6 +456,7 @@ fn a_removal_on_a_full_disk_is_done_or_it_is_not() {
             let (files, mut log, mut m) = some(fill, false);
             let bytes = vec![3; len];
             m.add(&log.put_whole(&[5; 32], len as u64, &mut &bytes[..], &|s, k| m.fact(s, k)).unwrap());
+            (log, m) = without_reserve(&files, SETTINGS, (log, m));
             files.set_free(Some(free));
             let what = format!("{len} bytes, {fill} before, {free} free");
             match log.remove_piece(&[5; 32], &|s, k| m.fact(s, k)) {

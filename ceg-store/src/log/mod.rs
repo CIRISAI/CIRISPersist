@@ -259,6 +259,7 @@ mod chain;
 mod pieces;
 mod reader;
 mod record;
+mod reserve;
 mod scan;
 mod shared;
 mod tidy;
@@ -506,6 +507,8 @@ pub struct Log<F: Files> {
     /// The segment that is being tidied. An erasure has to reach its new file too.
     tidying: Option<Arc<tidy::Copy<F>>>,
     stopped: bool,
+    /// How many bytes are left of the file `reserve`.
+    reserve: u64,
     /// Which one it is, for the writers of pieces: they may outlive it.
     instance: Arc<()>,
     /// The files of the pieces that are being written.
@@ -640,6 +643,7 @@ impl<F: Files> Log<F> {
             reader,
             tidying: None,
             stopped: false,
+            reserve: 0,
             instance: Arc::default(),
             writers: vec![],
             found: vec![],
@@ -655,6 +659,7 @@ impl<F: Files> Log<F> {
             log.say_tidied_again(segment, generation)?;
         }
         log.found = last.damage;
+        log.look_at_reserve();
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
         Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, index_is_older, cut: a.cut + b.cut }))
     }
@@ -725,6 +730,7 @@ impl<F: Files> Log<F> {
     /// closed: after this, damage up to the end of a log is told of whatever else is lost. Nothing is lost without it.
     pub fn note_the_end(&mut self) -> Result<()> {
         self.ready()?;
+        self.fill_reserve();
         if self.statements.is_noted() && self.own.is_noted() {
             return Ok(());
         }
@@ -885,7 +891,8 @@ impl<F: Files> Log<F> {
         let body = record::encode_targets(&targets);
         let new = [New { what: by, body: &body, reserve: 0 }];
         chain::commit_len(&new)?;
-        let done = self.statements.append(&new).and_then(|_| self.wipe_statements(&new[0].what, &targets));
+        let done = self.append(Which::Statements, &new, true);
+        let done = done.and_then(|_| self.wipe_statements(&new[0].what, &targets));
         self.or_stop(done)
     }
 
@@ -907,10 +914,11 @@ impl<F: Files> Log<F> {
         if changes.iter().any(|c| c.space >= LOOSE) {
             return Err(Error::Invalid("a space the log keeps for itself"));
         }
-        self.change_any(changes, current)
+        self.change_any(changes, current, changes.iter().all(|c| c.value.is_none()))
     }
 
-    fn change_any(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
+    /// `erases`: the reserve is there for it.
+    fn change_any(&mut self, changes: &[Change], current: Current, erases: bool) -> Result<Commit> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
@@ -941,10 +949,10 @@ impl<F: Files> Log<F> {
         chain::commit_len(&new)?;
         // so that a log of facts that is lost is known to be lost: see `Log::open`
         let first = match self.statements.end() {
-            EMPTY => self.statements.append(&[]),
+            EMPTY => self.append(Which::Statements, &[], erases),
             _ => Ok(vec![]),
         };
-        let at = first.and_then(|_| self.append_facts(&new));
+        let at = first.and_then(|_| self.append(Which::Facts, &new, erases));
         let at = at.and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {
@@ -953,12 +961,6 @@ impl<F: Files> Log<F> {
             _ => None,
         });
         Ok(Commit { facts: facts.collect(), ..self.commit() })
-    }
-
-    /// The end of a commit of facts says which number the next statement gets: see [`Neighbour::number`].
-    fn append_facts(&mut self, new: &[New]) -> Result<Vec<At>> {
-        self.own.next = self.statements.next;
-        self.own.append(new)
     }
 
     fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {
