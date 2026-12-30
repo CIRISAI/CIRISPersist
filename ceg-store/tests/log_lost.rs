@@ -707,3 +707,41 @@ fn a_fact_known_by_its_name_alone() {
     }
     assert_eq!(log.fact(there, 1, b"there").unwrap(), b"a value");
 }
+
+/// All up to the place of the index is zeros, the header too, and behind it lies a commit whose end did not arrive. The sound record in that is
+/// the last thing that proves the salt: it is not cut off, or the next open calls the log lost whole.
+#[test]
+fn the_last_sound_record_of_a_ruin_stays() {
+    for facts in [false, true] {
+        let files = Mem::default();
+        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+        let put = |log: &mut Log<Mem>, m: &Model, n: u8| {
+            let bytes = [&[0, 0, 0][..], &[n; 300]].concat();
+            if facts {
+                let c = [Change { space: 1, key: &[n], value: Some(&bytes) }];
+                return log.change(&c, &|s, k| m.fact(s, k)).unwrap();
+            }
+            log.put(&[Put { statement: [n; 32], row: [n; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap()
+        };
+        m.add(&put(&mut log, &m, 1));
+        log.note_the_end().unwrap();
+        let (word, seen) = (files.image()["confirmed"].clone(), m.clone());
+        put(&mut log, &m, 2);
+        drop(log);
+        let (name, at) = match facts {
+            true => ("own-00000001", seen.covers.1.offset),
+            false => ("log-00000001", seen.covers.0.offset),
+        };
+        let mut image = files.image();
+        image.insert("confirmed".into(), word);
+        let f = image.get_mut(name).unwrap();
+        f[..at as usize].fill(0);
+        f.truncate(f.len() - 56);
+        let files = Mem::from(image);
+        for time in 0..3 {
+            let (_, damage) =
+                open(&files, SETTINGS, seen.clone()).unwrap_or_else(|e| panic!("{name}, open {time}: {e}"));
+            assert!(damage.iter().any(|d| d.file == name && d.kind == Harm::Header), "{name}, {time}: {damage:?}");
+        }
+    }
+}
