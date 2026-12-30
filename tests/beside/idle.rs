@@ -32,6 +32,8 @@ pub struct Heard {
     pub removable: bool,
     /// Rows over which both sides said just now that a notice stands.
     pub down: BTreeSet<RowId>,
+    /// Nodes of the graph that were put and not forgotten since, as JSON.
+    nodes: BTreeSet<String>,
     /// Nodes that can be forgotten how to dial.
     dialled: BTreeSet<String>,
 }
@@ -114,8 +116,16 @@ impl Heard {
                     }
                 }
             }
-            Op::Finalize(n) if said.starts_with("Ok") => {
+            // Refused for another reason than its window, it is not asked for again.
+            Op::Finalize(n) if !said.contains("purge_not_settled") => {
                 self.open.remove(n);
+            }
+            Op::Node(json, _) => {
+                self.nodes.insert(json.clone());
+            }
+            Op::Forget(node, _) => {
+                let name = format!("\"{node}\"");
+                self.nodes.retain(|n| !n.contains(&name));
             }
             Op::Dial(json) => {
                 self.dialled.insert(json.clone());
@@ -163,6 +173,10 @@ impl Heard {
             Op::Finalize(n) => !self.open.contains_key(n),
             Op::TakedownSweep => !self.names.keys().any(|n| self.can_go(*n)),
             Op::Undial(node) => !self.dialled.iter().any(|d| d.contains(node.as_str())),
+            Op::Forget(node, _) => {
+                let name = format!("\"{node}\"");
+                !self.nodes.iter().any(|n| n.contains(&name))
+            }
             _ => false,
         }
     }
