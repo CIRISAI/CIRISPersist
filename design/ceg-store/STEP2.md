@@ -1039,7 +1039,8 @@ takedown that destroys on receipt, which each sweep carries out until it is fina
 
 **A purge whose header was damaged** is made again from its notice as "not final". With the record it is carried out once more. **Without it no sweep ends it, also
 where records of this device were lost and nobody can know whether the host had asked**: to wait is not for ever, and to delete is. What it takes down is withheld all the
-while. It is in `News::purges_made_again` (`to_ask_for`) and in `Engine::purges_to_look_at` (`OpenAgain`, `AskForItsEnd`) until the host asks.
+while. It is in `News::purges_made_again` (`to_ask_for`) and in `Engine::purges_to_look_at` (`OpenAgain`, `AskForItsEnd`) until the host asks and is let, or says that it has looked
+(`Engine::purge_was_looked_at`); it stays open and withheld then.
 
 **What a host has to do:** ask `Engine::purge_finalize` for each purge after its window until the header has a `finalized_at`; that a call returned without an error does not say
 that the purge is final. `News::unfinished` tells of bytes that lie there still. It tries the removal itself first, so where the disk takes it the purge closes at once.

@@ -1432,8 +1432,8 @@ impl CegBackend {
         .await
     }
 
-    /// The host has looked at a purge that was carried out once more, so nothing names it any more. `false`: it is none, or it is not
-    /// carried out to its end yet, and stays.
+    /// The host has looked at a purge whose header was made again, so nothing names it any more. `false`: it is none, or a sweep is still to end
+    /// it, and it stays. One that no sweep ends can be put away while it is open: it is then as any purge whose end nobody asked for.
     ///
     /// # Errors
     /// The store's.
@@ -1441,16 +1441,18 @@ impl CegBackend {
         let notice = *notice;
         self.statements("purge_was_looked_at", move |s| {
             let _lock = s.lock();
-            let finished = made_again_before(s.store)?
-                .into_iter()
-                .any(|p| p.0 == notice && p.2);
-            if finished {
+            let mut again = made_again_before(s.store)?.into_iter();
+            let can_be_put_away = match again.find(|p| p.0 == notice) {
+                Some((_, _, finished)) => finished || !is_ended_by_a_sweep(s.store, &notice, None)?,
+                None => false,
+            };
+            if can_be_put_away {
                 let mut changes = Changes::default();
                 changes.delete(PURGE_NOTICES, &[AGAIN, &notice].concat());
                 changes.done(s.store)?;
                 s.store.absence().purge_is_looked_at(&notice);
             }
-            Ok(finished)
+            Ok(can_be_put_away)
         })
         .await
     }
