@@ -51,13 +51,14 @@ What each merge needs in detail: `design/ceg-store/step3/WHERE-STEP-3-STANDS.md`
    | the whole suite under seeds 0 to 15 | no seed is whole. Cut off: 0, 1, 6, 7, 12, 13 | all sixteen |
    | part D's store tests under seeds 0 to 15 | 0 to 12, 182 tests each | 13 to 15 |
    | part C's index tests | 0 to 3, 73 each | 4 to 15 |
-   | part E's proofs | 0 and 1, 164 each; `PROOF.md` has what came after | the rest |
+   | part E's proofs | 0 to 3, 164 each | 4 to 15 |
    | planted mistakes, plain | D 108 of 108, G 109 of 109, B 9 of 156 | B 147, C 104, E 81 |
    | planted mistakes with `SHIFT=1` | D 20 of 108, G 45 of 109, all found | the rest |
    | macOS and Windows | Windows, half B: 206 tests. The four other jobs that got a machine were cut off, none red | a whole run, with the mistakes and clippy |
    | the search over 100,000 disks for each kind of record | on an older source only | on the hash |
 
-   The rules by which a run counts are below.
+   Before that, four last commits of the parts go into `ceg-store/e-proof` (texts, plants and one new test, no source): `d-store` `a9026a994`, `c-index` `de34b4eb0`,
+   `b-log` `f74f85327`, `g-tool` `d4c87ecba`. The rules by which a run counts are below.
 2. **Take the hash into `ceg-store/step1`.** This branch's own source is an older head, `75893a1dd`: do not build on it.
 3. **Step 2's second commit:** begun on `ceg-store/s2-second` (`d8ff56366`, unfinished: it builds, its first run was cut off, and two tests are red and not looked into). It is `ceg-store/s2-shell` with the hash merged in, the whole suite on both stores, and the random comparison
    of 1,000,000 steps with SQLite (`ceg-store/s2-beside`) from that commit on.
