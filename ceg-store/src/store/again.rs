@@ -373,7 +373,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// The outer error is not the index's.
     fn make_once(&self, w: &Writer<F>, index: &mut I, lost: &mut (bool, bool)) -> Result<Result<()>> {
         // what it alone could name is gone with it
-        let mut news = lost::news(&w.log, Default::default(), None, true, &[])?;
+        let mut news = lost::news(&w.log, Default::default(), None, true)?;
         lost_names(&*self.files, &*index, None, &mut news, &mut Found::default())?;
         *lost = (!news.lost.is_empty(), !news.statements.is_empty());
         write_down(&*self.files, &news)?;
@@ -384,7 +384,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
             let mut walked = follow(&w.log, index, &self.rule, Default::default(), FLUSH_WALK)?;
-            name_again(&w.log, index, &news.named, &mut walked)?;
+            name_again(&w.log, index, &news.named, 0, &mut walked)?;
             index.flush()
         }))
     }

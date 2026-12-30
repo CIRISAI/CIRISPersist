@@ -12,7 +12,6 @@
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
 //! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
-use super::found;
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
@@ -88,12 +87,6 @@ pub(super) fn new_mark<F: Files>(files: &F, what: &str, d: &Damage) -> Result<u6
 /// By this a loss is known again: what it is, and where.
 pub(super) fn mark(d: &Damage) -> u64 {
     mark_of(d.kind, &d.file, d.at)
-}
-
-/// The same, of a loss that may be in the note already: then as it was told first, for the place where it begins may have moved when
-/// something was cut off. By [`found::same`], as in the note itself, so that one loss is one in all of them.
-pub(super) fn mark_as_noted(noted: &[Damage], d: &Damage) -> u64 {
-    mark(noted.iter().find(|n| found::same(n, d)).unwrap_or(d))
 }
 
 pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
@@ -197,6 +190,8 @@ pub(super) struct News {
     pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
+    /// A checksum of those places, if the log was read from its beginning. Between two opens of which none succeeded only a loss changes it.
+    pub has: Option<u64>,
     /// What was changed or deleted after the place that the index covers: a hash of each key, with a secret of this process, for a tidying can have
     /// moved a million of them. Two keys with one hash would hide a loss: with a million changed one in 10^13 for each lost fact.
     changed: HashSet<u64>,
@@ -219,16 +214,14 @@ impl News {
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
 ///
-/// `noted`: what the note has, for the marks. `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
+/// `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
 /// read from its beginning. The new one takes over the names of facts, and none of statements.
 pub(super) fn news<F: Files>(
     log: &Log<F>,
     (seen, to): (Position, Position),
     covered: Option<Position>,
     all: bool,
-    noted: &[Damage],
 ) -> Result<News> {
-    let mark = |d: &Damage| mark_as_noted(noted, d);
     let from = if all { Default::default() } else { (seen, to) };
     let mut news = News::default();
     let damage = log.look_through(from, &NoRule, &mut |commit| {
@@ -247,6 +240,13 @@ pub(super) fn news<F: Files>(
     })?;
     // the log was read from its beginning to its end
     debug_assert!(news.read.is_sorted());
+    news.has = (from == Default::default()).then(|| {
+        let mut sum = crc32fast::Hasher::new();
+        news.read
+            .iter()
+            .for_each(|(segment, at)| sum.update(&(u64::from(*segment) << 32 | u64::from(*at)).to_le_bytes()));
+        sum.finalize().into()
+    });
     let is_new = |d: &&Damage| hides_statements(d) && (all || segment(d).is_none_or(|n| n >= seen.segment));
     news.statements = damage.iter().filter(is_new).map(mark).collect();
     // the log ends before what the index has seen: what came after that is gone too, and it has not seen that

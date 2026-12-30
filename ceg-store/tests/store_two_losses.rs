@@ -6,10 +6,11 @@
 #![cfg(feature = "redb")]
 use ceg_store::{
     files::{Durability, Files},
+    index::{Index, Walk},
     log::Change,
     sim::{Disk, Fault, SimFiles},
     store::{Opening, Settings, Store, Text},
-    types::Put,
+    types::{At, Put},
     Error, Result,
 };
 use std::sync::{
@@ -44,7 +45,9 @@ impl Files for Host {
 type OnHost = Store<Host, ceg_store::index::RedbIndex<Host>, ByBytes>;
 
 fn open(files: &SimFiles, promise: Durability, rule: u64) -> Result<(OnHost, Opening)> {
-    let (files, set) = (Host(files.clone(), promise), Settings { flush_every: 1000, ..settings() });
+    let (files, mut set) = (Host(files.clone(), promise), Settings { flush_every: 1000, ..settings() });
+    // the host goes on without a log that is lost, and is told so
+    set.log.begin_lost_anew = true;
     Store::open(Arc::new(files.clone()), || set.open_index(files), ByBytes(rule), set)
 }
 
@@ -318,6 +321,7 @@ fn say(all: &Count) {
         all.silent.len(),
         all.fewer.len()
     );
+    all.silent.iter().chain(&all.fewer).for_each(|s| println!("XX {}", s.split(", rules").next().unwrap()));
     assert!(all.silent.is_empty(), "{:#?}", &all.silent[..all.silent.len().min(6)]);
     assert!(all.fewer.is_empty(), "{:#?}", &all.fewer[..all.fewer.len().min(6)]);
 }
@@ -347,4 +351,127 @@ fn all_of_them() {
         all.lack,
         all.named
     );
+}
+
+/// A second loss that the log tells in the words of the first, each of one log.
+#[derive(Clone, Copy, Debug)]
+enum Again {
+    /// The last file is shorter, and shorter still: a file has one end to lose.
+    Shorter,
+    /// The same of a file in the middle.
+    ShorterInside,
+    /// The last file is gone, and then the one before it, which is the last now.
+    OneMoreGone,
+    /// All files of the log are gone, and then the new one too: it is begun anew twice.
+    AllGone,
+    /// The first file is gone with the note that says where the log begins, and then the next one is, with that note once more.
+    FirstNote,
+    /// A file in the middle is gone, and then the last commits of the one before it: how long that was the lost one said.
+    GoneThenTheEndBefore,
+    /// The same with a header that is damaged. The log says the same of both losses.
+    HeaderThenTheEndBefore,
+}
+use Again::*;
+
+fn lose(disk: &mut Disk, of: &str, how: Again, whole: &Disk, second: bool) {
+    let all = segments(whole, of);
+    let (last, inside) = (&all[all.len() - 1], &all[1]);
+    let mut shorter = |name: &String| {
+        let len = whole.0[name].len() * if second { 1 } else { 2 } / 3;
+        if let Some(b) = disk.0.get_mut(name) {
+            Arc::make_mut(b).truncate(len);
+        }
+    };
+    match how {
+        Shorter => shorter(last),
+        ShorterInside => shorter(inside),
+        OneMoreGone => _ = disk.0.remove(&all[all.len() - 1 - usize::from(second)]),
+        FirstNote => {
+            hurt(disk, (&format!("{}-first", &of[..3]), Zeros));
+            disk.0.remove(&all[usize::from(second)]);
+        }
+        GoneThenTheEndBefore | HeaderThenTheEndBefore if second => {
+            // whole commits go, so nothing in that file says so
+            let index = settings().open_index(SimFiles::from_disk(whole.clone(), false)).unwrap();
+            let mut places = vec![];
+            let mut add = |at: At| places.extend(inside.contains(&format!("-{:08}", at.segment)).then_some(at.offset));
+            match of {
+                "own-0" => index.all_facts(&mut |_, _, at| {
+                    add(at);
+                    Walk::On
+                }),
+                _ => index.feed(0, &mut |held| {
+                    add(held.at);
+                    Walk::On
+                }),
+            }
+            .unwrap();
+            places.sort_unstable();
+            Arc::make_mut(disk.0.get_mut(inside).unwrap()).truncate(places[places.len() - 2] as usize);
+        }
+        GoneThenTheEndBefore => _ = disk.0.remove(&all[2]),
+        HeaderThenTheEndBefore => Arc::make_mut(disk.0.get_mut(&all[2]).unwrap())[..1024].fill(0),
+        AllGone => segments(disk, of).iter().for_each(|n| _ = disk.0.remove(n)),
+    }
+}
+
+/// What an open wrote down of the first loss is the same as what is to be said of the second. So "that is known" must not be the answer to the second one.
+#[test]
+fn a_second_loss_in_the_words_of_the_first_is_told() {
+    let mut all = Count::default();
+    // of each scene: opens behind both losses where the old index was still as it was closed, and what was lost in them
+    let mut asked = vec![];
+    let scenes =
+        [Shorter, ShorterInside, OneMoreGone, AllGone, FirstNote, GoneThenTheEndBefore, HeaderThenTheEndBefore]
+            .into_iter()
+            .flat_map(|how| [("own-0", how), ("log-0", how)]);
+    for (n, (of, how)) in scenes.enumerate() {
+        let (mut old, mut lost) = (0, 0);
+        for promise in [Durability::Synced, Durability::BestEffort] {
+            let whole = filled(promise);
+            for rules in [[1, 1, 1], [2, 2, 2], [2, 1, 1]] {
+                let mut rng = seeded(n as u64);
+                let mut once = whole.clone();
+                lose(&mut once, of, how, &whole, false);
+                let files = SimFiles::from_disk(once.clone(), true);
+                drop(open(&files, promise, rules[0]).unwrap());
+                let (kills, operations) = (files.record().len(), files.operations());
+                let stops = (0..=kills).map(Stop::Killed);
+                let stops = stops.chain((0..operations * 3).map(|n| Stop::Fails(n / 3, FAULTS[n as usize % 3])));
+                for stop in stops.skip(n % 3).step_by(3) {
+                    let Some(mut disk) = stopped(&once, promise, rules[0], stop) else { continue };
+                    lose(&mut disk, of, how, &whole, true);
+                    let what = format!("{promise:?}, {of} {how:?}, {stop:?}, rules {rules:?}");
+                    let right = look(&SimFiles::from_disk(disk.clone(), false), promise, rules[1]);
+                    all.add(&right, None, &|| what.clone());
+                    // where syncs are kept an index that nobody has touched since the close still knows every fact, so each is there or damaged by name
+                    if promise == Durability::Synced && disk.0.get("index") == whole.0.get("index") {
+                        assert!(!right.facts.contains(&Is::Nothing), "{what}: {:?} {:?}", right.facts, right.opening);
+                        old += 1;
+                        let gone = |all: &[Is]| all.iter().filter(|i| **i != Is::There).count();
+                        lost += gone(&right.facts) + gone(&right.statements);
+                    }
+                    let files = SimFiles::from_disk(disk.clone(), true);
+                    drop(open(&files, promise, rules[1]).unwrap());
+                    let (kills, operations) = (files.record().len() as u64 + 1, files.operations());
+                    for _ in 0..3 {
+                        let stop = match rng.below(3) {
+                            0 => Stop::Fails(rng.below(operations), FAULTS[rng.below(3) as usize]),
+                            _ => Stop::Killed(rng.below(kills) as usize),
+                        };
+                        let Some(disk) = stopped(&disk, promise, rules[1], stop) else { continue };
+                        let seen = look(&SimFiles::from_disk(disk.clone(), false), promise, rules[2]);
+                        all.add(&seen, Some((&Before(promise, disk), &right)), &|| format!("{what}, {stop:?}"));
+                    }
+                }
+            }
+        }
+        asked.push((of, how, old, lost));
+    }
+    println!("{asked:?}");
+    say(&all);
+    // all of the first loss's opens lack something, so these count the scenes; without the losses the last two are 0
+    assert!(all.opens > 8000 && all.lack == all.opens && all.named > 2000, "{} {} {}", all.opens, all.lack, all.named);
+    let (old, lost) = asked.iter().fold((0, 0), |(o, l), a| (o + a.2, l + a.3));
+    assert!(old > 15 && lost > 200, "{asked:?}");
 }

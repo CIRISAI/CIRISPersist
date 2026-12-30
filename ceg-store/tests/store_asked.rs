@@ -2,7 +2,7 @@
 //! each other and lack facts all the same: files of two moments, as a copy leaves them that was made while the store worked, or a volume that loses syncs.
 #![cfg(feature = "redb")]
 use ceg_store::{
-    log::Change,
+    log::{Change, Harm},
     sim::{Disk, SimFiles},
     store::Store,
     types::Put,
@@ -191,6 +191,50 @@ fn the_number_of_names_is_told_after_a_kill_too() {
     }
     println!("{opens} opens behind two that were killed");
     assert!(opens > 500, "{opens}");
+}
+
+/// A fact that the log names itself, for it has an older value of it, is in the damage. It does not count in `facts_named`, for the open after one that was killed
+/// behind its new index could not say that number any more. Part E found it. With the index gone, and with one of before that gives names of its own beside.
+#[test]
+fn what_the_log_names_itself_is_in_the_damage_and_not_in_the_number() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..FACTS).for_each(|n| change(&s, n, n));
+    (0..5).for_each(|n| change(&s, n, 100 + n));
+    s.close().unwrap();
+    let mut whole = files.disk();
+    let last = own(&whole).pop().unwrap();
+    // some records in the last segment are wrong, its header and its end are not
+    let bytes = Arc::make_mut(whole.0.get_mut(&last).unwrap());
+    let to = bytes.len() - 200;
+    bytes[1100..to].iter_mut().step_by(300).for_each(|b| *b ^= 0x5a);
+    let mut met = 0;
+    for with_index in [false, true] {
+        let mut disk = whole.clone();
+        if !with_index {
+            disk.0.remove("index");
+        }
+        let files = SimFiles::from_disk(disk, true);
+        let (_, right) = open_as(&files, 2, settings()).unwrap();
+        let by_log = right.damage.iter().filter(|d| d.kind == Harm::LastWord).count();
+        assert!(with_index || by_log > 0 && right.facts_named == 0, "{right:?}");
+        met += by_log;
+        let record = files.record();
+        for at in 0..=record.len() {
+            let (_, now) = open_as(&record.killed(at), 2, settings()).unwrap();
+            assert_eq!(
+                now.facts_named, right.facts_named,
+                "index {with_index}, killed at {at}: {now:?} and not {right:?}"
+            );
+            assert_eq!(now.damage.iter().filter(|d| d.kind == Harm::LastWord).count(), by_log, "{at}: {now:?}");
+        }
+        println!(
+            "index {with_index}: {by_log} named by the log, {} by the index, {} kills",
+            right.facts_named,
+            record.len()
+        );
+    }
+    assert!(met > 0);
 }
 
 /// The limit: where the index is gone too nobody can say it, if the whole of the old segments has gone from the log. After each of some steps of a tidying: with an index
