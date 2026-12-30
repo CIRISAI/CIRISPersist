@@ -5436,6 +5436,46 @@ wait; it writes "done" when every statement has been looked at. After "done" by 
 not for the 5 ms. A statement that cannot be decided keeps the note at "under way". A finding is told, the store keeps serving,
 the index is made again at the next open, and the note goes back to "under way".
 
+## Rule 8: a test that counts asserts a floor; part D's head for part B (00:20 UTC, 30 December)
+
+**Part D's head for part B to go on top: `771673e82`** on `ceg-store/d-store`, with the stricter rule built, part C's `look` and
+part E's `bcec3326f` merged. Why an index was given up is written down before its file is touched; what the walk over the log
+will find is written down before the index is told of it; neighbours, statement and key are kept with each item. Where the note
+cannot be written the open ends with `Full` (or `NoRoomForIndex` where there is no index) and has mended nothing. A limit: the
+note holds 48 KB, some 400 damages; a killed open can leave those beyond that untold. On part E's wide test, before part D's
+last small mends: all told after 514 refused opens, after 1,151 kills, and without room; left 3 of 1,151 power cuts and 2 of
+345 failed syncs, which by reading are the log's and so part B's. **Size: 1,035,080, 13,496 left**; with unwinding 1,178,416.
+
+**One of part D's tests was empty.** `store_full::full_from_each_operation_on` healed the disk after each step, which also took
+away a fault that had not come yet: behind the open it met no refusal, and the 90 to 100 it printed were all from the open.
+Repaired it meets 3,340 refusals, and it found a fault at once (a new store that was never flushed made its index again on a
+full disk; mended). Part E's 2,663 refusals are another test and were real.
+
+**Rule 8, for all parts: a test that counts cases asserts a floor for its count.** Where a test is about "N refusals", "N cuts",
+"N kills", "N rows removed", the test itself fails if the thing it is about happened fewer times than a number written in it. A
+printed number is not a check. The same for a step in a random world that can do nothing. Every part goes through its own tests
+that count before the hash, or before its next named commit, and sends the lead the tests that got a floor and any that turned
+out thin or empty.
+
+**Step 3's part A needs it.** Its random worlds assert only that some reading was kept, and its race does not count how often a
+reader and the writer met. Floors come as tests alone, after the suite. The floor the pull request's sentence rests on: a room
+asked again after a row of the seat law was stored, and nothing gathered anew. It is counted in a process of its own over the
+same worlds step for step; a sister test shows each such reading was right. It must be 0 on the code before part A, and 0 with
+the plant `all`.
+
+## From Edge's runners (00:20 UTC)
+
+Edge's figures for the doors, from its own CI on its branch (the doors on `30acacc5`, live tests one room at a time): 3 MB in
+chunks until every device is whole 2.9 / 3.4 / 3.7 s on Linux and 2.9 / 3.6 / 4.5 s on Windows (least, middle, most; 64 devices
+each); one blob 1.8 to 2.1 s; no piece twice.
+
+A line in those logs, not a failure: "blocking task cancelled by runtime shutdown" (`src/host/rt.rs`), 21 to 26 times a job. By
+reading: a task still asks the store while the runtime is dropped; the closure is never started; `dispatch_blocking` panics, as
+its own words say. The store's reads and writes both go this way, and so does the new backend. A write is one closure, so it
+is whole or was never begun, and no caller is told "done" for a write that was not made. Asked of Edge: which of its loops
+still ask, and whether it has an orderly stop. Asked of part S: one test on the new backend with writes queued while the
+runtime is dropped.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
