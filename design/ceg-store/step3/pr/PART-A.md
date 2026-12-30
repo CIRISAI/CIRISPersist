@@ -41,7 +41,16 @@ The whole suite, on 7a8ab2f3 (tree `dc2a40f9`). The head, 878bd9c1 (tree `009fff
 
 | leg | passed | skipped |
 |---|---|---|
-@@TABLE@@
+| test-anchor | 2,600 | 18 |
+| test-anchor-pg | 412 | 0 |
+| core | 3,458 | 22 |
+| rest | 3,993 | 22 |
+| benches | 72 | 0 |
+| fixtures | 9 | 0 |
+| secrets | 3,508 | 22 |
+| cirisaudit | 3,495 | 22 |
+| cirisgraph | 3,555 | 22 |
+| telemetry | 3,589 | 22 |
 
 **Planted mistakes.** 17 mistakes were written into the source, one at a time: `all`, `ids`, `keys`, `targets`, `rooms`, `groups`, `about`, `families`, `over`, `behind`, `wide`, `put`, `stub`, `bound`, `sql`, `door`, `fact`. @@LINE@@ Each is found by a test of its own that does not depend on timing; none by the random worlds alone. One test is a race, `a_reading_begun_before_a_change_is_not_kept_after_it`: it finds `put` only when a reader and the writer meet, and the library's own test finds it always. `fact` (a reading that read a fact is kept) is found by the library's own test. `wide` (the question "every row over this one", of which no change is told, is passed over) was found by no test at first; `a_row_between_brings_a_removed_key_back` was written for it.
 
