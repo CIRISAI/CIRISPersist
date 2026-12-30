@@ -623,8 +623,8 @@ impl<F: Files> Chain<F> {
             c.begin_at_open(last.checked_add(1).ok_or(Error::Full)?, sure.max(s.size))?;
         }
         // Also of what only the index knew: whoever opens this without it finds the same. Not once more where it was written and synced
-        // before the cut: the log ends where it did then, for a cut takes only what is behind that, and with a segment begun since it
-        // ends elsewhere.
+        // before the cut: the log ends where it did then. A cut takes only what is behind that, and where something was cut off no segment is
+        // begun: that is for a ruin, which stays as it is, and for a word that says more than the file has, and then nothing is behind it.
         if !c.is_noted() {
             if (0..SURE_PLACES).all(|i| place.sure.contains(&(i, c.salt, c.end()))) {
                 // a sync that failed may have left words that can be read and are not on the disk: a sync alone does not mend that
