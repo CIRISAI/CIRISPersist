@@ -568,3 +568,108 @@ fn a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error() {
     assert!(wrong.is_empty(), "it went on: {wrong:?}");
     assert!(errors.len() == 3 && errors.values().all(|n| *n > 1), "{errors:?}");
 }
+
+/// The last commit is an erasure, something in it is damaged, and an open says it once more in the same place. That write is torn. Whatever is there
+/// after it, an index that was kept and is behind hears of the erasure from the next open.
+#[test]
+fn an_erasure_that_is_half_said_again_is_said_again() {
+    // kinds of what is left, how many of each, and how many of these lose it
+    let mut kinds = BTreeMap::<&str, (usize, Vec<String>)>::new();
+    for voices in [1u8, 3] {
+        // so the edge of a sector comes to lie in each place of the commit
+        for first in (0..512).step_by(8) {
+            let files = SimFiles::new();
+            let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+            for (i, len) in [(100, first), (0, 200), (1, 200), (2, 200)] {
+                if i < 100 && i >= voices {
+                    continue;
+                }
+                let row = if i == 100 { [100; 32] } else { [1; 32] };
+                let bytes = [&[0, 0, 0][..], &vec![i; len]].concat();
+                m.add(&log.put(&[Put { statement: [i; 32], row, first_held: 1, bytes: &bytes }], &TestRule).unwrap());
+            }
+            log.note_the_end().unwrap();
+            // the log's own word waits for its sync, up to 32 commits
+            let (before, at) = (files.disk().0["confirmed"].clone(), m.covers.0.offset as usize);
+            log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+            drop(log);
+            let is_erased = |disk: &Disk| {
+                let ((log, now), _) = open(&SimFiles::from_disk(disk.clone(), false), SETTINGS, m.clone()).unwrap();
+                let mut all = now.rows.values().filter(|e| e.row == [1; 32]);
+                all.all(|e| {
+                    assert_eq!(log.statement(e.at, &e.statement).unwrap().bytes, None);
+                    now.erased.contains(&e.number)
+                })
+            };
+            let mut whole = files.disk();
+            whole.0.insert("confirmed".into(), before);
+            let end = whole.0["log-00000001"].len();
+            for (hurt, bad) in [("first byte", at), ("second byte", at + 1), ("record", at + 60), ("end", end - 10)] {
+                let mut disk = whole.clone();
+                Arc::make_mut(disk.0.get_mut("log-00000001").unwrap())[bad] ^= 0x55;
+                assert!(is_erased(&disk));
+                let old = disk.0["log-00000001"][at..].to_vec();
+                let files = SimFiles::from_disk(disk.clone(), false);
+                drop(open(&files, SETTINGS, m.clone()).unwrap());
+                let new = files.disk().0["log-00000001"][at..].to_vec();
+                assert!(new.len() > 100);
+                let mut left = |kind: &'static str, what: String, bytes: Vec<u8>| {
+                    let mut disk = disk.clone();
+                    let log = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+                    log.truncate(at);
+                    log.extend(bytes);
+                    let k = kinds.entry(kind).or_default();
+                    k.0 += 1;
+                    if !is_erased(&disk) {
+                        k.1.push(format!("{voices} voices, {hurt}, at {at}, {what}"));
+                    }
+                };
+                let most = old.len().max(new.len());
+                let full = |b: &[u8]| [b, &vec![0; most - b.len()]].concat();
+                let (o, n) = (full(&old), full(&new));
+                if first % 64 == 0 {
+                    for p in 0..=new.len() {
+                        left(
+                            "a first part arrived, the rest is the old one",
+                            format!("{p}"),
+                            [&new[..p], old.get(p..).unwrap_or_default()].concat(),
+                        );
+                        left(
+                            "a first part arrived, and the file grew to its end",
+                            format!("{p}"),
+                            [&new[..p], &o[p..]].concat(),
+                        );
+                    }
+                }
+                // sectors by themselves: where the edges are
+                let edges: Vec<_> = (0..=most).filter(|i| *i == 0 || *i == most || (at + i) % 512 == 0).collect();
+                let zeros = vec![0; most];
+                let trash: Vec<u8> = (0..most).map(|i| (i * 31 + 7) as u8 | 1).collect();
+                let of = [("old", &o), ("new", &n), ("zeros", &zeros), ("trash", &trash)];
+                let parts = edges.len() - 1;
+                for mix in 0..4usize.pow(parts as u32) {
+                    let pick: Vec<_> = (0..parts).map(|i| of[mix / 4usize.pow(i as u32) % 4]).collect();
+                    let bytes =
+                        pick.iter().enumerate().flat_map(|(i, p)| p.1[edges[i]..edges[i + 1]].to_vec()).collect();
+                    let names: Vec<_> = pick.iter().map(|p| p.0).collect();
+                    let kind = match (names.contains(&"zeros"), names.contains(&"trash")) {
+                        (false, false) => "sectors, old and new",
+                        (true, false) => "sectors, some zeros",
+                        (false, true) => "sectors, some trash",
+                        _ => "sectors, zeros and trash",
+                    };
+                    left(kind, format!("{names:?} at {edges:?}"), bytes);
+                }
+            }
+        }
+    }
+    for (kind, (n, lost)) in &kinds {
+        println!("{kind}: {n}, {} of them lose it", lost.len());
+        // Zeros where something else was written before: that no file system should do, and nothing tells it from a commit of which nothing arrived.
+        // Every mix that begins with something else is found.
+        let known = |l: &&String| !l.contains("[\"zeros\"");
+        assert_eq!(lost.iter().find(known), None, "{kind}");
+        assert!(*n > 400, "{kind}: {n}");
+    }
+    assert_eq!(kinds.len(), 6);
+}

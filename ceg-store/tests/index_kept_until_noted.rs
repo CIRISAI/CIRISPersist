@@ -12,9 +12,12 @@ use ceg_store::{
     types::Put,
     Error, Result,
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering::SeqCst},
-    Arc, Mutex,
+use std::{
+    collections::BTreeSet,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
 };
 use store_common::*;
 
@@ -27,6 +30,8 @@ struct Watch {
     faults: Vec<(usize, u64)>,
     count: [u64; KINDS_OF_FAULT],
     hit: usize,
+    /// What they came to: "sync of index".
+    on: Vec<String>,
     /// The first of them came before the store asked for its index: in what it does then where syncs are not kept, for the most part.
     before_the_index: bool,
     /// The disk when the index's file had just been deleted or emptied, for the first time. That it gets shorter alone is no loss: redb cuts
@@ -46,7 +51,7 @@ struct Watched {
     /// The open has come to its end. What the close behind it does is not looked at here.
     ended: Arc<AtomicBool>,
 }
-struct WatchedFile(SimFile, Watched, bool);
+struct WatchedFile(SimFile, Watched, String);
 
 impl Watched {
     fn new(disk: &Disk, promise: Durability, faults: &[(usize, u64)], recording: bool) -> Self {
@@ -54,7 +59,7 @@ impl Watched {
         let files = SimFiles::from_disk(disk.clone(), recording);
         Watched { files, watch: Arc::new(Mutex::new(watch)), promise, asked: Arc::default(), ended: Arc::default() }
     }
-    fn due(&self, kind: usize) -> Result<()> {
+    fn due(&self, kind: usize, name: &str) -> Result<()> {
         if self.ended.load(SeqCst) {
             return Ok(());
         }
@@ -66,6 +71,7 @@ impl Watched {
         }
         w.before_the_index |= w.hit == 0 && !self.asked.load(SeqCst);
         w.hit += 1;
+        w.on.push(format!("{} of {name}", ["read", "write", "sync"][kind]));
         Err(Error::Io(std::io::Error::other("one that fails")))
     }
     /// Was there an index before, and is there none now?
@@ -73,6 +79,16 @@ impl Watched {
         if before > 0 && len(&self.files.disk()) == 0 && !self.ended.load(SeqCst) {
             self.watch.lock().unwrap().gone.get_or_insert_with(|| (self.files.disk(), emptied));
         }
+    }
+    /// What it tells, and what the next one tells after a close in order.
+    fn open_close_and_open(&self) -> (Opening, Opening) {
+        let open = || {
+            let index = || settings().open_index(self.clone());
+            Store::open(Arc::new(self.clone()), index, ByBytes(1), settings()).unwrap()
+        };
+        let (store, first) = open();
+        store.close().unwrap();
+        (first, open().1)
     }
     fn open_store(&self) -> Result<Opening> {
         let index = || {
@@ -87,7 +103,7 @@ impl Watched {
 impl Files for Watched {
     type File = WatchedFile;
     fn open(&self, name: &str, create: bool) -> Result<Option<WatchedFile>> {
-        Ok(self.files.open(name, create)?.map(|f| WatchedFile(f, self.clone(), name == "index")))
+        Ok(self.files.open(name, create)?.map(|f| WatchedFile(f, self.clone(), name.to_owned())))
     }
     fn delete(&self, name: &str) -> Result<()> {
         let before = len(&self.files.disk());
@@ -107,19 +123,19 @@ impl Files for Watched {
 }
 impl File for WatchedFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        self.1.due(0)?;
+        self.1.due(0, &self.2)?;
         self.0.read_at(buf, at)
     }
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
-        self.1.due(1)?;
+        self.1.due(1, &self.2)?;
         self.0.write_at(buf, at)
     }
     fn sync(&self) -> Result<()> {
-        self.1.due(2)?;
+        self.1.due(2, &self.2)?;
         self.0.sync()
     }
     fn truncate(&self, to: u64) -> Result<()> {
-        let before = if self.2 { len(&self.1.files.disk()) } else { 0 };
+        let before = if self.2 == "index" { len(&self.1.files.disk()) } else { 0 };
         self.0.truncate(to)?;
         self.1.after(before, true);
         Ok(())
@@ -213,6 +229,12 @@ fn kind(broke: &Option<Broke>) -> Option<&'static str> {
 struct Seen {
     faults: usize,
     before_the_index: usize,
+    /// Of two errors only the first came: it ended the open, or the open went on and never came to the second.
+    ended_by_the_first: usize,
+    ended_before_the_index: usize,
+    went_on: usize,
+    /// The index was not believed and is made again, that is done and flushed, and the note that says so could not be taken away with a sync.
+    note_left: usize,
     failed: usize,
     gone: usize,
     not_believed: usize,
@@ -235,11 +257,17 @@ impl Seen {
         said
     }
     fn say(&self, what: &str) {
-        let Seen { faults, before_the_index, failed, gone, not_believed, word_used, kills, wrong } = self;
+        let Seen { faults, before_the_index, failed, gone, not_believed, word_used, kills, wrong, .. } = self;
         println!(
             "{what}: {faults} opens with all of their errors, in {before_the_index} the first before the store asked for its index; {failed} opens failed; \
              the index had gone in {gone}, in {not_believed} it was not believed, and in {word_used} it will not be; {kills} kills; {} WRONG",
             wrong.len()
+        );
+        let Seen { ended_by_the_first, ended_before_the_index, went_on, note_left, .. } = self;
+        println!(
+            "{what}: only the first of two errors came in {}: {ended_by_the_first} opens ended with it, {ended_before_the_index} of them before the store \
+             asked for its index, and {went_on} went on and told of it; {note_left} went on from a note that could not be taken away",
+            ended_by_the_first + went_on
         );
         assert!(wrong.is_empty(), "{} wrong, the first: {:#?}", wrong.len(), &wrong[..wrong.len().min(8)]);
     }
@@ -251,7 +279,30 @@ fn one(start: &Start, faults: &[(usize, u64)], seen: &mut Seen) -> bool {
     let on = Watched::new(&start.disk, start.promise, faults, false);
     let opened = on.open_store();
     let watch = std::mem::take(&mut *on.watch.lock().unwrap());
+    // An open that goes on from an error tells of it
+    if let (Ok(opening), true) = (&opened, watch.hit > 0) {
+        if watch.before_the_index {
+            seen.wrong.push(format!("{}, {what}: it went on from an error before it asked for its index", start.name));
+        }
+        match (&opening.index_broke, start.not_believed && watch.on == ["sync of not-told"]) {
+            (Some(_), _) => {}
+            (None, true) => {
+                seen.note_left += 1;
+                // nothing hangs on it: the next open finds a sound index and makes none
+                let next = Watched::new(&on.files.disk(), Durability::Synced, &[], false).open_store().unwrap();
+                assert!(!next.index_made_again && next.damage.is_empty(), "{}, {what}: {next:?}", start.name);
+            }
+            (None, false) => {
+                seen.wrong.push(format!("{}, {what}: it went on from {:?} and tells nothing", start.name, watch.on))
+            }
+        }
+    }
     if watch.hit < faults.len() {
+        if watch.hit > 0 {
+            seen.went_on += usize::from(opened.is_ok());
+            seen.ended_by_the_first += usize::from(opened.is_err());
+            seen.ended_before_the_index += usize::from(opened.is_err() && watch.before_the_index);
+        }
         return false;
     }
     seen.faults += 1;
@@ -317,6 +368,7 @@ fn an_error_does_not_take_the_index_before_the_note() {
     assert_eq!(exceptions, 4, "of 16 kinds of start only those after a kill where syncs are not kept");
     assert!(seen.faults > 2000 && seen.before_the_index > 300 && seen.failed > 500 && seen.gone > 500, "{seen:?}");
     assert!(seen.word_used > 0 && seen.word_used < seen.faults / 5, "{seen:?}");
+    assert_eq!(seen.note_left, 4, "one in each start where the index is not believed");
     assert!(seen.not_believed < seen.faults / 3, "{seen:?}");
 }
 
@@ -338,7 +390,10 @@ fn nor_do_two() {
         }
     }
     seen.say("two errors");
-    assert!(seen.faults > 1000 && seen.before_the_index > 20 && seen.gone > 200, "{seen:?}");
+    assert!(seen.faults > 1000 && seen.gone > 200, "{seen:?}");
+    // an error before the store has asked for its index ends the open, so there is no second one behind it
+    assert!(seen.before_the_index == 0 && seen.ended_before_the_index > 100, "{seen:?}");
+    assert!(seen.went_on <= 10 && seen.note_left <= 10, "{seen:?}");
 }
 
 /// An error, and the process is killed at any operation after it or before. If the index has gone by then the next open says why.
@@ -368,4 +423,82 @@ fn nor_an_error_and_a_kill() {
     }
     seen.say("an error and a kill");
     assert!(seen.faults > 400 && seen.kills > 10_000 && seen.gone > 1000, "{seen:?}");
+}
+
+/// What an open tells of the log's losses, for the most part: the kinds, the bytes cut off, and whether statements are gone.
+fn losses(o: &Opening) -> (BTreeSet<String>, u64, bool) {
+    (o.damage.iter().map(|d| format!("{:?} in {}", d.kind, d.file)).collect(), o.cut, o.statements_lost)
+}
+
+/// A sound index, and the log has lost something. Then the index may go for that, also a loss that an open before this one has found
+/// and written down: what it is a witness of is that loss, and not a reason of its own. It goes only when the loss is in the note. One
+/// error at every operation, and the process ends when the index has gone, or the open failed: the next open tells all that one tells which
+/// nothing disturbed, and so does the one behind a close in order.
+#[test]
+fn nor_does_a_loss_of_the_log() {
+    let each = env("EACH", 5);
+    let (mut disks, mut faults, mut gone, mut failed, mut lossy, mut wrong) = (0, 0, 0, 0, 0, vec![]);
+    for start in starts().iter().filter(|s| s.name.ends_with(", sound")) {
+        // the head of each file of the store, its first record, and the end of what is in it
+        let files: Vec<_> =
+            start.disk.0.iter().filter(|(n, b)| *n != "index" && *n != "reserve" && !b.is_empty()).collect();
+        for (file, at) in files.iter().flat_map(|(n, _)| [0, 8, 1032, usize::MAX].map(|at| ((*n).clone(), at))) {
+            let mut disk = start.disk.clone();
+            let b = Arc::make_mut(disk.0.get_mut(&file).unwrap());
+            let last = b.iter().rposition(|x| *x != 0).unwrap();
+            b[at.min(last)] ^= 1;
+            // all of it is gone
+            if at == 0 {
+                disk.0.remove(&file);
+                // of a log that cannot be opened at all the error tells, each time
+                if Watched::new(&disk, start.promise, &[], false).open_store().is_err() {
+                    continue;
+                }
+            }
+            disks += 1;
+            let name = format!("{}, {file} is damaged at {}", start.name, at.min(last));
+            let undisturbed = Watched::new(&disk, start.promise, &[], false).open_close_and_open();
+            let want = [losses(&undisturbed.0), losses(&undisturbed.1)];
+            lossy += usize::from(!want[0].0.is_empty());
+            for kind in 0..KINDS_OF_FAULT {
+                // every one with EACH=1; other ones on each disk
+                for n in (disks % each..).step_by(each as usize) {
+                    let on = Watched::new(&disk, start.promise, &[(kind, n)], false);
+                    let opened = on.open_store();
+                    let watch = std::mem::take(&mut *on.watch.lock().unwrap());
+                    if watch.hit == 0 {
+                        break;
+                    }
+                    faults += 1;
+                    let mut left = vec![];
+                    if let Some((disk, _)) = watch.gone {
+                        gone += 1;
+                        left.push(("the index had gone", disk));
+                    }
+                    if opened.is_err() {
+                        failed += 1;
+                        left.push(("the open had failed", on.files.disk()));
+                    }
+                    for (when, disk) in left {
+                        let next = Watched::new(&disk, start.promise, &[], false).open_close_and_open();
+                        for (told, want, which) in [
+                            (losses(&next.0), &want[0], "the next"),
+                            (losses(&next.1), &want[1], "the one behind a close"),
+                        ] {
+                            // more is right: an index that is made again reads all of the log
+                            if !told.0.is_superset(&want.0) || told.1 < want.1 || want.2 && !told.2 {
+                                let error = (kind, n, &watch.on);
+                                wrong.push(format!(
+                                    "{name}, an error at {error:?}, {when}, {which}: {told:?}, undisturbed {want:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("a loss of the log: {faults} errors, the index had gone in {gone}, {failed} opens failed, {lossy} of {disks} disks have a loss; {} WRONG", wrong.len());
+    assert!(wrong.is_empty(), "{} wrong, the first: {:#?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    assert!(lossy > 40 && faults > 5000 && gone > 2000 && failed > 4000, "{lossy}, {faults}, {gone}, {failed}");
 }
