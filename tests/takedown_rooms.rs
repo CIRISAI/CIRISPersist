@@ -28,8 +28,8 @@ use ciris_persist::ask::blobs::{may_offer_blob, may_serve, BlobPlaneError, MaySe
 use ciris_persist::ask::chunks::{plan_file, ChunkError, ManifestOutcome, PlannedFile};
 use ciris_persist::ask::disclosures::Fetched;
 use ciris_persist::ask::moderation::{
-    content_class_flag, items_view, members_action_tombstone, new_report_names, objection_raised,
-    open_reports, report_state, Flag, PageItem, RoomAct,
+    content_class_flag, items_view, members_action_tombstone, moderation_ballot, new_report_names,
+    objection_raised, open_reports, report_state, Flag, PageItem, RoomAct,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, file_row, found_room, further_voice, reconsideration,
@@ -2557,6 +2557,116 @@ fn a_purge_that_is_open_again_can_be_put_away_and_stays_open() {
         assert!(done.destroyed() && !done.already_finalized, "{done:?}");
         assert_eq!(s.on_disk(mark), Some(false));
         day(0);
+    });
+}
+
+/// **The host's newest question counts.** It asked for the end of a members' removal and was let, and the store failed under the delete. Then the
+/// members answer otherwise. As long as the host does not ask again that is so for now only: they answer as before, and the sweep ends the
+/// purge. Where the host did ask again and was refused, what it was let before counts no more: no sweep ends the purge, and the host has to ask.
+/// If the disk does not take that refusal the host hears an error, and the refusal counts all the same.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn the_hosts_newest_question_for_an_end_counts() {
+    big(|| async {
+        let (mut by_a_sweep, mut by_the_host) = (0, 0);
+        for of in 0..6 {
+            let (damaged, asks_again, disk_is_full) = (of % 2 == 1, of >= 2, of >= 4);
+            let case =
+                format!("damaged {damaged}, asks again {asks_again}, disk full {disk_is_full}");
+            let mut s = Scene::new("sqlite::memory:").await;
+            let (mark, bytes) = ("A FILE ANSWERED TWICE ", file_of("A FILE ANSWERED TWICE "));
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = reported(&s, &s.c, &st, 2100).await;
+            let notice = hex::encode(n.0);
+            let finished = async |s: &Scene| {
+                let dir = s.b.engine.federation_directory();
+                let header = dir.purge_execution(&notice).await.expect("read");
+                header.expect("held").finalized_at.is_some()
+            };
+            day(34);
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            b.for_tests().fails("delete_blob");
+            assert!(s.b.engine.purge_finalize(&notice).await.is_err(), "{case}");
+            b.for_tests().works_again();
+            if damaged {
+                lose_a_purge::damage_the_header(&s.b.engine, &notice).await;
+            }
+
+            // a moderator says whether it is kept
+            let votes = async |s: &Scene, choice: &str, at: u64| {
+                let act = RoomAct {
+                    kind: GroupKind::Community,
+                    group: &s.first.group,
+                    head: &s.first.head,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: at,
+                };
+                let says = moderation_ballot(&s.a.pen, &act, &n.0, choice).expect("a ballot");
+                put(&s.b.engine, &sign(&s.a, &says).await, "a moderator's vote").await;
+            };
+            votes(&s, "for", 2200).await;
+            s.b.engine.takedown_sweep().await.expect("sweep");
+            assert!(s.serves(&s.r, &st, &digest).await, "{case}: it is kept");
+            let to_put_away = async |s: &Scene| {
+                let looked = s.b.engine.purge_was_looked_at(&n.0).await;
+                looked.expect("asked")
+            };
+            if damaged {
+                let said = "CarriedOutAgain { finished: false }, RunTheTakedownSweep";
+                let said = format!("{said}, community_standards");
+                lose_a_purge::trouble_is(&s.b.engine, &notice, &said).await;
+                assert!(!to_put_away(&s).await, "{case}: a sweep can end it still");
+            }
+            if disk_is_full {
+                b.for_tests().disk_is_full(true);
+                let refused = s.b.engine.purge_finalize(&notice).await;
+                b.for_tests().disk_is_full(false);
+                assert!(refused.is_err(), "{case}: {refused:?}");
+            } else if asks_again {
+                assert!(s.finalizes(&n).await.voided, "{case}");
+                let news = s.b.engine.store_news().expect("the news").purges_made_again;
+                assert_eq!(news.map(|p| p.to_ask_for), damaged.then_some(1), "{case}");
+                if damaged {
+                    let said = "OpenAgain { may_have_ended: false }, AskForItsEnd";
+                    let said = format!("{said}, community_standards");
+                    lose_a_purge::trouble_is(&s.b.engine, &notice, &said).await;
+                    assert!(to_put_away(&s).await, "{case}");
+                }
+                assert!(s.b.engine.store_news().expect("the news").is_well());
+                assert!(!to_put_away(&s).await, "{case}: nothing is left to say");
+            }
+
+            if !disk_is_full {
+                starts_anew(&mut s).await;
+            }
+            votes(&s, "against", 2203).await;
+            assert!(!s.serves(&s.r, &st, &digest).await, "{case}: removed again");
+            assert!(s.holds(&digest).await && !finished(&s).await, "{case}");
+            for _ in 0..2 {
+                s.b.engine.takedown_sweep().await.expect("sweep");
+            }
+            assert_eq!(finished(&s).await, !asks_again, "{case}");
+            assert_eq!(s.on_disk(mark), Some(asks_again), "{case}");
+            if asks_again {
+                let done = s.finalizes(&n).await;
+                assert!(
+                    done.destroyed() && !done.already_finalized,
+                    "{case}: {done:?}"
+                );
+                assert!(
+                    finished(&s).await && s.on_disk(mark) == Some(false),
+                    "{case}"
+                );
+                by_the_host += 1;
+            } else {
+                by_a_sweep += 1;
+            }
+            day(0);
+        }
+        assert_eq!((by_a_sweep, by_the_host), (2, 4));
     });
 }
 

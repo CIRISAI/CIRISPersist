@@ -1033,7 +1033,8 @@ the upkeep or the next open takes the bytes.
 **A purge is final when its bytes are gone, and a sweep ends only a purge whose end the host asked for and was let.** `Engine::purge_finalize` is the asking. `src/ask`
 judges it, and before anything is deleted the store writes a record beside the header (`asked` and the notice's id): the first read of the tombstones of that notice in that call
 is the word that it was let. A refusal writes none. If the disk does not take the record, the call is an error and nothing is deleted. The record stays as long as the
-header. `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
+header, or until the host asks again and is refused: **its newest question counts**, so after a refusal no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
+(`the_hosts_newest_question_for_an_end_counts`). `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
 anew: a notice that was lifted in between is void. The store writes "final" for none by itself. SQLite's sweep ends no purge either whose end nobody asked for, but for a
 takedown that destroys on receipt, which each sweep carries out until it is final, on both.
 
@@ -1047,7 +1048,8 @@ that the purge is final. `News::unfinished` tells of bytes that lie there still.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
 Where a withdrawal wants the same bytes and the disk refuses that delete, the withdrawal has its own note, and its sweep takes the bytes; the purge is not begun by it. The host
 may hold an end back for a reason that nobody reads here yet (a legal hold, #1081).
-Where the answer is `voided`, the act is over or answered since: call `Engine::purge_was_looked_at` then, so that the news stop telling of a purge that waits for the host.
+Where the answer is `voided`, the act is over or answered since, and no sweep ends the purge any more. Call `Engine::purge_was_looked_at`, so that the news stop telling of a purge that waits for the host. If the act comes into
+force again, ask again.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 

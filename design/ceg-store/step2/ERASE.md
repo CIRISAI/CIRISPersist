@@ -499,7 +499,7 @@ say how many there are, how many of them are not carried out yet, how many of th
 - the host asks for its end (`Engine::purge_finalize`) and is let, or hears that a takedown or a steward's purge is over: it has decided then. **The rows that go in that call are not named**, also where the
   purge may have been carried out before and they came back since. The purge's tombstones and the kept sets of the rows are what is left to ask.
 
-So one kind stays in the news for good: a removal for whose end the host had asked, and that was answered since (below).
+So a removal for whose end the host had asked, and that was answered since, stays in the news until the host asks again (below).
 `a_purge_made_again_is_in_the_news_until_the_host_has_looked` asks before and after the sweep, and after a new start each time.
 
 **A header that nobody asks for.** The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So the first sweep after an open looks at those once, by
@@ -536,10 +536,12 @@ record was written anew and is whole. `purges_to_look_at()` goes on naming it.
 - when it is carried out;
 - when its window is over and the act is read as ended: a takedown not in force any more, a steward's purge that was reversed. Nothing is deleted then.
 
-It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it can go on for good: a members' removal that was answered since** (kept,
+It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it goes on until the host asks again: a members' removal that was answered since** (kept,
 gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It is no failure in the news. If the host
-had been let before the members answered otherwise, it stays "not finished" in `purges_to_look_at()` and costs one reading of its report at each sweep (read, not run). If not, no sweep asks for it, to ask
-ends nothing (the answer is `voided`), and the host can put it away (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
+had been let before the members answered otherwise, it stays "not finished" in `purges_to_look_at()`, costs one reading of its report at each sweep, and a sweep ends it if the members change their answer once more.
+**The host's newest question counts:** if it asks again and is refused (`voided`), the store forgets that it was let. From then on no sweep ends the purge, **also not if the members remove the row once more: the host has to ask**
+(`the_hosts_newest_question_for_an_end_counts`; in one write, and where the disk does not take it the call is an error and the refusal counts all the same). If the host had not been let, no sweep asks for it. In both cases to ask
+ends nothing, and the host can put it away (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
