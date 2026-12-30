@@ -7,7 +7,7 @@
 mod store_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::Damage,
+    log::{Damage, Harm},
     sim::{
         harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
         Fault, SimFile, SimFiles,
@@ -609,11 +609,9 @@ impl Scene {
                 if no_room && opened.is_ok() {
                     return vec![];
                 }
-                // An open that succeeded has told: the last thing it does is to take away the note of what it told.
+                // Every operation of it, the last ones too: until it has returned nobody was told.
                 let all = files.record();
-                let touched = files.touched(0..all.len() as u64);
-                let taken = touched.iter().rev().take_while(|(_, name)| name == "not-told").last();
-                let at = places(taken.map_or(all.len() as u64, |(at, _)| *at + 1));
+                let at = places(all.len() as u64);
                 let left = |at: u64| match way {
                     KilledWithoutRoom | Killed => all.killed(at as usize),
                     _ => SimFiles::from_disk(all.disk(at as usize, at % 6, &mut seeded(at)), true),
@@ -967,9 +965,7 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     let all = files.record();
     drop(s);
     assert!(!at_once.damage.is_empty());
-    let touched = files.touched(0..all.len() as u64);
-    let taken = touched.iter().rev().take_while(|(_, name)| name == "not-told").last();
-    let end = taken.map_or(all.len(), |(at, _)| *at as usize + 1);
+    let end = all.len();
     let silent: Vec<_> =
         (0..end).filter(|at| open(&all.killed(*at)).unwrap().1.damage.is_empty()).map(|at| (at, end)).collect();
     println!("killed at each of {end} operations: {} times the next open tells of no damage: {silent:?}", silent.len());
@@ -984,6 +980,78 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     };
     println!("at once: {}; after such a kill: {:?}", left(0), silent.first().map(|s| left(s.0)));
     assert!(silent.is_empty());
+}
+
+/// An open has succeeded, and nobody can know whether the host got what it told: it may die right then, for the very reason that the
+/// disk is hurt. So the next open tells the same again, and the one after it, until the host has made a change that is safe, or has closed the store.
+#[test]
+#[ignore = "red: the note of what was found is taken away inside the open (src/store/mod.rs, Found::told)"]
+fn what_an_open_told_is_told_again_until_the_host_goes_on() {
+    let files = SimFiles::new();
+    let mut run = Run::new(&files, 1, settings(), None).unwrap();
+    (0..STEPS).for_each(|_| run.step().unwrap());
+    drop(run);
+    let (record, mut rng) = (files.record(), seeded(1));
+    let (mut again, mut with_news, mut opens) = (BTreeMap::<&str, u64>::new(), 0, 0);
+    let mut wrong = Tally::new();
+    let step = if std::env::var("FULL").is_ok() { 7 } else { 61 };
+    for after in (0..=record.len()).step_by(step) {
+        let cut = record.disk(after, after as u64 % 4, &mut rng);
+        for (hurt, disk) in HURTS.iter().filter_map(|h| Some((h, hurt(&cut, h)?))) {
+            for index in ["gone", "kept"] {
+                let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
+                let scene = Scene { disk, version: 1, says: Durability::Synced };
+                let files = SimFiles::from_disk(scene.disk.clone(), true);
+                // one that does not open tells nothing: what is asked of those is elsewhere
+                let Ok((s, first)) = scene.open(&files) else { continue };
+                // what a kept index covers is told by nobody later, so what counts is that there was something to tell
+                if first.damage.is_empty() && first.cut == 0 && first.index_broke.is_none() {
+                    continue;
+                }
+                with_news += 1;
+                let mut look = |what: &'static str, files: &SimFiles, told: bool| {
+                    let (_s, then) = scene.open(files).unwrap();
+                    opens += 1;
+                    let other = told_otherwise(&first, &then);
+                    // What a walk finds is told as long as it is read, note or no note. A mended note and what was cut are not there any more.
+                    let from_note = |o: &Opening| {
+                        o.cut > 0 || o.damage.iter().any(|d| d.kind == Harm::Note && first.damage.contains(d))
+                    };
+                    match told {
+                        true if other.is_empty() => *again.entry(what).or_default() += 1,
+                        true => {
+                            wrong
+                                .entry(format!("{what}: {}", other.join(", ")))
+                                .or_insert((0, format!("after {after}, hurt: {hurt}, index {index}")))
+                                .0 += 1
+                        }
+                        false if !from_note(&then) => *again.entry(what).or_default() += 1,
+                        false => {
+                            wrong
+                                .entry(format!("{what}: told again"))
+                                .or_insert((0, format!("after {after}, hurt: {hurt}, index {index}")))
+                                .0 += 1
+                        }
+                    }
+                };
+                let returned = files.record().len();
+                let killed = files.record().killed(returned);
+                look("killed when the open has returned", &killed, true);
+                look("and killed once more", &SimFiles::from_disk(killed.disk(), true), true);
+                let gone = files.record().disk(returned, after as u64 % 6, &mut rng);
+                look("the power goes when the open has returned", &SimFiles::from_disk(gone, true), true);
+                s.change(&[ceg_store::log::Change { space: 1, key: b"the host goes on", value: Some(b"1") }]).unwrap();
+                let went_on = files.record();
+                look("killed after the first safe change", &went_on.killed(went_on.len()), false);
+                let closed = SimFiles::from_disk(scene.disk.clone(), true);
+                scene.open(&closed).unwrap().0.close().unwrap();
+                look("closed", &SimFiles::from_disk(closed.disk(), true), false);
+            }
+        }
+    }
+    println!("{with_news} opens had something to tell; {opens} opens after them; as it should be: {again:?}");
+    wrong.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
+    assert!(with_news > 100 && wrong.is_empty());
 }
 
 /// Two statements are confirmed, and three more in one commit. The power goes in the next one, some bytes of the first of the three are
