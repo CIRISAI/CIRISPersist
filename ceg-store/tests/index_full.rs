@@ -470,3 +470,73 @@ fn no_room_is_no_error_of_opening() {
         assert!(full > 5 && begun > 5);
     }
 }
+
+/// `look` changes nothing: a sound index is what `open` gives; with one of no use, or none, it is stopped, says why, and leaves
+/// every file byte for byte as it was, also when it is dropped. So whoever is killed then finds the same again. `reset` begins anew.
+#[test]
+fn a_look_leaves_what_is_of_no_use_as_it_is() {
+    let sound = SimFiles::new();
+    let w = Work::new(sound.clone(), 7, CACHE, 60);
+    let says = everything(&w.model, IDS).unwrap();
+    drop(w);
+    let (whole, len) = (sound.disk(), sound.disk().0["index"].len());
+    let (mut of_use, mut of_none, mut kinds) = (0, 0, BTreeSet::new());
+    let mut rng = Rng(shifted(11));
+    for n in 0..env("LOOKS", 1500) {
+        let mut disk = whole.clone();
+        let index = Arc::make_mut(disk.0.get_mut("index").unwrap());
+        match n % 5 {
+            0 => index.truncate(rng.to(len as u64) as usize),
+            // both heads: neither is whole, or redb's own is another under a sum that is right
+            1 => (0..2).for_each(|slot| index[slot * 4096 + rng.to(400) as usize] ^= 1 << rng.to(8)),
+            2 => forge_heads(index, &mut rng),
+            _ => {
+                let at = rng.to(len as u64) as usize;
+                index[at] ^= 1 << rng.to(8);
+            }
+        }
+        if n == 0 {
+            disk.0.remove("index");
+        }
+        for promise in [Durability::Synced, Durability::BestEffort] {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let on = Late::new(&files, promise);
+            let mut i = RedbIndex::look(on.clone(), CACHE).unwrap();
+            // of use as far as an open can see. Damage in a block is found when that is read
+            if i.covers() != Default::default() {
+                of_use += 1;
+                assert!(i.thrown_away().is_none());
+                if let Ok(now) = everything(&i, IDS) {
+                    same(&now, &says, format!("disk {n}"));
+                }
+                continue;
+            }
+            of_none += 1;
+            let why = |i: &RedbIndex<Late>| i.thrown_away().map(|e| e.to_string());
+            let first = why(&i);
+            kinds.extend(first.clone());
+            assert_eq!(first.is_some(), n > 0, "disk {n}");
+            assert!(i.tied_to() == 0 && matches!(i.newest(), Err(Error::Stopped)), "disk {n}");
+            assert!(files.disk().0 == disk.0, "disk {n}, {promise:?}: a look changed it ({first:?})");
+            drop(i);
+            assert!(files.disk().0 == disk.0, "disk {n}, {promise:?}: closing changed it ({first:?})");
+            i = RedbIndex::look(on, CACHE).unwrap();
+            assert_eq!(why(&i), first, "disk {n}: the second look says something else");
+            i.reset(2).unwrap();
+            assert_eq!((i.newest().unwrap(), i.covers().2), (None, 2));
+        }
+    }
+    println!("{of_use} of use, {of_none} of none, for {} reasons: {kinds:?}", kinds.len());
+    assert!(of_use > 100 && of_none > 500 && kinds.len() > 3);
+}
+
+/// Some byte of redb's own head is another in both heads, under sums that are right.
+fn forge_heads(index: &mut [u8], rng: &mut Rng) {
+    let (at, bit) = (32 + rng.to(320) as usize, 1 << rng.to(8));
+    for slot in 0..2 {
+        let head = &mut index[slot * 4096..][..512];
+        head[at] ^= bit;
+        let sum = crc32fast::hash(&[&head[..24], &head[28..]].concat());
+        head[24..28].copy_from_slice(&sum.to_le_bytes());
+    }
+}

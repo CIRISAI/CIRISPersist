@@ -534,8 +534,8 @@ fn a_note_lost_with_what_it_named() {
     }
 }
 
-/// On a full disk the note that says it takes its room from what is kept for erasures. Where nothing is left of that an empty file
-/// says it, and where there is no room for that either the store stays shut: opened, it would forget.
+/// On a full disk the note that says it takes its room from what is kept for erasures. Where nothing is left of that
+/// the store stays shut: opened, it would forget.
 #[test]
 fn on_a_full_disk() {
     let (mut disk, truth, last) = filled(settings(), true);
@@ -548,7 +548,7 @@ fn on_a_full_disk() {
     disk = files.disk();
     disk.0.insert("index".into(), index);
     let disk = hurt(&disk, &last, &Hurt::Bit(at + 8, 0));
-    for (free, reserve, opens) in [(0, true, true), (0, false, false), (1, false, true)] {
+    for (free, reserve, opens) in [(0, true, true), (0, false, false), (1, false, false)] {
         let mut disk = disk.clone();
         if !reserve {
             disk.0.remove("reserve").unwrap();
@@ -562,14 +562,15 @@ fn on_a_full_disk() {
             }
             Err(e) => assert!(!opens && matches!(e, Error::Full), "{e}"),
         }
-        assert_eq!(said(&files), [opens, false]);
+        assert!(said(&files)[0] || !opens);
         files.heal();
         assert!(look(&files, &truth).unwrap().0.facts_lost);
     }
 }
 
 /// A loss was written down before, and now there is a new one on a full disk: the number has it, with room from what is kept for
-/// erasures. With nothing left of that it may miss it, but the open tells of it and it is in the list of all losses, now and when there is room again.
+/// erasures. With nothing left of that the store does not open: it is told when there is room.
+/// It is in the list of all losses, now and when there is room again.
 #[test]
 fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     let (mut disk, _, last) = filled(settings(), true);
@@ -585,14 +586,22 @@ fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     before.extend(77u64.to_le_bytes());
     disk.0.insert("facts-lost".into(), Arc::new(before));
     let is_new = |d: &Damage| d.file == last && d.kind == Harm::Hole;
-    for (free, reserve, counted) in [(Some(0), true, 2), (Some(0), false, 1), (Some(7), false, 1), (None, true, 2)] {
+    for (free, reserve, counted) in [(Some(0), true, 2), (Some(0), false, 0), (Some(7), false, 0), (None, true, 2)] {
         let mut disk = disk.clone();
         if !reserve {
             disk.0.remove("reserve").unwrap();
         }
         let files = SimFiles::from_disk(disk, false);
         files.set_free(free);
-        let (s, opening) = open(&files).unwrap();
+        let opened = open(&files);
+        if counted == 0 {
+            assert!(matches!(opened, Err(Error::Full)), "{free:?} free");
+            files.heal();
+            let (_, opening) = open(&files).unwrap();
+            assert!(opening.counts.facts == 2 && opening.damage.iter().any(is_new), "{free:?} free: {opening:?}");
+            continue;
+        }
+        let (s, opening) = opened.unwrap();
         let what = format!("{free:?} free: {opening:?}");
         assert!(opening.facts_lost && opening.damage.iter().any(is_new) && !opening.index_made_again, "{what}");
         assert_eq!(opening.counts.facts, counted, "{what}");

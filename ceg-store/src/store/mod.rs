@@ -220,10 +220,8 @@ impl Default for Settings {
 impl Settings {
     /// Open the index on these files as it is set here. For [`Store::open`]: `|| settings.open_index(files)`.
     pub fn open_index<F: Files>(&self, files: F) -> Result<crate::index::RedbIndex<F>> {
-        match self.index_cache {
-            Some(bytes) => crate::index::RedbIndex::open_with_cache(files, bytes),
-            None => crate::index::RedbIndex::open(files),
-        }
+        // it changes nothing: one that is of no use is deleted once it is written down why
+        crate::index::RedbIndex::look(files, self.index_cache.unwrap_or(crate::index::CACHE))
     }
 }
 
@@ -423,9 +421,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     ) -> Result<(Self, Opening)> {
         let mended = distrust(&*files, &log_files, settings.log, evidence)?;
         let (had, free) = (room_for(&*files, 0), files.free_space().ok().flatten());
+        // the log takes this first
+        let kept = log::RESERVE_WHOLE.saturating_sub(size(&*files, "reserve"));
+        let no_room = |rows| Error::NoRoomForIndex { at_least: more_than(free, had.max(least_room(rows))) + kept };
         let mut index = match index() {
             // How many rows there are only the log could say, and that is not opened for this: an open of it finds things.
-            Err(Error::Full) => return Err(Error::NoRoomForIndex { at_least: more_than(free, had) }),
+            Err(Error::Full) => return Err(no_room(0)),
             index => index?,
         };
         let (mut a, mut b, version) = index.covers();
@@ -439,7 +440,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             (a, b) = nothing;
         }
         if let (Some(e), false) = (index.thrown_away(), evidence.making) {
-            // its file is gone already
             evidence.making = true;
             evidence.broke = Some(match e {
                 // so an index says that its engine panicked
@@ -447,7 +447,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 e => again::why(e),
             });
         }
-        let (mut log, found) = open_log(&log_files, settings.log, (a, b), evidence)?;
+        let (mut log, found) = open_log(&log_files, settings.log, (a, b), evidence).map_err(|e| match e {
+            // there is no index, so what is missing for the log is the least of it
+            Error::Full if (a, b) == nothing => no_room(0),
+            e => e,
+        })?;
         if !evidence.making && is_other {
             evidence.broke = Some(Broke::OtherLog);
         } else if !evidence.making && found.index_is_older {
@@ -477,12 +481,17 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         if lost::were_dropped(&*files, (a, b, version))? {
             news.lost.append(&mut lost::marks(&*files, lost::INDEXED)?);
         }
+        // before the index can go past it, or is deleted
+        evidence.add(&news.damage);
+        // also what an open before this one found, and mended
+        news.any |= evidence.losses().any(|d| lost::is_of_facts(d) && d.fact.is_none());
         let mut names = vec![];
         if !fits || covered.is_none() {
             names = lost_names(&*files, &index, covered, &mut news)?;
         }
         let mut moving = !names.is_empty();
-        note(&mut log, &mut opening.used_reserve, &mut |last| write_down(&*files, &news, last))?;
+        write_evidence(&mut log, &mut opening.used_reserve, &*files, evidence)?;
+        note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news, false))?;
         opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
         names.append(&mut news.named);
         let (mut walked, mut waits) = (None, false);
@@ -523,17 +532,19 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             None => {
                 if fits && covered.is_some() {
                     news = lost::news(&log, a, covered, true)?;
+                    evidence.add(&news.damage);
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     moving = !names.is_empty();
-                    note(&mut log, &mut opening.used_reserve, &mut |last| write_down(&*files, &news, last))?;
+                    note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news, false))?;
                     opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
                     names.append(&mut news.named);
                 }
                 if moving {
-                    let mut begin = |_| lost::begin_to_move(&*files, (a, b, version));
+                    let mut begin = || lost::begin_to_move(&*files, (a, b, version));
                     note(&mut log, &mut opening.used_reserve, &mut begin)?;
                 }
                 (from, evidence.making) = (nothing, true);
+                write_evidence(&mut log, &mut opening.used_reserve, &*files, evidence)?;
                 let mut make = || {
                     again::caught(|| {
                         index.reset(rule.version())?;
@@ -550,9 +561,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         make()
                     })
                     .map_err(|e| match e {
-                        Error::Full => {
-                            Error::NoRoomForIndex { at_least: more_than(free, had.max(least_room(log.next_number()))) }
-                        }
+                        Error::Full => no_room(log.next_number()),
                         e => e,
                     })?
             }
@@ -566,7 +575,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         lost::take_away(&*files, lost::MOVING)?;
         opening.damage = walked.damage;
         // not taken out: an error may still come
-        found::add(&mut opening.damage, evidence.losses().cloned());
+        evidence.losses().for_each(|d| found::add(&mut opening.damage, std::slice::from_ref(d)));
         opening.index_broke = evidence.broke.clone().or(opening.index_broke);
 
         let reserve = log.reserve();
@@ -816,26 +825,16 @@ fn lost_names<F: Files, I: Index>(
     }
 }
 
-/// A note that an open has to write, with room from the log's reserve if there is no other. It is told when nothing is left of that.
-fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut(bool) -> Result<()>) -> Result<()> {
+/// A note that an open has to write, with room from the log's reserve if there is no other. `Error::Full`: nothing is left of that, and
+/// the open ends.
+fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut() -> Result<()>) -> Result<()> {
     let mut tries = 0;
     let written = log.finish_open_with(&mut || {
         tries += 1;
-        write(false)
+        write()
     });
     *used |= tries > 1;
-    match written {
-        Err(Error::Full) => write(true),
-        written => written,
-    }
-}
-
-/// The same before there is a log.
-fn before_the_log<F: Files>(files: &F, write: &mut dyn FnMut(bool) -> Result<()>) -> Result<()> {
-    match log::with_room(files, &mut || write(false)) {
-        Err(Error::Full) => write(true),
-        written => written,
-    }
+    written
 }
 
 /// Write down what is lost, before anything takes away what says it.
@@ -890,7 +889,7 @@ fn open_log<F: Files>(
     let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         // what an open before this one wrote down and did not mend is no new loss
         let known = evidence.damage.clone();
-        found::add(&mut evidence.damage, damage.iter().cloned());
+        evidence.add(damage);
         log::with_room(&**files, &mut || evidence.write(&**files))?;
         for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             let what = lost::what_to_say(d);
@@ -898,23 +897,37 @@ fn open_log<F: Files>(
                 true => lost::mark(d),
                 false => lost::new_mark(&**files, what, d)?,
             };
-            before_the_log(&**files, &mut |last| lost::say(&**files, what, &[mark], last))?;
+            log::with_room(&**files, &mut || lost::say(&**files, what, &[mark], false))?;
         }
         let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();
-        before_the_log(&**files, &mut |last| lost::say(&**files, lost::STATEMENTS, &statements, last))
+        log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements, false))
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
-    found::add(&mut evidence.damage, log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
-    if evidence.is_news() {
-        note(&mut log, &mut opening.used_reserve, &mut |_| evidence.write(&**files))?;
-    }
+    evidence.add(&log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
+    write_evidence(&mut log, &mut opening.used_reserve, &**files, evidence)?;
     Ok((log, opening))
+}
+
+/// Before anything goes that says it. If there is no room for it the open ends here, and the next one finds it again.
+fn write_evidence<F: Files, G: Files>(
+    log: &mut Log<F>,
+    used: &mut bool,
+    files: &G,
+    evidence: &mut Found,
+) -> Result<()> {
+    match evidence.is_news() {
+        true => note(log, used, &mut || evidence.write(files)),
+        false => Ok(()),
+    }
 }
 
 /// So many bytes an index takes at least: as many as the file that is there, or what the rows take alone.
 fn room_for<F: Files>(files: &F, next: Number) -> u64 {
-    let had = files.open(INDEX, false).ok().flatten().and_then(|f| f.size().ok());
-    had.unwrap_or(0).max(least_room(next))
+    size(files, INDEX).max(least_room(next))
+}
+
+fn size<F: Files>(files: &F, name: &str) -> u64 {
+    files.open(name, false).ok().flatten().and_then(|f| f.size().ok()).unwrap_or(0)
 }
 
 /// How much to ask for, if an index needs so much at least and that was free and not enough. **Always more than there was**: a host that

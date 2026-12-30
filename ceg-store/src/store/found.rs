@@ -3,20 +3,23 @@
 //! An open mends: it cuts off what a power cut left, writes lost notes again and makes the index anew. The next open finds nothing of that.
 //! So an open that ends in an error, for want of room or for any other reason, would take the evidence with it, and so would a process that
 //! is killed in it. It is written down in the file [`NOT_TOLD`]: what the log is about to write over, before that; the rest
-//! right after the log is open; why the index was of no use, when the open gives its error. The next open adds it to what it tells,
+//! before the index goes past it or is deleted. The next open adds it to what it tells,
 //! no item twice, and the file goes when an open has succeeded.
 //!
-//! It is written only if there is something to tell. A damage in it has not the statement, the fact and the neighbours it may have had: what
-//! has those is in a segment, and is found again there.
+//! It is written only if there is something to tell. If there is no room for it, also not in what is kept for erasures, the open ends with
+//! [`Error::Full`] before it has mended anything of that. Of some hundred damages it has the first ones ([`ENOUGH`]).
 use super::{lost, Broke};
 use crate::{
     files::{File, Files},
-    log::{Between, Damage, Harm},
+    log::{Between, Damage, Harm, Neighbour},
+    types::Space,
     Error, Result,
 };
 
 pub(super) const NOT_TOLD: &str = "not-told";
-/// No more of it is read. Some hundred items are far below that.
+/// No damage is added once it is so long: it has to find room in what is kept for erasures. That is some 400.
+const ENOUGH: u64 = 48 << 10;
+/// No more of it is read.
 const MOST: u64 = 1 << 20;
 
 #[derive(Default)]
@@ -50,32 +53,104 @@ const OTHER: u8 = 66;
 
 /// Whether these are the same damage, whatever else each open could say of it.
 fn same(a: &Damage, b: &Damage) -> bool {
-    (a.kind, a.at, &a.file) == (b.kind, b.at, &b.file) && (a.len == b.len || a.kind == Harm::Cut)
+    (a.at, a.kind, &a.file) == (b.at, b.kind, &b.file) && (a.len == b.len || a.kind == Harm::Cut)
 }
 
-/// These too, each once.
-pub(super) fn add(to: &mut Vec<Damage>, more: impl IntoIterator<Item = Damage>) {
+/// How much is said of it: a walk that begins behind it does not know what is before it, and so on.
+fn said(d: &Damage) -> usize {
+    let some = [d.statement.is_some(), d.fact.is_some(), d.between.before.is_some(), d.between.after.is_some()];
+    some.iter().filter(|s| **s).count()
+}
+
+/// These too, each once, as whoever knew most of it said it.
+pub(super) fn add(to: &mut Vec<Damage>, more: &[Damage]) {
     for d in more {
-        if !to.iter().any(|t| same(t, &d)) {
-            to.push(d);
+        match to.iter_mut().find(|t| same(t, d)) {
+            Some(t) if said(t) < said(d) => *t = d.clone(),
+            Some(_) => {}
+            None => to.push(d.clone()),
         }
     }
 }
 
-/// Kind, two numbers, the name of the file with its length before it, and a checksum over these.
-fn item(to: &mut Vec<u8>, kind: u8, at: u64, len: u64, file: &str) {
-    let from = to.len();
-    to.push(kind);
-    to.extend(at.to_le_bytes());
-    to.extend(len.to_le_bytes());
-    to.push(file.len() as u8);
-    to.extend(file.as_bytes());
-    let sum = crc32fast::hash(to.get(from..).unwrap_or_default());
-    to.extend(sum.to_le_bytes());
+/// Its length, a checksum, and the rest: the kind, which of the parts are there, the numbers, the file, the statement, the key.
+fn item(to: &mut Vec<u8>, kind: u8, d: &Damage) {
+    let mut parts = 0;
+    let mut numbers = [d.at, d.len, 0, 0, 0, 0];
+    for (i, near) in [d.between.before, d.between.after].into_iter().enumerate() {
+        if let Some(n) = near {
+            parts |= 1 << (2 * i);
+            numbers[2 + 2 * i] = n.number;
+            if let Some(first) = n.first_held {
+                parts |= 2 << (2 * i);
+                numbers[3 + 2 * i] = first;
+            }
+        }
+    }
+    let mut b = vec![kind, 0, d.file.len() as u8];
+    numbers.iter().for_each(|n| b.extend(n.to_le_bytes()));
+    b.extend(d.file.as_bytes());
+    if let Some(statement) = &d.statement {
+        parts |= 16;
+        b.extend(statement);
+    }
+    if let Some((space, key)) = &d.fact {
+        parts |= 32;
+        b.extend(space.to_le_bytes());
+        b.extend(key);
+    }
+    b[1] = parts;
+    to.extend((b.len() as u32).to_le_bytes());
+    to.extend(crc32fast::hash(&b).to_le_bytes());
+    to.extend(b);
 }
 
 fn number(b: &[u8]) -> u64 {
     b.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))
+}
+
+/// The first item of these: its kind, what it says, and how long it is. `None`: it is not whole, for a write of it was cut.
+fn first(b: &[u8]) -> Option<(u8, Damage, usize)> {
+    let len = number(b.get(..4)?) as usize;
+    let all = b.get(8..)?.get(..len)?;
+    if number(b.get(4..8)?) != crc32fast::hash(all).into() {
+        return None;
+    }
+    let (kind, parts, file) = (*all.first()?, *all.get(1)?, usize::from(*all.get(2)?));
+    let mut numbers = [0; 6];
+    for (n, b) in numbers.iter_mut().zip(all.get(3..51)?.chunks_exact(8)) {
+        *n = number(b);
+    }
+    let [at, length, before, before_first, after, after_first] = numbers;
+    let near = |shift: u8, number, first| {
+        let there = |bit: u8| parts >> shift & bit != 0;
+        there(1).then(|| Neighbour { number, first_held: there(2).then_some(first) })
+    };
+    let (file, rest) = all.get(51..)?.split_at_checked(file)?;
+    let (statement, rest) = match parts & 16 {
+        0 => (None, rest),
+        _ => rest.split_first_chunk::<32>().map(|(id, rest)| (Some(*id), rest))?,
+    };
+    let fact = match parts & 32 {
+        0 => None,
+        _ => rest.split_first_chunk::<2>().map(|(space, key)| (Space::from_le_bytes(*space), key.to_vec())),
+    };
+    let damage = Damage {
+        kind: HARMS.get(usize::from(kind)).copied().unwrap_or(Harm::Unknown),
+        file: String::from_utf8_lossy(file).into_owned(),
+        at,
+        len: length,
+        statement,
+        fact,
+        between: Between { before: near(0, before, before_first), after: near(2, after, after_first) },
+    };
+    Some((kind, damage, 8 + len))
+}
+
+/// An item that is no damage.
+fn other(to: &mut Vec<u8>, kind: u8, at: u64, file: &str) {
+    let between = Between::default();
+    item(to, kind, &Damage { kind: Harm::Note, file: file.into(), at, len: 0, statement: None, fact: None, between });
 }
 
 impl Found {
@@ -86,25 +161,13 @@ impl Found {
         let mut all = vec![0; f.size()?.min(MOST) as usize];
         let n = f.read_at(&mut all, 0)?;
         let mut b = all.get(..n).unwrap_or_default();
-        while let Some((head, rest)) = b.split_at_checked(18) {
-            let Some((file, rest)) = rest.split_at_checked(head[17].into()) else { break };
-            let Some((sum, rest)) = rest.split_at_checked(4) else { break };
-            let whole = b.get(..18 + file.len()).unwrap_or_default();
-            if sum != crc32fast::hash(whole).to_le_bytes() {
-                break;
-            }
-            b = rest;
-            let (kind, at, len) = (head[0], number(&head[1..9]), number(&head[9..17]));
-            let file = String::from_utf8_lossy(file).into_owned();
+        while let Some((kind, d, len)) = first(b) {
+            b = b.get(len..).unwrap_or_default();
             // of what is there more than once the last counts
             match kind {
-                DAMAGED => (found.making, found.broke) = (true, Some(Broke::Damaged { file, at })),
+                DAMAGED => (found.making, found.broke) = (true, Some(Broke::Damaged { file: d.file, at: d.at })),
                 OTHER.. => (found.making, found.broke) = (true, BROKE.get(usize::from(kind - OTHER)).cloned()),
-                kind => {
-                    let kind = HARMS.get(usize::from(kind)).copied().unwrap_or(Harm::Unknown);
-                    let between = Between::default();
-                    found.damage.push(Damage { kind, file, at, len, statement: None, fact: None, between });
-                }
+                _ => found.damage.push(d),
             }
             found.written = (found.damage.len(), found.making, (n - b.len()) as u64);
         }
@@ -127,21 +190,34 @@ impl Found {
         let mut b = vec![];
         match &self.broke {
             _ if making == self.making => {}
-            Some(Broke::Damaged { file, at }) => item(&mut b, DAMAGED, *at, 0, file),
+            Some(Broke::Damaged { file, at }) => other(&mut b, DAMAGED, *at, file),
             why => {
                 let n = BROKE.iter().position(|b| Some(b) == why.as_ref()).unwrap_or(BROKE.len());
-                item(&mut b, OTHER + n as u8, 0, 0, "");
+                other(&mut b, OTHER + n as u8, 0, "");
             }
         }
         for d in self.damage.iter().skip(damages) {
+            if self.written.2 + b.len() as u64 > ENOUGH {
+                break;
+            }
             let kind = HARMS.iter().position(|h| *h == d.kind).unwrap_or(HARMS.len());
-            item(&mut b, kind as u8, d.at, d.len, &d.file);
+            item(&mut b, kind as u8, d);
         }
         b
     }
 
+    /// Whether there is something to write down before the next step. That an index is being made is no reason alone.
     pub fn is_news(&self) -> bool {
-        !self.news().is_empty()
+        (self.broke.is_some() || !self.damage.is_empty()) && !self.news().is_empty()
+    }
+
+    /// Remember this damage, once, or once more if there is more to say of it. Not of more than a thousand.
+    pub fn add(&mut self, more: &[Damage]) {
+        for d in more {
+            if self.damage.len() < 1000 && !self.damage.iter().any(|t| same(t, d) && said(t) >= said(d)) {
+                self.damage.push(d.clone());
+            }
+        }
     }
 
     /// Write down what is new, behind what is there: so a power cut takes nothing of that. It can be done again.
