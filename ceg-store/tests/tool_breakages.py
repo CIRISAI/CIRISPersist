@@ -187,6 +187,10 @@ M = [
     ("something is left out though the log is sound", [
         (COMPARE, "        self.numbers();", "        self.numbers();\n        self.answer.left_out += self.has.len() % 2;")], [INDEX]),
     ("store: what the index has seen is cut off", [(CHAIN, "        let sure = sure.max(seen);\n", "        let sure = sure.max(seen.min(HEADER));\n")], [HALF]),
+    ("store: any place in the last segment is one of the index", [
+        (CHAIN, "if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset)", "if h.at.offset > p.offset && h.at.offset < p.offset)")], [HALF]),
+    ("store: a place in the middle of a commit is one of the index", [
+        (CHAIN, "h.at.offset + h.at.len >= p.offset)", "h.at.offset + h.at.len > p.offset)")], [HALF]),
 ]
 
 

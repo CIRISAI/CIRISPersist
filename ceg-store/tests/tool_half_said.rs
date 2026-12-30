@@ -234,3 +234,220 @@ fn what_the_index_has_seen_is_not_cut_off() {
     // half a commit and one without its end, where a word is there that can be read
     assert_eq!(cut, 16);
 }
+
+/// A store that was copied, and each copy went on by itself: the log of one with the index of the other. Its place in the log is inside
+/// one of the records there, or between the last of them and the end of its commit, or by chance at the end of a commit, or behind the end of the log. `check` never takes it for a right one,
+/// and all that the log has is exported.
+#[test]
+fn an_index_of_another_time() {
+    for facts in [false, true] {
+        let go_on = |store: &Real, n: u8, len: usize| {
+            let bytes = [&[0, 0, 0][..], &vec![n; len]].concat();
+            if facts {
+                return store.change(&[Change { space: 3, key: &[n], value: Some(&bytes) }]).unwrap();
+            }
+            let put = Put { statement: id(100 + u64::from(n)), row: id(n.into()), first_held: 1, bytes: &bytes };
+            store.put(&[put]).unwrap();
+        };
+        let folder = Folder::new();
+        let store = open(&folder);
+        (0..3).for_each(|n| go_on(&store, n, 100));
+        store.close().unwrap();
+        // a commit has 56 bytes at its end, so the second place is right before that
+        for (len, others) in [(700, 20), (356, 300), (300, 300), (20, 700)] {
+            let with = |numbers: &[u8], len: usize| {
+                let folder = Folder::of(&folder.files());
+                let store = open(&folder);
+                numbers.iter().for_each(|n| go_on(&store, *n, len));
+                store.close().unwrap();
+                folder
+            };
+            let (ours, other) = (with(&[10, 11], len), with(&[20], others));
+            let log = if facts { "own-00000001" } else { LOG };
+            let place = other.read(log).len();
+            if len == 356 {
+                assert_eq!(ours.read(log)[place..place + 2], [0xCE, 7], "no end of a commit begins there");
+            }
+            let right = ours.run("export", &[]).out;
+            assert_eq!(ours.run("check", &[]).code, 0);
+            let mut disk = ours.files();
+            disk.insert("index".into(), other.read("index"));
+            let folder = Folder::of(&disk);
+            let check = folder.run("check", &[]);
+            let why = format!("facts {facts}, {len} and {others}: {check:?}");
+            assert_eq!(check.code, 1, "{why}");
+            assert_eq!(folder.run("export", &[]).out, right, "{why}");
+            let has = |what: &str| check.out.contains(what);
+            let opening = open_saying(&folder).1;
+            match len {
+                700 | 356 => {
+                    assert!(has("index: it does not fit the log, so nothing was compared\n"), "{why}");
+                    assert!(has("DAMAGED index: ") && opening.index_made_again, "{why}: {opening:?}");
+                }
+                // The place says nothing here, and a store takes this index for its own. What is in it says it
+                300 => assert!(has("DAMAGED index: ") && has(", and the log does not say so\n"), "{why}"),
+                _ => {
+                    assert!(has("index: it covers more than is left of the log, so nothing was compared\n"), "{why}");
+                    // the end that the log never had, once
+                    assert!(opening.index_made_again && opening.damage.len() == 1, "{why}: {opening:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The third of these by itself, the place at the end of a commit by chance: the store takes that index for its own, and says nothing. What it
+/// then serves is never another's: its own text or value, "damaged", "erased", or nothing. `check` tells each such index that has something else
+/// than the log, and once the index is made again from the log everything is there and right.
+#[test]
+fn what_is_served_with_an_index_of_another_time() {
+    type Go = fn(&Real);
+    fn text(n: u8) -> Vec<u8> {
+        [&[0, 0, 0][..], &[n; 300]].concat()
+    }
+    fn put(s: &Real, n: u8) {
+        let (statement, row) = (id(100 + u64::from(n)), id(n.into()));
+        s.put(&[Put { statement, row, first_held: 1, bytes: &text(n) }]).unwrap();
+    }
+    fn fact(s: &Real, key: u8, value: Option<u8>) {
+        let value = value.map(|v| [v; 50]);
+        s.change(&[Change { space: 3, key: &[key], value: value.as_ref().map(|v| &v[..]) }]).unwrap();
+    }
+    const NAMES: [u8; 5] = [0, 1, 2, 10, 20];
+    // for each number its statement, its row, its fact. Nothing is ever another's
+    let look = |s: &Real| {
+        let read = |n: u8, t: Text| match t {
+            Text::Whole(b) => {
+                assert_eq!(b, text(n), "the text of another under {n}");
+                "whole".to_owned()
+            }
+            other => format!("{other:?}"),
+        };
+        let one = |n: u8| {
+            let statement = s.statement(&id(100 + u64::from(n))).unwrap().map(|v| read(n, v.text));
+            let row: Vec<_> = s.row(&id(n.into())).unwrap().into_iter().map(|v| read(n, v.text)).collect();
+            let fact = s.fact(3, &[n]).map(|v| v.map(|v| v[0])).map_err(|_| "damaged");
+            format!("{n}: {statement:?} {row:?} {fact:?}")
+        };
+        for held in s.feed(0, 99).unwrap() {
+            let n = (0..=20).find(|n| id((*n).into()) == held.row).unwrap();
+            read(n, s.read(&held).unwrap().text);
+        }
+        NAMES.map(one)
+    };
+    let mut others = 0;
+    let cases: [(Go, Go); 7] = [
+        (|s| put(s, 10), |s| put(s, 20)),
+        (|s| _ = s.erase(&id(1)).unwrap(), |s| _ = s.erase(&id(2)).unwrap()),
+        // the value by the one, that of the other must not come
+        (|s| fact(s, 10, Some(10)), |s| fact(s, 20, Some(20))),
+        (|s| fact(s, 10, Some(10)), |s| fact(s, 10, Some(20))),
+        (|s| fact(s, 1, Some(10)), |s| fact(s, 1, Some(20))),
+        (|s| fact(s, 1, Some(10)), |s| fact(s, 2, Some(20))),
+        (|s| fact(s, 1, None), |s| fact(s, 2, None)),
+    ];
+    for (i, (ours, theirs)) in cases.into_iter().enumerate() {
+        let folder = Folder::new();
+        let store = open(&folder);
+        (0..3).for_each(|n| put(&store, n));
+        (0..3).for_each(|n| fact(&store, n, Some(n)));
+        store.close().unwrap();
+        let with = |go: Go| {
+            let folder = Folder::of(&folder.files());
+            let store = open(&folder);
+            go(&store);
+            store.close().unwrap();
+            folder
+        };
+        let (ours, theirs) = (with(ours), with(theirs));
+        let right = look(&open(&ours));
+        let mut disk = ours.files();
+        disk.insert("index".into(), theirs.read("index"));
+        let folder = Folder::of(&disk);
+        let check = folder.run("check", &[]);
+        let (store, opening) = open_saying(&folder);
+        // this is the limit: if it is ever told, say so here and in PROOF.md
+        assert!(!opening.index_made_again && opening.damage.is_empty(), "{i}: {opening:?}");
+        let now = look(&store);
+        store.close().unwrap();
+        assert_eq!(check.code, i32::from(now != right), "{i}: {now:?} {right:?} {check:?}");
+        assert!(now == right || check.out.contains("DAMAGED index: "), "{i}: {check:?}");
+        others += usize::from(now != right);
+        // The limit, as it is: "Until that index is deleted, what only this log has reads as if it were not there, and an erasure of it erases
+        // nothing and says so only by its count 0"
+        let copy = Folder::of(&disk);
+        let store = open(&copy);
+        let is_in_the_file = |n: u8| copy.read(LOG).windows(300).any(|w| *w == [n; 300]);
+        match i {
+            0 => {
+                assert_eq!(store.erase(&id(10)).unwrap(), 0);
+                assert!(is_in_the_file(10), "the text of what only this log has is erased: the limit is gone");
+                // the row that only the other has: no place of this log is written over for it, not even once it is put here
+                for _ in 0..2 {
+                    let said = store.erase(&id(20)).unwrap_err().to_string();
+                    assert!(said.contains("an erasure of a place where the row is not"), "{said}");
+                    put(&store, 20);
+                    assert!(is_in_the_file(10) && is_in_the_file(20));
+                }
+            }
+            1 => {
+                assert_eq!(store.erase(&id(2)).unwrap(), 0);
+                assert!(is_in_the_file(2), "the text of what reads erased is gone: the limit is gone");
+                assert!(!is_in_the_file(1));
+            }
+            _ => {}
+        }
+        // and a row that both have is erased
+        assert_eq!(store.erase(&id(0)).unwrap(), 1);
+        let text = store.statement(&id(100)).unwrap().unwrap().text;
+        assert!(text == Text::Erased && !store.is_stopped(), "{text:?}");
+        store.close().unwrap();
+        std::fs::remove_file(folder.0.join("index")).unwrap();
+        assert_eq!(look(&open(&folder)), right, "{i}");
+    }
+    assert_eq!(others, 5);
+}
+
+/// The last commit has lost its end, `confirmed` is behind, and only the index knows how far the log went. Nothing is cut off: what is left of
+/// that commit is told as a place that cannot be read, and what is missing behind it as the lost end, each once, before an open and after it.
+#[test]
+fn a_lost_end_that_only_the_index_knows() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    let commit = |i: u64| {
+        let bytes = [&[0, 0, 0][..], &[b'a' + i as u8; 300]].concat();
+        store.put(&[Put { statement: id(100 + i), row: id(i), first_held: 1, bytes: &bytes }]).unwrap();
+        store.change(&[Change { space: 3, key: &[i as u8], value: Some(&[1; 50]) }]).unwrap();
+    };
+    (0..3).for_each(commit);
+    store.note_the_end().unwrap();
+    let three = folder.files();
+    commit(3);
+    store.flush().unwrap();
+    let four = folder.files();
+    for log in [LOG, "own-00000001"] {
+        let (start, end) = (three[log].len(), four[log].len());
+        // so much is left, and from where on no record can be read
+        for (left, hole) in [(start, None), (start + 60, Some(start)), (end - 56, None), (end - 20, Some(end - 56))] {
+            let mut disk = four.clone();
+            disk.insert("confirmed".into(), three["confirmed"].clone());
+            disk.get_mut(log).unwrap().truncate(left);
+            let folder = Folder::of(&disk);
+            let hole = hole.map(|at| format!("DAMAGED {log} at {at}, {} bytes: no record", left - at));
+            let lost = format!("DAMAGED {log} at {left}, {} bytes: bytes that are missing", end - left);
+            let right: Vec<_> = hole.into_iter().chain([lost]).collect();
+            for time in ["before", "after"] {
+                let check = Folder::of(&folder.files()).run("check", &[]);
+                let told: Vec<_> = check.out.lines().filter(|l| l.starts_with("DAMAGED ")).collect();
+                let is_right = told.len() == right.len() && told.iter().zip(&right).all(|(t, r)| t.starts_with(r));
+                assert!(check.code == 1 && is_right, "{log}, {left} left, {time}: {right:?} {check:?}");
+                assert!(!check.out.contains(" bytes off "), "{log}, {left} left, {time}: {check:?}");
+                let (store, opening) = open_saying(&folder);
+                let is_facts = log != LOG;
+                assert_eq!((opening.statements_lost, opening.facts_lost), (!is_facts, is_facts), "{opening:?}");
+                assert_eq!((opening.cut, opening.damage.len()), (0, if time == "before" { right.len() } else { 0 }));
+                store.close().unwrap();
+            }
+        }
+    }
+}
