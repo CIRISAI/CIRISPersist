@@ -202,6 +202,8 @@ fn a_write_without_room_costs_no_index() {
             assert!(has_proofs(&w.index) && w.index.thrown_away().is_none(), "{what}");
         }
         println!("cache {cache}: the rest fitted in memory {fitted} times, {did_not} times not");
+        // a small cache does not hold it, and 1 MB does
+        assert!(if cache < 1 << 20 { did_not > 5 } else { fitted > 5 }, "cache {cache}: {fitted}, {did_not}");
     }
 }
 
@@ -395,7 +397,7 @@ fn the_sums_have_room_when_their_blocks_do() {
         }
     }
     println!("{refused} refused, {into_a_new_group} of 15 sizes go into a new group");
-    assert!(into_a_new_group > 5);
+    assert!(into_a_new_group > 5 && refused > 200);
 }
 
 /// `least_room` is never more than the file takes, for the smallest rows there are, and not of another order.
@@ -527,7 +529,7 @@ fn a_look_leaves_what_is_of_no_use_as_it_is() {
         }
     }
     println!("{of_use} of use, {of_none} of none, for {} reasons: {kinds:?}", kinds.len());
-    assert!(of_use > 100 && of_none > 500 && kinds.len() > 3);
+    assert!(of_use > 500 && of_none > 500 && kinds.len() > 3);
 }
 
 /// Some byte of redb's own head is another in both heads, under sums that are right.

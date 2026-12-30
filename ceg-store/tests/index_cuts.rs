@@ -151,17 +151,20 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
     let (total, shorter) = (done.iter().map(|d| d.0).sum::<u64>(), done.iter().filter(|d| d.1).count() / 4);
     println!("the file got shorter in {shorter} of 6 workloads");
     assert!(shorter > 0, "no cut around a file getting shorter");
-    println!("{total} power cuts");
+    let later: u64 = done.iter().map(|d| d.2).sum();
+    println!("{total} power cuts, {later} left a commit that was not safe yet");
+    assert!(total > 2500 && later > 300, "{total}, {later}");
 }
 
-/// Every fourth cut of a workload, from `part` on. How many, and whether the file got shorter in it.
-fn cuts(seed: u64, part: usize, each: u64) -> (u64, bool) {
+/// Every fourth cut of a workload, from `part` on. How many, whether the file got shorter in it, and how many cuts left more
+/// than what was safe.
+fn cuts(seed: u64, part: usize, each: u64) -> (u64, bool, u64) {
     let files = MemFiles::recording();
     let told = work(&files, seed, 60, if seed < 2 { 0 } else { 8 << 20 });
     let ops = std::mem::take(&mut files.disk().ops);
     let shorter = ops.iter().any(|o| matches!(o, Op::Truncate(_, len) if *len > 0));
     let mut rng = Rng(shifted(seed << 8 | part as u64));
-    let mut total = 0;
+    let (mut total, mut later) = (0, 0);
     let cuts = (0..=ops.len()).filter(|cut| *cut == 0 || cut_after(&ops, *cut));
     for cut in cuts.skip(part).step_by(4) {
         // a reset begins with a delete: from there on it is the index of before, none, or the new one
@@ -174,10 +177,11 @@ fn cuts(seed: u64, part: usize, each: u64) -> (u64, bool) {
             let next = told.safe.iter().find(|s| s.0 > cut).map_or(u64::MAX, |s| s.1);
             assert!(resetting || at >= safe, "{what}: at commit {at}, and {safe} was safe (rule {version})");
             assert!(at <= next || resetting, "{what}: at commit {at}, later than {next}");
+            later += u64::from(at > safe);
             total += 1;
         }
     }
-    (total, shorter)
+    (total, shorter, later)
 }
 
 /// The process dies in the middle, without a power cut, and the next one goes on from what the system holds
@@ -192,7 +196,8 @@ fn a_power_cut_after_a_dead_process() {
         let runs: Vec<_> = (0..4).map(|part| s.spawn(move || died_and_cut(told, ops, part))).collect();
         runs.into_iter().map(|r| r.join().unwrap()).sum()
     });
-    println!("{total} power cuts");
+    println!("{total} power cuts after a dead process");
+    assert!(total > 6000, "{total}");
 }
 
 /// Every fourth place where the process can die, from `part` on.
@@ -247,7 +252,9 @@ fn a_fault_is_an_error_and_never_a_wrong_answer() {
     let each = env("FAULTS", 1);
     std::thread::scope(|s| {
         for fault in [Fault::Full, Fault::Short, Fault::Sync, Fault::Read, Fault::Flip(0)] {
-            for cache in [0, 8 << 20] {
+            // with a cache large enough nothing is read again, and no read can fail
+            let large = if matches!(fault, Fault::Read | Fault::Flip(_)) { 64 << 10 } else { 8 << 20 };
+            for cache in [0, large] {
                 s.spawn(move || faults(fault, cache, each));
             }
         }
@@ -301,8 +308,7 @@ fn faults(fault: Fault, cache: usize, each: u64) {
         }
     }
     println!("{fault:?}, cache {cache}: {hit} hit, {anew} began anew, {full_reads} opened on the full disk");
-    // with a cache large enough hardly anything is read
-    assert!(hit > 20 || (cache > 0 && matches!(fault, Fault::Read | Fault::Flip(_))));
+    assert!(hit > 20, "{fault:?}, cache {cache}: {hit}");
     assert!(fault != Fault::Full || full_reads > hit / 2);
 }
 
@@ -403,7 +409,7 @@ fn a_damaged_file_is_found_out() {
     let said = everything(&model, IDS).unwrap();
     let empty = everything(&MemoryIndex::new(), IDS).unwrap();
     let mut rng = Rng(shifted(8));
-    let mut count = [0; 3];
+    let mut count = [0u64; 3];
     for n in 0..env("DAMAGES", 6000) {
         let mut b = if n / 6 % 2 == 0 { &open } else { &closed }.clone();
         let len = b.len() as u64;
@@ -445,5 +451,5 @@ fn a_damaged_file_is_found_out() {
         }
     }
     println!("as it was, begun anew, found when read: {count:?}");
-    assert!(count.iter().all(|c| *c > 0));
+    assert!(count.iter().all(|c| *c > env("DAMAGES", 6000) / 20), "{count:?}");
 }

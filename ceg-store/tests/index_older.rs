@@ -83,7 +83,7 @@ fn an_index_of_another_time() {
         found.len()
     );
     println!("{said} were made again, and the open says that they are older");
-    assert!(said > 20);
+    assert!(older > 300 && newer > 300 && said > 200, "{older}, {newer}, {said}");
     found.iter().take(40).for_each(|f| println!("  {f}"));
     assert!(found.is_empty());
 }
@@ -166,5 +166,5 @@ fn tidied_once_more(times: u64) {
         }
     }
     println!("tidied {times} times before: {both} disks with two files of the segment");
-    assert!(both > 10);
+    assert!(both > 20, "{both}");
 }

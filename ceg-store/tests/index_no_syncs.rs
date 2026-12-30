@@ -188,6 +188,8 @@ fn what_a_volume_without_syncs_gives() {
             damaged == "1",
             count.values().sum::<u64>()
         );
+        assert!(count.values().sum::<u64>() > 1000 * env("SEEDS", 10), "too few disks: {count:?}");
+        assert!(count.get("a state that was").is_some_and(|n| *n > 100), "{count:?}");
     }
     let _ = std::fs::remove_file(out);
 }

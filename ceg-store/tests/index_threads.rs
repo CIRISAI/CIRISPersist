@@ -470,12 +470,25 @@ fn costs<F: Files>(what: &str, files: F, cache: usize, readers: u64) {
     assert_eq!(writer.too_long(), [""; 0], "{what}: readers keep the writer out");
 }
 
-/// A sync fails while others read: each answer is right or `Stopped`, and then the index has stopped.
+/// A sync fails while others read: each answer is right or `Stopped`, and then the index has stopped. The sync waits until there were
+/// answers beside it, and only then fails.
 #[test]
 fn a_sync_that_fails_under_readers() {
+    let (right, stopped) = (Arc::new(AtomicU64::new(0)), AtomicU64::new(0));
+    let (armed, answered) = (Arc::new(AtomicBool::new(false)), right.clone());
+    let on = armed.clone();
+    let hook: Hook = Arc::new(move || {
+        // the first sync only: emptying the file is one too
+        if on.swap(false, Ordering::SeqCst) {
+            let (from, began) = (answered.load(Ordering::SeqCst), Instant::now());
+            while answered.load(Ordering::SeqCst) < from + 6 && began.elapsed() < LONG {
+                std::thread::yield_now();
+            }
+        }
+    });
     for seed in 0..20 {
         let files = SimFiles::new();
-        let mut index = RedbIndex::open_with_cache(files.clone(), 0).unwrap();
+        let mut index = RedbIndex::open_with_cache(AtSync { files: files.clone(), hook: hook.clone() }, 0).unwrap();
         let (mut model, mut m) = (MemoryIndex::new(), Maker::new(seed, IDS));
         for n in 0..10 {
             let c: Commit = m.commit();
@@ -487,12 +500,19 @@ fn a_sync_that_fails_under_readers() {
         }
         files.fail_at(files.operations(), Fault::Sync);
         let want = everything(&model, IDS).unwrap();
+        armed.store(true, Ordering::SeqCst);
         std::thread::scope(|s| {
             for _ in 0..3 {
                 s.spawn(|| loop {
                     match everything(&index, IDS) {
-                        Ok(all) => same(&all, &want, "while a sync fails"),
-                        Err(Error::Stopped) => break,
+                        Ok(all) => {
+                            same(&all, &want, "while a sync fails");
+                            right.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Err(Error::Stopped) => {
+                            stopped.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
                         Err(e) => panic!("{e}"),
                     }
                 });
@@ -504,4 +524,6 @@ fn a_sync_that_fails_under_readers() {
         // not where it was flushed: the file is not used again
         assert_eq!(RedbIndex::open(files).unwrap().covers(), MemoryIndex::new().covers());
     }
+    println!("{right:?} right answers beside a sync that fails, {stopped:?} readers were stopped");
+    assert!(right.load(Ordering::SeqCst) >= 6 * 20 && stopped.into_inner() == 3 * 20);
 }

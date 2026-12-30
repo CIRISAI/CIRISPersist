@@ -67,5 +67,5 @@ fn a_power_cut_leaves_nothing_untied() {
         }
     }
     println!("{tied} tied, {empty} with nothing in them");
-    assert!(tied > 100 && empty > 0);
+    assert!(tied > 100 && empty > 5, "{tied}, {empty}");
 }

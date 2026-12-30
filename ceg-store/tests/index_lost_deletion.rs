@@ -100,7 +100,7 @@ fn nor_after_a_power_cut_and_an_open() {
     let files = SimFiles::from_disk(before, true);
     change(&files, KEY, None);
     let record = files.record();
-    let mut finished = 0;
+    let (mut finished, mut asks) = (0, 0);
     for after in 0..=record.len() {
         for variant in 0..4 {
             let files = SimFiles::from_disk(record.disk(after, variant, &mut seeded(variant)), false);
@@ -113,10 +113,12 @@ fn nor_after_a_power_cut_and_an_open() {
             let disk = files.disk();
             for disk in hurt(&disk, from, disk.0[LOG].len()) {
                 assert_ne!(asked(disk).0, Said::Old, "cut after {after} operations, variant {variant}");
+                asks += 1;
             }
         }
     }
-    assert!(finished > 0, "no open had anything to finish, so this test shows nothing");
+    println!("{finished} opens had something to finish, {asks} disks asked");
+    assert!(finished > 5 && asks > 2000, "too few opens had anything to finish, so this test shows nothing");
 }
 
 /// It takes two faults: the disk gives back what was there before the old value was written over, AND the deletion is lost.
