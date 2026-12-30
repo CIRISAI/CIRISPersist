@@ -932,6 +932,48 @@ Now a loss that is written down counts as well: the word of the close is still t
   that none is given for an erased statement or for a number that nobody has, and that `proofs` lists just these. With the old condition, where indexes were kept, 50,428 were given on the first host, none a wrong one. (Seen to fail with an index that gives the proof of another number.)
 - The price: where a close could not take `not-told` away, the next open makes a sound index again, and its proofs are gone (by reading).
 
+**A word that an earlier open wrote down says what was true then** (2026-12-30, by reading `src/store`; the log's own notes are part B's). For each place where an open takes such a word as done: what a loss between the two does to it.
+
+| The word | Who trusts it, for what | What a later loss does | Held by, or stated |
+|---|---|---|---|
+| "asked", and the names of lost facts | `lost_names`: these are all that the old index had | **Repaired.** Facts that were lost since read as if they had never been there, and `facts_lost` was false. Now the answer counts for what was known when it was asked | `store_two_losses`, part E's `proof_hurt_twice` |
+| "an index is being made" | `Found::news`: it is said already | **Repaired** by part B: names of later losses were not written down | `store_names_kept`, `store_two_losses` |
+| the same, for the reason why the index was of no use | an open that finds it so does not take or does not write down a new reason | `index_broke` can be `None` where it broke, or only one open says why. No fact, statement or name hangs on it | stated |
+| the word of a close, `closed` | `distrust`: so far both logs went, and the index was closed with them | the end of a log is seen by its place; any other loss that an open of the log sees takes the index. A hole behind what the index covers is not seen | `store_kept_index`; the hole is stated, `losses` and reads name it |
+| how far the index goes | an open reads the log from there | a segment that is gone, or its head, is seen; a hole as above | the same |
+| `facts-lost`, `statements-lost` | something was lost | nothing makes that false | |
+| `facts-indexed` | the index has names that the log has not | if it goes and cannot be asked, that becomes "lost" | `store_lost`, `store_two_losses` |
+| "made" | the names are in the index | as before | the same |
+| the damages in the note | is this one new? | a new loss at the place of an old one is taken for that one: only the number of losses | stated |
+| the length and the checksums of `not-told` | what is behind a wrong one is left out | a hurt note loses its items from there on | stated |
+
+The search for the first two hurts a store, stops an open, hurts it again and stops the next: 285,792 opens, every fact and every statement there with its value, or damaged by name, or it is said that such are lost. Before, every damage in every search was there before the first open.
+Where syncs are not kept, 1,217 of them have fewer names than an open that nothing stopped, and say that facts are lost: the word of the close went with the open that was stopped, so nobody may believe the old index.
+
+**An index that is given up is asked for the facts that the log no longer has, whatever the reason** (`store_asked`, 2026-12-30). It was asked only if a loss of facts was known. The files of the log can agree with each other and lack facts all the same: files of two moments, as a copy leaves them that was made while the store worked,
+or a volume that loses syncs. The index went because of the statements, and with it the only one that knew: in 3 to 16 of 7,080 copied folders under each of SHIFT 0 to 15 facts were not there and nothing said so (part C's `proof_copied`). Now none. Such a fact reads as damaged. Three moments, two indexes, three reasons to give one up, each opened again after a close.
+A second fault beside it: a value that was overwritten is told to an index as deleted, and where the newer value is lost the index's name was dropped for that word.
+- **The limits.** If the index is gone too, or cannot be read, or is of another store, nobody can say it: after 1 of 6 steps of a tidying facts are gone without a word then. An index of another store is known by its salt and is not asked.
+- **The price.** An index of another time than its log, put back by hand or by a copy made while the store ran: a fact or a piece that was removed since is named again and reads as damaged, if the log has no word of its removal. **The open says how many names an index gave that the log has not
+  (`Opening::facts_named`); whether each was lost or removed is not known.** With an older index beside a whole log, in a work that tidies much, this was so on 3 to 15 of 100 disks (part C's `index_older`). A host that has judged a name puts the fact again or removes it, and then the name is gone, also after the next open
+  (`store_trouble::an_old_index_comes_back`, which proves each name to be one that was there once). That the index was older than a tidying is not said: it would sort lost from removed in neither direction.
+- The first form of this, ff6cd22b, was wrong: a fact that was only changed since the index's last flush counted as one that the index alone has. The fact read right, and the store kept a note that would have become "facts are lost" when the index went. `where_nothing_is_lost_no_fact_is_named` (192 opens) asks it on purpose;
+  part C's `index_given_up` saw it on 45 of 360 disks.
+- **What it costs.** 1,000,000 facts of its own: an index that is made again takes from 8.9 s to 9.4 s. The worst case, all of them changed since the index's place: 13.2 s and 407 MB at the peak, against 12.3 s and 370 MB with no index there at all. An open that keeps its index does not ask.
+- Red without the second line alone: a fact that was replaced, with the index of before (`store_asked`, "ReplacedAndMoved" and "Replaced").
+
+**Where syncs are not kept, the word of a close can come back.** As long as older files are changed in place, a power cut behind an erasure, or behind a change of a fact, in a session that began with a close in order can leave the word of that close on the disk, the end of the log where it said, and the change in place kept. The index of that close is believed then.
+- `held`, `voices`, `feed`, `under`, `namers` and `room` call a statement that was erased since "not erased"; `statements_from` names it and its proof is given. `statement`, `row` and `read` say "erased". No door gives the erased text.
+- A fact that was changed or deleted since, and a piece that was removed since, read as damaged; for a deleted one "none" would be right. No value older than the log's is given.
+- No open tells it. `Store::check` finds it. An erasure asked once more, or the statement put again, sets it right.
+- Two ways out are sound, and neither is taken: never to believe an index on such a volume (a new index and the loss of all proofs at every open: a host has that today if it drops the store instead of closing it, for only `close` writes the word); and an erasure that writes a new file, a segment for each.
+
+**Assertions that could not fail** (2026-12-30). When every plant ran again, three were found by no test, and in each the store with the plant does wrong:
+- `too_many_names_are_lost_with_a_word` asked "all names, or `facts_lost`" where all segments of the facts are gone, and `facts_lost` is true anyway. Now one segment is gone, and only the note can say it: 160 kills, 114 with fewer names, none without a word.
+- `an_index_that_could_not_be_made_comes_back` never let more than one making fail for want of room. Now room comes in steps of 100 KB: 17 refusals, and the index is back.
+- `a_host_that_frees_what_it_is_told_gets_there` hurt an open store's index and left its file as long as it was, so its length said what was needed. Now it is emptied: 2 to 4 rounds.
+The three are in `store_unheld`. After that both sides of 23 assertions with an "or" were measured in their scenes: one more could not fail, in `what_a_refused_open_found_is_told`, that an index is not made again once more.
+
 **A disk that is full at the first operations of an open** made the next open say that `confirmed` is lost, so that something may be, in 58 of 55,671: too much and not too little. And one lost note can be counted once at first, and twice when the index went.
 
 **Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.

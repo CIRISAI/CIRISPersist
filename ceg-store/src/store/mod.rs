@@ -280,9 +280,7 @@ pub struct Opening {
     /// can know then what the last word was. Its value never comes back by this. A caller that erased it sees a name it
     /// had erased, with no bytes.
     ///
-    /// The same with an older index of this store, from a backup ([`Broke::Older`]), if this log has lost facts: a fact that was
-    /// deleted since, whose deletion a tidying has given up, could read "damaged" though it was deleted. A name with no
-    /// bytes, never an old value. Read, not run.
+    /// The same with an older index of this store, from a backup: see [`Opening::facts_named`]. A name with no bytes, never an old value.
     ///
     /// It does not count a damaged value whose key can be read, nor what a power cut left of a commit that was never
     /// confirmed ([`Opening::cut`]), nor damage in the statements.
@@ -301,6 +299,13 @@ pub struct Opening {
     /// was not flushed since. If the fact had an older value in the log, that one says it ([`log::Harm::LastWord`]). A power cut does not do that where syncs are kept. Where they are not ([`Store::durability`])
     /// whatever was confirmed last may be gone without a word.
     pub facts_lost: bool,
+    /// **So many facts and pieces an index named, or an older value of theirs, that the log has not.** Each is in its list, and reading it says
+    /// "damaged"; [`Store::losses`] names them. A name means: lost, **or removed since that index was written. Which of the two is not known**, for the log has no
+    /// word of a removal. The second is so only with an index of another time than its log: put back by hand, or from a copy that was made while the store ran.
+    ///
+    /// It is said at every open until each was put again or removed ([`Store::change`], [`Store::remove_piece`]): then the name is gone for good. This and
+    /// [`Opening::facts_lost`] are two things, and either can be there without the other: names, and that there may be more without one.
+    pub facts_named: usize,
     /// **The log of signed statements lost records, and nobody knows which.** Then a statement, or a row, that is not found
     /// may have been there; ask others for it. [`Opening::damage`] says where, at the open that finds it.
     ///
@@ -584,6 +589,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         opening.counts = lost::counts(&*files)?;
         opening.statements_lost = opening.counts.statements > 0;
+        // the note is there from the first name on
+        if lost::is_said(&*files, lost::INDEXED)? {
+            opening.facts_named = lost::named(&index);
+        }
         opening.damage = walked.damage;
         // not taken out: an error may still come
         found::add(&mut opening.damage, evidence.losses());
@@ -812,11 +821,12 @@ fn lost_names<F: Files, I: Index>(
     evidence: &mut Found,
 ) -> Result<Vec<Fact>> {
     let indexed = lost::is_said(files, lost::INDEXED)?;
-    if !news.any && !indexed && evidence.asked.is_none() {
-        return Ok(vec![]);
-    }
+    let nothing_known = !news.any && !indexed && evidence.asked.is_none();
     if !evidence.has_all_names() {
         let names = covered.map_or(Err(Error::Stopped), |_| again::caught(|| lost::names(index, news)));
+        if nothing_known && names.as_ref().map_or(true, Vec::is_empty) {
+            return Ok(vec![]);
+        }
         let (names, asked) = names.map_or((vec![], None), |names| (names, covered));
         evidence.has_asked(names, asked);
     }
