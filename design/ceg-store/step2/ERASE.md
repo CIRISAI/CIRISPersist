@@ -242,8 +242,8 @@ that the tombstones name and at every removal this store has not finished, so a 
 | the act | who |
 |---|---|
 | a takedown that destroys on receipt | each takedown sweep, by itself, until it is closed (`is_unfinished` in `src/ask/takedown.rs`) |
-| any act whose record was made again (section 8) | each takedown sweep, until it is closed |
-| any other whose close was asked for and that stayed open, for the disk refused something: a takedown with a window, a members' removal, a steward's purge | each takedown sweep, by a note of the store (`open` and the notice's id), until it is closed |
+| any act whose record was made again (section 8) | each takedown sweep, until it is closed, if the note `asked` says that the host asked for its end; else the host |
+| any other whose close was asked for and that stayed open, for the disk refused something: a takedown with a window, a members' removal, a steward's purge | each takedown sweep, by a note of the store (`asked` and the notice's id), until it is closed |
 | one of those whose close nobody asked for yet | the host, by `Engine::purge_finalize`. The open ones have no `finalized_at` in `list_purge_executions_since` |
 
 **A tombstone that is damaged** keeps no purge open by this look. Who carries an act out reads them all first and hears of the damage. An act that is over
@@ -330,7 +330,7 @@ ordered the erasure.
 | ordered by | after the loss, a peer's copy | how it ends |
 |---|---|---|
 | **a steward's purge** | **is taken in and served as any other** | **not by itself.** The notice is held but names its records by a hash only, and no sweep has the list |
-| a takedown notice | is taken in and served | the header lost too: the next `takedown_sweep` carries it out again. **The header still there: nobody does it**, since a header means "done" |
+| a takedown notice | is taken in and served | the header lost too: the next `takedown_sweep` writes header and tombstones anew, so it is withheld again. It is deleted again at once if the takedown destroys on receipt; else after a new window, by a sweep if the note `asked` is still there, or when the host asks. **The header still there: nobody does it**, since a header means "done" |
 | the members' removal of a report | is taken in and served | **not by itself**, no sweep has it. If the host asks for the removal again (`members_action_tombstone`), it is withheld again. With the header lost too it is also deleted again. With the header there "done" stays, and the text that came back stays in a file |
 | a withdrawal | a small file and private words are refused at the door. Any other row is taken in and cut right after | the withdrawal is a statement and is still held, **but it holds only once the cut has gone through**: see "A withdrawal and the sweep" |
 
@@ -440,8 +440,8 @@ damaged, or that purges were made again** (`News::purges_made_again`). The news 
 | a held notice has no header. It may also be one that was never in force | a takedown | run `takedown_sweep`, which passes over what is not in force |
 | | a steward's purge | get the list again from who ordered it. The notice's hash proves it. `list_purge_bundles_since` of another node does not give it today: on either store it stops at the signers of such a purge (run) |
 | the header cannot be read | a withdrawal's cut, a person's word | nothing need be: it is made again from its key, see below |
-| | a takedown, a steward's purge, a members' removal | run `takedown_sweep`: it carries the act out once more, see below |
-| a purge was carried out once more, for its header could not be read | the same three | nothing need be. The rows that went are named: if the act ends later, ask a peer for them |
+| | a takedown, a steward's purge, a members' removal | run `takedown_sweep`: where the host had asked for the end, or the takedown destroys on receipt, it carries the act out once more. Else ask `Engine::purge_finalize`, see below |
+| a purge was carried out once more, for its header could not be read | the same three | nothing need be. The rows that went are named, if a sweep did it: if the act ends later, ask a peer for them |
 
 It cannot tell of a members' removal or a person's word whose header is lost: no held statement says that there was one.
 
@@ -469,29 +469,37 @@ new; and whether the act stands is asked again, so one that was lifted meanwhile
 **The case where it is not:** a takedown was carried out to its end. It lapsed, for its signer left the room. The row was offered again and taken in, as
 it may be. Then a receipt by another holder of the duty arrived late, and the takedown is in force again. The row is withheld from then on, and
 it stays held, for the header says "done". Without that word the next finalize deletes it. Run on SQLite in a trial that is not in the tree: the
-row was held after the receipt, and gone once `finalized_at` was taken out of the header. So a lost header can end in this too: the sweep carries the takedown out again.
+row was held after the receipt, and gone once `finalized_at` was taken out of the header. So a lost header can end in this too, when the takedown is carried out again: because the host asks, or by a sweep where it had asked before.
 
 **A difference to SQLite that stays, as decided for step 2:** after a takedown's record was lost, a row that came back while the takedown was not in force,
-and that the takedown covers again, is deleted here. SQLite keeps it, withheld. If the takedown ends once more, SQLite has the row, and the new
-store has it when it is offered again. The deletion does not wait for the host: whether the act is in force is not in doubt, only whether it was
+and that the takedown covers again, is deleted here **if the host had asked for the end, or asks again, or the takedown destroys on receipt**. Else it stays, withheld, as on SQLite.
+If the takedown ends once more, SQLite has the row, and the new store has it, where it was deleted, when it is offered again. Where the host had asked for the end, the deletion does not wait for it a second time: whether the act is in force is not in doubt, only whether it was
 carried out before. For a header that is damaged and not lost it is the same:
 
 **The header of a takedown, a steward's purge or a members' removal that cannot be read is made again from its notice** (of a removal the report), which is held as a row. All is as it was
 (`a_takedown_whose_header_is_damaged_is_carried_out_again`, `a_removal_whose_header_is_damaged_is_carried_out_again` and the steward's scene compare it), but for three things that nobody knows any more:
 
-- **whether the purge was carried out.** It says "not finished", never "finished" on a guess. So `takedown_sweep` carries the act out once more when its window is over, and
-  whether the act is in force is asked again then. If it is not, nothing is deleted;
+- **whether the purge was carried out.** It says "not finished", never "finished" on a guess. **Whether the host had asked for the end, and was let, the note `asked` says**
+  (`STEP2.md`). With it `takedown_sweep` carries the act out once more, and whether the act is in force is asked again then. If it is not, nothing is deleted. Without it no sweep ends
+  the purge, also where the note itself can be lost: what the act takes down stays withheld and held, and the host is told until it asks
+  (`a_damaged_purge_is_ended_by_a_sweep_only_if_the_host_had_asked`). A takedown that destroys on receipt needs no asking;
 - when it was carried out here: the instant is its place in the order;
 - whether it came from a peer: it says so. A removal is each node's own.
 
 The first read that meets the damage writes the header, so the gate says no as before, the door refuses the row, and the list for peers goes on. `purges_to_look_at()`
-tells of it (`CarriedOutAgain`), with the ids of the rows that went. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
+tells of it (`CarriedOutAgain`, or `OpenAgain` with the remedy `AskForItsEnd` where nobody is known to have asked), with the ids of the rows that went, if a sweep carried it out. Of a row that stays while its bytes go it names nothing; the purge's tombstones do.
 Tombstones that are lost at the same time are not missed, for the count is made from those that are there; while the index is kept none is lost.
 
 **The host hears of it although the record is whole again.** A signal comes for each when it is made again, and at each start after that (`Signal::PurgeMadeAgain`, with the notice). The news
-say how many there are, how many of them are not carried out yet, and since when the first is. That is kept with the note, so it is there after a new start.
-**What ends it:** the host says that it has looked (`Engine::purge_was_looked_at`, with the notice), once the act is carried out or closed; before that the call does nothing and
-answers `false`. Then neither the news nor `purges_to_look_at()` name it, and which rows went is forgotten. So what is never closed (below) stays in the news too.
+say how many there are, how many of them are not carried out yet, how many of those wait for the host to ask (`to_ask_for`), and since when the first is. That is kept with the note, so it is there after a new start.
+**What ends it,** so that neither the news nor `purges_to_look_at()` name it any more:
+- the host says that it has looked (`Engine::purge_was_looked_at`, with the notice). Which rows went is forgotten then. While a sweep is still to end the purge the call does nothing and answers
+  `false`. One that is `OpenAgain` can be put away at any time, for no sweep ends it: it stays open, as any purge that nobody asked for, whether its content is given is for the rule to say as before, and the host can still ask
+  (`a_purge_that_is_open_again_can_be_put_away_and_stays_open`);
+- the host asks for its end (`Engine::purge_finalize`) and is let, or hears that a takedown or a steward's purge is over: it has decided then. **The rows that go in that call are not named**, also where the
+  purge may have been carried out before and they came back since. The purge's tombstones and the kept sets of the rows are what is left to ask.
+
+So a removal for whose end the host had asked, and that was answered since, stays in the news until the host asks again (below).
 `a_purge_made_again_is_in_the_news_until_the_host_has_looked` asks before and after the sweep, and after a new start each time.
 
 **A header that nobody asks for.** The takedown sweep reads the headers of takedowns and stewards' purges, and none of a members' removal. So the first sweep after an open looks at those once, by
@@ -524,13 +532,16 @@ the damage and before the sweep deletes nothing: `a_takedown_reversed_after_its_
 given the content meanwhile, and the next sweep does it (`a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep`). `everything_lost()` shows nothing of it by then: the
 record was written anew and is whole. `purges_to_look_at()` goes on naming it.
 
-**What ends the asking.** Each sweep asks for every purge that was made again and is not closed. It is closed, and asked for no more (it stays in the news until the host has looked, see above):
+**What ends the asking.** Each sweep asks for every purge whose end the host asked for and that is not closed, and for each takedown that destroys on receipt, with no note. It is closed, and asked for no more (it stays in the news until the host has looked, see above):
 - when it is carried out;
 - when its window is over and the act is read as ended: a takedown not in force any more, a steward's purge that was reversed. Nothing is deleted then.
 
-It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it can go on for good: a members' removal that was answered since** (kept,
-gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It stays "not finished" in `purges_to_look_at()`, is no failure in the news, and
-costs one reading of its report at each sweep (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
+It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it goes on until the host asks again: a members' removal that was answered since** (kept,
+gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It is no failure in the news. If the host
+had been let before the members answered otherwise, it stays "not finished" in `purges_to_look_at()`, costs one reading of its report at each sweep, and a sweep ends it if the members change their answer once more.
+**The host's newest question counts:** if it asks again and is refused (`voided`), the store forgets that it was let. From then on no sweep ends the purge, **also not if the members remove the row once more: the host has to ask**
+(`the_hosts_newest_question_for_an_end_counts`; in one write, and where the disk does not take it the call is an error and the refusal counts all the same). If the host had not been let, no sweep asks for it. In both cases to ask
+ends nothing, and the host can put it away (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -576,7 +587,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 101 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 104 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

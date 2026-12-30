@@ -210,10 +210,10 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "is_withheld_for_a_word", "purges_to_carry_out_again", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
-        "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
+        "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_stayed_open", "purge_was_looked_at",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
@@ -498,8 +498,11 @@ fn lost_log_means(log: Which) -> &'static str {
 pub struct PurgesMadeAgain {
     /// How many.
     pub purges: usize,
-    /// So many of them are not carried out once more yet.
+    /// So many of them are not final.
     pub unfinished: usize,
+    /// **So many of those no sweep ends**, for no record says that the host had asked for their end. What they take down is withheld until the host
+    /// asks ([`crate::Engine::purge_finalize`]).
+    pub to_ask_for: usize,
     /// When the first of them was made again.
     pub since: DateTime<Utc>,
 }
@@ -609,8 +612,8 @@ struct Met {
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     unfinished: BTreeMap<&'static str, (u64, Option<String>)>,
     waiting: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
-    /// By the notice: since when, and whether it is carried out.
-    purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool)>,
+    /// By the notice: since when, whether it is carried out, and whether a sweep does that.
+    purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool, bool)>,
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
     /// How often the index had broken when it was last looked at, and when that was seen to change.
@@ -859,10 +862,18 @@ impl Absence {
     }
 
     /// The record of this purge was made again, and the host has not looked at that yet.
-    pub(super) fn purge_made_again(&self, notice: [u8; 32], since: DateTime<Utc>, finished: bool) {
+    /// `by_a_sweep`: its end was asked for, so the next sweep carries it out once more; else the host has to ask.
+    pub(super) fn purge_made_again(
+        &self,
+        notice: [u8; 32],
+        since: DateTime<Utc>,
+        finished: bool,
+        by_a_sweep: bool,
+    ) {
         let mut met = self.met();
-        met.purges_again.insert(notice, (since, finished));
-        tracing::warn!(notice = %hex::encode(notice), finished, "ceg: a purge whose record was damaged is carried out once more");
+        met.purges_again
+            .insert(notice, (since, finished, by_a_sweep));
+        tracing::warn!(notice = %hex::encode(notice), finished, by_a_sweep, "ceg: the record of a purge was damaged and is made again");
         met.send(Signal::PurgeMadeAgain { notice });
     }
 
@@ -870,6 +881,13 @@ impl Absence {
     pub(super) fn purge_is_finished(&self, notice: &[u8; 32]) {
         if let Some(purge) = self.met().purges_again.get_mut(notice) {
             purge.1 = true;
+        }
+    }
+
+    /// No sweep ends it any more.
+    pub(super) fn purge_waits_for_the_host(&self, notice: &[u8; 32]) {
+        if let Some(purge) = self.met().purges_again.get_mut(notice) {
+            purge.2 = false;
         }
     }
 
@@ -1199,6 +1217,7 @@ impl Absence {
                 PurgesMadeAgain {
                     purges: met.purges_again.len(),
                     unfinished: met.purges_again.values().filter(|p| !p.1).count(),
+                    to_ask_for: met.purges_again.values().filter(|p| !p.1 && !p.2).count(),
                     since,
                 }
             }),

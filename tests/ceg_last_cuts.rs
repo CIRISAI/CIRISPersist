@@ -593,20 +593,33 @@ async fn the_members_remove_a_reported_row() {
         .await
         .is(&["purge_put_execution"], &[]);
     }
+    let sweep: Door = Box::new(move |e| {
+        Box::pin(async move {
+            days(40);
+            let said = e.takedown_sweep().await.map(|_| ());
+            days(0);
+            format!("{said:?}")
+        })
+    });
     for (how, files) in both().await {
-        cut(
+        let found = cut(
             &format!("a members' removal is closed{how}"),
             &files,
             &node(0xCB, &[]),
             &[&known, &remove],
             &close,
-            &[],
+            &[("the sweep", &sweep)],
         )
-        .await
-        .is(
-            &as_on(how, &["delete_blob", "has_blob", "purge_mark_finalized"]),
-            &[],
-        );
+        .await;
+        // the first is the record that the host asked and was let
+        let writes = [
+            "purge_tombstones_of",
+            "delete_blob",
+            "has_blob",
+            "purge_mark_finalized",
+        ];
+        found.is(&as_on(how, &writes), &[]);
+        found.is_ended_once_begun("the sweep");
     }
 }
 

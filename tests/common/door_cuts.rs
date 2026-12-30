@@ -357,6 +357,23 @@ impl Found {
         self
     }
 
+    /// `who` brings each state to its end but for the one before the first write, which it leaves as it is.
+    pub fn is_ended_once_begun(&self, who: &str) {
+        let mut begun = 0;
+        for s in &self.states {
+            let ended = s.ends.iter().any(|by| by == who);
+            assert_eq!(
+                ended,
+                s.state != "before",
+                "{}, {}: {who}",
+                self.door,
+                s.state
+            );
+            begun += usize::from(ended);
+        }
+        assert!(begun > 1, "{}: {begun} states behind a write", self.door);
+    }
+
     /// The door makes these writes (functions of the backend, in order), so a cut between them was tried; and every state is
     /// brought to its end by something, but for those that `for_good` names with what they lack.
     pub fn is(&self, writes: &[&str], for_good: &[(&str, &str)]) {

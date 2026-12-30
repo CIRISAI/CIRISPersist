@@ -22,6 +22,7 @@ use super::spaces::{
 };
 use super::{disk_takes_none, not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::ask::rows::decode_statement;
+use crate::ask::takedown::TakedownFinalized;
 use crate::federation::edition2::emit::family_of_statement;
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{
@@ -38,10 +39,21 @@ const LOST_AFTER: &[u8] = b"lost";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: its header was damaged and is made again as "not finished", so the
 /// purge is carried out once more. The value: the rows that went then ([`Again`]).
 const AGAIN: &[u8] = b"again";
-/// In [`PURGE_NOTICES`] too, with a notice's id behind it: **somebody asked to close it, and it stayed open for its bytes**, which the disk did
-/// not let go. A purge whose end nobody asked for has none, whatever becomes of its bytes: the host may hold the end back for its own reasons. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
-/// the purge is not final, and this that its end was asked for. Without a value.
-const LEFT_OPEN: &[u8] = b"open";
+/// In [`PURGE_NOTICES`] too, with a notice's id behind it: **the host asked for the end of this purge and was let** ([`ENDING`]). It is written
+/// before the first delete and stays as long as the header. A sweep ends only a purge that has it, whether it stayed open or its header was
+/// damaged: to wait is not for ever, and to delete is. It goes when the host asks again and is refused ([`note_refused`]). Without a value; it says all by being there, also where it is damaged.
+const ASKED: &[u8] = b"asked";
+
+tokio::task_local! {
+    /// The purge whose end the host asks for in this task. `src/ask` judges it first and then reads its tombstones to carry it out, so **the first
+    /// read of the tombstones of this notice is the word that it was let** ([`CegBackend::purge_tombstones_of`]).
+    static ENDING: Id;
+}
+
+/// Does the host ask for the end of this one here?
+fn is_asked_for(id: &Id) -> bool {
+    ENDING.try_with(|of| of == id).unwrap_or(false)
+}
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **its header said "final" when it was written, and its bytes were deleted only after
 /// that**, as `execute_cut` in `src/ask/disclosures.rs` does for a withdrawal. Written with the header, in the same change, so a node that
 /// ended between the two knows it. Which of the bytes go is decided there, for another row can have the same; so the store takes none by
@@ -344,7 +356,9 @@ pub(super) fn at_open(store: &CegStore) -> Result<Words, StoreError> {
     };
     for (notice, note, finished) in made_again_before(store)? {
         let since = note.since.unwrap_or(DateTime::UNIX_EPOCH);
-        store.absence().purge_made_again(notice, since, finished);
+        let by_a_sweep = finished || is_ended_by_a_sweep(store, &notice, None).unwrap_or(false);
+        let absence = store.absence();
+        absence.purge_made_again(notice, since, finished, by_a_sweep);
     }
     match tell_of_cuts(store) {
         // a fact that cannot be read stops no open
@@ -855,9 +869,20 @@ fn header_to_stay(s: &Statements, node: Option<&str>, id: &Id) -> Answer<Option<
             }
         };
         changes.done(s.store)?;
-        s.store.absence().purge_made_again(*id, since, false);
+        let by_a_sweep = is_ended_by_a_sweep(s.store, id, Some(header))?;
+        let absence = s.store.absence();
+        absence.purge_made_again(*id, since, false, by_a_sweep);
     }
     Ok(there)
+}
+
+/// Whether a sweep ends this open purge: somebody asked for that, or it is of a kind that `src/ask` ends by itself. Else the host has to ask.
+fn is_ended_by_a_sweep(store: &CegStore, id: &Id, header: Option<&PurgeExecution>) -> Answer<bool> {
+    let basis = match header {
+        Some(header) => Some(header.legal_basis.clone()),
+        None => header_of(store, &hex::encode(id))?.map(|h| h.legal_basis),
+    };
+    Ok(basis.is_some_and(|b| ends_at_once(&b)) || was_asked(store, id)?)
 }
 
 fn is_damaged(store: &CegStore, id: &Id) -> Answer<bool> {
@@ -996,43 +1021,91 @@ impl CegBackend {
     }
 }
 
-/// Remember that the close of these purges was asked for and that they are open for their bytes. Where the disk does not take it, it waits
-/// for the next change of facts, and only the end of the process would take it then.
-///
-/// **Call it with the backend's lock held.**
-fn leave_open(store: &CegStore, notices: &[Id]) -> Result<(), StoreError> {
-    let keys: Vec<_> = notices.iter().map(|id| [LEFT_OPEN, id].concat()).collect();
-    let mut changes = Vec::new();
-    for key in &keys {
-        if store.fact(PURGE_NOTICES, key)?.is_none() {
-            changes.push(Change {
-                space: PURGE_NOTICES,
-                key,
-                value: Some(&[]),
-            });
-        }
-    }
-    match store.change(&changes) {
-        Err(e) if disk_takes_none(&e) => {
-            // it goes on waiting where that cannot be written either
-            _ = store.later(&changes);
-            Ok(())
-        }
-        done => done,
+/// Was the end of this purge asked for, and let? What only waits to be written counts.
+fn was_asked(store: &CegStore, id: &Id) -> Answer<bool> {
+    let key = [ASKED, id].concat();
+    let waits = store.waiting(PURGE_NOTICES);
+    match waits.iter().find(|(of, _)| *of == key) {
+        Some((_, there)) => Ok(*there),
+        None => Ok(has(store, PURGE_NOTICES, &key)?),
     }
 }
 
-/// The purges whose close was asked for and that are not final since.
-fn left_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
+/// The host asked for the end of this purge again and `src/ask` said no, and the purge stays open. **The newest answer counts:** what the host was
+/// let before is forgotten, so no sweep ends the purge if the act comes into force again; the host has to ask then. If the disk takes no
+/// write that is an error, as in [`note_asked`].
+///
+/// **Call it with the backend's lock held.**
+fn note_refused(store: &CegStore, id: &Id) -> Answer<()> {
+    let header = header_of(store, &hex::encode(id))?;
+    // one that cannot be read, and that a full disk kept from being made again, is not known to be final
+    let is_open = header.is_none_or(|h| h.finalized_at.is_none());
+    if !is_open || !was_asked(store, id)? {
+        return Ok(());
+    }
+    let key = [ASKED, id].concat();
+    let change = [Change {
+        space: PURGE_NOTICES,
+        key: &key,
+        value: None,
+    }];
+    let done = store.change(&change);
+    if done.as_ref().is_err_and(disk_takes_none) {
+        _ = store.later(&change);
+    }
+    done?;
+    store.absence().purge_waits_for_the_host(id);
+    Ok(())
+}
+
+/// Write down that it was. What was said of a header that was made again goes with it: the host has decided now. If the disk takes no write
+/// that is an error, so nothing is deleted; the record waits in memory for the next change of facts, and the next sweep ends the purge.
+///
+/// **Call it with the backend's lock held.**
+fn note_asked(store: &CegStore, id: &Id) -> Answer<()> {
+    if was_asked(store, id)? {
+        return Ok(());
+    }
+    let (key, again) = ([ASKED, id].concat(), [AGAIN, id].concat());
+    let mut changes = vec![Change {
+        space: PURGE_NOTICES,
+        key: &key,
+        value: Some(&[]),
+    }];
+    if has(store, PURGE_NOTICES, &again)? {
+        changes.push(Change {
+            space: PURGE_NOTICES,
+            key: &again,
+            value: None,
+        });
+    }
+    let done = store.change(&changes);
+    if done.as_ref().is_err_and(disk_takes_none) {
+        // it goes on waiting where that cannot be written either
+        _ = store.later(&changes);
+    }
+    done?;
+    store.absence().purge_is_looked_at(id);
+    Ok(())
+}
+
+/// Does `src/ask` end an act on this basis by itself, at each sweep? Then nobody need ask for it.
+fn ends_at_once(basis: &str) -> bool {
+    use crate::federation::takedown_tombstone::{basis_disposition, TakedownDisposition};
+    basis_disposition(basis) == Some(TakedownDisposition::DestroyOnReceipt)
+}
+
+/// The purges whose end was asked for and that are not final: the disk refused something on the way, or the header was damaged since.
+fn asked_and_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
     // first what waits: what is written between the two is then in the store
-    let mut keys = std::collections::BTreeMap::new();
+    let mut keys = BTreeMap::new();
     let waiting = store.waiting(PURGE_NOTICES);
-    let kept = store.facts(PURGE_NOTICES, LEFT_OPEN, usize::MAX)?;
+    let kept = store.facts(PURGE_NOTICES, ASKED, usize::MAX)?;
     keys.extend(kept.into_iter().map(|key| (key, true)));
     keys.extend(waiting);
     let mut open = Vec::new();
     for (key, there) in keys {
-        let id = key.strip_prefix(LEFT_OPEN).map(Id::try_from);
+        let id = key.strip_prefix(ASKED).map(Id::try_from);
         let Some(Ok(id)) = id.filter(|_| there) else {
             continue;
         };
@@ -1049,19 +1122,23 @@ fn left_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
 }
 
 impl CegBackend {
-    /// **The end of this purge was asked for and it is not final**, for the disk refused something on the way. Only who asked says it: a delete
-    /// that is refused to somebody else, to a withdrawal of the same bytes, begins no purge.
-    pub(crate) async fn purge_stayed_open(&self, notice: &RowId) -> Result<(), Error> {
-        let id = notice.0;
-        self.statements("purge_stayed_open", move |s| {
-            let _lock = s.lock();
-            let header = header_of(s.store, &hex::encode(id))?;
-            if header.is_some_and(|h| h.finalized_at.is_none()) {
-                leave_open(s.store, &[id])?;
-            }
-            Ok(())
-        })
-        .await
+    /// `end` is what the host asks for with [`crate::Engine::purge_finalize`]: the end of this purge. Where it was let, that is written before
+    /// anything is deleted ([`note_asked`]), and where it is refused it counts no more that it was let before ([`note_refused`]).
+    pub(crate) async fn asked_to_end(
+        &self,
+        notice: &RowId,
+        end: impl std::future::Future<Output = Result<TakedownFinalized, Error>>,
+    ) -> Result<TakedownFinalized, Error> {
+        let done = ENDING.scope(notice.0, end).await?;
+        if done.voided {
+            let id = notice.0;
+            self.statements("asked_to_end", move |s| {
+                let _lock = s.lock();
+                note_refused(s.store, &id)
+            })
+            .await?;
+        }
+        Ok(done)
     }
 }
 
@@ -1221,11 +1298,18 @@ pub enum PurgeTrouble {
     },
     /// Its header is held and cannot be read. What it says is not known.
     HeaderDamaged,
-    /// Its header could not be read. It is made again from the notice, and since nobody knew whether the purge was carried out
-    /// to its end, it is carried out once more. Where it had been, that deletes only what came back meanwhile.
+    /// Its header could not be read. It is made again from the notice, and since its end had been asked for and nobody knew whether it was
+    /// carried out, it is carried out once more. Where it had been, that deletes only what came back meanwhile.
     CarriedOutAgain {
         /// It is done. `false`: its window is not over, or it waits for something.
         finished: bool,
+    },
+    /// Its header could not be read and is made again from the notice as "not final". **No record says that the host asked for its end, so no sweep
+    /// ends it** and nothing is deleted. What it takes down is withheld all the while.
+    OpenAgain {
+        /// Records of this device were lost, and the one that would say it can be among them: the purge may have been carried out before, and
+        /// what came back since is only withheld. `false`: nobody asked, or the newest answer to it was no.
+        may_have_ended: bool,
     },
     /// The notice is held as a statement and has no header here. Either it was never carried out here (it may not be in
     /// force), or the header is lost.
@@ -1237,6 +1321,8 @@ pub enum PurgeTrouble {
 pub enum PurgeRemedy {
     /// `Engine::takedown_sweep` carries out what is in force, and passes over what is not.
     RunTheTakedownSweep,
+    /// `Engine::purge_finalize` with this notice, once its window is over, if the host wants it ended. It is judged then as any other.
+    AskForItsEnd,
     /// A steward's purge is carried out with its list of records. Get it again from who ordered the purge. The notice has the
     /// list's hash as its `content_sha256`, which proves it.
     GetTheListAgain,
@@ -1297,7 +1383,12 @@ fn headers_in_trouble(
         let Some(header) = header else {
             let again = made_again(s, node, &notice)?;
             let remedy = match &again {
-                Some(h) if h.finalized_at.is_none() => PurgeRemedy::RunTheTakedownSweep,
+                Some(h) if h.finalized_at.is_none() => {
+                    match is_ended_by_a_sweep(store, &notice, Some(h))? {
+                        true => PurgeRemedy::RunTheTakedownSweep,
+                        false => PurgeRemedy::AskForItsEnd,
+                    }
+                }
                 Some(_) => PurgeRemedy::TheWithdrawalHolds,
                 None => PurgeRemedy::NoDoorToday,
             };
@@ -1307,11 +1398,23 @@ fn headers_in_trouble(
         };
         if let Some(note) = again(store, &notice)? {
             let finished = header.finalized_at.is_some();
-            let remedy = match finished {
-                true => PurgeRemedy::AskAPeerForTheRows,
-                false => PurgeRemedy::RunTheTakedownSweep,
+            let by_a_sweep = is_ended_by_a_sweep(store, &notice, Some(&header))?;
+            let (trouble, remedy) = match (finished, by_a_sweep) {
+                (true, _) => (
+                    PurgeTrouble::CarriedOutAgain { finished },
+                    PurgeRemedy::AskAPeerForTheRows,
+                ),
+                (false, true) => (
+                    PurgeTrouble::CarriedOutAgain { finished },
+                    PurgeRemedy::RunTheTakedownSweep,
+                ),
+                (false, false) => (
+                    PurgeTrouble::OpenAgain {
+                        may_have_ended: !store.absence().sure(),
+                    },
+                    PurgeRemedy::AskForItsEnd,
+                ),
             };
-            let trouble = PurgeTrouble::CarriedOutAgain { finished };
             found.push(PurgeToLookAt {
                 deleted_again: note.rows.iter().filter_map(|row| id_of(row)).collect(),
                 ..look(Some(header.legal_basis), trouble, remedy)
@@ -1369,8 +1472,8 @@ impl CegBackend {
         .await
     }
 
-    /// The host has looked at a purge that was carried out once more, so nothing names it any more. `false`: it is none, or it is not
-    /// carried out to its end yet, and stays.
+    /// The host has looked at a purge whose header was made again, so nothing names it any more. `false`: it is none, or a sweep is still to end
+    /// it, and it stays. One that no sweep ends can be put away while it is open: it is then as any purge whose end nobody asked for.
     ///
     /// # Errors
     /// The store's.
@@ -1378,22 +1481,24 @@ impl CegBackend {
         let notice = *notice;
         self.statements("purge_was_looked_at", move |s| {
             let _lock = s.lock();
-            let finished = made_again_before(s.store)?
-                .into_iter()
-                .any(|p| p.0 == notice && p.2);
-            if finished {
+            let mut again = made_again_before(s.store)?.into_iter();
+            let can_be_put_away = match again.find(|p| p.0 == notice) {
+                Some((_, _, finished)) => finished || !is_ended_by_a_sweep(s.store, &notice, None)?,
+                None => false,
+            };
+            if can_be_put_away {
                 let mut changes = Changes::default();
                 changes.delete(PURGE_NOTICES, &[AGAIN, &notice].concat());
                 changes.done(s.store)?;
                 s.store.absence().purge_is_looked_at(&notice);
             }
-            Ok(finished)
+            Ok(can_be_put_away)
         })
         .await
     }
 
-    /// The purges whose header was made again, and those whose close was asked for and that stayed open for their bytes, as long as they are
-    /// not final. The takedown sweep asks for the end of each again, by the same function as the host, so a notice that was lifted since is
+    /// The purges whose end the host asked for, and was let, and that are not final: they stayed open, for the disk refused something, or their
+    /// header was damaged since. The takedown sweep asks for the end of each again, by the same function as the host, so a notice that was lifted since is
     /// judged there and not here. **The store writes "final" for none by itself.**
     ///
     /// The first call of an open also looks for the damaged headers of members' removals, for nobody may have asked for them yet:
@@ -1428,9 +1533,7 @@ impl CegBackend {
                 }
             }
             open.words.looked.store(all_kept, Relaxed);
-            let made_again = made_again_before(s.store)?.into_iter();
-            let mut left: BTreeSet<Id> = made_again.filter(|p| !p.2).map(|p| p.0).collect();
-            left.extend(left_open(s.store)?);
+            let left = asked_and_open(s.store)?;
             Ok(left.into_iter().map(RowId).collect())
         })
         .await
@@ -1719,8 +1822,13 @@ impl CegBackend {
             return Ok(Vec::new());
         };
         let (absence, node) = (self.absence(), self.node_key_id());
+        let let_go = is_asked_for(&id);
         self.statements("purge_tombstones_of", move |s| {
             let store = s.store;
+            if let_go {
+                let _lock = s.lock();
+                note_asked(store, &id)?;
+            }
             let all = tombstones_of(store, &id)?;
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
             let header = header(&s, node.as_deref(), &id)?;
@@ -1844,6 +1952,7 @@ impl CegBackend {
             return Ok(false);
         };
         let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
+        let (asked, mut over) = (is_asked_for(&id), false);
         self.statements("purge_mark_finalized", move |s| {
             let _lock = s.lock();
             let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {
@@ -1864,7 +1973,6 @@ impl CegBackend {
                 Failed::Own(e) => Error::Backend(e.to_string()).into(),
             })?;
             if !nothing_is_left {
-                leave_open(s.store, &[id])?;
                 return Ok(false);
             }
             let closed = PurgeExecution {
@@ -1873,13 +1981,19 @@ impl CegBackend {
             };
             let mut changes = Changes::default();
             changes.put(PURGE_NOTICES, &[&id], written(&closed)?);
-            let note = [LEFT_OPEN, &id].concat();
-            let waits = s.store.waiting(PURGE_NOTICES).iter().any(|w| w.0 == note);
-            if waits || has(s.store, PURGE_NOTICES, &note)? {
-                changes.delete(PURGE_NOTICES, &note);
+            if asked && !was_asked(s.store, &id)? {
+                // the host asked, and it is over without a delete: there is nothing more to say of a header that was made again
+                let note = [AGAIN, &id].concat();
+                if has(s.store, PURGE_NOTICES, &note)? {
+                    changes.delete(PURGE_NOTICES, &note);
+                }
+                over = true;
             }
             changes.done(s.store)?;
             s.store.absence().purge_is_finished(&id);
+            if over {
+                s.store.absence().purge_is_looked_at(&id);
+            }
             Ok(true)
         })
         .await

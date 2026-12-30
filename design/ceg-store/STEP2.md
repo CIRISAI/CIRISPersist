@@ -593,6 +593,8 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | `blob_first_seen_ms` | the system's clock | the host's clock |
 | a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read (`tests/silence.rs`, `tests/scan_index_review.rs`) |
 | a second process on one store | allowed | refused |
+| the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
+| the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |
 
 ### How the list was found
 
@@ -1028,17 +1030,26 @@ to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. 
 whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
 the upkeep or the next open takes the bytes.
 
-**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where `Engine::purge_finalize` fails in the store,
-on a full disk say, or the close finds bytes that lie there still, that is noted beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
-asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
-note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
-header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
-end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.
+**A purge is final when its bytes are gone, and a sweep ends only a purge whose end the host asked for and was let.** `Engine::purge_finalize` is the asking. `src/ask`
+judges it, and before anything is deleted the store writes a record beside the header (`asked` and the notice's id): the first read of the tombstones of that notice in that call
+is the word that it was let. A refusal writes none. If the disk does not take the record, the call is an error and nothing is deleted. The record stays as long as the
+header, or until the host asks again and hears `voided` ("not settled" and "waiting" change nothing): **its newest question counts**, so after that no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
+(`the_hosts_newest_question_for_an_end_counts`). `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
+anew: a notice that was lifted in between is void. The store writes "final" for none by itself. SQLite's sweep ends no purge either whose end nobody asked for, but for a
+takedown that destroys on receipt, which each sweep carries out until it is final, on both.
+
+**A purge whose header was damaged** is made again from its notice as "not final". With the record it is carried out once more. **Without it no sweep ends it, also
+where records of this device were lost and nobody can know whether the host had asked**: to wait is not for ever, and to delete is. What it takes down is withheld all the
+while. It is in `News::purges_made_again` (`to_ask_for`) and in `Engine::purges_to_look_at` (`OpenAgain`, `AskForItsEnd`) until the host asks and is let, or says that it has looked
+(`Engine::purge_was_looked_at`); it stays open then, and whether its content is given is for the rule to say, as before.
+
+**What a host has to do:** ask `Engine::purge_finalize` for each purge after its window until the header has a `finalized_at`; that a call returned without an error does not say
+that the purge is final. `News::unfinished` tells of bytes that lie there still. It tries the removal itself first, so where the disk takes it the purge closes at once.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
-**A sweep ends only what somebody asked to end.** A purge whose window is over and whose end the host never asked for has no such note, also where a withdrawal wanted the
-same bytes and the disk refused that delete: the withdrawal has its own note, and its sweep takes the bytes. The host may hold an end back for a reason that nobody reads
-here yet (a legal hold, #1081). SQLite's sweep ends no such purge either (read). A process that is killed after the host asked and before the store failed or answered has no
-note; the host had no answer then.
+Where a withdrawal wants the same bytes and the disk refuses that delete, the withdrawal has its own note, and its sweep takes the bytes; the purge is not begun by it. The host
+may hold an end back for a reason that nobody reads here yet (a legal hold, #1081).
+Where the answer is `voided`, the act is over or answered since, and no sweep ends the purge any more. Call `Engine::purge_was_looked_at`, so that the news stop telling of a purge that waits for the host. If the act comes into
+force again, ask again.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 

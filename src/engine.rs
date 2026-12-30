@@ -1500,9 +1500,10 @@ impl Engine {
         }
     }
 
-    /// **The host has looked at a purge that was carried out once more** (`CarriedOutAgain` in [`Self::purges_to_look_at`]): neither that list nor
-    /// [`Self::store_news`] names it any more, and which rows went then is forgotten. `false`: it is not in the list, or not carried out to its
-    /// end yet; then it stays. Always `false` on SQLite and Postgres.
+    /// **The host has looked at a purge whose record was made again** (`CarriedOutAgain` or `OpenAgain` in [`Self::purges_to_look_at`]): neither that
+    /// list nor [`Self::store_news`] names it any more, and which rows went then is forgotten. Of one that is `OpenAgain` nothing else
+    /// changes: it stays open, what the rule withholds stays withheld, no sweep ends it, and [`Self::purge_finalize`] still can. `false`: it is not in the list, or a sweep
+    /// is still to end it; then it stays. Always `false` on SQLite and Postgres.
     ///
     /// # Errors
     /// The store's.
@@ -5508,18 +5509,10 @@ impl Engine {
                 }
                 #[cfg(feature = "ceg")]
                 BackendDispatch::Ceg(b) => {
-                    let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
-                    let done = Box::pin(done).await;
-                    // The host asked for the end and the store failed on the way, on a full disk say: the
-                    // next sweep asks again. A refusal is an answer, and nothing is begun then.
-                    if done.as_ref().is_err_and(|e| {
-                        !matches!(e, crate::federation::Error::PurgeRefused { .. })
-                    }) {
-                        if let Err(e) = b.purge_stayed_open(&notice).await {
-                            tracing::warn!(error = %e, "a purge that stayed open could not be noted");
-                        }
-                    }
-                    done
+                    // Once it is judged and before anything is deleted the store writes down that the host asked:
+                    // a sweep ends only such a purge again.
+                    let end = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
+                    Box::pin(b.asked_to_end(&notice, end)).await
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
