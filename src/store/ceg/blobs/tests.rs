@@ -1789,7 +1789,11 @@ async fn a_damaged_fact_is_never_none() {
         *told.entry(name).or_default() |= told_here;
         drop(ceg);
         // no byte was deleted, and none is damaged by it: with the good log all is as before
-        std::fs::write(&log, &whole).unwrap();
+        // The notes that say how far the log goes come with it, for a question can have written something: a log that is shorter than they say has
+        // lost records. The files of bytes stay as they are now.
+        for name in ["own-00000001", "newest-own", "newest-log", "confirmed"] {
+            std::fs::copy(folder.path().join(name), damaged.path().join(name)).unwrap();
+        }
         std::fs::remove_file(damaged.path().join("index")).unwrap();
         let ceg = CegBackend::open(damaged.path()).await.unwrap();
         assert_eq!(all(&ceg).await, before, "{name}");

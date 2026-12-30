@@ -240,7 +240,8 @@ async fn the_same_answers_as_sqlite() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = open(folder.path()).await;
     let mut d = Dice(crate::store::ceg::shifted(1389));
-    for step in 0..600 {
+    // three times what the floors ask for, so that no seed misses one by chance
+    for step in 0..1_800 {
         a_step(&p, &mut d).await;
         if step % 10 == 0 {
             every_read(&p).await;
