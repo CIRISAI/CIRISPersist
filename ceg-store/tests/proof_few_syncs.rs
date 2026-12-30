@@ -335,61 +335,112 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
     }
 }
 
-/// Facts that were on the disk long before: the store was made on a sound volume and closed. Then it is on one that does one sync of so many, some facts
-/// are changed, the facts are tidied, and the power goes at every operation of that. What becomes of the facts that nobody touched.
+/// What became of the things that were on the disk long before, on so many disks.
+#[derive(Default)]
+struct Old {
+    disks: u64,
+    refused: u64,
+    /// Some are not there; and of these, where the open does not say it by the word for its kind.
+    gone: u64,
+    silent: u64,
+    /// There, and another value or text than was put.
+    wrong: u64,
+    first: String,
+}
+
+/// 40 facts and 40 statements that were on the disk long before: the store was made on a sound volume and closed. Then it is on one that loses syncs or the
+/// names of new files. Some facts are changed and some statements erased, all is tidied or nothing is, and the power goes at any operation of that. What becomes
+/// of what nobody touched.
 #[test]
-fn a_tidying_of_facts_where_syncs_are_lost() {
-    let mut counts = BTreeMap::<(u64, &str), (u64, u64, u64, u64, String)>::new();
+fn what_was_there_long_before_where_syncs_are_lost() {
     let full = std::env::var("FULL").is_ok();
-    for (says, name) in [(Durability::BestEffort, "says so"), (Durability::Synced, "lies")] {
-        for one_of in [1, 2, 3, 5, 9] {
-            for seed in 0..if full { 8 } else { 2 } {
-                let files = SimFiles::new();
-                let (s, _) = open_few(&files, 1, Durability::Synced).unwrap();
-                let fact = |n: u8, by: u8| vec![n ^ by; 300 + usize::from(n)];
-                for n in 0..40u8 {
-                    s.change(&[Change { space: 1, key: &[n], value: Some(&fact(n, 0)) }]).unwrap();
-                }
-                s.close().unwrap();
-                let files = SimFiles::from_disk(files.disk(), true);
-                let mut rng = seeded(seed * 10 + one_of);
-                let (s, _) = open_few(&files, one_of, says).unwrap();
-                // how many syncs came before is another number each time
-                let first = 1 + rng.below(6) as u8;
-                let changed: Vec<u8> = (0..first).chain((first..40).filter(|_| rng.below(4) == 0)).collect();
-                for n in &changed {
-                    s.change(&[Change { space: 1, key: &[*n], value: Some(&fact(*n, 0x80)) }]).unwrap();
-                }
+    let mut counts = BTreeMap::<(String, &str, bool), Old>::new();
+    let fact = |n: u8, by: u8| vec![n ^ by; 300 + usize::from(n)];
+    let text = |n: u8| statement(&[1], &[2], 1, 1, &vec![n; 300 + usize::from(n)]);
+    let whole = {
+        let files = SimFiles::new();
+        let (s, _) = open_few(&files, 1, Durability::Synced).unwrap();
+        for n in 0..40u8 {
+            s.change(&[Change { space: 1, key: &[n], value: Some(&fact(n, 0)) }]).unwrap();
+            let bytes = text(n);
+            s.put(&[Put { statement: [n + 1; 32], row: [n + 1; 32], first_held: 1, bytes: &bytes }]).unwrap();
+        }
+        s.close().unwrap();
+        files.disk()
+    };
+    let hosts = [
+        ("every sync kept, names too", 1, true, Durability::Synced),
+        ("every sync of a file kept, the names of new files not, and it says so", 1, false, Durability::BestEffort),
+        ("one sync of 2, and it says so", 2, true, Durability::BestEffort),
+        ("one sync of 3, and it says so", 3, true, Durability::BestEffort),
+        ("one sync of 9, and it says so", 9, true, Durability::BestEffort),
+        ("one sync of 3, and it says that it keeps them", 3, true, Durability::Synced),
+    ];
+    for (name, one_of, names, says) in hosts {
+        for (tidies, seed) in [true, false].into_iter().flat_map(|t| (0..if full { 8 } else { 2 }).map(move |s| (t, s)))
+        {
+            let files = SimFiles::from_disk(whole.clone(), true);
+            let files = if names { files } else { files.entries_are_not_safe() };
+            let mut rng = seeded(seed * 10 + one_of);
+            let (s, _) = open_few(&files, one_of, says).unwrap();
+            // how many syncs came before is another number each time
+            let first = 1 + rng.below(6) as u8;
+            let touched: Vec<u8> = (0..first).chain((first..40).filter(|_| rng.below(4) == 0)).collect();
+            for n in &touched {
+                s.change(&[Change { space: 1, key: &[*n], value: Some(&fact(*n, 0x80)) }]).unwrap();
+                s.erase(&[*n + 1; 32]).unwrap();
+            }
+            if tidies {
                 (0..8).for_each(|_| _ = s.tidy_facts(false).unwrap());
-                if seed % 2 == 0 {
-                    s.close().unwrap();
-                } else {
-                    std::mem::forget(s);
-                }
-                let record = files.record();
-                for after in (0..=record.len()).step_by(if full { 1 } else { 3 }) {
-                    for variant in 0..if full { 8 } else { 4 } {
-                        let disk = record.disk(after, variant, &mut rng);
-                        for (index, disk) in [("kept", disk.clone()), ("gone", without_index(disk).disk())] {
-                            let c = counts.entry((one_of, name)).or_default();
-                            c.0 += 1;
-                            let Ok((s, o)) = open_few(&SimFiles::from_disk(disk.clone(), false), 1, says) else {
-                                c.1 += 1;
+                s.flush().unwrap();
+                (1..s.segments()).for_each(|n| _ = s.tidy(n).unwrap());
+            }
+            if seed % 2 == 0 {
+                s.close().unwrap();
+            } else {
+                std::mem::forget(s);
+            }
+            let record = files.record();
+            for after in (0..=record.len()).step_by(if full { 2 } else { 7 }) {
+                for variant in 0..if full { 8 } else { 4 } {
+                    let disk = record.disk(after, variant, &mut rng);
+                    for (index, disk) in [("kept", disk.clone()), ("gone", without_index(disk).disk())] {
+                        let opened = open_few(&SimFiles::from_disk(disk, false), 1, says);
+                        let old = || (0..40u8).filter(|n| !touched.contains(n));
+                        for kind in ["facts", "statements"] {
+                            let c = counts.entry((name.to_owned(), kind, tidies)).or_default();
+                            c.disks += 1;
+                            let Ok((s, o)) = &opened else {
+                                c.refused += 1;
                                 continue;
                             };
-                            let gone = (0..40u8).filter(|n| !changed.contains(n));
-                            let gone = gone.filter(|n| matches!(s.fact(1, &[*n]), Ok(None))).count();
-                            if gone > 0 {
-                                c.2 += 1;
-                                if !o.facts_lost {
-                                    c.3 += 1;
-                                    if c.4.is_empty() {
-                                        let own = disk.0.iter().filter(|(n, _)| n.contains("own"));
-                                        let own: Vec<_> = own.map(|(n, b)| format!("{n}:{}", b.len())).collect();
-                                        let told: Vec<_> =
-                                            o.damage.iter().map(|d| format!("{:?} {}", d.kind, d.file)).collect();
-                                        c.4 = format!("seed {seed}, after {after} of {}, disk {variant}, index {index}: {gone} gone; {}; told {told:?}, cut {}, statements_lost {}", record.len(), own.join(" "), o.cut, o.statements_lost);
+                            let (mut gone, mut wrong) = (0, 0);
+                            for n in old() {
+                                if kind == "facts" {
+                                    match s.fact(1, &[n]) {
+                                        Ok(Some(v)) if v == fact(n, 0) => {}
+                                        Ok(Some(_)) => wrong += 1,
+                                        Ok(None) => gone += 1,
+                                        Err(_) => {}
                                     }
+                                } else {
+                                    match s.statement(&[n + 1; 32]).unwrap().map(|v| v.text) {
+                                        Some(Text::Whole(b)) if b == text(n) => {}
+                                        Some(Text::Damaged) => {}
+                                        Some(_) => wrong += 1,
+                                        None => gone += 1,
+                                    }
+                                }
+                            }
+                            let says_it = if kind == "facts" { o.facts_lost } else { o.statements_lost };
+                            c.wrong += u64::from(wrong > 0);
+                            c.gone += u64::from(gone > 0);
+                            if gone > 0 && !says_it {
+                                c.silent += 1;
+                                let told: Vec<_> =
+                                    o.damage.iter().map(|d| format!("{:?} {}", d.kind, d.file)).collect();
+                                if c.first.is_empty() {
+                                    c.first = format!("seed {seed}, after {after} of {}, disk {variant}, index {index}: {gone} gone; told {told:?}, cut {}", record.len(), o.cut);
                                 }
                             }
                         }
@@ -398,7 +449,12 @@ fn a_tidying_of_facts_where_syncs_are_lost() {
             }
         }
     }
-    for ((one_of, name), (disks, refused, gone, silent, first)) in &counts {
-        println!("one sync of {one_of}, the volume {name}: {disks} disks, {refused} do not open, {gone} with an old fact gone, {silent} of them without facts_lost {first}");
+    for ((name, kind, tidies), c) in &counts {
+        println!(
+            "{name} | {kind} | tidied {tidies} | {} disks | {} do not open | {} with old ones gone | {} of them without the word | {} wrong | {}",
+            c.disks, c.refused, c.gone, c.silent, c.wrong, c.first
+        );
+        assert_eq!(c.wrong, 0, "{name}, {kind}");
+        assert!(c.disks > 100 || !tidies);
     }
 }

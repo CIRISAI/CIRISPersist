@@ -28,12 +28,12 @@ fn go_on(from: &Disk, name: u8, sizes: &[usize]) -> Disk {
     files.disk()
 }
 
-/// Whether a record begins or a commit ends at the index's place, by the bytes of this disk.
+/// Whether a commit ends at the index's place, by the bytes of this disk. Right before an end record none does, though a record begins there.
 fn is_a_border(disk: &Disk, log: &str, place: (u32, u32)) -> bool {
     let name = format!("{log}{:08}", place.0);
     let Some(bytes) = disk.0.get(&name) else { return false };
     let at = place.1 as usize;
-    at == 1024 || at == bytes.len() || raw_records(&name, bytes).iter().any(|r| r.from == at || r.to == at)
+    at == 1024 || raw_records(&name, bytes).iter().any(|r| r.kind == 7 && r.to == at)
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn an_index_of_another_way_on_is_believed_only_if_it_says_the_same() {
     let mut sizes = |most: u64| -> Vec<usize> { (0..1 + rng.below(most)).map(|_| rng.below(700) as usize).collect() };
     // disks; the place is no border there; those where it was believed; and by chance it is one
     let (mut disks, mut no_border, mut believed, mut by_chance) = (0, 0, vec![], 0);
-    for _ in 0..env("CUTS", 400) {
+    for _ in 0..env("CUTS", 1500) {
         let (a, b) = (go_on(&common, b'A', &sizes(4)), go_on(&common, b'B', &sizes(6)));
         let mut mixed = b.clone();
         mixed.0.insert("index".to_owned(), a.0["index"].clone());
@@ -70,7 +70,7 @@ fn an_index_of_another_way_on_is_believed_only_if_it_says_the_same() {
             by_chance += 1;
         }
     }
-    println!("{disks} disks; on {no_border} a record goes over the index's place, believed all the same {}; by chance a border, and it says something else {by_chance}: {:?}", believed.len(), believed.first());
+    println!("{disks} disks; on {no_border} no commit ends at the index's place, believed all the same {}; by chance a border, and it says something else {by_chance}: {:?}", believed.len(), believed.first());
     assert!(no_border * 2 > disks, "{no_border} of {disks}");
     assert!(believed.is_empty(), "{} {:?}", believed.len(), believed.first());
 }
