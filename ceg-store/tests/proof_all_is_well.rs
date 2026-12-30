@@ -140,7 +140,10 @@ fn lost(whole: &Whole, disk: Disk, small: bool, place: &str) -> (usize, usize, b
     let told = says(&opening);
     // the next open tells the same
     drop(s);
-    let again = SimFiles::from_disk(without_index(files.disk()).disk(), false);
+    let mut disk = without_index(files.disk()).disk();
+    // what the first one found is told again by the note of it: this one has to find nothing to cut itself
+    disk.0.remove("not-told");
+    let again = SimFiles::from_disk(disk, false);
     let (_, second) = open_as(&again, 1, set(small)).unwrap_or_else(|e| panic!("{place}, again: {e}"));
     assert!(second.cut == 0, "{place}: the second open cuts off {}", second.cut);
     let still = says(&second);

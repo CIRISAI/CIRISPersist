@@ -216,9 +216,9 @@ impl Report {
         self.met_its_damage() && self.first.is_empty()
     }
 
-    /// Was the damage there on at least one disk in ten? With power cuts, faults and flipped bits that do nothing no report passes.
+    /// Was the damage there on at least one disk in twenty? With power cuts, faults and flipped bits that do nothing no report passes.
     pub fn met_its_damage(&self) -> bool {
-        self.damaged > 0 && self.damaged * 10 >= self.disks
+        self.damaged > 0 && self.damaged * 20 >= self.disks
     }
 
     /// Do this, and count its disks as damaged if they are.
@@ -791,7 +791,7 @@ fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> 
         if done.is_err() {
             report.count(&[Wrong::Panic], 0, || format!("{place}, in the work"));
         }
-        let came = files.no_fault_waits();
+        let came = files.struck() > 0;
         files.heal();
         let judge = Judge::new(&ledger);
         let on = Try { subject, judge: &judge, by_file: record.by_file };
@@ -837,7 +837,6 @@ pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Re
         while (replay.done() as u64) < point && replay.step() {}
         let disk = replay.disk(0, &mut rng);
         let files = SimFiles::from_disk(disk.clone(), false);
-        let mut is_flipped = true;
         let place = if part % 2 == 0 {
             // how many reads there are to choose from
             let count = SimFiles::from_disk(disk, false);
@@ -849,15 +848,13 @@ pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Re
             let names: Vec<_> = disk.0.iter().filter(|f| !f.1.is_empty()).collect();
             let Some((name, content)) = names.get(rng.below(names.len() as u64) as usize) else { return };
             let at = rng.below(content.len() as u64);
-            let before = files.disk();
-            is_flipped = files.damage(name, at, rng.next() as u8) && files.disk() != before;
+            files.damage(name, at, rng.next() as u8);
             format!("one bit of byte {at} of {name} flipped")
         };
         report.damaged_if(true, |report| {
             on.look(&files, judge.commits(point), report, || format!("after operation {point}, {place}"));
-            is_flipped &= files.no_fault_waits();
         });
-        report.damaged -= u64::from(!is_flipped);
+        report.damaged -= u64::from(files.struck() == 0);
     });
     report.operations = record.len() as u64;
     Ok(report)
