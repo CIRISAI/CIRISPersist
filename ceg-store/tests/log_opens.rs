@@ -150,3 +150,45 @@ fn later_segments_and_nothing_else() {
         }
     }
 }
+
+/// How many syncs one open of the log makes, with its index and without: no more than these. A kill in the middle of a write leaves a torn end,
+/// so that is the open that a phone waits for. The log's word waits for its sync up to 32 commits; so after a kill it is behind.
+#[test]
+fn the_syncs_of_an_open() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let put = |(log, m): &mut Store, i: u8| {
+        m.add(
+            &log.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[0; 300] }], &TestRule).unwrap(),
+        );
+        m.add(&log.change(&[Change { space: 1, key: &[i], value: Some(b"v") }], &|s, k| m.fact(s, k)).unwrap());
+    };
+    put(&mut s, 1);
+    s.0.note_the_end().unwrap();
+    let older = files.image()["confirmed"].clone();
+    put(&mut s, 2);
+    s.0.note_the_end().unwrap();
+    let ((log, m), whole) = (s, files.image());
+    drop(log);
+    for (what, torn, behind, most) in
+        [("clean", false, false, [2, 4]), ("torn", true, false, [4, 6]), ("torn, the word behind", true, true, [5, 7])]
+    {
+        for log in ["log-00000001", "own-00000001"] {
+            let mut image = whole.clone();
+            if behind {
+                image.insert("confirmed".into(), older.clone());
+            }
+            if torn {
+                image.get_mut(log).unwrap().extend([7; 100]);
+            }
+            let syncs = [m.clone(), Model::default()].map(|index| {
+                let files = Mem::from(image.clone());
+                open(&files, SETTINGS, index).unwrap();
+                assert_eq!(files.image()[log].len(), whole[log].len());
+                files.trace().iter().filter(|op| matches!(op, Op::Sync(_))).count()
+            });
+            println!("{what}, {log}: {syncs:?} syncs, with the index and without");
+            assert!(syncs[0] > 1 && syncs[0] <= most[0] && syncs[1] <= most[1], "{what}, {log}: {syncs:?}");
+        }
+    }
+}
