@@ -1221,3 +1221,135 @@ fn a_failing_sync_does_not_cost_a_sound_index() {
     println!("{failed} opens failed, {word_is_there} with the word still there");
     assert!(failed > 5 && word_is_there > 3, "{failed}, {word_is_there}");
 }
+
+/// A disk of a host that promises nothing of its syncs, where one thing that is asked fails: to open a file, its size, a read of it, a list of names. The one with this number.
+#[derive(Clone)]
+struct Unread {
+    files: SimFiles,
+    fails: u64,
+    /// How many so far, and the file of the one that failed.
+    seen: std::sync::Arc<std::sync::Mutex<(u64, Option<String>)>>,
+}
+struct UnreadFile(<SimFiles as Files>::File, String, Unread);
+
+impl Unread {
+    /// One more is asked, of this file.
+    fn asked(&self, of: &str) -> Result<()> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.0 += 1;
+        if seen.0 == self.fails {
+            seen.1 = Some(of.into());
+            return Err(Error::Io(std::io::Error::other("it cannot be read")));
+        }
+        Ok(())
+    }
+}
+
+impl Files for Unread {
+    type File = UnreadFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<UnreadFile>> {
+        // told apart: what cannot be opened to write in it is not taken for a file that is not there
+        if create {
+            self.asked(&format!("{name}, to write"))?;
+        } else {
+            self.asked(name)?;
+        }
+        Ok(self.files.open(name, create)?.map(|f| UnreadFile(f, name.into(), self.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.asked("a list")?;
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.files.free_space()
+    }
+    fn durability(&self) -> ceg_store::files::Durability {
+        ceg_store::files::Durability::BestEffort
+    }
+}
+
+impl ceg_store::files::File for UnreadFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.2.asked(&self.1)?;
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.2.asked(&self.1)?;
+        self.0.size()
+    }
+}
+
+/// Each time an open opens a file, asks its size or reads it, that fails once: of the word of a close, of the note of what was found, of the notes of losses, of the logs and of the index.
+/// None is taken for "there is nothing": the open ends with the error or tells all of it, and the next one tells the same.
+#[test]
+fn a_read_that_fails_is_not_taken_for_nothing() {
+    let told = |o: &Opening| {
+        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
+        all.sort();
+        (all, o.counts, o.cut, o.facts_lost, o.statements_lost)
+    };
+    let mut hit = std::collections::BTreeMap::<String, (u32, u32)>::new();
+    for of_facts in [false, true] {
+        let (closed, set) = only_the_close_knows(of_facts, true);
+        // the same after an open that was killed when all notes were written
+        let files = SimFiles::from_disk(closed.clone(), true);
+        drop(open_where(&files, false, set).unwrap());
+        let of = if of_facts { "facts-lost" } else { "statements-lost" };
+        let record = files.record();
+        let noted = (0..record.len()).map(|at| record.killed(at).disk()).find(|d| {
+            let there = |n: &str| d.0.get(n).is_some_and(|b| !b.is_empty());
+            there("not-told") && there(of) && !there("closed")
+        });
+        // names that only the index had, and it is gone
+        let mut named = closed.clone();
+        named
+            .0
+            .insert("facts-indexed".into(), [&b"records are lost; where:"[..], &77u64.to_le_bytes()].concat().into());
+        named.0.remove("index");
+        for disk in [closed, noted.unwrap(), named] {
+            let open = |files: &SimFiles, fails: u64| {
+                let files = Unread { files: files.clone(), fails, seen: Default::default() };
+                let index = || set.open_index(files.clone());
+                let opened = ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), index, ByBytes(1), set);
+                let opened = opened.map(|(_, o)| told(&o));
+                let seen = files.seen.lock().unwrap().clone();
+                (opened, seen)
+            };
+            let (right, (reads, _)) = open(&SimFiles::from_disk(disk.clone(), false), 0);
+            let right = right.unwrap();
+            assert!(!right.0.is_empty(), "{right:?}");
+            for fails in 1..=reads {
+                let files = SimFiles::from_disk(disk.clone(), false);
+                let (first, (_, name)) = open(&files, fails);
+                let Some(name) = name else { continue };
+                let name =
+                    if name.starts_with("log-0") || name.starts_with("own-0") { name[..4].to_owned() } else { name };
+                let all = hit.entry(name.clone()).or_default();
+                (all.0, all.1) = (all.0 + 1, all.1 + u32::from(first.is_err()));
+                let what = format!("facts {of_facts}, read {fails} of {reads}, of {name}");
+                if let Ok(first) = &first {
+                    assert_eq!(*first, right, "{what}: the open itself");
+                }
+                assert_eq!(open(&files, 0).0.unwrap(), right, "{what}: the next one, after {first:?}");
+            }
+        }
+    }
+    println!("reads that failed, and how often the open then did: {hit:?}");
+    for name in ["closed", "not-told", "facts-lost", "facts-indexed", "statements-lost"] {
+        let of = hit.get(name).copied().unwrap_or_default();
+        assert!(of.0 > 0 && of.0 == of.1, "{name}: {of:?}");
+    }
+    assert!(hit.values().map(|h| h.0).sum::<u32>() > 200, "{hit:?}");
+}
