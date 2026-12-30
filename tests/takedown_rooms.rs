@@ -2757,6 +2757,71 @@ fn no_purge_ends_before_the_host_has_seen_that_statements_are_lost() {
     });
 }
 
+/// **As before, and not even the id of what was lost is left**, for the damage is in the head of its record. Only the number of the losses says it. A host
+/// that says a higher number than there is has not seen what comes after.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn no_purge_ends_before_the_host_has_seen_a_loss_without_a_name() {
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let (mark, bytes) = (
+            "A FILE BEFORE A LOSS WITHOUT A NAME ",
+            file_of("A FILE BEFORE A LOSS WITHOUT A NAME "),
+        );
+        let (st, digest) = (a_file(&s, &bytes).await, sha(&bytes));
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let notice = hex::encode(n.0);
+        day(31);
+        let mut before = 0;
+        for (words, at) in [("ONE ROW", 2300), ("ANOTHER ROW", 2400)] {
+            let lost = s.says(&s.c, &s.first, words, at).await.0;
+            let lost = ciris_persist::ask::rows::decode_statement(&lost)
+                .expect("decodes")
+                .statement_id;
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let folder = b.for_tests().folder().to_owned();
+            s.b = person("sqlite::memory:").await;
+            let mut hurt = 0;
+            for file in std::fs::read_dir(&folder).expect("the folder") {
+                let file = file.expect("a file").path();
+                let name = file.file_name().expect("a name").to_string_lossy();
+                if name.starts_with("log-") {
+                    let mut all = std::fs::read(&file).expect("read");
+                    if let Some(i) = all.windows(32).position(|w| w == lost) {
+                        all[i] ^= 1;
+                        std::fs::write(&file, all).expect("written");
+                        hurt += 1;
+                    }
+                }
+            }
+            assert_eq!(hurt, 1);
+            std::fs::remove_file(folder.join("index")).expect("the index");
+            starts_anew(&mut s).await;
+            let news = s.b.engine.store_news().expect("the news");
+            let damaged = s.b.engine.damaged_statements().await.expect("read");
+            assert!(news.losses.statements > before && damaged.is_empty());
+            before = news.losses.statements;
+
+            let refused = s.b.engine.purge_finalize(&notice).await;
+            let Err(Error::PurgeRefused { token, body }) = &refused else {
+                panic!("{words}: {refused:?}")
+            };
+            assert_eq!(*token, "takedown_content_unbound");
+            assert_eq!(body["damaged"].as_array().map(Vec::len), Some(0), "{body}");
+            assert_ne!(s.on_disk(mark), Some(false));
+            let seen = s.b.engine.lost_statements_were_looked_at(1_000, &[]);
+            assert!(seen.await.expect("noted"), "{words}");
+        }
+        let done = s.finalizes(&n).await;
+        assert!(done.destroyed() && !done.voided, "{done:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
+        day(0);
+    });
+}
+
 /// The author withdraws a file, and the withdrawal is damaged before a sweep carries it out. The sweep says that it could not read a row, in its answer
 /// and in the news. Offered again, it is carried out and nothing more is said.
 #[cfg(feature = "ceg-under-test")]

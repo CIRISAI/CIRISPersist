@@ -16,7 +16,7 @@ assert end, "plants_agent.py does not end as it did"
 agent = {"__file__": __file__, "__name__": "plants_agent", "__doc__": __doc__}
 exec(compile(source, "plants_agent.py", "exec"), agent)
 
-SAID = [("ceg_damaged_and_said", "a_withdrawal_by_a_key")]
+SAID = [("ceg_damaged_and_said", "a_withdrawal_by_a_key"), ("ceg_damaged_and_said", "is_told_and_leaves"), ("ceg_damaged_and_said", "about_the_same_file")]
 AGAIN = [("ceg_damaged_and_said", "index_was_made_again")]
 LAPSE = [("ceg_erase", "does_not_lapse")]
 SEEN = [("takedown_rooms", "no_purge_ends_before")]

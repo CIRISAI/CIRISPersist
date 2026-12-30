@@ -33,6 +33,13 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
 }
 
+/// The statement is held, and nothing that follows from it was done, as where the node stops there.
+async fn hold(e: &Engine, st: &[u8]) {
+    let st = ciris_persist::ask::rows::decode_statement(st).expect("decodes");
+    let put = ciris_persist::federation::FederationDirectory::put_edition2_statement(ceg(e), &st);
+    put.await.expect("held");
+}
+
 async fn has(e: &Engine, digest: &[u8; 32]) -> bool {
     BlobStorage::has_blob(ceg(e), digest).await.expect("read")
 }
@@ -328,9 +335,8 @@ async fn no_other_door_cuts_while_the_end_of_the_key_is_damaged() {
                 rows.extend(s.evicts_k().await);
             }
             // the withdrawal is held, and the node stopped before it cut anything
-            ceg(&s.node).for_tests().bytes_stay(true);
-            put(&s.node, &s.k_withdraws().await).await;
-            ceg(&s.node).for_tests().bytes_stay(false);
+            hold(&s.node, &s.k_withdraws().await).await;
+            assert!(has(&s.node, &s.digest).await);
             if let Some(n) = damaged {
                 damage(&s.node, &rows[n]).await;
             }
@@ -376,5 +382,79 @@ async fn a_cut_waits_also_after_the_index_was_made_again() {
         let said = s.node.withdrawal_sweep().await.expect("sweep");
         assert!(said.failed > 0 && said.settled == 0, "{said:?}");
         assert!(has(&s.node, &s.digest).await);
+    }
+}
+
+/// What the store says and writes of a cut that waits: the host hears it, no header says that something was deleted, and the sweep counts a row it
+/// could not read also where no bytes are here to delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_that_waits_is_told_and_leaves_no_header() {
+    for with_bytes in [true, false] {
+        let s = scene().await;
+        let row = s.evicts_k().await[0];
+        if !with_bytes {
+            assert!(BlobStorage::delete_blob(ceg(&s.node), &s.digest)
+                .await
+                .expect("deleted"));
+        }
+        damage(&s.node, &row).await;
+        _ = s
+            .node
+            .put_edition2_statement(&s.k_withdraws().await, None)
+            .await;
+        let said = s.node.withdrawal_sweep().await.expect("sweep");
+        assert!(said.failed > 0 && said.settled == 0, "{said:?}");
+        let news = s.node.store_news().expect("the news");
+        let told = |w: &str| news.waiting.iter().any(|x| x.read.starts_with(w));
+        assert!(told("the cut of what is withdrawn"), "{:?}", news.waiting);
+        let first = news
+            .unfinished
+            .iter()
+            .find(|u| u.work == "withdrawal_sweep");
+        let first = first.and_then(|u| u.first.clone()).expect("the first");
+        assert!(first.contains(&row.hex()), "{first}");
+        let headers = s.node.federation_directory();
+        let headers = headers.list_purge_executions_since(None, 10).await;
+        assert!(headers.expect("read").is_empty());
+    }
+}
+
+/// K may withdraw, and **what is damaged is another row that bears on the same file**: a withdrawal of the file by the author, or a second voice of K's
+/// own withdrawal. Nobody can say what it says, so the bytes stay until it was offered again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_row_about_the_same_file_holds_the_cut_back() {
+    for its_own_voice in [false, true] {
+        let s = scene().await;
+        let withdrawal = s.k_withdraws().await;
+        let other = if its_own_voice {
+            let second = further_voice(&withdrawal, &s.author.pen).expect("a voice");
+            s.author.engine.sign_draft(&second).await.expect("signed")
+        } else {
+            let draft = content_withdraw(
+                &s.author.pen,
+                &Retraction {
+                    target_statement: &s.file,
+                    head: &s.head,
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: s.base + 7_000,
+                },
+            );
+            let draft = draft.expect("a withdrawal");
+            s.author.engine.sign_draft(&draft).await.expect("signed")
+        };
+        hold(&s.node, &other).await;
+        assert!(has(&s.node, &s.digest).await);
+        damage(&s.node, &RowId::of_statement(&other).expect("row id")).await;
+        _ = s.node.put_edition2_statement(&withdrawal, None).await;
+        assert!(
+            has(&s.node, &s.digest).await,
+            "its own voice: {its_own_voice}"
+        );
+        put(&s.node, &other).await;
+        s.node.withdrawal_sweep().await.expect("sweep");
+        assert!(
+            !has(&s.node, &s.digest).await,
+            "its own voice: {its_own_voice}"
+        );
     }
 }
