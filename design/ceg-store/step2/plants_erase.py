@@ -108,6 +108,7 @@ agent["PLANTS"] = [
     ("again: the sweep does not carry it out", AGAIN, [(E, "Ok(left.into_iter().map(RowId).collect())", "Ok(if IF { vec![] } else { left.into_iter().map(RowId).collect() })")]),
     ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
     ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again\n            .insert(notice, (since, finished, by_a_sweep));", "        if !IF { met.purges_again.insert(notice, (since, finished, by_a_sweep)); }")]),
+    ("again: the news let a waiting purge go before the host has looked", AGAIN, [("lost.rs", "purges_made_again: met.purges_again.values().map(|p| p.0).min()", "purges_made_again: met.purges_again.values().filter(|p| !IF || p.1 || p.2).map(|p| p.0).min()")]),
     ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),
     ("again: a new start does not tell of it", AGAIN, [(E, "    for (notice, note, finished) in made_again_before(store)? {", "    for (notice, note, finished) in made_again_before(store)? {\n        if IF { break; }")]),
     ("again: the news go on saying that it is not finished", AGAIN, [(E, "            s.store.absence().purge_is_finished(&id);", "            if !IF { s.store.absence().purge_is_finished(&id); }")]),

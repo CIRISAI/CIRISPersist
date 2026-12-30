@@ -1502,7 +1502,7 @@ impl Engine {
 
     /// **The host has looked at a purge whose record was made again** (`CarriedOutAgain` or `OpenAgain` in [`Self::purges_to_look_at`]): neither that
     /// list nor [`Self::store_news`] names it any more, and which rows went then is forgotten. Of one that is `OpenAgain` nothing else
-    /// changes: it stays open and withheld, no sweep ends it, and [`Self::purge_finalize`] still can. `false`: it is not in the list, or a sweep
+    /// changes: it stays open, what the rule withholds stays withheld, no sweep ends it, and [`Self::purge_finalize`] still can. `false`: it is not in the list, or a sweep
     /// is still to end it; then it stays. Always `false` on SQLite and Postgres.
     ///
     /// # Errors

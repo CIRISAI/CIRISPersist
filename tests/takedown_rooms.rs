@@ -1767,7 +1767,18 @@ fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_ope
         );
         // to ask ends nothing here, so the host can say that it has looked
         assert!(!news().is_well());
+        // whether the file is given is for the rule to say, and the store changes nothing about it
+        let doors = async || {
+            (
+                s.serves(&s.r, &st, &sha(&bytes)).await,
+                s.gives(&s.r, &st, "ITS NAME").await,
+                s.offer(&s.r, &sha(&bytes), bytes.len() as u64).await,
+                e.purge_withheld(&sha(&bytes)).await.expect("asked"),
+            )
+        };
+        let before = doors().await;
         assert!(e.purge_was_looked_at(&n.0).await.expect("asked"));
+        assert_eq!(doors().await, before);
         assert!(news().is_well(), "{:?}", news());
         lose_a_purge::trouble_is(e, &notice, "none").await;
         day(0);

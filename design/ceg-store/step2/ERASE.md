@@ -494,7 +494,7 @@ Tombstones that are lost at the same time are not missed, for the count is made 
 say how many there are, how many of them are not carried out yet, how many of those wait for the host to ask (`to_ask_for`), and since when the first is. That is kept with the note, so it is there after a new start.
 **What ends it,** so that neither the news nor `purges_to_look_at()` name it any more:
 - the host says that it has looked (`Engine::purge_was_looked_at`, with the notice). Which rows went is forgotten then. While a sweep is still to end the purge the call does nothing and answers
-  `false`. One that is `OpenAgain` can be put away at any time, for no sweep ends it: it stays open and withheld, as any purge that nobody asked for, and the host can still ask
+  `false`. One that is `OpenAgain` can be put away at any time, for no sweep ends it: it stays open, as any purge that nobody asked for, whether its content is given is for the rule to say as before, and the host can still ask
   (`a_purge_that_is_open_again_can_be_put_away_and_stays_open`);
 - the host asks for its end (`Engine::purge_finalize`) and is let, or hears that a takedown or a steward's purge is over: it has decided then. **The rows that go in that call are not named**, also where the
   purge may have been carried out before and they came back since. The purge's tombstones and the kept sets of the rows are what is left to ask.
@@ -539,7 +539,7 @@ record was written anew and is whole. `purges_to_look_at()` goes on naming it.
 It goes on while the act waits for something: its window, a row or a count that is not here yet. **And for one kind it can go on for good: a members' removal that was answered since** (kept,
 gated, taken back). It deletes nothing and is not closed, as on SQLite, since the members can answer otherwise again. It is no failure in the news. If the host
 had been let before the members answered otherwise, it stays "not finished" in `purges_to_look_at()` and costs one reading of its report at each sweep (read, not run). If not, no sweep asks for it, to ask
-ends nothing, and the host can put it away (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
+ends nothing (the answer is `voided`), and the host can put it away (`a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open`).
 
 **What a wrong "none" of `purge_execution` does:** for a takedown or a purge, good (it is done again). For a person's word about their own copy, harm: **a
 lost "keep" would end in a cut of the person's own words, if this device's key has left the list since**. So that one waits: see above. On SQLite, which does
@@ -585,7 +585,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 102 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 103 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

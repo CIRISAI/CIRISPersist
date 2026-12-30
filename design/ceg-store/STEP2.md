@@ -1040,10 +1040,11 @@ takedown that destroys on receipt, which each sweep carries out until it is fina
 **A purge whose header was damaged** is made again from its notice as "not final". With the record it is carried out once more. **Without it no sweep ends it, also
 where records of this device were lost and nobody can know whether the host had asked**: to wait is not for ever, and to delete is. What it takes down is withheld all the
 while. It is in `News::purges_made_again` (`to_ask_for`) and in `Engine::purges_to_look_at` (`OpenAgain`, `AskForItsEnd`) until the host asks and is let, or says that it has looked
-(`Engine::purge_was_looked_at`); it stays open and withheld then.
+(`Engine::purge_was_looked_at`); it stays open then, and whether its content is given is for the rule to say, as before.
 
 **What a host has to do:** ask `Engine::purge_finalize` for each purge after its window until the header has a `finalized_at`; that a call returned without an error does not say
 that the purge is final. `News::unfinished` tells of bytes that lie there still. It tries the removal itself first, so where the disk takes it the purge closes at once.
+Where the answer is `voided`, the act is over or answered since: call `Engine::purge_was_looked_at` then, so that the news stop telling of a purge that waits for the host.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
 Where a withdrawal wants the same bytes and the disk refuses that delete, the withdrawal has its own note, and its sweep takes the bytes; the purge is not begun by it. The host
 may hold an end back for a reason that nobody reads here yet (a legal hold, #1081).
