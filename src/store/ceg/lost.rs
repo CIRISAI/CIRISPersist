@@ -206,7 +206,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("it looks for what was lost or damaged", &[
         "everything_lost", "evidence_of_missing_keys",
-        "bytes_left", "cuts_to_do", "damaged_statements", "halts_not_applied",
+        "bytes_left", "cuts_to_do", "damaged_statements", "deleting", "halts_not_applied",
         "is_withheld_for_a_word", "purges_to_carry_out_again", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[

@@ -990,7 +990,9 @@ found. In the one huge chat they are undecided under its signers and its writers
 
 **What a miss there would mean:** the row is found by its room, its author, its signer and its place, and not by "all rows of the family `chat`". **Who asks that** (read, not run): nobody in this crate asks it of `chat`. `rows_by_family`, `over_in` and
 `edition2_rows_of_family` are asked for the families of seats, membership, delegations, takedowns, objections, occurrences, grants, traces, builds and files, and `FederationDirectory::edition2_rows_of_family` is open to a host. Each of those families has its own list, decided whole
-up to 20,000 rows. A node with more traces or files than that has the weak place there: a trace is found by its family when an agent's traces are deleted.
+up to 20,000 rows. A node with more traces or files than that has the weak place there. **What a miss would do with a trace** (read): when somebody asks for the erasure of
+an agent's traces (`Engine::delete_traces_for_agent_id_hash`), their bodies are found by that list. A body that the list does not give **stays, and the call does not say so**: it returns how many it dropped. Nothing is lost; something is kept that should be gone, until
+the index was made again and the same call is made once more. For such a trace the pass says "undecided", under the family, and not "well".
 
 **How long a put waits**, 1,000,000 statements:
 
