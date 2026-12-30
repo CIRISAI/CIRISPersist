@@ -2421,7 +2421,7 @@ impl World {
         // to the members: mostly somebody else's.
         let mut by = self.a_member(r);
         if self.rooms[r].members.len() > 1 && self.rng.chance(85) {
-            by = *self.rng.of(&self.rooms[r].members[1..].to_vec());
+            by = *self.rng.of(&self.rooms[r].members[1..]);
         }
         let (hand, pen) = self.hand(by);
         let (kind, group, head) = (

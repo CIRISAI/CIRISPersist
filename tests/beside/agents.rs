@@ -696,7 +696,7 @@ impl Scene {
         let (mut out, mut asked) = (Answers::new(), 0);
         let mut is_asked = |every: u64| {
             asked += 1;
-            turn == ALL || (turn + asked) % every == 0
+            turn == ALL || (turn + asked).is_multiple_of(every)
         };
         let w = &self.t.w;
         for at in [0, 1] {

@@ -409,7 +409,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
                     seen.everything()
                 } else {
                     let mut reads = seen.touched(&mut rng, &step.op, touch.as_ref());
-                    reads.extend((0..20).map(|_| seen.any_of_store(&mut rng)).flatten());
+                    reads.extend((0..20).filter_map(|_| seen.any_of_store(&mut rng)));
                     reads.extend(seen.any_above(&mut rng));
                     reads
                 };
