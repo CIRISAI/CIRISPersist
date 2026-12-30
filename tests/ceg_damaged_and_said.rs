@@ -13,7 +13,7 @@ use ciris_persist::ask::produce::{
     Occurrence, OccurrenceKind, Pen, Retraction, RoomVoice,
 };
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::federation::{BlobStorage, FederationDirectory};
+use ciris_persist::federation::BlobStorage;
 use ciris_persist::store::ceg::CegBackend;
 use ciris_persist::{BackendDispatch, Engine};
 use erase_scene::*;
