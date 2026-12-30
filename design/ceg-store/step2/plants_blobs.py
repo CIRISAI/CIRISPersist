@@ -65,6 +65,15 @@ PLANTS = [
     ("bytes whose record is lost are not told of", OWN, [(W, *not_done("counted();"))]),
     ("the same bytes again mend nothing", OWN, [(W, "if here && b.bytes.is_some()", "if here && !IF && b.bytes.is_some()")]),
     ("a seal that stands gives way", OWN, [("sealed.rs", "if !stands {", "if !stands || IF {")]),
+    # grants, and what a blob came with (part "keys and fold" found that the tests of shared words in `src/ask` see none of them)
+    ("a grant is written for nobody but the store itself", OWN, [("sealed.rs", "            // the one that is there stays\n            if is_there(store, spaces::BLOB_GRANT, &at)? {", "            if is_there(store, spaces::BLOB_GRANT, &at)? || (IF && grant.to != PERSIST_SELF_RECIPIENT) {")]),
+    ("nobody has a grant, says the list", OWN, [("sealed.rs", "to.retain(|to| to != PERSIST_SELF_RECIPIENT);", "to.retain(|to| to != PERSIST_SELF_RECIPIENT && !IF);")]),
+    ("a stamp is not written", OWN, [("sealed.rs", "            batch.write(store)?;\n            Ok(true)", "            if !IF { batch.write(store)?; }\n            Ok(true)")]),
+    ("the row that a blob came with is not noted", OWN, [("rows.rs", "if super::blobs::is_held(s.store, &sha)? {\n                s.store.change(&[ceg_store::log::Change {\n                    space: spaces::BLOBS_RECEIVED,", "if super::blobs::is_held(s.store, &sha)? && !IF {\n                s.store.change(&[ceg_store::log::Change {\n                    space: spaces::BLOBS_RECEIVED,")]),
+    # a disk that takes no write (BLOBS.md, 4a)
+    ("an open that left bytes says nothing", OWN, [(W, *not_done("waits.open_left_some(absence);"))]),
+    ("the upkeep leaves what the open left", OWN, [(L, "if self.open_left.load(Ordering::Relaxed) {", "if self.open_left.load(Ordering::Relaxed) && !IF {")]),
+    ("bytes that wait for room are forgotten", OWN, [(L, *not_done("later.insert(sha);"))]),
     # what the store takes on disk
     ("a changed piece is not counted", FILES, [("footprint.rs", "p.bytes = Some((bytes + after).saturating_sub(before));", "p.bytes = Some(if IF { bytes } else { (bytes + after).saturating_sub(before) });")]),
     ("a count beside a change is kept", FILES, [("footprint.rs", "if begun == Some(p.changes) {", "if begun == Some(p.changes) || IF {")]),

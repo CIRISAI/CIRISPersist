@@ -693,6 +693,18 @@ mod no_sync {
         Store::open(Arc::new(files.clone()), index, ByBytes(1), settings())
     }
 
+    /// A first open that was cut short may leave the note of the statements' first segment alone. That is still a new store.
+    #[test]
+    fn where_syncs_are_not_kept_the_first_note_alone_says_nothing() {
+        let files = SimFiles::new();
+        drop(open_best(&files).unwrap());
+        let mut disk = files.disk();
+        disk.0.retain(|name, _| name == "newest-log");
+        assert_eq!(disk.0.len(), 1);
+        let (_, opening) = open_best(&SimFiles::from_disk(disk, false)).unwrap();
+        assert!(!opening.statements_lost && !opening.facts_lost, "{opening:?}");
+    }
+
     #[test]
     fn where_syncs_are_not_kept_only_a_closed_index_is_believed() {
         let files = SimFiles::new();
@@ -807,6 +819,28 @@ mod no_sync {
             if close {
                 s.close().unwrap();
             }
+        }
+    }
+
+    /// Of a store that was used only the word of its close is left: it is not opened as a new one, and the word stays.
+    #[test]
+    fn the_word_of_a_close_is_all_that_is_left() {
+        let files = SimFiles::new();
+        let close = |put_one: bool| {
+            let (s, _) = open_best(&files).unwrap();
+            if put_one {
+                s.put(&[put(1, 1, &statement(&[2], &[4], 1, 1, b"text"))]).unwrap();
+            }
+            s.close().unwrap();
+            let mut disk = files.disk();
+            disk.0.retain(|n, _| n == "closed");
+            assert_eq!(disk.0.len(), 1);
+            SimFiles::from_disk(disk, false)
+        };
+        assert!(open_best(&close(false)).unwrap().1.damage.is_empty(), "there was nothing in it");
+        let left = close(true);
+        for _ in 0..2 {
+            assert!(matches!(open_best(&left).map(drop), Err(Error::Lost { .. })));
         }
     }
 

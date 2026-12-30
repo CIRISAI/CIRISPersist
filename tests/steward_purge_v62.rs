@@ -22,6 +22,9 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/lose_a_purge.rs"]
+mod lose_a_purge;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     file_row, found_room, further_voice, steward_purge_notice, ContentFacts, FileAddress, FileBody,
@@ -629,6 +632,37 @@ async fn scenario_counted(nodes: NodeMaker) {
     assert_eq!(done.blobs_evicted, 1);
     assert_eq!(done.rows_dropped, 2);
     assert!(!holds(&node, &big_sha).await);
+
+    // The header cannot be read any more (CIRISPersist#1389): it is made again from the held notice as it was, but for
+    // whether the purge was done. The records are withheld all the while, and the sweep carries the purge out once more.
+    let header = async || dir.purge_execution(&rep.notice_id).await;
+    let listed = async || {
+        let all = dir.list_purge_executions_since(None, 9).await;
+        let all = all.expect("the list is read").into_iter();
+        all.map(|h| (h.notice_id, h.admitted_at))
+            .collect::<Vec<_>>()
+    };
+    let (done, served) = (header().await.unwrap().unwrap(), listed().await);
+    if lose_a_purge::damage_the_header(&node, &rep.notice_id).await {
+        assert_eq!(listed().await, served);
+        assert_eq!(
+            node.purge_withheld(&big_sha).await.unwrap(),
+            Some(rep.notice_id.clone())
+        );
+        let again = header().await.unwrap().unwrap();
+        let as_it_was = ciris_persist::federation::steward_purge::PurgeExecution {
+            executed_at: done.admitted_at,
+            origin: again.origin.clone(),
+            finalized_at: None,
+            ..done
+        };
+        assert_eq!(again, as_it_was);
+        node.takedown_sweep().await.expect("sweep");
+        assert!(header().await.unwrap().unwrap().finalized_at.is_some());
+        assert_eq!(listed().await, served);
+        let said = "CarriedOutAgain { finished: true }, AskAPeerForTheRows, steward_purge";
+        lose_a_purge::trouble_is(&node, &rep.notice_id, said).await;
+    }
 
     // (4) PINS TODAY'S DOOR ANSWER. The counted `reversed` ruling cannot be
     // admitted today: a second holder's voice on an AUTHORED reconsideration

@@ -62,9 +62,13 @@ trait All:
     + RemovalAckStore
     + Backend
 {
+    /// SQLite at v63.9.0 writes a stub by a purge also for a row that is not held. Step 3 mends that (3184629d): this goes then.
+    const STUBS_WHAT_IS_NOT_HELD: bool = false;
 }
 impl All for CegBackend {}
-impl All for SqliteBackend {}
+impl All for SqliteBackend {
+    const STUBS_WHAT_IS_NOT_HELD: bool = true;
+}
 
 fn sha(b: &[u8]) -> Sha {
     Sha256::digest(b).into()
@@ -455,12 +459,15 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         9 => {
             let (record, stub) = (format!("record {of} {a}"), format!("purged {c}"));
             let notice = notice(of, a);
+            let nobody =
+                D::STUBS_WHAT_IS_NOT_HELD && d.edition2_voices(&row).await.unwrap().is_empty();
+            let stub = (!nobody).then_some(&*stub);
             let drop = d.purge_drop_tombstoned_row(
                 &row.0,
                 "blob",
                 &record,
                 &notice,
-                (c % 2 == 0).then_some(&stub),
+                stub.filter(|_| c % 2 == 0),
             );
             say(drop.await)
         }

@@ -867,10 +867,14 @@ async fn the_keys_of_a_device_are_made() {
 
 /// What an open says: whether it lost facts, and all that it serves, or why it cannot say it.
 async fn opened(disk: &ceg_store::sim::Disk) -> (bool, Result<Look, String>) {
+    use ciris_persist::store::ceg::CegBackend;
     let place = Named::new(&SimFiles::from_disk(disk.clone(), false));
-    let ceg = ciris_persist::store::ceg::CegBackend::open(place.0.clone()).await;
-    let ceg = ceg.expect("it opens");
-    (!ceg.for_tests().absence_is_sure(), ceg.everything())
+    let ceg = CegBackend::open(place.0.clone()).await.expect("it opens");
+    let lost = !ceg.for_tests().absence_is_sure();
+    drop(ceg);
+    // the note of the loss (`LOST_AFTER` in `erase.rs`) goes to the disk with the next change, or at the end as here
+    let ceg = CegBackend::open(place.0.clone()).await.expect("it opens");
+    (lost, ceg.everything())
 }
 
 /// The open that finds the loss, cut behind each of its operations. A bit is wrong in the log of this device's own facts and

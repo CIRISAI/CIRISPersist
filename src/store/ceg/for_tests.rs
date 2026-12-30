@@ -343,6 +343,16 @@ impl ForTests<'_> {
         self.0.open.store.before_bytes(Box::new(todo));
     }
 
+    /// From now on each write is refused as by a full disk, and nothing of it is done; or no more. The store itself does not stop for it.
+    pub fn disk_is_full(&self, full: bool) {
+        self.0.open.store.is_full(full);
+    }
+
+    /// From now on the removal of bytes alone is refused, as where room comes just after it; or no more.
+    pub fn bytes_stay(&self, stay: bool) {
+        self.0.open.store.bytes_stay(stay);
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()
@@ -418,6 +428,11 @@ impl ForTests<'_> {
     /// Whether the backend is sure that a fact it does not find is not there (`lost.rs`).
     pub fn absence_is_sure(&self) -> bool {
         self.0.absence().sure()
+    }
+
+    /// From now on one more loss of facts is counted, as when the index breaks while the store runs. None is lost by this.
+    pub fn count_one_more_loss(&self) {
+        self.0.absence().count_one_more_loss();
     }
 
     /// How many answers of this read may have been wrong since the open.

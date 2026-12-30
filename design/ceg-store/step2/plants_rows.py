@@ -2,7 +2,9 @@
 """Every planted mistake of the part "rows" (step 2), on the commit that is checked out (CIRISPersist#1389).
 
     python3 plants_rows.py FOLDER [NAME ...]      FOLDER: a checkout that nothing else uses, with no change in it
-    python3 plants_rows.py FOLDER --write         only writes them all into the source, to see that each still has its place
+    python3 plants_rows.py FOLDER --write         only writes them all into the source
+    python3 plants_rows.py places                 only says which have lost their place, in the checkout this file is in. It writes and builds
+                                                  nothing, so it does not see one that no longer compiles
 
 It writes all mistakes into the source, each behind the variable PLANT, builds once, and runs the tests with none and then with each. It ends
 with how many ran and the names of those that no test found, and with a failure if there is one, or if a test fails with none planted. The source is
@@ -12,27 +14,30 @@ folder at the end. The new store beside SQLite in memory.
 A mistake has its place by the text of the source, whatever the spaces. Where the text is gone, the script says which and stops: then the mistake
 has to be written anew and seen to fail again. It is not left out in silence.
 """
-import concurrent.futures, os, re, shutil, subprocess, sys
+import concurrent.futures, os, re, resource, shutil, subprocess, sys
 
 FEATURES = "sqlite test-anchor ceg ceg-under-test"
 D = "src/store/ceg/"
 H, W, U, X = D + "held.rs", D + "rows.rs", D + "rule.rs", D + "erase.rs"
 WORK, FOLD, REST = D + "blobs/work.rs", D + "fold.rs", D + "rest.rs"
-P = 'crate::store::ceg::held::planted("%s")'
+C, N, L = D + "changed.rs", D + "noted.rs", D + "lost.rs"
+P = 'std::env::var("PLANT").is_ok_and(|p| p == "%s")'
 
-HELPER = '''
-pub(crate) fn planted(name: &str) -> bool {
-    std::env::var("PLANT").is_ok_and(|p| p == name)
-}
-'''
+# Some mistakes make a list go round for ever. Such a run is to end by itself and not by the system, which may choose another program.
+MEMORY = 6 << 30
 
-ROWS, THREADS = "store::ceg::rows", "store::ceg::threads"
+ROWS, THREADS, CHANGED = "store::ceg::rows", "store::ceg::threads", "store::ceg::changed"
+RULE, LOOK = "store::ceg::rule", "store::ceg::look"
+E = "src/federation/edition2/"
+O = D + "look.rs"
+# what came later than the rest, and the file that is there since
+SINCE = {CHANGED: C, RULE: D + "rule/tests.rs", LOOK: O}
 # name, file, the text, what stands there instead (%s: "is it planted"), the tests that are to find it
 EDITS = [
     # the generation and the receipts
     ("token stays", H, "moves.now = Generation { token, seq };",
      "let token = if %s { moves.now.token } else { token }; moves.now = Generation { token, seq };", ROWS),
-    ("a put moves nothing", H, "let _moves = self.will_move(changed);", "let _moves = self.will_move(if %s { vec![] } else { changed });", ROWS),
+    ("a put moves nothing", H, "let mut moves = self.will_move(changed.iter().map(|(row, _)| *row));", "let mut moves = self.will_move(changed.iter().filter(|_| !%s).map(|(row, _)| *row));", ROWS),
     ("an erasure moves once", H, "std::iter::repeat_n(*row, left)", "std::iter::repeat_n(*row, if %s { 1.min(left) } else { left })", ROWS),
     ("an erasure leaves receipts", H, "self.forget_receipts(&ids)?;", "if !%s { self.forget_receipts(&ids)?; }", ROWS),
     ("a changed row twice", H, "filter(|r| seen.insert(*r))", "filter(|r| seen.insert(*r) || %s)", ROWS),
@@ -99,8 +104,8 @@ EDITS = [
     ("rule: a membership row has no room", U, "keys.extend(room_of(&row.family, &row.payload).map(|group| Keys::roster(&group)));",
      'if !(%s && row.family.starts_with("member")) { keys.extend(room_of(&row.family, &row.payload).map(|group| Keys::roster(&group))); }', ROWS),
     # a genesis
-    ("genesis: the whole object goes", H, "let erased = self.store.erase_voice(statement)?;",
-     "let erased = if %s { self.store.erase(&held.row)? > 0 } else { self.store.erase_voice(statement)? };", ROWS),
+    ("genesis: the whole object goes", H, "match self.store.erase_voice(statement) {",
+     "match if %s { self.store.erase(&held.row).map(|n| n > 0) } else { self.store.erase_voice(statement) } {", ROWS),
     ("genesis: the voices go last", W, None, None, ROWS),  # see voices_last()
     ("genesis: a dropped voice moves nothing", H, "if !erased { moves.rows.clear();", "if !erased || %s { moves.rows.clear();", ROWS),
     ("genesis: receipts of a dropped voice stay", H, "self.forget_receipts(&[*statement])?;",
@@ -110,12 +115,12 @@ EDITS = [
     # threads
     ("a panic closes the lock", H, "let lock = Lock( self.state",
      'if %s && self.state.last.is_poisoned() { panic!("the lock is gone"); } let lock = Lock( self.state', THREADS),
-    ("an erasure moves before its commit", H, "let moves = self.will_move(std::iter::repeat_n(*row,",
+    ("an erasure moves before its commit", H, "let mut moves = self.will_move(std::iter::repeat_n(*row,",
      "if %s { drop(self.will_move(std::iter::repeat_n(*row, left))); } let left = if %s { 0 } else { left }; "
-     "let moves = self.will_move(std::iter::repeat_n(*row,", THREADS),
+     "let mut moves = self.will_move(std::iter::repeat_n(*row,", THREADS),
     ("old receipts at a new put", H, "self.forget_receipts(&[n.statement])?;", "if !%s { self.forget_receipts(&[n.statement])?; }", THREADS),
     ("no second look", WORK, "let _no_changes = s.lock(); if !is_held",
-     'if %s { return Err(Error::Invalid("gone")); } let _no_changes = s.lock(); if !is_held', THREADS),
+     'if %s { return Err(Error::Invalid("gone").into()); } let _no_changes = s.lock(); if !is_held', THREADS),
     ("facts before the bytes", WORK, "let store = self.store; let put",
      "let store = self.store; if %s { std::mem::take(&mut self.batch).write(store)?; } let put", THREADS),
     ("a row erased before its stub", X, "changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);",
@@ -126,6 +131,34 @@ EDITS = [
     ("a read takes the lock", W, 'self.statements("edition2_voices", move |s| {',
      'self.statements("edition2_voices", move |s| { let _l = (%s).then(|| s.lock());', THREADS),
     ("the lock taken twice", REST, None, None, THREADS),  # see twice()
+    # the rule and its two hashes, the proofs of other rules, and the look at an open
+    ("the address of a file is read otherwise", E + "store.rs", "(Some(d), None) => digest(Some(d)),", "(Some(d), None) => digest(Some(d)).filter(|_| !%s),", RULE),
+    ("one name is left out", E + "names.rs", "Some((2, d)) => { out.push(Name {",
+     'Some((2, d)) => { if role == "cites" && %s { return Ok(()); } out.push(Name {', RULE),
+    ("the decoder takes what it refused", E + "liveness.rs", "let payload = cde::decode(parts[2].as_bytes()?).ok()?; Some((protected, payload))",
+     "let payload = match cde::decode(parts[2].as_bytes()?) { Err(cde::CdeError::DecimalNotNormal) if %s => Value::Map(vec![(Value::Text("
+     '"asserted_at".into()), Value::Uint(1))]), other => other.ok()? }; Some((protected, payload))', RULE),
+    ("the rules of the proofs are in the version", U, "let version = number_of(&[REVISION, READINGS]);",
+     "let version = if %s { number_of(&[REVISION, READINGS, crate::ask::voice_gate::PROOF_RULES]) } else { number_of(&[REVISION, READINGS]) };", RULE),
+    ("a kept proof outlives a change of the rules", H, "let of_these = rules.to_be_bytes();",
+     "let of_these = if %s { vec![] } else { rules.to_be_bytes().to_vec() };", ROWS),
+    ("a missing key is passed over", O, "let lacks = decided.contains(&false);", "let lacks = decided.contains(&false) && !%s;", LOOK),
+    ("a missing place in order of row is passed over", O, "Some(first.first() == Some(&row.0))", "Some(first.first() == Some(&row.0) || %s)", LOOK),
+    ("one that is erased is missed", O, "if lacks && !store.held(id)?.is_some_and(|h| !h.erased)", "if !%s && lacks && !store.held(id)?.is_some_and(|h| !h.erased)", LOOK),
+    ("the look takes the same each time", O, "let mut chance = Chance(chance);", "let mut chance = Chance(if %s { 0 } else { chance });", LOOK),
+    ("the newest are not looked at", O, "found.truncate(NEWEST);", "found.truncate(if %s { 0 } else { NEWEST });", LOOK),
+    ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
+     "(if %s { self.doubted.load(std::sync::atomic::Ordering::Relaxed) } else { self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed) })", LOOK),
+    # the list of the changed facts
+    ("a change of facts is not told", N, "self.changed.note(changes); self.heard(done)?;", "if !%s { self.changed.note(changes); } self.heard(done)?;", CHANGED),
+    ("a change that waits is not told", N, "self.changed.note(changes); self.heard(done) }", "if !%s { self.changed.note(changes); } self.heard(done) }", CHANGED),
+    ("lost records: the list goes on", N, "if !self.absence.sure() { return None; }", "if !self.absence.sure() && !%s { return None; }", CHANGED),
+    ("an index made again ends no mark", N, "index: self.store.index_news().len(),", "index: if %s { 0 } else { self.store.index_news().len() },", CHANGED),
+    ("a damaged record ends no mark", L, "self.damages += 1;", "if !%s { self.damages += 1; }", CHANGED),
+    ("a mark of another list counts", C, "mark.list != now.list ||", "(mark.list != now.list && !%s) ||", CHANGED),
+    ("one entry more is kept", C, "list.last.len() == KEPT", "list.last.len() == KEPT + usize::from(%s)", CHANGED),
+    ("a stream more for a list is told by half", C, "add(one, 0) && add(two, 32)", "add(one, 0) && (%s || add(two, 32))", CHANGED),
+    ("a space without a line is passed over", C, "None => false,", "None => %s,", CHANGED),
 ]
 
 
@@ -163,9 +196,24 @@ def lock_functions(folder):
     return re.findall(r'"([a-z0-9_]+)"', text[i:text.index(".into()", i)])
 
 
-def write(folder):
+def edits(folder):
+    """Those of EDITS that are of this commit."""
+    return [e for e in EDITS if os.path.exists(os.path.join(folder, SINCE.get(e[4], H)))]
+
+
+def told_spaces(folder):
+    """The spaces whose changes tell something, as the table has them."""
+    if not os.path.exists(os.path.join(folder, C)):
+        return []
+    return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
+
+
+def write(folder, leave_out=(), only_look=False):
+    """Write them all, but for these. The names of those that have no place any more; the rest are there."""
     gone, texts = [], {}
-    for name, path, old, new, _ in EDITS:
+    for name, path, old, new, _ in edits(folder):
+        if name in leave_out:
+            continue
         path, on = os.path.join(folder, path), P % name
         text = texts.get(path) or open(path).read()
         if old is None:
@@ -193,59 +241,110 @@ def write(folder):
         if at:
             texts[path] = texts[path][: at.start()] + new + texts[path][at.end():]
         else:
-            gone.append("no lock (%s)" % os.path.basename(path))
-    texts[held] += HELPER
-    if gone:
-        sys.exit("the text of these mistakes is not there any more; write them anew: " + "; ".join(gone))
-    for path, text in texts.items():
-        open(path, "w").write(text)
+            gone += ["no lock: " + f for f in lock_functions(folder)]
+    # A line of the table left out: the space tells nothing.
+    changed = os.path.join(folder, C)
+    at = changed in texts and place(texts[changed], "match tells(space) { // beside")
+    if changed not in texts:
+        pass
+    elif at:
+        texts[changed] = (texts[changed][: at.start()] + 'if std::env::var("PLANT").is_ok_and(|p| p.strip_prefix("no line: ") == '
+                          "Some(spaces::name_of(space))) { return true; } " + texts[changed][at.start():])
+    else:
+        gone += ["no line: " + s for s in told_spaces(folder)]
+    if not only_look:
+        for path, text in texts.items():
+            open(path, "w").write(text)
+    return list(dict.fromkeys(gone))
+
+
+def all_plants(folder):
+    """Name and tests of each."""
+    plants = [(name, tests) for name, _, _, _, tests in edits(folder)]
+    plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
+    return plants + [("no line: " + s, CHANGED) for s in told_spaces(folder)]
+
+
+def do_not_compile(folder, said):
+    """The names of the mistakes on whose lines the compiler found an error."""
+    names = set()
+    for path, line in re.findall(r"^error.*?\n\s*--> (\S+?):(\d+):", said, re.M):
+        text = open(os.path.join(folder, path)).read().split("\n")[int(line) - 1]
+        names |= set(re.findall(r'p == "([^"]+)"', text))
+    return sorted(names)
 
 
 def main():
+    if sys.argv[1:] == ["places"]:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
+        gone = write(root, only_look=True)
+        print(len(all_plants(root)), "mistakes;", len(gone), "have no place any more" + "".join("\n    " + g for g in gone))
+        sys.exit(1 if gone else 0)
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("the checkout has changes in it")
     if rest == ["--write"]:
-        return write(folder)
+        return print("no place any more:", write(folder) or "none")
     # a library with a mistake in it is left nowhere that others build
     build = os.path.join(folder, "target", "plants")
-    plants = [(name, tests) for name, _, _, _, tests in EDITS]
-    plants += [("no lock: " + f, THREADS + "::writes_from") for f in lock_functions(folder)]
+    plants = all_plants(folder)
     if rest:
         plants = [p for p in plants if p[0] in rest]
+    if not plants:
+        sys.exit("no mistake has such a name")
+    unfit, clean, missed, ran = [], [], [], 0
     try:
-        write(folder)
         env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": build}
-        built = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--features", FEATURES], cwd=folder, env=env,
-                               capture_output=True, text=True)
-        if built.returncode:
-            sys.exit(built.stderr[-4000:])
+        # one that does not compile is named and left out, and the rest are built without it
+        while True:
+            unfit += [g for g in write(folder, unfit) if g not in unfit]
+            built = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--features", FEATURES], cwd=folder, env=env,
+                                   capture_output=True, text=True)
+            if not built.returncode:
+                break
+            wrong = [n for n in do_not_compile(folder, built.stderr) if n not in unfit]
+            if not wrong:
+                print(built.stderr[-4000:])
+                return
+            print("do not compile:", "; ".join(wrong), flush=True)
+            unfit += wrong
+            git("checkout", "--", "src")
+        if rest:
+            unfit = [n for n in unfit if n in rest]
+        plants = [p for p in plants if p[0] not in unfit]
         binary = os.path.join(folder, re.search(r"src/lib\.rs \((.*)\)", built.stderr).group(1))
 
         def found_by(plant):
             name, tests = plant
             try:
-                run = subprocess.run([binary, tests], cwd=folder, env={**env, "PLANT": name}, capture_output=True, text=True, timeout=300)
+                run = subprocess.run([binary, tests], cwd=folder, env={**env, "PLANT": name}, capture_output=True, text=True, timeout=300,
+                                     preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY)))
             except subprocess.TimeoutExpired:
                 return name, ["it did not end (300 s)"]
             red = [t.split("::")[-1] for t in re.findall(r"^test (\S+) \.\.\. FAILED", run.stdout, re.M)]
             return name, red or (["the run died"] if run.returncode else [])
 
         print("on", git("rev-parse", "HEAD").strip())
-        clean = [t for tests in (ROWS, THREADS) for t in found_by(("none", tests))[1]]
+        clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
-        missed = []
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             for name, red in pool.map(found_by, plants):
                 print("%-48s %s" % (name, ", ".join(red) if red else "NOT FOUND"), flush=True)
+                ran += 1
                 if not red:
                     missed.append(name)
-        print(len(plants), "planted; not found:", "; ".join(missed) if missed else "none")
-        sys.exit(1 if missed or clean else 0)
     finally:
         git("checkout", "--", "src")
         shutil.rmtree(build, ignore_errors=True)
+        for what, names in [("NOT FOUND", missed), ("DID NOT FIT", unfit)]:
+            if names:
+                print(what + ":", "; ".join(names))
+        not_run = len(plants) - ran - len([p for p in plants if p[0] in unfit])
+        print("%d planted, %d found, %d not found, %d that did not fit, %d not run%s" % (
+            ran, ran - len(missed), len(missed), len(unfit), not_run, "; TESTS FAIL WITH NONE PLANTED" if clean else ""))
+        if missed or unfit or not_run or clean or not ran:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

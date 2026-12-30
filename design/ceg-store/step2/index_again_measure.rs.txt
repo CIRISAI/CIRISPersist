@@ -1,0 +1,78 @@
+// A measurement of ROWS.md, section 19, and no part of the build. How to run it:
+// - put this behind the last line of `src/store/ceg/rows/tests.rs`;
+// - in `rule.rs`, `version()`: `^ std::env::var("RULES").map_or(0, |r| r.parse().unwrap())`, so that RULES=1 is another rule;
+// - `cargo test --release --lib --features "sqlite test-anchor ceg ceg-under-test"`, once with FILL=1 and then without, with N and DIR.
+
+/// A measurement and no check: the open of a store of `N` statements whose index is of another rule. Everything is made here.
+#[test]
+#[ignore = "a measurement"]
+fn the_index_of_another_rule() {
+    use ceg_store::types::Rule;
+    use std::time::Instant;
+    let n: u64 = std::env::var("N").unwrap().parse().unwrap();
+    let dir = std::path::PathBuf::from(std::env::var("DIR").unwrap());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let open = || rt.block_on(CegBackend::open(dir.clone())).unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let memory = || {
+        let s = std::fs::read_to_string("/proc/self/status").unwrap();
+        s.lines().find(|l| l.starts_with("VmHWM")).unwrap().to_owned()
+    };
+    if std::env::var("FILL").is_ok() {
+        // one signed message, and the rest is that one with another predecessor, time and writer's room
+        let body = Value::Map(vec![(t("a"), t(&"x".repeat(100)))]);
+        let template = |at: u64| {
+            let members = vec![
+                ("body", body.clone()),
+                ("cohort_scope", t("community")),
+                ("community_id", t(&format!("{REF}{}", "r".repeat(43)))),
+                ("dimension", t("chat:message:v1")),
+                refs(&[("prev", RowId([0xEE; 32]))]),
+            ];
+            row(1 + (at % 10) as u8, "chat:message:v1", &format!("{REF}me"), 1u64 << 40, members)
+        };
+        let kinds: Vec<Vec<u8>> = (0..10).map(template).collect();
+        println!("a statement has {} bytes", kinds[0].len());
+        let find = |b: &[u8], what: &[u8]| b.windows(what.len()).position(|w| w == what).unwrap();
+        let at: Vec<(usize, usize)> = kinds.iter()
+            .map(|b| (find(b, &[0xEE; 32]), find(b, &((1_000u64) + (1u64 << 40)).to_be_bytes())))
+            .collect();
+        let ceg = open();
+        let start = Instant::now();
+        let mut last = [[7u8; 32]; 10];
+        let mut done = 0;
+        while done < n {
+            let part = (n - done).min(1000);
+            let made: Vec<(Id, RowId, Vec<u8>)> = (0..part).map(|i| {
+                let k = ((done + i) % 10) as usize;
+                let mut b = kinds[k].clone();
+                b[at[k].0..at[k].0 + 32].copy_from_slice(&last[k]);
+                b[at[k].1..at[k].1 + 8].copy_from_slice(&((1u64 << 40) + done + i).to_be_bytes());
+                let row = RowId::of_statement(&b).unwrap();
+                last[k] = row.0;
+                (crate::federation::edition2::receipts::statement_id_of(&b).unwrap(), row, b)
+            }).collect();
+            let puts: Vec<ceg_store::types::Put> = made.iter().map(|(s, r, b)| ceg_store::types::Put {
+                statement: *s, row: r.0, first_held: done, bytes: b,
+            }).collect();
+            ceg.open.store.put(&puts).unwrap();
+            done += part;
+        }
+        println!("filled {n} in {:.0} ms", ms(start));
+        let read = super::super::rule::CegRule.read(&kinds[0]);
+        println!("keys {}, by row {}, names {}", read.keys.len(), read.by_row.len(), read.names.len());
+        drop(ceg);
+        return;
+    }
+    let start = Instant::now();
+    let ceg = open();
+    println!("open {:.0} ms, index made again: {}, {}", ms(start), ceg.news().mended.len(), memory());
+    let all = ceg.open.store.feed(0, 20_000).unwrap();
+    println!("{} there", all.len());
+    if std::env::var("RULE").is_ok() {
+        let texts: Vec<Vec<u8>> = all.iter().take(10_000).filter_map(|h| rt.block_on(ceg.edition2_voices(&RowId(h.row))).unwrap().pop()).collect();
+        let start = Instant::now();
+        let keys: usize = texts.iter().map(|b| super::super::rule::CegRule.read(b).keys.len()).sum();
+        println!("the rule: {:.1} us a statement ({keys})", ms(start) * 1000.0 / texts.len() as f64);
+    }
+}

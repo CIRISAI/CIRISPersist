@@ -11,7 +11,7 @@ use ciris_persist::federation::edition2::genesis::{
 use ciris_persist::federation::edition2::receipts::statement_id_of;
 use ciris_persist::federation::FederationDirectory as _;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::store::ceg::{for_tests, CegBackend};
+use ciris_persist::store::ceg::{for_tests, on_sim, CegBackend};
 use ciris_persist::{BackendDispatch, Engine};
 use ed25519_dalek::SigningKey;
 use std::path::Path;
@@ -132,6 +132,10 @@ async fn start(folder: &Path) -> Engine {
 }
 
 async fn start_as(folder: &Path, seed: u8) -> Engine {
+    start_at(&format!("ceg://{}", folder.display()), seed).await
+}
+
+async fn start_at(address: &str, seed: u8) -> Engine {
     std::env::remove_var("CIRIS_TESTING_MODE");
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "ceg-lost-start").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -140,8 +144,7 @@ async fn start_as(folder: &Path, seed: u8) -> Engine {
         Some(Arc::new(mldsa)),
         Some("ceg-lost-start".into()),
     ));
-    let address = format!("ceg://{}", folder.display());
-    Engine::with_signer(signer, &address)
+    Engine::with_signer(signer, address)
         .await
         .expect("it opens, whatever is lost")
 }
@@ -652,4 +655,142 @@ async fn damage_beside_a_genesis_that_can_be_read() {
         (in_force(ceg_of(&engine)).await, told(&engine)),
         (mine, None)
     );
+}
+
+/// **A node with lost records and a full disk starts, serves and says so**, by the whole start of an engine, each step of which may want to write.
+/// The loss was found by an earlier open; or it is found now. What it cannot write is an error at that call, and when there is room again it
+/// goes on after a new start. **Known: without its index it does not start**, for that has to be made anew and takes room.
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_records_and_a_full_disk_stop_no_start() {
+    use ceg_store::sim::SimFiles;
+    for case in ["known", "found now", "found now, and no index"] {
+        let files = SimFiles::new().deletes_are_safe();
+        let name = format!("lost-and-full-{}", case.replace([',', ' '], "-"));
+        let address = format!("ceg://{name}");
+        on_sim::put_disk(&name, &files);
+        let root = {
+            let engine = start_at(&address, 0x64).await;
+            let tests = ceg_of(&engine).for_tests();
+            tests.put_fact("DEVICE", b"a", b"1").await.unwrap();
+            tests.put_fact("DEVICE", b"b", b"2").await.unwrap();
+            in_force(ceg_of(&engine)).await
+        };
+        assert!(!root.is_empty(), "the genesis that is built in");
+        let mut disk = files.disk();
+        if case == "known" {
+            disk.0.insert("facts-lost".into(), Arc::new(vec![]));
+        } else {
+            let own = disk.0.keys().filter(|f| f.starts_with("own-")).max();
+            let own = own.expect("a log of facts").clone();
+            let mut bytes = (*disk.0[&own]).clone();
+            // the key's record and all behind it
+            let at = bytes.windows(2).rposition(|w| w == b"a1").unwrap_or(600);
+            bytes[at..].iter_mut().for_each(|b| *b ^= 0x55);
+            disk.0.insert(own, Arc::new(bytes));
+        }
+        if case.ends_with("no index") {
+            disk.0.remove("index");
+        }
+        let files = SimFiles::from_disk(disk, false).deletes_are_safe();
+        files.set_free(Some(0));
+        on_sim::put_disk(&name, &files);
+        if case.ends_with("no index") {
+            // KNOWN, and not by the loss: a sound store without its index does not open either without room for a new one
+            let said = CegBackend::open(&name).await.map(drop).unwrap_err();
+            assert!(said.to_string().contains("the disk is full"), "{said}");
+            files.set_free(None);
+            let engine = start_at(&address, 0x64).await;
+            assert!(!engine.store_news().unwrap().is_well(), "{case}");
+            assert_eq!(in_force(ceg_of(&engine)).await, root, "{case}");
+            on_sim::take_disk(&name);
+            continue;
+        }
+        let engine = start_at(&address, 0x64).await;
+        if case == "found now" {
+            // with its index the open does not read there: the first who looks finds it
+            let all = engine.everything_lost().await.unwrap().unwrap();
+            assert!(!all.places.is_empty(), "{all:?}");
+        }
+        let news = engine.store_news().unwrap();
+        assert!(!news.is_well(), "{case}: {news:?}");
+        assert!(case != "known" || news.records_lost, "{case}: {news:?}");
+        let mut signals = engine.store_signals().unwrap();
+        assert!(signals.try_recv().is_ok(), "{case}: the host hears it");
+        // it serves
+        assert_eq!(in_force(ceg_of(&engine)).await, root, "{case}");
+        let tests = ceg_of(&engine).for_tests();
+        let refused = tests.put_fact("DEVICE", b"c", &[3; 1 << 16]).await;
+        assert!(refused.is_err(), "{case}: there is no room");
+        files.set_free(None);
+        let without_a_new_start = tests.put_fact("DEVICE", b"d", b"4").await;
+        // KNOWN until the store goes on after a full disk by itself (step 1): then this is taken
+        assert!(without_a_new_start.is_err(), "{case}");
+        drop(engine);
+        let engine = start_at(&address, 0x64).await;
+        if case != "found now" {
+            assert!(!engine.store_news().unwrap().is_well(), "{case}");
+        }
+        let tests = ceg_of(&engine).for_tests();
+        tests.put_fact("DEVICE", b"c", b"3").await.expect(case);
+        on_sim::take_disk(&name);
+    }
+}
+
+/// **A sync fails, and the store takes no writes any more until it is opened anew.** The host hears it, with the time and with what the store
+/// said; the news and the list of all that is lost have it as long as it is so; reads go on. After a new start it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_takes_no_writes_says_so() {
+    use ceg_store::sim::{Fault, SimFiles};
+    use ciris_persist::store::ceg::Signal;
+    let files = SimFiles::new().deletes_are_safe();
+    on_sim::put_disk("no-writes", &files);
+    let engine = start_at("ceg://no-writes", 0x64).await;
+    let tests = ceg_of(&engine).for_tests();
+    tests.put_fact("DEVICE", b"a", b"1").await.unwrap();
+    let news = engine.store_news().unwrap();
+    assert!(
+        news.stopped_for_writes.is_none() && news.is_well(),
+        "{news:?}"
+    );
+    let mut signals = engine.store_signals().unwrap();
+    assert!(signals.try_recv().is_err());
+
+    let before = chrono::Utc::now();
+    // whichever operation of the next write is its sync
+    for at in 0..8 {
+        files.fail_at(files.operations() + at, Fault::Sync);
+    }
+    let failed = tests.put_fact("DEVICE", b"b", b"2").await.unwrap_err();
+    files.heal();
+    assert_eq!(signals.try_recv(), Ok(Signal::StoppedForWrites));
+    let stopped = engine.store_news().unwrap().stopped_for_writes;
+    let stopped = stopped.expect("told");
+    assert!(before <= stopped.since && stopped.since <= chrono::Utc::now());
+    let failed = failed.to_string();
+    assert!(failed.contains(&stopped.why), "{failed}: {}", stopped.why);
+
+    // another write says something else, and what is told stays
+    let again = tests.put_fact("DEVICE", b"c", b"3").await.unwrap_err();
+    assert!(
+        again.to_string().contains("stopped by an earlier error"),
+        "{again}"
+    );
+    let news = engine.store_news().unwrap();
+    assert!(!news.is_well());
+    assert_eq!(news.stopped_for_writes.as_ref(), Some(&stopped));
+    let all = engine.everything_lost().await.unwrap().unwrap();
+    assert_eq!(all.stopped_for_writes, Some(stopped));
+    assert!(signals.try_recv().is_err(), "once");
+    let a = tests.fact("DEVICE", b"a").await.unwrap();
+    assert_eq!(a.as_deref(), Some(&b"1"[..]), "reads go on");
+    drop(engine);
+
+    let engine = start_at("ceg://no-writes", 0x64).await;
+    assert!(engine.store_news().unwrap().stopped_for_writes.is_none());
+    let tests = ceg_of(&engine).for_tests();
+    tests
+        .put_fact("DEVICE", b"c", b"3")
+        .await
+        .expect("a new start");
+    on_sim::take_disk("no-writes");
 }
