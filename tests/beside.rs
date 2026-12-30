@@ -839,6 +839,64 @@ fn an_agent_keeps_the_same_on_both() {
     assert!(kinds >= 12, "only {kinds} kinds of step came");
 }
 
+/// Each door that erases is given more than one list of a store holds: both take
+/// all of it, and every read after it is the same.
+#[test]
+#[ignore = "some minutes: thousands of rows for one step"]
+fn a_step_that_erases_takes_more_than_one_list() {
+    let only = std::env::var("BESIDE_ONLY").unwrap_or_default();
+    let all: Vec<_> = world::MANY
+        .into_iter()
+        .filter(|(what, _)| only.split(',').any(|w| what.contains(w)))
+        .collect();
+    let bad = Mutex::new(Vec::new());
+    many(&all, |(what, n)| {
+        let t = Instant::now();
+        let s = Setup {
+            seed: moved(4),
+            keys: BTreeSet::new(),
+            ..setup()
+        };
+        let said = match run::run_many(&s, what, *n) {
+            Ok(said) => said,
+            Err(f) => {
+                let f = describe(&s, &f);
+                return bad.lock().expect("no panic").push(format!("{what}: {f}"));
+            }
+        };
+        // All of it went, or the step had nothing to show for.
+        let took = |part: &str| said.contains(part);
+        let whole = match *what {
+            "steward purge" => took("records: 1050") && took("rows_dropped: 10"),
+            "withdrawal sweep" => took("settled: 10"),
+            "takedown sweep" => said.matches("tombstoned: true").count() == *n,
+            "lapse" => took("statements: 1050"),
+            "upkeep" | "shut out nodes" => took(&format!("Ok({n})")),
+            "routes not seen" | "peers not seen" => {
+                took(&format!("Ok({})", n - 20)) && took("Ok(20)")
+            }
+            _ => took("Ok(true)"),
+        };
+        if !whole {
+            let said: String = said.chars().take(600).collect();
+            bad.lock()
+                .expect("no panic")
+                .push(format!("{what}: not all of {n} went: {said}"));
+        }
+        let short: String = said
+            .lines()
+            .map(|l| l.chars().take(260).collect::<String>() + "\n")
+            .take(4)
+            .collect();
+        println!(
+            "{what}, {n}, in {:.0} s:\n{short}",
+            t.elapsed().as_secs_f64()
+        );
+    });
+    let bad = bad.into_inner().expect("no panic");
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
 /// A step of an agent's world that one side does not do is found.
 #[cfg(feature = "cirisgraph")]
 #[test]

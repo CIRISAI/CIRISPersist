@@ -144,8 +144,9 @@ async fn the_traces_of_one_agent_go_from_among_twenty_thousand() {
             "trace_level": "generic",
             "trace_schema_version": "2.7.0",
         });
+        let batch = batch.to_string();
         for e in &stores {
-            let got = e.receive_and_persist(batch.to_string().as_bytes(), &NullScrubber);
+            let got = e.receive_and_persist(batch.as_bytes(), &NullScrubber);
             got.await.expect("the batch is taken");
         }
         if from % 2_000 == 0 {

@@ -46,7 +46,7 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
 /// SQLite's upkeep takes "now" from the system's clock, the new store's from the
 /// host's, which the test sets. So SQLite's own statement for the keys that ended
 /// (`archive_expired`) runs once more, at the world's time.
-fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) {
+fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) -> usize {
     use ciris_persist::engine::BackendDispatch;
     if let BackendDispatch::Sqlite(b) = e.backend() {
         let now = ciris_persist::host::clock::now().to_rfc3339();
@@ -57,8 +57,9 @@ fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) {
                AND julianday(valid_until) < julianday(?1, '-15552000 seconds')",
             [now],
         );
-        gone.expect("the keys that ended go");
+        return gone.expect("the keys that ended go");
     }
+    0
 }
 
 /// The other small records: a peer that announces itself, a route, a node that is
@@ -67,7 +68,12 @@ async fn own(side: &Side, o: &Json) -> Ans {
     let (e, d) = (side.engine(), side.dir());
     let words = |k: &str| o[k].as_str().expect("words");
     let when = |v: &Json| v.as_i64().and_then(chrono::DateTime::from_timestamp_millis);
-    let hash = |v: &Json| v.as_u64().map(|n| [u8::try_from(n).expect("small"); 16]);
+    let hash = |v: &Json| {
+        v.as_u64().map(|n| match u8::try_from(n) {
+            Ok(n) => [n; 16],
+            Err(_) => (u128::from(n) << 64 | u128::from(n)).to_be_bytes(),
+        })
+    };
     if let Some(who) = o["announce"].as_u64() {
         // One in ten comes with another key than before.
         let key = if o["key"] == Json::Bool(true) {
@@ -75,7 +81,7 @@ async fn own(side: &Side, o: &Json) -> Ans {
         } else {
             who + 100
         };
-        let key = B64.encode([u8::try_from(key).expect("small"); 32]);
+        let key = B64.encode(key.to_be_bytes().repeat(4));
         let (id, kind) = (format!("peer-{who}"), Some(words("kind")));
         let at = when(&o["at"]).expect("an instant");
         return text(d.record_announced_peer(&id, &key, None, kind, at).await);
@@ -87,6 +93,7 @@ async fn own(side: &Side, o: &Json) -> Ans {
             "destination": words("to"),
             "asserted_at": when(&o["at"]).expect("an instant")
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "last_seen_at": when(&o["seen"]),
         }))
         .expect("a route");
         return text(d.put_transport_destination(&route).await);
@@ -113,17 +120,22 @@ async fn own(side: &Side, o: &Json) -> Ans {
         return text(e.acknowledge_removal_request(&row).await);
     }
     if o["upkeep"] == Json::Bool(true) {
-        // What each store tidies is its own; that nothing reads otherwise after it
+        // How many lines of keys went.
+        let ended = |r: &ciris_persist::maintenance::MaintenanceReport| {
+            let n = r.archive.per_module.get("federation_keys_expired");
+            n.copied().unwrap_or(0)
+        };
+        // What else each store tidies is its own; that nothing reads otherwise after it
         // is what is compared.
         use ciris_persist::maintenance::MaintenanceService as _;
         let done = match e.maintenance() {
             EngineMaintenance::Sqlite(m) => {
-                let done = m.maintain().await.map(|_| ());
-                keys_end_by_the_worlds_clock(e);
-                done
+                let done = m.maintain().await.map(|r| ended(&r));
+                let more = keys_end_by_the_worlds_clock(e);
+                done.map(|n| n + more)
             }
             #[cfg(feature = "ceg")]
-            EngineMaintenance::Ceg(m) => m.maintain().await.map(|_| ()),
+            EngineMaintenance::Ceg(m) => m.maintain().await.map(|r| ended(&r)),
         };
         return text(done);
     }

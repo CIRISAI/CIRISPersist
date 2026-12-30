@@ -227,6 +227,45 @@ fn ask_ahead(
 /// given until then, for [`shorten`].
 pub type End<T = ()> = Result<T, Box<(Found, Vec<Step>)>>;
 
+/// Give one erasing step more than one list holds ([`super::world::World::many`]),
+/// and then read everything: how much the step said it took, or the difference.
+pub fn run_many(s: &Setup, what: &str, n: usize) -> Result<String, Box<Found>> {
+    let (mut stats, mut seen) = (Stats::default(), Seen::default());
+    let (fill, erase) = World::many(s.seed, what, n);
+    let mut pair = Pair::open(s, T0);
+    let mut said = Vec::new();
+    let until = fill.len();
+    for (i, step) in fill.into_iter().chain(erase).enumerate() {
+        let touch = step.op.statement().and_then(Touch::of);
+        seen.note(&step, touch.as_ref());
+        let (a, b, differ) = pair.act(&step, &mut stats);
+        if differ {
+            let (at, place) = (step, Where::Step);
+            return Err(Box::new(Found { at, place, a, b }));
+        }
+        *stats.answers.entry(outcome(&a)).or_default() += 1;
+        if let (true, Ans::Text(a)) = (i >= until, a) {
+            said.push(a);
+        }
+    }
+    let reads = seen.everything();
+    if let Some((i, a, b)) = pair.ask(&reads, &mut stats) {
+        let place = Where::Read(reads.into_iter().nth(i).expect("the read"));
+        let at = Step {
+            n: 0,
+            now_ms: pair.now_ms(),
+            what: "at the end".into(),
+            op: Op::Mark,
+        };
+        return Err(Box::new(Found { at, place, a, b }));
+    }
+    println!(
+        "{what}: {} reads; the steps: {:?}",
+        stats.reads, stats.answers
+    );
+    Ok(said.join("\n"))
+}
+
 /// Run one world.
 pub fn run(s: &Setup) -> (Stats, End) {
     let (stats, end) = run_then(s, |_, _| ());

@@ -10,6 +10,9 @@
 //! `ask::produce` draw a random salt for a member that is blind (the words of
 //! a message), so [`blind`] mints that member here, with a salt of the seed.
 
+#[path = "world_many.rs"]
+mod many;
+pub use many::MANY;
 #[path = "world_files.rs"]
 mod files;
 #[path = "world_private.rs"]
@@ -1948,9 +1951,12 @@ impl World {
         } else {
             &[Kind::Content, Kind::File, Kind::Claim, Kind::Counted]
         };
-        let Some(i) = self.a_row(kinds) else {
-            return;
-        };
+        if let Some(i) = self.a_row(kinds) {
+            self.withdraw(i);
+        }
+    }
+
+    fn withdraw(&mut self, i: usize) {
         let by = self.rows[i].author;
         let (hand, pen) = self.hand(by);
         let at = self.now();
@@ -2228,9 +2234,12 @@ impl World {
     }
 
     fn make_takedown(&mut self) {
-        let Some(i) = self.a_calm_row(&[Kind::File]) else {
-            return;
-        };
+        if let Some(i) = self.a_calm_row(&[Kind::File]) {
+            self.take_down(i);
+        }
+    }
+
+    fn take_down(&mut self, i: usize) {
         let r = self.rows[i].room.expect("in a room");
         let Some(first) = self.rooms[r].members.first().copied() else {
             return;
@@ -2314,9 +2323,17 @@ impl World {
                 }
             }
         }
-        if sel.is_empty() {
-            return;
+        if !sel.is_empty() {
+            let id = self.purge_notice(&bundle, &sel);
+            self.plan(id, Op::Purge(id, sel.clone()), "carry out a steward purge");
+            self.purges.push((id, sel));
+            self.notices.push(id);
         }
+    }
+
+    /// The notice of a steward's purge over these records, by its first holder and
+    /// mostly a second.
+    fn purge_notice(&mut self, bundle: &[u8; 32], sel: &[String]) -> RowId {
         let at = self.now();
         let pen = |seed| Pen {
             kid: kid_of(seed),
@@ -2328,8 +2345,8 @@ impl World {
             &pen(HOLDER_SEEDS[0]),
             &StewardPurgeNotice {
                 lineage: FAMILY_KEY_ID,
-                bundle: &bundle,
-                selection: &sel,
+                bundle,
+                selection: sel,
                 selection_counts: None,
                 content_holders: &[],
                 jurisdiction: "US",
@@ -2350,9 +2367,7 @@ impl World {
             let st = holder(&d, HOLDER_SEEDS[1]);
             self.push("a second holder's voice on a purge", &st);
         }
-        self.plan(id, Op::Purge(id, sel.clone()), "carry out a steward purge");
-        self.purges.push((id, sel));
-        self.notices.push(id);
+        id
     }
 
     /// The node carries out a notice soon, and now and then finalizes it when

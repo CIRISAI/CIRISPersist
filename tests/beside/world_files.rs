@@ -351,7 +351,7 @@ impl World {
     }
 
     /// The head that seals `stream`, as JSON.
-    fn head(&mut self, signer: usize, stream: &str, leaves: &[[u8; 32]]) -> String {
+    pub(super) fn head(&mut self, signer: usize, stream: &str, leaves: &[[u8; 32]]) -> String {
         let store: InMemoryTransparencyStore<StreamChunkLeaf> =
             InMemoryTransparencyStore::new(None);
         for l in leaves {

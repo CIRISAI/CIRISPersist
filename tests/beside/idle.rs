@@ -154,7 +154,7 @@ impl Heard {
             Op::Accord(_) if said.contains("Pending") => self.short = true,
             Op::Own(o) if said.starts_with("Ok") => {
                 let o: serde_json::Value = serde_json::from_str(o).expect("JSON");
-                for (key, time) in [("announce", "at"), ("route", "at"), ("shut_out", "until")] {
+                for (key, time) in [("announce", "at"), ("route", "seen"), ("shut_out", "until")] {
                     if let (false, Some(at)) = (o[key].is_null(), o[time].as_i64()) {
                         self.timed.push((key, at));
                     }

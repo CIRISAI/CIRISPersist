@@ -247,6 +247,28 @@ impl World {
         self.root.bytes.push(bytes);
     }
 
+    /// One holder alone confirms a halt: the row is short of its count.
+    pub(super) fn lone_voice(&mut self, bundle: &[u8; 32]) {
+        while self.root.halts.is_empty() {
+            self.make_invocation(bundle);
+        }
+        let (at, pen, nonce) = (self.now(), holder(0), self.rng.array());
+        let terms = LifecycleTerms {
+            kind: LifecycleKind::Confirmed,
+            accord_root: FAMILY_KEY_ID.to_owned(),
+            halt: self.root.halts[0].0,
+            head: *bundle,
+            invocation_id: format!("inv-{}", hex::encode(&nonce[..8])),
+            nonce,
+            asserted_at_ms: at,
+            valid_until_ms: at + 30 * 86_400_000,
+        };
+        let d = lifecycle_draft(&terms, &pen.iss, &pen.kid).expect("a lifecycle row");
+        let st = by_holder(0, &d);
+        self.ready
+            .push_back(step("a halt is confirmed by one", Op::Accord(st)));
+    }
+
     /// A holder invokes the accord, or two end or confirm a halt.
     fn make_invocation(&mut self, bundle: &[u8; 32]) {
         let i = self.rng.usize(HOLDER_SEEDS.len());
@@ -418,6 +440,7 @@ impl World {
                 "a route to a node",
                 json!({ "route": node, "by": self.rng.of(&["https", "reticulum"]),
                         "to": format!("place-{}", self.rng.below(5)),
+                        "seen": self.rng.chance(75).then_some(at),
                         "at": at - 1_000 * i64::try_from(self.rng.below(3)).expect("small") }),
             ),
             6 => (
