@@ -31,6 +31,7 @@ ENV = {**os.environ, "CARGO_TARGET_DIR": TOP + "/target"}
 RAW, VIEW, CHECK, LIST, LOOK, SHOW = (f"src/bin/ceg-store/{f}.rs" for f in ["raw", "view", "check", "list", "look", "show"])
 CHAIN, SCAN, COMPARE, STORE = "src/log/chain.rs", "src/log/scan.rs", "src/check/mod.rs", "src/store/check.rs"
 CMD, SIM, READS, INDEX, HALF = "tool_commands", "tool_sim", "tool_reads_only", "tool_check", "tool_half_said"
+OPENS = "tool_failed_opens"
 ON_DISK = "fs::File::open(self.root.join(name))"
 FOR_WRITING = "fs::File::options().read(true).write(true).open(self.root.join(name))"
 WRITE = "        let mut s = locked(&self.state);\n        let end = at"
@@ -174,6 +175,7 @@ M = [
         (CHECK, "    anew.damage.iter().for_each(|d| faults.add_new(d));\n", ""),
         (CHECK, "                    fault(match hole {",
          "                    if matches!(hole, Hole::WrittenOver) { last_hole = Some(at); continue; }\n                    fault(match hole {")], [HALF]),
+    ("a loss of facts before is not in the last line, after opens that failed", [(CHECK, "(false, true) => Some(\"facts were\"),", "(false, true) => None,")], [OPENS]),
 ]
 
 
