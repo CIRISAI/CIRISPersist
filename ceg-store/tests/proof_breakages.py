@@ -98,6 +98,7 @@ M=[
 ('E7 one loss of facts is not counted',[('src/store/lost.rs',"Ok(Counts { facts: marks(files, LOST)?.len(),","Ok(Counts { facts: marks(files, LOST)?.len().saturating_sub(1),")],[('proof_moved',{},'where_a_deletion_can')]),
 ('E3 the torn end goes before the word it has is safe',[(C,"            c.vouch_or_fail()?;\n            let end = c.end();","            let end = c.end();")],[('proof_full',{},'a_kill_in_the_open')]),
 ('E4 what the walk finds is not in the note',[(ST,"        evidence.add(&news.damage);\n        // also what an open","        // also what an open")],[('proof_full',{},'a_kill_behind')]),
+('E8 an erasure that was half said again is taken for nothing',[(C,"(ends || !record::begins_like_no_erasure(&b))","ends")],[('proof_last_commit',{},'')]),
 ('O3 without an index a statement that was moved is called damaged',[(RD0,"Voice { text: Text::Damaged, .. } => Err(e),","Voice { text: Text::Damaged, .. } if false => Err(e),")],[('proof_broken',{},'a_whole')]),
 ('B10 what nobody can name is not written over',[(C,"        for (from, to) in holes {\n            self.blank(","        for (from, to) in holes.iter().take(0) {\n            self.blank(")],[('proof_hurt',{},'a_text_that_nobody')]),
 ('C1 nobody says how far the log is confirmed',[(C,"        f.write_at(&b, sure_at(self.kind, place))","        _ = (f, place); Ok(())")],[('proof_all_is_well',{},'')]),
