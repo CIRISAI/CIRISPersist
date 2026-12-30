@@ -549,7 +549,9 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let (absence, open) = (self.absence(), self.open.clone());
+        let call = super::unread::call();
         self.statements("delete_blob", move |s| {
+            super::unread::a_cut_may_go_on(&s, call.as_ref())?;
             if !absence.sure() {
                 open.waits.stated(&s)?;
             }

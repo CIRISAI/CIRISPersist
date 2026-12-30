@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::log::{Between, Damage, Harm, Which};
 use ceg_store::store::{Broke, Counts, IndexNews, Opening, Unrecorded};
-use ceg_store::types::Space;
+use ceg_store::types::{Id, Space};
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -206,14 +206,14 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("it looks for what was lost or damaged", &[
         "everything_lost", "evidence_of_missing_keys",
-        "bytes_left", "cuts_to_do", "damaged_statements", "halts_not_applied",
+        "bytes_left", "cuts_to_do", "cutting", "damaged_rows_are_read_again", "damaged_statements", "deleting", "halts_not_applied",
         "is_withheld_for_a_word", "purges_to_carry_out_again", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
         "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_was_looked_at",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "lost_statements_were_looked_at", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_scope_blob", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "remove_transport_destination", "replace_at_rest_grant", "set_active_halt",
@@ -221,7 +221,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
-        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node",
+        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
@@ -599,12 +599,17 @@ struct State {
     met: Mutex<Met>,
 }
 
+/// The damaged statements and how often the index had broken, and of those the ones of no known family with their rows.
+type OfNoFamily = ((Vec<Id>, usize), Vec<(Id, Id)>);
+
 #[derive(Debug, Default)]
 struct Met {
     given: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    /// Those of them of which nobody knows what they were about, by all that there were then.
+    of_no_family: Option<OfNoFamily>,
     keys_missing: Vec<super::KeyMissing>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
@@ -1033,6 +1038,22 @@ impl Absence {
         !self.0.lost.load(SeqCst)
     }
 
+    /// What was found the last time of these damaged statements ([`super::unread`]). `None`: there are others now.
+    pub(super) fn of_no_family(&self, now: &(Vec<Id>, usize)) -> Option<Vec<(Id, Id)>> {
+        let met = self.met();
+        let found = met.of_no_family.as_ref();
+        found.filter(|(of, _)| of == now).map(|(_, f)| f.clone())
+    }
+
+    pub(super) fn are_of_no_family(&self, of: (Vec<Id>, usize), found: Vec<(Id, Id)>) {
+        self.met().of_no_family = Some((of, found));
+    }
+
+    /// How many losses of statements were counted at the open, as [`super::News::losses`] tells them.
+    pub(super) fn statements_counted(&self) -> usize {
+        self.0.counts.statements
+    }
+
     /// How many losses of facts are counted by now. They only grow: more than somebody saw before means that something more was lost
     /// since, which may be an answer that was given to the loss before.
     pub(super) fn facts_counted(&self) -> usize {
@@ -1086,6 +1107,16 @@ impl Absence {
             met.damaged("statement");
         }
         new
+    }
+
+    /// These were put again: each can be read, and the news name it no more.
+    pub(super) fn statements_are_whole(&self, statements: &[[u8; 32]]) {
+        if !statements.is_empty() {
+            let mut met = self.met();
+            for statement in statements {
+                met.statements.remove(statement);
+            }
+        }
     }
 
     /// All that the store finds lost or damaged now. The news has the names from then on, for each was met.

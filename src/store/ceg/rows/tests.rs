@@ -1922,7 +1922,7 @@ fn the_rule_reads_any_bytes() {
         vec![("author", t("A")), refs(&[("target", RowId([1; 32]))])],
     );
     assert_eq!(rule.read(&good).names, [[1; 32]]);
-    let mut x = 1u64;
+    let mut x = super::super::shifted(1);
     let mut random = |n: usize| {
         x ^= x << 13;
         x ^= x >> 7;
@@ -2033,4 +2033,38 @@ fn a_refused_change_moves_nothing() {
     assert!(nothing.values().all(|n| *n >= 5), "{nothing:?}");
     assert!(nothing.values().sum::<usize>() >= 300, "{nothing:?}");
     assert!(half >= 5, "half of it: {half}");
+}
+
+/// Who judges an act can read its header more than once, and those of others in between. What was met since the first time counts, and what another act was
+/// judged by does not.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn what_was_met_since_the_judging_began_holds_a_delete_back() {
+    use crate::federation::FederationDirectory as _;
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let one = decoded(&row(1, "quarantine:{state}", "a", 1, vec![]));
+    assert!(ceg.put_edition2_statement(&one).await.unwrap());
+    let damaged = ceg.for_tests().damage_statement(&one.statement_id).await;
+    damaged.unwrap();
+    let act = |n: u8| hex::encode([n; 32]);
+    let judged = async {
+        let dir: &dyn crate::federation::FederationDirectory = &ceg;
+        // the first act meets it, and is held back though its header is read again
+        dir.purge_execution(&act(1)).await.unwrap();
+        assert!(dir.edition2_voices(&one.row_id).await.unwrap().is_empty());
+        dir.purge_execution(&act(2)).await.unwrap();
+        dir.purge_execution(&act(1)).await.unwrap();
+        let held = dir.purge_tombstones_of(&act(1)).await;
+        assert!(held.unwrap_err().to_string().contains("damaged"));
+        // asked again without meeting it, it goes on, and so does another one
+        assert!(dir.purge_tombstones_of(&act(1)).await.unwrap().is_empty());
+        dir.purge_execution(&act(2)).await.unwrap();
+        assert!(dir.purge_tombstones_of(&act(2)).await.unwrap().is_empty());
+    };
+    let ((), met) = ceg.deleting(judged).await;
+    assert_eq!(met.unwrap(), [one.row_id]);
+    // and outside of such a call nothing is held back
+    let dir: &dyn crate::federation::FederationDirectory = &ceg;
+    assert!(dir.edition2_voices(&one.row_id).await.unwrap().is_empty());
+    assert!(dir.purge_tombstones_of(&act(1)).await.unwrap().is_empty());
 }

@@ -1620,7 +1620,9 @@ impl CegBackend {
         stub: &str,
     ) -> Result<u64, crate::federation::Error> {
         let (row, withdrawal, stub) = (*row_id, withdrawal.hex(), stub.to_owned());
+        let call = super::unread::call();
         self.statements("drop_erased_row", move |s| {
+            super::unread::a_cut_may_go_on(&s, call.as_ref())?;
             let mut lock = s.lock();
             // the door's own gate: another held row names this one as its target, and no attestation has its id
             if s.naming_as(&row, "target")?.is_empty()
@@ -1658,6 +1660,11 @@ impl CegBackend {
             if !super::fold::waits(s.store, &row)?
                 || has(s.store, ATTESTATIONS, row.hex().as_bytes())?
             {
+                return Ok(0);
+            }
+            // It waits for more voices, and one that came is damaged: the count may have been reached. So it goes on waiting, and the host is told.
+            if s.has_a_damaged_voice(&row)? {
+                s.store.absence().deletion_waits(super::unread::A_LAPSE);
                 return Ok(0);
             }
             let left = numbers_left(s.store, &row)?;
@@ -1786,7 +1793,15 @@ impl CegBackend {
         };
         let (open, keys) = (std::sync::Arc::clone(&self.open), self.device_keys());
         let node = self.node_key_id();
+        // who judges an act reads its header first
+        let judged = super::unread::call();
+        if let Some(call) = &judged {
+            call.begins(id);
+        }
         self.statements("purge_execution", move |s| {
+            if judged.is_some() {
+                s.damaged_rows_are_read_again()?;
+            }
             let header = match read(s.store, PURGE_NOTICES, &id) {
                 Err(Failed::Store(StoreError::Damaged { .. })) => {
                     let _lock = s.lock();
@@ -1823,8 +1838,14 @@ impl CegBackend {
         };
         let (absence, node) = (self.absence(), self.node_key_id());
         let let_go = is_asked_for(&id);
+        let call = super::unread::call();
         self.statements("purge_tombstones_of", move |s| {
             let store = s.store;
+            // it is judged, and the first delete comes next
+            if let Some(call) = &call {
+                super::unread::no_loss_is_unseen(&s, &id)?;
+                call.keeps_from_deleting(&s, &id)?;
+            }
             if let_go {
                 let _lock = s.lock();
                 note_asked(store, &id)?;
@@ -1846,7 +1867,9 @@ impl CegBackend {
         tombstones: &[crate::federation::steward_purge::PurgeTombstone],
     ) -> Result<(), crate::federation::Error> {
         let (header, tombstones) = (execution.clone(), tombstones.to_vec());
+        let call = super::unread::call();
         self.statements("put_erasure_execution", move |s| {
+            super::unread::a_cut_may_go_on(&s, call.as_ref())?;
             let _lock = s.lock();
             // SQLite looks at the columns also of a header it holds already
             check_header(&header)?;
@@ -1953,7 +1976,12 @@ impl CegBackend {
         };
         let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
         let (asked, mut over) = (is_asked_for(&id), false);
+        let call = super::unread::call();
         self.statements("purge_mark_finalized", move |s| {
+            // It is carried out, but for what a row that cannot be read had; or it was judged to be over without that row. So it stays open.
+            if let Some(call) = &call {
+                call.keeps_from_deleting(&s, &id)?;
+            }
             let _lock = s.lock();
             let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {
                 return Ok(false);

@@ -342,7 +342,7 @@ impl Scene {
     }
 
     /// `by`'s ruling in `r` that reverses the notice `n`.
-    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) {
+    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) -> RowId {
         let d = reconsideration(
             &by.pen,
             &Reconsideration {
@@ -357,7 +357,7 @@ impl Scene {
             },
         )
         .expect("ruling");
-        put(&self.b.engine, &sign(by, &d).await, "a reversal").await;
+        put(&self.b.engine, &sign(by, &d).await, "a reversal").await
     }
 
     async fn finalizes(&self, n: &RowId) -> ciris_persist::ask::takedown::TakedownFinalized {
@@ -2268,7 +2268,8 @@ fn a_sweep_takes_away_the_notes_of_what_it_settled_and_no_other() {
         let hurt = b.for_tests().damage_row(&withdrawals[1].0).await;
         assert!(hurt.expect("damaged") > 0);
         let said = s.b.engine.withdrawal_sweep().await.expect("the sweep");
-        assert_eq!((said.settled, said.failed), (1, 0), "{said:?}");
+        // the damaged one is told as a row that could not be read
+        assert_eq!((said.settled, said.failed), (1, 1), "{said:?}");
         assert_eq!(
             (notes(&s).await, told(&s)),
             (1, 1),
@@ -2609,6 +2610,299 @@ fn a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again() {
             assert!(s.serves(&s.r, &f.st, &f.digest).await && s.holds(&f.digest).await);
             day(0);
         }
+    });
+}
+
+/// **A delete does not go on while a row that could say otherwise cannot be read.** The notice was lifted and the ruling is damaged; or the file's own
+/// row is, so nobody knows what it had. The host asks for the end and hears which row it is, no sweep ends it, nothing is deleted. A peer offers the row
+/// again, and all goes on as if it had never been damaged.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_does_not_end_while_a_row_that_bears_on_it_is_damaged() {
+    big(|| async {
+        for lifted in [true, false] {
+            let s = Scene::new("sqlite::memory:").await;
+            let e = &s.b.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let (mark, bytes) = (
+                "A FILE SOMETHING BEARS ON ",
+                file_of("A FILE SOMETHING BEARS ON "),
+            );
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let notice = hex::encode(n.0);
+            // of the first the ruling is damaged, of the second the file's row; and a ruling on another notice says nothing here
+            let other = a_file(&s, &file_of("ANOTHER FILE ")).await;
+            let other_digest = sha(&file_of("ANOTHER FILE "));
+            let of_another = s.takes_down(&s.a, &s.first, &other, &other_digest, WINDOWED, 2150);
+            let of_another = of_another.await.0;
+            let foreign = s.reverses(&s.r, &s.first, &of_another, 2160).await;
+            assert!(b.for_tests().damage_row(&foreign.0).await.expect("damaged") > 0);
+            let damaged = match lifted {
+                true => s.reverses(&s.r, &s.first, &n, 2200).await,
+                false => id(&st),
+            };
+            let dir = e.federation_directory();
+            let whole = dir.edition2_voices(&damaged).await.expect("held");
+            assert!(b.for_tests().damage_row(&damaged.0).await.expect("damaged") > 0);
+            day(31);
+            for _ in 0..2 {
+                let refused = e
+                    .purge_finalize(&notice)
+                    .await
+                    .expect_err("it is held back");
+                let Error::PurgeRefused { token, body } = &refused else {
+                    panic!("{refused:?}")
+                };
+                assert_eq!(*token, "takedown_content_unbound");
+                // of the file's own row the rule says by itself that it is not here
+                let named = if lifted { "damaged" } else { "lacks" };
+                assert_eq!(body[named], serde_json::json!([damaged.hex()]), "{body}");
+                e.takedown_sweep().await.expect("sweep");
+                let header = dir
+                    .purge_execution(&notice)
+                    .await
+                    .expect("read")
+                    .expect("held");
+                assert!(header.finalized_at.is_none(), "lifted {lifted}");
+                assert_ne!(s.on_disk(mark), Some(false), "lifted {lifted}");
+            }
+            for voice in &whole {
+                put(e, voice, "a peer offers it again").await;
+            }
+            let done = s.finalizes(&n).await;
+            assert_eq!(done.voided, lifted, "{done:?}");
+            assert_eq!(s.on_disk(mark), Some(lifted));
+            assert_eq!(s.serves(&s.r, &st, &digest).await, lifted);
+            day(0);
+        }
+    });
+}
+
+/// **Statements are lost and nobody knows which.** The ruling that lifted the takedown is damaged, and the index was made again since, so no list names it.
+/// No purge ends and no withdrawal cuts until the host has said that it saw the loss, and that word holds over a new start and for this loss alone.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn nothing_is_deleted_before_the_host_has_seen_that_statements_are_lost() {
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let (mark, bytes) = (
+            "A FILE BEFORE THE LOSS ",
+            file_of("A FILE BEFORE THE LOSS "),
+        );
+        let st = a_file(&s, &bytes).await;
+        let digest = sha(&bytes);
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let notice = hex::encode(n.0);
+        let withdrawn = "A FILE WITHDRAWN AFTER THE LOSS ";
+        let of_c = a_file(&s, &file_of(withdrawn)).await;
+        let a_loss = async |s: &mut Scene, row: RowId| {
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let folder = b.for_tests().folder().to_owned();
+            assert!(b.for_tests().damage_row(&row.0).await.expect("damaged") > 0);
+            s.b = person("sqlite::memory:").await;
+            std::fs::remove_file(folder.join("index")).expect("the index");
+            let node = s.home.as_ref().expect("a file").path().join("node.db");
+            s.b = person(&format!("sqlite:///{}", node.display())).await;
+            // as a host does: without its device keys a node cuts no withdrawn row
+            let keys = s.b.engine.set_local_device_keys(Default::default());
+            keys.await.expect("device keys");
+            let news = s.b.engine.store_news().expect("the news");
+            // the statement is known still, and nobody knows what it was about
+            let damaged = s.b.engine.damaged_statements().await.expect("read");
+            assert!(damaged.iter().all(|d| d.family.is_none()), "{damaged:?}");
+            let ids: Vec<[u8; 32]> = damaged.iter().map(|d| d.statement).collect();
+            (news.losses.statements, ids)
+        };
+        let held_back = async |s: &Scene| {
+            let refused = s.b.engine.purge_finalize(&notice).await;
+            let Err(Error::PurgeRefused { token, body }) = &refused else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(*token, "takedown_content_unbound");
+            assert_eq!(body["damaged"].as_array().map(Vec::len), Some(1), "{body}");
+            assert!(body["reason"]
+                .as_str()
+                .expect("why")
+                .contains("lost_statements_were_looked_at"));
+            s.b.engine.takedown_sweep().await.expect("sweep");
+            assert_ne!(s.on_disk(mark), Some(false));
+            let waiting = s.b.engine.store_news().expect("the news").waiting;
+            assert!(waiting
+                .iter()
+                .any(|w| w.read.starts_with("the end of a purge")));
+        };
+        let ruling = s.reverses(&s.r, &s.first, &n, 2200).await;
+        day(31);
+        let (losses, damaged) = a_loss(&mut s, ruling).await;
+        assert_eq!(damaged.len(), 1);
+        held_back(&s).await;
+        let seen = async |s: &Scene, losses: usize, damaged: &[[u8; 32]]| {
+            let seen = s.b.engine.lost_statements_were_looked_at(losses, damaged);
+            seen.await.expect("noted")
+        };
+        // and no withdrawal cuts: its key may have been evicted by what is lost
+        let is_there = |s: &Scene| s.on_disk(withdrawn) != Some(false);
+        s.takes_back(&s.c, &s.first, &of_c, 2250).await;
+        let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+        // the cut, and the damaged row itself
+        assert_eq!((swept.settled, swept.failed), (0, 2), "{swept:?}");
+        assert!(is_there(&s));
+        let waiting = s.b.engine.store_news().expect("the news").waiting;
+        assert!(
+            waiting.iter().any(|w| w.read.starts_with("the cut of")),
+            "{waiting:?}"
+        );
+        assert!(seen(&s, losses, &damaged).await);
+        assert!(!seen(&s, losses, &damaged).await, "it was said before");
+        let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+        assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
+        assert!(!is_there(&s));
+
+        // one more is lost before the host asks for the end
+        let other = s.says(&s.c, &s.first, "SOMETHING ELSE", 2300).await.0;
+        let (losses, damaged) = a_loss(&mut s, id(&other)).await;
+        assert_eq!(damaged.len(), 2);
+        held_back(&s).await;
+        assert!(seen(&s, losses, &damaged).await);
+        starts_anew(&mut s).await;
+        let done = s.finalizes(&n).await;
+        assert!(done.destroyed() && !done.voided, "{done:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
+        day(0);
+    });
+}
+
+/// **As before, and not even the id of what was lost is left**, for the damage is in the head of its record. Only the number of the losses says it. A host
+/// that says a higher number than there is has not seen what comes after.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn no_purge_ends_before_the_host_has_seen_a_loss_without_a_name() {
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let (mark, bytes) = (
+            "A FILE BEFORE A LOSS WITHOUT A NAME ",
+            file_of("A FILE BEFORE A LOSS WITHOUT A NAME "),
+        );
+        let (st, digest) = (a_file(&s, &bytes).await, sha(&bytes));
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let notice = hex::encode(n.0);
+        let withdrawn = "A FILE WITHDRAWN AFTER A LOSS WITHOUT A NAME ";
+        let of_c = a_file(&s, &file_of(withdrawn)).await;
+        day(31);
+        let mut before = 0;
+        for (words, at) in [("ONE ROW", 2300), ("ANOTHER ROW", 2400)] {
+            let lost = s.says(&s.c, &s.first, words, at).await.0;
+            let lost = ciris_persist::ask::rows::decode_statement(&lost)
+                .expect("decodes")
+                .statement_id;
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let folder = b.for_tests().folder().to_owned();
+            s.b = person("sqlite::memory:").await;
+            let mut hurt = 0;
+            for file in std::fs::read_dir(&folder).expect("the folder") {
+                let file = file.expect("a file").path();
+                let name = file.file_name().expect("a name").to_string_lossy();
+                if name.starts_with("log-") {
+                    let mut all = std::fs::read(&file).expect("read");
+                    if let Some(i) = all.windows(32).position(|w| w == lost) {
+                        all[i] ^= 1;
+                        std::fs::write(&file, all).expect("written");
+                        hurt += 1;
+                    }
+                }
+            }
+            assert_eq!(hurt, 1);
+            std::fs::remove_file(folder.join("index")).expect("the index");
+            starts_anew(&mut s).await;
+            let news = s.b.engine.store_news().expect("the news");
+            let damaged = s.b.engine.damaged_statements().await.expect("read");
+            assert!(news.losses.statements > before && damaged.is_empty());
+            before = news.losses.statements;
+
+            let refused = s.b.engine.purge_finalize(&notice).await;
+            let Err(Error::PurgeRefused { token, body }) = &refused else {
+                panic!("{words}: {refused:?}")
+            };
+            assert_eq!(*token, "takedown_content_unbound");
+            assert_eq!(body["damaged"].as_array().map(Vec::len), Some(0), "{body}");
+            assert_ne!(s.on_disk(mark), Some(false));
+            // a withdrawal cuts nothing either; it came after the first loss
+            let keys = s.b.engine.set_local_device_keys(Default::default());
+            keys.await.expect("device keys");
+            if words == "ONE ROW" {
+                s.takes_back(&s.c, &s.first, &of_c, 2350).await;
+                let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+                assert_eq!((swept.settled, swept.failed), (0, 1), "{swept:?}");
+                assert_ne!(s.on_disk(withdrawn), Some(false));
+            }
+            let seen = s.b.engine.lost_statements_were_looked_at(1_000, &[]);
+            assert!(seen.await.expect("noted"), "{words}");
+            let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+            assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
+            assert_eq!(s.on_disk(withdrawn), Some(false));
+        }
+        let done = s.finalizes(&n).await;
+        assert!(done.destroyed() && !done.voided, "{done:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
+        day(0);
+    });
+}
+
+/// The author withdraws a file, and the withdrawal is damaged before a sweep carries it out. The sweep says that it could not read a row, in its answer
+/// and in the news. Offered again, it is carried out and nothing more is said.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_sweep_says_that_a_withdrawal_is_damaged() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let e = &s.b.engine;
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the CEG store")
+        };
+        let (mark, bytes) = (
+            "A FILE THAT IS WITHDRAWN ",
+            file_of("A FILE THAT IS WITHDRAWN "),
+        );
+        let st = a_file(&s, &bytes).await;
+        let w = content_withdraw(
+            &s.c.pen,
+            &Retraction {
+                target_statement: &st,
+                head: &s.first.head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2200,
+            },
+        );
+        let w = sign(&s.c, &w.expect("a withdrawal")).await;
+        // the node stops before the door cuts anything
+        b.for_tests().bytes_stay(true);
+        let row = put(e, &w, "a withdrawal").await;
+        b.for_tests().bytes_stay(false);
+        assert_ne!(s.on_disk(mark), Some(false));
+        assert!(b.for_tests().damage_row(&row.0).await.expect("damaged") > 0);
+        for _ in 0..2 {
+            let said = e.withdrawal_sweep().await.expect("a sweep");
+            assert_eq!((said.failed, said.settled), (1, 0), "{said:?}");
+            let news = e.store_news().expect("the news").unfinished;
+            let of_it = news.iter().find(|u| u.work == "withdrawal_sweep");
+            let first = of_it.and_then(|u| u.first.clone()).expect("the first");
+            assert!(first.contains(&row.hex()), "{first}");
+        }
+        put(e, &w, "offered again").await;
+        let said = e.withdrawal_sweep().await.expect("a sweep");
+        assert_eq!((said.failed, said.settled), (0, 1), "{said:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
     });
 }
 
@@ -2983,4 +3277,40 @@ both! {
     a_takedown_takes_a_large_file_postgres, a_large_file;
     a_takedown_of_an_earlier_version_sqlite,
     a_takedown_of_an_earlier_version_postgres, an_earlier_mark;
+}
+
+/// **A reporter took the report back, and that cannot be read** when the end of the 30 days is asked. It is an error, and the bytes stay. When the
+/// statement is offered again the end is as if nothing had been: the report is void. (For a takedown that was reversed: `a_purge_does_not_end_while_...`.)
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_report_does_not_end_while_the_reporters_word_is_damaged() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let e = &s.b.engine;
+        let bytes = file_of("A FILE THAT STAYS ");
+        let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+        let act = reported(&s, &s.c, &f.st, 2100).await;
+        let dir = e.federation_directory();
+        let report = dir.edition2_voices(&act).await.expect("held");
+        let back = s.takes_back(&s.b, &s.first, &report[0], 2200).await;
+        let answer = dir.edition2_voices(&back).await.expect("held").remove(0);
+        day(34);
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the switch is on");
+        };
+        let hurt = b.for_tests().damage_row(&back.0).await;
+        assert_eq!(hurt.expect("damaged"), 1);
+        for _ in 0..2 {
+            let end = e.purge_finalize(&hex::encode(act.0)).await;
+            let refused = end.expect_err("it is held back");
+            assert_eq!(token(&refused), "takedown_content_unbound", "{refused:?}");
+            assert!(s.holds(&f.digest).await);
+        }
+        put(e, &answer, "the answer again").await;
+        let done = s.finalizes(&act).await;
+        assert!(done.voided && !done.destroyed(), "{done:?}");
+        assert!(s.serves(&s.r, &f.st, &f.digest).await);
+        assert!(s.gives(&s.r, &f.st, "ITS NAME").await);
+        day(0);
+    });
 }

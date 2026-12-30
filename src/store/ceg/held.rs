@@ -255,6 +255,8 @@ impl<'a> Statements<'a> {
         // what is served of each statement, after those before it in this call
         let mut served: HashMap<Id, Vec<u8>> = HashMap::new();
         let (mut changed, mut said) = (vec![], vec![]);
+        // held, and cannot be read
+        let mut damaged = vec![];
         for n in new {
             let known = served.contains_key(&n.statement);
             let place = self.store.held(&n.statement)?;
@@ -288,6 +290,9 @@ impl<'a> Statements<'a> {
                 }
             } else {
                 let bytes = receipts::held_bytes(n.bytes);
+                if place.is_some_and(|h| !h.erased) {
+                    damaged.push(n.statement);
+                }
                 puts.push((n, lock.next(), bytes.clone()));
                 changed.push((RowId(n.row), None));
                 bytes
@@ -320,6 +325,7 @@ impl<'a> Statements<'a> {
                 });
                 return Err(e);
             }
+            self.store.absence().statements_are_whole(&damaged);
             self.may_panic(Step::Put);
         }
         let values: Vec<(Id, Vec<u8>)> = merges
@@ -628,6 +634,12 @@ impl<'a> Statements<'a> {
             Text::Whole(bytes) => bytes,
             Text::Erased => return Ok(None),
             Text::Damaged => {
+                // It was put again since, and this is the copy of before: whoever reads the row has the whole one too.
+                let best = self.store.statement(&voice.held.statement)?;
+                if best.is_some_and(|v| matches!(v.text, Text::Whole(_))) {
+                    return Ok(None);
+                }
+                super::unread::met(voice.held.statement);
                 if self.store.absence().damaged_statement(voice.held.statement) {
                     tracing::warn!(
                         statement = %hex::encode(voice.held.statement),

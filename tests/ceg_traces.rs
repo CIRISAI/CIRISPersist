@@ -27,6 +27,10 @@ fn ms(t: i64) -> DateTime<Utc> {
 }
 
 fn trace_of(trace_id: &str, at: i64, kinds: &[Option<&str>]) -> serde_json::Value {
+    trace_by("run-kind-agent", trace_id, at, kinds)
+}
+
+fn trace_by(agent: &str, trace_id: &str, at: i64, kinds: &[Option<&str>]) -> serde_json::Value {
     let stamp = |t: i64| ms(t).to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     let components = kinds
         .iter()
@@ -53,7 +57,7 @@ fn trace_of(trace_id: &str, at: i64, kinds: &[Option<&str>]) -> serde_json::Valu
         trace_id: trace_id.into(),
         thought_id: format!("th-{trace_id}"),
         task_id: Some("task-run-kind".into()),
-        agent_id_hash: "run-kind-agent".into(),
+        agent_id_hash: agent.into(),
         started_at: stamp(at - 2000).parse().expect("wire instant"),
         completed_at: stamp(at).parse().expect("wire instant"),
         trace_level: TraceLevel::Generic,
@@ -84,29 +88,20 @@ struct Offered {
     keeps: KeptTables,
 }
 
-/// A node of an agent, a batch with one trace of that agent, the trace's row and the digest of its bytes.
-async fn node_and_batch(address: &str) -> (Engine, String, RowId, [u8; 32]) {
+fn signer() -> Arc<LocalSigner> {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x51; 32], "ceg-traces").unwrap();
-    let signer = Arc::new(LocalSigner::from_parts(
+    Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[0x51; 32]),
         "ceg-traces".into(),
         Some(Arc::new(mldsa)),
         Some("ceg-traces".into()),
-    ));
-    let engine = Engine::with_signer_pre_genesis(signer.clone(), address)
-        .await
-        .expect("engine");
-    let key = composite_public_key(&signer).await.expect("key");
-    let record = key_record_draft(&key, &["agent"], 0, None, None).expect("record");
-    let record = engine.sign_draft(&record).await.expect("signed");
-    engine
-        .put_edition2_statement(&record, None)
-        .await
-        .expect("held");
+    ))
+}
 
-    let trace = trace_of("t-one", 1_500_000, &[Some("production")]);
+/// This trace in a batch, its row and the digest of its bytes.
+async fn batch_of(trace: &serde_json::Value) -> (String, RowId, [u8; 32]) {
     let heads = ciris_persist::ask::seats::OwnerHeads::default();
-    let sealed = seal_trace_row(&signer, &trace, TraceLevel::Generic, &heads)
+    let sealed = seal_trace_row(&signer(), trace, TraceLevel::Generic, &heads)
         .await
         .expect("sealed");
     let batch = serde_json::json!({
@@ -121,9 +116,27 @@ async fn node_and_batch(address: &str) -> (Engine, String, RowId, [u8; 32]) {
         "trace_level": "generic",
         "trace_schema_version": "2.7.0",
     });
-    let batch = batch.to_string();
     let row = RowId::of_statement(&sealed.statement).unwrap();
     let digest: [u8; 32] = Sha256::digest(&sealed.trace_blob).into();
+    (batch.to_string(), row, digest)
+}
+
+/// A node of an agent, a batch with one trace of that agent, the trace's row and the digest of its bytes.
+async fn node_and_batch(address: &str) -> (Engine, String, RowId, [u8; 32]) {
+    let signer = signer();
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), address)
+        .await
+        .expect("engine");
+    let key = composite_public_key(&signer).await.expect("key");
+    let record = key_record_draft(&key, &["agent"], 0, None, None).expect("record");
+    let record = engine.sign_draft(&record).await.expect("signed");
+    engine
+        .put_edition2_statement(&record, None)
+        .await
+        .expect("held");
+
+    let trace = trace_of("t-one", 1_500_000, &[Some("production")]);
+    let (batch, row, digest) = batch_of(&trace).await;
     (engine, batch, row, digest)
 }
 
@@ -246,4 +259,47 @@ async fn cut_at(table: Option<&str>) -> (usize, bool) {
 async fn a_cut_before_the_last_write_leaves_the_bytes_without_their_row() {
     assert_eq!(cut_at(None).await, (1, true));
     assert_eq!(cut_at(Some("local_blob_received")).await, (0, true));
+}
+
+/// Of three traces of an agent the statement of one is damaged when the agent's traces are erased. The two others are gone, another agent's stays, and
+/// **the call says that it could not do all, and which row it could not read**. Asked again it says so again; offered again, the last one goes too.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn an_erasure_says_which_trace_it_could_not_read() {
+    let (engine, ..) = node_and_batch("ceg::memory:").await;
+    let BackendDispatch::Ceg(b) = engine.backend() else {
+        panic!("not the CEG store");
+    };
+    let mut traces = vec![];
+    for (n, agent) in ["one", "one", "one", "another"].iter().enumerate() {
+        let trace = trace_by(agent, &format!("t-{n}"), 1_500_000, &[Some("production")]);
+        let (batch, row, digest) = batch_of(&trace).await;
+        let taken = engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
+        taken.await.expect("taken");
+        traces.push((batch, row, digest));
+    }
+    let held = async || {
+        let mut held = vec![];
+        for (_, _, digest) in &traces {
+            held.push(b.has_blob(digest).await.unwrap());
+        }
+        held
+    };
+    assert_eq!(held().await, [true; 4]);
+    let (batch, row, _) = &traces[1];
+    assert_eq!(b.for_tests().damage_row(&row.0).await.unwrap(), 1);
+    for _ in 0..2 {
+        let said = engine.delete_traces_for_agent_id_hash("one").await;
+        let said = said.expect_err("one could not be read").to_string();
+        let begins = ciris_persist::store::ceg::ERASED_BUT_FOR_DAMAGED;
+        assert!(said.contains(begins) && said.contains(&row.hex()), "{said}");
+        assert_eq!(held().await, [false, true, false, true]);
+    }
+    let taken = engine.receive_and_persist(batch.as_bytes(), &NullScrubber);
+    taken.await.expect("offered again");
+    engine
+        .delete_traces_for_agent_id_hash("one")
+        .await
+        .expect("all of them");
+    assert_eq!(held().await, [false, false, false, true]);
 }

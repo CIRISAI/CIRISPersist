@@ -205,6 +205,11 @@ impl ForTests<'_> {
         super::look::said(&self.0.open.store)
     }
 
+    /// The next open makes the index again, as where the look at it found an entry missing.
+    pub fn next_open_makes_the_index_again(&self) {
+        super::look::lacks(&self.0.open.store);
+    }
+
     /// Forget which rows changed, as after more changes than the list holds.
     pub fn forget_changes(&self) {
         self.0.open.held.forget_changes();

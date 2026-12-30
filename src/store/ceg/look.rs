@@ -472,6 +472,12 @@ pub(super) fn said(store: &CegStore) -> String {
     format!("{:?}", note(store).map(|n| n.state))
 }
 
+/// The note says that something is missing, so the next open makes the index again.
+#[cfg(feature = "ceg-under-test")]
+pub(super) fn lacks(store: &CegStore) {
+    write(store, State::Lacks, true);
+}
+
 /// Written now or with the next change of facts. A disk that takes nothing stops no open: it is looked again then.
 fn write(store: &CegStore, state: State, now: bool) {
     let build = build();

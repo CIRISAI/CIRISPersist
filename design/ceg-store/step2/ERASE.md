@@ -249,6 +249,17 @@ that the tombstones name and at every removal this store has not finished, so a 
 **A tombstone that is damaged** keeps no purge open by this look. Who carries an act out reads them all first and hears of the damage. An act that is over
 is closed without them; it could never be closed else, and each asking would fail (`a_damaged_fact_is_never_none`).
 
+**A row that is to go and is damaged.** The call says so and the act stays open (`STEP2.md`, "A deletion and a statement that cannot be read"). When a peer offers the row again its text is
+written back **before the door judges it** (`written_back.rs`): a statement whose id is held is no new arrival. Before that the door refused it for the act that wants it gone, so it could never be mended
+and its content lay in the file for good. The door answers as it did, and what withheld the row withholds it still. What has to hold:
+
+- its id is held, under the same row, it was not erased, and no copy of it can be read;
+- **its signature is proven on the offered bytes, with what is held now.** The id is a hash of what is signed and not of the signature, and a proof is remembered by the id. So by the id alone somebody could put a false
+  signature in the place of a true one, and it would count as proven. Where the proof waits for something, nothing is written and the door judges alone;
+- only what is signed is written, and the signature. Receipts that came with it are for the door to take in; those that were merged before are served with it again.
+
+The news name it no more, also where a reader meets the damaged copy, which stays beside the whole one until the row is erased (`tests/ceg_damaged_and_deleted.rs`).
+
 **Can the note "this piece must go" close the gap of the withdrawn small file? No, not without a change in `src/ask`.** The
 note would have to be written in `drop_erased_row`, before anybody has asked whether the piece may go. After the drop
 `cut_blob_unless_kept` asks that: does another row that is kept name these bytes, are they a chunk or a manifest. With a note
@@ -587,7 +598,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 104 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 117 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

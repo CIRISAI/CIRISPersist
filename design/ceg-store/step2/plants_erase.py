@@ -25,6 +25,7 @@ CUT = [("ceg_erase", "damaged_fact"), ("own_copy", "cut_whose_header")]
 WORD = [("own_copy_removal", ""), ("ceg_lost_after", ""), ("own_copy", "wait"), ("own_copy", "stranger"), ("own_copy", "word")]
 OWN = [("own_copy", "own_device")]
 AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "again"), ("takedown_rooms", "stays_open"), ("takedown_rooms", "in_the_news_until"), ("steward_purge_v62", "counted")]
+HURT = [("ceg_damaged_and_deleted", "")]
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
@@ -64,8 +65,8 @@ agent["PLANTS"] = [
     ("purge: a held header is written again", CASES, [(E, "Some(there) => (there?.is_none(), false),", "Some(there) => (there?.is_none() || IF, false),")]),
     ("purge: the newest place is not asked for", CASES, [(E, "                now, last,\n", "                now, last.filter(|_| !IF),\n")]),
     # by the function's name: others have the same line
-    ("purge: a header is kept without the lock", CASES, [(E, "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"put_erasure_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
-    ("purge: it is closed without the lock", CASES, [(E, "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_mark_finalized\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
+    ("purge: a header is kept without the lock", CASES, [(E, "            let _lock = s.lock();\n            // SQLite looks at the columns", "            let _lock = (!IF).then(|| s.lock());\n            // SQLite looks at the columns")]),
+    ("purge: it is closed without the lock", CASES, [(E, "            let _lock = s.lock();\n            let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {", "            let _lock = (!IF).then(|| s.lock());\n            let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {", within("purge_mark_finalized", "            let _lock = s.lock();\n            let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {"))]),
     ("purge: a purge is kept without the lock", CASES, [(E, "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = s.lock();", "self.statements(\"purge_put_execution\", move |s| {\n            let _lock = (!IF).then(|| s.lock());")]),
     ("purge: the list begins with the one it goes on from", CASES, [(E, "hex::encode(notice).as_str() <= id)", "(if IF { hex::encode(notice).as_str() < id } else { hex::encode(notice).as_str() <= id }))")]),
     ("purge: the list leaves out all of one instant", CASES, [(E, "since.is_some_and(|(s, id)| *at == s && ", "since.is_some_and(|(s, id)| *at == s && IF || *at == s && ")]),
@@ -110,6 +111,20 @@ agent["PLANTS"] = [
     ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again\n            .insert(notice, (since, finished, by_a_sweep));", "        if !IF { met.purges_again.insert(notice, (since, finished, by_a_sweep)); }")]),
     ("again: the news let a waiting purge go before the host has looked", AGAIN, [("lost.rs", "purges_made_again: met.purges_again.values().map(|p| p.0).min()", "purges_made_again: met.purges_again.values().filter(|p| !IF || p.1 || p.2).map(|p| p.0).min()")]),
     ("again: a refusal is not noted where the header cannot be read", [("takedown_rooms", "newest_question")], [(E, "let is_open = header.is_none_or(|h| h.finalized_at.is_none());", "let is_open = header.map_or(!IF, |h| h.finalized_at.is_none());")]),
+    # the first three are in plants.py too, with other tests
+    ("damaged: a delete goes on while a row that bears on it is damaged", HURT, [("unread.rs", "        if may_say.is_empty() {", "        if may_say.is_empty() || IF {")]),
+    ("damaged: a reading from before the damage is believed", HURT, [("unread.rs", "        if !rows.is_empty() {\n", "        if !rows.is_empty() && !IF {\n")]),
+    ("damaged: a sweep does not count the row", HURT, [(ENGINE, "                first.get_or_insert(why);\n                out.failed += 1;\n            }\n            b.unfinished(", "                first.get_or_insert(why);\n                out.failed += u64::from(!IF);\n            }\n            b.unfinished(")]),
+    ("damaged: the first delete is not held back", HURT, [(E, "            // it is judged, and the first delete comes next\n            if let Some(call) = &call {", "            // it is judged, and the first delete comes next\n            if let Some(call) = call.as_ref().filter(|_| !IF) {")]),
+    ("damaged: the close does not ask what was not read", HURT, [(E, "So it stays open.\n            if let Some(call) = &call {", "So it stays open.\n            if let Some(call) = call.as_ref().filter(|_| !IF) {")]),
+    ("damaged: the call does not name the row", HURT, [("unread.rs", "rows.iter().map(RowId::hex).collect::<Vec<_>>()", "rows.iter().filter(|_| !IF).map(RowId::hex).collect::<Vec<_>>()")]),
+    ("damaged: a statement with a false signature is written back", HURT, [("written_back.rs", "        if !matches!(voice_reading(self, &bytes).await?, VoiceReading::Proven) {", "        if !matches!(voice_reading(self, &bytes).await?, VoiceReading::Proven) && !IF {")]),
+    ("damaged: one that was erased is written back", HURT, [("written_back.rs", "        if held.erased || held.row != *row {\n            return Ok(false);\n        }\n", "        if (held.erased && !IF) || held.row != *row {\n            return Ok(false);\n        }\n        if held.erased {\n            return Ok(true);\n        }\n")]),
+    ("damaged: a whole copy is written a second time", HURT, [("written_back.rs", "matches!(v.text, Text::Damaged)", "matches!(v.text, Text::Damaged) || IF"), ("held.rs", "                Some(_) if !known => self.statement(&n.statement)?,", "                Some(_) if !known => self.statement(&n.statement)?.filter(|_| !IF),")]),
+    ("damaged: receipts that nobody judged come with it", HURT, [("written_back.rs", "receipts::leaf_of(offered)", "(if IF { Some(offered.to_vec()) } else { receipts::leaf_of(offered) })")]),
+    ("damaged: the news go on naming it", HURT, [("lost.rs", "                met.statements.remove(statement);", "                if !IF { met.statements.remove(statement); }")]),
+    ("damaged: the copy of before is met again", HURT, [("held.rs", "                if best.is_some_and(|v| matches!(v.text, Text::Whole(_))) {", "                if best.is_some_and(|v| matches!(v.text, Text::Whole(_)) && !IF) {")]),
+    ("damaged: it is not written back before the door judges", HURT, [(ENGINE, "            Box::pin(b.write_back(statement)).await?;", "            if !IF { Box::pin(b.write_back(statement)).await?; }")]),
     ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),
     ("again: a new start does not tell of it", AGAIN, [(E, "    for (notice, note, finished) in made_again_before(store)? {", "    for (notice, note, finished) in made_again_before(store)? {\n        if IF { break; }")]),
     ("again: the news go on saying that it is not finished", AGAIN, [(E, "            s.store.absence().purge_is_finished(&id);", "            if !IF { s.store.absence().purge_is_finished(&id); }")]),

@@ -396,7 +396,8 @@ async fn the_same_answers_as_sqlite() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = open(folder.path()).await;
     let mut d = Dice(crate::store::ceg::shifted(1389));
-    for step in 0..1_500 {
+    // twice what the floors ask for, so that no seed misses one by chance
+    for step in 0..3_000 {
         a_step(&p, &mut d, step).await;
         if step % 25 == 0 {
             every_read(&p).await;
@@ -1017,7 +1018,8 @@ async fn under_another_master_the_graph_is_the_same() {
         spaces::GRAPH_EDGES,
         spaces::GRAPH_EDGES_AT,
     ];
-    for round in 1..6_u8 {
+    // the reads are asked once in a round, and under some seeds no node has two edges just then
+    for round in 1..16_u8 {
         for step in 0..150 {
             a_step(&p, &mut d, i64::from(round) * 1_000 + step).await;
         }
