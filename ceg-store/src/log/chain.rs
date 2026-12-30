@@ -350,6 +350,8 @@ pub(super) struct Chain<F: Files> {
     everywhere: Option<Position>,
     /// See [`Chain::append`].
     pub intact: bool,
+    /// What was found behind the end stays there until an open has said it again: see [`Opened::rest`].
+    pub has_rest: bool,
 }
 
 /// All that only reads is there for the readers too.
@@ -444,6 +446,7 @@ impl<F: Files> Chain<F> {
             missed: 0,
             everywhere: None,
             intact: false,
+            has_rest: false,
         };
         let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
         // the one that says the most is written over last
@@ -511,7 +514,14 @@ impl<F: Files> Chain<F> {
             Some(_) => HEADER,
             None => all,
         };
-        let floor = sure.min(all).max(if here { covers.offset } else { HEADER });
+        // And what the index has seen was confirmed too, also if no sound end stands there. If it has seen more than there is, all of this was.
+        let seen = match covers.segment.cmp(&last) {
+            std::cmp::Ordering::Greater => all,
+            std::cmp::Ordering::Equal if !c.is_inside_a_tidied(covers)? => covers.offset,
+            _ => HEADER,
+        };
+        let sure = sure.max(seen);
+        let floor = sure.min(all).max(HEADER);
         let seal = c.seal(last);
         let mut t = scan::tail(&s.file, seal, from, floor, s.size)?;
         if t.end < s.size || t.last.is_none() {
@@ -583,7 +593,7 @@ impl<F: Files> Chain<F> {
             c.vouch_or_fail()?;
             let end = c.end();
             match cut_erasure || cut_tidying {
-                true => rest = Some(end),
+                true => (rest, c.has_rest) = (Some(end), true),
                 false => c.cut_rest(end)?,
             }
         }
@@ -757,7 +767,9 @@ impl<F: Files> Chain<F> {
         }
     }
 
-    /// Whether whole commits end here, as far as it can be seen.
+    /// Whether whole commits end here, as far as it can be seen: the sound end of one, or nothing that can be read ends here or goes over
+    /// this place. That something next to it is damaged is no reason to say no: an open writes over such places and cuts them off, and if it is
+    /// stopped then, the next one would find that the index fits, and tell nothing of what this one had told.
     fn is_place(&self, p: Position) -> Result<bool> {
         if p.segment < self.first
             || p.segment > self.last
@@ -770,12 +782,21 @@ impl<F: Files> Chain<F> {
             Err(Error::Damaged { .. }) => return Ok(false),
             s => s?,
         };
-        Ok(p.offset <= s.size
-            && !self.is_inside_a_tidied(p)?
-            && (p.offset == HEADER
-                || p.offset == s.size
-                || self.end_before(&s, p.offset)?.is_some()
-                || self.head_at(&s, p.offset, FIXED + 16 + record::MAX_KEY)?.is_some()))
+        // no more than a header may be missing, and an open writes it again
+        if p.offset == HEADER || p.offset > s.size || self.is_inside_a_tidied(p)? {
+            return Ok(p.offset == HEADER);
+        }
+        if self.end_before(&s, p.offset)?.is_some() {
+            return Ok(true);
+        }
+        // to the end of the file: where this one ends is not known yet
+        let mut scan = Scanner::new(&s.file, self.seal(p.segment), HEADER, s.size);
+        while let Some(i) = scan.next()? {
+            if matches!(i, Item::Record(h, _) if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The sound head at a place, reading at most `len` bytes, and a second time before giving up.
@@ -857,9 +878,11 @@ impl<F: Files> Chain<F> {
                 remove(&*self.files, &next)?;
             }
         }
-        let s = self.segment(self.last)?;
-        s.file.truncate(self.len.into())?;
-        s.file.sync()
+        // while it is there it is what says that something is to be said again
+        if self.has_rest {
+            return Ok(());
+        }
+        self.cut_rest(self.end())
     }
 
     fn append_now(&mut self, new: &[New]) -> Result<Vec<At>> {

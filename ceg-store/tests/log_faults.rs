@@ -47,12 +47,15 @@ fn the_log_stops_and_goes_on_after_an_open() {
                     }
                     // an erasure may have come to its overwriting, and a tidying to its deleting; all else
                     // still answers
+                    let mut tidied = None;
                     for (n, e) in &m.rows {
                         let gone = w.wanted().rows.get(n).is_some_and(|r| r.4.is_none());
                         match log.statement(e.at, &e.statement) {
                             Ok(s) if s.bytes.is_some() => assert_eq!(s.bytes, last.content.rows[n].4),
                             Ok(_) | Err(Error::Damaged { .. }) if gone => {}
-                            Err(Error::Damaged { .. }) if w.kind == TIDY || TIDY_IN_STEPS.contains(&w.kind) => {}
+                            Err(Error::Damaged { .. }) if w.kind == TIDY || TIDY_IN_STEPS.contains(&w.kind) => {
+                                assert_eq!(*tidied.get_or_insert(e.at.segment), e.at.segment, "in one segment alone");
+                            }
                             other => panic!("{n}: {other:?}"),
                         }
                     }
@@ -107,7 +110,7 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
     };
     for fault in [Fault::Full, Fault::FullForAll] {
         let (mut on, mut stops, mut first_facts) = (BTreeMap::new(), BTreeMap::new(), 0);
-        for seed in 0..40 {
+        for seed in 0..60 {
             for n in 0..90 {
                 let mut w = Work::new(Mem::default(), SETTINGS, seed);
                 w.stay_open = true;
@@ -282,7 +285,7 @@ fn a_wrong_bit_on_the_disk() {
 #[test]
 fn anything_in_the_files() {
     let (mut opened, mut refused) = (0, 0);
-    for seed in 0..1500 {
+    for seed in 0..3000 {
         let mut rng = Rng(seed);
         let mut w = Work::new(Mem::default(), SETTINGS, seed % 20);
         (0..30).for_each(|_| _ = w.step().unwrap());

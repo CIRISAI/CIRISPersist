@@ -243,6 +243,10 @@ pub struct Opening {
     /// last flush, and whether each older segment is there: a damage in the middle of one is not found, and what
     /// stands next to a missing one is not said. [`Log::look_through`] from the beginning tells all of it; it reads
     /// the whole log and writes nothing.
+    ///
+    /// A limit: damage in the last end record before the place that the index covers is told by no open that keeps its index, and the
+    /// first one does not tell it either. Whoever reads a damaged record gets "damaged", and [`Store::check`] names it. But not a wrong
+    /// byte in the 16 of that end record's mark, which say nothing there: nothing is lost by it.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,

@@ -206,6 +206,8 @@
 //! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
 //! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
 //!
+//! `own-first` is written after `newest-own` names the segment that the facts were moved to, and that order has to stay: `own-first` hides what was
+//! before it, and does not say where to it went. If that segment is lost, `newest-own` alone says so.
 //! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
 //! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
 //! is there only if their log was begun anew behind the files of one that was lost.
@@ -253,7 +255,8 @@
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
 //! nothing in them can be read that says that there were several. **They are 32 of each log at the most**, and fewer
 //! after a flush ([`Log::note_the_end`]); and only a power cut, damage to just those and no index, all three together,
-//! do it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
+//! do it. After a kill, or in a store that was not flushed, one place alone may have the newest word: then damage to that place and
+//! to the last commit does the same, if no index has it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
 //! and the walk says so.
 //!
 //! # What no erasure would reach
@@ -709,6 +712,7 @@ impl<F: Files> Log<F> {
         }
         // now that it is said once more
         a.rest.map_or(Ok(()), |rest| log.statements.cut_rest(rest))?;
+        log.statements.has_rest = false;
         log.found = last.damage;
         let used_reserve = log.look_at_reserve() < reserved;
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
