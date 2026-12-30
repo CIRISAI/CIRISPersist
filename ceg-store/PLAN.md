@@ -5421,6 +5421,21 @@ every zero by name; and for the steps that erase, how often they in fact removed
 On the full disk (part S's `16a2609f7`, 20 worlds): the new store alone leaves no read without an answer, and a refused step
 moves neither the generation nor the list of changes.
 
+## Behind the round for size: two questions for the index; the look as a pass (00:03 UTC, 30 December)
+
+**First on the list behind the round for size, not in this hash:** two questions of the store that "rows" needs so that a look
+can follow a list of any length with one look each: `is_under(key, number)` and `is_namer(row, number)`. Tried by "rows" on
+`5c32c934`: 2,656 bytes, 34 lines, no change of a file format. Today a key's list can only be read from its newest entry down,
+in one go and under the index's lock: to the end of a family of 1,000,000 that is about a second, and a put waits all that time.
+Until they are in, a look leaves a list undecided beyond 8 entries, and the text of step 2 says how many statements that is.
+
+**The look beside the work is a pass, not a sample, and it is paid once for each build.** A note of the device says which build
+has looked: the crate's version, the rules of the proofs and the two hash files. The first open under another build writes
+"under way"; the pass goes over the log from a mark, beside the work and at the next open, at a pace that makes no put or read
+wait; it writes "done" when every statement has been looked at. After "done" by its own build an open looks at nothing, also
+not for the 5 ms. A statement that cannot be decided keeps the note at "under way". A finding is told, the store keeps serving,
+the index is made again at the next open, and the note goes back to "under way".
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
