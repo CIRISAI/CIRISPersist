@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 75 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 77 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
     SHIFT=1 ...                                             the same with other random workloads
     --dry                                                   only whether each still fits the code, in a second
     --list                                                  their names
-    --sound-took 700                                        the sound code was tried by somebody else on this head and this kind of machine, and
-                                                            took so many seconds: it is not tried again
+    --only none                                             the sound code alone, no plant; it says at the end what to give to the slices:
+    --sound words/1/8d25../1186../333                       the sound code passed already, so it is not tried again. This holds for one group, one
+                                                            SHIFT, one head without changes and one state of this file; anything else is refused
 
 The tree that this file lies in is copied, each time anew, into a folder that is made in $BREAKAGES_DIR or the system's folder for such, and
 deleted at the end; nothing in the tree is changed. Two runs beside each other do not touch each other. First the sound code has to pass.
@@ -24,12 +25,18 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
+    store_begun_behind store_names_kept store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
 # its name, the file in src/log, what stands there once, and what is put in its place
 OPEN = [
+    ('a log is begun anew where the index has seen another', 'mod.rs',
+     '            place.last = place.last.max(seen.segment);\n',
+     '            _ = seen;\n'),
+    ('names are not written where the file says already that an index is made', '../store/found.rs',
+     '(self.names, self.asked, self.written.1) = (names, covered, false);',
+     '(self.names, self.asked) = (names, covered);'),
     ('the word is not written before the cut', 'chain.rs',
      '            c.vouch_or_fail()?;\n',
      ''),
@@ -625,7 +632,7 @@ def main():
     p.add_argument("--only", action="append", default=[])
     p.add_argument("--dry", action="store_true")
     p.add_argument("--list", action="store_true")
-    p.add_argument("--sound-took", type=float)
+    p.add_argument("--sound")
     a = p.parse_args()
     group = {"open": OPEN, "words": WORDS, "all": OPEN + WORDS}[a.group]
     part, of = map(int, a.slice.split("/"))
@@ -649,6 +656,11 @@ def main():
     changed = subprocess.run(["git", "status", "--porcelain", "."], cwd=HERE, capture_output=True, text=True).stdout.strip()
     head = (git or "no git") + (" WITH CHANGES" if changed else "")
 
+    # without this a slice would run where the sound code fails, and every plant would count as found
+    passed = f"{a.group}/{os.environ.get('SHIFT', '0')}/{git}/{script}/"
+    if a.sound and (changed or not git or not re.fullmatch(re.escape(passed) + r"\d+", a.sound)):
+        sys.exit(f"REFUSED: --sound is not of this run, which is {passed}, head {head}")
+
     def copy():
         os.makedirs(tree, exist_ok=True)
         for x in ("src", "tests"):
@@ -659,7 +671,7 @@ def main():
                 shutil.copy(os.path.join(HERE, x), tree)
 
     def run(limit, all_of_them=False):
-        """The tests that failed, and whether any ran. None: the limit came first."""
+        """The tests that failed, and whether they ran. None: the limit came first."""
         args = ["cargo", "test"] + ["--no-fail-fast"] * all_of_them + ["--lib"]
         args += [x for t in tests for x in ("--test", t)]
         env = dict(os.environ, CARGO_TARGET_DIR=target, RUSTFLAGS="-Awarnings")
@@ -673,7 +685,10 @@ def main():
         except BaseException:
             os.killpg(c.pid, signal.SIGKILL)
             raise
-        return set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)), "test result" in out, out
+        failed = set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M))
+        # a test program that dies says no name
+        failed |= {"DIED: " + x for x in re.findall(r"\(signal: .*", out)}
+        return failed, c.returncode == 0 or bool(failed), out
 
     planted, found, limit, not_found, not_fitted, not_built, tried = 0, 0, [], [], [], [], 0
 
@@ -687,8 +702,9 @@ def main():
         )
 
     atexit.register(counted)
-    took = a.sound_took
-    if took is None:
+    if a.sound:
+        took = float(a.sound.split("/")[-1])
+    else:
         copy()
         begun = time.time()
         failed, ok, out = run(3 * 3600, True)
@@ -696,6 +712,8 @@ def main():
         print(f"THE SOUND CODE took {took:.0f} s and fails {sorted(failed or [])}", flush=True)
         if failed or not ok:
             sys.exit((out or "")[-3000:] + "\nTHE SOUND CODE DOES NOT PASS: nothing below would count")
+        if git and not changed:
+            print(f"FOR THE SLICES: --sound {passed}{took:.0f}", flush=True)
     most = max(900, 3 * took)
     for name, file, old, new in plants:
         copy()

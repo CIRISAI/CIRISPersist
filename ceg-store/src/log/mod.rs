@@ -642,12 +642,16 @@ impl<F: Files> Log<F> {
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
         let new_a = new && !a.is_there && (!b.is_there || any_order) && !chain::is_said(&*files, a.newest);
         let (other, new_b) = (b.is_there, new && !b.is_there);
-        for (new, log, place) in [(new_a, Which::Statements, &mut a), (new_b, Which::Facts, &mut b)] {
+        for (new, log, place, seen) in
+            [(new_a, Which::Statements, &mut a, covers.0), (new_b, Which::Facts, &mut b, covers.1)]
+        {
             if place.salt.is_some() {
                 // told at every open, until somebody says that it is judged
                 last.damage.extend(place.anew.then(|| place.lost()));
                 continue;
             }
+            // the index has seen it, also if no file and no note is left: what is begun now is no part of that
+            place.last = place.last.max(seen.segment);
             let lost = place.lost();
             if !new && !settings.begin_lost_anew {
                 return Err(Error::Lost { log });

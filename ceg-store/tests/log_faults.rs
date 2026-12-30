@@ -5,7 +5,7 @@ use ceg_store::{
     index::Commit,
     log::{Change, Log, LOOSE, PIECES},
     sim::{Fault as SimFault, SimFiles},
-    types::{Id, Put},
+    types::{Id, Position, Put},
     Error,
 };
 use log_common::*;
@@ -106,7 +106,7 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
         _ => "tidy in steps",
     };
     for fault in [Fault::Full, Fault::FullForAll] {
-        let (mut on, mut stops) = (BTreeMap::new(), BTreeMap::new());
+        let (mut on, mut stops, mut first_facts) = (BTreeMap::new(), BTreeMap::new(), 0);
         for seed in 0..40 {
             for n in 0..90 {
                 let mut w = Work::new(Mem::default(), SETTINGS, seed);
@@ -134,6 +134,20 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
                 assert!(w.files.heal());
                 // as the host does a while after a change: so that a piece that is being written goes on too
                 log.note_the_end().unwrap();
+                // Before the first fact of all an empty commit goes to the statements. If only that had room it stays, and nothing of the
+                // change is there. The index hears of it with the next change, and the steps below may make none.
+                let (seen, now) = (m.covers, log.put(&[], &TestRule).unwrap());
+                if (now.covers, now.covers_facts) != seen {
+                    let end = |offset| Position { segment: 1, offset };
+                    assert_eq!(
+                        (seen, now.covers, now.covers_facts),
+                        ((end(1024), end(1024)), end(1080), end(1024)),
+                        "{what}"
+                    );
+                    assert!(w.kind >= 10 && w.kind != TIDY, "{what}");
+                    m.add(&now);
+                    first_facts += 1;
+                }
                 // the file of a piece whose writer is gone, and a piece that was freed before there was no room to say so
                 let was = &w.marks.last().unwrap().content;
                 let freed = was.pieces.keys().find(|h| w.kind == REMOVE && !log.has_piece_file(h).unwrap()).copied();
@@ -167,8 +181,10 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
                 assert!(content(&open(&w.files, SETTINGS, Model::default()).unwrap().0).unwrap() == now, "{what}");
             }
         }
-        println!("{fault:?}: went on {on:?}, stopped {stops:?}");
+        println!("{fault:?}: went on {on:?}, stopped {stops:?}, {first_facts} times the first fact had no room");
         assert!(on.len() == 10 && on.values().all(|n| *n > 5), "{on:?}");
+        // 21 to 26 with a disk that is full for new bytes, twice as many where it is full for all, with `SHIFT` 0 to 6
+        assert!(first_facts > 10, "{first_facts}");
         assert!(stops.is_empty() || fault != Fault::Full, "{stops:?}");
     }
 }
