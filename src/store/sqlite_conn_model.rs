@@ -693,6 +693,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_trace_detail", ConnClass::Read),
     ("get_trace_summary", ConnClass::Read),
     ("has_blob", ConnClass::Write),
+    ("holds_blob", ConnClass::Read),
     ("hash_chain_gaps", ConnClass::Read),
     ("heartbeat_shared_instance", ConnClass::Write),
     ("index_stored_record", ConnClass::Write),

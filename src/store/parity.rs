@@ -1391,6 +1391,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("blob_first_seen_ms", Class::Plumbing),
     ("blob_head", Class::Plumbing),
     ("chunk_manifest", Class::Plumbing),
+    ("holds_blob", Class::Plumbing),
     ("delete_blob_unless_claimed", Class::Plumbing),
     // v55.0.0 (CIRISPersist#989) — the ONE `evict_actor` both blob backends
     // call (`holding_claim.rs`); its retractions go through the shared

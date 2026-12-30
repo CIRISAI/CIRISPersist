@@ -8794,6 +8794,16 @@ impl crate::federation::BlobStorage for SqliteBackend {
         }
     }
 
+    async fn holds_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
+        let sha_vec = sha256.to_vec();
+        self.read_fact(move |conn| -> Result<bool, rusqlite::Error> {
+            conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)")?
+                .query_row(rusqlite::params![sha_vec], |r| r.get(0))
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("holds_blob: {e}")))
+    }
+
     async fn has_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
         crate::ask::rows::note(|n| n.facts = true);
         let sha_vec = sha256.to_vec();

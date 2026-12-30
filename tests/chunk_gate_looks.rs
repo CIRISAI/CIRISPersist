@@ -6,23 +6,29 @@
 //! every chunk being stored, and one gate for another.
 //!
 //! (1) While somebody else writes, the gates answer all the same: on sqlite the file's write lock is
-//!     held by another connection, on postgres the manifest's row.
+//!     held by another connection, on postgres every blob's row.
 //! (2) A hundred gate calls leave the count of the manifest as it was. A host that asks for the
 //!     blob, or for the file's manifest, is counted as before.
+//!
+//! (3) So with the listings: `owed_files` and `file_holdings` ask of every chunk whether it is held,
+//!     and that is a look too (`holds_blob`). It says what `has_blob` says: of bytes never held, held,
+//!     being written, gone with the row left, and cut by a withdrawal.
 //!
 //! Postgres on `CIRIS_PERSIST_TEST_PG_URL`, skipped (printed) without it.
 
 #![cfg(all(feature = "sqlite", feature = "postgres"))]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::blobs::PutOutcome;
 use ciris_persist::ask::chunks::{plan_file, ChunkOutcome, ManifestOutcome};
 use ciris_persist::ask::produce::{
-    file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody, Founder, Founding,
-    GroupKind, Pen, RoomVoice,
+    content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
+    Founder, Founding, GroupKind, Pen, Retraction, RoomVoice,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::signer_identity;
+use ciris_persist::federation::BlobStorage;
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_persist::signing::LocalSigner;
@@ -105,7 +111,13 @@ struct Scene {
     sid: String,
     size: u64,
     chunk: [u8; 32],
+    /// The other chunks' addresses.
+    rest: Vec<[u8; 32]>,
     manifest: [u8; 32],
+    /// The file row's statement, and the room's head.
+    statement: Vec<u8>,
+    head: [u8; 32],
+    at: u64,
 }
 
 async fn scene(dsn: &str, base: u64) -> Scene {
@@ -196,6 +208,35 @@ async fn scene(dsn: &str, base: u64) -> Scene {
             ChunkOutcome::Stored(sha(c))
         );
     }
+    // A file that is one blob, held.
+    let one: Vec<u8> = bytes.iter().rev().copied().take(20_000).collect();
+    let row = file_row(
+        &a.pen,
+        FileAddress::Digest(&format!("sha256:{}", hex::encode(sha(&one)))),
+        one.len() as u64,
+        None,
+        &FileBody::Public {
+            format: "application/octet-stream",
+            name: "one.bin",
+            codec: None,
+        },
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            head: &head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 1500,
+        },
+    )
+    .expect("file row");
+    let one_st = sign(&a, &row.draft).await;
+    let id = RowId::of_statement(&one_st).unwrap();
+    e.put_edition2_statement(&one_st, None).await.expect("row");
+    let put = e.put_file_bytes(&id, &one).await.unwrap();
+    assert_eq!(put, PutOutcome::Stored(sha(&one)));
     let chunk = sha(&plan.chunks[2]);
     Scene {
         a,
@@ -204,7 +245,16 @@ async fn scene(dsn: &str, base: u64) -> Scene {
         sid,
         size: plan.size,
         chunk,
+        rest: plan
+            .chunks
+            .iter()
+            .map(|c| sha(c))
+            .filter(|c| *c != chunk)
+            .collect(),
         manifest: plan.manifest_sha256,
+        statement: st,
+        head,
+        at: base + 2000,
     }
 }
 
@@ -232,6 +282,41 @@ impl Scene {
         assert_eq!(&got, said, "the gates say what they said");
     }
 
+    /// The two listings, and the length of a blob, in the same time.
+    async fn listings_now(&self) {
+        let look = async {
+            let e = &self.a.engine;
+            let owed = e.owed_files(&self.a.pen.iss, None, 100, None).await;
+            assert_eq!(owed.unwrap(), [], "both files are held whole");
+            let held = e.file_holdings(&self.file).await.unwrap().expect("a file");
+            assert!(held.whole());
+            assert!(e.blob_len(&self.manifest).await.unwrap().is_some());
+        };
+        tokio::time::timeout(Duration::from_secs(3), look)
+            .await
+            .expect("a listing waited for a write that is not its own");
+    }
+
+    /// The file row withdrawn by its author.
+    async fn withdraw(&self) {
+        let d = content_withdraw(
+            &self.a.pen,
+            &Retraction {
+                target_statement: &self.statement,
+                head: &self.head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: self.at,
+            },
+        )
+        .expect("a withdrawal");
+        let st = sign(&self.a, &d).await;
+        self.a
+            .engine
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("withdrawn");
+    }
+
     /// (2), with `count` the store's own count of the manifest.
     async fn looks_do_not_count<F, Fut>(&self, count: F)
     where
@@ -244,11 +329,18 @@ impl Scene {
             self.gates().await;
         }
         assert_eq!(count().await, before, "a hundred gate calls are no use");
+        for _ in 0..10 {
+            self.listings_now().await;
+        }
+        assert_eq!(count().await, before, "a listing is no use");
         e.file_manifest(&self.file).await.unwrap().expect("held");
         let given = count().await;
         assert!(given > before, "the host was given the manifest");
         e.file_bytes(&self.manifest).await.unwrap();
-        assert!(count().await > given, "the host asked for the blob");
+        let asked = count().await;
+        assert!(asked > given, "the host asked for the blob");
+        e.read_file(&self.file, &[]).await.unwrap().expect("whole");
+        assert!(count().await > asked, "the host read the file");
     }
 }
 
@@ -309,6 +401,45 @@ where
         .expect("the test body");
 }
 
+/// The look and the use say the same of `sha`, and it is `held`.
+async fn both<D: BlobStorage>(dir: &D, what: &str, sha: &[u8; 32], held: bool) {
+    assert_eq!(dir.holds_blob(sha).await.unwrap(), held, "a look: {what}");
+    assert_eq!(dir.has_blob(sha).await.unwrap(), held, "a use: {what}");
+}
+
+/// (3): what is held before anything is taken away; then one chunk gone, the row left; then the
+/// file withdrawn.
+async fn a_look_says_what_a_use_says<D: BlobStorage>(dir: &D, s: &Scene) {
+    both(dir, "never held", &[7; 32], false).await;
+    both(dir, "a chunk", &s.chunk, true).await;
+    both(dir, "a manifest", &s.manifest, true).await;
+    assert!(dir.delete_blob(&s.chunk).await.unwrap());
+    both(dir, "gone, the row left", &s.chunk, false).await;
+    both(dir, "another chunk of it", &s.rest[0], true).await;
+    // The writer's own node keeps what they withdrew; another's cuts it.
+    s.withdraw().await;
+    both(dir, "withdrawn, at its writer's", &s.rest[0], true).await;
+    let cut = s.b.engine.cut_withdrawn_file_chunks(&s.file).await;
+    assert!(cut.unwrap(), "another node cuts it");
+    both(dir, "cut by a withdrawal", &s.rest[0], false).await;
+    both(dir, "its manifest too", &s.manifest, false).await;
+}
+
+/// A row like the held chunk's at another address, written and not committed yet.
+fn being_written(
+    blobs: &str,
+    chunk: &[u8; 32],
+    new: &[u8; 32],
+    hex: fn(&[u8; 32]) -> String,
+) -> String {
+    format!(
+        "CREATE TEMP TABLE one AS SELECT * FROM {blobs} WHERE sha256 = {}; \
+         UPDATE one SET sha256 = {}; INSERT INTO {blobs} SELECT * FROM one;",
+        hex(chunk),
+        hex(new)
+    )
+}
+
 #[test]
 fn a_chunks_gate_writes_nothing_sqlite() {
     big(|| async {
@@ -326,7 +457,16 @@ fn a_chunks_gate_writes_nothing_sqlite() {
         other.busy_timeout(Duration::from_secs(10)).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").expect("the writer");
         s.gates_now(&said).await;
-        other.execute_batch("ROLLBACK").unwrap();
+        s.listings_now().await;
+        let dir = s.a.engine.sqlite_backend().expect("sqlite").clone();
+        let new = [9; 32];
+        let sql = being_written("federation_blobs", &s.chunk, &new, |b| {
+            format!("x'{}'", hex::encode(b))
+        });
+        other.execute_batch(&sql).expect("written");
+        assert!(!dir.holds_blob(&new).await.unwrap(), "being written");
+        other.execute_batch("COMMIT").unwrap();
+        both(dir.as_ref(), "written", &new, true).await;
         let count = || async {
             other
                 .query_row(
@@ -337,6 +477,7 @@ fn a_chunks_gate_writes_nothing_sqlite() {
                 .expect("the manifest's row")
         };
         s.looks_do_not_count(count).await;
+        a_look_says_what_a_use_says(dir.as_ref(), &s).await;
     });
 }
 
@@ -355,14 +496,20 @@ fn a_chunks_gate_writes_nothing_postgres() {
         tokio::spawn(conn);
         other.batch_execute("BEGIN").await.unwrap();
         other
-            .execute(
-                "SELECT 1 FROM cirislens.federation_blobs WHERE sha256 = $1 FOR UPDATE",
-                &[&s.manifest.to_vec()],
-            )
+            .execute("SELECT 1 FROM cirislens.federation_blobs FOR UPDATE", &[])
             .await
-            .expect("the manifest's row");
+            .expect("every blob's row");
         s.gates_now(&said).await;
-        other.batch_execute("ROLLBACK").await.unwrap();
+        s.listings_now().await;
+        let dir = s.a.engine.postgres_backend().expect("postgres").clone();
+        let new = [9; 32];
+        let sql = being_written("cirislens.federation_blobs", &s.chunk, &new, |b| {
+            format!("'\\x{}'::bytea", hex::encode(b))
+        });
+        other.batch_execute(&sql).await.expect("written");
+        assert!(!dir.holds_blob(&new).await.unwrap(), "being written");
+        other.batch_execute("COMMIT").await.unwrap();
+        both(dir.as_ref(), "written", &new, true).await;
         let count = || async {
             other
                 .query_one(
@@ -374,6 +521,7 @@ fn a_chunks_gate_writes_nothing_postgres() {
                 .get::<_, i64>(0)
         };
         s.looks_do_not_count(count).await;
+        a_look_says_what_a_use_says(dir.as_ref(), &s).await;
         drop_pg(&base, &name).await;
     });
 }

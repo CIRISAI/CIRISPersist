@@ -12509,6 +12509,21 @@ impl crate::federation::BlobStorage for PostgresBackend {
         }
     }
 
+    async fn holds_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let row = client
+            .query_opt(
+                "SELECT 1::int4 AS one FROM cirislens.federation_blobs WHERE sha256 = $1",
+                &[&sha256.to_vec()],
+            )
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("holds_blob: {e}")))?;
+        Ok(row.is_some())
+    }
+
     async fn has_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
         let client = self
             .get_client()

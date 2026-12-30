@@ -2701,7 +2701,7 @@ where
             else {
                 continue;
             };
-            let stated_held = dir.has_blob(&stated).await?;
+            let stated_held = dir.holds_blob(&stated).await?;
             if stated_held && !held {
                 continue;
             }
@@ -2714,7 +2714,7 @@ where
             let is_held = if digest == stated {
                 stated_held
             } else {
-                dir.has_blob(&digest).await?
+                dir.holds_blob(&digest).await?
             };
             if is_held != held {
                 continue;

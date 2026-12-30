@@ -1115,7 +1115,7 @@ where
     };
     let mut chunks = Vec::with_capacity(m.manifest.chunks.len());
     for (seq, c) in m.positions() {
-        let held = dir.has_blob(&c.sha).await?
+        let held = dir.holds_blob(&c.sha).await?
             && dir
                 .stream_chunk_at(&sid, seq)
                 .await?
@@ -1314,7 +1314,7 @@ where
             continue;
         }
         let (chunked, whole, root, named) = match &f.address {
-            FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d), Vec::new()),
+            FileAddress::Digest(d) => (false, dir.holds_blob(d).await?, Some(*d), Vec::new()),
             FileAddress::Stream(sid) => match holdings(dir, &id).await? {
                 Some(h) => {
                     let named = match manifest_of(dir, &id, sid).await? {
