@@ -168,6 +168,9 @@ impl Plan {
 pub struct Report {
     /// Disks looked at.
     pub disks: u64,
+    /// Of these, where what they are about has happened: the cut lost something that was written, the fault came to an operation, the
+    /// work was not at its end when the process was killed, the bit was there to flip.
+    pub damaged: u64,
     /// How many different ones: with few operations and many disks for each, some are made twice.
     pub different: u64,
     /// Disks made by a second cut while the store was opening.
@@ -208,14 +211,26 @@ pub struct Report {
 }
 
 impl Report {
-    /// Is nothing wrong? A report that looked at nothing is not clean.
+    /// Is nothing wrong? A report that looked at nothing is not clean, and neither is one with (almost) no damage: it says nothing.
     pub fn clean(&self) -> bool {
-        self.disks > 0 && self.first.is_empty()
+        self.met_its_damage() && self.first.is_empty()
+    }
+
+    /// Was the damage there on at least one disk in twenty? With power cuts, faults and flipped bits that do nothing no report passes.
+    pub fn met_its_damage(&self) -> bool {
+        self.damaged > 0 && self.damaged * 20 >= self.disks
+    }
+
+    /// Do this, and count its disks as damaged if they are.
+    fn damaged_if(&mut self, is: bool, looks: impl FnOnce(&mut Self)) {
+        let had = self.disks;
+        looks(self);
+        self.damaged += if is { self.disks - had } else { 0 };
     }
 
     /// Nothing wrong was served, no panic. All that can be asked where a bit was flipped: what is damaged is lost.
     pub fn served_nothing_wrong(&self) -> bool {
-        self.disks > 0 && self.wrong_bytes + self.panics + self.erased_readable == 0
+        self.met_its_damage() && self.wrong_bytes + self.panics + self.erased_readable == 0
     }
 
     fn count(&mut self, wrong: &[Wrong], lost: u64, place: impl Fn() -> String) {
@@ -244,6 +259,7 @@ impl Report {
 
     fn add(&mut self, o: Report) {
         self.disks += o.disks;
+        self.damaged += o.damaged;
         self.second_cuts += o.second_cuts;
         self.most_lost = self.most_lost.max(o.most_lost);
         for (n, more) in [
@@ -271,12 +287,13 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} disks ({} different, {} of a second cut) from {} operations | does not open {} | a call fails {} (a panic {}) | false damage {} | wrong bytes {} | \
+            "{} disks ({} different, {} of a second cut, on {} the damage is there) from {} operations | does not open {} | a call fails {} (a panic {}) | false damage {} | wrong bytes {} | \
              missing before a later one {} | half a commit {} | index wrong {} | takes no new row {} | \
              confirmed lost {} (most at once {}) | erased readable {} | erased text in a file {}",
             self.disks,
             self.different,
             self.second_cuts,
+            self.damaged,
             self.operations,
             self.does_not_open,
             self.a_call_fails,
@@ -705,14 +722,17 @@ fn cut<S: Subject>(
         for &point in stretches[n as usize] {
             while (replay.done() as u64) < point && replay.step() {}
             let commits = judge.commits(point);
+            let nothing_lost = replay.disk(1, &mut Rng(0));
             for variant in 0..variants {
                 let mut rng = Rng(plan.seed ^ Rng(point << 32 | variant).next());
                 let disk = replay.disk(variant, &mut rng);
                 let place = || format!("after operation {point}, disk {variant}, {} commits confirmed", commits.0);
-                on.look(&SimFiles::from_disk(disk.clone(), false), commits, report, place);
-                if plan.cut_the_opening && variant % 4 == 3 {
-                    on.cut_the_opening(disk, commits, &mut rng, report, &place());
-                }
+                report.damaged_if(disk != nothing_lost, |report| {
+                    on.look(&SimFiles::from_disk(disk.clone(), false), commits, report, place);
+                    if plan.cut_the_opening && variant % 4 == 3 {
+                        on.cut_the_opening(disk, commits, &mut rng, report, &place());
+                    }
+                });
             }
         }
     });
@@ -743,7 +763,9 @@ pub fn deaths_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Repo
     let mut report = on_all(record.len() as u64 + 1, |point, report| {
         let place = format!("killed after operation {point}");
         let files = record.killed(point as usize);
-        on.open_then_cut(&files, judge.commits(point), cuts, point, On { report, place: &place });
+        report.damaged_if((point as usize) < record.len(), |report| {
+            on.open_then_cut(&files, judge.commits(point), cuts, point, On { report, place: &place });
+        });
     });
     report.operations = record.len() as u64;
     Ok(report)
@@ -764,22 +786,27 @@ fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> 
         if done.is_err() {
             report.count(&[Wrong::Panic], 0, || format!("{place}, in the work"));
         }
+        let came = files.no_fault_waits();
         files.heal();
         let judge = Judge::new(&ledger);
         let on = Try { subject, judge: &judge, by_file: record.by_file };
         let commits = judge.commits(files.operations());
-        if open_first {
-            return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place });
-        }
-        on.look(&SimFiles::from_disk(files.disk(), false), commits, report, || format!("{place}, the process ends"));
-        let record = files.record();
-        for variant in 0..cuts {
-            let mut rng = Rng((at as u64) << 32 | variant);
-            let disk = record.disk(record.len(), variant, &mut rng);
-            on.look(&SimFiles::from_disk(disk, false), commits, report, || {
-                format!("{place}, then a cut, disk {variant}")
+        report.damaged_if(came, |report| {
+            if open_first {
+                return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place });
+            }
+            on.look(&SimFiles::from_disk(files.disk(), false), commits, report, || {
+                format!("{place}, the process ends")
             });
-        }
+            let record = files.record();
+            for variant in 0..cuts {
+                let mut rng = Rng((at as u64) << 32 | variant);
+                let disk = record.disk(record.len(), variant, &mut rng);
+                on.look(&SimFiles::from_disk(disk, false), commits, report, || {
+                    format!("{place}, then a cut, disk {variant}")
+                });
+            }
+        });
     });
     report.operations = record.len() as u64;
     Ok(report)
@@ -802,6 +829,7 @@ pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Re
         while (replay.done() as u64) < point && replay.step() {}
         let disk = replay.disk(0, &mut rng);
         let files = SimFiles::from_disk(disk.clone(), false);
+        let mut is_flipped = true;
         let place = if part % 2 == 0 {
             // how many reads there are to choose from
             let count = SimFiles::from_disk(disk, false);
@@ -813,10 +841,15 @@ pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Re
             let names: Vec<_> = disk.0.iter().filter(|f| !f.1.is_empty()).collect();
             let Some((name, content)) = names.get(rng.below(names.len() as u64) as usize) else { return };
             let at = rng.below(content.len() as u64);
-            files.damage(name, at, rng.next() as u8);
+            let before = files.disk();
+            is_flipped = files.damage(name, at, rng.next() as u8) && files.disk() != before;
             format!("one bit of byte {at} of {name} flipped")
         };
-        on.look(&files, judge.commits(point), report, || format!("after operation {point}, {place}"));
+        report.damaged_if(true, |report| {
+            on.look(&files, judge.commits(point), report, || format!("after operation {point}, {place}"));
+            is_flipped &= files.no_fault_waits();
+        });
+        report.damaged -= u64::from(!is_flipped);
     });
     report.operations = record.len() as u64;
     Ok(report)

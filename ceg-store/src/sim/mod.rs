@@ -239,6 +239,12 @@ impl SimFiles {
         self.state().free = bytes;
     }
 
+    /// Whether every fault that was asked for has come, and every bit that was to be flipped in a read was read.
+    pub fn no_fault_waits(&self) -> bool {
+        let s = self.state();
+        s.faults.is_empty() && s.flips.iter().all(|f| f.0 < s.reads)
+    }
+
     /// Take back every fault, and the full disk.
     pub fn heal(&self) {
         let mut s = self.state();
