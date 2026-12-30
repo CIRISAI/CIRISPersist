@@ -336,8 +336,8 @@ fn an_index_that_fails_while_it_is_brought_up_to_date() {
     let (mut again, mut kept) = (0, 0);
     for at in (0..disk.0["index"].len() as u64).step_by(101) {
         let files = SimFiles::from_disk(hurt(&disk, "index", &Hurt::Bit(at, 3)), false);
-        // what is found out only by a read is an error, and the next open makes the index again
-        let Ok((s, opening)) = open(&files) else { continue };
+        // a wrong bit in the index never stops an open
+        let (s, opening) = open(&files).unwrap_or_else(|e| panic!("{at}: {e}"));
         assert_eq!(opening.facts_lost, opening.index_made_again, "{at}: {opening:?}");
         *if opening.index_made_again { &mut again } else { &mut kept } += 1;
         drop(s);
