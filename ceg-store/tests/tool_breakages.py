@@ -144,6 +144,7 @@ M = [
     # where a store was closed
     ("what a close knew to be there is not missed", [(CHECK, "for d in view.lost_since_closed()? {", "for d in view.lost_since_closed()?.into_iter().take(0) {")], [SIM]),
     ("what a close knew is told beside the index", [(CHECK, "if !found.iter().any(|other| is_one_loss(&d, other)) {", "if true {")], [SIM]),
+    ("the word of a close is not told", [(VIEW, "= self.closed_behind(kind) {", "= self.closed_behind(kind).filter(|_| false) {")], [SIM]),
     ("a log that goes on behind the close is short", [(VIEW, "(at > self.end(kind)).then_some(at)", "(at != self.end(kind)).then_some(at)")], [SIM]),
     # a log whose headers are all lost
     ("the salt in the words is not used", [(VIEW, "                    None => match (kind, self.log.salts()) {", "                    None if true => 0,\n                    None => match (kind, self.log.salts()) {")], [SIM]),

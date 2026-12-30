@@ -448,6 +448,14 @@ fn a_log_that_is_older_than_the_close() {
             );
             // with the word of the close no loss is silent
             assert!(is_told || !is(log as u32) || is(5), "{why}: {opening:?}");
+            let note = format!(
+                "note: when the store was closed {} went on up to",
+                ["the log of statements", "the log of own facts"][log]
+            );
+            let has_note = check.out.contains(&note);
+            assert!(!has_note || is(log as u32) && !is(5), "{why}: {check:?}");
+            // where nothing else knows it the note says why it is a loss
+            assert!(has_note || !(is(log as u32) && is_only_the_word), "{why}: {check:?}");
         }
         only_the_word += usize::from(is_only_the_word);
     }
@@ -463,7 +471,7 @@ fn a_log_that_is_older_than_the_close() {
     let mut disk = files.0.disk();
     disk.0.insert("closed".into(), whole.0["closed"].clone());
     let check = folder(&disk).run("check", &[]);
-    assert!(check.code == 0, "{check:?}");
+    assert!(check.code == 0 && !check.out.contains("when the store was closed"), "{check:?}");
 }
 
 fn sum(block: u64, bytes: &[u8]) -> u32 {

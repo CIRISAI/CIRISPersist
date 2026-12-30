@@ -641,6 +641,15 @@ impl View {
             writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
         }
         self.not_told(out)?;
+        for kind in [Kind::Statements, Kind::Own] {
+            if let Some(Position { segment, offset }) = self.closed_behind(kind) {
+                let log = kind.words();
+                writeln!(
+                    out,
+                    "note: when the store was closed {log} went on up to {offset} in segment {segment}. Its end is lost since"
+                )?;
+            }
+        }
         if self.has_said(STATEMENTS_LOST)? {
             writeln!(out, "note: this store has said that statements were lost: what is not there may have been")?;
         }
