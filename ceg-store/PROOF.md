@@ -451,6 +451,9 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 
 ## A proof is checked for what it can no longer see
 
+**Who uses which of these files** (a file that a part's breakages run is not changed while they run): part B `proof_full`, `proof_reserve`, `proof_all_is_well`, `proof_best_effort`, `store_common`, all of `src/sim`; part C `proof_copied`; part D `proof_broken`,
+`proof_full`; part G none.
+
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
 the store on purpose in 72 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
@@ -652,8 +655,19 @@ that is true, which is asked of the bytes: at that place they are like no moment
 | room, killed in it; the power went in it | 834; 807 of 1,236 | 1,109 of 1,109; 1,109 of 1,109 |
 | room, a sync failed; a write stopped half way | 301 of 421; 298 of 394 | 347 of 347; 325 of 325 |
 
-9 times more was told, 9 of them true. **What is read was the same after each**, and no name of a lost fact went.
-Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The runs with FULL and with EVERY (each operation of an open, on fewer disks) are not made yet.
+9 times more was told, 9 of them true (7 bytes that the stopped open left half written, 2 a neighbour behind a hole).
+**At every operation of each open** (`EVERY=1`, 11 disks, on the source of dd783455): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
+
+**Closed in order, syncs not kept, an end lost** (`closed_in_order_and_an_end_lost_is_told_however_the_open_ends`): none of the disks above had been closed, and part D found by another test that an open took the word of the close away before it had written down what
+only that word could say. Three stores that were closed (one with an older `confirmed`, one of those without a reserve), six kinds of hurt, the open ended at every operation: on the source of dd783455 the next one told less, or more and not true, after 510 of 28,968, also
+after a plain refusal with nothing in the reserve; on part D's c3370554 the same after 25,924 of 25,924. Not asked: such a folder moved to a volume that keeps syncs, and a power cut in the first open there; the index that this open deletes can come back, and
+the next one then knows more names of what is lost than an open that nothing disturbed.
+
+**Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts; 5 of 11,856 in the scene where it was met, all at that one operation). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
+in it, and `remove_aside` takes it away.
+
+**What is read was the same after each**, and no name of a lost fact went.
+Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The run with FULL is not made yet.
 
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
@@ -720,7 +734,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 72 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 78 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
@@ -946,6 +960,10 @@ with an index and without, where syncs are kept and where not, and on a full dis
 - 30 to 149 times in a run an index that the first open could not go on with fits the next one, for the place that it covers lay in what was cut off. It is asked that nothing is shown otherwise then.
 - An open that begins a lost log anew and is killed leaves that log without its first word in `confirmed`. The next open told of that as of a lost note, and it was never written; now it does not
   (`log_aside::a_note_that_was_not_written_yet_is_not_lost`; part D and part E saw it).
+- **An error that is not "full"** (`an_error_in_an_open_takes_no_witness_along`): `say` fails, or one call of the files, each that writes and some of the many that read, on the same kind of disks. Every failed write, sync, cut and deletion ends the open there, but for the
+  reserve, and for the word behind a commit that the open says again; after that the next open shows and tells the same, also if the power went meanwhile: 0 wrong of 8,390 opens that ended with the error in a plain run, and of 52,300 with `KILLS=20`. Where `say` fails nothing is done after it.
+  Found by it: two looks at a segment whose error nobody heard. A lost segment was not told in that open; and the segment before an empty last one passed as not there (by reading nothing was left undone by that, and no scene was found). Now both end with the error
+  (`a_look_for_a_lost_segment_that_fails_is_an_error`, `a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error`); 58 and 14 of the faults of a plain run fall on them.
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
 **Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all

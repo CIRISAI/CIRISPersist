@@ -668,13 +668,15 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     field(b.facts > a.facts || b.statements > a.statements, "more losses counted");
     field(at_once.facts_lost != then.facts_lost, "facts_lost");
     field(at_once.statements_lost != then.statements_lost, "statements_lost");
-    field(at_once.aside != then.aside, "aside");
+    field(at_once.aside.iter().any(|a| !then.aside.contains(a)), "a file set aside is not told of");
+    field(then.aside.iter().any(|a| !at_once.aside.contains(a)), "a file more set aside");
     other
 }
 
 /// What is told beyond the open that nothing disturbed. The open that was stopped may have written something whole, as behind a hole that had
 /// nothing sound behind it; and after a power cut or a write that failed its writes can be torn. To tell of that is right, if it is so.
-const MORE: [&str; 7] = [
+const MORE: [&str; 8] = [
+    "a file more set aside",
     "damage that was not there",
     "a neighbour that was not there",
     "more bytes cut",
@@ -726,6 +728,13 @@ fn is_true(scene: &Scene, no_room: bool, left: &ceg_store::sim::Disk, at_once: &
                 let of = |disk: &ceg_store::sim::Disk| disk.0.get(&d.file).map(|b| b[behind.min(b.len())..].to_vec());
                 d.between.after.is_some() && of(left).is_some_and(|b| !b.is_empty()) && of(left) != of(&scene.disk)
             }),
+        // The first segment of the log that is begun anew, and the power went before it was synced: it is there with its length and all of it
+        // is zeros. The next open cannot tell it from a file of the lost log, and leaves it there. Nothing is in it.
+        "a file more set aside" => then
+            .aside
+            .iter()
+            .filter(|a| !at_once.aside.contains(a))
+            .all(|a| is_torn(&a.file, 0, 0) && left.0.get(&a.file).is_some_and(|b| b.iter().all(|b| *b == 0))),
         "more bytes cut" => any(&["log-0", "own-0"]),
         "another reason why the index was given up" => any(&["index"]),
         "facts_lost" => then.facts_lost && any(&["own-", "newest-own", "confirmed", "facts-"]),
@@ -831,9 +840,16 @@ struct Told {
 }
 
 impl Told {
-    fn add(&mut self, of: &str, cut: &ceg_store::sim::Disk, rng: &mut ceg_store::sim::Rng, every: bool) {
+    fn add(
+        &mut self,
+        of: &str,
+        cut: &ceg_store::sim::Disk,
+        hurts: &[&str],
+        rng: &mut ceg_store::sim::Rng,
+        every: bool,
+    ) {
         let count = |to: &mut Tally, what: String, place: &str| to.entry(what).or_insert((0, place.to_owned())).0 += 1;
-        for (hurt, disk) in HURTS.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
+        for (hurt, disk) in hurts.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
             for (index, version) in [("gone", 1), ("kept", 1), ("kept", 2)] {
                 for says in [Durability::Synced, Durability::BestEffort] {
                     if of == OLD_FILE && says == Durability::Synced {
@@ -849,7 +865,11 @@ impl Told {
                     };
                     let was = (content(&s).unwrap(), lists(&s).unwrap());
                     drop(s);
-                    for way in WAYS {
+                    // The word of a close is written only where syncs are not kept. On a volume that keeps them the folder was moved, and the
+                    // index is not trusted: it is deleted. A power cut can bring it back, and then the next open knows more, the names
+                    // of what is lost, than the one that nothing disturbed. That is no loss, and is not asked here.
+                    let moved = says == Durability::Synced && scene.disk.0.contains_key("closed");
+                    for way in WAYS.into_iter().filter(|w| !(moved && matches!(w, Cut | CutWithoutRoom))) {
                         for (files, end) in scene.not_opened(way, rng, every) {
                             count(&mut self.ends, format!("{way:?} {end}"), &place);
                             let left = files.disk();
@@ -905,6 +925,26 @@ impl Told {
         }
     }
 
+    fn print(&self, disks: usize) {
+        let told = self;
+        println!("{disks} disks; {} do not open with room either; how the first open ended:", told.never);
+        told.ends.iter().for_each(|(end, (n, _))| println!("{n:8} {end}"));
+        println!(
+            "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
+            told.names
+        );
+        println!("{:8} told more, {} of them true", told.more.0, told.more.1);
+        told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
+        told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
+        told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
+        told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
+        let (n, all) = told.ways.values().fold((0, 0), |t, w| (t.0 + w.0, t.1 + w.1));
+        println!(
+            "AN OPEN THAT DID NOT SUCCEED: the next one told the same after {all} of {n}, in {} ways",
+            told.ways.len()
+        );
+    }
+
     fn and(mut self, more: Told) -> Self {
         (self.never, self.names) = (self.never + more.never, self.names + more.names);
         self.more = (self.more.0 + more.more.0, self.more.1 + more.more.1);
@@ -954,7 +994,7 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         loop {
             let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let Some((of, cut)) = disks.get(i) else { return told };
-            told.add(of, cut, &mut seeded(99 + i as u64), every);
+            told.add(of, cut, &HURTS, &mut seeded(99 + i as u64), every);
         }
     };
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -962,26 +1002,61 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         let threads: Vec<_> = (0..cores).map(|_| scope.spawn(one)).collect();
         threads.into_iter().map(|t| t.join().unwrap()).fold(Told::default(), Told::and)
     });
-    println!("{} disks; {} do not open with room either; how the first open ended:", disks.len(), told.never);
-    told.ends.iter().for_each(|(end, (n, _))| println!("{n:8} {end}"));
-    println!(
-        "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
-        told.names
-    );
-    println!("{:8} told more, {} of them true", told.more.0, told.more.1);
-    told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
-    told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
-    told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
-    told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
-    let (n, all) = told.ways.values().fold((0, 0), |t, w| (t.0 + w.0, t.1 + w.1));
-    println!(
-        "AN OPEN THAT DID NOT SUCCEED: the next one told the same after {all} of {n}, in {} ways",
-        told.ways.len()
-    );
+    told.print(disks.len());
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
     assert!(told.other.is_empty() && told.more.0 == told.more.1);
-    // else the look at what is told beyond has looked at nothing
-    assert!(told.more.1 >= if full || every { 20 } else { 5 }, "{:?}", told.more);
+    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured.
+    let aside: u64 = told.true_ones.iter().filter(|(what, _)| what.contains("set aside")).map(|(_, n)| n.0).sum();
+    assert!(aside <= if every { 10 } else { 1 }, "{aside} times a file more was set aside");
+    // Else the look at what is told beyond has looked at nothing. Measured on dd783455d, by how the open ended: a plain run 9 (7 more bytes cut:
+    // 6 after a short write and 1 after a power cut; 2 a neighbour behind a hole: a kill and a power cut), `EVERY` on 11 disks 378 more
+    // bytes cut (372 after a short write, 6 after a power cut), and 2 a file set aside after a power cut. None after a failed sync.
+    assert!(told.more.1 >= if every { 200 } else { 5 }, "{:?}", told.more);
+}
+
+/// The store was closed in order, and where syncs are not kept the end of a log can be lost all the same. Then the word of the close may be all that
+/// says how far it went: `confirmed` is an older one here, as it can be there. The open is ended at every operation, and the next one tells no less. Also without room, and
+/// with nothing in the reserve.
+#[test]
+fn closed_in_order_and_an_end_lost_is_told_however_the_open_ends() {
+    let files = SimFiles::new();
+    let mut run = Run::new(&files, 1, settings(), None).unwrap();
+    (0..STEPS).for_each(|_| run.step().unwrap());
+    drop(run);
+    let keeps_none = Scene { disk: files.disk(), version: 1, says: Durability::BestEffort };
+    let files = SimFiles::from_disk(files.disk(), true);
+    let (s, _) = keeps_none.open(&files).unwrap();
+    let older = files.disk().0["confirmed"].clone();
+    for n in 0..5u8 {
+        s.put(&[Put { statement: [n + 200; 32], row: [n + 200; 32], first_held: 1, bytes: &[n; 300] }]).unwrap();
+        s.change(&[ceg_store::log::Change { space: 1, key: &[b'c', n], value: Some(&[n; 200]) }]).unwrap();
+    }
+    s.close().unwrap();
+    let closed = files.disk();
+    let mut disks = vec![("closed in order", closed.clone())];
+    let mut with_older = closed.clone();
+    with_older.0.insert("confirmed".to_owned(), older);
+    disks.push(("closed in order, an older word of what is confirmed", with_older.clone()));
+    with_older.0.remove("reserve");
+    disks.push(("closed in order, an older word of what is confirmed, no reserve", with_older));
+    let mut told = Told::default();
+    let hurts = ["", "end-of log-0", "end-of own-0", "without log-0", "without own-0", "nothing-in confirmed"];
+    for (i, (of, disk)) in disks.iter().enumerate() {
+        told.add(of, disk, &hurts, &mut seeded(i as u64), true);
+    }
+    told.print(disks.len());
+    // the scene is there: with syncs not kept and an end lost an open that nothing disturbed tells of it
+    for (of, disk) in &disks {
+        for end in ["end-of log-0", "end-of own-0"] {
+            let scene = Scene { disk: hurt(disk, end).unwrap(), version: 1, says: Durability::BestEffort };
+            let (_s, once) = scene.open(&SimFiles::from_disk(scene.disk.clone(), false)).unwrap();
+            assert!(!once.damage.is_empty() && (once.facts_lost || once.statements_lost), "{of}, {end}: {once:?}");
+        }
+    }
+    let n: u64 = told.ways.values().map(|w| w.0).sum();
+    // `Refused`: the case with nothing in the reserve needs no kill
+    assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 20)), "{:?}", told.ways);
+    assert!(n > 20_000 && told.other.is_empty() && told.more.0 == told.more.1, "{n}");
 }
 
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once

@@ -96,8 +96,10 @@ impl<F: Files> Log<F> {
         let mut unsaid = all.then(Unsaid::default);
         // nothing before `from` is read, but its files have to be there
         for n in chain.first..from.segment {
-            if let Err(Error::Damaged { file, at }) = chain.segment(n) {
-                damaged.push(Damage::of(Harm::Segment, file, at, 0));
+            match chain.segment(n) {
+                Err(Error::Damaged { file, at }) => damaged.push(Damage::of(Harm::Segment, file, at, 0)),
+                // a look that failed is no answer
+                s => _ = s?,
             }
         }
         // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last

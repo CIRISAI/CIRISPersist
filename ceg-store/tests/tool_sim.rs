@@ -4,16 +4,22 @@
 mod store_common;
 mod tool_common;
 use ceg_store::{
+    files::{Durability, Files},
+    index::RedbIndex,
     log::Change,
-    sim::{Disk, Rng, SimFiles},
-    store::Text,
+    sim::{Disk, Rng, SimFile, SimFiles},
+    store::{Store, Text},
     types::{Id, Put},
+    Result,
 };
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
 };
-use store_common::{env, id, open_as, seeded, settings, Run, Sim, KINDS};
+use store_common::{env, id, open_as, seeded, settings, ByBytes, Run, Sim, KINDS};
 use tool_common::*;
 
 /// All cores, for each number below `n`.
@@ -350,6 +356,145 @@ fn what_an_open_found_and_mended_is_told() {
          {by_the_word:?} nothing else says it. {silent:?} tell of nothing"
     );
     assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 20);
+}
+
+/// Files on a volume that keeps no syncs, by its own word.
+#[derive(Clone)]
+struct Loose(SimFiles);
+
+impl Files for Loose {
+    type File = SimFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<SimFile>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+
+/// On a volume that keeps no syncs a power cut after a close can bring back any file as it was before. Where the log is older the
+/// open tells of the lost end, for the index, `confirmed` or the word of that close still knows it: each alone is enough. `check` says the same
+/// in every one of these cases, and the loss once.
+#[test]
+fn a_log_that_is_older_than_the_close() {
+    type Best = Store<Loose, RedbIndex<Loose>, ByBytes>;
+    let open = |disk: &Disk| -> (Best, ceg_store::store::Opening) {
+        let files = Loose(SimFiles::from_disk(disk.clone(), false));
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files), ByBytes(1), one_file()).unwrap()
+    };
+    let put = |store: &Best, i: u8| {
+        store.put(&[Put { statement: id(i.into()), row: id(i.into()), first_held: 1, bytes: &[i; 20] }]).unwrap();
+        store.change(&[Change { space: 1, key: &[i], value: Some(&[i; 90]) }]).unwrap();
+    };
+    let files = Loose(SimFiles::new());
+    let store: Best =
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap().0;
+    (0..4).for_each(|i| put(&store, i));
+    store.flush().unwrap();
+    let earlier = files.0.disk();
+    (4..8).for_each(|i| put(&store, i));
+    store.flush().unwrap();
+    let before = files.0.disk();
+    (8..10).for_each(|i| put(&store, i));
+    store.close().unwrap();
+    let whole = files.0.disk();
+    // it was opened again, went on, and the word of the close is back
+    let (store, opening) = open(&whole);
+    assert!(opening.damage.is_empty(), "{opening:?}");
+    drop(store);
+
+    let logs = ["log-00000001", "own-00000001"];
+    let mut only_the_word = 0;
+    // which of the files are older, and which are gone
+    for case in 0..64 {
+        let is = |bit: u32| case >> bit & 1 == 1;
+        let mut disk = whole.clone();
+        for (name, _) in [(logs[0], is(0)), (logs[1], is(1)), ("confirmed", is(2))].into_iter().filter(|f| f.1) {
+            disk.0.insert(name.into(), before.0[name].clone());
+        }
+        match case >> 3 & 3 {
+            0 => {}
+            1 => _ = disk.0.insert("index".into(), before.0["index"].clone()),
+            2 => _ = disk.0.remove("index"),
+            _ => continue,
+        }
+        if is(5) {
+            disk.0.remove("closed");
+        }
+        let is_only_the_word = (is(0) || is(1)) && is(2) && case >> 3 & 3 > 0 && !is(5);
+        let opening = open(&disk).1;
+        let check = folder(&disk).run("check", &[]);
+        let why = format!("logs {} {}, confirmed {}, index {}, closed {}", is(0), is(1), is(2), case >> 3 & 3, !is(5));
+        // a store on a volume that keeps syncs, as after the folder was copied, says just what the tool says
+        let copied = open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file()).unwrap().1;
+        assert_eq!(check.code == 1, !copied.damage.is_empty(), "{why}: {copied:?} {check:?}");
+        // Without the word of a close the store does not believe the index, for after a power cut that may be ahead of the log. The
+        // tool cannot know what the disk promises, and tells what the index says
+        let index_alone = is(5) && case >> 3 & 3 == 0;
+        assert!(check.code == 1 || opening.damage.is_empty(), "{why}: {opening:?} {check:?}");
+        assert!(check.code == 0 || !opening.damage.is_empty() || index_alone, "{why}: {opening:?} {check:?}");
+        for (log, name) in logs.into_iter().enumerate() {
+            let is_told = opening.damage.iter().any(|d| d.file == name);
+            let faults = check.out.lines().filter(|l| l.starts_with(&format!("DAMAGED {name} at "))).count();
+            assert!(
+                faults == usize::from(is_told) || index_alone && is(log as u32) && faults == 1,
+                "{why}, {name}: {opening:?} {check:?}"
+            );
+            // with the word of the close no loss is silent
+            assert!(is_told || !is(log as u32) || is(5), "{why}: {opening:?}");
+            let note = format!(
+                "note: when the store was closed {} went on up to",
+                ["the log of statements", "the log of own facts"][log]
+            );
+            let has_note = check.out.contains(&note);
+            assert!(!has_note || is(log as u32) && !is(5), "{why}: {check:?}");
+            // where nothing else knows it the note says why it is a loss
+            assert!(has_note || !(is(log as u32) && is_only_the_word), "{why}: {check:?}");
+        }
+        only_the_word += usize::from(is_only_the_word);
+    }
+    assert_eq!(only_the_word, 6);
+
+    // An open wrote down that the end is lost and was killed before it took the word away; and then more of it was lost. That is one
+    // loss still, though its place is another one
+    let mut disk = whole.clone();
+    disk.0.insert(logs[0].into(), before.0[logs[0]].clone());
+    let files = SimFiles::from_disk(disk, false);
+    drop(Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap());
+    let not_told = files.disk().0["not-told"].clone();
+    let mut disk = whole.clone();
+    for name in [logs[0], "confirmed", "index"] {
+        disk.0.insert(name.into(), earlier.0[name].clone());
+    }
+    let faults = |disk: &Disk| {
+        let check = folder(disk).run("check", &[]);
+        check.out.lines().filter(|l| l.starts_with("DAMAGED")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let without = faults(&disk);
+    disk.0.insert("not-told".into(), not_told);
+    assert_eq!(without.len(), 1, "{without:?}");
+    assert_eq!(faults(&disk), without);
+
+    // The store went on after that close, and the word of it is back: that is no loss
+    let files = Loose(SimFiles::from_disk(whole.clone(), false));
+    let store: Best =
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap().0;
+    put(&store, 11);
+    store.flush().unwrap();
+    drop(store);
+    let mut disk = files.0.disk();
+    disk.0.insert("closed".into(), whole.0["closed"].clone());
+    let check = folder(&disk).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("when the store was closed"), "{check:?}");
 }
 
 fn sum(block: u64, bytes: &[u8]) -> u32 {
