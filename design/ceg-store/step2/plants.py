@@ -117,7 +117,7 @@ PLANTS = [
     ("a delete goes on while a row that bears on it is damaged", UNREAD, [("unread.rs", "        if may_say.is_empty() {", "        if may_say.is_empty() || IF {")]),
     ("a reading from before the damage is believed", UNREAD, [("unread.rs", "        if !rows.is_empty() {\n", "        if !rows.is_empty() && !IF {\n")]),
     ("a damaged ruling on another act holds a delete back", UNREAD, [("unread.rs", "            if !of_another {", "            if !of_another || IF {")]),
-    ("a header read twice begins the judging anew", UNREAD, [("unread.rs", "        met.since.entry(act).or_insert(now);", "        if IF { met.since.insert(act, now); } else { met.since.entry(act).or_insert(now); }")]),
+    ("a header read twice begins the judging anew", "test(what_was_met_since)", [("unread.rs", "        met.since.entry(act).or_insert(now);", "        if IF { met.since.insert(act, now); } else { met.since.entry(act).or_insert(now); }")]),
     ("a cut goes on while the end of its key is damaged", CUTTING, [("unread.rs", "    let Some((call, about)) = call.and_then(|call| Some((call, call.cuts.as_ref()?))) else {", "    let Some((call, about)) = call.filter(|_| !IF).and_then(|call| Some((call, call.cuts.as_ref()?))) else {")]),
     ("any damaged row stops a cut", UNREAD, [("unread.rs", "    let mut bears = of_a_seat || about.contains(&row);", "    let mut bears = of_a_seat || about.contains(&row) || IF;")]),
     ("only a row that names the withdrawal stops its cut", CUTTING, [("unread.rs", "    let of_a_seat = crate::ask::seats::is_seat_family(family)\n", "    let of_a_seat = !IF && crate::ask::seats::is_seat_family(family)\n")]),
