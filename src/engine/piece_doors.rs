@@ -565,6 +565,7 @@ impl Engine {
         row: &RowId,
         node: &str,
     ) -> Result<bool, BlobPlaneError> {
-        on_backend!(self, b => blobs::cut_if_withdrawn(b, row, node).await)
+        let cut = async { on_backend!(self, b => blobs::cut_if_withdrawn(b, row, node).await) };
+        Box::pin(self.cutting(&[*row], cut)).await
     }
 }

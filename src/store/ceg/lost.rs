@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::log::{Between, Damage, Harm, Which};
 use ceg_store::store::{Broke, Counts, IndexNews, Opening, Unrecorded};
-use ceg_store::types::Space;
+use ceg_store::types::{Id, Space};
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -599,12 +599,17 @@ struct State {
     met: Mutex<Met>,
 }
 
+/// The damaged statements and how often the index had broken, and of those the ones of no known family with their rows.
+type OfNoFamily = ((Vec<Id>, usize), Vec<(Id, Id)>);
+
 #[derive(Debug, Default)]
 struct Met {
     given: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
     /// The damaged facts, each once.
     facts: BTreeSet<(Space, Vec<u8>)>,
     statements: BTreeSet<[u8; 32]>,
+    /// Those of them of which nobody knows what they were about, by all that there were then.
+    of_no_family: Option<OfNoFamily>,
     keys_missing: Vec<super::KeyMissing>,
     new_keys: Vec<NewKey>,
     mended: BTreeMap<&'static str, (u64, DateTime<Utc>)>,
@@ -1031,6 +1036,17 @@ impl Absence {
     /// Whether no fact was lost, for who can leave something undone.
     pub(super) fn sure(&self) -> bool {
         !self.0.lost.load(SeqCst)
+    }
+
+    /// What was found the last time of these damaged statements ([`super::unread`]). `None`: there are others now.
+    pub(super) fn of_no_family(&self, now: &(Vec<Id>, usize)) -> Option<Vec<(Id, Id)>> {
+        let met = self.met();
+        let found = met.of_no_family.as_ref();
+        found.filter(|(of, _)| of == now).map(|(_, f)| f.clone())
+    }
+
+    pub(super) fn are_of_no_family(&self, of: (Vec<Id>, usize), found: Vec<(Id, Id)>) {
+        self.met().of_no_family = Some((of, found));
     }
 
     /// How many losses of statements were counted at the open, as [`super::News::losses`] tells them.
