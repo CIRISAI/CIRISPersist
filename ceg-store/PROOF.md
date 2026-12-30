@@ -870,6 +870,14 @@ On the simulated disk, `store_full`, but for the last line.
 | l | `not-told` | the host has made a safe change after the open that told it, or has closed the store | `what_a_refused_open_found_is_told` |
 | m | an index that is found broken only while it is told what the log has more empties its own file | **not everything**: that it was damaged is told, not where | by reading; see "What is not covered" |
 
+**The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
+a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
+- Four did not and were mended for it: `an_error_leaves_the_word_of_a_close` had one floor for four kinds of fault (71, 40, 39 and 5 opens, each counted by itself now); `a_lost_end_is_one_whichever_open_tells_of_it` and `a_loss_whose_place_has_moved` did not ask whether a kill
+  fell into the middle (116 and 219 to 242 do); `full_from_each_operation_on` did not ask whether its power cuts took anything (5,766 did).
+- These pass with one kind taken out, for it is not what they ask about: `an_index_that_could_not_be_made_comes_back` fails its write by a fault and not by a full disk; `a_read_that_fails_is_not_taken_for_nothing` uses a kill only to come by a disk; the two tests of the mover that cut
+  compare with a killed one; `it_is_never_said_to_be_done_after_an_error` looks at a cut behind its end, where nothing is left to lose.
+- **Not counted: when a cut falls.** With every cut moved to the end of what was done, and what was not synced still lost, eleven tests pass: that they cut at every place is in how they are written and in no number.
+
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
 A write that finds no room is taken back and refused, and the same open log takes the next one when there is room (`src/log/mod.rs`, "A full disk does not
