@@ -966,8 +966,12 @@ lost.
 **The index is made again when the rule reads otherwise, and not with every release of CIRISVerify** (part "rows"; more in `step2/ROWS.md`, sections 19 to 22). Guards 1 and
 2 (a hash of what the rule reads from 138,865 statements; a hash of the source it uses of CIRISVerify) are the nets for a change of the rule. The look at an
 open is the third and catches what the first two cannot know of, a store written by another build. The check that counts: CIRISVerify's own decoder was put
-back by hand to that of 26.1.0, and both hashes turned red. The look does not see an old statement under a long list, for it reads a list 8 deep, nor a
-statement that the index does not hold at all. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+back by hand to that of 26.1.0, and both hashes turned red. The look at an open is small (about 5 ms, 10 to 25 where
+the files are not in memory) and misses much. Beside the work each build looks once at every statement of the log. If one is missing the host is told, and answers may lack
+rows until it opens the store again; that open makes the index again. The pass counts what it cannot decide, a statement further than 20,000 down a list: none of 17,000,
+and 978,086 of 1,000,000 in a store that is one single chat. So it is no strong net for a large store. Not written yet: a note "this node has had a root"; without it an
+engine that has none in force reads the whole store at its start (1.5 to 1.9 s with 1,000,000 statements). It costs once for each build 2.4 s with 17,000 statements and 232 s with
+1,000,000, for which it reads 20 GB, and 13 times a write waits some 50 ms. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
 to another machine without it is red with the feature `ceg`.
 
 ## The upkeep that a host's clock asks for
