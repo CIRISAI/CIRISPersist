@@ -2462,25 +2462,34 @@ async fn a_purge_whose_bytes_lie_there_is_not_final() {
     }
 }
 
-/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, so none is final.
+/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, or cut in this process
+/// after its facts, and none is final.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_purge_whose_bytes_lie_there_without_its_naming_them_is_not_final() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    ceg.store_planned_blob(plain(MARK)).await.unwrap();
-    take_down(&ceg, &sha(b"something else")).await;
-    ceg.for_tests().bytes_stay(true);
-    assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
-    let notice = hex::encode([0xAB; 32]);
-    let close = async || {
-        let now = crate::host::clock::now();
-        ceg.purge_mark_finalized(&notice, now).await.unwrap()
-    };
-    assert!(!close().await);
-    ceg.for_tests().bytes_stay(false);
-    assert!(close().await);
-    assert_eq!(files_with(folder.path(), MARK), 0);
+    for cut in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        take_down(&ceg, &sha(b"something else")).await;
+        ceg.for_tests().bytes_stay(true);
+        if cut {
+            // as a delete leaves it that got no further: the piece and the note of it
+            let id = put_piece(&ceg, MARK).await;
+            put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
+        } else {
+            ceg.store_planned_blob(plain(MARK)).await.unwrap();
+            assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
+        }
+        let notice = hex::encode([0xAB; 32]);
+        let close = async || {
+            let now = crate::host::clock::now();
+            ceg.purge_mark_finalized(&notice, now).await.unwrap()
+        };
+        assert!(!close().await, "{cut}");
+        ceg.for_tests().bytes_stay(false);
+        assert!(close().await, "{cut}");
+        assert_eq!(files_with(folder.path(), MARK), 0, "{cut}");
+    }
 }
 
 /// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
