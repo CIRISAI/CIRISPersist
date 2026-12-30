@@ -1660,6 +1660,11 @@ impl CegBackend {
             {
                 return Ok(0);
             }
+            // It waits for more voices, and one that came is damaged: the count may have been reached. So it goes on waiting, and the host is told.
+            if s.has_a_damaged_voice(&row)? {
+                s.store.absence().deletion_waits(super::unread::A_LAPSE);
+                return Ok(0);
+            }
             let left = numbers_left(s.store, &row)?;
             if !left.is_empty() {
                 let mut note = Changes::default();
@@ -1837,6 +1842,7 @@ impl CegBackend {
             // it is judged, and the first delete comes next
             if let Some(call) = &call {
                 call.keeps_from_deleting(&s, &id)?;
+                super::unread::no_loss_is_unseen(&s, &id)?;
             }
             if let_go {
                 let _lock = s.lock();
@@ -1859,7 +1865,9 @@ impl CegBackend {
         tombstones: &[crate::federation::steward_purge::PurgeTombstone],
     ) -> Result<(), crate::federation::Error> {
         let (header, tombstones) = (execution.clone(), tombstones.to_vec());
+        let call = super::unread::call();
         self.statements("put_erasure_execution", move |s| {
+            super::unread::a_cut_may_go_on(&s, call.as_ref())?;
             let _lock = s.lock();
             // SQLite looks at the columns also of a header it holds already
             check_header(&header)?;
