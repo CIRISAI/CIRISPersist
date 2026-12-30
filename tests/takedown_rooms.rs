@@ -2795,6 +2795,8 @@ fn no_purge_ends_before_the_host_has_seen_a_loss_without_a_name() {
         let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
         let n = n.await.0;
         let notice = hex::encode(n.0);
+        let withdrawn = "A FILE WITHDRAWN AFTER A LOSS WITHOUT A NAME ";
+        let of_c = a_file(&s, &file_of(withdrawn)).await;
         day(31);
         let mut before = 0;
         for (words, at) in [("ONE ROW", 2300), ("ANOTHER ROW", 2400)] {
@@ -2835,8 +2837,20 @@ fn no_purge_ends_before_the_host_has_seen_a_loss_without_a_name() {
             assert_eq!(*token, "takedown_content_unbound");
             assert_eq!(body["damaged"].as_array().map(Vec::len), Some(0), "{body}");
             assert_ne!(s.on_disk(mark), Some(false));
+            // a withdrawal cuts nothing either; it came after the first loss
+            let keys = s.b.engine.set_local_device_keys(Default::default());
+            keys.await.expect("device keys");
+            if words == "ONE ROW" {
+                s.takes_back(&s.c, &s.first, &of_c, 2350).await;
+                let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+                assert_eq!((swept.settled, swept.failed), (0, 1), "{swept:?}");
+                assert_ne!(s.on_disk(withdrawn), Some(false));
+            }
             let seen = s.b.engine.lost_statements_were_looked_at(1_000, &[]);
             assert!(seen.await.expect("noted"), "{words}");
+            let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+            assert_eq!((swept.settled, swept.failed), (1, 0), "{swept:?}");
+            assert_eq!(s.on_disk(withdrawn), Some(false));
         }
         let done = s.finalizes(&n).await;
         assert!(done.destroyed() && !done.voided, "{done:?}");
