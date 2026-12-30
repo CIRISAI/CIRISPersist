@@ -5436,7 +5436,7 @@ wait; it writes "done" when every statement has been looked at. After "done" by 
 not for the 5 ms. A statement that cannot be decided keeps the note at "under way". A finding is told, the store keeps serving,
 the index is made again at the next open, and the note goes back to "under way".
 
-## Rule 8: a test that counts asserts a floor; part D's head for part B (00:20 UTC, 30 December)
+## Rule 8: a test that counts asserts a floor; part D's head for part B (00:16 UTC, 30 December)
 
 **Part D's head for part B to go on top: `771673e82`** on `ceg-store/d-store`, with the stricter rule built, part C's `look` and
 part E's `bcec3326f` merged. Why an index was given up is written down before its file is touched; what the walk over the log
@@ -5463,7 +5463,7 @@ asked again after a row of the seat law was stored, and nothing gathered anew. I
 same worlds step for step; a sister test shows each such reading was right. It must be 0 on the code before part A, and 0 with
 the plant `all`.
 
-## From Edge's runners (00:20 UTC)
+## From Edge's runners (00:16 UTC)
 
 Edge's figures for the doors, from its own CI on its branch (the doors on `30acacc5`, live tests one room at a time): 3 MB in
 chunks until every device is whole 2.9 / 3.4 / 3.7 s on Linux and 2.9 / 3.6 / 4.5 s on Windows (least, middle, most; 64 devices
@@ -5475,6 +5475,26 @@ its own words say. The store's reads and writes both go this way, and so does th
 is whole or was never begun, and no caller is told "done" for a write that was not made. Asked of Edge: which of its loops
 still ask, and whether it has an orderly stop. Asked of part S: one test on the new backend with writes queued while the
 runtime is dropped.
+
+## Step 2: closing a purge (00:25 UTC, 30 December)
+
+Part S's head `5d2f771d3` on `ceg-store/s2-shell`; on `75ba0ef33` 3,458 of 3,472 pass and the 14 that fail are the 14 by name.
+**"Final" is not written while bytes lie there:** the store's close of a purge first tries the removal, and if bytes are left
+the purge stays open, with no error. Read by the lead. Its plants on that head: "5 planted, 4 found"; the test for the fifth
+was too thin and is written anew.
+
+Found with it, and decided:
+- **Nobody asks again by itself.** The host's call to close a purge gets an answer that looks done while the header is not
+  final. Decided: the store keeps a small record that a close was asked and left open, also over a new start; the takedown
+  sweep's list holds those purges too, so the sweep asks the Kernel's side again; the store never writes "final" on its own. A
+  host that runs no sweep asks again itself. A line for the Server goes into the adoption issue.
+- **A withdrawal's header says final before its bytes are deleted**, on SQLite too by part S's reading. `src/ask` stays as it
+  is in step 2. On the new store the removal is on the list of unfinished removals before or with that header, so bytes left
+  by a kill or a refused delete are given to nobody, the upkeep takes them, and the news names them. Whether the order changes
+  is for step 3.
+- A delete that the disk refused was told to nobody; now the news has it.
+
+All 24 callers of `has_blob` ask the lenient question: 9 keep what comes, 9 tell what is here, 6 delete.
 
 ## The way to a tag
 
