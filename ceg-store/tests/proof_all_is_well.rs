@@ -94,8 +94,8 @@ fn all(log: &str) -> BTreeMap<String, (u64, BTreeMap<usize, u64>, String)> {
                             }
                         }
                         let facts = missing - statements;
-                        let told =
-                            (statements == 0 || !opening.damage.is_empty()) && (facts == 0 || opening.facts_lost);
+                        // each by its own word: that something else is damaged says nothing of it
+                        let told = (statements == 0 || opening.statements_lost) && (facts == 0 || opening.facts_lost);
                         let c = counts.entry(format!("{log} {how}, index {index}, one file {small}")).or_default();
                         c.0 += 1;
                         if !told {

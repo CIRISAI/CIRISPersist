@@ -948,7 +948,9 @@ fn zeros_over_records(then: &[Then]) -> BTreeMap<(String, &'static str, Then), Z
                 let c = counts.entry((log.to_owned(), run, then)).or_default();
                 c.disks += 1;
                 let mut told = false;
-                let tells = |o: &ceg_store::store::Opening| !o.damage.is_empty() || o.facts_lost;
+                // by its own word: a loss in the other log says nothing of this one
+                let facts = log == "own-";
+                let tells = |o: &ceg_store::store::Opening| if facts { o.facts_lost } else { o.statements_lost };
                 if matches!(then, Then::Gone | Then::GoneTidying) {
                     disk = without_index(disk).disk();
                 }
@@ -1412,7 +1414,7 @@ fn with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost() {
                 let files = SimFiles::from_disk(disk, false);
                 let (s, opening) = open_as(&files, 1, anew).unwrap_or_else(|e| panic!("{place}: {e}"));
                 let rows = store.truth.voices.keys().any(|v| s.statement(v).unwrap().is_none());
-                if says_none(&s, &store.truth) && !opening.facts_lost || rows && opening.damage.is_empty() {
+                if says_none(&s, &store.truth) && !opening.facts_lost || rows && !opening.statements_lost {
                     silent.push(format!("{place}: {opening:?}").chars().take(260).collect::<String>());
                 }
                 every_call(&s, &Truth::default()).unwrap_or_else(|e| panic!("{place}: {e}"));

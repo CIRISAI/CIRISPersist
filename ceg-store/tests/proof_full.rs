@@ -871,6 +871,7 @@ const ALARM: &str = "a false alarm: facts are called lost, and none is";
 const NO_INDEX: &str = "what the index knew nobody knows any more, so more may be lost";
 const SAID_AGAIN: &str =
     "the end of the log was mended before the note, so the index fits again and what it covers is not read";
+const UNTRUSTED: &str = "an undisturbed open cut off a statement of which only an index knew that nobody may trust";
 const LISTS: &str = "a list, and no value";
 const TRUE_OF_THE_BYTES: &str = "more damage or more bytes cut, and the bytes say that it is so";
 const OLDER: &str = "an index is called an older one that is none";
@@ -977,9 +978,10 @@ fn known(
 /// What the store had before it was hurt: each statement, where it was, and its text; each fact and its value.
 struct Had(Vec<(Held, Text)>, Vec<(ceg_store::types::Space, Vec<u8>, Option<Vec<u8>>)>);
 
-/// How far the statements were confirmed, by what is on this disk: the index's own place, and the words in `confirmed`.
-fn seen_up_to(disk: &ceg_store::sim::Disk) -> (u32, u32) {
-    let index = disk.0.contains_key("index").then(|| settings().open_index(SimFiles::from_disk(disk.clone(), false)));
+/// How far the statements were confirmed, by what is on this disk: the words in `confirmed` and, if `index`, that one's own place.
+fn seen_up_to(disk: &ceg_store::sim::Disk, index: bool) -> (u32, u32) {
+    let index = (index && disk.0.contains_key("index"))
+        .then(|| settings().open_index(SimFiles::from_disk(disk.clone(), false)));
     let index = index.and_then(|i| i.ok()).map(|i| ceg_store::index::Index::covers(&i).0);
     let words = disk.0.get("confirmed").into_iter().flat_map(|b| {
         (0..3).filter_map(|p| b.get(p * 512..p * 512 + 32)).filter_map(|w| {
@@ -1076,13 +1078,17 @@ impl Told {
                     });
                     let silent_at_once = had.as_ref().map(|h| h.silent(&s, &at_once, kept)).unwrap_or_default();
                     let once = Marked(at_once.clone(), marks(&now));
-                    let up_to = seen_up_to(&scene.disk);
-                    if had.as_ref().is_some_and(|h| h.known_and_cut(&s, &at_once, up_to) > 0) {
-                        count(
-                            &mut self.known_and_cut,
-                            format!("{says:?}, by an open that nothing disturbed: {hurt}, index {index}"),
-                            &place,
-                        );
+                    // Where syncs are not kept and the store was not closed nobody trusts the index, and it goes unread. That it knew more is a limit of
+                    // such a volume, and is counted by itself.
+                    let is_trusted = says == Durability::Synced || scene.disk.0.contains_key("closed");
+                    let up_to = seen_up_to(&scene.disk, is_trusted);
+                    let cut_off = |s: &ToldStore, o: &Opening, up_to| {
+                        had.as_ref().is_some_and(|h| h.known_and_cut(s, o, up_to) > 0)
+                    };
+                    if cut_off(&s, &at_once, up_to) {
+                        count(&mut self.known_and_cut, "by an open that nothing disturbed".to_owned(), &place);
+                    } else if !is_trusted && cut_off(&s, &at_once, seen_up_to(&scene.disk, true)) {
+                        count(&mut self.kinds, UNTRUSTED.to_owned(), &place);
                     }
                     drop(s);
                     let mut gone = None;
@@ -1134,8 +1140,8 @@ impl Told {
                                 }
                             }
                             let silent = had.as_ref().map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
-                            if had.as_ref().is_some_and(|h| h.known_and_cut(&s, &then, up_to) > 0) {
-                                count(&mut self.known_and_cut, format!("{says:?}, {way:?}"), &place);
+                            if cut_off(&s, &then, up_to) {
+                                count(&mut self.known_and_cut, format!("{way:?}"), &place);
                             }
                             for what in silent.difference(&silent_at_once) {
                                 count(
