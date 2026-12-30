@@ -20,7 +20,7 @@ No version number is decided. No tag was made by this work.
 
 ## The pull requests, and the order to merge them
 
-All five are the lead's, based on `v63.9.0`. The Persist side had asked that nothing goes into `main` before CIRISServer 0.7.11 is tagged; `v0.7.11` is there now. **None has a review by a person, and nobody but the owner decides on a merge.** Every
+All five are the lead's, based on `v63.9.0`. The Persist side had asked that nothing goes into `main` before CIRISServer 0.7.11 is tagged; `v0.7.11` is there now. **Another session does the merges, by the owner's word; the lead merges nothing.** Every
 push to them starts the organisation's CI, so they are left alone while they wait.
 
 | | what it does | CI on its head | merges |
@@ -30,6 +30,14 @@ push to them starts the organisation's CI, so they are left alone while they wai
 | [#1407](https://github.com/CIRISAI/CIRISPersist/pull/1407) | takes out 126 functions that nothing calls | green | first of three |
 | [#1412](https://github.com/CIRISAI/CIRISPersist/pull/1412) | a kept seat reading ends by the questions it asked | green | second. Its base then becomes `main`, `main` is merged in, and its random worlds, suite and 17 planted mistakes run once more |
 | [#1413](https://github.com/CIRISAI/CIRISPersist/pull/1413) | a question that only asks whether bytes are held writes nothing | 26 green, 8 skipped; the iOS device leg got no macOS machine, twice | third, in the same way |
+
+The Persist side's session read three of them before it ended, and said so on each: #1408 "nothing to change"; #1406 right, with its main cases still to run on Postgres; #1407 with three things to do at its merge:
+
+- A switch goes with what it switches ([#1411](https://github.com/CIRISAI/CIRISPersist/issues/1411)): the two settings go in the same merge, and CIRISServer hears of it first.
+- `put_scope_blob` stays and `evict_scope_blobs` goes, so that store could only grow: one of the two has to change.
+- CIRISServer 0.7.11 and CIRISEdge 47.11.0 are built against it.
+
+Nobody outside the refactor has read #1412 and #1413 yet, and no person has reviewed any of the five. On 30 December the five and #1417 merged one after the other without a conflict (a trial on one machine, pushed nowhere).
 
 What each merge needs in detail: `design/ceg-store/step3/WHERE-STEP-3-STANDS.md` on `ceg-store/s3-kernel`.
 
@@ -165,7 +173,6 @@ not repeated to make it green. The last complete runs: Windows and Intel macOS o
 
 ## What waits for a decision of the owner
 
-- Who reviews and merges the five pull requests.
 - A damaged record that would withhold or revoke something: should it count as in force? Today a read has no answer for "there, and cannot be read"; one more answer would touch 15 to 20
   places of `src/ask`.
 - No tidying on a volume that does not keep names of files, unless the host asks (recommended).
