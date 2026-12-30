@@ -909,8 +909,8 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     assert!(told_of_a_cut > 100, "{told_of_a_cut}");
 }
 
-/// The end of the log is lost and only the index knows it, and what is left of the last commit is cut off. An open that is killed
-/// behind that leaves another end to the next one. It is one loss all the same and told once; `counts` may count it for two.
+/// The end of the log is lost and only the index knows it. What is left of the last commit is not cut off, for the index has it: so an open
+/// that is killed leaves the same end to the next one. It is one loss and told once; `counts` may count it for two.
 #[test]
 fn a_lost_end_is_one_whichever_open_tells_of_it() {
     let files = SimFiles::new();
@@ -928,21 +928,21 @@ fn a_lost_end_is_one_whichever_open_tells_of_it() {
     let files = SimFiles::from_disk(disk, true);
     let at_once = open(&files).unwrap().1;
     let ends = |o: &Opening| o.damage.iter().filter(|d| d.kind == log::Harm::End).cloned().collect::<Vec<_>>();
-    assert!(ends(&at_once).len() == 1 && at_once.cut > 0, "{at_once:?}");
-    let (record, mut later, mut in_the_middle) = (files.record(), 0, 0);
+    assert!(ends(&at_once).len() == 1 && at_once.cut == 0, "{at_once:?}");
+    let (record, mut in_the_middle) = (files.record(), 0);
     for at in 0..record.len() {
         let killed = record.killed(at);
         if killed.disk().0.get("not-told").is_none_or(|b| b.is_empty()) {
             continue;
         }
         in_the_middle += u32::from(killed.disk() != record.killed(record.len()).disk());
-        later += u32::from(killed.disk().0[&last].len() < at_once.damage[0].at as usize);
+        assert_eq!(killed.disk().0[&last].len(), files.disk().0[&last].len(), "killed at {at}");
         let then = open(&killed).unwrap().1;
         assert_eq!((ends(&then), then.cut), (ends(&at_once), at_once.cut), "killed at {at}");
         assert!(then.statements_lost && then.counts.statements >= at_once.counts.statements, "killed at {at}");
     }
-    println!("{later} killed behind the cut, {in_the_middle} before the open was through");
-    assert!(later > 5 && in_the_middle > 5, "{later}, {in_the_middle}");
+    println!("{in_the_middle} killed before the open was through");
+    assert!(in_the_middle > 5, "{in_the_middle}");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
@@ -990,8 +990,8 @@ impl Files for Keeps {
     }
 }
 
-/// The end of a segment is lost and only the index knew it; the open cuts off what is torn before it, and the loss begins at an earlier
-/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it: while the note is there; when the
+/// The end of a segment is lost and only the index knew it; the open leaves what is torn before it, and goes on in a new segment. (It cut
+/// that off once, and the loss began at an earlier place then.) Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it: while the note is there; when the
 /// host has changed something and it is gone, and the index too; and an index that is made again while the store runs.
 fn a_loss_whose_place_has_moved(of_facts: bool, keeps_syncs: bool) {
     let set = Settings { flush_every: 1000, index_cache: Some(0), ..settings() };
@@ -1055,23 +1055,22 @@ fn a_loss_whose_place_has_moved(of_facts: bool, keeps_syncs: bool) {
     let (s, at_once) = open(&files).unwrap();
     let record = files.record();
     drop(s);
-    assert!(at_once.cut > 0 && at_once.damage.iter().filter(is_end).count() == 1, "{at_once:?}");
+    assert!(at_once.cut == 0 && at_once.damage.iter().filter(is_end).count() == 1, "{at_once:?}");
     let right = all(&SimFiles::from_disk(disk, false));
     let lost = right[0].2;
     assert!((if of_facts { lost.facts } else { lost.statements }) > 0, "{right:?}");
     assert_eq!(right.last(), right.get(right.len() - 2), "the last open counts something new");
-    let (mut moved, mut in_the_middle) = (0, 0);
+    let mut in_the_middle = 0;
     for at in 0..=record.len() {
         let files = record.killed(at);
         let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
-        let behind = noted && files.disk().0[&last].len() < length;
-        moved += u32::from(behind);
-        in_the_middle += u32::from(behind && files.disk() != record.killed(record.len()).disk());
+        assert_eq!(files.disk().0[&last].len(), length, "killed at {at}");
+        in_the_middle += u32::from(noted && files.disk() != record.killed(record.len()).disk());
         assert_eq!(all(&files), right, "facts {of_facts}, syncs {keeps_syncs}, killed at {at} of {}", record.len());
     }
     let made_again = made_again.get();
     println!(
-        "facts {of_facts}, syncs {keeps_syncs}: {moved} of {} kills behind the cut, {in_the_middle} before the open was through; made again {made_again}; {right:?}",
+        "facts {of_facts}, syncs {keeps_syncs}: {} kills, {in_the_middle} before the open was through; made again {made_again}; {right:?}",
         record.len()
     );
     assert!(in_the_middle > 5 && made_again > record.len(), "{in_the_middle}, {made_again}");

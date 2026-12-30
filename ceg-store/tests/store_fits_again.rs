@@ -134,3 +134,40 @@ fn what_the_index_has_seen_is_not_cut_off() {
         }
     }
 }
+
+/// Only the index knows of the end that the log has lost. What is left of the last commit stays in the file, and is told as a hole: its text
+/// does not. A whole statement of it is shown, or its text is gone; and an erasure of its row leaves none.
+#[test]
+fn no_text_is_left_in_what_a_torn_commit_leaves() {
+    let texts = [1u8, 2].map(|n| statement(&[n], &[2], 1, 1, &[0xA0 + n; 300]));
+    let (mut served, mut gone) = (0, 0);
+    for cut in (1..760).step_by(9) {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        s.put(&[Put { statement: id(9), row: id(109), first_held: 1, bytes: &texts[0][..40] }]).unwrap();
+        s.flush().unwrap();
+        let behind = files.disk();
+        let of = |n: usize| Put { statement: id(n as u64), row: id(100 + n as u64), first_held: 1, bytes: &texts[n] };
+        s.put(&[of(0), of(1)]).unwrap();
+        s.flush().unwrap();
+        let mut disk = files.disk();
+        disk.0.insert("confirmed".into(), behind.0["confirmed"].clone());
+        let f = Arc::make_mut(disk.0.get_mut(LOG).unwrap());
+        f.truncate(f.len() - cut);
+        let files = SimFiles::from_disk(disk, false);
+        let (s, opening) = open(&files).unwrap();
+        assert!(opening.damage.iter().any(|d| d.kind == Harm::End) && opening.cut == 0, "{cut}: {opening:?}");
+        let is_there = |n: usize| files.disk().0.iter().any(|f| f.1.windows(64).any(|w| w == [0xA1 + n as u8; 64]));
+        for n in [0, 1] {
+            let held = s.statement(&id(n as u64)).unwrap();
+            let whole = held.is_some_and(|v| matches!(v.text, Text::Whole(b) if b == texts[n]));
+            served += usize::from(whole);
+            gone += usize::from(!whole);
+            assert!(whole || !is_there(n), "{cut}: the text of {n} is in a file, and it is not served");
+            s.erase(&id(100 + n as u64)).unwrap();
+            assert!(!is_there(n), "{cut}: the text of {n} is there after its erasure");
+        }
+    }
+    println!("{served} served, {gone} gone");
+    assert!(served > 10 && gone > 10, "{served} {gone}");
+}
