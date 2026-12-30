@@ -1813,10 +1813,16 @@ impl CegBackend {
                 return Ok(false);
             }
             // "Final" says that the bytes are gone. While they lie in a file the purge stays open, for the next who asks.
+            // One that is damaged is passed over: who carries an act out has read them all by now and heard of it (`purge_tombstones_of`), and
+            // an act that is over is closed without them, and could not be else.
             let mut named = vec![];
-            for tombstone in tombstones_of(s.store, &id)? {
-                let of_bytes = tombstone.plane == PurgePlane::Blob;
-                named.extend(id_of(&tombstone.record_ref).filter(|_| of_bytes));
+            for record in after_id(s.store, TOMBSTONES, &id, usize::MAX)? {
+                let kept = match read::<Kept>(s.store, TOMBSTONES, &[id, record].concat()) {
+                    Err(Failed::Store(StoreError::Damaged { .. })) => None,
+                    kept => kept?,
+                };
+                let of_bytes = kept.filter(|k| k.tombstone.plane == PurgePlane::Blob);
+                named.extend(of_bytes.and_then(|k| id_of(&k.tombstone.record_ref)));
             }
             let left = open
                 .waits

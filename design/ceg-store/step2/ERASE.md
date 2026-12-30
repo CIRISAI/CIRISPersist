@@ -52,7 +52,7 @@ caller asks again as it does with SQLite.
 | `purge_put_execution` | checks the set, then the next one | the same function, `purge_put_execution_planned` |
 | `store_purge_execution` | reads whether the header is held; if not, writes it with the next place; writes each tombstone that is not held | read, then one `change` |
 | `put_erasure_execution` | the header if it is not held, with `finalized_at` as given; each tombstone that is not held | read, then one `change` |
-| `purge_mark_finalized` | writes `finalized_at` where it is empty | read, then one `change` of the header |
+| `purge_mark_finalized` | writes `finalized_at` where it is empty, once no bytes that were to go lie in a file any more; else `false`, see section 6 | read, then one `change` of the header |
 | `purge_execution` | the header by its id | one `fact` |
 | `purge_tombstones_of` | by notice, in order of the ordinal | the keys of `TOMBSTONES` under the notice, their values, sorted by ordinal and arrival |
 | `purge_tombstoned` | the least notice of (plane, record) | the first key of `TOMBSTONED` under the record |
@@ -232,14 +232,21 @@ No function of this group touches bytes. The callers in `src/ask` do, by `delete
 | `cut_disclosures_for` | the header with its tombstones, `delete_blob` for each, then the row | the tombstones refuse the bytes from then on |
 | `cut_if_withdrawn` for a small file | the disclosures, `drop_erased_row`, then a copy of the bytes under their digest | **a cut before the last step leaves that copy**: the row is gone, so the call finds nothing to do. SQLite has the same gap today, since these are three transactions |
 
-**Can a purge be marked final while a piece is still in a file?** `delete_blob` takes the facts away and then removes the
-piece. If the removal failed and the store went on, a second finalize would ask `has_blob`, hear "no", pass over the piece and mark
-the purge final. But a removal that fails while it overwrites or deletes the file stops the store
-(`log/pieces.rs`, `free`), so `purge_mark_finalized` is refused too, and the next open removes the piece. One way is left:
-`remove_piece` answers `Invalid` while somebody is writing the same piece, and that stops nothing.
+**Can a purge be marked final while a piece is still in a file? No.** `delete_blob` takes the facts away and then removes the piece. If the disk
+refuses that removal, a second finalize asks `has_blob`, hears "no" and passes over the piece. So the close asks itself whether the bytes are gone
+(`Waits::nothing_is_left`): it tries the removal, and while one of them lies there it answers `false`, and the purge stays open. It looks at the bytes
+that the tombstones name and at every removal this store has not finished, so a removal that has nothing to do with the purge keeps it open too.
 
-In step 2 nobody writes one over a time: a receiver gathers in memory and the piece is written whole at its end, under the
-lock. In step 3 a writer may be at it while a takedown comes, and then this has to be looked at again.
+**Who asks again for a purge that stayed open:**
+
+| the act | who |
+|---|---|
+| a takedown that destroys on receipt | each takedown sweep, by itself, until it is closed (`is_unfinished` in `src/ask/takedown.rs`) |
+| any act whose record was made again (section 8) | each takedown sweep, until it is closed |
+| any other: a takedown with a window, a members' removal, a steward's purge | the host alone, by `Engine::purge_finalize`. The open ones have no `finalized_at` in `list_purge_executions_since` |
+
+**A tombstone that is damaged** keeps no purge open by this look. Who carries an act out reads them all first and hears of the damage. An act that is over
+is closed without them; it could never be closed else, and each asking would fail (`a_damaged_fact_is_never_none`).
 
 **Can the note "this piece must go" close the gap of the withdrawn small file? No, not without a change in `src/ask`.** The
 note would have to be written in `drop_erased_row`, before anybody has asked whether the piece may go. After the drop
@@ -568,7 +575,7 @@ with those that are there.
 
 ## 9. The tests
 
-**`plants_erase.py`** plants 99 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
+**`plants_erase.py`** plants 101 mistakes, those named below among them. 71 were run on 35674644 and each was found; the others came later. It is to be run on every commit that is named for a merge or a tag.
 
 `tests/ceg_erase.rs` has eight cases that take any backend, and `tests/ceg_erase_clock.rs` one with a clock set by hand. All pass
 on SQLite. On the new store eight of the nine pass too. Six more are there for the new store alone, three of them described at the

@@ -104,7 +104,8 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
         let ceg = open(&files).await;
         assert_eq!(note(&ceg).await, Some(newest), "a later open leaves it");
     }
-    assert!(cuts > 12, "{cuts} disks");
+    // 336 of 55 operations when this was written
+    assert!(cuts > 250, "{cuts} disks");
 }
 
 /// A second loss moves the note, and an open that finds no more loss leaves it.
