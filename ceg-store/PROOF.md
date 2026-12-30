@@ -605,6 +605,15 @@ A test that counts fails if what it is about happened too seldom. The harness as
 operation, the process was killed before its work was at its end, the flipped bit was read; after a fault or a kill and then a cut, both. Measured share of the disks, plain runs of the stores' tests: 47 to 100 % where one thing has to happen, 29 to 65 % where both have to;
 flipped bits 495 of 600. The harness's own small store, killed and then cut, has 63 of 899 (7 %): that one test asks for its own number, 50.
 
+## Known: an index that was just made is called an older one, and made again at every open (2026-12-30)
+
+Found by the first run with FULL of `what_an_open_told_is_told_again_until_the_host_goes_on`; it was so on 50dae163 already. Nothing is lost, every damage is told rightly each time, and what is read is the same. What is wrong is the reason that an open gives (`Broke::Older`: "from a backup") and the price: the
+index is made again at every open, also after a close in order, 109 s at 1,000,000 rows and 0.4 to 0.6 s at 17,000 (74 MB, in the system's cache), until the log goes on into a new segment. With segments of 64 MB and rows of 4,500 bytes that is when the rest of the last one is full, 14,000 rows at the very most.
+
+It takes a log that ends inside a segment that was tidied. No tidying leaves that by itself: every segment behind that one has to be gone, and `newest-log` and `confirmed` too, or both in versions from before. **A power cut alone does it where the names of new files are not kept** (counted with `proof_ends_in_tidied`): where the host says so,
+12 of 14,951 cuts of a store with segments of 6 KB; where the host says that they are kept and it is not so, 131 of 13,942. Where what is promised is kept 0 of 14,484, by the rules of Windows 0 of 14,496, and on a disk that keeps nothing for sure 0 of 11,792. It will be mended after step 1. Until then the test counts it, and with FULL it has
+to be met: 18, 102, 6 and 42 times with SHIFT 0 to 3, at most 130 are allowed, of some 15,000 opens. In the same run a damage has a sound neighbour that the first open did not name, 0, 3, 0 and 39 times, and that is true: that open went on in a new segment behind it. The bytes are asked.
+
 ## Two losses that the strict test did not see (2026-12-30)
 
 `proof_full` stops an open at every operation and asks that the next one tells no less. Part B and part D found one loss each beside it. Each has a test now that is red on the code before the mend.
