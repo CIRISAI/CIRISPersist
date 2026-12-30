@@ -119,11 +119,14 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
     let mut found: Vec<State> = vec![];
     let mut rest = usize::MAX;
     let mut lacking = 0;
+    // A door that writes little has few cuts, and by chance next to none of them lacks anything. It gets more kinds of disk.
+    let some = operations.end() - operations.start();
+    let kinds = if (1..12).contains(&some) { 24 } else { 6 };
     for operation in operations {
         while replay.done() < operation && replay.step() {}
         let mut here = vec![];
         let whole = replay.disk(1, &mut Rng(1));
-        for variant in 0..6 {
+        for variant in 0..kinds {
             let disk = replay.disk(
                 variant,
                 &mut Rng(ciris_persist::store::ceg::shifted(

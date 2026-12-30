@@ -752,7 +752,8 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
         }
         met[2] += puts.met();
     }
-    // How often two meet is the machine's matter (40 of 60 were seen on a busy one). Without a meeting it is 0.
+    // How often two of four calls are under way at once rests on how the threads of the machine meet, and on no draw: 26 to 60 of 60
+    // in 16 runs on a busy one with 4 cores. Without a meeting (one call after another) it is 0.
     assert!(met.iter().all(|rounds| *rounds > 10), "{met:?} of 60 each");
     let all = d.list_purge_executions_since(None, 1000).await;
     assert_eq!(all.expect("list").len(), 120);

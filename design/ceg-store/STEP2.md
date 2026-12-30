@@ -566,7 +566,7 @@ At each of them since 76eb4fbb every test that takes no address passes, and **no
 |---|---|
 | SQLite itself, kind (i) below | 10: those of the table there, now in `src/store/edition_upgrade_invariants.rs`, `sqlite_conn_model.rs`, `sqlite_upgrade_invariants.rs`, `src/retention` 2, `grant_row_upgrade`, `scan_columns_backfill`, `occurrence_plan`, `person_reads`, `relay_candidates` |
 | they open a bare SQLite backend beside the engine | 2: `bootstrap_hints_follow_acceptance`, `directory_reader_node` |
-| they are in `src/ask` and get their arm in step 3 | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
+| they are in `src/ask` and asked the engine for its SQLite store by name. **They have their arm since `dfefeefe7`**: the two files are tests, in them the store is now the one that the engine has, and no line of a rule moved | 10: `content_grants_invariants` 6, `disclosures_invariants` 4 |
 | **tables that step 5 takes out**: traces and the audit, which this backend does not keep | 4 in `src/retention`: `archive_audit_range_preserves_chain`, `archive_audit_range_rejects_multi_tenant`, `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows` |
 
 **Who writes what is left**, of the functions that a door reaches (group c, `step2/NOT-YET-DOORS.md`). Part S keeps this table; a part
