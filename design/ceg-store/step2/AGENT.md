@@ -1,7 +1,32 @@
 # Part "agent": the notes about an agent's records, and its graph
 
 This began as the map before the code. It says what SQLite does in Persist 63.8.0 with what an agent keeps, and what of it the new
-store does in step 2. Sections 1 to 4 and 8 to 10 are the map; 5 to 7 say what is built; 11 to 13 say what was decided and tested. It covers `src/store/ceg/agent_records.rs` and `src/store/ceg/graph.rs`.
+store does in step 2. Sections 1 to 4 and 8 to 10 are the map; 5 to 7 say what is built; 11 to 17 say what was decided and tested. It covers `src/store/ceg/agent_records.rs` and `src/store/ceg/graph.rs`.
+
+## Where this stands (2026-12-30, 5efad9eb on `ceg-store/s2-agent`, in `ceg-store/s2-shell` as a whole)
+
+**Built** in the new store, all of this part's:
+- the 16 functions of the notes about an agent's records, and of the graph the 6 that a door asks (sections 5 to 7);
+- the 4 functions of the dial hints (`DIAL.md`), and of `DOORS-2.md` the functions that something really reached;
+- what a damaged fact does (13), what becomes of a forgetting whose row is gone (14), and the names made anew when the host orders new content keys or brings the old master back, with the fact `NAMES_UNDER_WAY` for an order that was cut (15).
+
+**Tested:**
+
+| what | at | count |
+|---|---|---|
+| the whole suite on the new store, without `key_walk_needed` | ae7ed425 | 3,256 run, 3,230 passed; the 26 that failed are the 26 of `tests/take-an-address-and-fail.tsv` |
+| the planted mistakes, `plants_agent.py` | 7a13f949 | 149 of 149 found in the new store, 13 of 13 in SQLite |
+| the test programs that share the agent's scenes, and `ceg_doors_2` | 52f4126e | new store: 96 passed, 2 ignored; SQLite: 86 passed |
+| the tests of this part's own files on the new store; those that count or are about a damage were seen to fail without it (17) | 5efad9eb | 51 of 51 |
+
+The whole suite and the planted mistakes have **not** run on 5efad9eb. After 7a13f949 this part changed only tests and this map. Code of the other parts came in by merges, `own_keys.rs` among it.
+
+**Only read, not run:** Postgres; the Python surface; the end of the key that wrote a forgetting; which places swallow an error (`SWALLOWED-DOORS.md`, all of it); a content master of the hardware kind under these functions; and every claim below that has no "ran".
+
+**Left, still "not yet":** of the graph `query_nodes`, `count_nodes`, `count_edges`, `count_nodes_by_type`, `traverse_k_hop` and the soft form of `delete_node`: the Python surface calls them or nobody does (section 2). Of `DOORS-2.md` `get_attestation` and `key_edition`, whose tests are
+marked `ignore` on the new store, `list_attestations_referencing`, and `execute_attestation_query` for the tier `local`. Of `ROOM-TRACES.md` the reads that nothing reaches. All others of the store: `NOT-YET-DOORS.md`.
+
+**Open, for the owner:** the three questions at the end of section 11, today's faults in section 10, the forgetting that is withdrawn or purged (14), and what `DOORS-2.md` and `ROOM-TRACES.md` call a fault. **Next:** the planted mistakes on the hash of the second commit, and what of this does not fit v63.9.0.
 
 **How to read a claim.** "Ran" means that a test showed it on SQLite: `tests/ceg_agent_probe.rs` if no other is named.
 "Counted" means noted on the mirror (section 3). A claim without a mark is read in the code and not run. The code is that of
@@ -330,7 +355,7 @@ that, so the test counts the keys now. The random run found no mistake in the co
 function that is not written (`insert_trace_events_batch`, `record_entry`), and none asks for one of this group. One test that takes no address failed, `host_seams_gate`: it reads test files under `src` too. My line there is gone; two
 lines in `rows_tests.rs` are left.
 
-**Not tested:** a power cut on these functions; what the doors leave when they stop between two calls, but for the view; a master of the hardware kind; how long a sync takes with many records.
+**Not tested:** a master of the hardware kind; how long a sync takes with many records. A power cut on these functions and on the doors that call them: `tests/ceg_agent_cuts.rs` (`CUTS.md`), and section 15.
 
 ## 13. One fact is damaged
 
