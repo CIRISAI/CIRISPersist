@@ -73,16 +73,44 @@ A gate gains 1 to 2 ms in a file and nothing that can be seen elsewhere. The lis
 
 *What:* every world gets each kind that a floor counts, at drawn places, beside what chance brings. The floors then hold for each world and are set from 32 of them.
 
-*Where:* `wip/richer-worlds-5.patch`, for 878bd9c1, changes `tests/kept_readings_random.rs` alone. **It builds; it has not run.** `wip/worlds32.sh` runs worlds 1 to 32 and prints the counts (paths are this session's; the patch holds a switch for measuring, `KEPT_MEASURE`, which lets every floor pass: take it out of `at_least` at the end).
+*Where:* `wip/richer-worlds-5.patch`, for 878bd9c1, changes `tests/kept_readings_random.rs` alone. **Unfinished: it ran over the 32 worlds in part, and its floors are not set.** `wip/worlds32.sh` runs worlds 1 to 32 and prints the counts (paths are this session's; the patch holds a switch for measuring, `KEPT_MEASURE`, which lets every floor pass: take it out of `at_least` at the end).
 
 | draft | what it still lacked in some of the 32 worlds |
 |---|---|
 | 1 | removals in force, objections, owners of nodes, a room kept across another's row |
 | 2, 3 | removals in force, rooms that can be read at the end: a row that a room needs had been erased |
 | 4 | a removal in force, in 3 worlds |
-| 5 | not run; each removal now has a room founded for it |
+| 5 | nothing that a floor should count; each removal now has a room founded for it |
 
-*Left:* run the fifth; set the floors from the counts (they are still the old ones, for a pair of worlds, and now asserted for each: the test is red until then); run the plants.
+**The fifth draft was stopped on 30 December, 16:00 UTC, on the owner's word.** What ran, with the switch `KEPT_MEASURE` on, so that no floor could fail:
+
+- `a_kept_reading_is_what_the_store_gives_now` and `a_reading_stands_while_rows_come_that_it_did_not_ask_for`: worlds 1 to 32, all of them. The answers of the store were right in each.
+- `a_reading_begun_before_a_change_is_not_kept_after_it` (the race): worlds 1 to 5. World 6 was cut off; 7 to 32 did not run.
+
+The least count of each kind in any of the 32 worlds, from which the floors are to be set:
+
+| kind of case | least in one world, `a_kept_reading_…` / `a_reading_stands_…` | floor in the patch (old, for two worlds) |
+|---|---|---|
+| readings given as kept | 321 / 321 | 400 |
+| readings made | 491 / 277 | 400 |
+| changes that ended all: a row gone | 3 / 3 | 2 |
+| answers looked at | 4111 / 4111 | 4000 |
+| rooms read | 3 / 3 | 5 |
+| removals in force | 1 / 1 | 2 |
+| group:roster | 4 / 4 | 5 |
+| membership:.stage | 6 / 6 | 17 |
+| identity:occurrence | 4 / 4 | 8 |
+| identity:occurrence_revocation | 2 / 2 | 3 |
+| key:record | 17 / 17 | 18 |
+| key:revocation | 3 / 3 | 4 |
+| objection:.state | 3 / 3 | 4 |
+| window held | 3 / 3 | 4 |
+| window landed | 2 / 2 | 2 |
+| rooms given as kept across a row of the seat law | - / 2 | 20 |
+| removals that came into force | 1 / 1 | none yet |
+| answers about a known room | 120 / 120 | none yet |
+
+*Left:* the race in worlds 6 to 32; the floors, for one world and from these counts. Two kinds are looked at only at the end of a world, so what came and went before is missed, and their floor should go: "rooms read" and "removals in force"; "answers about a known room" and "removals that came into force" were made to take their place. Then take the switch out, and run the plants.
 
 ## 4. What is left, in this order
 
