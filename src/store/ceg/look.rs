@@ -230,7 +230,7 @@ fn chance_of(files: &HostFiles) -> u64 {
         HostFiles::System { .. } => uuid::Uuid::new_v4().as_u64_pair().0,
         // a test that cuts the power has to do the same again
         #[cfg(any(test, feature = "ceg-under-test"))]
-        HostFiles::Sim(_) => 0,
+        HostFiles::Sim(_) => super::shifted(0),
     }
 }
 
@@ -937,10 +937,7 @@ mod tests {
         other: 1,
     };
 
-    /// All seeds of these tests move with `SHIFT`.
-    fn seed(n: u64) -> u64 {
-        n + std::env::var("SHIFT").map_or(0, |s| s.parse::<u64>().unwrap() * 1000)
-    }
+    use crate::store::ceg::shifted as seed;
 
     fn unfinished(ceg: &CegBackend) -> Vec<&'static str> {
         ceg.news().unfinished.iter().map(|u| u.work).collect()

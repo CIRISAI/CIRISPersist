@@ -1248,7 +1248,7 @@ async fn as_in_one_order(seed: u64, kinds: &[u64], things: u64, each: u64) -> Wa
         let (rest, rested) = (rest.clone(), rested.clone());
         let kinds = kinds.to_vec();
         threads.start(format!("writer {w}"), move |count| {
-            let mut dice = Dice(seed * 100 + w);
+            let mut dice = Dice(crate::store::ceg::shifted(seed * 100 + w));
             for n in 0..each {
                 let (op, call) = (dice.op_among(of(n), &kinds, things), w * each + n);
                 watched::number(Some(call));
@@ -1685,7 +1685,10 @@ async fn panics_among_threads_are_mended() {
         let (ceg, runtime, panicked) = (ceg.clone(), runtime.clone(), panicked.clone());
         let kinds = kinds.clone();
         threads.start(format!("writer {of}"), move |count| {
-            let (mut dice, mut plant) = (Dice(77 + of), Dice(5 + of));
+            let (mut dice, mut plant) = (
+                Dice(crate::store::ceg::shifted(77 + of)),
+                Dice(crate::store::ceg::shifted(5 + of)),
+            );
             for n in 0..EACH {
                 let op = dice.op_among(of_whom(of, n), &kinds, OBJECTS);
                 // for whoever comes to it. One that nobody comes to gives way to another
@@ -1747,7 +1750,7 @@ async fn panics_among_threads_are_mended() {
         assert!(n >= 4, "{function}: {n} panics");
     }
     for of in 0..WRITERS {
-        let (model, mut dice) = (sqlite().await, Dice(77 + of));
+        let (model, mut dice) = (sqlite().await, Dice(crate::store::ceg::shifted(77 + of)));
         for n in 0..EACH {
             write(&model, dice.op_among(of_whom(of, n), &kinds, OBJECTS)).await;
         }
@@ -1786,7 +1789,7 @@ async fn how_long_a_small_write_waits() {
             for of in 0..busy {
                 let (ceg, stop, runtime) = (ceg.clone(), stop.clone(), runtime.clone());
                 threads.start(format!("busy {of}"), move |count| {
-                    let mut dice = Dice(of + 1);
+                    let mut dice = Dice(crate::store::ceg::shifted(of + 1));
                     // signed before the clock runs
                     for n in 0..OBJECTS {
                         _ = (row_of(of, n), statement(of, What::Talk(1, n), &[]));

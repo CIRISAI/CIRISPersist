@@ -124,7 +124,12 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
         let mut here = vec![];
         let whole = replay.disk(1, &mut Rng(1));
         for variant in 0..6 {
-            let disk = replay.disk(variant, &mut Rng(variant << 32 | operation as u64));
+            let disk = replay.disk(
+                variant,
+                &mut Rng(ciris_persist::store::ceg::shifted(
+                    variant << 32 | operation as u64,
+                )),
+            );
             lacking += usize::from(disk.0 != whole.0);
             let name = Named::new(&SimFiles::from_disk(disk.clone(), false));
             let ceg = CegBackend::open(name.0.clone()).await.expect("it opens");
