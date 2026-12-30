@@ -405,6 +405,92 @@ fn a_million_rows_after_a_kill() {
     }
 }
 
+/// As a kill in the middle of a write leaves it: the last 1,000 bytes of the last commit are not there.
+fn tear(folder: &Path) {
+    let names = fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
+    let last = names.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("log-")).max().unwrap();
+    let f = fs::OpenOptions::new().write(true).open(&last).unwrap();
+    let len = f.metadata().unwrap().len();
+    assert!(len > 10_000, "a segment that has only begun");
+    f.set_len(len - 1000).unwrap();
+}
+
+/// What each open does to the files, and how long it takes: after a close, after a kill, after a kill that tore the last commit, and
+/// after that once more, with the note of what the one before it found. For an end that is cut off the open writes what it found, the last commit
+/// once more, the word that it was confirmed, and the cut, each with a sync.
+///
+/// Each line is one open, in a process of its own; `ROUNDS` of each, in turn. The one that counts is another than the one that is timed.
+#[test]
+#[ignore = "takes 7 GB and minutes"]
+fn a_million_rows_with_a_torn_end() {
+    let (folder, mut held, size) = big();
+    let most = u64::from(Settings::default().flush_every) - 1;
+    let mut all = std::collections::BTreeMap::<(&str, bool), Vec<[u64; 3]>>::new();
+    // leaves so many rows that are not in the index, and dies
+    let leave = |held: &mut u64| {
+        open(&folder, *held, size, most, false)("open_us");
+        *held += most;
+    };
+    let count = |rows: u64| {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "the_process_that_counts", "--nocapture"])
+            .env("CEG_COUNT_THIS", &folder)
+            .envs([("ROWS", rows), ("SIZE", size), ("BEHIND", 0)].map(|(n, v)| (n, v.to_string())))
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        let syncs =
+            |l: &str| l.split("; ").find_map(|p| p.split_once(" syncs")).map_or(0, |n| n.0.parse::<u64>().unwrap());
+        out.lines().filter(|l| l.starts_with("said ")).for_each(|l| println!("    {l}"));
+        out.lines().filter(|l| l.starts_with("said ")).map(syncs).sum::<u64>()
+    };
+    for _ in 0..env("ROUNDS", 5) {
+        for cold in [false, true] {
+            for how in ["closed", "killed", "torn", "torn, and opened before"] {
+                let mut counted = 0;
+                for counts in [true, false] {
+                    match how {
+                        "closed" => close(&folder),
+                        _ => leave(&mut held),
+                    }
+                    if how.starts_with("torn") {
+                        tear(&folder);
+                        held -= 1;
+                    }
+                    if how.ends_with("before") {
+                        open(&folder, held, size, 0, false)("open_us");
+                    }
+                    if counts {
+                        counted = count(held);
+                    } else {
+                        println!("{how}, cold {cold}, {counted} syncs:");
+                        let said = open(&folder, held, size, 0, cold);
+                        assert_eq!(said("made_again"), 0);
+                        all.entry((how, cold)).or_default().push([
+                            said("open_us"),
+                            counted,
+                            said("opened_kb").max(said("reads_kb")),
+                        ]);
+                    }
+                }
+                fs::write(folder.with_extension("made"), held.to_string()).unwrap();
+            }
+        }
+    }
+    let mut slow = vec![];
+    for ((how, cold), mut opens) in all {
+        opens.sort_unstable();
+        let (middle, memory) = (opens[opens.len() / 2][0], opens.iter().map(|o| o[2]).max().unwrap());
+        let us: Vec<u64> = opens.iter().map(|o| o[0]).collect();
+        let syncs: BTreeSet<u64> = opens.iter().map(|o| o[1]).collect();
+        println!("IN ALL {how}, cold {cold}: {us:?} us, the middle {middle}; syncs {syncs:?}; at most {memory} KB");
+        if middle >= if cold && how != "closed" { AFTER_A_RESTART } else { 50_000 } || memory >= 16 << 10 {
+            slow.push(format!("{how}, cold {cold}: {middle} us, {memory} KB"));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}
+
 /// Where the time of an open after a kill goes; what reading ahead could give; what flushing more often costs.
 #[test]
 #[ignore = "takes 7 GB and minutes; it prints and asks nothing"]

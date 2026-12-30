@@ -94,8 +94,10 @@ struct State {
     free: Option<u64>,
     faults: Vec<(u64, Fault)>,
     flips: Vec<(u64, u64)>,
-    /// Faults that came, and bits that were flipped.
+    /// Faults that came, and flipped bits that were read.
     struck: u64,
+    /// Bytes with a bit flipped on the disk that nobody has read yet: file and place.
+    unread: Vec<(usize, usize)>,
     /// Folders with an entry that is not safe: its sync failed, or the process was killed before it. With
     /// `by_file` the files whose sync failed when they were made.
     failed: BTreeSet<Arc<str>>,
@@ -239,7 +241,9 @@ impl SimFiles {
         let was = *b;
         *b ^= 1 << (bit % 8);
         let is = *b != was;
-        s.struck += u64::from(is);
+        if is {
+            s.unread.push((file, at as usize));
+        }
         true
     }
 
@@ -248,8 +252,8 @@ impl SimFiles {
         self.state().free = bytes;
     }
 
-    /// How many faults came to an operation, and how many bits were flipped, in a read or on the disk. One that was asked for and never
-    /// came is none.
+    /// How many faults came to an operation, and how many flipped bits were read, whether the read flipped them or the disk had them so.
+    /// A fault that was asked for and never came is none, and neither is a bit on the disk that no read came to.
     pub fn struck(&self) -> u64 {
         self.state().struck
     }
@@ -463,6 +467,12 @@ impl File for SimFile {
                 s.struck += 1;
             }
             s.reads += 1;
+            if !s.unread.is_empty() {
+                let file = self.file;
+                let before = s.unread.len();
+                s.unread.retain(|(f, at)| *f != file || !(from..from + n).contains(at));
+                s.struck += (before - s.unread.len()) as u64;
+            }
         }
         Ok(n)
     }

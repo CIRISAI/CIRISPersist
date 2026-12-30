@@ -177,6 +177,8 @@ fn it_is_never_said_to_be_done_after_an_error() {
 fn a_full_disk_does_not_stop_it() {
     let files = SimFiles::from_disk(filled(), false);
     files.set_free(Some(0));
+    let more = files.open("reserve", false).unwrap().unwrap();
+    assert!(more.write_at(b"x", 1 << 20).is_err(), "there is room");
     wipe(&files).unwrap();
     is_wiped(&files.disk());
 }
@@ -276,11 +278,13 @@ fn no_block_is_given_back_with_a_text_in_it() {
     let disk = filled();
     let files = SimFiles::from_disk(disk.clone(), false);
     wipe(&Strict(files.clone())).unwrap();
+    let mut failed = 0;
     for at in 0..files.operations() {
         let files = SimFiles::from_disk(disk.clone(), false);
         files.fail_at(at, Fault::Sync);
-        let _ = wipe(&Strict(files));
+        failed += u32::from(wipe(&Strict(files)).is_err());
     }
+    assert!(failed > 10, "{failed}");
 }
 
 #[test]

@@ -128,6 +128,12 @@ ALL = [
     ("a note that was torn off counts one loss", [(L, "    let mut all = placed(files, what)?;", "    let mut all = marks(files, what)?;")], FULL, "evidence"),
     ("a name that the log says itself counts as lost", [(M, ".filter(|m| !known.contains(m))", ".filter(|m| known.len() > 9999 || *m > 0)")], FULL, "refused_open"),
     ("a stopped index is one that broke", [(M, "Error::Full | Error::Stopped", "Error::Full")], FULL, "version_0"),
+    # a loss whose place has moved is one, wherever a mark is made
+    ("the walk marks a lost end anew, a statement's", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
+    ("a fact's, that is lost", [(L, "            _ => news.lost.push(mark(d)),", "            _ => news.lost.push(self::mark(d)),")], FULL, "whose_place"),
+    ("a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
+    ("the log's own word marks it anew, a statement's", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
+    ("a fact's", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]
 

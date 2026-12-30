@@ -152,7 +152,7 @@ pub use change::Kept;
 pub use check::Checked;
 use found::Found;
 #[cfg(feature = "check")]
-pub use found::{not_told, NotTold};
+pub use found::{is_one_loss, not_told, NotTold};
 pub use losses::Losses;
 pub use lost::Counts;
 pub use pieces::PieceWriter;
@@ -486,13 +486,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         };
         // where the index is gone, what the one before it knew
         let knew = covered.or(evidence.asked);
-        let mut news = lost::news(&log, (a, b), knew, !fits)?;
+        let mut news = lost::news(&log, (a, b), knew, !fits, &evidence.damage)?;
         // the index was not looked at, so nobody has the names of what was lost then
         for d in evidence.losses().filter(|d| mended && d.fact.is_none()) {
             if lost::is_of_facts(d) {
-                news.lost.push(lost::mark(d));
+                news.lost.push(lost::mark_as_noted(&evidence.damage, d));
             } else if lost::hides_statements(d) {
-                news.statements.push(lost::mark(d));
+                news.statements.push(lost::mark_as_noted(&evidence.damage, d));
             }
         }
         // before the index can go past it, or is deleted
@@ -545,7 +545,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             Some(it) => it,
             None => {
                 if fits && covered.is_some() {
-                    news = lost::news(&log, (a, b), covered, true)?;
+                    news = lost::news(&log, (a, b), covered, true, &evidence.damage)?;
                     evidence.add(&news.damage);
                     names = lost_names(&*files, &index, covered, &mut news, evidence)?;
                     note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news)).map_err(full)?;
@@ -904,19 +904,18 @@ fn open_log<F: Files>(
     let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         // what an open before this one wrote down and did not mend is no new loss
         let known = evidence.damage.clone();
-        let before = |d| known.iter().find(|k| found::same(k, d));
         evidence.add(damage);
         log::with_room(&**files, &mut || evidence.write(&**files))?;
         for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             let what = lost::what_to_say(d);
-            let mark = match before(d) {
-                Some(d) => lost::mark(d),
-                None => lost::new_mark(&**files, what, d)?,
+            let mark = match known.iter().any(|k| found::same(k, d)) {
+                true => lost::mark_as_noted(&known, d),
+                false => lost::new_mark(&**files, what, d)?,
             };
             log::with_room(&**files, &mut || lost::say(&**files, what, &[mark]))?;
         }
         let statements = damage.iter().filter(|d| lost::hides_statements(d));
-        let statements: Vec<_> = statements.map(|d| lost::mark(before(d).unwrap_or(d))).collect();
+        let statements: Vec<_> = statements.map(|d| lost::mark_as_noted(&known, d)).collect();
         log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements))
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
