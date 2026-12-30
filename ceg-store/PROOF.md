@@ -219,6 +219,8 @@ where a process was killed before the sync of it (repaired, B7), and where that 
 **6. A text whose record nobody can name stayed in the file for good**, after one wrong bit at 9 of 110 places and one wrong
 sector at 29 of 65 with the index gone, and no erasure and no tidying reached it. Repaired (B10): what is reached by no
 record is written over when a walk finds it, and a log begun anew leaves nothing of the old one. Now 0 at the same places.
+`proof_hurt::a_text_that_nobody_can_name_is_in_no_file`: 3,620 hurt disks without an index, on which 330 times such a text was in a file; after the open 0, and none of any text after every row is erased.
+No test sees a tidying take such a text, for none is left for it.
 
 **7. Whole files that are lost.** Of 32 cases (1, 2 or 12 files from the end and 1 to 20 in a row from the middle of a store
 of 40 segments of statements and 59 of facts, the index kept and gone) 26 were wrong: nothing told, sound things behind a gap
@@ -616,21 +618,25 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
-**What an open that did not succeed has found: after a refused one all of it is told, after a broken one not yet** (`what_a_refused_open_found_is_told_by_the_next`, ignored and red, on part D's ae98382b with its note `not-told`). The next open that
-succeeds has to tell the same as an open of the same disk that nothing disturbed, no less and no more, with no exception. One workload, 15 disks (one of them made: a segment was tidied, its new file is lost, the old one is back; only where syncs
-are not kept), 15 kinds of hurt, with the index, without, and with a new rule, syncs kept and not. One place of each open, chosen anew for each disk:
+**OPEN, and red: what an open found is told once, and may reach nobody.** Two tests, both ignored, on part D's 771673e8.
+
+`what_a_refused_open_found_is_told_by_the_next`: the next open that succeeds has to tell the same as an open of the same disk that nothing disturbed. No exception by name. One thing more is allowed after a power cut or a write or sync that failed: to tell more, if
+it is true, which is asked of the bytes: at that place they are like no moment of an open that nothing disturbed. One workload, 14 disks (one of them made: a segment was tidied, its new file is lost, the old one is back; only where syncs are not kept),
+15 kinds of hurt, with the index, without, and with a new rule, syncs kept and not. One place of each open, any of its operations; `EVERY=1` takes all of them:
 
 | How the open ended | The next one told the same |
 |---|---|
-| no room, once; twice in a row; once and killed behind it | **634 of 634 each** |
-| no room, killed in it; the power went in it | 546 of 634; 559 of 634 |
-| room, killed in it; the power went in it | 1,028 of 1,194; 1,035 of 1,194 |
-| room, a sync failed; a write stopped half way | 425 of 458; 352 of 411 |
-| all | 5,847 of 6,427 |
+| no room, once; twice in a row; once and killed behind it | **500 of 500 each** |
+| no room, killed in it; the power went in it | 471 of 500; 478 of 500 |
+| room, killed in it; the power went in it | 956 of 1,109; 971 of 1,109 |
+| room, a sync failed; a write stopped half way | 286 of 309; 289 of 302 |
+| all | 4,951 of 5,329 |
 
-Told otherwise, one open can be in several: another reason why the index was given up 240, none where there was one 56; more losses counted 161, fewer 76; fewer bytes cut 50, more 8; a damage that was not there 23, one that is missing 11, one without its
-neighbours or whose it is 14; `facts_lost` 22. **What is read was the same after each**, but for the names of lost facts and pieces that only the index had, where it was torn off while it was made again (23): `facts_lost` said so each time.
-Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve.
+Most of the rest is a loss that is counted twice. 154 times more was told after a power cut or an error, 24 of them true. **What is read was the same after each** but one, which was the fault below; the names of lost facts and pieces that only the
+index had are gone where it was torn off while it was made again, and `facts_lost` says so.
+
+`what_an_open_told_is_told_again_until_the_host_goes_on`: a host can die right behind the open, for the very reason that the disk is hurt, and has told nobody. Of 542 opens that had something to tell, 52 are followed by one that tells the same if the process is killed when
+the open has returned, or the power goes then. The note is taken away inside the open.
 
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
