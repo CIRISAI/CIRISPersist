@@ -844,6 +844,8 @@ struct Told {
     kinds: Tally,
     /// Something is missing or reads otherwise, and nothing says so, where the open that nothing disturbed did say it or had it.
     silent: Tally,
+    /// A statement was cut off as never confirmed, and the index that was on this very disk had it, or the note `confirmed` knew of it.
+    known_and_cut: Tally,
     /// By how it ended: how many, and after how many of them the next one told the same.
     ways: BTreeMap<String, (u64, u64)>,
     other: Tally,
@@ -975,7 +977,29 @@ fn known(
 /// What the store had before it was hurt: each statement, where it was, and its text; each fact and its value.
 struct Had(Vec<(Held, Text)>, Vec<(ceg_store::types::Space, Vec<u8>, Option<Vec<u8>>)>);
 
+/// How far the statements were confirmed, by what is on this disk: the index's own place, and the words in `confirmed`.
+fn seen_up_to(disk: &ceg_store::sim::Disk) -> (u32, u32) {
+    let index = disk.0.contains_key("index").then(|| settings().open_index(SimFiles::from_disk(disk.clone(), false)));
+    let index = index.and_then(|i| i.ok()).map(|i| ceg_store::index::Index::covers(&i).0);
+    let words = disk.0.get("confirmed").into_iter().flat_map(|b| {
+        (0..3).filter_map(|p| b.get(p * 512..p * 512 + 32)).filter_map(|w| {
+            let word = |at: usize| u32::from_le_bytes(w[at..at + 4].try_into().unwrap());
+            (w[..8] == *b"cegsures" && word(28) == crc32fast::hash(&w[..28])).then(|| (word(12), word(16)))
+        })
+    });
+    words.chain(index.map(|p| (p.segment, p.offset))).max().unwrap_or_default()
+}
+
 impl Had {
+    /// Statements that are not there, though something on the disk that was opened knew that they were confirmed, and no loss is told.
+    fn known_and_cut(&self, s: &ToldStore, o: &Opening, up_to: (u32, u32)) -> usize {
+        let known = self.0.iter().filter(|(h, _)| (h.at.segment, h.at.offset + h.at.len) <= up_to);
+        if o.statements_lost {
+            return 0;
+        }
+        known.filter(|(h, _)| s.statement(&h.statement).unwrap().is_none()).count()
+    }
+
     fn of(cut: &ceg_store::sim::Disk) -> Option<Had> {
         let (s, _) = open(&SimFiles::from_disk(cut.clone(), false)).ok()?;
         let held = s.feed(0, usize::MAX).unwrap();
@@ -1052,6 +1076,14 @@ impl Told {
                     });
                     let silent_at_once = had.as_ref().map(|h| h.silent(&s, &at_once, kept)).unwrap_or_default();
                     let once = Marked(at_once.clone(), marks(&now));
+                    let up_to = seen_up_to(&scene.disk);
+                    if had.as_ref().is_some_and(|h| h.known_and_cut(&s, &at_once, up_to) > 0) {
+                        count(
+                            &mut self.known_and_cut,
+                            format!("{says:?}, by an open that nothing disturbed: {hurt}, index {index}"),
+                            &place,
+                        );
+                    }
                     drop(s);
                     let mut gone = None;
                     // The word of a close is written only where syncs are not kept. On a volume that keeps them the folder was moved, and the
@@ -1102,6 +1134,9 @@ impl Told {
                                 }
                             }
                             let silent = had.as_ref().map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
+                            if had.as_ref().is_some_and(|h| h.known_and_cut(&s, &then, up_to) > 0) {
+                                count(&mut self.known_and_cut, format!("{says:?}, {way:?}"), &place);
+                            }
                             for what in silent.difference(&silent_at_once) {
                                 count(
                                     &mut self.silent,
@@ -1150,6 +1185,9 @@ impl Told {
         told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
         told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
         told.kinds.iter().for_each(|(what, (n, first))| println!("{n:8} KNOWN {what} | first: {first}"));
+        told.known_and_cut
+            .iter()
+            .for_each(|(what, (n, first))| println!("{n:8} KNOWN AND CUT {what} | first: {first}"));
         told.silent.iter().for_each(|(what, (n, first))| println!("{n:8} SILENT {what} | first: {first}"));
         told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
         told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
@@ -1170,6 +1208,7 @@ impl Told {
             (&mut self.true_ones, more.true_ones),
             (&mut self.kinds, more.kinds),
             (&mut self.silent, more.silent),
+            (&mut self.known_and_cut, more.known_and_cut),
         ] {
             from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
         }
