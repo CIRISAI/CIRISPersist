@@ -21,6 +21,7 @@ use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
     log::{Between, Damage, Harm, Neighbour, PIECES},
+    store::is_one_loss,
     types::{Id, Number},
     Error,
 };
@@ -74,11 +75,11 @@ impl Faults {
         self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what, between: None });
     }
 
-    /// Add what an open found and wrote down, unless it is still there and said already. The last word on a place says most.
-    fn add_told(&mut self, all: &[Damage]) {
+    /// Add what an open found and wrote down, unless the log finds it still: what is one loss the store says, and `found` is what
+    /// the log's reader found now. Of one that is there twice the last word says most.
+    fn add_told(&mut self, all: &[Damage], found: &[Damage]) {
         for (i, d) in all.iter().enumerate() {
-            let is_same = |more: &Damage| (&more.file, more.at, more.kind) == (&d.file, d.at, d.kind);
-            if !all.iter().skip(i + 1).any(is_same) {
+            if !all.iter().skip(i + 1).chain(found).any(|other| is_one_loss(d, other)) {
                 let before = self.0.len();
                 self.add_new(d);
                 if let Some(new) = self.0.get_mut(before) {
@@ -182,7 +183,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         None => {}
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
-    faults.add_told(&view.not_told.damage);
+    faults.add_told(&view.not_told.damage, &anew.damage);
 
     pieces(view, &anew.index, &mut faults, out)?;
     index(view, &anew, &mut faults, out)?;
