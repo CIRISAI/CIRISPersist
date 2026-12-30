@@ -14,9 +14,12 @@
 //! | `a_store_that_begins_anew_at_an_open_is_allowed` | the one allowed difference, and no more |
 //! | `a_token_never_comes_twice` | two stores of side B's address in one process |
 //! | `the_list_of_changes_reaches_as_far` | how far back each store says what changed |
+//! | `an_agent_keeps_the_same_on_both` | what an agent keeps in two places, and what its owner reads |
+//! | `every_step_of_an_agent_that_one_side_leaves_out_is_found` (ignored) | each kind of step left out on one side |
 //! | `the_long_run` (ignored) | 1,000,000 steps, many worlds on all cores |
 //! | `every_planted_difference_is_found` (ignored) | all of them, with the steps each took |
 //! | `a_case` (ignored) | the one file `BESIDE_CASE` names |
+//! | `a_world_of_an_agent` (ignored) | one such world: started by the others, never by hand |
 //! | `a_side` (ignored) | one store: started by the others, never by hand |
 //!
 //! Each store has a process of its own (see `beside/side.rs` for why), with
@@ -306,6 +309,16 @@ fn two_stores_answer_the_same() {
         if let Err(e) = end {
             let (f, given) = *e;
             panic!("{}", report(&s, &f, &given));
+        }
+        // What came of it: a world that hardly did or read anything compares
+        // nothing. Six worlds had 14 kinds of step and 117 reads or more.
+        let said = stats.by_read.values().filter(|r| r.1 > 0).count();
+        let kinds = stats.by_step.len();
+        let world = s.steps >= 600 && s.plant.is_none() && s.leave.names().next().is_none();
+        if world {
+            assert!(kinds >= 12, "only {kinds} kinds of step came");
+            assert!(said >= 100, "only {said} reads were ever not empty");
+            assert!(stats.steps * 5 >= s.steps * 4, "only {} steps", stats.steps);
         }
     });
 }
@@ -805,9 +818,14 @@ fn an_agent_keeps_the_same_on_both() {
         }
         println!("seed {seed} in {:.0} s", t.elapsed().as_secs_f64());
     });
-    sum.into_inner().expect("no panic").print(true);
+    let sum = sum.into_inner().expect("no panic");
+    sum.print(true);
     let bad = bad.into_inner().expect("no panic");
     assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+    // A short world has the most common kinds of step; the long run has a floor
+    // for each (`floors.txt`).
+    let kinds = sum.by_step.len();
+    assert!(kinds >= 12, "only {kinds} kinds of step came");
 }
 
 /// A step of an agent's world that one side does not do is found.

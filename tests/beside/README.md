@@ -29,6 +29,8 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_ONLY` | `every_planted_difference_is_found`: only names with one of these words | all |
 | `BESIDE_CASE` | the file `a_case` runs | |
 | `BESIDE_OUT`, `BESIDE_SHORTEN_SECS` | where a found case is written, how long to shorten it | the temporary folder, 300 |
+| `BESIDE_AGENT` | long run: steps of the world of an agent beside one world in twelve | 100 |
+| `BESIDE_FLOORS_OUT` | long run: write `floors.txt` anew from this run's counts, and assert none | |
 | `BESIDE_ALL_EVERY` | read everything after so many steps, and at the end | 2,500 |
 | `BESIDE_KILLS` | one more kill at once after so many steps; the run counts after how many a proof was missing | none |
 | `BESIDE_POOL` | keep Persist's thread pool instead of its single-thread profile | |
@@ -74,6 +76,30 @@ Members vouch for the leaves they have in a room's MLS group (`mls:leaf_vouch`),
 vouches back. A Commit names those ends, or passes them over. No tree is made: the reader of an MLS group states its trees in one
 of four ways (`secrets::trees_of`), the keys the room is wrapped for, no key, the keys of all who ever vouched, or of those whose
 vouch has not ended. The answers are counted for each way, and by whether a vouch of the room has ended.
+
+### Steps that erase
+
+A world is made without knowing what a store answered, so its plan has cuts of bytes that never came and ends of
+takedowns that never counted. Before such a step both stores are asked what there is (and those answers are
+compared). Where there is nothing to erase, the step is mostly left out, or something else that waits is erased in
+its place (`idle.rs`). The run prints for each kind how often it did something; it has to be a third.
+
+### The worlds of an agent
+
+An agent's records are sealed under keys drawn by chance, so two stores never hold the same row of them and one
+list of statements cannot be given to both. In `agents.rs` each side has the whole scene: two places of an
+agent and a device of its owner, each with a store of that side, on a disk. Both sides get the same steps through the
+engine's doors: nodes, edges, records, forgetting, syncs, what crosses, a store closed and opened, the owner who binds
+the agent, ends that, adds and ends its second key, reads its records and takes one away, and another owner.
+Compared is what each door answers, but for the ids of rows; of those how many there are. These steps are counted
+by themselves, and are not among the steps a run was asked for. `every_step_of_an_agent_that_one_side_leaves_out_is_found`
+leaves out one kind of step on side B at a time: each of the 17 was found within 6 worlds of 150 steps.
+
+### Floors
+
+A run of 100,000 steps or more asserts for each kind of step, each read, each yes and no of a gate, and each answer of an
+agent's step that it came often enough: `floors.txt`, a third of what one counted run had. What comes too seldom for a
+floor has a 0 there. A kind of step or a read without a line fails the run: it wants a floor.
 
 ## What is not compared as it stands, and what is allowed
 
