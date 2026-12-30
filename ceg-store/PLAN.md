@@ -5606,7 +5606,7 @@ failure.
 Part C looked whether its plants still fit: 4 of 93 did not after the last day's changes, and are aimed anew. Every part
 rehearses its plants before the hash.
 
-## Step 2: a purge left open, a withdrawal cut short, a runtime that ends (02:12 UTC, 30 December)
+## Step 2: a purge left open, a withdrawal cut short, a runtime that ends (02:08 UTC, 30 December)
 
 Part S's head `b026ca578` on `ceg-store/s2-shell`; on `d641f952a` 3,474 of 3,488 pass, the 14 by name fail. The only change
 outside `src/store/ceg` since `5d2f771d3` is 21 lines in the new backend's arm of `Engine::withdrawal_sweep`; read by the lead.
@@ -5625,6 +5625,38 @@ outside `src/store/ceg` since `5d2f771d3` is 21 lines in the new backend's arm o
   what is asked later never begins. Five calls are several whole writes in several closures, named in STEP2.md.
 - For the Server, two sentences for the adoption issue: run the takedown sweep and the withdrawal sweep on a tick and at each
   start; that `purge_finalize` returned without an error does not say that the purge is final, the header does.
+
+## Part B's two mends are in one head with parts D and E; the lead's reading of the log (02:22 UTC, 30 December)
+
+**`e0e770fbe` on `ceg-store/b-log`** holds part D's `309ebcf94` and part E's `b51fa1e02`, and both of part B's mends:
+
+- **A kill in the open costs no confirmed statement any more.** Before the end is cut off, the last commit is written once more,
+  then its word in the places of `confirmed`, with room from the reserve; if there is none, the open says `Full` and has cut
+  nothing. Part E's test is green and no longer ignored.
+- **The list "an open destroys no witness before its word is safe" is in `src/log/mod.rs`**: each place that cuts, overwrites
+  or deletes, what it witnessed, and where that is safe before. Four were faults, all old: the torn end; a damaged erasure cut
+  before it was said again; the same said again with one commit for each voice; the old file of a tidying deleted before its
+  word was said again. A new test (`log_killed`) was red for them, about 1,800 of 53,976 kills; with the mends 0 of 851,304, and
+  0 of 729,525 with full disks and syncs not kept (part B's runs, before the merges; about 90,000 kills each since, green).
+- **The cut is told first**, as `Harm::Cut` with file, place and bytes, before it is made. Two tellings are one if file and
+  place are the same.
+
+Part E's strict wide test on it, by part B: 5,628 of 5,630; the 2 are a damage without its neighbours, not looked into yet.
+Size: 1,033,400 with abort, **15,176 left**; 1,180,928 with unwinding; part B took 4,896 bytes out (a sort of two names).
+Plants rehearsed: 138, all fit, 3 aimed anew. Rule 8, both halves: every counting test of the log fails without its damage;
+none was empty, two were thin and are raised.
+
+**Read by the lead, not run:** the whole diff of `src/log` from `90a25589` to `e0e770fbe`. The order in the open is what the list
+says, and the two names without a sort come out in the same order as with it. Two questions asked by number: how many syncs an
+open makes where an end is cut (up to five now, where there was one), and how much a walk over all of the log holds in memory
+for rows that were erased.
+
+**The open's times are measured again on the merged head** (part E): after a clean close, after a kill with a torn end, after a
+power cut, and with a note left by an earlier open; with the syncs counted. Box 1 says under 50 ms after a clean close or a
+kill. If that no longer holds, the owner hears it before the hash.
+
+Still to come before the hash: the 2 of 5,630; part D's change that the note is not taken away inside the open; parts C's and
+G's heads merged; part E's whole run on the result; then the lead's reading of the store's part and the whole check.
 
 ## The way to a tag
 
