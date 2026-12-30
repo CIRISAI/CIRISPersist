@@ -7,6 +7,47 @@ what a power cut leaves. It covers `src/store/ceg/erase.rs`.
 mark was read in the code and not run, but for the times in section 2 and the sizes in section 8. The functions of section 2 and
 the two drops of section 3 are written and tested on the new store (section 9).
 
+## Where this stands (2026-12-30, 16:00 UTC)
+
+**In `ceg-store/s2-shell`:** all of this part, at bdf180276. `ceg-store/s2-erase` has the same files at d586d0bd5 and is ahead by this section, and by nothing in the code. Beside the
+11 functions below that is: the header made again and the news of it (section 8), the record that the host asked for an end (`asked`) and that its newest question counts, the note of a
+withdrawal whose bytes were not deleted yet (`cut`), a purge that is final only when its bytes are gone, what a call that deletes could not read (`unread.rs`, by part S), and a damaged
+statement that is written back before the door judges it (`written_back.rs`).
+
+**The plants:** `plants_erase.py` on d586d0bd5: `117 planted, 117 found, 0 that did not fit, 0 not run`.
+
+**The tests, run on d586d0bd5:**
+
+| | the new store | SQLite |
+|---|---|---|
+| `ceg_erase`, `ceg_erase_clock` | 35, 1 | 10, 1 |
+| `takedown_rooms`, `takedown_v62` | 44, 1 | 19, 1 |
+| `steward_purge_v62`, `purge_key_record` | 3, 3 | 3, 3 |
+| `own_copy`, `own_copy_removal` | 15, 2 | 9, 2 |
+| `ceg_lost_after`, `ceg_damaged_and_deleted` | 6, 7 | none: they are for the new store |
+| `--lib store::ceg::` | 144, and 8 that are ignored | not run |
+
+**Red tests: none of this part.** Library tests outside `store::ceg::` that ask for the SQLite backend by name fail where the switch `ceg-under-test` opens the new store. That is their kind and no fault; they are
+listed in `tests/take-an-address-and-fail.tsv`. **Not run on this head by this part:** the whole suite, and Postgres. The last full numbers it knows are of 35674644 (part S: SQLite 3,152 of 3,152, Postgres 412 of 412).
+
+**Only read, not run:**
+- a header that is made again on a node that was not told its own key (section 8, "Where it stays damaged");
+- a lost word "delete" (section 8);
+- the other order in `cut_if_withdrawn` that would close the gap of the withdrawn small file (section 6);
+- which words of an earlier open a later one trusts, and what a loss between the two does. The answer: all of `asked`, `again`, `cut`, `lost`, the look for damaged headers and `ROWS_DROPPING` err to the safe side or are
+  seen. "Final" in a header is trusted for good, so it must not be written too early; what is damaged and what lies in a file still hold it back now. If the store's file `facts-lost` itself is gone, nobody sees that;
+- writing a statement back in `Engine::put_and_status` (a second signer's voice): the call is there, and no test of this part goes through that door.
+
+**What is left:**
+1. All plants once more on the hash that is named for the second commit on the tag.
+2. For step 3: a writer that is at a piece over a time while a takedown comes (section 6), and a door for a header that is there without its tombstones ("no door does it today", section 8).
+3. `Engine::own_copy_answer(Delete)` on a damaged row answers that it is answered and that nothing was cut. Seen before part S's mend (d9f478102) and not run since; the next `withdrawal_sweep` counts the row as failed.
+4. The host's part: `STEP2.md`, "What a host has to do".
+5. FACTS.md of step 4, if it is asked of this part.
+
+**Work in progress:** `ceg-store/wip-erase` has two patches that are for a scratch copy and never for a commit of the code: the switches that take the damage out of each test that counts, and the trial by which the cases of
+`tests/ceg_damaged_and_deleted.rs` were found.
+
 ## In short
 
 - Of the 23 functions a counted test reaches 9. I write **11**: the 9, `store_purge_execution` (the 9 need it) and
@@ -203,19 +244,7 @@ still waits. Else only the note goes. That also closes the hole that this sectio
 
 What is left: in that rare case the old record stays "held" beside voices that came again, until a new one is written. That is on the safe side.
 
-**A purge can take a key record away.** The head of `steward_purge.rs` says a purge never reaches a key. A record id `key:...` is refused.
-But a notice can name the **row** of a `key:record`, as `attestation:<row id>`. Tried on SQLite with a counted notice of two holders
-(`tests/purge_key_record.rs`):
-
-- `steward_purge_execute` carries it out. The record is refused from then on when it is offered again, with `purge_tombstoned`.
-- After the 72 hours `purge_finalize` drops the row. No voice of the record is held any more, and it cannot come back.
-- The read model of the keys still has the key (`lookup_public_key`), since nothing takes it out of there.
-- The rows that the key signed were not looked at.
-
-The list that is asked for each row is `ACCOUNTABILITY_RECORD_PREFIXES` (`src/federation/migration.rs:427`): it has `key:revocation` and
-not `key:record`. With `key:record` put into it for a trial the purge was refused and the test failed. The same list is used in other places,
-so that is a trial and not a proposal. It needs the voices of a majority of the root's holders, so it is no way in for a stranger. It is
-today's Persist, and it is for the owner. The same test passes on the new store.
+What a steward's purge does with the row of a key record is held by `tests/purge_key_record.rs`; both stores answer the same.
 
 **A trace in a purge.** `purge_delete_tombstoned_trace` answers "0 and 0" on the new store, which keeps no traces. Its one caller is the finalize of a
 steward's purge (`steward.rs:583`; the takedown's doors reach it through the same finalize). That passes on an error and does not look at the numbers. So
@@ -230,7 +259,7 @@ No function of this group touches bytes. The callers in `src/ask` do, by `delete
 |---|---|---|
 | a finalize (`takedown.rs`, `steward.rs`) | for each tombstone: `has_blob` and `delete_blob`, the disclosures, the row; at the end `purge_mark_finalized` | it runs again. A piece without a row is removed by the open |
 | `cut_disclosures_for` | the header with its tombstones, `delete_blob` for each, then the row | the tombstones refuse the bytes from then on |
-| `cut_if_withdrawn` for a small file | the disclosures, `drop_erased_row`, then a copy of the bytes under their digest | **a cut before the last step leaves that copy**: the row is gone, so the call finds nothing to do. SQLite has the same gap today, since these are three transactions |
+| `cut_if_withdrawn` for a small file | the disclosures, `drop_erased_row`, then a copy of the bytes under their digest | **a cut before the last step leaves that copy**: the row is gone, so the call finds nothing to do |
 
 **Can a purge be marked final while a piece is still in a file? No.** `delete_blob` takes the facts away and then removes the piece. If the disk
 refuses that removal, a second finalize asks `has_blob`, hears "no" and passes over the piece. So the close asks itself whether the bytes are gone
@@ -381,8 +410,8 @@ any other and answers as on SQLite. On the device itself its person reads it as 
 reads its own copy (`is_down` in `src/ask/disclosures.rs` and `chunks.rs`), and there the mark would hide a waiting row from its own person. So the engine's doors for
 that reading run in a scope (`for_the_devices_own_reading`), and in it the backend leaves the mark out: `row_payload_opened`, and for a file in
 chunks `file_manifest`, `file_head`, `file_chunk` and `read_file` (`file_holdings`, `file_plan` and `file_chunks` do not ask the question). Only that mark is left out: a takedown or a purge hides the row
-there as ever. Every other read has the mark, also one that nobody thought of. These doors ask nobody who may have the row, before 63.9.0 as after it:
-a host that sends on what they give asks the gate first, and the gate says no. `a_file_that_waits_is_offered_to_nobody` shows it for a file of one blob and one in chunks: the device has the bytes,
+there as ever. Every other read has the mark, also one that nobody thought of. These doors are the device's own reading:
+a host that gives a row to a peer asks the gate, and the gate says no. `a_file_that_waits_is_offered_to_nobody` shows it for a file of one blob and one in chunks: the device has the bytes,
 and the gate, the offer and the serving refuse the peer that was offered them before the withdrawal. 
 **The wrong scope around another door for peers changes no answer**, so no test names that mistake (each tried). There a second barrier stands:
 
