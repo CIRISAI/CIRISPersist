@@ -6769,6 +6769,117 @@ green under `SHIFT` 0 to 15 with its floors measured both ways; part E's wide te
 hurt green with each kind named and counted; part B's script `f51929cb7`; and what `proof_few_syncs` under `SHIFT=3`
 turns out to be.
 
+## (d) is in: a later loss is not covered by the names of an earlier one (09:16 UTC, 30 December)
+
+**Part D's commit `1bf68abca`**, on part B's `0e7e422c6` (which has (a) and (b)); `ceg-store/d-store` is at `2c3862e17`.
+Read by the lead, not run by the lead. The note's reader remembers how many damages stood when the index was asked for
+names; a loss of facts that stands behind them was not known then. For such a one the index that is there now is asked
+as far as it goes and its names are added; where there is none to ask, the names of the note stay and the store says
+that facts are lost.
+
+Part D's runs: `tests/store_two_losses.rs` (hurt, stopped, hurt, stopped, open) with `FULL`: 285,792 opens, 0 silent,
+0 with fewer names; red without (d) with 363 silent of 17,176, and without (b) with 40 that have fewer names; the same
+363 on `38dc5c9b9`, so the fault is not of today. Part E's `proof_hurt_twice`: from 180 silent to 0 of 15,784, and 0 of
+16,200 with `SHIFT=1`. One exception, counted: where syncs are not kept, 1,217 of the 285,792 have fewer names than an
+undisturbed open and say that facts are lost.
+
+Sizes with (a), (b), (d): 1,035,768; 12,808 left under the limit. (d) costs 1,120 bytes.
+
+**Words that an earlier open wrote and a later one trusts, the store's half (part D, by reading):** ten. Two were (b)
+and (d). One is open and stays a stated limit: where the note says that an index is being made and the index that is
+there is damaged later, an open can give no reason why the index was given up, or the next one gives none where this
+one gave it; no fact, statement or name hangs on it. Three are stated limits already (a hole behind what the index
+covers is told by reads and by `check`, not by an open that keeps the index; the note's own damage). The others are
+sound, or touch only a count. The log's half is part B's.
+
+**The lead's run under `SHIFT=3`, the case that was not sorted, made small by part E:** an index that the store believes
+has a wrong entry: a statement is called "not erased" though the word of its erasure stands in the log before the
+index's place, and one list has its row too much. The erased text is not served; all values are right; `check` finds
+it; no open tells it. A volume that does one sync of three and says so, a power cut, and one wrong bit in a head of the
+index, on one disk of 1,105. Whether it is the store or the stated chance of such a volume is with part C. PROOF.md's
+sentence that none of 410,427 disks gave a wrong index does not stand as written.
+
+**Step 2:** all tests of the new store now draw from one place and run under `SHIFT` 0 to 15; "rows" had two red of 51,
+neither by the store, mended. A test of hurt, stop, hurt is being written there too. By "rows"' reading, an erasure of an
+agent's traces leaves the body of a trace whose statement is damaged, and the call does not say so; the news does. An
+erasure that was asked for and could not be done for a row is to be said by the call. There is no cap in that read.
+
+**(c) is pushed** (`8fb342507`, tests `3885dfa30`, 160 bytes), and **(e) is written** (part C: the head with the shorter
+length is written and synced, then the file is cut; 64 bytes; two tests in `tests/index_shorter.rs`, red on the old code
+with plain seeds; not yet committed).
+
+**(f), found by part B with a second hurt in its own new test (09:20 UTC):** the last commit is a confirmed statement
+that the index has; one wrong byte in its end record, the newest word in `confirmed` behind or damaged, and a torn write
+behind it. The open found no sound end at the index's place, did not believe the index, and cut the statement off as
+never confirmed: it told the bytes it cut, no damage and no loss, and the statement was gone. No stopped open is needed
+for it. Old. The mend, in `Chain::open`: nothing that the index has seen is cut off. Decided: it goes into this round as
+a commit of its own. A limit that stays: where the last commit is damaged, the only sound words in `confirmed` are older
+and no index has it, it is cut off without the word "lost" (1 to 17 of 32,000 opens in part B's test).
+
+**The `SHIFT=3` case sorted (part C, 09:19 UTC): the word of a close that comes back.** Not the index, and not the bit.
+The volume does not keep syncs and says so. After a close in order the next session took the word of the close away,
+appended the record of an erasure at the end of the log, and blanked the statement in place in an older file. The power
+went: the word of the close is back, the record at the end is lost, the change in place is kept. The index's place, the
+word of the close and the end of the log agree, so the close is believed, and its index calls the statement not erased
+and lists its row. The text is not served. `check` finds it. The lead's default: a stated limit of such a volume, since
+no order of writes can make the word of a close safe there against a change in place in an older file; parts B and D say
+whether a sound small mend exists and whether any door can serve erased text in that state.
+
+**The store's half of that case, by part D's reading (09:27 UTC):** the lead's sentence holds, "as long as older files
+are changed in place". With that index believed, `held`, `voices`, `feed`, `under`, `namers` and `room` call a statement
+erased since "not erased", `statements_from` names it and its proof is given; `statement`, `row` and `read` say "erased"
+and give no text; no door gives the erased text; a fact changed or deleted since reads as "damaged"; no value older than
+the log's is given. An `erase` asked once more, or a `put`, sets it right. Two ways would be sound and neither is small:
+never believe an index on such a volume (a new index and all proofs at every open), or write an erasure as a new file. A
+stated limit; the read that meets it and gives the index up comes behind the round for size. Part B owes the log's half.
+
+**Step 2: doors that delete, and a statement that cannot be read ("rows", 09:44 UTC).** Seen in a run on the new store:
+an agent's traces are erased, one trace's statement is damaged, the call answers `Ok` with zeros and the body is still
+held; the news names the statement; when the trace is offered again and the call made once more, the body goes. By
+reading only: the withdrawal sweep and the two scans of withdrawn words pass a damaged withdrawal over and count it
+nowhere; the takedown sweep tells it; and at the end of a steward's purge a damaged ruling that reversed the purge is
+passed over, so the purge counts as standing and its rows and bytes are deleted. Two rules, decided by the lead:
+a door that was asked to delete and passes a row over because its statement cannot be read says so in what it returns;
+and a delete that rests on "no row says otherwise" does not go on while a row that could say otherwise cannot be read.
+"rows" runs the purge's end first and lists every place of that shape; part S mends each with a test seen red and a
+plant, before its second commit. The lists that delete nothing follow the earlier decision that a damaged statement
+counts as missing; whether a damaged row that withholds or revokes should count as in force is the owner's to say.
+
+**(f) is pushed, and the same commit holds two more (09:46 UTC).** Part B's head `1f0a1ff33` on `ceg-store/b-log` holds
+(a), (b), (c), (d), (f) and part D's tests; part C's (e) comes on top. The commit `2ef48bad7` holds three changes, each
+named in its message: (f) what the index has seen is not cut off; (c) made whole, since with five times the stopped
+opens three more causes of "the index did not fit and fits now" showed: an index does not fit if a sound record goes over
+its place, or the place is in a tidied segment or behind the file's end, and else it fits; and (g) on a full disk an
+erasure, or the word of a tidying, that was to be said again was cut off after the first try and before the try with the
+reserve, and a kill between the two forgot it. The lead has read the `src` of all of it and asked four things of (g) and
+(f). Size with (a), (b), (c), (d), (f), (g): 1,035,976, so 12,600 bytes are left; with (e) some 12,536.
+
+**The word of a close that comes back is a stated limit (decided 09:50 UTC).** Parts B and D agree, by reading. What is
+changed in place in an older file after a close: a statement that is erased, by row or by voice; an old value of a fact
+that is changed or deleted; a damaged place that is written over; the file of a removed piece. With the index of the old
+close believed, the statement is called not erased by the calls that ask the index alone, and a read says "erased" and
+gives no text; a fact or piece changed since reads as damaged. No door gives the erased text. Part E writes the counted
+exception that proves each case from the disk; the read that meets it and gives the index up is behind the round for size.
+
+**The lead's survey on the tree with (a) and (b) only, `SHIFT=4`, whole:** 665 passed, 2 failed, 34 ignored: the wide
+test (1 of 5,256: another reason why the index was given up) and the `Older` case. The survey now runs on a local merge of
+`1f0a1ff33`, `fd972d46e` and `14bb7ebef` under `SHIFT` 5 to 8 and 4.
+
+**What the reading for branches that let a difference pass has found so far.** Part G: `tool_sim::a_wrong_bit_is_found`
+let a bit pass that `check` did not see if a byte within three of it was zero, and was green with the tool made silent
+about a damaged mark; it now asks the format, and four plants for the mended branches are found (106 in its list). The
+tool reads the log through the library's own open, so on the old code its `export` left a confirmed statement out on the
+scene of (f) and exited 0; its scene becomes a test on (f). Part C: `proof_copied` let a copied folder pass if its open
+told of anything; asked by kind, 3 of 7,080 folders (six seeds) have own facts gone where only "statements are lost" is
+said. Open: the scene is being traced, and whether a power cut on a volume that does not keep the names of new files can
+leave the same folder; if only a copy can, it is a stated limit of a copy with a counted exception. Part D: one plant
+aimed at a test whose comparison excused 3,987 of 4,309 opens; it aims at another test now. Part E is asked whether its
+stronger question asks "covered by lost" by kind.
+
+**Helper 1** left the old head (its last whole table: `SHIFT=10`, 654 passed, 7 failed, all of known kinds but one
+precondition in `store_basic`) and runs part D's store tests on `46043ff90` under `SHIFT` 8 to 15; part D runs 0 to 7.
+
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
