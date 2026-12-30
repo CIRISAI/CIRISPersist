@@ -182,13 +182,16 @@ impl Place {
 
     /// The notes of this chain that say nothing any more. An open writes them again.
     pub fn lost_notes(&self, covers: Position) -> Vec<Damage> {
-        let newest_is_lost = self.newest.is_none() && self.has_some() && self.salt.is_some();
+        // a log that was just begun anew and has nothing in it: they are not written yet
+        let is_begun = self.anew && self.last == self.first && self.size <= HEADER;
+        let newest_is_lost = self.newest.is_none() && self.has_some() && !is_begun && self.salt.is_some();
         let first = self.mend.then(|| first_note(self.kind));
         let notes = first.into_iter().chain(newest_is_lost.then(|| newest(self.kind)));
         let notes = notes.map(|name| Damage::of(Harm::Note, name.into(), 0, 0));
         // nothing says then whether the last segment has lost its end, but an index that covers just all of it
         let is_all = covers == Position { segment: self.last, offset: self.size };
-        let no_word = self.used && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
+        let no_word =
+            self.used && !is_begun && !is_all && self.salt.is_some_and(|salt| self.sure.iter().all(|s| s.1 != salt));
         let len = (SURE_PLACES * COPY) as u64;
         notes.chain(no_word.then(|| Damage::of(Harm::Note, SURE.into(), sure_at(self.kind, 0), len))).collect()
     }

@@ -73,7 +73,10 @@ pub(super) fn find<F: Files>(
 ) -> Result<Option<Segment<F::File>>> {
     let copy = copy.filter(|c| c.0 == segment).map(|c| name(kind, segment, c.1));
     let mut names: Vec<_> = (0..if kind == Kind::Statements { 2 } else { 1 }).map(|g| name(kind, segment, g)).collect();
-    names.sort_by_key(|n| copy.as_ref() == Some(n));
+    if names.first() == copy.as_ref() {
+        // two at the most: a sort of these would be 4 KB in every program
+        names.reverse();
+    }
     let mut best: Option<Segment<F::File>> = None;
     for name in names {
         if best.is_some() && copy.as_ref() == Some(&name) {
