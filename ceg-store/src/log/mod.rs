@@ -710,6 +710,7 @@ impl<F: Files> Log<F> {
         }
         // now that it is said once more
         a.rest.map_or(Ok(()), |rest| log.statements.cut_rest(rest))?;
+        log.statements.has_rest = false;
         log.found = last.damage;
         let used_reserve = log.look_at_reserve() < reserved;
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;

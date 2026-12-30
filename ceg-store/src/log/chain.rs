@@ -350,6 +350,8 @@ pub(super) struct Chain<F: Files> {
     everywhere: Option<Position>,
     /// See [`Chain::append`].
     pub intact: bool,
+    /// What was found behind the end stays there until an open has said it again: see [`Opened::rest`].
+    pub has_rest: bool,
 }
 
 /// All that only reads is there for the readers too.
@@ -444,6 +446,7 @@ impl<F: Files> Chain<F> {
             missed: 0,
             everywhere: None,
             intact: false,
+            has_rest: false,
         };
         let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
         // the one that says the most is written over last
@@ -590,7 +593,7 @@ impl<F: Files> Chain<F> {
             c.vouch_or_fail()?;
             let end = c.end();
             match cut_erasure || cut_tidying {
-                true => rest = Some(end),
+                true => (rest, c.has_rest) = (Some(end), true),
                 false => c.cut_rest(end)?,
             }
         }
@@ -875,9 +878,11 @@ impl<F: Files> Chain<F> {
                 remove(&*self.files, &next)?;
             }
         }
-        let s = self.segment(self.last)?;
-        s.file.truncate(self.len.into())?;
-        s.file.sync()
+        // while it is there it is what says that something is to be said again
+        if self.has_rest {
+            return Ok(());
+        }
+        self.cut_rest(self.end())
     }
 
     fn append_now(&mut self, new: &[New]) -> Result<Vec<At>> {
