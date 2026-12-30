@@ -156,9 +156,7 @@ fn a_whole_log_of_facts_loses_none_with_its_index() {
     assert!(removed <= 6 * env("SEEDS", 3), "{removed}");
     assert!(seen.values().all(|s| s.2.is_empty()));
     // every index goes with a new rule or without a head; of the others some
-    assert!(
-        seen.len() == 6 && seen.iter().all(|(what, s)| s.1 >= if s.0 == s.1 { 100 } else { 1 }),
-        "{what:?}",
-        what = seen.keys()
-    );
+    let goes = |what: &str| ["a new rule", "both heads damaged"].contains(&what);
+    assert_eq!(seen.len(), 6);
+    assert!(seen.iter().all(|(what, s)| if goes(what) { s.0 == s.1 } else { s.1 > 0 }), "too few indexes went");
 }

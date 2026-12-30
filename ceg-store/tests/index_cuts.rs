@@ -337,8 +337,11 @@ fn look_at(i: &dyn Index, told: &Told, what: &str) -> u64 {
     told.order[&(at, version)]
 }
 
+/// The error, what was said, and the last safe commit.
+type Refused = Box<(Error, Told, u64)>;
+
 /// Commits and reads until an error comes out: the error, what was said, and the last safe commit.
-fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(Told, u64), Box<(Error, Told, u64)>> {
+fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(Told, u64), Refused> {
     let mut m = Maker::new(seed, IDS);
     let mut told = Told::default();
     let mut model = MemoryIndex::new();
