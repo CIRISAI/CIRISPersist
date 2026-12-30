@@ -94,6 +94,8 @@ struct Count {
     damaged: u64,
     /// Another list, or something else, and neither open tells of any loss.
     untold: u64,
+    /// The stated limit, [`closed_again`]: not among the untold ones.
+    closed_again: u64,
     /// A whole statement that both show is missing from a list with the index, or is there too much; untold.
     not_listed: u64,
     listed_too_much: u64,
@@ -190,11 +192,37 @@ fn count(says: Durability) -> u64 {
 }
 
 /// What is shown, its lists, whether the index was made again, whether a loss was told, and what reads "damaged".
-type Answer = (Names, String, bool, bool, Vec<Vec<u8>>, Lists, Option<bool>);
+type Answer = (Names, String, bool, bool, Vec<Vec<u8>>, Lists, Option<bool>, Texts);
+/// The statements of which any door gives the text: by the statement, by its row, by the place that a list has.
+type Texts = std::collections::BTreeSet<Id>;
 /// Each list by its question: the statements or rows in it. A statement has the id of its row here.
 type Lists = BTreeMap<String, std::collections::BTreeSet<Id>>;
 /// All that was ever under a name, in order.
 type History = BTreeMap<Vec<u8>, Vec<Found>>;
+
+/// **A stated limit of a volume that does not keep syncs.** The store was closed, opened again, and something was changed in place in an older file; then the
+/// power went, and what had been taken away or added at the end is as it was at the close: the word of that close is back, and the log ends where it says. So the
+/// index of that close is believed, and it does not know of the change. No order of writes helps where none of them is kept.
+///
+/// This says from the disk that it is that case: the word is there, and it, the index and the ends of both logs name the same places; and all that is told
+/// otherwise is of statements whose text the log says is overwritten, or of what reads as damaged.
+fn closed_again(disk: &Disk, with: &Answer, without: &Answer) -> bool {
+    let Some(word) = disk.0.get("closed").filter(|b| b.len() >= 24) else { return false };
+    let number = |at: usize| u32::from_le_bytes(word[at..at + 4].try_into().unwrap());
+    let closed = [(number(8), number(12)), (number(16), number(20))];
+    let ends = ["log-0", "own-0"].map(|of| {
+        let last = disk.0.iter().rfind(|(n, _)| n.starts_with(of));
+        last.map_or((0, 0), |(n, b)| (n[4..12].parse().unwrap(), b.len() as u32))
+    });
+    let index = settings().open_index(SimFiles::from_disk(disk.clone(), false)).ok();
+    let index =
+        index.map(|i| ceg_store::index::Index::covers(&i)).map(|(a, b, _)| [a, b].map(|p| (p.segment, p.offset)));
+    let erased = |id: &Id| without.0.get(&voice_name(id)) == Some(&Found::Erased);
+    let lists = with.5.iter().all(|(question, ids)| ids.symmetric_difference(&without.5[question]).all(erased));
+    let names: std::collections::BTreeSet<&Vec<u8>> = with.0.keys().chain(without.0.keys()).collect();
+    let values = names.into_iter().all(|n| with.0.get(n) == without.0.get(n) || with.4.contains(n));
+    closed == ends && index == Some(closed) && lists && values && !with.2
+}
 
 fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &History, place: &str) {
     c.disks += 1;
@@ -222,12 +250,22 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
         );
         let (shown, said) = (content(&s)?, lists(&s)?);
         let sound = s.check().ok().map(|c| c.found_nothing());
-        let answer = (shown, said, opening.index_made_again, told, damaged, all, sound);
+        let mut texts = Texts::new();
+        for held in s.feed(0, usize::MAX)? {
+            let by_row = s.row(&held.row)?.into_iter().filter(|v| matches!(v.text, Text::Whole(_)));
+            texts.extend(by_row.map(|v| v.held.statement));
+            let by_id = s.statement(&held.statement)?.is_some_and(|v| matches!(v.text, Text::Whole(_)));
+            if by_id || matches!(s.read(&held)?.text, Text::Whole(_)) {
+                texts.insert(held.statement);
+            }
+        }
+        let answer = (shown, said, opening.index_made_again, told, damaged, all, sound, texts);
         // closing writes too
         s.close()?;
         Ok::<_, Error>(answer)
     };
     let without = ask(without_index(disk.clone()).disk());
+    let as_it_was = disk.clone();
     let with = match catch_unwind(AssertUnwindSafe(|| ask(disk))) {
         Ok(with) => with,
         Err(_) => {
@@ -269,6 +307,12 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
         }
     }
     let untold = !with.3 && !without.3 && (with.0 != without.0 || with.1 != without.1);
+    // no door gives a text that the log does not give, whatever the index says of it
+    assert!(with.7.is_subset(&without.7) || with.3 || without.3, "{place}: a text that the log does not have");
+    let is_limit =
+        untold && !wrong && !less && says == Durability::BestEffort && closed_again(&as_it_was, &with, &without);
+    c.closed_again += u64::from(is_limit);
+    let untold = untold && !is_limit;
     c.wrong += u64::from(wrong);
     c.less += u64::from(less);
     c.more += u64::from(more);
