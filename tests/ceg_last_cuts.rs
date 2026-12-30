@@ -905,7 +905,8 @@ async fn the_open_that_finds_the_loss() {
         let files = SimFiles::from_disk(damaged, true).deletes_are_safe();
         let place = Named::new(&files);
         drop(CegBackend::open(place.0.clone()).await.expect("it opens"));
-        let after = opened(&files.disk()).await;
+        let left = files.disk();
+        let after = opened(&left).await;
         lost += usize::from(after.0);
         places += 1;
         let record = files.record();
@@ -913,13 +914,13 @@ async fn the_open_that_finds_the_loss() {
             for variant in 0..6 {
                 let mut rng = Rng(variant << 32 | operation as u64);
                 let disk = record.disk(operation, variant, &mut rng);
+                cuts += usize::from(disk.0 != left.0);
                 let now = opened(&disk).await;
                 assert_eq!(now.0, after.0, "at {at}, cut at {operation}: lost or not");
                 assert!(
                     now.1 == after.1,
                     "at {at}, cut at {operation}: it serves something else"
                 );
-                cuts += 1;
             }
         }
     }
