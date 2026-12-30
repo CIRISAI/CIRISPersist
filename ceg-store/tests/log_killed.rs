@@ -518,7 +518,7 @@ fn some_segments() -> (ceg_store::sim::Record, Model) {
 }
 
 /// Each call that looks at a segment of the statements fails once: how the open and the walk behind it ended, by the file.
-fn looks_that_fail(disk: &Disk, index: &Model, end: &mut dyn FnMut(Call, &str, Result<Vec<Damage>>)) {
+fn looks_that_fail(disk: &Disk, index: &Model, mut end: impl FnMut(Call, &str, Result<Vec<Damage>>)) {
     for call in [Call::Open, Call::Read, Call::Size] {
         for at in 0.. {
             let (files, breaks) = (SimFiles::from_disk(disk.clone(), false), Breaks::new(call, at));
@@ -542,7 +542,7 @@ fn a_look_for_a_lost_segment_that_fails_is_an_error() {
     let mut disk = record.killed(record.len()).disk();
     disk.0.remove("log-00000001").unwrap();
     let (mut errors, mut wrong) = (0, vec![]);
-    looks_that_fail(&disk, &m, &mut |call, file, ended| match ended {
+    looks_that_fail(&disk, &m, |call, file, ended| match ended {
         Err(Error::Io(_)) => errors += usize::from(file.starts_with("log-00000001")),
         Err(e) => panic!("{call:?} of {file}: {e}"),
         Ok(damage) if damage.iter().any(|d| d.file == "log-00000001") => {}
@@ -560,7 +560,7 @@ fn a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error() {
     let is_begun = |disk: &Disk| disk.0.get("log-00000004").is_some_and(|f| f.len() == 1024);
     let disk = (0..=record.len()).map(|n| record.killed(n).disk()).find(is_begun).unwrap();
     let (mut errors, mut wrong) = (BTreeMap::<Call, usize>::new(), vec![]);
-    looks_that_fail(&disk, &Model::default(), &mut |call, file, ended| match ended {
+    looks_that_fail(&disk, &Model::default(), |call, file, ended| match ended {
         Err(Error::Io(_)) => *errors.entry(call).or_default() += usize::from(file == "log-00000003"),
         Err(e) => panic!("{call:?} of {file}: {e}"),
         Ok(_) => wrong.push(format!("{call:?} of {file}")),
