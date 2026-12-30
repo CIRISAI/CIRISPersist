@@ -472,7 +472,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
                                     file.trim_end_matches("-b").trim_end_matches(char::is_numeric)
                                 ))
                                 .or_insert(0) += 1;
-                            if ended.shown != first.shown && ended.fits == first.fits {
+                            if ended.shown != first.shown {
                                 fail("the open goes on and shows other things".into());
                             }
                         }

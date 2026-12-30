@@ -206,6 +206,8 @@
 //! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
 //! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
 //!
+//! `own-first` is written after `newest-own` names the segment that the facts were moved to, and that order has to stay: `own-first` hides what was
+//! before it, and does not say where to it went. If that segment is lost, `newest-own` alone says so.
 //! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
 //! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
 //! is there only if their log was begun anew behind the files of one that was lost.
