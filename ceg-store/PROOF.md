@@ -520,7 +520,7 @@ None of them hid a fault. Others counted power cuts and not those that lost some
   see: an open with an index and without, where syncs are promised and not, the lists and the check are within 7 % of 8df4f1db (least and middle of ten
   rounds in turn). Measured one after the other they had seemed up to 1.6 times as dear: the machine's own speed changes that much in minutes.
 - **The names of lost facts on their way to a new index** (`proof_names`): the power goes in the open that takes them along and again in the
-  next one, and every lost fact reads "damaged" or the open says that facts are lost; no sound fact is touched. `Store::check` tells a wrong line of an
+  next one, and every lost fact reads "damaged", on all of 6,372 disks (before the note `not-told` about half of them only said that some facts are lost); no sound fact is touched. `Store::check` tells a wrong line of an
   index from a lost fact (`check_tells_a_wrong_index_from_a_lost_fact`; not on ebdfd613, repaired in 4daeba44).
 - **A fact that was deleted can read "damaged"** (`proof_hurt::a_hurt_takes_nothing_but_what_it_is_in` allows it, and nothing beside it): the
   record that said "deleted" is itself destroyed and no index is left. Nobody can know then what the last word was. Its value never comes
