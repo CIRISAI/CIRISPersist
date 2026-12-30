@@ -176,6 +176,16 @@ M = [
         (CHECK, "                    fault(match hole {",
          "                    if matches!(hole, Hole::WrittenOver) { last_hole = Some(at); continue; }\n                    fault(match hole {")], [HALF]),
     ("a loss of facts before is not in the last line, after opens that failed", [(CHECK, "(false, true) => Some(\"facts were\"),", "(false, true) => None,")], [OPENS]),
+    # each of these went by while a test let a difference pass without a proof that it was a harmless one
+    ("a damaged mark is no fault", [(CHECK, 'fault("the mark that says whether the body is overwritten is damaged");', "")], [SIM]),
+    ("a file is blamed that nobody hurt", [
+        (CHECK, "    small(view, &mut faults, out)?;\n",
+         "    small(view, &mut faults, out)?;\n    if !view.changes.is_empty() && !faults.0.is_empty() { faults.add(\"lock\", None, \"nothing\"); }\n")], [SIM]),
+    ("the comparison panics where much is wrong", [
+        (COMPARE, "        let number = entry.and_then(number);\n",
+         "        let number = entry.and_then(number);\n        assert!(self.answer.differences.len() < 3);\n")], [INDEX]),
+    ("something is left out though the log is sound", [
+        (COMPARE, "        self.numbers();", "        self.numbers();\n        self.answer.left_out += self.has.len() % 2;")], [INDEX]),
 ]
 
 

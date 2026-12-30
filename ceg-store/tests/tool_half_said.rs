@@ -1,6 +1,6 @@
 //! An erasure is the last commit, its end is damaged, an open says it once more, and that write stops half way. What the
 //! tool says of a store whose index was behind and never heard of the erasure, and that no open leaves one like that.
-//! And of a loss of which the index alone knows.
+//! And of what no open tells: a loss of which the index alone knows, and a damaged end of the last commit.
 #![cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod store_common;
 mod tool_common;
@@ -89,7 +89,7 @@ fn an_erasure_that_was_half_said_again() {
             let folder = Folder::of(&half);
             open(&folder).close().unwrap();
             let check = Folder::of(&folder.files()).run("check", &[]);
-            assert!(check.code == 0 || check.out.contains(TOLD), "{check:?}");
+            assert!(check.code == 0 || check.out.contains(TOLD), "something else is wrong: {check:?}");
             stops += 1;
             if check.code != 0 {
                 wrong.push((hurt - at, arrived));
@@ -138,5 +138,37 @@ fn a_loss_of_which_only_the_index_knows() {
         assert!(opening.damage.is_empty() && !opening.statements_lost && !opening.facts_lost, "{opening:?}");
         let losses = store.losses().unwrap();
         assert_eq!((losses.statements.len(), losses.facts.len()), if kind == 1 { (1, 0) } else { (0, 1) });
+    }
+}
+
+/// Any byte of the end of the last commit is damaged, and the index covers all of it: no open tells that. `check` names the place, and
+/// everything there was is served still.
+#[test]
+fn a_damaged_end_that_no_open_tells() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    for i in 0..4 {
+        let bytes = [&[0, 0, 0][..], &[b'a' + i as u8; 300]].concat();
+        store.put(&[Put { statement: id(100 + i), row: id(i), first_held: 1, bytes: &bytes }]).unwrap();
+        store.change(&[Change { space: 3, key: &[i as u8], value: Some(&[1; 50]) }]).unwrap();
+    }
+    store.close().unwrap();
+    let sound = folder.files();
+    let whole = read_export(&Folder::of(&sound).run("export", &[]).out).unwrap().lines;
+    for log in [LOG, "own-00000001"] {
+        let end = sound[log].len() - 56;
+        assert_eq!(sound[log][end..end + 2], [0xCE, 7]);
+        for at in end..end + 56 {
+            let mut disk = sound.clone();
+            disk.get_mut(log).unwrap()[at] ^= 4;
+            let folder = Folder::of(&disk);
+            let check = folder.run("check", &[]);
+            assert!(check.out.contains(&format!("DAMAGED {log} at {end}, 56 bytes: ")), "{at}: {check:?}");
+            assert!(check.code == 1 && check.out.ends_with("NOT SOUND: 1 faults\n"), "{at}: {check:?}");
+            assert_eq!(read_export(&folder.run("export", &[]).out).unwrap().lines, whole, "{at}");
+            let (store, opening) = open_saying(&folder);
+            assert!(opening.damage.is_empty() && !opening.index_made_again, "{at}: an open tells it: {opening:?}");
+            (0..4).for_each(|i| assert_eq!(store.fact(3, &[i]).unwrap().unwrap(), [1; 50]));
+        }
     }
 }

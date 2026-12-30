@@ -5,7 +5,7 @@ mod store_common;
 mod tool_common;
 use ceg_store::{
     files::{Durability, Files},
-    index::RedbIndex,
+    index::{Index, RedbIndex},
     log::Change,
     sim::{Disk, Rng, SimFile, SimFiles},
     store::{Store, Text},
@@ -120,6 +120,11 @@ fn a_power_cut_is_no_damage() {
         // a power cut in the first syncs of an index leaves one that does not open, and looks like damage
         let begun = check.out.contains("power went when it was begun\nNOT SOUND: 1 faults");
         no_index.fetch_add(usize::from(begun), Ordering::Relaxed);
+        if begun {
+            // it is so: there is nothing in it, and it takes no commit for its own
+            let index = RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).unwrap();
+            assert_eq!(index.covers(), Default::default(), "after {after}: an index with something in it");
+        }
         assert_eq!(check.code, i32::from(begun), "after {after}: {}{}", check.out, check.err);
         assert!(begun || check.out.ends_with("what was checked is sound\n"));
         // nor is it without the index, which else knows what was confirmed
@@ -143,6 +148,45 @@ fn a_power_cut_is_no_damage() {
     assert!((n / 100..n / 10).contains(&no_index.into_inner()));
     assert!(recovery.into_inner() > n / 8 && erased.into_inner() > n / 200 && none.into_inner() > 0);
     assert!(with_text.into_inner() > n / 2);
+}
+
+/// Whether a byte of a file says something, by the format as the head of `src/log/mod.rs` has it: it is in one of the copies of a header or
+/// a note, in the head of a record, or in its body as far as it is there. All of any other file does.
+fn says_something(name: &str, file: &[u8], at: usize) -> bool {
+    let is_log = name.starts_with("log-0") || name.starts_with("own-0");
+    match name {
+        "confirmed" => return at % 512 < 32,
+        "newest-log" | "newest-own" | "log-first" | "own-first" | "tidying" => return at % 512 < file.len() % 512,
+        _ if !is_log => return true,
+        _ if at < 1024 => return at % 512 < 48,
+        _ => {}
+    }
+    let mut record = 1024;
+    loop {
+        assert_eq!(file[record], 0xCE, "{name}: no record at {record}");
+        let (len, head, body) = (number(file, record + 4), number(file, record + 8), number(file, record + 12));
+        if at < record + len {
+            // overwritten: the mark says how much of it is kept
+            let is_there = if number(file, record + 24) == 1 { number(file, record + 28) } else { body };
+            return at < record + head + is_there;
+        }
+        record += len;
+    }
+}
+
+/// What `check` blames without a reason: a file that none of these begins with. The index is blamed with reason where it has something that
+/// the log lost, and nothing else is said of it: then a file of that log is among these.
+fn not_guilty<'a>(check: &'a Said, named: &[String]) -> Vec<&'a str> {
+    let is_named = |name: &str| named.iter().any(|n| n.split([' ', ':']).next() == Some(name));
+    let is_right = |line: &&str| match line.strip_prefix("index: ") {
+        None => is_named(line.split([' ', ':']).next().unwrap()),
+        Some(what) => {
+            let log = if what.starts_with("own facts: ") { "own-" } else { "log-" };
+            let lost = ["is not in the log: it was lost there, or the index is wrong", "and the log does not say so"];
+            lost.iter().any(|l| what.ends_with(l)) && named.iter().any(|n| n.starts_with(log))
+        }
+    };
+    check.out.lines().filter_map(|l| l.strip_prefix("DAMAGED ")).filter(|l| !is_right(l)).collect()
 }
 
 /// One wrong bit anywhere: either check says so, or it changes nothing that anybody reads. And there is no panic.
@@ -172,13 +216,12 @@ fn a_wrong_bit_is_found() {
         } else {
             assert_eq!(check.code, 0, "{name} at {at}: {check:?}");
             assert!(folder.run("export", &[]).out == right, "{name} at {at} is wrong, and check does not say it");
-            // zeros between records and behind them, what was overwritten, and files that count no more
-            let original = &files.disk().0[name];
-            let area = original[at.saturating_sub(3)..original.len().min(at + 4)].contains(&0);
+            // zeros between records and behind them, and what was overwritten
+            let is_live = says_something(name, &files.disk().0[name], at);
             // a power cut may leave one of the two copies, so that is a note
             let noted = check.out.contains(&format!("{name} has not two sound copies"))
                 || name == "confirmed" && check.out.contains("note: confirmed has 1 torn words of the log of ");
-            if !area && !noted {
+            if is_live && !noted {
                 assert!(name == "reserve", "{name} at {at}: check does not see it");
             }
         }
@@ -293,11 +336,20 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
             let more: Vec<_> = got.lines.iter().filter(|l| !expected.contains(l) && !erased(l)).collect();
             assert!(more.is_empty(), "{why}: {more:?}");
         }
+        // no false alarm: each file that is blamed was hurt, or the store names it too
+        let losses = store.losses().unwrap().damage;
+        let named: Vec<_> = opening.damage.iter().chain(&losses).map(|d| d.file.clone()).chain(hurts.clone()).collect();
+        assert_eq!(not_guilty(&check, &named), Vec::<&str>::new(), "{why}: {check:?}");
         if !opening.damage.is_empty() {
             damaged.fetch_add(1, Ordering::Relaxed);
             assert_eq!(check.code, 1, "{why}: {:?} {check:?}", opening.damage);
         } else if check.code == 1 {
             only_tool.fetch_add(1, Ordering::Relaxed);
+        } else {
+            // nor is a loss passed over by both: there is none
+            let sound = open_as(&SimFiles::from_disk(stores[i / 2 % 3].0.clone(), false), 1, settings).unwrap().0;
+            assert!(lines(&sound) == got.lines, "{why}: something is lost, and nobody says it");
+            assert_eq!(store.losses().unwrap(), Default::default(), "{why}");
         }
         refused.fetch_add(usize::from(refuses), Ordering::Relaxed);
     });
@@ -313,6 +365,7 @@ fn what_an_open_found_and_mended_is_told() {
     let files = SimFiles::new();
     worked(&files, 16);
     let whole = files.disk();
+    let sound = served(&whole);
     let mut word = settings();
     (word.log.begin_lost_anew, word.log.salt) = (true, Some(99));
     let n = env("TOOL_OPENS", 400) as usize;
@@ -322,6 +375,10 @@ fn what_an_open_found_and_mended_is_told() {
         let mut disk = whole.clone();
         let mut hurts = vec![hurt(&mut disk, &mut rng)];
         if i % 2 == 0 {
+            if i % 8 == 0 {
+                // nothing but the note, or what else is hurt mostly says it too
+                (disk, hurts) = (whole.clone(), vec![]);
+            }
             // the notes are mended by the open, so that nothing else says it afterwards
             let name = ["newest-log", "newest-own"][i / 4 % 2];
             if let Some(note) = disk.0.get_mut(name) {
@@ -337,11 +394,20 @@ fn what_an_open_found_and_mended_is_told() {
         let disk = record.disk(after, 1 + i as u64 % 2 * 6, &mut rng);
         let why = format!("{i}: {hurts:?}, {after} of {}: {opening:?}", record.len());
         let next = open_as(&SimFiles::from_disk(disk.clone(), false), 1, word);
-        let Ok((_, next)) = next else { panic!("{why}: it does not open") };
+        let Ok((store, next)) = next else { panic!("{why}: it does not open") };
         let check = folder(&disk).run("check", &[]);
         let begun = |d: &ceg_store::log::Damage| d.kind == ceg_store::log::Harm::BegunAnew;
         if next.damage.iter().all(begun) {
             silent.fetch_add(1, Ordering::Relaxed);
+            let losses = store.losses().unwrap();
+            if check.code == 0 {
+                // there is nothing to tell
+                assert!(lines(&store) == sound && losses == Default::default(), "{why}: nobody says it: {losses:?}");
+            } else {
+                // the store kept its index and did not come across it, and it is there
+                let named: Vec<_> = losses.damage.iter().map(|d| d.file.clone()).chain(hurts.clone()).collect();
+                assert_eq!(not_guilty(&check, &named), Vec::<&str>::new(), "{why}: {check:?}");
+            }
             return;
         }
         assert_eq!(check.code, 1, "{why}, then {next:?}: {check:?}");
@@ -355,7 +421,8 @@ fn what_an_open_found_and_mended_is_told() {
         "{n} opens of a hurt store: the next one tells of {told:?}, {killed:?} of them after a kill, and so does check. In \
          {by_the_word:?} nothing else says it. {silent:?} tell of nothing"
     );
-    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 20);
+    // under SHIFT 0 to 15 the last one is 65 to 88 of 400, and 5 to 17 if the notes stay whole
+    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 10);
 }
 
 /// Files on a volume that keeps no syncs, by its own word.
@@ -828,7 +895,14 @@ fn damage_up_to_the_end_of_a_log_is_told() {
                     let older = number(file, last + 48);
                     from < older + number(file, older + 4) + 56
                 }
-                _ => false,
+                2 => false,
+                // nothing is left behind it
+                1 => false,
+                // The last commit alone, and that one may never have been confirmed: nothing says that there were more
+                _ => {
+                    assert_eq!((what, commits_behind(file, last)), (3, 1), "{why}");
+                    false
+                }
             };
             assert!(!could_be_read, "{why}: something could still be read");
             silent.fetch_add(1, Ordering::Relaxed);
