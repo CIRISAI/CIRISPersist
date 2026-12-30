@@ -74,6 +74,20 @@ impl Faults {
         self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what, between: None });
     }
 
+    /// Add what an open found and wrote down, unless it is still there and said already. The last word on a place says most.
+    fn add_told(&mut self, all: &[Damage]) {
+        for (i, d) in all.iter().enumerate() {
+            let is_same = |more: &Damage| (&more.file, more.at, more.kind) == (&d.file, d.at, d.kind);
+            if !all.iter().skip(i + 1).any(is_same) {
+                let before = self.0.len();
+                self.add_new(d);
+                if let Some(new) = self.0.get_mut(before) {
+                    new.what.insert_str(0, "found by an open, see the note on not-told: ");
+                }
+            }
+        }
+    }
+
     /// Add what the log's own reader says, unless it is said already.
     fn add_new(&mut self, d: &Damage) {
         // that a log is lost is said already, and that it was is in the notes
@@ -168,6 +182,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         None => {}
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
+    faults.add_told(&view.not_told.damage);
 
     pieces(view, &anew.index, &mut faults, out)?;
     index(view, &anew, &mut faults, out)?;

@@ -2,14 +2,15 @@
 use super::{
     look::{Change, Look},
     raw::{
-        first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER, RESERVE,
-        SMALL, TIDYING,
+        confirmed, first, index_format, newer, note, AsIt, Body, Item, Kind, Record, Segment, What, CONFIRMED, HEADER,
+        RESERVE, SMALL, TIDYING,
     },
     say::{line, Stop},
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
     log::{salts, Log, Settings, Which, LOOSE, PIECES},
+    store::{not_told, Broke, NotTold},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -29,8 +30,8 @@ use std::{
 pub const FACTS_LOST: &str = "facts-lost";
 /// ... or the index still names them, and the log has no trace of them.
 pub const FACTS_INDEXED: &str = "facts-indexed";
-/// There, with something in it, while an open takes the names of lost facts from an old index to a new one.
-const FACTS_MOVING: &str = "facts-moving";
+/// What an open found, until the host has done something.
+const NOT_TOLD: &str = "not-told";
 
 const KEEP_IT: &str = "Keep it: if facts are lost the next open takes their names from it";
 
@@ -72,6 +73,8 @@ pub struct View {
     pub log: Log<Look>,
     /// What the next open of the store would do to the log's files.
     pub changes: Vec<(String, Change)>,
+    /// What opens found, and every open tells again until the host has done something.
+    pub not_told: NotTold,
     /// What is damaged so that the log did not open with it.
     pub trouble: Option<Error>,
     /// The logs of which nothing can be read, and the file of each that is named for it. A store refuses to open
@@ -289,7 +292,9 @@ impl View {
         changes.retain(|(name, change)| {
             name != RESERVE.0 && (name != CONFIRMED || !matches!(change, Change::Written { .. }))
         });
-        let mut view = View { look, index, covers, log, changes, trouble, lost: vec![], unlocked, _lock: lock };
+        let not_told = not_told(&Look::new(folder))?;
+        let mut view =
+            View { look, index, covers, log, changes, not_told, trouble, lost: vec![], unlocked, _lock: lock };
         if refused {
             for kind in [Kind::Statements, Kind::Own] {
                 view.lost.extend(view.lost_file(kind)?.map(|file| (kind, file)));
@@ -303,14 +308,15 @@ impl View {
     fn lost_file(&self, kind: Kind) -> std::result::Result<Option<String>, Stop> {
         let disk = Look::new(self.look.root());
         let (own, other) = (Self::files_in(&disk, &disk, kind)?, Self::files_in(&disk, &disk, kind.other())?);
-        let mut salt = 0;
+        let (mut salt, by_word) = (0, confirmed(&disk, kind)?.salt());
         for (n, _) in &other {
             let header = Segment::read(&disk, kind.other(), *n, AsIt::Lies)?.and_then(|s| s.header());
             salt = header.map_or(salt, |h| h.salt.rotate_left(32));
         }
         for (n, _) in &own {
             let Some(s) = Segment::read(&disk, kind, *n, AsIt::Lies)? else { continue };
-            if s.header().is_some() || s.items(salt).any(|i| matches!(i, Item::Record(_))) {
+            let has_record = |salt| s.items(salt).any(|i| matches!(i, Item::Record(_)));
+            if s.header().is_some() || has_record(salt) || by_word.is_some_and(has_record) {
                 return Ok(None);
             }
         }
@@ -366,14 +372,19 @@ impl View {
         let end = self.end(kind);
         let read = |n| Segment::read(&self.look, kind, n, as_it);
         // Each segment says the salt, and it is the same in all: one with a damaged header takes another's. If none
-        // says it the other log may: both are begun with one salt, turned in one of them
+        // says it the log has found it elsewhere, unless it is lost: in the other log, for both are begun with one salt,
+        // turned in one of them, or in the words of how far it is confirmed
         let mut any = None;
         for n in first(&self.look, kind)?..=end.segment {
             let segment = read(n)?;
             if any.is_none() && segment.as_ref().is_some_and(|s| s.header().is_none()) {
                 any = Some(match self.salt(kind, as_it)? {
                     Some(salt) => salt,
-                    None => self.salt(kind.other(), as_it)?.unwrap_or(0).rotate_left(32),
+                    None if self.is_lost(kind) => self.salt(kind.other(), as_it)?.unwrap_or(0).rotate_left(32),
+                    None => match (kind, self.log.salts()) {
+                        (Kind::Statements, (salt, _)) => salt,
+                        (Kind::Own, (_, salt)) => salt.rotate_left(32),
+                    },
                 });
             }
             let salt = segment.as_ref().and_then(Segment::header).map(|h| h.salt).or(any).unwrap_or(0);
@@ -607,6 +618,7 @@ impl View {
         if note(&self.look, TIDYING)?.is_some_and(|n| n.sound.len() < 2) {
             writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
         }
+        self.not_told(out)?;
         let beyond = self.beyond()?;
         if !beyond.is_empty() {
             let n = beyond.len();
@@ -616,14 +628,6 @@ impl View {
         if let Some(facts) = facts {
             if let Some(said) = self.facts_lost()? {
                 writeln!(out, "note: {said}")?;
-            }
-            let moving = self.look.on_disk(FACTS_MOVING)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?;
-            if moving.is_some_and(|m| m.len() > 0) {
-                writeln!(
-                    out,
-                    "note: an open of this store was cut while it took the names of lost facts from an old index to a new \
-                     one. The next open settles whether the names are still there"
-                )?;
             }
             facts.facts(LOOSE, &[], &mut |_, _| {
                 loose += 1;
@@ -666,6 +670,43 @@ impl View {
         }
         if loose > 0 {
             writeln!(out, "  remove {loose} files of pieces that were not finished, or not removed")?;
+        }
+        Ok(())
+    }
+}
+
+impl View {
+    /// What the file `not-told` says, but for the damage: that is among the faults that `check` tells.
+    fn not_told(&self, out: &mut dyn Write) -> std::result::Result<(), Stop> {
+        let len =
+            self.look.on_disk(NOT_TOLD)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?.map_or(0, |m| m.len());
+        if len == 0 {
+            return Ok(());
+        }
+        let NotTold { damage, cut, index_broke, unread, .. } = &self.not_told;
+        let what = "holds what an open of this store found and may have mended since. Every open tells it again until the \
+                    program has changed something or closed the store. It can be all that has the names of lost facts: keep it";
+        writeln!(out, "note: {NOT_TOLD} {what}")?;
+        if !damage.is_empty() {
+            writeln!(out, "  damage: see check")?;
+        }
+        if *cut > 0 {
+            writeln!(out, "  {cut} bytes that were never confirmed were cut off, as after a power cut")?;
+        }
+        if let Some(why) = index_broke {
+            let why = match why {
+                Broke::Damaged { file, at } => format!("the block at {at} of {file} does not match its checksum"),
+                Broke::Full => "there was no room for it".into(),
+                Broke::Io => "it could not be read or written".into(),
+                Broke::Panicked => "its engine panicked".into(),
+                Broke::OtherLog => "it was made from the log of another store".into(),
+                Broke::Older => "it was an older one of this store".into(),
+                _ => "it gave an error".into(),
+            };
+            writeln!(out, "  the index was of no use: {}", line(&why))?;
+        }
+        if *unread > 0 {
+            writeln!(out, "  {unread} bytes of it cannot be read: a write that a power cut stopped, or damage")?;
         }
         Ok(())
     }

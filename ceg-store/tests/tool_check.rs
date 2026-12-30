@@ -5,7 +5,7 @@ mod store_common;
 #[cfg(any(unix, windows))]
 mod tool_common;
 use ceg_store::{
-    check::{Anew, Answer, How},
+    check::{Anew, Answer, How, Part},
     files::{Durability, File, Files},
     index::{Commit, Fact, Index, Line, RedbIndex, Table, Walk},
     log::{Change, Log},
@@ -22,7 +22,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use store_common::{env, id, random_statement, seeded, settings, ByBytes, Run, KINDS};
+use store_common::{env, id, random_statement, seeded, settings, statement, ByBytes, Run, KINDS};
 
 /// `ByBytes`, with the rows in order of their id under every key too.
 struct Rules;
@@ -193,7 +193,7 @@ fn an_index_after_a_power_cut_is_right() {
     let files = worked(21);
     let record = files.record();
     let n = env("CHECK_CUTS", 1500) as usize;
-    let [compared, erased] = [(); 2].map(|()| AtomicUsize::new(0));
+    let [compared, erased, behind] = [(); 3].map(|()| AtomicUsize::new(0));
     each(n, |i| {
         // the second half of the work is under this rule
         let after = record.len() / 2 + i * (record.len() / 2) / n;
@@ -202,6 +202,9 @@ fn an_index_after_a_power_cut_is_right() {
         assert!(answer.differences.is_empty() && answer.broke_off.is_none(), "after {after}: {answer:?}");
         assert_eq!(answer.parts.iter().filter(|p| p.1 == How::Full).count(), 8);
         compared.fetch_add(1, Ordering::Relaxed);
+        // the cut left an index that is behind the log, so it was brought up to date
+        let (a, b, _) = opened(SimFiles::from_disk(disk.clone(), false)).unwrap().covers();
+        behind.fetch_add(usize::from((a, b) != (anew.index.covers().0, anew.index.covers().1)), Ordering::Relaxed);
         let mut some = 0;
         anew.index
             .feed(0, &mut |h| {
@@ -211,7 +214,8 @@ fn an_index_after_a_power_cut_is_right() {
             .unwrap();
         erased.fetch_add(some.min(1), Ordering::Relaxed);
     });
-    println!("{n} disks: {compared:?} indexes compared, {erased:?} with erased statements");
+    println!("{n} disks: {compared:?} indexes compared, {erased:?} with erased statements, {behind:?} behind the log");
+    assert!(behind.into_inner() > n / 4);
     assert!(compared.into_inner() > n / 2 && erased.into_inner() > n / 4);
 }
 
@@ -360,6 +364,34 @@ fn a_wrong_bit_in_the_index() {
     let missed = missed.into_inner().unwrap();
     assert!(missed.is_empty(), "not found with the rule: {missed:?}");
     assert!(without.into_inner() < with.into_inner() && other.into_inner() > n / 50);
+    assert!(stopped.into_inner() > n / 200);
+}
+
+/// The same on one made disk, where it has to happen: nothing in it is drawn. The index is of a store that differs in nothing but
+/// the name that a held statement has in its text. Only who reads the text can know that, and without the rule nothing is claimed.
+#[test]
+fn a_wrong_name_is_found_with_the_rule_alone() {
+    let made = |name: u8| {
+        let files = SimFiles::new();
+        let store = open(&files).unwrap();
+        for (n, bytes) in [(1, statement(&[name], &[5], 0, 0, b"a text")), (2, statement(&[3], &[], 0, 0, b"the last"))]
+        {
+            store.put(&[Put { statement: id(100 + n), row: id(n), first_held: n, bytes: &bytes }]).unwrap();
+        }
+        store.close().unwrap();
+        files.disk()
+    };
+    let (mut disk, other) = (made(8), made(9));
+    for rule in [Some(&Rules as &dyn Rule), None] {
+        assert!(check(&disk, rule).unwrap().1.differences.is_empty());
+    }
+    disk.0.insert("index".into(), other.0["index"].clone());
+    let (with, without) = (check(&disk, Some(&Rules)).unwrap().1, check(&disk, None).unwrap().1);
+    assert!(!with.differences.is_empty() && with.broke_off.is_none(), "{with:?}");
+    assert!(with.differences.iter().any(|d| d.part == Part::Table(Table::Names)), "{with:?}");
+    assert!(without.differences.is_empty() && without.broke_off.is_none(), "{without:?}");
+    let names = without.parts.iter().find(|p| p.0 == Part::Table(Table::Names)).unwrap();
+    assert!(matches!(names.1, How::Partly(_)), "{names:?}");
 }
 
 /// Files that write down which blocks of the index were read.
@@ -494,11 +526,18 @@ fn alter(whole: &Disk, by: &dyn Rule) {
     });
     println!(
         "{n} altered blocks of {blocks}, {} of them read: {with:?} seen with the rule, {without:?} without. Of the \
-         others {free:?} lie in blocks nobody read, {unused:?} change nothing an entry has, {left_out:?} change what \
-         is not compared",
+         others {free:?} lie in blocks nobody read, {unused:?} change nothing an entry has",
         read.len()
     );
-    assert!(with.into_inner() >= without.into_inner());
+    if left_out.load(Ordering::Relaxed) > 0 {
+        println!(
+            "a remark, not looked at any further: {left_out:?} changed something that no comparison claims to see"
+        );
+    }
+    let with = with.into_inner();
+    assert!(with >= without.into_inner() && with > n / 20 && read.len() > 10);
+    // and what this test is about, those that are not seen
+    assert!(free.into_inner() > n / 4 && unused.into_inner() > n / 60);
 }
 
 /// The same wrong blocks under the sums they had, so wrong ones: before the index is opened, and under it while it is open.
@@ -625,4 +664,5 @@ fn a_wrong_place_where_facts_were_given_up() {
     println!(
         "{n} places of a key that never was: {told:?} told by the tool and the store, {taken:?} look like a lost fact"
     );
+    assert!(told.into_inner() > n / 2 && taken.into_inner() > n / 10);
 }

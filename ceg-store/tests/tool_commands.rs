@@ -196,6 +196,7 @@ fn an_export_is_the_statements() {
     // a part of an export is not taken for the whole
     let text = folder.run("export", &[]).out;
     let whole: Vec<_> = text.lines().collect();
+    assert!(whole.len() > 5);
     assert!((0..whole.len()).all(|n| read_export(&whole[..n].join("\n")).is_none()));
     let without: Vec<_> = whole.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, l)| *l).collect();
     assert!(read_export(&without.join("\n")).is_none());
@@ -1084,6 +1085,7 @@ fn a_record_of_an_unknown_kind() {
 fn a_log_that_begins_later() {
     let mut files = closed().files();
     let old = files.iter().filter(|f| f.0.starts_with("log-")).map(|f| f.0.clone()).collect::<Vec<_>>();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }
@@ -1731,16 +1733,82 @@ fn names_that_were_taken_along() {
     let line = |hash: &str| list.out.lines().find(|l| l.contains(hash)).unwrap();
     assert!(line(&piece).ends_with("a piece whose record is lost: the index still names it"), "{list:?}");
     assert!(line(&hex(&[9; 32])).ends_with(&hex(&[9; 32])), "{list:?}");
+}
 
-    // an open that was cut on the way; an empty file is one that came back after it was deleted
-    for (bytes, told) in [(&[1, 0, 0, 0, 77][..], true), (&[], false)] {
-        after.write("facts-moving", bytes);
-        for (command, words) in [("check", &[][..]), ("list", &[])] {
-            let said = after.run(command, words);
-            let note = "note: an open of this store was cut while it took the names of lost facts";
-            assert_eq!(said.out.contains(note), told, "{command}: {said:?}");
-        }
-    }
+/// What an open found and mended is told by every open until the program has done something, and so by the tool. It is a fault, but
+/// what a power cut leaves is none.
+#[test]
+fn what_an_open_found_is_told_after_it() {
+    const TOLD: &str = "found by an open, see the note on not-told: ";
+    // a store that is opened and dropped without a word, as if the process was killed
+    let opened = |mut files: std::collections::BTreeMap<String, Vec<u8>>, name: &str, hurt: &dyn Fn(&mut Vec<u8>)| {
+        hurt(files.get_mut(name).unwrap());
+        let folder = Folder::of(&files);
+        let (store, opening) = open_saying(&folder, false);
+        drop(store);
+        (Folder::of(&folder.files()), opening)
+    };
+    let sound = closed().files();
+    let (folder, opening) = opened(sound.clone(), "newest-log", &|b| b.fill(0));
+    assert_eq!(opening.damage.len(), 1, "{opening:?}");
+    let check = folder.run("check", &[]);
+    let line = format!("DAMAGED newest-log at 0: {TOLD}no sound note of the newest segment of this log");
+    assert!(check.code == 1 && check.out.contains(&line), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    assert!(check.out.contains("newest segment of the log of statements: 4, as noted"), "it is mended: {check:?}");
+    let note = "note: not-told holds what an open of this store found";
+    let list = folder.run("list", &[]);
+    assert!(list.code == 0 && list.out.contains(note) && list.out.contains("\n  damage: see check\n"), "{list:?}");
+    assert!(!check.out.contains("  the index was of no use") && !check.out.contains(" of it cannot be read"));
+
+    // what is still there is told once
+    let files = folder.files();
+    let mut both = files.clone();
+    both.get_mut("newest-log").unwrap().fill(0);
+    let check = Folder::of(&both).run("check", &[]);
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n") && !check.out.contains(TOLD), "{check:?}");
+
+    // the end of a write that was cut is no fault, and what is before it counts
+    let mut torn = files.clone();
+    torn.get_mut("not-told").unwrap().extend([7; 13]);
+    let check = Folder::of(&torn).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains(&line), "{check:?}");
+    assert!(check.out.contains("\n  13 bytes of it cannot be read"), "{check:?}");
+    // an empty file says nothing, for a deleted one comes back so; and alone the file is no store
+    torn.insert("not-told".into(), vec![]);
+    let check = Folder::of(&torn).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("not-told"), "{check:?}");
+    let alone = Folder::new();
+    alone.write("not-told", &files["not-told"]);
+    has_no_store(&alone, "only what an open found");
+
+    // the program has done something: it knew
+    let store = open(&folder);
+    put(&store, 900, 90, b"more");
+    put(&store, 901, 91, b"and more");
+    let check = close(&folder, store).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("not-told"), "{check:?}");
+
+    // an index that was made again is no fault of the store
+    let (folder, opening) = opened(sound.clone(), "index", &|b| b[..8192].fill(0));
+    assert!(opening.index_broke.is_some() && opening.damage.is_empty(), "{opening:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains(note), "{check:?}");
+    assert!(check.out.contains("\n  the index was of no use: the block at "), "{check:?}");
+    // nor is an end that was never confirmed
+    let mut open_one = {
+        let folder = Folder::of(&sound);
+        let store = open(&folder);
+        put(&store, 902, 92, b"the last");
+        drop(store);
+        folder.files()
+    };
+    let last = open_one.keys().filter(|n| n.starts_with("log-0")).max().unwrap().clone();
+    open_one.get_mut(&last).unwrap().extend([0xCE; 40]);
+    let (folder, opening) = opened(open_one, &last, &|_| {});
+    assert!(opening.cut == 40 && opening.damage.is_empty(), "{opening:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("\n  40 bytes that were never confirmed were cut off"), "{check:?}");
 }
 
 /// The same for a lost log of facts: what was in it is told by space and key, and no value.
@@ -1748,6 +1816,7 @@ fn names_that_were_taken_along() {
 fn facts_that_are_set_aside() {
     let mut files = closed().files();
     let old: Vec<_> = files.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }

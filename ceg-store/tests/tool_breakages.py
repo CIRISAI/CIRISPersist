@@ -93,8 +93,6 @@ M = [
     ("facts-indexed is not told", [(VIEW, "!self.has_said(FACTS_INDEXED)?", "true")], [CMD]),
     ("an empty facts-lost says nothing", [(VIEW, "Ok(self.look.on_disk(file)?.is_some())", "Ok(self.look.on_disk(file)?.is_some_and(|f| f.metadata().is_ok_and(|m| m.len() > 0)))")], [CMD]),
     ("an index that does not fit is not to be kept", [(VIEW, "} else if matches!(self.index, Found::OfAnotherLog) {", "} else if false {")], [CMD]),
-    ("an empty facts-moving counts", [(VIEW, "moving.is_some_and(|m| m.len() > 0)", "moving.is_some()")], [CMD]),
-    ("facts-moving is not told", [(VIEW, "moving.is_some_and(|m| m.len() > 0)", "false")], [CMD]),
     ("a name that was taken along is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "!files.contains(&at.segment)")], [CMD, INDEX]),
     ("a given up segment is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "at.len == 0")], [CMD, INDEX]),
     ("a wrong place is a lost fact", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "true")], [CMD, INDEX]),
@@ -129,6 +127,17 @@ M = [
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
+    # what an open found
+    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage);\n", "")], [CMD, SIM]),
+    ("what an open found is told twice", [(CHECK, "                self.add_new(d);\n                if let", "                self.0.push(Fault { file: d.file.clone(), unknown: false, at: None, what: String::new(), between: None });\n                if let")], [CMD]),
+    ("a cut end that an open found is not told", [(VIEW, "if *cut > 0 {", "if false {")], [CMD]),
+    ("a broken index that an open found is not told", [(VIEW, "if let Some(why) = index_broke {", "if let (Some(why), false) = (index_broke, true) {")], [CMD]),
+    ("an empty not-told says something", [(VIEW, "        if len == 0 {\n            return Ok(());\n        }\n        let NotTold", "        let NotTold")], [CMD]),
+    ("a torn end of not-told is not told", [(VIEW, "if *unread > 0 {", "if false {")], [CMD]),
+    ("not-told is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == NOT_TOLD;")], [CMD]),
+    # a log whose headers are all lost
+    ("the salt in the words is not used", [(VIEW, "                    None => match (kind, self.log.salts()) {", "                    None if true => 0,\n                    None => match (kind, self.log.salts()) {")], [SIM]),
+    ("the words do not say that a log is there", [(VIEW, " || by_word.is_some_and(has_record)", "")], [SIM]),
     # what is kept for a full disk
     ("a short reserve is a fault", [(CHECK, "    reserve(view, out)?;\n", "    reserve(view, out)?;\n    if view.look.on_disk(RESERVE.0)?.map_or(0, |f| f.metadata().map_or(0, |m| m.len())) < RESERVE.1 { faults.add(RESERVE.0, None, \"it is short\"); }\n")], [CMD]),
     ("a short reserve needs recovery", [(VIEW, "name != RESERVE.0 && (", "(")], [CMD]),
