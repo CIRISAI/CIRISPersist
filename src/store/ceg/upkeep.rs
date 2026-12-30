@@ -268,7 +268,7 @@ impl CegBackend {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::federation::edition2::projection::{KeyProjection, ProjectionSet};
     use crate::federation::FederationDirectory as _;
@@ -287,7 +287,7 @@ mod tests {
     /// those that want small ones.
     static SIZES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-    async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    pub(in super::super) async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()> {
         let sizes = SIZES.read().await;
         std::env::set_var("CIRIS_CEG_SEGMENTS", "65536,16384");
         sizes

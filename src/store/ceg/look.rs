@@ -10,15 +10,18 @@
 //! - A text that the store does not hold is passed over: it was erased, or a cut left it behind the log's end.
 //! - An entry too many is not seen. It does no harm, for each read looks at the statement itself.
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use ceg_store::files::{File, Files};
-use ceg_store::types::{Held, Id, Key, Rule};
+use ceg_store::log::Change;
+use ceg_store::types::{Held, Id, Number, Rule};
 use ceg_store::Result;
+use serde::{Deserialize, Serialize};
 
-use super::files::HostFiles;
-use super::rule::CegRule;
-use super::CegStore;
-use crate::federation::edition2::names::RowId;
+use super::files::{HostFile, HostFiles};
+use super::rule::{build, CegRule};
+use super::{spaces, CegStore, OpenStore};
 use crate::federation::edition2::receipts::statement_id_of;
 
 /// So many of the newest.
@@ -94,8 +97,27 @@ fn length_of(b: &[u8]) -> Option<usize> {
     Some(at)
 }
 
-/// A statement and its id.
-type Found = (Id, Vec<u8>);
+/// A statement as the log has it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Found {
+    number: Number,
+    id: Id,
+    row: Id,
+    text: Vec<u8>,
+}
+
+/// The head of a record of the log that has a statement in it, up to the statement: 40 bytes, and the number, the time, the statement's id and
+/// the row's (`ceg_store::log`, "A record").
+const HEAD: usize = 120;
+
+/// The statement whose text begins here, by the head before it. `None`: this is no record of the log, but a statement that another one has in
+/// it, or bytes that look like one.
+fn by_its_head(b: &[u8], at: usize) -> Option<(Number, Id, Id)> {
+    let head = b.get(at.checked_sub(HEAD)?..at)?;
+    let id = |from: usize| Id::try_from(head.get(from..from + 32)?).ok();
+    let number = head.get(40..48)?.try_into().ok()?;
+    (head[..2] == [0xCE, 1]).then_some((Number::from_le_bytes(number), id(56)?, id(88)?))
+}
 
 /// The statements that are whole in these bytes, in their order, read one by one. A statement is in the log byte for byte as it came: tag
 /// 18, four parts, and the first is a string of bytes.
@@ -104,13 +126,17 @@ fn statements_in(b: &[u8]) -> impl Iterator<Item = Found> + '_ {
     std::iter::from_fn(move || {
         while at + 3 <= b.len() {
             let begins = b[at] == 0xd2 && b[at + 1] == 0x84 && b[at + 2] >> 5 == 2;
-            let len = begins.then(|| length_of(&b[at..])).flatten();
-            // bytes of something else can look like it
-            let found = len.and_then(|len| {
-                let text = &b[at..at + len];
-                Some((statement_id_of(text)?, text.to_vec()))
+            let head = begins.then(|| by_its_head(b, at)).flatten();
+            let found = head.and_then(|(number, id, row)| {
+                let text = b[at..at + length_of(&b[at..])?].to_vec();
+                (statement_id_of(&text)? == id).then_some(Found {
+                    number,
+                    id,
+                    row,
+                    text,
+                })
             });
-            at += found.as_ref().map_or(1, |(_, text)| text.len());
+            at += found.as_ref().map_or(1, |f| f.text.len());
             if found.is_some() {
                 return found;
             }
@@ -131,6 +157,23 @@ fn segments(files: &HostFiles) -> Result<Vec<String>> {
     });
     names.sort();
     Ok(names)
+}
+
+/// A statement from a place of the log by chance. `None`: there is none whole at that place, or the file has gone.
+fn from_anywhere(
+    files: &HostFiles,
+    segments: &[String],
+    chance: &mut Chance,
+    window: &mut [u8],
+) -> Result<Option<Found>> {
+    let Some(name) = segments.get(chance.to(segments.len() as u64) as usize) else {
+        return Ok(None);
+    };
+    let Some(file) = files.open(name, false)? else {
+        return Ok(None);
+    };
+    let n = file.read_at(window, chance.to(file.size()?))?;
+    Ok(statements_in(&window[..n]).next())
 }
 
 /// Some statements out of the log, by its files alone. `chance`: another number gives other ones.
@@ -163,14 +206,7 @@ pub(super) fn sample(files: &HostFiles, chance: u64) -> Result<Vec<Found>> {
     let mut chance = Chance(chance);
     // a segment, and a place in it: they are of one size but for the last, so only those that are looked at are opened
     for _ in 0..FROM_ANYWHERE {
-        let Some(name) = segments.get(chance.to(segments.len() as u64) as usize) else {
-            break;
-        };
-        if let Some(file) = files.open(name, false)? {
-            let at = chance.to(file.size()?);
-            let n = file.read_at(&mut window, at)?;
-            found.extend(statements_in(&window[..n]).next());
-        }
+        found.extend(from_anywhere(files, &segments, &mut chance, &mut window)?);
     }
     found.sort_unstable();
     found.dedup();
@@ -183,16 +219,20 @@ fn is_in(list: &[Held], statement: &Id) -> Option<bool> {
     (there || list.len() < DEEP).then_some(there)
 }
 
-/// Some statements of the log, looked for in the index of this store. `None`: there is nothing to say, or the look came upon an error. An
-/// index that breaks here is met by the store as at any other question.
-pub(super) fn at_open(files: &HostFiles, store: &CegStore) -> Option<Seen> {
-    let chance = match files {
+/// Another number at each open.
+fn chance_of(files: &HostFiles) -> u64 {
+    match files {
         HostFiles::System { .. } => uuid::Uuid::new_v4().as_u64_pair().0,
         // a test that cuts the power has to do the same again
         #[cfg(any(test, feature = "ceg-under-test"))]
         HostFiles::Sim(_) => 0,
-    };
-    let seen = sample(files, chance).and_then(|sample| look(store, &sample));
+    }
+}
+
+/// Some statements of the log, looked for in the index of this store. `None`: there is nothing to say, or the look came upon an error. An
+/// index that breaks here is met by the store as at any other question.
+pub(super) fn at_open(files: &HostFiles, store: &CegStore) -> Option<Seen> {
+    let seen = sample(files, chance_of(files)).and_then(|sample| look(store, &sample));
     seen.map_err(
         |e| tracing::warn!(error = %e, "ceg: the look at the index did not come to its end"),
     )
@@ -212,49 +252,432 @@ fn before(id: &Id) -> Id {
     before
 }
 
+/// Whether the index has this statement where the rule puts it, for each place where that can be said.
+fn places(store: &CegStore, rule: &CegRule, f: &Found) -> Result<Vec<bool>> {
+    let reading = rule.read(&f.text);
+    let mut places = vec![];
+    for key in &reading.keys {
+        places.push(is_in(&store.under(key, DEEP)?, &f.id));
+    }
+    for named in &reading.names {
+        places.push(is_in(&store.namers(named, DEEP)?, &f.id));
+    }
+    for key in &reading.by_row {
+        let first = store.rows_under(&[*key], Some(&before(&f.row)), 1)?;
+        places.push(Some(first.first() == Some(&f.row)));
+    }
+    Ok(places.into_iter().flatten().collect())
+}
+
 /// Are these statements in the index where the rule puts them?
 pub(super) fn look(store: &CegStore, sample: &[Found]) -> Result<Seen> {
     let mut seen = Seen::default();
-    let mut lists: HashMap<Key, Vec<Held>> = HashMap::new();
     let rule = CegRule::default();
-    for (id, text) in sample {
-        let reading = rule.read(text);
-        let mut places = vec![];
-        for key in &reading.keys {
-            if !lists.contains_key(key) {
-                lists.insert(*key, store.under(key, DEEP)?);
-            }
-            places.push(is_in(&lists[key], id));
-        }
-        for named in &reading.names {
-            places.push(is_in(&store.namers(named, DEEP)?, id));
-        }
-        if let Some(row) = RowId::of_statement(text).filter(|_| !reading.by_row.is_empty()) {
-            for key in &reading.by_row {
-                let first = store.rows_under(&[*key], Some(&before(&row.0)), 1)?;
-                places.push(Some(first.first() == Some(&row.0)));
-            }
-        }
-        let decided: Vec<bool> = places.into_iter().flatten().collect();
+    for f in sample {
+        let decided = places(store, &rule, f)?;
         // whether it is held at all is asked last, and only where that matters: it costs as much as all of the above
         let lacks = decided.contains(&false);
-        if lacks && !store.held(id)?.is_some_and(|h| !h.erased) {
+        if lacks && !store.held(&f.id)?.is_some_and(|h| !h.erased) {
             continue;
         }
         seen.statements += 1;
         seen.places += decided.len();
         if lacks {
-            let (_, n) = seen.lacks.get_or_insert((*id, 0));
+            let (_, n) = seen.lacks.get_or_insert((f.id, 0));
             *n += 1;
         }
     }
     Ok(seen)
 }
 
+// ---- once for each build
+
+/// Where the note is, in the space of this device's settings.
+const LOOKED: &[u8] = b"index looked at";
+
+/// How far the pass beside the work has come.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Pass {
+    /// The segment of the log it is in, and the number of the last statement it has looked at.
+    segment: u32,
+    number: Number,
+    /// The number of the newest statement when it began. What came later this build has put itself.
+    end: Number,
+    /// How many statements could not be decided, for they stand far down a long list.
+    undecided: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum State {
+    /// This build has the store open or had, and has looked at it so far.
+    UnderWay(Pass),
+    /// It has looked at every statement, or has made the index from all of them, and nothing is missing.
+    Well,
+    /// It has looked at every statement and nothing was missing, but for so many that it could not decide.
+    Partly(u64),
+    /// Something is missing: the next open is to make the index again.
+    Lacks,
+}
+
+/// **Which build has looked, and what came of it.** Only another program can read a statement otherwise, so one pass for each is enough. It is
+/// kept in this device's facts, and lost with them: then the pass begins anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Note {
+    build: u64,
+    state: State,
+}
+
+/// What an open has to do.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Due {
+    /// This build has looked at all of it already, or there is nothing to look at.
+    Nothing,
+    /// A look now, and the pass beside the work.
+    Look,
+    /// Something was missing the last time.
+    MakeAgain,
+}
+
+fn note(store: &CegStore) -> Option<Note> {
+    let kept = store.fact(spaces::DEVICE, LOOKED).ok().flatten()?;
+    super::fold::decode(&kept).ok()
+}
+
+/// The note as a text.
+#[cfg(feature = "ceg-under-test")]
+pub(super) fn said(store: &CegStore) -> String {
+    format!("{:?}", note(store).map(|n| n.state))
+}
+
+/// Written now or with the next change of facts. A disk that takes nothing stops no open: it is looked again then.
+fn write(store: &CegStore, state: State, now: bool) {
+    let build = build();
+    let written = super::fold::encode(&Note { build, state }).and_then(|value| {
+        let change = [Change {
+            space: spaces::DEVICE,
+            key: LOOKED,
+            value: Some(&value),
+        }];
+        match now {
+            true => store.change(&change),
+            false => store.later(&change),
+        }
+    });
+    if let Err(e) = written {
+        tracing::warn!(error = %e, ?state, "ceg: what the look at the index found was not written down");
+    }
+}
+
+/// What this open has to do. It writes down that this build has the store before anybody can put a statement.
+pub(super) fn due(store: &CegStore) -> Due {
+    let Ok(Some(newest)) = store.newest() else {
+        return Due::Nothing;
+    };
+    let known = note(store);
+    let mine = known.filter(|n| n.build == build()).map(|n| n.state);
+    if let Some(State::Well | State::Partly(_)) = mine {
+        return Due::Nothing;
+    }
+    // also before the index is made again: a cut in the middle of that is then gone on with, and not begun anew
+    if !matches!(mine, Some(State::UnderWay(_))) {
+        let end = newest.number;
+        let pass = Pass {
+            end,
+            ..Pass::default()
+        };
+        write(store, State::UnderWay(pass), true);
+    }
+    match known.map(|n| n.state) {
+        Some(State::Lacks) => Due::MakeAgain,
+        _ => Due::Look,
+    }
+}
+
+/// The index was made whole by this build. Then no pass is needed; and after a finding there must be none, for a statement whose record is
+/// damaged where nobody can mend it would be found missing again, and every open would make the index again.
+pub(super) fn is_well(store: &CegStore) {
+    if note(store).is_none_or(|n| n.build != build() || n.state != State::Well) {
+        write(store, State::Well, false);
+    }
+}
+
+// ---- the pass beside the work
+
+/// Before it begins, so that the host's own start goes first.
+const FIRST: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
+/// After so much work it leaves the processor to others, three times as long.
+const AT_WORK: Duration = Duration::from_millis(1);
+/// So many statements are looked at before the note says so. It waits for a change of facts and costs no sync.
+const NOTED: usize = 500;
+/// A list up to this long is read again for each statement; a longer one is kept in memory for the pass.
+const SHORT: usize = if cfg!(test) { 8 } else { 32 };
+/// So far down a list is read, once in a pass. Whoever puts a statement waits meanwhile, some 10 ms at the most. What stands below that
+/// cannot be decided.
+const LONG: usize = if cfg!(test) { 250 } else { 20_000 };
+/// So many numbers are kept in memory at the most, 8 MB.
+const KEPT: usize = 1 << 20;
+
+/// The name in [`super::News::unfinished`]. Until the store is opened again it goes on serving, and answers may lack rows.
+pub(super) const LACKS: &str = "THE INDEX LACKS ENTRIES of held statements, so answers may lack rows: open the store again, and it is made again";
+
+/// The long lists of the index that the pass has read. Each was read after the pass had begun, so it has every statement that is looked at.
+#[derive(Default)]
+struct Lists {
+    /// The numbers in a list, the highest first, and whether that is all of it.
+    kept: HashMap<Vec<u8>, (Vec<Number>, bool)>,
+    numbers: usize,
+}
+
+impl Lists {
+    /// Whether this number is in the list that `read` gives, down to a depth. `None`: it may be further down.
+    fn has(
+        &mut self,
+        list: &[u8],
+        number: Number,
+        read: impl Fn(usize) -> Result<Vec<Held>>,
+    ) -> Result<Option<bool>> {
+        if !self.kept.contains_key(list) {
+            let top = read(SHORT)?;
+            if top.iter().any(|h| h.number == number) {
+                return Ok(Some(true));
+            }
+            if top.len() < SHORT {
+                return Ok(Some(false));
+            }
+            let numbers: Vec<Number> = read(LONG)?.iter().map(|h| h.number).collect();
+            if self.numbers + numbers.len() > KEPT {
+                *self = Self::default();
+            }
+            self.numbers += numbers.len();
+            let whole = numbers.len() < LONG;
+            self.kept.insert(list.to_vec(), (numbers, whole));
+        }
+        let (numbers, whole) = &self.kept[list];
+        let there = numbers.binary_search_by(|n| number.cmp(n)).is_ok();
+        let can_tell = there || *whole || numbers.last().is_some_and(|last| number > *last);
+        Ok(can_tell.then_some(there))
+    }
+}
+
+/// What came of one statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Came {
+    /// It is where the rule puts it, or it is not held any more.
+    Well,
+    /// Where it could be said it is there, and somewhere it could not.
+    Undecided,
+    /// It is not where the rule puts it, or not in the index at all.
+    Lacks,
+}
+
+fn one(store: &CegStore, rule: &CegRule, lists: &mut Lists, f: &Found) -> Result<Came> {
+    let reading = rule.read(&f.text);
+    let mut places = vec![];
+    for key in &reading.keys {
+        places.push(lists.has(key, f.number, |n| store.under(key, n))?);
+    }
+    for named in &reading.names {
+        places.push(lists.has(named, f.number, |n| store.namers(named, n))?);
+    }
+    for key in &reading.by_row {
+        let first = store.rows_under(&[*key], Some(&before(&f.row)), 1)?;
+        places.push(Some(first.first() == Some(&f.row)));
+    }
+    // a statement without a name or a key is asked for by its id
+    let missing = places.contains(&Some(false)) || places.is_empty();
+    if missing {
+        // the pass stops before what a cut left behind the log's end, so one that nobody knows is missing too
+        let held = store.held(&f.id)?;
+        if held.is_none() || !places.is_empty() && held.is_some_and(|h| !h.erased) {
+            return Ok(Came::Lacks);
+        }
+        return Ok(Came::Well);
+    }
+    Ok(match places.contains(&None) {
+        true => Came::Undecided,
+        false => Came::Well,
+    })
+}
+
+/// The statements of the log in their order, by its files alone, record by record.
+struct Walk<'a> {
+    files: &'a HostFiles,
+    /// The segments that are still to be read, the last one first. The end of this is where it is now.
+    segments: Vec<u32>,
+    file: Option<HostFile>,
+    /// The place of the next record.
+    at: u64,
+}
+
+/// Behind the header of a segment.
+const FIRST_RECORD: u64 = 1024;
+
+impl<'a> Walk<'a> {
+    /// From the beginning of this segment.
+    fn from(files: &'a HostFiles, segment: u32) -> Result<Self> {
+        let names = segments(files)?;
+        let numbers = names.iter().filter_map(|n| {
+            let n = n.strip_prefix("log-")?;
+            n.strip_suffix("-b").unwrap_or(n).parse().ok()
+        });
+        let mut segments: Vec<u32> = numbers.filter(|n| *n >= segment).collect();
+        segments.sort_unstable_by(|a, b| b.cmp(a));
+        segments.dedup();
+        Ok(Self {
+            files,
+            segments,
+            file: None,
+            at: FIRST_RECORD,
+        })
+    }
+
+    /// The file of a segment. While it is written anew there are two, and one that is not whole has no header yet.
+    fn open(&self, segment: u32) -> Result<Option<HostFile>> {
+        for name in ["", "-b"].map(|b| format!("log-{segment:08}{b}")) {
+            if let Some(file) = self.files.open(&name, false)? {
+                let mut magic = [0; 8];
+                if file.read_at(&mut magic, 0)? == 8 && magic.starts_with(b"cegstor") {
+                    return Ok(Some(file));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The next statement with a number above this one that is there whole. The ones before it are passed over without reading them. `None`:
+    /// the log ends.
+    fn next(&mut self, after: Number) -> Result<Option<Found>> {
+        loop {
+            let Some(segment) = self.segments.last() else {
+                return Ok(None);
+            };
+            if self.file.is_none() {
+                self.file = self.open(*segment)?;
+                self.at = FIRST_RECORD;
+            }
+            let Some(file) = &self.file else {
+                self.segments.pop();
+                continue;
+            };
+            let size = file.size()?;
+            if size < self.at {
+                // it was written anew under the other name, and this one was cut to nothing: from its beginning, what was looked at is known by
+                // its number
+                self.file = None;
+                continue;
+            }
+            let mut head = [0; HEAD];
+            if file.read_at(&mut head, self.at)? < HEAD {
+                if file.size()? >= self.at {
+                    self.segments.pop();
+                }
+                self.file = None;
+                continue;
+            }
+            let field = |at: usize| {
+                u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]])
+            };
+            let (len, body) = (u64::from(field(4)), u64::from(field(12)));
+            let here = self.at;
+            let sane = head[0] == 0xCE && len >= 40 && len % 8 == 0 && here + len <= size;
+            // where nothing can be read a record begins at one of the next places
+            self.at += if sane { len } else { 8 };
+            if !sane || HEAD as u64 + body > len {
+                continue;
+            }
+            let Some((number, id, row)) = by_its_head(&head, HEAD).filter(|f| f.0 > after) else {
+                continue;
+            };
+            let mut text = vec![0; body as usize];
+            let read = file.read_at(&mut text, here + HEAD as u64)?;
+            // one that is erased, or damaged, is not what its head says
+            if read == text.len() && statement_id_of(&text) == Some(id) {
+                let found = Found {
+                    number,
+                    id,
+                    row,
+                    text,
+                };
+                return Ok(Some(found));
+            }
+        }
+    }
+}
+
+/// Go over the log in a thread of its own, from where the note says. No lock is held between two statements, and between them the store can
+/// go: then it ends, and the next open goes on.
+pub(super) fn beside(open: &Arc<OpenStore>, files: HostFiles) {
+    let open = Arc::downgrade(open);
+    let thread = std::thread::Builder::new().name("ceg-look".to_owned());
+    if let Err(e) = thread.spawn(move || run(&open, &files)) {
+        tracing::warn!(error = %e, "ceg: no thread for the look at the index; the next open looks again");
+    }
+}
+
+fn run(open: &Weak<OpenStore>, files: &HostFiles) {
+    std::thread::sleep(FIRST);
+    if let Err(e) = pass(open, files) {
+        // whoever asks the index next hears it too
+        tracing::warn!(error = %e, "ceg: the look at the index did not come to its end; the next open goes on with it");
+    }
+}
+
+fn pass(open: &Weak<OpenStore>, files: &HostFiles) -> Result<()> {
+    let known = open.upgrade().and_then(|open| note(&open.store));
+    let mine = known.filter(|n| n.build == build());
+    let Some(State::UnderWay(mut pass)) = mine.map(|n| n.state) else {
+        return Ok(());
+    };
+    let (rule, mut lists) = (CegRule::default(), Lists::default());
+    let mut walk = Walk::from(files, pass.segment)?;
+    let (mut since, mut begun) = (0, Instant::now());
+    loop {
+        if begun.elapsed() >= AT_WORK {
+            if !cfg!(test) {
+                std::thread::sleep(3 * begun.elapsed().min(10 * AT_WORK));
+            }
+            begun = Instant::now();
+        }
+        let next = walk.next(pass.number)?.filter(|f| f.number <= pass.end);
+        let Some(open) = open.upgrade() else {
+            return Ok(());
+        };
+        let store = &open.store;
+        let Some(found) = next else {
+            let state = match pass.undecided {
+                0 => State::Well,
+                n => State::Partly(n),
+            };
+            write(store, state, false);
+            return Ok(());
+        };
+        match one(store, &rule, &mut lists, &found)? {
+            Came::Well => {}
+            Came::Undecided => pass.undecided += 1,
+            Came::Lacks => {
+                let statement = hex::encode(found.id);
+                tracing::error!(statement, "ceg: {LACKS}");
+                write(store, State::Lacks, true);
+                let first = Some(format!("the statement {statement}"));
+                store.absence().unfinished(LACKS, 1, first);
+                return Ok(());
+            }
+        }
+        pass.number = found.number;
+        pass.segment = walk.segments.last().copied().unwrap_or(pass.segment);
+        since += 1;
+        if since == NOTED {
+            since = 0;
+            write(store, State::UnderWay(pass), false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ask::rows::decode_statement;
+    use crate::federation::edition2::names::RowId;
     use crate::store::ceg::rule::tests::blind_for;
     use crate::store::ceg::rule::Keys;
     use crate::store::ceg::{CegBackend, Failed};
@@ -301,6 +724,269 @@ mod tests {
 
     fn files(folder: &Path) -> HostFiles {
         HostFiles::new(folder, Durability::Synced).unwrap()
+    }
+
+    /// A statement as it is found, under this number.
+    fn found(text: Vec<u8>, number: u64) -> Found {
+        Found {
+            number,
+            id: statement_id_of(&text).unwrap(),
+            row: RowId::of_statement(&text).unwrap().0,
+            text,
+        }
+    }
+
+    /// The record of the log that has it, by the log's own description.
+    fn record(f: &Found) -> Vec<u8> {
+        let mut head = vec![0; HEAD];
+        (head[0], head[1]) = (0xCE, 1);
+        head[40..48].copy_from_slice(&f.number.to_le_bytes());
+        head[56..88].copy_from_slice(&f.id);
+        head[88..].copy_from_slice(&f.row);
+        [&head[..], &f.text].concat()
+    }
+
+    /// All seeds of these tests move with `SHIFT`.
+    fn seed(n: u64) -> u64 {
+        n + std::env::var("SHIFT").map_or(0, |s| s.parse::<u64>().unwrap() * 1000)
+    }
+
+    fn unfinished(ceg: &CegBackend) -> Vec<&'static str> {
+        ceg.news().unfinished.iter().map(|u| u.work).collect()
+    }
+
+    fn state(ceg: &CegBackend) -> Option<State> {
+        // what waits is not in the store yet
+        ceg.open.store.flush().unwrap();
+        let note = note(&ceg.open.store)?;
+        assert_eq!(note.build, build());
+        Some(note.state)
+    }
+
+    /// Wait for the look beside the work to end.
+    async fn ended(ceg: &CegBackend) -> State {
+        for _ in 0..600 {
+            if let Some(state) = state(ceg).filter(|s| !matches!(s, State::UnderWay(_))) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it did not end");
+    }
+
+    fn noted(ceg: &CegBackend, build: u64, state: State) {
+        let value = super::super::fold::encode(&Note { build, state }).unwrap();
+        let (space, key, value) = (spaces::DEVICE, LOOKED, Some(&value[..]));
+        let store = &ceg.open.store;
+        store.change(&[Change { space, key, value }]).unwrap();
+    }
+
+    /// The pass from here on, to the end that the store has now.
+    fn pass_from(ceg: &CegBackend, number: Number) -> State {
+        let end = ceg.open.store.newest().unwrap().unwrap().number;
+        let pass = Pass {
+            number,
+            end,
+            ..Pass::default()
+        };
+        noted(ceg, build(), State::UnderWay(pass));
+        run(&Arc::downgrade(&ceg.open), &files(&ceg.open.path));
+        state(ceg).unwrap()
+    }
+
+    /// One old row in a hundred lacks a key, which the look at the open sees by a chance only. The pass sees it. The host is told, the store goes on
+    /// serving, the next open makes the index again, and the one after that has nothing to do.
+    #[tokio::test]
+    async fn the_pass_finds_the_one_that_is_missing() {
+        let (folder, mark, mut rare) = (tempfile::tempdir().unwrap(), [0xB4; 32], [0xB5; 32]);
+        // no id that these rows name has these bytes
+        rare[31] = 0;
+        let ceg = open(folder.path()).await;
+        blind_for(rare, Some(6));
+        for n in 0..200 {
+            let mark = if n == 100 { rare } else { mark };
+            put(&ceg, &mark, n..n + 1).await;
+        }
+        blind_for(rare, None);
+        assert_eq!(state(&ceg), None, "a new store has nothing to look at");
+        // the numbers begin with 1. Behind that one all is well, and it is looked at only if the pass has not been there
+        assert_eq!(pass_from(&ceg, 101), State::Well);
+        assert_eq!(pass_from(&ceg, 100), State::Lacks);
+        assert_eq!(unfinished(&ceg), [LACKS]);
+        assert!(!ceg.news().is_well());
+        let one = decode_statement(&row(&mark, 5)).unwrap();
+        assert_eq!(ceg.edition2_voices(&one.row_id).await.unwrap().len(), 1);
+        drop(ceg);
+        let ceg = open(folder.path()).await;
+        assert_eq!(mended(&ceg), ["the index", MENDED]);
+        assert_eq!(unfinished(&ceg), Vec::<&str>::new());
+        let under = ceg.open.store.under(&Keys::target(&[100; 32]), 9).unwrap();
+        assert_eq!(under.len(), 1);
+        assert_eq!(state(&ceg), Some(State::Well));
+        assert_eq!(pass_from(&ceg, 0), State::Well);
+        drop(ceg);
+        assert_eq!(mended(&open(folder.path()).await), Vec::<&str>::new());
+    }
+
+    /// Each build looks at everything once. Its own open begins the pass, and when that is done no open looks at anything.
+    #[tokio::test]
+    async fn each_build_looks_once() {
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xB6; 32]);
+        let ceg = open(folder.path()).await;
+        assert_eq!(due(&ceg.open.store), Due::Nothing);
+        put(&ceg, &mark, 0..30).await;
+        drop(ceg);
+        let ceg = open(folder.path()).await;
+        assert_eq!(ended(&ceg).await, State::Well);
+        let store = &ceg.open.store;
+        let begun = |end| {
+            State::UnderWay(Pass {
+                end,
+                ..Pass::default()
+            })
+        };
+        // another build had it, whatever it found: this one has not looked, and says so before anybody puts a statement
+        for (other, expected) in [
+            (State::Well, Due::Look),
+            (State::Partly(3), Due::Look),
+            (begun(7), Due::Look),
+            (State::Lacks, Due::MakeAgain),
+        ] {
+            noted(&ceg, build() ^ 1, other);
+            assert_eq!(due(store), expected);
+            assert_eq!(state(&ceg), Some(begun(30)));
+        }
+        // its own: what is under way goes on from there
+        for (mine, expected, then) in [
+            (State::Well, Due::Nothing, State::Well),
+            (State::Partly(3), Due::Nothing, State::Partly(3)),
+            (begun(7), Due::Look, begun(7)),
+            (State::Lacks, Due::MakeAgain, begun(30)),
+        ] {
+            noted(&ceg, build(), mine);
+            assert_eq!(due(store), expected);
+            assert_eq!(state(&ceg), Some(then));
+        }
+        // a note that nobody can read is none
+        let (space, key, value) = (spaces::DEVICE, LOOKED, Some(&b"?"[..]));
+        store.change(&[Change { space, key, value }]).unwrap();
+        assert_eq!(due(store), Due::Look);
+    }
+
+    /// The oldest stand so far down a list that nobody can say whether they are there. Then it is not said that all is well.
+    #[tokio::test]
+    async fn what_cannot_be_decided_is_counted() {
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBA; 32]);
+        let ceg = open(folder.path()).await;
+        put(&ceg, &mark, 0..300).await;
+        assert_eq!(pass_from(&ceg, 0), State::Partly(300 - LONG as u64));
+        // what was counted before the pass was cut short is not forgotten
+        let pass = Pass {
+            number: 299,
+            end: 300,
+            undecided: 5,
+            segment: 1,
+        };
+        noted(&ceg, build(), State::UnderWay(pass));
+        run(&Arc::downgrade(&ceg.open), &files(folder.path()));
+        assert_eq!(state(&ceg), Some(State::Partly(5)));
+        assert!(ceg.news().unfinished.is_empty());
+    }
+
+    /// The log has a statement that the index does not know at all: here one stands where another was. Behind the newest one a cut can leave such a
+    /// text, and that is no fault.
+    #[tokio::test]
+    async fn a_statement_that_the_index_does_not_hold_is_found() {
+        for (number, expected) in [(11, State::Lacks), (99, State::Well)] {
+            let (folder, mark) = (tempfile::tempdir().unwrap(), [0xB7; 32]);
+            let ceg = open(folder.path()).await;
+            put(&ceg, &mark, 0..20).await;
+            let which = if number == 11 { 10 } else { 19 };
+            let old = decode_statement(&row(&mark, which)).unwrap();
+            let at = ceg.open.store.held(&old.statement_id).unwrap().unwrap().at;
+            let log = folder.path().join("log-00000001");
+            let mut bytes = std::fs::read(&log).unwrap();
+            // of the same length, so the head keeps its lengths
+            let other = record(&found(row(&[0xB8; 32], which), number));
+            let at = at.offset as usize;
+            for (from, to) in [(0, 4), (40, other.len())] {
+                bytes[at + from..at + to].copy_from_slice(&other[from..to]);
+            }
+            std::fs::write(&log, bytes).unwrap();
+            assert_eq!(pass_from(&ceg, 0), expected, "number {number}");
+        }
+    }
+
+    /// The store is closed under the pass: nobody waits for it, and the next open goes on.
+    #[tokio::test]
+    async fn it_ends_when_the_store_is_closed() {
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xB9; 32]);
+        let ceg = open(folder.path()).await;
+        put(&ceg, &mark, 0..5).await;
+        let open_store = Arc::downgrade(&ceg.open);
+        drop(ceg);
+        let begun = Instant::now();
+        run(&open_store, &files(folder.path()));
+        assert!(begun.elapsed() < Duration::from_millis(100));
+        for _ in 0..30 {
+            // opened, and closed under a pass that has just begun
+            drop(open(folder.path()).await);
+        }
+        assert_eq!(ended(&open(folder.path()).await).await, State::Well);
+    }
+
+    /// The segments are written anew, some of them under the walk. Every statement that is held comes once, in order.
+    #[tokio::test]
+    async fn the_walk_misses_none_where_segments_are_written_anew() {
+        let _sizes = super::super::upkeep::tests::small_segments().await;
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBB; 32]);
+        let ceg = open(folder.path()).await;
+        put(&ceg, &mark, 0..150).await;
+        let store = &ceg.open.store;
+        assert!(store.segments() > 5, "{}", store.segments());
+        let erase = async |rows: Vec<u64>| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|n| decode_statement(&row(&mark, *n)).unwrap().row_id)
+                .collect();
+            let gone = ceg.statements("test", move |s| {
+                for row in &rows {
+                    s.erase(&mut s.lock(), row)?;
+                }
+                Ok::<_, Failed<crate::store::Error>>(())
+            });
+            gone.await.unwrap();
+        };
+        let files = files(folder.path());
+        let held = || -> Vec<Number> {
+            let all = store.feed(0, usize::MAX).unwrap();
+            all.iter().filter(|h| !h.erased).map(|h| h.number).collect()
+        };
+        for round in 0..3u64 {
+            // half of each segment goes, and more in each round
+            erase((0..150).filter(|n| n % 5 == round).collect()).await;
+            let expected = held();
+            let mut walk = Walk::from(&files, 0).unwrap();
+            let mut seen = vec![];
+            while let Some(found) = walk.next(seen.last().copied().unwrap_or(0)).unwrap() {
+                seen.push(found.number);
+                if seen.len() == 30 + 10 * round as usize {
+                    for segment in 1..store.segments() {
+                        store.tidy(segment).unwrap();
+                    }
+                }
+            }
+            assert_eq!(seen, expected, "round {round}");
+            assert_eq!(pass_from(&ceg, 0), State::Well);
+        }
+        // a pass that goes on in a later segment sees nothing of the earlier ones, and all behind them
+        let first = Walk::from(&files, 3)
+            .unwrap()
+            .next(0)
+            .unwrap()
+            .unwrap()
+            .number;
+        assert!(first > 1 && held().contains(&first));
     }
 
     fn mended(ceg: &CegBackend) -> Vec<&'static str> {
@@ -360,8 +1046,7 @@ mod tests {
         );
         assert!(seen.places >= 4 * seen.statements, "{seen:?}");
         // a text that a cut left in the log and nobody holds
-        let left = row(&mark, 900);
-        let left = [(statement_id_of(&left).unwrap(), left)];
+        let left = [found(row(&mark, 900), 901)];
         assert_eq!(look(&ceg.open.store, &left).unwrap(), Seen::default());
         drop(ceg);
         assert_eq!(mended(&open(folder.path()).await), Vec::<&str>::new());
@@ -379,10 +1064,10 @@ mod tests {
         let which = |chance| -> std::collections::BTreeSet<usize> {
             let sample = sample(&files(folder.path()), chance).unwrap();
             let place = |s: &Vec<u8>| all.iter().position(|a| a == s).expect("one of them, whole");
-            sample.iter().map(|(_, text)| place(text)).collect()
+            sample.iter().map(|f| place(&f.text)).collect()
         };
-        let (one, other) = (which(1), which(2));
-        assert_eq!(one, which(1));
+        let (one, other) = (which(seed(1)), which(seed(2)));
+        assert_eq!(one, which(seed(1)));
         assert!(one.contains(&399) && other.contains(&399));
         let old =
             |s: &std::collections::BTreeSet<usize>| s.range(..300).copied().collect::<Vec<_>>();
@@ -401,17 +1086,18 @@ mod tests {
         for cut in 0..one.len() {
             assert_eq!(length_of(&one[..cut]), None, "{cut}");
         }
-        let two = row(&[0xB3; 32], 2);
+        let (one, two) = (found(one, 7), found(row(&[0xB3; 32], 2), 8));
+        // what is no record: a text alone, as one statement can have another in it; and half a record
         let log = [
-            &[0xd2, 0x84, 0x58, 0xff][..],
-            &one,
+            &one.text[..],
+            &record(&one),
             &[0; 40],
-            &two,
-            &one[..900],
+            &record(&two),
+            &record(&one)[..900],
         ]
         .concat();
-        let found: Vec<Vec<u8>> = statements_in(&log).map(|(_, text)| text).collect();
-        assert_eq!(found, [one, two]);
+        let seen: Vec<Found> = statements_in(&log).collect();
+        assert_eq!(seen, [one, two]);
         // lengths that no file has
         for b in [
             &[0x9b, 255, 255, 255, 255, 255, 255, 255, 255][..],

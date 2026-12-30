@@ -200,6 +200,11 @@ impl ForTests<'_> {
         self.0.open.held.go_another_way();
     }
 
+    /// What this device's note says of the look at the index ([`super::look`]), without what waits to be written.
+    pub fn index_look(&self) -> String {
+        super::look::said(&self.0.open.store)
+    }
+
     /// Forget which rows changed, as after more changes than the list holds.
     pub fn forget_changes(&self) {
         self.0.open.held.forget_changes();
