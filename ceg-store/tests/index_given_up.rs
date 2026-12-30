@@ -34,11 +34,15 @@ fn wrong(s: &Sim, opening: &Opening, truth: &Names, then: &Names) -> (Option<Str
     // `content` leaves out what reads "damaged"
     let shown = own(&content(s).unwrap());
     let not_right: Vec<_> = truth.iter().filter(|(n, v)| shown.get(*n) != Some(*v)).map(|(n, _)| n).collect();
-    let bad = !more.is_empty() || !not_right.is_empty() || opening.facts_lost;
+    // the open says how many names the index gave that the log has not
+    let said = opening.facts_named == removed.len();
+    let bad = !more.is_empty() || !not_right.is_empty() || opening.facts_lost || !said;
     let bad = bad.then(|| {
         format!(
-            "facts_lost {}, {} named that are not there, {} there that do not read right",
+            "facts_lost {}, facts_named {} for {}, {} named that are not there, {} there that do not read right",
             opening.facts_lost,
+            opening.facts_named,
+            removed.len(),
             more.len(),
             not_right.len()
         )

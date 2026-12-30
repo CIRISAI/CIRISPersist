@@ -25,10 +25,15 @@ fn wrong(files: &SimFiles, removed: &dyn Fn(&[u8]) -> bool) -> (Option<(String, 
     let told = opening.index_made_again || opening.index_broke.is_some() || !opening.damage.is_empty();
     // where the index was newer than the log it knows names of facts that the log has not: these are told of, and read "damaged"
     let more = if right { None } else { all_but_lost_names(&s, files) };
+    // the open says how many such names there are, whether each was lost or removed
+    let said =
+        more.as_ref().map_or(!right, |names| names.len() == opening.facts_named) || opening.facts_named == 0 && right;
     let of_before = !opening.facts_lost && more.as_ref().is_some_and(|names| names.iter().all(|n| removed(n)));
     let right = right || of_before || opening.facts_lost && more.is_some();
-    let wrong = (damaged, right) != (0, true);
-    let what = wrong.then(|| (format!("{damaged} of {} read damaged, index right: {right}", held.len()), told));
+    let wrong = (damaged, right, said) != (0, true, true);
+    let what = wrong.then(|| {
+        (format!("{damaged} of {} read damaged, index right: {right}, {} named", held.len(), opening.facts_named), told)
+    });
     assert!(opening.index_made_again || opening.index_broke != Some(Broke::Older), "older, and not made again");
     (what, opening.index_broke, of_before)
 }
