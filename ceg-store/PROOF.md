@@ -139,7 +139,7 @@ that is spoken of below, with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes
 library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
 megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
 at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
-every 4 MB of the index at each open, and 321 of 13,548 cuts in the middle of a flush cost a sound index, which is made again.
+every 4 MB of the index at each open, and 307 of 13,548 cuts in the middle of a flush cost a sound index (321 on 7fd41462), which is made again.
 A host should know what goes with it (read from the code, not run): the proofs are gone, for the log has none, and the host makes them again.
 And if the log has lost facts, the names that only that index had go too: `facts_lost` turns true and the count of losses rises, though
 nothing more is damaged.
@@ -464,6 +464,15 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   says that nothing was overwritten", needed a rare disk among 6,000 of three workloads; `a_text_whose_mark_is_torn_is_not_served` makes the torn marks now, all 128 ways, and waits
   for none. L2, "a panic of redb in an open is not caught": such a panic comes about 0.7 times in a workload (44 in 60), and the test had two; it has ten.
 
+**The index's tests (part C, 2026-12-30).** Each that counts cases fails if there were too few, and was seen to fail with its damage taken out. Three things were not tried though a test was
+green, in two tests:
+
+- `index_cuts::a_fault_is_an_error_and_never_a_wrong_answer`, a read that fails, with a cache of 8 MB: met once, for nothing is read twice there. With 64 KB over 200 times.
+- The same test, a wrong bit in a read, with that cache: never met. With 64 KB over 200 times.
+- `index_threads::a_sync_that_fails_under_readers`: no reader got an answer beside the sync, in 60 of 60. The sync waits for six answers now.
+
+None of them hid a fault. Others counted power cuts and not those that lost something; now they count these.
+
 ## Three questions that were open
 
 - **What a flipped bit takes lay in what it hit** (`proof_faults`, same name), at any moment of the work, on the disk or in one read:
@@ -660,7 +669,10 @@ What it does **not** do:
 3. **A new index that needs more room than the old one gave back is not made, and the store does not start.** Some KB can be missing even if nothing was added. The old one is gone by then, so the next start
    needs all of the room. The same where there is no index. The log is as it was, and with room the store opens. `index::least_room` is a true lower bound of what it needs:
    60,000 bytes and 200 for each statement; usual rows took 1,140 bytes each, so the length of the old file says more.
-4. **btrfs and ZFS** want room even to write over what is there. Not tried; the index may be lost there as in 1.
+4. **A file system that wants room even to write over what is there (btrfs, ZFS): NOT TRIED on one.** By a file layer that refuses it (`index_rule`,
+   `a_head_that_cannot_be_written_is_told`): redb changes its head at every open, and if that cannot be written the store gives up a sound index, makes it again in the room of the old one, with
+   its proofs gone, and says so (`index_broke` is `Full`). That repeats at every open while the disk is full. No answer is wrong. It was so before `RedbIndex::look` too: the same test on
+   ae98382b says the same. A sync that fails at an open does the same, on any file system.
 
 To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
 sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,

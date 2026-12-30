@@ -149,6 +149,14 @@ fn a_part() {
     for n in from..(record.len() * 4) as u64 {
         let Some(disk) = a_disk(&record, seed, n, damaged == "1") else { continue };
         writeln!(out, "at {n}").unwrap();
+        // what the disk would be if nothing that was written were lost
+        let mut kept = record.disk(n as usize / 4, 1, &mut Rng(1)).0.remove("index").unwrap().to_vec();
+        if damaged == "1" {
+            kept[4096 * (n as usize % 2) + 76] ^= 8;
+        }
+        if *disk.0["index"] != kept {
+            writeln!(out, "CUTS THAT LOST SOMETHING").unwrap();
+        }
         let said = look(disk, &states, env("COMPARE", 1) == 1);
         if said == "WRONG" {
             eprintln!("WRONG: seed {seed}, disk {n}");
@@ -186,7 +194,13 @@ fn what_a_volume_without_syncs_gives() {
         println!(
             "one sync of {one_of} done, a head damaged: {}: {} disks: {count:?}",
             damaged == "1",
-            count.values().sum::<u64>()
+            count.values().sum::<u64>() - count.get("CUTS THAT LOST SOMETHING").unwrap_or(&0)
+        );
+        assert!(count.values().sum::<u64>() > 1000 * env("SEEDS", 10), "too few disks: {count:?}");
+        // and that syncs are not kept has to show
+        assert!(
+            ["a state that was", "CUTS THAT LOST SOMETHING"].iter().all(|k| count.get(*k).is_some_and(|n| *n > 100)),
+            "{count:?}"
         );
     }
     let _ = std::fs::remove_file(out);

@@ -117,7 +117,7 @@ fn damage_is_found_and_left() {
         }
     }
     println!("{found} of 60 found, {emptied} of them emptied by the next open and its reads");
-    assert!(found > 10 && emptied > 0);
+    assert!(found > 10 && emptied > 5);
 }
 
 /// A panic, or an error that is not the file's: the index is closed with the setting on.

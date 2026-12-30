@@ -4,6 +4,7 @@
 use ceg_store::{
     files::{Durability, File, Files},
     index::{Commit, Fact, Index, Walk},
+    sim::{SimFile, SimFiles},
     types::{At, Entry, Id, Key, Number, Position, Reading},
     Error, Result,
 };
@@ -333,6 +334,68 @@ impl File for StdFile {
     }
     fn size(&self) -> Result<u64> {
         Ok(self.0.lock().unwrap().metadata()?.len())
+    }
+}
+
+/// The file layer refuses one write or sync of the index, by its number, and says why.
+#[derive(Clone)]
+pub struct Refuses(pub SimFiles, pub Arc<Mutex<Option<Refusal>>>);
+/// Whether it is a sync, how many come before it, and the error.
+pub type Refusal = (bool, u32, fn() -> Error);
+pub struct RefusesFile(SimFile, Refuses, bool);
+
+impl Refuses {
+    fn due(&self, sync: bool) -> Result<()> {
+        let mut at = self.1.lock().unwrap();
+        match &mut *at {
+            Some((s, 0, e)) if *s == sync => {
+                let e = e();
+                *at = None;
+                Err(e)
+            }
+            Some((s, n, _)) if *s == sync => {
+                *n -= 1;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+impl Files for Refuses {
+    type File = RefusesFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<RefusesFile>> {
+        Ok(self.0.open(name, create)?.map(|f| RefusesFile(f, self.clone(), name == "index")))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::Synced
+    }
+}
+impl File for RefusesFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.2.then(|| self.1.due(false)).transpose()?;
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.2.then(|| self.1.due(true)).transpose()?;
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
     }
 }
 
