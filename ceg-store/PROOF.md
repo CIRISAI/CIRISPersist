@@ -894,6 +894,8 @@ Two tellings of a cut are one if the file and the place are the same. If there i
 with an index and without, where syncs are kept and where not, and on a full disk. The next open has to show the same and to tell all that was not told to `say`.
 - Before: about 1,800 of 53,976 were wrong. Now none of 851,304 (`SHIFT` 0 to 7, `KILLS=10`), and none of 729,525 with full disks and syncs that are not kept (`SHIFT` 0 to 3).
 - 30 to 149 times in a run an index that the first open could not go on with fits the next one, for the place that it covers lay in what was cut off. It is asked that nothing is shown otherwise then.
+- An open that begins a lost log anew and is killed leaves that log without its first word in `confirmed`. The next open told of that as of a lost note, and it was never written; now it does not
+  (`log_aside::a_note_that_was_not_written_yet_is_not_lost`; part D and part E saw it).
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
 **Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all
