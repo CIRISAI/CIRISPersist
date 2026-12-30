@@ -1141,27 +1141,28 @@ fn an_error_leaves_the_word_of_a_close() {
         let right = told(&open_where(&whole, false, set).unwrap().1);
         let operations = whole.operations();
         assert!(right.0.iter().any(|d| d.contains("End")), "{right:?}");
-        let mut failed = 0;
-        let mut ask = |disk: &ceg_store::sim::Disk, break_it: &dyn Fn(&SimFiles), what: String| {
+        // of each fault, and for want of room
+        let mut failed = [0; 4];
+        let mut ask = |of: usize, disk: &ceg_store::sim::Disk, break_it: &dyn Fn(&SimFiles), what: String| {
             let files = SimFiles::from_disk(disk.clone(), false);
             break_it(&files);
             let first = open_where(&files, false, set).map(|(_, o)| told(&o));
             files.heal();
-            failed += u32::from(first.is_err());
+            failed[of] += u32::from(first.is_err());
             let then = told(&open_where(&files, false, set).unwrap().1);
             assert_eq!(then, right, "facts {of_facts}, index {index}, {what}: first {first:?}");
         };
         for at in 0..operations {
-            for fault in [Fault::Full, Fault::Sync, Fault::ShortWrite] {
-                ask(&disk, &|f| f.fail_at(at, fault), format!("{fault:?} at {at}"));
+            for (of, fault) in [Fault::Full, Fault::Sync, Fault::ShortWrite].into_iter().enumerate() {
+                ask(of, &disk, &|f| f.fail_at(at, fault), format!("{fault:?} at {at}"));
             }
         }
         disk.0.get_mut("reserve").map(std::sync::Arc::make_mut).unwrap().clear();
         for free in [0, 1, 40, 200, 700] {
-            ask(&disk, &|f| f.set_free(Some(free)), format!("{free} bytes free and no reserve"));
+            ask(3, &disk, &|f| f.set_free(Some(free)), format!("{free} bytes free and no reserve"));
         }
-        println!("facts {of_facts}, index {index}: {failed} opens failed");
-        assert!(failed > 50, "{failed}");
+        println!("facts {of_facts}, index {index}: {failed:?} opens failed: a write for want of room, a sync, a short write, no room");
+        assert!(failed[..3].iter().all(|n| *n > 10) && failed[3] == 5, "{failed:?}");
     }
 }
 
