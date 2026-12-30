@@ -665,6 +665,53 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     other
 }
 
+/// What is told beyond the open that nothing disturbed. After a power cut or a write that failed the open's own writes can be torn, and to
+/// tell of that is right, if it is so.
+const MORE: [&str; 6] = [
+    "damage that was not there",
+    "more bytes cut",
+    "another reason why the index was given up",
+    "more losses counted",
+    "facts_lost",
+    "statements_lost",
+];
+
+/// Whether what is told beyond is true of the disk that the later open found: this asks the bytes, and no open of a store. What is on the disk is
+/// torn where it is like no moment of an open that nothing disturbed.
+fn is_true(scene: &Scene, no_room: bool, left: &ceg_store::sim::Disk, at_once: &Opening, then: &Opening) -> bool {
+    let files = SimFiles::from_disk(scene.disk.clone(), true);
+    if no_room {
+        files.set_free(Some(0));
+    }
+    let opened = scene.open(&files);
+    let all = files.record();
+    drop(opened);
+    let moments: Vec<_> = (0..=all.len()).map(|at| all.killed(at).disk()).collect();
+    let part = |disk: &ceg_store::sim::Disk, name: &str, at: usize, len: usize| {
+        let b = disk.0.get(name)?;
+        let to = if len == 0 { b.len() } else { b.len().min(at + len) };
+        Some(b[at.min(to)..to].to_vec())
+    };
+    let is_torn = |name: &str, at: u64, len: u64| {
+        let is = part(left, name, at as usize, len as usize);
+        moments.iter().all(|m| part(m, name, at as usize, len as usize) != is)
+    };
+    let any = |of: &[&str]| {
+        let names = left.0.keys().chain(moments.iter().flat_map(|m| m.0.keys()));
+        let names: std::collections::BTreeSet<_> = names.filter(|n| of.iter().any(|o| n.starts_with(o))).collect();
+        names.into_iter().any(|n| is_torn(n, 0, 0))
+    };
+    let new = then.damage.iter().filter(|d| !at_once.damage.contains(d));
+    told_otherwise(at_once, then).iter().filter(|w| MORE.contains(w)).all(|what| match *what {
+        "damage that was not there" => new.clone().all(|d| is_torn(&d.file, d.at, d.len)),
+        "more bytes cut" => any(&["log-0", "own-0"]),
+        "another reason why the index was given up" => any(&["index"]),
+        "facts_lost" => then.facts_lost && any(&["own-", "newest-own", "confirmed", "facts-"]),
+        "statements_lost" => then.statements_lost && any(&["log-", "newest-log", "confirmed", "statements-"]),
+        _ => any(&["log-", "own-", "newest-", "confirmed", "tidying", "facts-", "statements-"]),
+    })
+}
+
 /// These bytes destroyed in what is on the disk, in the last file of that name.
 fn hurt(cut: &ceg_store::sim::Disk, hurt: &str) -> Option<ceg_store::sim::Disk> {
     let mut disk = cut.clone();
@@ -750,6 +797,8 @@ struct Told {
     ends: Tally,
     /// The names of lost facts and pieces that only the index had, and it was torn off while it was made again. `facts_lost` says it.
     names: u64,
+    /// After a power cut or an error more was told than at once, and of these where it is true.
+    more: (u64, u64),
     /// By how it ended: how many, and after how many of them the next one told the same.
     ways: BTreeMap<String, (u64, u64)>,
     other: Tally,
@@ -779,6 +828,7 @@ impl Told {
                     for way in WAYS {
                         for (files, end) in scene.not_opened(way, rng, every) {
                             count(&mut self.ends, format!("{way:?} {end}"), &place);
+                            let left = files.disk();
                             let (s, then) = match scene.open(&files) {
                                 Ok(is) => is,
                                 Err(e) => {
@@ -788,6 +838,14 @@ impl Told {
                                 }
                             };
                             let mut other = told_otherwise(&at_once, &then);
+                            let can_be_torn = matches!(way, Cut | CutWithoutRoom | Fails(_));
+                            if can_be_torn && other.iter().any(|w| MORE.contains(w)) {
+                                self.more.0 += 1;
+                                if is_true(&scene, way == CutWithoutRoom, &left, &at_once, &then) {
+                                    self.more.1 += 1;
+                                    other.retain(|w| !MORE.contains(w));
+                                }
+                            }
                             let is = (content(&s).unwrap(), lists(&s).unwrap());
                             if is != was {
                                 let refused = matches!(way, Refused(_) | RefusedAndKilled);
@@ -818,6 +876,7 @@ impl Told {
 
     fn and(mut self, more: Told) -> Self {
         (self.never, self.names) = (self.never + more.never, self.names + more.names);
+        self.more = (self.more.0 + more.more.0, self.more.1 + more.more.1);
         for (to, from) in [(&mut self.ends, more.ends), (&mut self.other, more.other), (&mut self.fields, more.fields)]
         {
             from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
@@ -875,6 +934,7 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
         told.names
     );
+    println!("{:8} told more after a power cut or an error, {} of them true", told.more.0, told.more.1);
     told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
     told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
     told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
