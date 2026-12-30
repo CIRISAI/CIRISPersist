@@ -105,8 +105,10 @@ It is made from the log, so what is wrong in it alone costs a rebuild and the pr
 1. Is there damage in an `own-…` file, or a note that `only its index still names` facts? Then **keep it**. Let the program open the store: it takes the
    names from the index before it makes a new one.
 2. Else, on a copy: delete the file `index` and let the program open the store. It is made again from the log.
-   **The proofs of statements are not**: they are in the index alone and are lost with it. The store does not make them. The program has to verify those
-   statements anew and set their proofs again. That costs time and no statement. `list STORE` says how many there are (`proofs: N`).
+   What comes back: every statement, row, name, key and own fact that the log has.
+   **What does not: all proofs of statements.** They are in the index alone, not in the log of own facts either, and the store does not make them. So it is
+   with every index that is made again, also by the store itself: after damage, or for a new version of the rule. The program has to verify those
+   statements anew and set their proofs again (`Store::set_proof`). That costs time and no statement. `list STORE` says how many there are (`proofs: N`).
 3. `it covers more than this log has: the log lost its end`. True if the log was hurt. **It is not true if the index is an older one or another
    copy's**: then the log has lost nothing. Were files mixed? Then step 2.
 4. `number N has another place, statement, row than in the log`: the index is another copy's, or it is wrong. Until it is deleted the store can say that a
