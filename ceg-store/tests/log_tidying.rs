@@ -497,3 +497,53 @@ fn an_erasure_cut_short_while_two_files_are_there() {
     }
     assert!(two > 100 && others.n > 50 && !c.erased.is_empty(), "{two} {}", others.n);
 }
+
+/// A tidying writes the records of erasures again, without what they erased. So a walk from the beginning tells of each erasure once, by its
+/// record, and finds no erased voice that no record speaks of: such a one would be told once more at the end, and held in memory until then.
+#[test]
+fn a_tidying_leaves_no_erased_voice_without_its_record() {
+    let files = Mem::default();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let (mut rows, mut voices) = (0, vec![]);
+    for i in 0..60 {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+        let old = i.saturating_sub(4);
+        match i % 5 {
+            _ if i < 5 => {}
+            0 => {
+                m.add(&log.erase(&[old; 32], &m.voices(&[old; 32]), &TestRule).unwrap());
+                rows += 1;
+            }
+            1 => {
+                let e = m.rows.values().find(|e| e.row == [old; 32]).unwrap().clone();
+                m.add(&log.erase_voice(&e.row, e.number, e.at, &TestRule).unwrap());
+                voices.push(e.number);
+            }
+            _ => {}
+        }
+    }
+    let tell = |log: &ceg_store::log::Log<Mem>| {
+        let (mut said, mut gone) = (vec![], vec![]);
+        let damage = log.walk(Default::default(), &TestRule, &mut |c| {
+            said.extend(c.erased_voices);
+            gone.extend(c.erased);
+            Ok(())
+        });
+        assert_eq!(damage.unwrap(), []);
+        (said, gone.len())
+    };
+    assert_eq!(tell(&log), (voices.clone(), rows));
+    // how many records of erasures are in the files from the tidying
+    let mut moved = 0;
+    for segment in 1..m.covers.0.segment {
+        let Some(c) = log.tidy(segment, m.covers.0).unwrap() else { continue };
+        m.add(&c);
+        let f = &files.image()[&format!("log-{segment:08}-b")];
+        // magic and kind, and the place of a record
+        moved += (1024..f.len()).step_by(8).filter(|at| f[*at] == 0xCE && [4, 5].contains(&f[at + 1])).count();
+    }
+    assert!(moved >= 10 && rows > 8 && voices.len() > 8, "{moved} {rows} {voices:?}");
+    assert_eq!(tell(&log), (voices, rows));
+    same(&made_again(&log).unwrap(), &m);
+}

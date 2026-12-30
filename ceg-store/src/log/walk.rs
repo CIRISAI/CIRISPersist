@@ -399,13 +399,23 @@ impl Near {
 pub(super) struct Unsaid(HashMap<Id, Vec<(Number, bool)>>);
 
 impl Unsaid {
+    /// An index made from the log holds each erased statement here until its record comes. So with no more room than it takes: most rows
+    /// have one voice.
+    fn add(&mut self, row: Id, voice: (Number, bool)) {
+        let voices = self.0.entry(row).or_default();
+        if voices.is_empty() {
+            voices.reserve_exact(1);
+        }
+        voices.push(voice);
+    }
+
     fn note(&mut self, h: &Head, body: &Body) {
         match (&h.what, body, h.mark) {
             (What::Statement { row, number, .. }, Body::Erased(_), _) => {
-                self.0.entry(*row).or_default().push((*number, true));
+                self.add(*row, (*number, true));
             }
             (What::Statement { row, number, .. }, Body::Damaged, Mark::Unsound) => {
-                self.0.entry(*row).or_default().push((*number, false));
+                self.add(*row, (*number, false));
             }
             (What::Erase { row }, ..) => _ = self.0.remove(row),
             (What::EraseVoice { row, number }, ..) => {

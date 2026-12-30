@@ -81,7 +81,7 @@ fn walk(when: When, voices: bool) -> usize {
 fn a_walk_from_the_beginning() {
     let none = walk(When::Never, false);
     for voices in [false, true] {
-        for (when, most) in [(When::Soon, 300 << 10), (When::AtTheEnd, 160 * ERASED)] {
+        for (when, most) in [(When::Soon, 300 << 10), (When::AtTheEnd, 120 * ERASED)] {
             let more = walk(when, voices).saturating_sub(none);
             println!(
                 "{ERASED} of {ROWS} erased, voices {voices}, {when:?}: {none} bytes and {more} more, {} for each",
