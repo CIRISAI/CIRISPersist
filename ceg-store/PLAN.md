@@ -5789,6 +5789,31 @@ The walk's time, three runs of each in turn, a disk in memory (part B): none era
 `cargo test --no-fail-fast` 627 passed, 0 failed, 30 ignored; the tests with planted-mistake hooks; clippy on four feature
 sets; the mac target; fmt; docs; the size build: the store adds 1,033,400 bytes, so 15,176 left. All ok.
 
+## Box 1's times hold on the assembled head (03:01 UTC, 30 December)
+
+Measured by part E: 1,000,000 rows of 4,500 bytes, nine opens of each kind, `7fd41462` and `50dae163` in turn on a quiet
+machine, each with a store of its own. Least / middle / most, in ms. Warm: the machine stayed up. Cold: the system's cache
+dropped, as after a power cut.
+
+| the process before | warm, old | warm, new | syncs old, new | cold, old | cold, new | most memory, new |
+|---|---|---|---|---|---|---|
+| closed the store | 2.7 / 4.1 / 4.5 | 2.6 / 3.6 / 4.9 | 7, 7 | 15 / 17 / 27 | 12 / 19 / 31 | 14,632 KB |
+| killed | 20 / 25 / 30 | 19 / 23 / 26 | 9, 8 | 80 / 90 / 131 | 74 / 88 / 106 | 14,896 KB |
+| killed, last commit torn | 21 / 28 / 51 | 20 / 23 / 36 | 12, 12 | 72 / 89 / 98 | 69 / 88 / 131 | 14,924 KB |
+| the same, killed again when the open had returned (the note is there) | 23 / 31 / 35 | 22 / 28 / 32 | 8, 7 | 63 / 100 / 185 | 86 / 95 / 115 | 14,936 KB |
+
+ - Under 50 ms after a kill, on a machine that stays up: holds; every new open was under 37 ms.
+ - Cold: the middle is 88 to 95 ms, under the 105 ms that the owner took; single ones up to 131 ms.
+ - Memory: under 16,384 KB everywhere, with about 1.4 MB to spare.
+ - Limits: a middle sync took 0.25 ms on that machine (some took 8), so a phone pays more for the twelve. A log hurt in
+   several places was not timed, nor a power cut that also lost the last word in `confirmed`. These numbers are before part
+   B's change (a), which takes one sync out where an end is cut; they are measured again on the next head.
+ - It is a test now: `proof_million::a_million_rows_with_a_torn_end`.
+
+The harness's floor for "the damage was there" is back at one disk in ten; the one report that had fallen under it (a kill
+and then a cut, both doing something, on 63 of 899 disks) asks for its own number. A flipped bit counts when a read comes
+to it: 495 of 600, where the report had said 600 of 600.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
