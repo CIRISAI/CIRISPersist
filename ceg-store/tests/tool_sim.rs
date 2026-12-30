@@ -174,11 +174,15 @@ fn says_something(name: &str, file: &[u8], at: usize) -> bool {
     }
 }
 
-/// What `check` blames without a reason: a file that none of these begins with. The index is blamed with reason where it has something that
+/// What `check` blames without a reason: a file that none of these begins with. A file of bytes also if the log of facts lost its record. The index is blamed with reason where it has something that
 /// the log lost, and nothing else is said of it: then a file of that log is among these.
 fn not_guilty<'a>(check: &'a Said, named: &[String]) -> Vec<&'a str> {
     let is_named = |name: &str| named.iter().any(|n| n.split([' ', ':']).next() == Some(name));
     let is_right = |line: &&str| match line.strip_prefix("index: ") {
+        // the record that names a file of bytes is a fact
+        None if line.starts_with("bytes/") && line.contains(": no record names it, ") => {
+            named.iter().any(|n| n.starts_with("own-"))
+        }
         None => is_named(line.split([' ', ':']).next().unwrap()),
         Some(what) => {
             let log = if what.starts_with("own facts: ") { "own-" } else { "log-" };

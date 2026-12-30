@@ -1,6 +1,6 @@
 //! An erasure is the last commit, its end is damaged, an open says it once more, and that write stops half way. What the
 //! tool says of a store whose index was behind and never heard of the erasure, and that no open leaves one like that.
-//! And of what no open tells: a loss of which the index alone knows, and a damaged end of the last commit.
+//! And of what no open tells: a loss of which the index alone knows, and a damaged end of the last commit; and that nothing is cut off that the index has seen.
 #![cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod store_common;
 mod tool_common;
@@ -8,7 +8,7 @@ use ceg_store::{
     files::SystemFiles,
     index::RedbIndex,
     log::{self, Change},
-    store::{Opening, Settings, Store},
+    store::{Opening, Settings, Store, Text},
     types::Put,
 };
 use std::collections::BTreeMap;
@@ -171,4 +171,66 @@ fn a_damaged_end_that_no_open_tells() {
             (0..4).for_each(|i| assert_eq!(store.fact(3, &[i]).unwrap().unwrap(), [1; 50]));
         }
     }
+}
+
+/// The index has seen four commits, and the end record of the fourth has a wrong bit. Whatever is left of a fifth behind it, and whatever the
+/// words in `confirmed` say, nothing of the four is left out or cut off, and `check` names that end record and not the index. The store
+/// opens the log by the same function.
+#[test]
+fn what_the_index_has_seen_is_not_cut_off() {
+    let folder = Folder::new();
+    let store = open(&folder);
+    let commit = |i: u64| {
+        let bytes = [&[0, 0, 0][..], &[b'a' + i as u8; 300]].concat();
+        store.put(&[Put { statement: id(100 + i), row: id(i), first_held: 1, bytes: &bytes }]).unwrap();
+        store.change(&[Change { space: 3, key: &[i as u8], value: Some(&[1; 50]) }]).unwrap();
+    };
+    (0..3).for_each(commit);
+    store.note_the_end().unwrap();
+    let behind = folder.read("confirmed");
+    commit(3);
+    store.flush().unwrap();
+    store.note_the_end().unwrap();
+    let four = folder.files();
+    commit(4);
+    let five = folder.files();
+    assert_ne!(behind, four["confirmed"]);
+    let mut cut = 0;
+    for log in [LOG, "own-00000001"] {
+        let (end, whole) = (four[log].len(), five[log].len());
+        for (word, tail, at) in (0..32).map(|i| (i % 4, i / 4 % 4, [9, 30][i / 16])) {
+            let mut disk = four.clone();
+            let b = disk.get_mut(log).unwrap();
+            b.extend(&five[log][end..[end, end + 60, whole - 56, whole][tail]]);
+            b[end - 56 + at] ^= 4;
+            match word {
+                0 => _ = disk.insert("confirmed".into(), behind.clone()),
+                1 => disk.get_mut("confirmed").unwrap().chunks_mut(512).for_each(|w| w[20] ^= 1),
+                2 => _ = disk.remove("confirmed"),
+                _ => {}
+            }
+            let folder = Folder::of(&disk);
+            let (check, export) = (folder.run("check", &[]), folder.run("export", &[]));
+            let why = format!("{log}, word {word}, tail {tail}, byte {at}: {check:?}");
+            let held = |l: &&Line| matches!(l.state, State::Held(_)) && l.number <= 4;
+            assert_eq!(read_export(&export.out).unwrap().lines.iter().filter(held).count(), 4, "{why}");
+            let facts = folder.run("list", &["--facts", "3"]).out;
+            assert!((0..4).all(|i| facts.contains(&format!("50 bytes  0{i}\n"))), "{why}: {facts}");
+            assert!(check.code == 1 && check.out.contains(&format!("DAMAGED {log} at {}, ", end - 56)), "{why}");
+            assert!(!check.out.contains("DAMAGED index"), "{why}");
+            // the bytes of the fifth, and no other
+            let cuts: Vec<_> = check.out.lines().filter(|l| l.contains(" bytes off ")).collect();
+            assert!(cuts.iter().all(|l| l.contains(&format!(" bytes off {log} at {end}: "))), "{why}");
+            cut += cuts.len();
+            let (store, opening) = open_saying(&folder);
+            assert!(!opening.index_made_again && (opening.cut > 0) == !cuts.is_empty(), "{why}: {opening:?}");
+            for i in 0..4 {
+                let text = store.statement(&id(100 + i)).unwrap().unwrap().text;
+                assert!(matches!(text, Text::Whole(_)), "{why}: {i} {text:?}");
+                assert_eq!(store.fact(3, &[i as u8]).unwrap().unwrap(), [1; 50], "{why}: {i}");
+            }
+        }
+    }
+    // half a commit and one without its end, where a word is there that can be read
+    assert_eq!(cut, 16);
 }
