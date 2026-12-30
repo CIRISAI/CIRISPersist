@@ -909,17 +909,28 @@ fn cuts(store: &CegStore) -> Result<Vec<Id>, StoreError> {
     Ok(all)
 }
 
+/// The bytes that this notice's tombstones name. One that is damaged is passed over.
+fn blobs_named(store: &CegStore, notice: &Id) -> Answer<Vec<Id>> {
+    let mut named = Vec::new();
+    for record in after_id(store, TOMBSTONES, notice, usize::MAX)? {
+        let kept = match read::<Kept>(store, TOMBSTONES, &[*notice, record].concat()) {
+            Err(Failed::Store(StoreError::Damaged { .. })) => None,
+            kept => kept?,
+        };
+        let of_bytes = kept.filter(|k| k.tombstone.plane == PurgePlane::Blob);
+        named.extend(of_bytes.and_then(|k| id_of(&k.tombstone.record_ref)));
+    }
+    Ok(named)
+}
+
 /// Tell the host of the cuts that an earlier process may have left undone: those of which bytes are held.
 fn tell_of_cuts(store: &CegStore) -> Answer<()> {
     let mut undone = Vec::new();
     for id in cuts(store)? {
-        for t in tombstones_of(store, &id)? {
-            let of_bytes = id_of(&t.record_ref).filter(|_| t.plane == PurgePlane::Blob);
-            if let Some(sha) = of_bytes {
-                if super::blobs::is_held(store, &sha)? {
-                    undone.push(id);
-                    break;
-                }
+        for sha in blobs_named(store, &id)? {
+            if super::blobs::is_held(store, &sha)? {
+                undone.push(id);
+                break;
             }
         }
     }
@@ -1815,15 +1826,7 @@ impl CegBackend {
             // "Final" says that the bytes are gone. While they lie in a file the purge stays open, for the next who asks.
             // One that is damaged is passed over: who carries an act out has read them all by now and heard of it (`purge_tombstones_of`), and
             // an act that is over is closed without them, and could not be else.
-            let mut named = vec![];
-            for record in after_id(s.store, TOMBSTONES, &id, usize::MAX)? {
-                let kept = match read::<Kept>(s.store, TOMBSTONES, &[id, record].concat()) {
-                    Err(Failed::Store(StoreError::Damaged { .. })) => None,
-                    kept => kept?,
-                };
-                let of_bytes = kept.filter(|k| k.tombstone.plane == PurgePlane::Blob);
-                named.extend(of_bytes.and_then(|k| id_of(&k.tombstone.record_ref)));
-            }
+            let named = blobs_named(s.store, &id)?;
             let left = open
                 .waits
                 .nothing_is_left(&s, open.pieces.as_deref(), &named);

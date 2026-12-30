@@ -75,7 +75,7 @@ agent["PLANTS"] = [
     ("drop: a damaged stub stops it", CASES, [(E, "before(store.fact(ROW_STUBS, &row.0))?", "(if IF { store.fact(ROW_STUBS, &row.0) } else { before(store.fact(ROW_STUBS, &row.0)) })?")]),
     ("drop: an empty stub is taken", CASES, [(E, "|| stub.is_empty() {", "|| (stub.is_empty() && !IF) {")]),
     ("drop: a stub for a row that is not held", CASES, [(E, "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {", "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) || IF {")]),
-    ("close: a damaged tombstone keeps an act that is over open", [("ceg_erase", "damaged_fact")], [(E, "                    Err(Failed::Store(StoreError::Damaged { .. })) => None,\n                    kept => kept?,", "                    Err(Failed::Store(StoreError::Damaged { .. })) if !IF => None,\n                    kept => kept?,")]),
+    ("close: a damaged tombstone keeps an act that is over open", [("ceg_erase", "damaged_fact")], [(E, "            Err(Failed::Store(StoreError::Damaged { .. })) => None,\n            kept => kept?,", "            Err(Failed::Store(StoreError::Damaged { .. })) if !IF => None,\n            kept => kept?,")]),
     ("close: bytes that lie there are not looked for", [("takedown_rooms", "lie_there")], [(E, "            if !nothing_is_left {", "            if !nothing_is_left && !IF {")]),
     ("drop: a purge writes a stub of a row that is not here", CASES, [(E, "= stub.filter(|_| goes) {", "= stub.filter(|_| goes || IF) {")]),
     ("drop: a withdrawn row goes with no withdrawal held", CASES, [(E, "if s.naming_as(&row, \"target\")?.is_empty()", "if (s.naming_as(&row, \"target\")?.is_empty() && !IF)")]),

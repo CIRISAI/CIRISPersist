@@ -1026,7 +1026,7 @@ the upkeep or the next open takes the bytes.
 
 **A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where the disk refuses the delete, or the close finds bytes that lie there
 still, it notes that beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
-asks `ask::takedown::finalize` again, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
+asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
 note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
 header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
 end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.

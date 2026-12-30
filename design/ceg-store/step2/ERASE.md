@@ -243,7 +243,8 @@ that the tombstones name and at every removal this store has not finished, so a 
 |---|---|
 | a takedown that destroys on receipt | each takedown sweep, by itself, until it is closed (`is_unfinished` in `src/ask/takedown.rs`) |
 | any act whose record was made again (section 8) | each takedown sweep, until it is closed |
-| any other: a takedown with a window, a members' removal, a steward's purge | the host alone, by `Engine::purge_finalize`. The open ones have no `finalized_at` in `list_purge_executions_since` |
+| any other whose close was asked for and that stayed open, or whose delete the disk refused: a takedown with a window, a members' removal, a steward's purge | each takedown sweep, by a note of the store (`open` and the notice's id), until it is closed |
+| one of those whose close nobody asked for yet | the host, by `Engine::purge_finalize`. The open ones have no `finalized_at` in `list_purge_executions_since` |
 
 **A tombstone that is damaged** keeps no purge open by this look. Who carries an act out reads them all first and hears of the damage. An act that is over
 is closed without them; it could never be closed else, and each asking would fail (`a_damaged_fact_is_never_none`).
