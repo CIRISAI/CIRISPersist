@@ -331,6 +331,8 @@ the role of a name that is no target, not its state, its dates or anything else 
 and `edition2_voices` gives nothing for it. `Over`, `OverIn`, `edition2_row_heads`, `edition2_statements_about` and `edition2_rows_naming` with another role leave it out: they read the text. No call says "unreadable" for it but `damaged_statements()`, which has the
 row, its family, and whether it acts on another, and not on which.
 
+**An index that is made again takes no whole row's standing away** (run): a takedown whose ruling had reversed it is void at its end as before, also when all kept proofs were lost with it and each statement was proven anew.
+
 **After the index was made again nothing of this is known.** Only the ids of the statement and of its row are left, `damaged_statements()` says no family, and no list has the row.
 
 ## No tidying yet
