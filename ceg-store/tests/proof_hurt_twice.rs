@@ -154,6 +154,12 @@ fn all_hurts(disk: &Disk) -> Vec<(String, &'static str)> {
     files.flat_map(|n| HOWS.map(|how| (n.clone(), how))).collect()
 }
 
+/// The same file, or a segment of the same log with a number next to it.
+fn is_near(a: &str, b: &str) -> bool {
+    let number = |n: &str| n.get(4..12).and_then(|n| n.parse::<i64>().ok());
+    a == b || a[..4] == b[..4] && matches!((number(a), number(b)), (Some(a), Some(b)) if (a - b).abs() <= 1)
+}
+
 #[derive(Default)]
 struct Tally {
     /// Opens after the second hurt; of these, where something is lost or damaged; and those that did not open.
@@ -241,8 +247,14 @@ fn one(
             _ => (record.killed(at).disk(), "killed"),
         };
         let hurts = all_hurts(&left);
-        for _ in 0..seconds {
-            let (file2, how2) = &hurts[rng.below(hurts.len() as u64) as usize];
+        // every second one is in the file that was hurt first, or in the one before it or behind it: what was written down of the first loss may speak
+        // for the second then, and it must not
+        let near: Vec<_> = hurts.iter().filter(|h| is_near(&h.0, file)).collect();
+        for n in 0..seconds {
+            let (file2, how2) = match n % 2 == 0 && !near.is_empty() {
+                true => near[rng.below(near.len() as u64) as usize],
+                false => &hurts[rng.below(hurts.len() as u64) as usize],
+            };
             let twice = SimFiles::from_disk(hurt(&left, file2, how2), true);
             let what = format!("{place}, {stop} at {at} of {}, then {file2} {how2}", record.len());
             let (s, opening) = match host.open(&twice) {
