@@ -6450,6 +6450,26 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         ix::row_heads_postgres(&client, ids).await
     }
 
+    async fn edition2_rows_behind(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+        most: usize,
+    ) -> Result<
+        Option<std::collections::BTreeSet<crate::federation::edition2::names::RowId>>,
+        crate::federation::Error,
+    > {
+        use crate::federation::edition2::index_reads as ix;
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
+        ix::rows_behind_postgres(&client, ids, most).await
+    }
+
     async fn edition2_rows_where(
         &self,
         selector: &crate::federation::edition2::index_reads::RowSelector,
@@ -7220,7 +7240,15 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             return Ok(0);
         }
         let row = row_id.as_slice();
-        if let Some(stub) = stub {
+        let n = tx
+            .execute(
+                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
+                &[&row],
+            )
+            .await
+            .map_err(err)?;
+        // As SQLite's: a stub only of a row that goes.
+        if let Some(stub) = stub.filter(|_| n > 0) {
             let row_hex = hex::encode(row_id);
             tx.execute(
                 "INSERT INTO cirislens.purge_row_stubs (row_id, notice_id, stub) \
@@ -7230,13 +7258,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(err)?;
         }
-        let n = tx
-            .execute(
-                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
-                &[&row],
-            )
-            .await
-            .map_err(err)?;
         tx.execute(
             "DELETE FROM cirislens.ceg_row_names WHERE row_id = $1",
             &[&row],

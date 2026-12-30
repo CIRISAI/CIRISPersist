@@ -420,11 +420,34 @@ impl SqliteBackend {
     ///
     /// Readers are `SQLITE_OPEN_READ_ONLY`: a closure that writes here gets
     /// `SQLITE_READONLY`, loudly. That is the point.
+    ///
+    /// A read of which the caller does not say what it asks ([`Self::read_asked`]) makes a
+    /// reading that is being noted good for this state of the store only (#1389).
     pub async fn read<R, F>(&self, f: F) -> R
     where
         R: Send + 'static,
         F: FnOnce(&Connection) -> R + Send + 'static,
     {
+        self.read_asked(|n| n.wide = true, f).await
+    }
+
+    /// A read of a fact beside the rows: no change of a row tells that it changed.
+    async fn read_fact<R, F>(&self, f: F) -> R
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> R + Send + 'static,
+    {
+        self.read_asked(|n| n.facts = true, f).await
+    }
+
+    /// [`Self::read`], and what it asks for, noted for the reading around it
+    /// ([`crate::ask::touches`]).
+    async fn read_asked<R, F>(&self, asks: impl FnOnce(&mut crate::ask::touches::Reads), f: F) -> R
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> R + Send + 'static,
+    {
+        crate::ask::rows::note(asks);
         if self.readers.size() == 0 {
             let conn = self.conn.clone();
             return crate::host::rt::dispatch_blocking(move || {
@@ -453,6 +476,7 @@ impl SqliteBackend {
         if self.readers.size() == 0 {
             return Some(self.read(f).await);
         }
+        crate::ask::rows::note(|n| n.wide = true);
         let readers = self.readers.clone();
         crate::host::rt::dispatch_blocking(move || {
             let guard = readers.try_acquire_for(wait)?;
@@ -483,7 +507,21 @@ impl SqliteBackend {
     /// otherwise. Every transaction that writes, every migration, every
     /// PRAGMA that changes the database goes through here
     /// (FSD/SQLITE_CONNECTION_MODEL.md §3.4).
+    ///
+    /// A reading that is being noted and comes through here has read what nobody says: it is
+    /// good for this state only, as in [`Self::read`].
     pub async fn write<R, F>(&self, f: F) -> R
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> R + Send + 'static,
+    {
+        crate::ask::rows::note(|n| n.wide = true);
+        self.write_beside(f).await
+    }
+
+    /// [`Self::write`] of something no reading asks for: a proof that is written down, a column
+    /// that is filled in, the count of a blob's reads.
+    async fn write_beside<R, F>(&self, f: F) -> R
     where
         R: Send + 'static,
         F: FnOnce(&mut Connection) -> R + Send + 'static,
@@ -2701,7 +2739,11 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         sub: &str,
     ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let (family, sub) = (family.to_owned(), sub.to_owned());
-        self.read(move |conn| {
+        let of = (family.clone(), sub.clone());
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.about.insert(of);
+        };
+        self.read_asked(asks, move |conn| {
             crate::federation::edition2::store::statements_about_sqlite(conn, &family, &sub)
         })
         .await
@@ -2713,7 +2755,11 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         author: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         let (family, author) = (family.to_owned(), author.to_owned());
-        self.read(move |conn| {
+        let of = (family.clone(), author.clone());
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.authored.insert(of);
+        };
+        self.read_asked(asks, move |conn| {
             crate::federation::edition2::store::rows_authored_sqlite(conn, &family, &author)
         })
         .await
@@ -2778,26 +2824,34 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         from: &crate::federation::edition2::store::Generation,
     ) -> Result<crate::federation::edition2::store::Changed, crate::federation::Error> {
         let from = *from;
-        self.read(move |conn| crate::federation::edition2::store::changed_since_sqlite(conn, &from))
-            .await
+        self.read_asked(
+            |_| {},
+            move |conn| crate::federation::edition2::store::changed_since_sqlite(conn, &from),
+        )
+        .await
     }
 
     async fn edition2_generation(
         &self,
     ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>
     {
-        self.read(|conn| crate::federation::edition2::store::generation_sqlite(conn).map(Some))
-            .await
+        self.read_asked(
+            |_| {},
+            |conn| crate::federation::edition2::store::generation_sqlite(conn).map(Some),
+        )
+        .await
     }
 
     async fn edition2_rows_of_family(
         &self,
         family: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        crate::ask::rows::note_family(family);
         let family = family.to_owned();
-        self.read(move |conn| {
-            crate::federation::edition2::store::rows_of_family_sqlite(conn, &family)
-        })
+        self.read_asked(
+            |_| {},
+            move |conn| crate::federation::edition2::store::rows_of_family_sqlite(conn, &family),
+        )
         .await
     }
 
@@ -2807,15 +2861,19 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>, crate::federation::Error> {
+        crate::ask::rows::note_family(family);
         let (family, after) = (family.to_owned(), after.map(str::to_owned));
-        self.read(move |conn| {
-            crate::federation::edition2::store::subs_of_family_sqlite(
-                conn,
-                &family,
-                after.as_deref(),
-                limit,
-            )
-        })
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                crate::federation::edition2::store::subs_of_family_sqlite(
+                    conn,
+                    &family,
+                    after.as_deref(),
+                    limit,
+                )
+            },
+        )
         .await
     }
 
@@ -2826,26 +2884,33 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         use crate::federation::edition2::index_reads as ix;
         use crate::federation::edition2::store::rows_at_address_sqlite;
+        crate::ask::rows::note_address(family, address);
         // v63.4.0 — a statement an older persist wrote after the open has no
         // address yet: it is read for its columns first, as `row_heads` does.
         let (family, address) = (family.to_owned(), address.to_owned());
         let again = (family.clone(), address.clone());
         let first = self
-            .read(move |conn| {
-                if ix::guard_sqlite(conn)? {
-                    return Ok(None);
-                }
-                rows_at_address_sqlite(conn, &family, &address).map(Some)
-            })
+            .read_asked(
+                |_| {},
+                move |conn| {
+                    if ix::guard_sqlite(conn)? {
+                        return Ok(None);
+                    }
+                    rows_at_address_sqlite(conn, &family, &address).map(Some)
+                },
+            )
             .await?;
         if let Some(r) = first {
             return Ok(r);
         }
-        self.write(ix::backfill_sqlite).await?;
-        self.read(move |conn| {
-            ix::guard_sqlite(conn)?;
-            rows_at_address_sqlite(conn, &again.0, &again.1)
-        })
+        self.write_beside(ix::backfill_sqlite).await?;
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                ix::guard_sqlite(conn)?;
+                rows_at_address_sqlite(conn, &again.0, &again.1)
+            },
+        )
         .await
     }
 
@@ -2863,24 +2928,64 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         // v62.7.0 (review) — a statement an older persist wrote after the open
         // (`index_v = 0`) is read for its columns first; an undecodable one
         // refuses the read.
+        crate::ask::rows::note(|n| n.ids.extend(ids));
         let ids = ids.to_vec();
         let again = ids.clone();
         let first = self
-            .read(move |conn| {
-                if ix::guard_sqlite(conn)? {
-                    return Ok(None);
-                }
-                ix::row_heads_sqlite(conn, &ids).map(Some)
-            })
+            .read_asked(
+                |_| {},
+                move |conn| {
+                    if ix::guard_sqlite(conn)? {
+                        return Ok(None);
+                    }
+                    ix::row_heads_sqlite(conn, &ids).map(Some)
+                },
+            )
             .await?;
         if let Some(h) = first {
             return Ok(h);
         }
-        self.write(ix::backfill_sqlite).await?;
-        self.read(move |conn| {
-            ix::guard_sqlite(conn)?;
-            ix::row_heads_sqlite(conn, &again)
-        })
+        self.write_beside(ix::backfill_sqlite).await?;
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                ix::guard_sqlite(conn)?;
+                ix::row_heads_sqlite(conn, &again)
+            },
+        )
+        .await
+    }
+
+    async fn edition2_rows_behind(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+        most: usize,
+    ) -> Result<
+        Option<std::collections::BTreeSet<crate::federation::edition2::names::RowId>>,
+        crate::federation::Error,
+    > {
+        use crate::federation::edition2::index_reads as ix;
+        let ids = ids.to_vec();
+        let again = ids.clone();
+        let first = self
+            .read_asked(
+                |_| {},
+                move |conn| {
+                    if ix::guard_sqlite(conn)? {
+                        return Ok(None);
+                    }
+                    ix::rows_behind_sqlite(conn, &ids, most).map(Some)
+                },
+            )
+            .await?;
+        if let Some(r) = first {
+            return Ok(r);
+        }
+        self.write_beside(ix::backfill_sqlite).await?;
+        self.read_asked(
+            |_| {},
+            move |conn| ix::rows_behind_sqlite(conn, &again, most),
+        )
         .await
     }
 
@@ -2889,31 +2994,44 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         selector: &crate::federation::edition2::index_reads::RowSelector,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         use crate::federation::edition2::index_reads as ix;
-        let selector = selector.clone();
-        let again = selector.clone();
-        let first = self
-            .read(move |conn| {
-                if ix::guard_sqlite(conn)? {
-                    return Ok(None);
-                }
-                ix::rows_where_sqlite(conn, &selector).map(Some)
-            })
+        let (first, again) = (selector.clone(), selector.clone());
+        let found = self
+            .read_asked(
+                |_| {},
+                move |conn| {
+                    if ix::guard_sqlite(conn)? {
+                        return Ok(None);
+                    }
+                    ix::rows_where_sqlite(conn, &first).map(Some)
+                },
+            )
             .await?;
-        if let Some(r) = first {
-            return Ok(r);
-        }
-        self.write(ix::backfill_sqlite).await?;
-        self.read(move |conn| {
-            ix::guard_sqlite(conn)?;
-            ix::rows_where_sqlite(conn, &again)
-        })
-        .await
+        let found = match found {
+            Some(found) => found,
+            None => {
+                self.write_beside(ix::backfill_sqlite).await?;
+                self.read_asked(
+                    |_| {},
+                    move |conn| {
+                        ix::guard_sqlite(conn)?;
+                        ix::rows_where_sqlite(conn, &again)
+                    },
+                )
+                .await?
+            }
+        };
+        crate::ask::rows::note_selected(selector, &found.iter().copied().collect());
+        Ok(found)
     }
 
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let typ = typ.to_owned();
-        self.read(move |conn| crate::federation::edition2::store::objects_of_sqlite(conn, &typ))
-            .await
+        // One that comes or goes has no head, and such a change ends every reading.
+        self.read_asked(
+            |_| {},
+            move |conn| crate::federation::edition2::store::objects_of_sqlite(conn, &typ),
+        )
+        .await
     }
 
     async fn put_edition2_object(
@@ -2939,7 +3057,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         role: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         let (named, role) = (*named, role.to_owned());
-        self.read(move |conn| {
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.named.insert(named);
+        };
+        self.read_asked(asks, move |conn| {
             crate::federation::edition2::store::rows_naming_sqlite(conn, &named, &role)
         })
         .await
@@ -2950,8 +3071,13 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let row_id = *row_id;
-        self.read(move |conn| crate::federation::edition2::store::voices_of_sqlite(conn, &row_id))
-            .await
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.ids.insert(row_id);
+        };
+        self.read_asked(asks, move |conn| {
+            crate::federation::edition2::store::voices_of_sqlite(conn, &row_id)
+        })
+        .await
     }
 
     async fn blob_received_under(
@@ -2959,7 +3085,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         sha256: &[u8; 32],
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         let sha = sha256.to_vec();
-        self.read(move |conn| {
+        self.read_fact(move |conn| {
             let be = |e: rusqlite::Error| {
                 crate::federation::Error::Backend(format!("blob_received_under: {e}"))
             };
@@ -2982,22 +3108,25 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
         let rules = rules.to_owned();
-        self.read(move |conn| {
-            let be = |e: rusqlite::Error| {
-                crate::federation::Error::Backend(format!("voice_proofs: {e}"))
-            };
-            let mut stmt = conn
-                .prepare("SELECT statement_id FROM local_voice_proofs WHERE rules = ?1")
-                .map_err(be)?;
-            let rows = stmt
-                .query_map([rules], |r| r.get::<_, Vec<u8>>(0))
-                .map_err(be)?;
-            let mut out = Vec::new();
-            for r in rows {
-                out.extend(<[u8; 32]>::try_from(r.map_err(be)?).ok());
-            }
-            Ok(out)
-        })
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                let be = |e: rusqlite::Error| {
+                    crate::federation::Error::Backend(format!("voice_proofs: {e}"))
+                };
+                let mut stmt = conn
+                    .prepare("SELECT statement_id FROM local_voice_proofs WHERE rules = ?1")
+                    .map_err(be)?;
+                let rows = stmt
+                    .query_map([rules], |r| r.get::<_, Vec<u8>>(0))
+                    .map_err(be)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.extend(<[u8; 32]>::try_from(r.map_err(be)?).ok());
+                }
+                Ok(out)
+            },
+        )
         .await
     }
 
@@ -3007,7 +3136,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         rules: &str,
     ) -> Result<(), crate::federation::Error> {
         let (ids, rules) = (statement_ids.to_vec(), rules.to_owned());
-        self.write(move |conn| {
+        self.write_beside(move |conn| {
             let be = |e: rusqlite::Error| {
                 crate::federation::Error::Backend(format!("note_voice_proofs: {e}"))
             };
@@ -3052,7 +3181,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         use rusqlite::OptionalExtension as _;
         let sha = sha256.to_vec();
         let held: Option<Option<Vec<u8>>> = self
-            .read(move |conn| -> Result<_, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<_, rusqlite::Error> {
                 conn.prepare_cached(
                     "SELECT CASE WHEN storage_kind = 'inline' \
                                   AND substr(bytes_inline, 1, 2) IN (x'8250', x'8350') \
@@ -3143,7 +3272,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
         let row_id = *row_id;
-        self.read(move |conn| {
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.ids.insert(row_id);
+        };
+        self.read_asked(asks, move |conn| {
             crate::federation::edition2::store::first_held_each_sqlite(conn, &row_id)
         })
         .await
@@ -3154,7 +3286,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         row_id: &crate::federation::edition2::names::RowId,
     ) -> Result<Option<i64>, crate::federation::Error> {
         let row_id = *row_id;
-        self.read(move |conn| {
+        let asks = |n: &mut crate::ask::touches::Reads| {
+            n.ids.insert(row_id);
+        };
+        self.read_asked(asks, move |conn| {
             crate::federation::edition2::store::first_held_us_sqlite(conn, &row_id)
         })
         .await
@@ -3581,14 +3716,16 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             if !gated {
                 return Ok(0);
             }
-            if let Some(stub) = &stub {
+            let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
+            // Of a row that is not held there is nothing to keep, and no count of changes would
+            // tell a kept reading that a stub came.
+            if let Some(stub) = stub.as_ref().filter(|_| n > 0) {
                 tx.execute(
                     "INSERT INTO purge_row_stubs (row_id, notice_id, stub) VALUES (?1, ?2, ?3) \
                      ON CONFLICT (row_id) DO NOTHING",
                     rusqlite::params![row_hex, notice, stub],
                 )?;
             }
-            let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
             tx.execute("DELETE FROM ceg_row_names WHERE row_id = ?1", [&row])?;
             tx.execute("DELETE FROM ceg_room_content WHERE row_id = ?1", [&row])?;
             tx.commit()?;
@@ -3604,14 +3741,19 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         row_id_hex: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         let id = row_id_hex.to_owned();
-        self.read(move |conn| {
-            conn.query_row(
-                "SELECT stub FROM purge_row_stubs WHERE row_id = ?1",
-                [&id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-        })
+        // No fact of its own: a stub is written only of a row that goes, in the same
+        // transaction, and never deleted, and a row that goes ends every kept reading.
+        self.read_asked(
+            |_| {},
+            move |conn| {
+                conn.query_row(
+                    "SELECT stub FROM purge_row_stubs WHERE row_id = ?1",
+                    [&id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            },
+        )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("purge_row_stub: {e}")))
     }
@@ -3622,7 +3764,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Option<crate::federation::steward_purge::PurgeExecution>, crate::federation::Error>
     {
         let id = notice_id.to_owned();
-        self.read(move |conn| {
+        self.read_fact(move |conn| {
             conn.query_row(
                 &format!("{PURGE_EXECUTION_SELECT} WHERE notice_id = ?1"),
                 [&id],
@@ -3640,7 +3782,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Vec<crate::federation::steward_purge::PurgeTombstone>, crate::federation::Error>
     {
         let id = notice_id.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Vec<_>, rusqlite::Error> {
             let mut stmt = conn.prepare(
                 "SELECT notice_id, plane, record_ref, ordinal, derived_from \
                  FROM purge_tombstones WHERE notice_id = ?1 ORDER BY ordinal ASC",
@@ -3717,7 +3859,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Option<[u8; 32]>, crate::federation::Error> {
         let d = digest.to_vec();
         let got: Option<Vec<u8>> = self
-            .read(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {
                 use rusqlite::OptionalExtension as _;
                 conn.query_row(
                     "SELECT at_rest_sha256 FROM disclosure_seals WHERE digest = ?1",
@@ -3736,7 +3878,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         at_rest_sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::Error> {
         let a = at_rest_sha256.to_vec();
-        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Vec<String>, rusqlite::Error> {
             let mut stmt = conn.prepare(
                 "SELECT row_id FROM disclosure_seals WHERE at_rest_sha256 = ?1 ORDER BY row_id",
             )?;
@@ -3787,7 +3929,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         record_ref: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         let (plane, record_ref) = (plane.to_owned(), record_ref.to_owned());
-        self.read(move |conn| -> Result<Option<String>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Option<String>, rusqlite::Error> {
             conn.query_row(
                 "SELECT MIN(notice_id) FROM purge_tombstones WHERE plane = ?1 AND record_ref = ?2",
                 rusqlite::params![plane, record_ref],
@@ -3804,7 +3946,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         record_ref: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
         let (plane, record_ref) = (plane.to_owned(), record_ref.to_owned());
-        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Vec<String>, rusqlite::Error> {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT notice_id FROM purge_tombstones \
                  WHERE plane = ?1 AND record_ref = ?2 ORDER BY notice_id",
@@ -4522,7 +4664,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<Option<Vec<String>>, crate::federation::Error> {
         let sha = sha256.to_vec();
         let streams: Vec<String> = self
-            .read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Vec<String>, rusqlite::Error> {
                 let mut stmt = conn.prepare(
                     "SELECT stream_id FROM federation_dag_chunks WHERE chunk_sha256 = ?1 \
                      UNION \
@@ -4544,7 +4686,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         // v53.1.0 (#979) — V176 (chunk → manifest) and V160 (child → root).
         let sha = chunk_sha256.to_vec();
         let rows: Vec<Vec<u8>> = self
-            .read(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
                 let mut stmt = conn.prepare(
                     "SELECT manifest_sha256 FROM federation_dag_chunks WHERE chunk_sha256 = ?1 \
                      UNION \
@@ -7723,7 +7865,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         type Head = (String, Option<String>, Option<String>);
         type Snapshot = (Vec<Row>, Option<i64>, Option<Head>);
         let (rows, sth, head): Snapshot = self
-            .read(move |conn| -> Result<Snapshot, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Snapshot, rusqlite::Error> {
                 // One transaction: the listing, the STH and the stream's
                 // own row (#837) are one snapshot (I37). The connection
                 // mutex is sqlite's boundary anyway.
@@ -7801,7 +7943,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         })?;
         type Row = (i64, Vec<u8>, i64, i64, i64, String, String);
         let row: Option<Row> = self
-            .read(move |conn| -> Result<Option<Row>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Option<Row>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT c.seq, c.chunk_sha, c.epoch, c.size_bytes, c.plaintext_size_bytes, \
                             b.crypto_tier, b.cohort_scope \
@@ -7874,7 +8016,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         let sha_vec = chunk_sha.to_vec();
         type Row = (String, (i64, Vec<u8>, i64, i64, i64, String, String));
         let rows: Vec<Row> = self
-            .read(move |conn| -> Result<Vec<Row>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Vec<Row>, rusqlite::Error> {
                 let mut stmt = conn.prepare(
                     "SELECT c.stream_id, c.seq, c.chunk_sha, c.epoch, c.size_bytes, \
                             c.plaintext_size_bytes, b.crypto_tier, b.cohort_scope \
@@ -8042,7 +8184,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         sha256: &[u8; 32],
     ) -> Result<Option<i64>, crate::federation::BlobError> {
         let sha = sha256.to_vec();
-        self.read(move |conn| -> Result<Option<i64>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Option<i64>, rusqlite::Error> {
             conn.query_row(
                 "SELECT CAST(ROUND((julianday(first_seen_at) - 2440587.5) * 86400000.0) \
                              AS INTEGER) \
@@ -8063,7 +8205,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
     ) -> Result<Option<crate::federation::BlobHead>, crate::federation::BlobError> {
         let sha_vec = sha256.to_vec();
         let raw = self
-            .read(
+            .read_fact(
                 move |conn| -> Result<Option<(String, String, String, i64)>, rusqlite::Error> {
                     conn.query_row(
                         "SELECT storage_kind, crypto_tier, cohort_scope, size_bytes \
@@ -8251,7 +8393,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         let stream_id_owned = stream_id.to_string();
         type SthRow = (i64, Vec<u8>, String, Vec<u8>, String);
         let row_opt = self
-            .read(move |conn| -> Result<Option<SthRow>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Option<SthRow>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT tree_size, root_hash, signed_at, signature_blob, witness_signatures \
                    FROM federation_stream_sth \
@@ -8399,6 +8541,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<crate::federation::BlobBody>, crate::federation::BlobError> {
+        crate::ask::rows::note(|n| n.facts = true);
         let sha_vec = sha256.to_vec();
         // v3.4.0 (CIRISPersist#123) — bump access-tracking columns on
         // every read hit. SQLite has no UPDATE … RETURNING for our row
@@ -8414,7 +8557,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
             String,
         );
         let row_opt = self
-            .write(move |conn| -> Result<Option<GetBlobRow>, rusqlite::Error> {
+            .write_beside(move |conn| -> Result<Option<GetBlobRow>, rusqlite::Error> {
                 let tx = write_tx(conn)?;
                 let row_opt = tx
                     .query_row(
@@ -8629,13 +8772,14 @@ impl crate::federation::BlobStorage for SqliteBackend {
     }
 
     async fn has_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
+        crate::ask::rows::note(|n| n.facts = true);
         let sha_vec = sha256.to_vec();
         // v3.4.0 (CIRISPersist#123) — has_blob also bumps the
         // access-tracking columns when the row exists (per the
         // architect's plan §"Per-row access tracking"). Both reads are
         // treated as evidence the blob is still hot.
         let now_iso = crate::host::clock::now().to_rfc3339();
-        self.write(move |conn| -> Result<bool, rusqlite::Error> {
+        self.write_beside(move |conn| -> Result<bool, rusqlite::Error> {
             let tx = write_tx(conn)?;
             let count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM federation_blobs WHERE sha256 = ?1",
@@ -18559,7 +18703,7 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
     ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
         let sid = stream_id.to_owned();
         let raw: Vec<Vec<u8>> = self
-            .read(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
+            .read_fact(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
                 let mut stmt = conn.prepare(
                     "SELECT DISTINCT manifest_sha256 FROM federation_dag_chunks \
                       WHERE stream_id = ?1 ORDER BY manifest_sha256",
@@ -18585,7 +18729,7 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
         sha256: &[u8; 32],
     ) -> Result<Vec<String>, crate::federation::BlobError> {
         let sha = sha256.to_vec();
-        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<Vec<String>, rusqlite::Error> {
             let mut stmt = conn.prepare_cached(
                 "SELECT DISTINCT stream_id FROM federation_dag_chunks \
                   WHERE manifest_sha256 = ?1 ORDER BY stream_id",
@@ -18603,7 +18747,7 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
     ) -> Result<Option<String>, crate::federation::BlobError> {
         use rusqlite::OptionalExtension as _;
         let sid = stream_id.to_owned();
-        self.read(move |conn| -> Result<_, rusqlite::Error> {
+        self.read_fact(move |conn| -> Result<_, rusqlite::Error> {
             conn.prepare_cached(
                 "SELECT producer_key_id FROM federation_stream_sth \
                   WHERE stream_id = ?1 ORDER BY tree_size DESC LIMIT 1",

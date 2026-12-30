@@ -620,17 +620,13 @@ where
     // An objection names the act it answers, not the room: where that act is
     // not held, only the payload says which room it belongs to. A live member's
     // objection is then waited for like any other row of theirs.
-    let linked = [
-        family_id(P_DELEGATES),
-        family_id(P_MEMBERSHIP),
-        family_id(P_OBJECTION),
-    ];
+    let linked = linked_families();
     // v62.6.0 — by the family index: the rows of these families, not
     // every row of the store (still in id order).
     let mut cands: BTreeSet<RowId> = BTreeSet::new();
-    for fam in &linked {
+    for fam in linked {
         cands.extend(
-            rows::rows_by_family(dir, fam)
+            rows::rows_of_groups(dir, fam, &texts)
                 .await?
                 .into_iter()
                 .filter(|i| !ids.contains(i)),
@@ -656,6 +652,29 @@ where
         }
     }
     Ok(ids)
+}
+
+/// The families whose rows may name a room in their payload alone.
+fn linked_families() -> &'static [String; 3] {
+    static LINKED: std::sync::LazyLock<[String; 3]> = std::sync::LazyLock::new(|| {
+        [
+            family_id(P_DELEGATES),
+            family_id(P_MEMBERSHIP),
+            family_id(P_OBJECTION),
+        ]
+    });
+    &LINKED
+}
+
+/// Whether the payload of a row of `family` says which group it is of: one of
+/// [`linked_families`], or a roster.
+pub(crate) fn names_groups(family: &str) -> bool {
+    linked_families().iter().any(|f| f == family) || family == family_id(P_ROSTER)
+}
+
+/// The groups a payload names, as a reading of a room looks for them.
+pub(crate) fn groups_named_by(payload: &Value) -> Vec<String> {
+    named_groups::of(payload)
 }
 
 /// v63.9.0 — which groups the payload of a row names. A row id is the digest of what the row

@@ -227,7 +227,7 @@ with one of:
 | `Write` | uses `self.write(…)` (may also `self.read(…)` for a pre-check that need not be atomic with the write) | mentions the writer path |
 | `HelperRead` | free fn taking `&Connection`, called from inside a closure | no write verb in body |
 | `HelperWrite` | free fn taking `&Connection`/`&mut Connection`/`&Transaction` that writes | — |
-| `Door` | the two doors and the two handle accessors — `read`, `write`, `conn_handle`, `read_pool_handle` | the set is pinned by name; nothing else may be filed here |
+| `Door` | the two doors, what they go through, and the two handle accessors — `read` (through `read_asked`), `write` (through `write_beside`), `conn_handle`, `read_pool_handle`. `read_asked` and `write_beside` alone lock the writer (CIRISPersist#1389) | the set is pinned by name; nothing else may be filed here |
 
 Two free `async fn`s take `&SqliteBackend` rather than a connection and
 go through the doors as `backend.read(…)` / `backend.write(…)`
@@ -239,7 +239,7 @@ most fns and pass quietly. A parser floor (`PARSER_FLOOR`: ≥ 350 production
 fns, ≥ 250 touching a connection) turns a parser that finds too little into
 a red rather than a pass.
 
-The table has no unclassified rows; `Door` is exactly four names.
+The table has no unclassified rows; `Door` is exactly six names.
 
 The gate is from-disk (the `parity.rs` / `blob_surface_gates.rs` idiom:
 read the source as text, strip test modules, scan) and is a **partition in

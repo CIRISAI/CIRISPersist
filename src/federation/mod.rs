@@ -1419,6 +1419,20 @@ pub trait FederationDirectory: Send + Sync {
             .map_err(|e| Error::Backend(format!("edition2_rows_where: {e}")))
     }
 
+    /// `ids` and every row behind them: every row they name, by any name, and through every
+    /// held row on (CIRISPersist#1389). What
+    /// [`RowSelector::Over`](edition2::index_reads::RowSelector::Over) walks, the other way.
+    /// `None` where that is more than `most` rows. The sqlite and postgres backends ask it in one
+    /// query; the default reads the heads of each step ([`Self::edition2_row_heads`]).
+    async fn edition2_rows_behind(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+        most: usize,
+    ) -> Result<Option<std::collections::BTreeSet<crate::federation::edition2::names::RowId>>, Error>
+    {
+        crate::ask::rows::walk_behind(self, ids, most).await
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default
