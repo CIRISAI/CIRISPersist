@@ -458,7 +458,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             evidence.broke = Some(Broke::Older);
         }
         let mut opening = Opening {
-            cut: evidence.cut,
+            cut: evidence.cut(),
             aside: log.aside().to_vec(),
             used_reserve: found.used_reserve,
             ..Opening::default()
@@ -471,7 +471,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let fits = !is_other && found.index_fits && version == rule.version();
         let mut news = lost::news(&log, a, covered, !fits)?;
         // the index was not looked at, so nobody has the names of what was lost then
-        for d in evidence.damage.iter().filter(|_| mended) {
+        for d in evidence.losses().filter(|_| mended) {
             if lost::is_of_facts(d) {
                 news.lost.push(lost::mark(d));
             } else if lost::hides_statements(d) {
@@ -575,7 +575,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         lost::take_away(&*files, lost::MOVING)?;
         opening.damage = walked.damage;
         // not taken out: an error may still come
-        found::add(&mut opening.damage, &evidence.damage);
+        found::add(&mut opening.damage, evidence.losses());
         opening.index_broke = evidence.broke.clone().or(opening.index_broke);
 
         let reserve = log.reserve();
@@ -891,7 +891,7 @@ fn open_log<F: Files>(
         let known = evidence.damage.clone();
         evidence.add(damage);
         log::with_room(&**files, &mut || evidence.write(&**files))?;
-        for d in damage.iter().filter(|d| lost::is_of_facts(d)) {
+        for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             let what = lost::what_to_say(d);
             let mark = match known.contains(d) {
                 true => lost::mark(d),
@@ -904,7 +904,6 @@ fn open_log<F: Files>(
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
     evidence.add(&log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
-    evidence.cut += opening.cut;
     write_evidence(&mut log, &mut opening.used_reserve, &**files, evidence)?;
     Ok((log, opening))
 }
@@ -976,7 +975,7 @@ fn distrust<F: Files>(
     }
     // after damage it is not sure either that the index has the places of the files that were kept
     // (that a log was begun anew is told at every open, and it is no news; but once only, where it may have been a first open that was cut)
-    if !same || evidence.damage.iter().any(|d| d.kind != log::Harm::BegunAnew) {
+    if !same || evidence.losses().any(|d| d.kind != log::Harm::BegunAnew) {
         files.delete(INDEX)?;
     }
     Ok(true)

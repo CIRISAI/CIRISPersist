@@ -837,3 +837,21 @@ A store that is not made yet needs room.
   ext4 with 1 KB 252; on tmpfs with 4 KB 293.
 
 Five of the tests of `log_reserve` were written after the code: planted mistakes show that they can fail. Part E's six, and those of the tidying and of the pieces, were seen red before.
+
+## A store that lost all its headers is read, if its records are there (2026-12-30)
+
+**What changed in what the store promises.** Each segment begins with a header, and every checksum needs the number (salt) in it. If no header of a log was sound, and none of the other
+log, the open said "lost whole", though the records lay there. Now it also asks the file `confirmed`, which has the number in each of its words. That holds where syncs are kept too.
+
+**The fault that led to it, an old one**: where syncs are not kept, an open could make the next one impossible. On 3 of 45,066 disks of cuts (90a25589, workload 5) the new file of a tidied
+segment, those behind it and the facts had lost their headers, and only the old file of that segment had one. The open finished the tidying and deleted it. The scene is made in
+`log_confirmed::an_open_does_not_take_the_last_header_away`.
+
+**What the host hears**: `Opening::damage` has a `Harm::Header` for the last segment of each log at every open, and for each segment where the index is made from the log. It is no silent mend, and the
+headers are not written again.
+
+**What it does not bring back** (all in `tests/log_confirmed.rs`):
+- A log that was lost and replaced by a new one: 228 mixes of old and new words, with the note of where the new one begins and without; what opens is the new log or nothing. The newest word counts,
+  and a second place has to say the same number. If more than one place has an old word and no place a new one, the beginning of the new log did not arrive at all, and the old one is read as before it.
+- A text that was erased, before a tidying or after it: it is not shown, whichever of the two files are there. Where syncs are not kept and the old file is back, the first open takes it away.
+- Anything of another store: a number that no sound record of these files proves is not used.

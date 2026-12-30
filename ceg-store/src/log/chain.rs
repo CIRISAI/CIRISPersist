@@ -150,19 +150,30 @@ impl Place {
     }
 
     /// Without a sound header the salt is not known, and no checksum can be tested. Both chains are begun with one
-    /// salt, turned in one of them, so the other one may still say it, and a sound record proves that it is right.
+    /// salt, turned in one of them, so the other one may still say it, and so do the words of how far this one is confirmed. A sound
+    /// record proves that it is right.
     ///
-    /// This does not help if one of the two was begun anew later, for that one has a salt of its own; nor if
-    /// there is no sound record.
+    /// The other one does not help if one of the two was begun anew later, for that one has a salt of its own. Nothing
+    /// helps if there is no sound record.
     pub fn salt_from<F: Files>(&mut self, files: &F, other: Option<u64>, copy: Option<(u32, u32)>) -> Result<()> {
-        let Some(salt) = other.filter(|_| self.salt.is_none()).map(|s| s.rotate_left(32)) else { return Ok(()) };
+        if self.salt.is_some() {
+            return Ok(());
+        }
+        let mut salts: Vec<u64> = other.map(|s| s.rotate_left(32)).into_iter().collect();
+        // The newest word says it, and a second place too: one alone may be of a log that was lost before this one was begun.
+        let newest = self.sure.iter().max_by_key(|s| s.2).map(|s| s.1);
+        let places =
+            |salt: &u64| (0..SURE_PLACES).filter(|i| self.sure.iter().any(|s| (s.0, s.1) == (*i, *salt))).count();
+        salts.extend(newest.filter(|salt| places(salt) > 1));
         for n in (self.first..=self.last).rev() {
             let Some(s) = find(files, self.kind, n, copy)? else { continue };
-            let mut scan = Scanner::new(&s.file, Seal { salt, segment: n }, HEADER, s.size);
-            while let Some(i) = scan.next()? {
-                if matches!(i, Item::Record(..)) {
-                    self.salt = Some(salt);
-                    return Ok(());
+            for salt in &salts {
+                let mut scan = Scanner::new(&s.file, Seal { salt: *salt, segment: n }, HEADER, s.size);
+                while let Some(i) = scan.next()? {
+                    if matches!(i, Item::Record(..)) {
+                        self.salt = Some(*salt);
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -301,10 +312,14 @@ pub(super) struct Opened {
     pub lost: Vec<Damage>,
     /// Bytes after the last whole commit, now cut off.
     pub cut: u64,
-    /// What was cut off may have been the confirmed record of an erasure, with one place damaged.
+    /// What was cut off may have been the confirmed record of an erasure, with one place damaged. Then it is there still, and so for
+    /// the next: [`Opened::rest`].
     pub cut_erasure: bool,
     /// The same for the word that a segment was tidied.
     pub cut_tidying: bool,
+    /// Where it lies, until it is said once more: only then it is cut off, by [`Chain::cut_rest`]. An open that is killed
+    /// before that leaves it to the next one.
+    pub rest: Option<Position>,
     /// The last commit, unless the index has it: what it asks for beside itself may not be done.
     pub last: Vec<(Head, Body)>,
     /// The files of a lost log that are left, each with its length.
@@ -393,10 +408,13 @@ impl<F: Files> Chain<F> {
         salt: u64,
         covers: Position,
         copy: Option<(u32, u32)>,
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(Self, Opened)> {
         let Place { kind, first, last, .. } = *place;
         // the notes that are lost are written again: this one here, and that of the newest segment below
         let mut lost = place.lost_notes(covers);
+        // these were told already
+        let notes = lost.len();
         if place.mend {
             with_room(&*files, &mut || write_first(&*files, kind, place.anew, place.lowest, first))?;
         }
@@ -448,6 +466,7 @@ impl<F: Files> Chain<F> {
                 cut: 0,
                 cut_erasure: false,
                 cut_tidying: false,
+                rest: None,
                 last: vec![],
                 aside,
             };
@@ -463,7 +482,7 @@ impl<F: Files> Chain<F> {
                 let (cut_erasure, cut_tidying) = (false, false);
                 let last = c.last_erasure(if covers_ok { covers } else { Position::default() })?;
                 let last = last.into_iter().collect();
-                return Ok((c, Opened { covers_ok, lost, cut: 0, cut_erasure, cut_tidying, last, aside }));
+                return Ok((c, Opened { covers_ok, lost, cut: 0, cut_erasure, cut_tidying, rest: None, last, aside }));
             }
             s => s?,
         };
@@ -523,9 +542,18 @@ impl<F: Files> Chain<F> {
         let cut = if ruin { 0 } else { s.size.saturating_sub(t.end) };
         let cut_erasure = cut > 0 && kind == Kind::Statements && c.is_like_an_erasure(&s, t.end)?;
         let cut_tidying = cut > 0 && kind == Kind::Statements && c.is_like_a_tidying(&s, t.end)?;
+        // **No witness goes before its word is safe.** What is cut off here may be all that says that the commit before it was confirmed, and
+        // that an index knew more is said by nothing else. So it is told first; then that commit is made safe, and the
+        // word that it was confirmed; and then it is cut off.
+        let mut news = lost.split_off(notes);
         if cut > 0 {
-            s.file.truncate(t.end.into())?;
+            news.push(Damage::of(Harm::Cut, s.name.clone(), t.end.into(), cut.into()));
         }
+        if !news.is_empty() {
+            say(&news)?;
+        }
+        news.retain(|d| d.kind != Harm::Cut);
+        lost.extend(news);
         // A sync that failed may have left bytes that can be read and are not on the disk. Only the last
         // commit can be such, and none that the index has: write it once more.
         let again = match t.last {
@@ -544,8 +572,17 @@ impl<F: Files> Chain<F> {
             // a header of which only a part is there gets longer
             with_room(&*c.files, &mut || s.file.write_at(&b, r.start.into()))?;
         }
-        if cut > 0 || again.is_some() {
+        if again.is_some() {
             s.file.sync()?;
+        }
+        let mut rest = None;
+        if cut > 0 {
+            c.vouch_or_fail()?;
+            let end = c.end();
+            match cut_erasure || cut_tidying {
+                true => rest = Some(end),
+                false => c.cut_rest(end)?,
+            }
         }
         // A cut may have come before the note was written, or a process was killed while it was. The second copy is
         // written once the first is safe, so where both say it one is.
@@ -589,7 +626,7 @@ impl<F: Files> Chain<F> {
             c.everywhere = Some(c.end());
         }
         c.vouch_safely()?;
-        Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, last: found, aside }))
+        Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, rest, last: found, aside }))
     }
 
     /// The last sound record of all behind `covers`, if it is an erasure. The end of its commit is damaged, or it would be
@@ -629,8 +666,9 @@ impl<F: Files> Chain<F> {
                 let mut b = [0; ALIGN];
                 let n = s.file.read_at(&mut b, at.into())?;
                 let end = scan.next()?;
-                let ends = matches!(&end, Some(Item::Record(h, _))
-                    if matches!(h.what, What::End { start, records: 1, .. } if start == at));
+                // or one of several voices, which an open has said once more
+                let ends = matches!(&end, Some(Item::Record(h, _)) if h.what.is_erasure()
+                    || matches!(h.what, What::End { start, records: 1, .. } if start == at));
                 Ok(n == ALIGN && b != [0; ALIGN] && ends)
             }
             None => Ok(false),
@@ -919,6 +957,30 @@ impl<F: Files> Chain<F> {
         self.vouch_is_safe()?;
         self.is_everywhere(first && last);
         Ok(())
+    }
+
+    /// [`Chain::vouch_safely`], and an error if there is no room for it, also not in the reserve.
+    fn vouch_or_fail(&mut self) -> Result<()> {
+        let files = self.files.clone();
+        with_room(&*files, &mut || {
+            if self.sure.is_none() {
+                self.sure = Some(make(&*files, SURE)?);
+            }
+            self.vouch_safely()?;
+            if self.is_noted() {
+                Ok(())
+            } else {
+                Err(Error::Full)
+            }
+        })
+    }
+
+    /// Cut off what is behind the last commit of a segment, which ended here or has got longer since.
+    pub fn cut_rest(&self, end: Position) -> Result<()> {
+        let len = if end.segment == self.last { self.len } else { end.offset };
+        let s = self.segment(end.segment)?;
+        s.file.truncate(len.into())?;
+        s.file.sync()
     }
 
     /// What is at a place where `is` should be.

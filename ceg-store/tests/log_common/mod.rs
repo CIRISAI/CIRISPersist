@@ -481,6 +481,13 @@ pub fn without_reserve(files: &SimFiles, settings: Settings, (log, m): Store<Sim
     s
 }
 
+/// No place of `confirmed` has a word of the statements, or of the facts. These words have the log's salt too, so a log whose headers are
+/// gone is lost only without them.
+pub fn no_words(confirmed: &mut [u8], facts: bool) {
+    let from = if facts { 1536 } else { 0 };
+    confirmed.iter_mut().skip(from).take(1536).for_each(|b| *b = 0);
+}
+
 /// The same with an index made from nothing.
 pub fn made_again<F: Files>(log: &Log<F>) -> Result<Model> {
     let mut m = Model::default();

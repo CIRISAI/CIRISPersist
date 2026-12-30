@@ -2,6 +2,7 @@
 //! never been confirmed, also without an index; and what a power cut left of a commit is cut off without a word.
 mod log_common;
 use ceg_store::{
+    files::{Durability, Files},
     log::{Change, Damage, Harm, Settings, Which},
     sim::{Disk, Fault, Record, Rng as SimRng, SimFiles},
     types::Put,
@@ -578,5 +579,277 @@ fn a_damaged_mark_behind_the_word() {
         let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
         assert_eq!(damage.iter().filter_map(|d| d.fact.clone()).collect::<Vec<_>>(), [(1, vec![21])], "open {time}");
         assert_eq!(s.0.fact(s.1.facts[&(1, vec![22])], 1, &[22]).unwrap(), b"value", "open {time}");
+    }
+}
+
+/// The header of every segment is lost, of both logs. The number that each checksum needs is in the words of how far they are
+/// confirmed too: so the logs are read, all that is there is shown, and the next opens say the same. Without these words both are lost.
+#[test]
+fn the_words_say_the_salt_when_no_header_does() {
+    let mut opened = 0;
+    for seed in 0..12 {
+        let mut w = Work::new(Mem::default(), SETTINGS, seed);
+        while w.marks.len() < 50 {
+            w.step().unwrap();
+        }
+        let whole = content(w.store.as_ref().unwrap()).unwrap();
+        let mut image = w.files.image();
+        for (_, f) in image.iter_mut().filter(|f| f.0.starts_with("log-0") || f.0.starts_with("own-0")) {
+            let n = f.len().min(1024);
+            f[..n].fill(0);
+        }
+        let headers: Vec<_> = image
+            .iter()
+            .filter(|f| f.1.len() > 1024 && (f.0.starts_with("log-0") || f.0.starts_with("own-0")))
+            .map(|f| f.0.clone())
+            .collect();
+        let mut without = image.clone();
+        without.remove("confirmed");
+        for index in [w.store.as_ref().unwrap().1.clone(), Model::default()] {
+            let e = open(&Mem::from(without.clone()), SETTINGS, index.clone()).map(drop);
+            assert!(matches!(e, Err(Error::Lost { .. })), "{e:?}");
+            let files = Mem::from(image.clone());
+            for n in 0..3 {
+                let (store, damage) = open(&files, SETTINGS, index.clone()).unwrap_or_else(|e| panic!("open {n}: {e}"));
+                // The host hears of it at every open: of each one where the log is read from its beginning, and else of the last of each
+                // log, for what lies behind an index is not read.
+                let told: Vec<_> = damage.iter().filter(|d| d.kind == Harm::Header).map(|d| d.file.clone()).collect();
+                let from_nothing = index.covers == Model::default().covers;
+                let last = |log: &str| headers.iter().rfind(|h| h.starts_with(log)).cloned();
+                let must: Vec<_> =
+                    if from_nothing { headers.clone() } else { last("log-").into_iter().chain(last("own-")).collect() };
+                // a new file of a tidying that was not finished is none of them
+                let must: Vec<_> = must.into_iter().filter(|h| files.image().contains_key(h)).collect();
+                assert!(must.iter().all(|h| told.contains(h)), "seed {seed}, {must:?}, told {told:?}");
+                let now = content(&store).unwrap();
+                assert_eq!((now.rows, now.facts), (whole.rows.clone(), whole.facts.clone()), "seed {seed}, open {n}");
+                opened += 1;
+            }
+        }
+    }
+    assert!(opened == 72);
+}
+
+/// Files that promise nothing of a sync.
+#[derive(Clone)]
+struct Loose(Mem, Durability);
+
+impl Files for Loose {
+    type File = MemFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<MemFile>, Error> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>, Error> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>, Error> {
+        Ok(None)
+    }
+    fn durability(&self) -> Durability {
+        self.1
+    }
+}
+
+fn no_header(image: &mut Image) {
+    for (_, f) in image.iter_mut().filter(|f| f.0.starts_with("log-0") || f.0.starts_with("own-0")) {
+        let n = f.len().min(1024);
+        f[..n].fill(0);
+    }
+}
+
+/// The rows that are shown whole, by the first byte of their statement: not those that the log says are erased.
+fn read_whole<F: Files>(s: &Store<F>) -> Vec<u8> {
+    let whole = |e: &&ceg_store::types::Entry| {
+        !s.1.erased.contains(&e.number) && s.0.statement(e.at, &e.statement).is_ok_and(|v| v.bytes.is_some())
+    };
+    s.1.rows.values().filter(whole).map(|e| e.statement[0]).collect()
+}
+
+/// A tidied log, with one row erased before that and with `more` one after, and the old file of the segment as it was before.
+fn tidied(more: bool) -> (Image, Vec<u8>) {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (1..60).for_each(|i| put(&mut s, i));
+    change(&mut s, 1, Some(b"a fact"));
+    let erase = |s: &mut Store<Mem>, i: u8| {
+        let c = s.0.erase(&[i; 32], &s.1.voices(&[i; 32]), &TestRule).unwrap();
+        s.1.add(&c);
+    };
+    erase(&mut s, 2);
+    let old = files.image()["log-00000001"].clone();
+    let c = s.0.tidy(1, s.1.covers.0).unwrap().unwrap();
+    s.1.add(&c);
+    if more {
+        erase(&mut s, 3);
+        (60..64).for_each(|i| put(&mut s, i));
+    }
+    drop(s);
+    (files.image(), old)
+}
+
+/// **An open does not make the next one impossible.** Where syncs are not kept, the headers of a segment that was tidied, of those behind it
+/// and of the facts did not arrive, and the old file of that segment is back, the last one with a header. The open finishes the
+/// tidying and deletes it. The next opens still read the log.
+#[test]
+fn an_open_does_not_take_the_last_header_away() {
+    // the word that it was finished is the last commit
+    let (mut image, old) = tidied(false);
+    no_header(&mut image);
+    image.insert("log-00000001".into(), old);
+    let files = Loose(Mem::from(image), Durability::BestEffort);
+    let mut first = None;
+    for n in 0..3 {
+        let (s, damage) = open(&files, SETTINGS, Model::default()).unwrap_or_else(|e| panic!("open {n}: {e}"));
+        assert!(damage.iter().any(|d| d.kind == Harm::Header), "{damage:?}");
+        let rows = read_whole(&s);
+        assert!(rows.len() > 40 && !rows.contains(&2), "open {n}: {rows:?}");
+        assert_eq!(*first.get_or_insert(rows.clone()), rows, "open {n}");
+        assert!(
+            files.0.image().values().all(|f| !f.starts_with(b"cegstor1")),
+            "a header is left: this is not the case"
+        );
+    }
+}
+
+/// With all headers lost no text that was erased is shown, whichever of the two files of a tidied segment are there. On a disk without syncs,
+/// where the old one can be back, the open takes it away, and the next one finds none of these texts in any file. Where syncs are kept it cannot be
+/// back: it was cut to nothing before it was deleted.
+#[test]
+fn no_erased_text_comes_back_with_the_salt_of_the_words() {
+    let (whole, old) = tidied(true);
+    let has = |image: &Image, i: u8| {
+        let text = format!("the text of row {i:03}");
+        image.values().any(|f| f.windows(text.len()).any(|w| w == text.as_bytes()))
+    };
+    let mut wrong = vec![];
+    for with_old in [false, true] {
+        for durability in [Durability::Synced, Durability::BestEffort] {
+            let mut image = whole.clone();
+            if with_old {
+                image.insert("log-00000001".into(), old.clone());
+            }
+            no_header(&mut image);
+            let files = Loose(Mem::from(image), durability);
+            for n in 0..3 {
+                let what = format!("the old file there {with_old}, {durability:?}, open {n}");
+                let (s, _) = open(&files, SETTINGS, Model::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let rows = read_whole(&s);
+                for i in [2, 3] {
+                    let on_disk = has(&files.0.image(), i);
+                    let may = with_old && (durability == Durability::Synced || n == 0);
+                    if rows.contains(&i) || on_disk && !may {
+                        wrong.push(format!("{what}: row {i}, read {}", rows.contains(&i)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A log was lost and begun anew, and then the headers of the new one are lost too. Some places of `confirmed` hold a word of the old one: they
+/// arrived late, or a cut brought them back. What opens is the new log or nothing, never the old one: also where the note is lost that
+/// says where the new one begins, and where the new one has no record yet.
+#[test]
+fn a_word_of_a_lost_log_does_not_bring_it_back() {
+    let (mut read, mut lost) = (0, 0);
+    for new_rows in [0u8, 4] {
+        let files = Mem::default();
+        let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+        (1..30).for_each(|i| put(&mut s, i));
+        (1..9).for_each(|k| change(&mut s, k, Some(&[k; 600])));
+        drop(s);
+        let words = files.image()["confirmed"].clone();
+        let mut image = files.image();
+        no_header(&mut image);
+        image.remove("confirmed");
+        let files = Mem::from(image);
+        assert!(open(&files, SETTINGS, Model::default()).is_err());
+        let mut s = open(&files, WORD, Model::default()).unwrap().0;
+        (100..100 + new_rows).for_each(|i| {
+            put(&mut s, i);
+            change(&mut s, i, Some(b"new"));
+        });
+        drop(s);
+        let mut anew = files.image();
+        no_header(&mut anew);
+        for old in 0..1u8 << 3 {
+            for gone in 0..1u8 << 3 {
+                for note in [true, false] {
+                    let mut image = anew.clone();
+                    let f = image.get_mut("confirmed").unwrap();
+                    for place in (0..6).map(|i| (i, i * 512)) {
+                        let at = place.1..(place.1 + 32);
+                        if old >> (place.0 % 3) & 1 == 1 {
+                            f[at.clone()].copy_from_slice(&words[at.clone()]);
+                        }
+                        if gone >> (place.0 % 3) & 1 == 1 {
+                            f[at].fill(0);
+                        }
+                    }
+                    if !note {
+                        image.retain(|n, _| n != "log-first" && n != "own-first");
+                    }
+                    // more than one old word and none of the new log: then its begin did not arrive at all
+                    if (old & !gone).count_ones() > 1 && (old | gone) == 0b111 {
+                        continue;
+                    }
+                    let what = format!("{new_rows} new rows, old words {old:03b}, gone {gone:03b}, note {note}");
+                    match open(&Mem::from(image), SETTINGS, Model::default()) {
+                        Ok((s, _)) => {
+                            let rows = read_whole(&s);
+                            assert!(rows.iter().all(|i| *i >= 100), "{what}: {rows:?}");
+                            assert!(s.1.facts.keys().all(|k| k.1[0] >= 100), "{what}: facts of the lost log");
+                            read += 1;
+                        }
+                        Err(Error::Lost { .. }) => lost += 1,
+                        Err(e) => panic!("{what}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+    println!("{read} read the new log, {lost} are lost");
+    assert!(read > 10 && lost > 10);
+}
+
+/// A number from `confirmed` is used only if a sound record of this very log proves it: not where the records are lost too, and not
+/// where the files are of another store, or the words are.
+#[test]
+fn a_salt_that_no_record_proves_is_not_used() {
+    let made_with = |salt| {
+        let files = Mem::default();
+        let set = Settings { salt: Some(salt), ..SETTINGS };
+        let mut s = open(&files, set, Model::default()).unwrap().0;
+        (1..30).for_each(|i| put(&mut s, i));
+        (1..9).for_each(|k| change(&mut s, k, Some(&[k; 600])));
+        drop(s);
+        let mut image = files.image();
+        no_header(&mut image);
+        image
+    };
+    let (ours, other) = (made_with(77), made_with(78));
+    let is_log = |n: &str| n.starts_with("log-0") || n.starts_with("own-0");
+    assert!(open(&Mem::from(ours.clone()), SETTINGS, Model::default()).is_ok());
+    let mut no_records = ours.clone();
+    no_records.iter_mut().filter(|f| is_log(f.0)).for_each(|f| f.1.fill(0));
+    let mut others_files = ours.clone();
+    others_files.retain(|n, _| !is_log(n));
+    others_files.extend(other.iter().filter(|f| is_log(f.0)).map(|(n, f)| (n.clone(), f.clone())));
+    let mut others_words = ours.clone();
+    others_words.insert("confirmed".into(), other["confirmed"].clone());
+    for (what, image) in
+        [("no records", no_records), ("files of another", others_files), ("words of another", others_words)]
+    {
+        for n in 0..2 {
+            let e = open(&Mem::from(image.clone()), SETTINGS, Model::default()).map(drop);
+            assert!(matches!(e, Err(Error::Lost { .. })), "{what}, open {n}: {e:?}");
+        }
+        // and nothing of it is shown to who goes on without it
+        let (s, damage) = open(&Mem::from(image), WORD, Model::default()).unwrap();
+        assert!(s.1.rows.is_empty() && s.1.facts.is_empty() && !damage.is_empty(), "{what}");
     }
 }

@@ -813,7 +813,7 @@ fn what_a_refused_open_found_is_told() {
 }
 
 /// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
-/// next open tells all damage. One thing may be lost and is counted: how many bytes were cut off.
+/// next open tells all damage, all that was cut off, and why the index was of no use.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
     let files = SimFiles::new();
@@ -821,7 +821,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
     std::mem::forget(s);
     let record = files.record();
-    let (mut killed, mut failed, mut cut_untold, mut log_untold) = (0, 0, 0, 0);
+    let (mut killed, mut failed) = (0, 0);
     for (n, after) in (150..=record.len()).step_by(61).enumerate() {
         for hurt in ["newest-own", "newest-log", "own-first", "confirmed", "log-0", "index"] {
             let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
@@ -839,36 +839,21 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             let (_, right) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
             // an index that was being made when the power went is of no use, and there was no reason to write anything down
             let broken_since = |o: &Opening| right.index_broke.is_none() && o.index_made_again;
-            let mut compare = |files: &SimFiles, how: String| {
+            let compare = |files: &SimFiles, how: String| {
                 let what = format!("cut after {after}, hurt: {hurt}, {how}");
-                let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
                 let (_, opening) = open(files).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let set = |o: &Opening| {
                     let key = |d: &ceg_store::log::Damage| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len);
                     o.damage.iter().map(key).collect::<std::collections::BTreeSet<_>>()
                 };
-                if set(&opening) != set(&right) {
-                    // The log's own fault, part B has it: the word that the end was confirmed was in what is cut off, and the power goes
-                    // before it is written anew. Then damaged records there are cut off by the next open.
-                    let fewer = set(&opening).is_subset(&set(&right));
-                    let records = set(&right)
-                        .difference(&set(&opening))
-                        .all(|d| d.starts_with("Record log-0") || d.starts_with("Hole log-0"));
-                    assert!(!noted && fewer && records && opening.cut > 0, "{what}: {opening:?}, {right:?}");
-                    log_untold += 1;
-                    return;
-                }
+                assert_eq!(set(&opening), set(&right), "{what}");
                 assert_eq!(opening.damage.len(), right.damage.len(), "{what}: told twice");
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
                 assert!(opening.index_broke == right.index_broke || broken_since(&opening), "{what}: {opening:?}");
                 assert!(opening.counts.facts >= right.counts.facts, "{what}: {opening:?}");
                 assert!(opening.counts.statements >= right.counts.statements, "{what}: {opening:?}");
-                if opening.cut != right.cut {
-                    // part B has it: the log tells of a cut only when it is made
-                    assert!(opening.cut == 0, "{what}: {} {}", opening.cut, right.cut);
-                    cut_untold += 1;
-                }
+                assert_eq!(opening.cut, right.cut, "{what}");
             };
             // an open that is refused, so that none of these had told anything
             let files = SimFiles::from_disk(disk.clone(), true);
@@ -896,10 +881,8 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             }
         }
     }
-    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {log_untold} times the log's fault");
+    println!("{killed} opens killed, {failed} with an error");
     assert!(killed > 500 && failed > 100, "{killed}, {failed}");
-    assert!(log_untold < 20, "{log_untold}");
-    assert!(cut_untold * 5 < killed + failed, "{cut_untold}");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is

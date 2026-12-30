@@ -486,6 +486,7 @@ fn begun_anew_with_the_same_salt() {
     for name in ["log-00000001", "own-00000001"] {
         image.get_mut(name).unwrap()[..1024].fill(0);
     }
+    [false, true].iter().for_each(|facts| no_words(image.get_mut("confirmed").unwrap(), *facts));
     let files = Mem::from(image);
     assert!(open(&files, SETTINGS, Model::default()).is_err());
     let word = Settings { begin_lost_anew: true, ..SETTINGS };
@@ -525,10 +526,11 @@ fn a_loss_is_told_before_it_is_written_over() {
         ("the last segment gone", SETTINGS, &|i| _ = i.remove(&last)),
         ("all segments gone", word, &|i| i.retain(|name, _| !name.starts_with("own-0"))),
         ("no header sound", word, &|i| {
-            // with the salt of the other log it could still be read
+            // with the salt of the other log it could still be read, and with that of the words
             i.iter_mut()
                 .filter(|f| f.0.starts_with("own-0") || f.0.starts_with("log-0"))
-                .for_each(|f| f.1[..1024].fill(0))
+                .for_each(|f| f.1[..1024].fill(0));
+            [false, true].iter().for_each(|facts| no_words(i.get_mut("confirmed").unwrap(), *facts));
         }),
     ];
     let of_facts = |damage: &[Damage]| damage.iter().any(|d| d.file.starts_with("own-") || d.file == "newest-own");

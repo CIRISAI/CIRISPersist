@@ -24,17 +24,18 @@ const MOST: u64 = 1 << 20;
 
 #[derive(Default)]
 pub(super) struct Found {
+    /// What was cut off too ([`Harm::Cut`]), by its place: an open that was killed before it cut leaves that to the next, and it is
+    /// one all the same.
     pub damage: Vec<Damage>,
-    pub cut: u64,
     pub broke: Option<Broke>,
     /// The index was being made, so what is there now is no more than begun: `broke` says all there is to say, also `None`.
     pub making: bool,
-    /// So much of it is in the file: how many damages, the bytes cut, whether an index was being made, and how long that is.
-    written: (usize, u64, bool, u64),
+    /// So much of it is in the file: how many damages, whether an index was being made, and how long that is.
+    written: (usize, bool, u64),
 }
 
 /// By their number in the file.
-const HARMS: [Harm; 9] = [
+const HARMS: [Harm; 10] = [
     Harm::Record,
     Harm::Hole,
     Harm::End,
@@ -44,15 +45,15 @@ const HARMS: [Harm; 9] = [
     Harm::BegunAnew,
     Harm::LastWord,
     Harm::Unknown,
+    Harm::Cut,
 ];
 const BROKE: [Broke; 6] = [Broke::Full, Broke::Io, Broke::Panicked, Broke::Stopped, Broke::OtherLog, Broke::Older];
-const CUT: u8 = 64;
 const DAMAGED: u8 = 65;
 const OTHER: u8 = 66;
 
 /// Whether these are the same damage, whatever else each open could say of it.
 fn same(a: &Damage, b: &Damage) -> bool {
-    (a.at, a.kind, a.len, &a.file) == (b.at, b.kind, b.len, &b.file)
+    (a.at, a.kind, &a.file) == (b.at, b.kind, &b.file) && (a.len == b.len || a.kind == Harm::Cut)
 }
 
 /// How much is said of it: a walk that begins behind it does not know what is before it, and so on.
@@ -62,7 +63,7 @@ fn said(d: &Damage) -> usize {
 }
 
 /// These too, each once, as whoever knew most of it said it.
-pub(super) fn add(to: &mut Vec<Damage>, more: &[Damage]) {
+pub(super) fn add<'a>(to: &mut Vec<Damage>, more: impl Iterator<Item = &'a Damage>) {
     for d in more {
         match to.iter_mut().find(|t| same(t, d)) {
             Some(t) if said(t) < said(d) => *t = d.clone(),
@@ -154,7 +155,7 @@ fn other(to: &mut Vec<u8>, kind: u8, at: u64, file: &str) {
 
 impl Found {
     /// What an earlier open wrote down. What does not match its checksum is left out, with all behind it: a write that was cut.
-    pub fn read<F: Files>(files: &F) -> Result<Found> {
+    pub(in crate::store) fn read<F: Files>(files: &F) -> Result<Found> {
         let mut found = Found::default();
         let Some(f) = files.open(NOT_TOLD, false)? else { return Ok(found) };
         let mut all = vec![0; f.size()?.min(MOST) as usize];
@@ -164,23 +165,29 @@ impl Found {
             b = b.get(len..).unwrap_or_default();
             // of what is there more than once the last counts
             match kind {
-                CUT => found.cut = d.at,
                 DAMAGED => (found.making, found.broke) = (true, Some(Broke::Damaged { file: d.file, at: d.at })),
                 OTHER.. => (found.making, found.broke) = (true, BROKE.get(usize::from(kind - OTHER)).cloned()),
                 _ => found.damage.push(d),
             }
-            found.written = (found.damage.len(), found.cut, found.making, (n - b.len()) as u64);
+            found.written = (found.damage.len(), found.making, (n - b.len()) as u64);
         }
         Ok(found)
     }
 
+    /// How many bytes were cut off.
+    pub(in crate::store) fn cut(&self) -> u64 {
+        self.damage.iter().filter(|d| d.kind == Harm::Cut).map(|d| d.len).sum()
+    }
+
+    /// All but that, for after a power cut that is no loss.
+    pub(in crate::store) fn losses(&self) -> impl Iterator<Item = &Damage> {
+        self.damage.iter().filter(|d| d.kind != Harm::Cut)
+    }
+
     /// What the file has not.
     fn news(&self) -> Vec<u8> {
-        let (damages, cut, making, _) = self.written;
+        let (damages, making, _) = self.written;
         let mut b = vec![];
-        if self.cut != cut {
-            other(&mut b, CUT, self.cut, "");
-        }
         match &self.broke {
             _ if making == self.making => {}
             Some(Broke::Damaged { file, at }) => other(&mut b, DAMAGED, *at, file),
@@ -190,7 +197,7 @@ impl Found {
             }
         }
         for d in self.damage.iter().skip(damages) {
-            if self.written.3 + b.len() as u64 > ENOUGH {
+            if self.written.2 + b.len() as u64 > ENOUGH {
                 break;
             }
             let kind = HARMS.iter().position(|h| *h == d.kind).unwrap_or(HARMS.len());
@@ -200,12 +207,12 @@ impl Found {
     }
 
     /// Whether there is something to write down before the next step. That an index is being made is no reason alone.
-    pub fn is_news(&self) -> bool {
-        (self.broke.is_some() || !self.damage.is_empty() || self.cut > 0) && !self.news().is_empty()
+    pub(in crate::store) fn is_news(&self) -> bool {
+        (self.broke.is_some() || !self.damage.is_empty()) && !self.news().is_empty()
     }
 
     /// Remember this damage, once, or once more if there is more to say of it. Not of more than a thousand.
-    pub fn add(&mut self, more: &[Damage]) {
+    pub(in crate::store) fn add(&mut self, more: &[Damage]) {
         for d in more {
             if self.damage.len() < 1000 && !self.damage.iter().any(|t| same(t, d) && said(t) >= said(d)) {
                 self.damage.push(d.clone());
@@ -214,20 +221,20 @@ impl Found {
     }
 
     /// Write down what is new, behind what is there: so a power cut takes nothing of that. It can be done again.
-    pub fn write<F: Files>(&mut self, files: &F) -> Result<()> {
-        let (b, at) = (self.news(), self.written.3);
+    pub(in crate::store) fn write<F: Files>(&mut self, files: &F) -> Result<()> {
+        let (b, at) = (self.news(), self.written.2);
         if !b.is_empty() {
             let f = files.open(NOT_TOLD, true)?.ok_or(Error::Invalid("a file layer that makes no file"))?;
             f.write_at(&b, at)?;
             f.sync()?;
-            self.written = (self.damage.len(), self.cut, self.making, at + b.len() as u64);
+            self.written = (self.damage.len(), self.making, at + b.len() as u64);
         }
         Ok(())
     }
 
     /// It is told. If the file cannot be taken away it is told once more, and that is no harm.
-    pub fn told<F: Files>(&self, files: &F) {
-        if self.written.3 > 0 {
+    pub(in crate::store) fn told<F: Files>(&self, files: &F) {
+        if self.written.2 > 0 {
             _ = lost::take_away(files, NOT_TOLD);
         }
     }

@@ -202,7 +202,7 @@ pub(super) struct News {
 
 impl News {
     /// The marks of those that the log names itself.
-    pub fn named_marks(&self) -> Vec<u64> {
+    pub(super) fn named_marks(&self) -> Vec<u64> {
         let mark = |f: &Fact| match f {
             Fact::Put(_, _, at) => Some(6 << 60 | u64::from(at.segment) << 32 | u64::from(at.offset)),
             Fact::Deleted(..) => None,

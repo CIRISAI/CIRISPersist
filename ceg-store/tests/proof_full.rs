@@ -779,7 +779,6 @@ fn what_a_refused_open_found_is_told_by_the_next() {
                         let refused = matches!(way, Refused(_) | RefusedAndKilled);
                         let known = |what: &str| match what {
                             // it was killed, or had an error, before there was a note
-                            "cut" if !refused && !noted => Some("no note yet: how much was cut off"),
                             "index_broke" if !refused && !noted => Some("no note yet: why the index was given up"),
                             // the very first open was cut: there is no reserve that a note could take room from
                             "index_broke" if !scene.disk.0.contains_key("reserve") => Some("no reserve yet: the same"),
@@ -883,7 +882,6 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
 /// was confirmed, as long as the log's own word waits for its sync. The first open listens to it and keeps the other two,
 /// which are whole: the next open keeps them too, or says that something is lost.
 #[test]
-#[ignore = "red: the torn end is cut off before what it says of the commit before it is written down (src/log/chain.rs, open)"]
 fn a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
