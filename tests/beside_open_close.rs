@@ -13,6 +13,9 @@
 #[cfg(feature = "ceg-under-test")]
 #[path = "common/on_disk.rs"]
 mod on_disk;
+#[cfg(all(feature = "scrub", feature = "test-anchor"))]
+#[path = "beside/traces.rs"]
+mod traces;
 #[allow(unused_macros)]
 #[path = "common/unread_world.rs"]
 mod world;
@@ -27,9 +30,11 @@ use ciris_persist::ask::produce::{
     ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, Reconsideration, Retraction,
     RoomVoice, TakedownNotice,
 };
+use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::erasable::{self, DisclosureSet};
+use ciris_persist::Engine;
 use sha2::Digest as _;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -61,6 +66,33 @@ static ONE: Mutex<()> = Mutex::new(());
 
 fn id(st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
+}
+
+/// This held statement cannot be read any more; `again`: it is as it was. The new
+/// store takes it from whoever offers it again; on SQLite nobody can bring it back
+/// but by hand, so the test does.
+async fn unreadable(e: &Engine, statement: &[u8], again: bool) {
+    let its_id = decode_statement(statement).expect("decodes").statement_id;
+    match e.backend() {
+        ciris_persist::BackendDispatch::Sqlite(b) => {
+            let bytes = if again { statement } else { &[0][..] };
+            let handle = b.conn_handle();
+            let done = handle.lock().execute(
+                "UPDATE ceg_statements SET bytes = ?2 WHERE statement_id = ?1",
+                rusqlite::params![&its_id[..], bytes],
+            );
+            assert_eq!(done.expect("an update"), 1);
+        }
+        #[cfg(feature = "ceg-under-test")]
+        ciris_persist::BackendDispatch::Ceg(b) if !again => {
+            let done = b.for_tests().damage_statement(&its_id).await;
+            done.expect("damaged");
+        }
+        #[cfg(feature = "ceg")]
+        ciris_persist::BackendDispatch::Ceg(_) => {
+            put(e, statement, "the statement again").await;
+        }
+    }
 }
 
 /// How the delete is refused.
@@ -298,31 +330,8 @@ impl Scene {
         st
     }
 
-    /// A held statement of this row cannot be read any more; `Some` again: it is as it
-    /// was. The new store takes it from whoever offers it again; on SQLite nobody
-    /// can bring it back but by hand, so the test does.
     async fn unreadable(&self, statement: &[u8], again: bool) {
-        let row = id(statement);
-        match self.b.engine.backend() {
-            ciris_persist::BackendDispatch::Sqlite(b) => {
-                let bytes = if again { statement } else { &[0][..] };
-                let handle = b.conn_handle();
-                let done = handle.lock().execute(
-                    "UPDATE ceg_statements SET bytes = ?2 WHERE row_id = ?1",
-                    rusqlite::params![&row.0[..], bytes],
-                );
-                assert_eq!(done.expect("an update"), 1);
-            }
-            #[cfg(feature = "ceg-under-test")]
-            ciris_persist::BackendDispatch::Ceg(b) if !again => {
-                let n = b.for_tests().damage_row(&row.0).await;
-                assert_eq!(n.expect("damaged"), 1);
-            }
-            #[cfg(feature = "ceg")]
-            ciris_persist::BackendDispatch::Ceg(_) => {
-                put(&self.b.engine, statement, "the statement again").await;
-            }
-        }
+        unreadable(&self.b.engine, statement, again).await;
     }
 
     /// The author withdraws the file; what erases it is the engine's own door.
@@ -754,5 +763,234 @@ fn a_door_that_deletes_meets_a_statement_that_cannot_be_read() {
         let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
         assert_eq!((swept.failed, swept.settled), (0, 1));
         assert!(!s.has_bytes().await && s.on_disk() != Some(true));
+    });
+}
+
+/// A row that waits for its count has waited too long, and one of its voices cannot be read.
+#[test]
+fn a_lapse_meets_a_voice_that_cannot_be_read() {
+    use ciris_persist::federation::edition2::fold::{lapse_short_counted_rows, reason, FoldRecord};
+    big(|| async {
+        let s = Scene::new().await;
+        let e = &s.b.engine;
+        let founders: Vec<Founder> = [&s.a, &s.r, &s.c, &s.b]
+            .iter()
+            .map(|p| Founder {
+                key: p.pen.iss.clone(),
+                role: None,
+            })
+            .collect();
+        let f = found_room(
+            &s.a.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "short",
+                founders: &founders,
+                duty_holders: &[],
+                consensus_protocol: "majority",
+                founded_at_ms: 1000,
+                nonce: &world::fresh(),
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        );
+        let first = sign(&s.a, &f.expect("a room").draft).await;
+        put(e, &first, "a founding").await;
+        let second = sign(&s.r, &further_voice(&first, &s.r.pen).expect("voice")).await;
+        put(e, &second, "a second founder").await;
+        let dir = e.federation_directory();
+        // It waits for its count, as the door writes that.
+        let waits = FoldRecord {
+            row_id: id(&first),
+            family: decode_statement(&first)
+                .expect("decodes")
+                .family
+                .unwrap_or_default(),
+            tier: "local".into(),
+            replicated: false,
+            plane: "p".into(),
+            slot: "s".into(),
+            held: Some((reason::COUNT_SHORT.into(), "two of three".into())),
+            reads: [id(&first).hex()].into(),
+        };
+        dir.put_fold_record(&waits).await.expect("a fold record");
+        let lapse = async || {
+            let done = lapse_short_counted_rows(dir.as_ref(), ciris_persist::host::clock::now());
+            let held = dir.edition2_voices(&id(&first)).await;
+            format!(
+                "{:?}; before it {:?} voices",
+                done.await,
+                held.map(|v| v.len())
+            )
+        };
+        println!("LAPSE early {}", lapse().await);
+        unreadable(e, &second, false).await;
+        day(40);
+        println!("LAPSE damaged {}", lapse().await);
+        println!("LAPSE damaged again {}", lapse().await);
+        if dir
+            .edition2_first_held_us(&id(&first))
+            .await
+            .expect("a read")
+            .is_some()
+        {
+            unreadable(e, &second, true).await;
+        }
+        println!("LAPSE whole {}", lapse().await);
+        println!("LAPSE after {}", lapse().await);
+    });
+}
+
+/// A steward's purge and a statement it rests on that cannot be read.
+#[cfg(feature = "test-anchor")]
+#[test]
+fn a_stewards_purge_meets_a_statement_that_cannot_be_read() {
+    use ciris_persist::ask::produce::{
+        steward_purge_notice, steward_purge_ruling, Pen, PurgePlacement, StewardPurgeNotice,
+        StewardPurgeRuling,
+    };
+    use ciris_persist::ask::steward::{blob_record, row_record};
+    use ciris_persist::ask::takedown::origin::LOCAL;
+    use ciris_persist::federation::edition2::emit::Draft;
+    use ciris_persist::federation::edition2::fixture_genesis as genesis;
+    big(|| async {
+        std::env::set_var("CIRIS_TESTING_MODE", "true");
+        ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+            genesis::mock_attestation_root_der(),
+        );
+        let pen = |n: u8| Pen {
+            kid: genesis::kid_of(n),
+            iss: genesis::identity_ref_of(n),
+        };
+        let signed = |n: u8, d: &Draft| {
+            let voice = genesis::test_key(n).sign(&d.sig_structure);
+            d.assemble(voice.expect("a fixture key signs"))
+        };
+        for what in ["the notice", "its second voice", "the ruling"] {
+            let s = Scene::new().await;
+            let e = &s.b.engine;
+            genesis::install_v2_engine(e).await.expect("the genesis");
+            let dir = e.federation_directory();
+            let root = ciris_persist::ask::root::in_force(dir.as_ref(), None, None).await;
+            let root = root.expect("a genesis in force");
+            let bundle = root.bundle.expect("a bundle").0;
+            let selection = vec![row_record(&id(&s.file)), blob_record(&s.digest)];
+            let at = genesis::bundle_v2().asserted_at_ms;
+            let d = steward_purge_notice(
+                &pen(1),
+                &StewardPurgeNotice {
+                    lineage: &root.family_key_id.expect("a name"),
+                    bundle: &bundle,
+                    selection: &selection,
+                    selection_counts: None,
+                    content_holders: &[],
+                    jurisdiction: "US",
+                    good_faith_statement: "made by a test",
+                    claim_text: "made by a test",
+                    expires_at_ms: None,
+                    placement: PurgePlacement::Commons,
+                    asserted_at_ms: at + 4_000,
+                },
+            );
+            let first = signed(1, &d.expect("a notice"));
+            put(e, &first, "a notice").await;
+            let second = signed(2, &further_voice(&first, &pen(2)).expect("voice"));
+            put(e, &second, "a second holder").await;
+            let notice = id(&first);
+            let mut hurt = if what == "the notice" { first } else { second };
+            let said = |at: &str, t: String| println!("STEWARD {what}, {at}: {t}");
+            if what != "the ruling" {
+                unreadable(e, &hurt, false).await;
+                let done = e.steward_purge_execute(&notice, &selection, LOCAL).await;
+                said("carry out", format!("{done:?}"));
+                unreadable(e, &hurt, true).await;
+            }
+            let done = e.steward_purge_execute(&notice, &selection, LOCAL).await;
+            said("carry out whole", format!("{done:?}"));
+            if what == "the ruling" {
+                let d = steward_purge_ruling(
+                    &pen(1),
+                    &StewardPurgeRuling {
+                        grounds: "procedural_error",
+                        outcome: "reversed",
+                        bundle: &bundle,
+                        notice: &notice.0,
+                        placement: PurgePlacement::Commons,
+                        asserted_at_ms: at + 5_000,
+                    },
+                );
+                hurt = signed(1, &d.expect("a ruling"));
+                put(e, &hurt, "a ruling").await;
+            }
+            unreadable(e, &hurt, false).await;
+            day(4);
+            let end = async || {
+                let done = e.purge_finalize(&notice.hex()).await;
+                format!("{done:?}; bytes there: {}", s.has_bytes().await)
+            };
+            said("end", end().await);
+            let sweep = e.takedown_sweep().await;
+            said(
+                "sweep",
+                format!("{sweep:?}; bytes there: {}", s.has_bytes().await),
+            );
+            unreadable(e, &hurt, true).await;
+            said("end whole", end().await);
+            day(0);
+        }
+    });
+}
+
+/// One agent's traces are erased, and the statement of one of them cannot be read.
+#[cfg(all(feature = "scrub", feature = "test-anchor"))]
+#[test]
+fn an_erasure_of_traces_meets_a_statement_that_cannot_be_read() {
+    use ciris_persist::federation::BlobStorage as _;
+    big(|| async {
+        for hurt in 0..4 {
+            let home = tempfile::tempdir().expect("a folder");
+            let address = format!("sqlite:///{}", home.path().join("node.db").display());
+            let signer = traces::signer();
+            let e = traces::engine(&signer, &address).await;
+            let of = ["agent-a", "agent-b", "agent-a", "agent-a"];
+            let some: Vec<_> = (0i64..)
+                .zip(of)
+                .map(|(i, agent)| (format!("t-{i}"), agent, 1_500_000 + i))
+                .collect();
+            let (batch, rows) = traces::batch(&signer, &some).await;
+            let taken =
+                e.receive_and_persist(batch.as_bytes(), &ciris_persist::scrub::NullScrubber);
+            taken.await.expect("taken");
+            let there = async || {
+                let mut all = Vec::new();
+                for t in &rows {
+                    let has = match e.backend() {
+                        ciris_persist::BackendDispatch::Sqlite(b) => b.has_blob(&t.body).await,
+                        #[cfg(feature = "ceg")]
+                        ciris_persist::BackendDispatch::Ceg(b) => b.has_blob(&t.body).await,
+                    };
+                    all.push(has.expect("a read"));
+                }
+                all
+            };
+            println!("TRACES before {:?}", there().await);
+            unreadable(&e, &rows[hurt].statement, false).await;
+            for at in ["damaged", "again"] {
+                let done = e.delete_traces_for_agent_id_hash("agent-a").await;
+                println!(
+                    "TRACES {hurt} {at} {:.60} {:?}",
+                    format!("{done:?}"),
+                    there().await
+                );
+            }
+            unreadable(&e, &rows[hurt].statement, true).await;
+            let done = e.delete_traces_for_agent_id_hash("agent-a").await;
+            println!(
+                "TRACES {hurt} whole {:.40} {:?}",
+                format!("{done:?}"),
+                there().await
+            );
+        }
     });
 }
