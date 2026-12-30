@@ -476,6 +476,16 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   `panic = "abort"` compares always (box 6), but for a panic that comes for another reason. Over
   bytes forged under right sums two at once came about once in 750 closes; no disk that keeps syncs has made such bytes in any run.
 
+- **An index file that was carried from one copy of a store to another can be believed.** Two copies of one store went on by themselves, and the
+  place where the index of the one ends is by chance the end of a commit in the log of the other. No open says anything. Nothing of the other copy is
+  ever served, by name or by number. **But until that index is deleted, what only this log has reads as if it were not there, and an erasure of it
+  erases nothing and says so only by its count 0**: the text stays in the file. A row that only the other copy erased reads "erased" with its text
+  still there. So: **never carry an index file from one folder to another; delete it instead**, the next open makes it again from the log, and then all
+  is there and right. After any mixing of files `ceg-store check` tells it, by what is in the index. Tests:
+  `tool_half_said::what_is_served_with_an_index_of_another_time` (seven pairs of histories, in five of them something reads otherwise, `check` exits
+  with 1 in those five; it goes red if any of this changes) and `an_index_of_another_time`, for the places that an open does refuse. How often such a
+  place comes by chance is in `index_fork`, and why a volume does not give it without a copy is under "An open destroys no witness".
+
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).
 - **Windows: that a new file is there after a power cut.** The file layer syncs the file, not its folder, and
