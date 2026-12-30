@@ -131,8 +131,11 @@ M = [
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
     # what an open found
-    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage);\n", "")], [CMD, SIM]),
+    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage, &anew.damage);\n", "")], [CMD, SIM]),
     ("what an open found is told twice", [(CHECK, "                self.add_new(d);\n                if let", "                self.0.push(Fault { file: d.file.clone(), unknown: false, at: None, what: String::new(), between: None });\n                if let")], [CMD]),
+    ("a loss that is still there is told again", [(CHECK, ".skip(i + 1).chain(found).any(", ".skip(i + 1).any(")], [CMD]),
+    ("every loss is the same as another", [(CHECK, ".any(|other| is_one_loss(d, other))", ".any(|other| is_one_loss(d, other) || true)")], [CMD]),
+    ("store: the end of a file is another loss at another place", [("src/store/found.rs", "(place || a.kind == Harm::End)", "place")], [CMD]),
     ("a cut end that an open found is not told", [(VIEW, "if *cut > 0 {", "if false {")], [CMD]),
     ("a broken index that an open found is not told", [(VIEW, "if let Some(why) = index_broke {", "if let (Some(why), false) = (index_broke, true) {")], [CMD]),
     ("an empty not-told says something", [(VIEW, "        if len == 0 {\n            return Ok(());\n        }\n        let NotTold", "        let NotTold")], [CMD]),

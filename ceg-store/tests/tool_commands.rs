@@ -1811,6 +1811,44 @@ fn what_an_open_found_is_told_after_it() {
     assert!(check.code == 0 && check.out.contains("\n  40 bytes that were never confirmed were cut off"), "{check:?}");
 }
 
+/// One loss is one fault, also if the open that found it wrote down another place of it than the log finds now: by the store's own word of
+/// what is one loss. The end of a file is one, wherever it begins. Two losses stay two.
+#[test]
+fn one_loss_is_one_fault() {
+    let mut sound = closed().files();
+    sound.remove("index");
+    let last = "log-00000003";
+    let cut = |len: usize| {
+        let mut files = sound.clone();
+        files.get_mut(last).unwrap().truncate(len);
+        files
+    };
+    let size = sound[last].len();
+    let first = Folder::of(&cut(size - 100));
+    let (store, opening) = open_saying(&first, false);
+    drop(store);
+    let is_end = |d: &ceg_store::log::Damage| d.kind == ceg_store::log::Harm::End && d.file == last;
+    assert!(opening.damage.iter().any(is_end), "{opening:?}");
+    let word = first.read("not-told");
+    // the file has lost more since
+    let check = |mut files: std::collections::BTreeMap<String, Vec<u8>>, with: bool| {
+        if with {
+            files.insert("not-told".into(), word.clone());
+        }
+        let check = Folder::of(&files).run("check", &[]);
+        assert_eq!(check.code, 1, "{check:?}");
+        check.out.lines().filter(|l| l.starts_with("DAMAGED")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let (without, with) = (check(cut(size - 300), false), check(cut(size - 300), true));
+    assert!(!without.is_empty() && without.iter().all(|l| l.contains(last)), "{without:?}");
+    assert_eq!(with, without);
+    // another file has lost something: what the open found is there besides
+    let mut files = sound.clone();
+    files.get_mut("log-00000002").unwrap()[1024..1100].fill(0);
+    let (without, with) = (check(files.clone(), false), check(files, true));
+    assert_eq!(with.len(), without.len() + opening.damage.len(), "{with:?}");
+}
+
 /// The files of a folder.
 type Files = std::collections::BTreeMap<String, Vec<u8>>;
 
