@@ -316,25 +316,67 @@ fn caught<T>(f: &dyn Fn() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None)
 }
 
+/// Where in the file of the index the names stand that held statements have, each with its statement's number behind it, as the
+/// table of names has them, also in what the engine left of an older one. Where a voice of the same row looks the same it is left out.
+fn names_in_the_file(index: &dyn Index, file: &[u8]) -> Vec<usize> {
+    let (mut held, mut names, mut voices) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    index
+        .feed(0, &mut |h| {
+            held.extend((!h.erased).then_some(h.number));
+            Walk::On
+        })
+        .unwrap();
+    for table in [Table::Names, Table::Voices] {
+        index
+            .lines(table, &mut |line| {
+                match line {
+                    Line::Name(id, n) if held.contains(&n) => _ = names.insert((id, n)),
+                    Line::Voice(id, n) => _ = voices.insert((id, n)),
+                    _ => {}
+                }
+                Walk::On
+            })
+            .unwrap();
+    }
+    let mut places = vec![];
+    for (id, n) in names.difference(&voices) {
+        // how many bytes of the number follow, and those
+        let number: Vec<u8> = n.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+        let entry = [&id[..], &[number.len() as u8], &number].concat();
+        places.extend(file.windows(entry.len()).enumerate().filter(|(_, w)| **w == entry).map(|(at, _)| at));
+    }
+    places
+}
+
 /// One bit of the index is wrong, under a right checksum. If the index then has something else than before, the
-/// comparison with the rule finds it. Without the rule some of that is passed over.
+/// comparison with the rule finds it. Without the rule some of that is passed over: mostly what a held statement names,
+/// and few of the bits are there, so more of them are drawn from those places alone.
 #[test]
 fn a_wrong_bit_in_the_index() {
     const BLOCK: usize = 4096;
     let whole = worked(23).disk();
     let original = all(&RedbIndex::open(SimFiles::from_disk(whole.clone(), false)).unwrap()).unwrap();
     let blocks = (whole.0["index"].len() / BLOCK - 3).min(1024);
+    let names = {
+        let index = RedbIndex::open(SimFiles::from_disk(whole.clone(), false)).unwrap();
+        names_in_the_file(&index, &whole.0["index"])
+    };
     let n = env("CHECK_BITS", 6000) as usize;
-    let [other, with, without, stopped] = [(); 4].map(|()| AtomicUsize::new(0));
+    let in_names = n / 5;
+    let [other, with, without, stopped, rule_alone] = [(); 5].map(|()| AtomicUsize::new(0));
     quiet();
     let missed = Mutex::new(vec![]);
-    each(n, |i| {
+    each(n + in_names, |i| {
         let mut rng = seeded(i as u64 + 5);
         let mut disk = whole.clone();
         let index = Arc::make_mut(disk.0.get_mut("index").unwrap());
-        let block = i % blocks;
+        let at = match i.checked_sub(n) {
+            None => (3 + i % blocks) * BLOCK + rng.below(BLOCK as u64) as usize,
+            Some(i) => names[i % names.len()] + rng.below(32) as usize,
+        };
+        let block = at / BLOCK - 3;
         let start = (3 + block) * BLOCK;
-        index[start + rng.below(BLOCK as u64) as usize] ^= 1 << rng.below(8);
+        index[at] ^= 1 << rng.below(8);
         let crc = sum(block as u64 + 1, &index[start..start + BLOCK]);
         index[2 * BLOCK + block * 4..][..4].copy_from_slice(&crc.to_le_bytes());
         let caught =
@@ -356,15 +398,19 @@ fn a_wrong_bit_in_the_index() {
         other.fetch_add(usize::from(differs), Ordering::Relaxed);
         with.fetch_add(usize::from(differs && a), Ordering::Relaxed);
         without.fetch_add(usize::from(differs && b), Ordering::Relaxed);
+        rule_alone.fetch_add(usize::from(i >= n && differs && a && !b), Ordering::Relaxed);
     });
     println!(
-        "{n} wrong bits in {blocks} blocks: {other:?} change what the index has, {with:?} found with the rule, \
-              {without:?} without; {stopped:?} do not open, or stop the engine"
+        "{n} wrong bits in {blocks} blocks and {in_names} in {} places of names: {other:?} change what the index has, {with:?} found with the rule, \
+         {without:?} without, and in names {rule_alone:?} with the rule alone; {stopped:?} do not open, or stop the engine",
+        names.len()
     );
     let missed = missed.into_inner().unwrap();
     assert!(missed.is_empty(), "not found with the rule: {missed:?}");
     assert!(without.into_inner() < with.into_inner() && other.into_inner() > n / 50);
     assert!(stopped.into_inner() > n / 200);
+    // under SHIFT 0 to 15 it is 24 to 66, and 1 to 5 if these bits lie anywhere in the file
+    assert!(rule_alone.into_inner() > n / 500);
 }
 
 /// The same on one made disk, where it has to happen: nothing in it is drawn. The index is of a store that differs in nothing but
