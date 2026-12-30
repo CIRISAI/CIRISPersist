@@ -237,17 +237,12 @@ fn hurt(disk: &Disk, rng: &mut SimRng) -> (Disk, String) {
     (disk, what)
 }
 
-/// What the second open shows and tells otherwise than the first of the same disk, but for what is `written` down already. True: the index
-/// that the first one could not go on with fits.
-fn judge(first: &Looked, second: &Looked, written: &BTreeSet<Item>, fail: &mut dyn FnMut(String)) -> bool {
-    // An index that an open could not go on with, for a place in it lay in what was cut off, may fit the next: then it
-    // knows more, and what is damaged behind it is told by whoever reads it.
+/// What the second open shows and tells otherwise than the first of the same disk, but for what is `written` down already.
+fn judge(first: &Looked, second: &Looked, written: &BTreeSet<Item>, fail: &mut dyn FnMut(String)) {
+    // An open that goes on with its index tells nothing of what is damaged before the place that this covers. So if it fits only after the
+    // first open has cut something off, nobody was told.
     if second.fits && !first.fits {
-        if let Some(t) = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1)) {
-            let (what, now) = (t.0.split(' ').next().unwrap(), second.shown.0.get(t.0));
-            fail(format!("with an index that fits again: {what} {} is {now:?}", t.1));
-        }
-        return true;
+        fail("the index did not fit and fits now".into());
     }
     if second.shown != first.shown {
         let gone = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1));
@@ -263,13 +258,12 @@ fn judge(first: &Looked, second: &Looked, written: &BTreeSet<Item>, fail: &mut d
     for d in all(first).iter().filter(|d| !now.contains(d) && !written.contains(d)) {
         fail(format!("{} of {} is not told", d.0, d.1.trim_end_matches("-b").trim_end_matches(char::is_numeric)));
     }
-    false
 }
 
 #[test]
 fn a_kill_in_an_open_takes_no_witness_along() {
     let (mut met, mut between, mut short) = (BTreeMap::<String, u32>::new(), 0, 0);
-    let (mut opens, mut kills, mut better, mut wrong) = (0, 0, 0, BTreeMap::<String, (usize, String)>::new());
+    let (mut opens, mut kills, mut wrong) = (0, 0, BTreeMap::<String, (usize, String)>::new());
     let seeds = std::env::var("KILLS").map_or(5, |n| n.parse().unwrap());
     for seed in 0..seeds {
         let files = SimFiles::new();
@@ -334,14 +328,14 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                             }
                         };
                         let written = first.said.iter().filter(|s| s.0 <= after).map(|s| s.1.clone()).collect();
-                        better += usize::from(judge(&first, &second, &written, &mut fail));
+                        judge(&first, &second, &written, &mut fail);
                     }
                 }
                 between += others.n;
             }
         }
     }
-    println!("{opens} opens, killed at {kills} places; {better} times the index fits again; opened how, and told of what before it was mended: {met:?}");
+    println!("{opens} opens, killed at {kills} places; opened how, and told of what before it was mended: {met:?}");
     wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
     assert!(wrong.is_empty() && opens > 500 && kills > 30 * opens && between > kills / 2, "{between} of {kills}");
     println!("{between} of these disks were not as after the whole open; {short} opens took from the reserve");
@@ -405,6 +399,16 @@ fn a_damaged_word_of_a_tidying_is_said_again_first() {
     assert!(kills > 10, "{kills}");
 }
 
+/// Whether an open wrote an erasure or the word of a tidying to the log of the statements: behind what is the same as before.
+fn says_again(before: &Disk, after: &Disk) -> bool {
+    after.0.iter().filter(|f| f.0.starts_with("log-0")).any(|(name, now)| {
+        let was = before.0.get(name).map_or(&[][..], |f| &f[..]);
+        let same = was.iter().zip(now.iter()).take_while(|(a, b)| a == b).count();
+        // the kinds of these three records
+        now.chunks(8).skip(same / 8).any(|b| b[0] == 0xCE && (4..=6).contains(&b[1]))
+    })
+}
+
 /// One call in an open gives an error that is not "the disk is full": `say`, or any call of the files. The open ends there, and after that
 /// the next one shows and tells the same as if there had been no error; also if the power went meanwhile. Where `say` failed nothing was
 /// done after it.
@@ -453,8 +457,12 @@ fn an_error_in_an_open_takes_no_witness_along() {
                             let file = breaks.3.get().unwrap();
                             // Only the reserve may stay as it is: that is told by its length. A file that could not be read or opened is
                             // asked for again, or it is `confirmed`, and then the word finds no place.
-                            // The word that a commit is followed by may be missing, as while the log is open: that is counted below.
+                            // The word that a commit is followed by may be missing, as while the log is open. The one commit of an open is an
+                            // erasure or a tidying that it says again.
                             let is_word = file == "confirmed" && [Call::Write, Call::HalfAWrite].contains(&call);
+                            if is_word && !says_again(&disk, &files.disk()) {
+                                fail("the open goes on without its word, and said nothing again".into());
+                            }
                             if !reads && file != "reserve" && !is_word {
                                 fail(format!("the open goes on, of {file}"));
                             }
@@ -487,7 +495,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
                                 }
                             };
                             match look(&left, &index, durability) {
-                                Ok(second) => _ = judge(&first, &second, &written, &mut fail),
+                                Ok(second) => judge(&first, &second, &written, &mut fail),
                                 Err(e) => fail(format!("the next does not open: {e}")),
                             }
                         }
@@ -499,9 +507,6 @@ fn an_error_in_an_open_takes_no_witness_along() {
     println!("ended with the error, and went on without: {met:?}; of these: {went_on:?}");
     wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
     assert!(wrong.is_empty());
-    // only where an erasure or a tidying was said again: the word before a cut is no such one
-    let words = went_on.iter().filter(|w| w.0.contains("rite of confirmed")).map(|w| w.1).sum::<usize>();
-    assert!(words < 5 * seeds as usize, "{words}");
     assert!(met.len() == CALLS.len() && met.values().all(|n| n[0] > 20), "{met:?}");
 }
 
