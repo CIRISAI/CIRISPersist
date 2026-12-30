@@ -903,9 +903,11 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     let at = log.windows(300).position(|w| w == [3; 300]).unwrap();
     log[at - 40..at + 20].fill(0x5A);
     let files = SimFiles::from_disk(disk, true);
-    let at_once = open(&files).unwrap().1;
-    assert!(!at_once.damage.is_empty());
+    // the record ends with the open: a store that is dropped closes its index, and then all was told
+    let (s, at_once) = open(&files).unwrap();
     let all = files.record();
+    drop(s);
+    assert!(!at_once.damage.is_empty());
     let touched = files.touched(0..all.len() as u64);
     let taken = touched.iter().rev().take_while(|(_, name)| name == "not-told").last();
     let end = taken.map_or(all.len(), |(at, _)| *at as usize + 1);

@@ -112,7 +112,13 @@ fn every_function_is_measured() {
         let lines: Vec<&str> = source.lines().collect();
         for (n, line) in lines.iter().enumerate() {
             let Some(line) = line.trim_start().strip_prefix("pub fn ") else { continue };
-            if gated(&lines, n) {
+            // of a type that only the store itself can see
+            let of = lines[..n].iter().rev().find_map(|l| l.strip_prefix("impl "));
+            let inner = of.is_some_and(|of| {
+                let name = of.split([' ', '<', '{']).next().unwrap();
+                !name.is_empty() && source.contains(&format!("pub(super) struct {name} "))
+            });
+            if inner || gated(&lines, n) {
                 continue;
             }
             let name = line.split(['(', '<']).next().unwrap();
