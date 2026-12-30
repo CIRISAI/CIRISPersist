@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ceg_store::log::{Between, Damage, Harm, Which};
-use ceg_store::store::{Broke, Counts, IndexNews, Opening, Unrecorded};
+use ceg_store::store::{Broke, Counts, IndexNews, Opening, Trouble, Unrecorded};
 use ceg_store::types::{Id, Space};
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -584,6 +584,8 @@ struct State {
     lost: AtomicBool,
     /// Statements were lost, now or at an earlier open, and nobody knows which.
     statements_lost: bool,
+    /// The index knew them and the log has them no more.
+    facts_named: usize,
     /// How many losses the store had counted at the open.
     counts: Counts,
     /// Those of facts by now.
@@ -691,6 +693,7 @@ impl Absence {
         let state = State {
             lost: AtomicBool::new(found.facts_lost),
             statements_lost: found.statements_lost,
+            facts_named: found.facts_named,
             counts: found.counts,
             facts_counted: AtomicUsize::new(found.counts.facts),
             facts_damaged: found.damage.iter().any(|d| {
@@ -1067,7 +1070,7 @@ impl Absence {
         self.0.facts_counted.fetch_add(1, SeqCst);
     }
 
-    /// Facts are lost and this open found damage among them itself. On a full disk the count can miss a new loss, and this tells of it.
+    /// Facts are lost and this open tells of damage among them, found by itself or by one before it after which nothing was written. Beside the count: that one has an end.
     /// It says yes too often: also for damage that hides nothing. A log of facts that was lost as a whole is not told here: whoever goes
     /// by this has kept what it saw before in a fact, and that is lost with it.
     pub(super) fn may_have_lost_more(&self) -> bool {
@@ -1157,6 +1160,7 @@ impl Absence {
         &self,
         served_without_merged_receipts: usize,
         index: Vec<IndexNews>,
+        trouble: Trouble,
     ) -> super::News {
         self.index_met(&index);
         let met = self.met();
@@ -1186,6 +1190,8 @@ impl Absence {
                 .filter(|newest| newest.made_again != Some(true))
                 .and(met.index_since),
             stopped_for_writes: met.stopped.clone(),
+            trouble,
+            facts_named: self.0.facts_named,
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
             records_lost_since: self.0.since,
@@ -1411,7 +1417,7 @@ pub(super) mod tests {
             assert_eq!(all(&mut host), [Signal::Answered { read, errs: *errs }]);
             store.may_lack(read);
             assert_eq!(all(&mut host), [], "{read}: once for a direction");
-            let news = store.news(0, vec![]);
+            let news = store.news(0, vec![], Trouble::default());
             let given: Vec<_> = news.answers.iter().filter(|a| a.given > 0).collect();
             assert_eq!(given.len(), 1, "{read}: under its own name");
             assert_eq!(
@@ -1423,7 +1429,7 @@ pub(super) mod tests {
         }
         let well = Absence::new(&found(false), None);
         well.may_lack("fold_held");
-        assert!(well.news(0, vec![]).is_well());
+        assert!(well.news(0, vec![], Trouble::default()).is_well());
         assert_eq!(all(&mut well.signals()), []);
     }
 
@@ -1444,7 +1450,10 @@ pub(super) mod tests {
         }
         // the open, three directions, each kind and the statements, two keys, the index
         assert_eq!(silent.len(), 1 + 3 + spaces::ALL.len() + 1 + 2 + 1);
-        assert_eq!(store.news(0, vec![]).mended[0].times, 100);
+        assert_eq!(
+            store.news(0, vec![], Trouble::default()).mended[0].times,
+            100
+        );
     }
 
     /// A work that did not go through is in the news until it does.
@@ -1452,7 +1461,7 @@ pub(super) mod tests {
     fn a_work_that_did_not_go_through_is_in_the_news() {
         let store = Absence::new(&found(false), None);
         store.unfinished("withdrawal_sweep", 2, Some("disk".into()));
-        let news = store.news(0, vec![]);
+        let news = store.news(0, vec![], Trouble::default());
         let work = "withdrawal_sweep";
         let first = Some("disk".to_owned());
         assert_eq!(
@@ -1468,7 +1477,7 @@ pub(super) mod tests {
         store.unfinished(work, 3, None);
         assert_eq!(all(&mut store.signals()), [Signal::Unfinished { work }]);
         store.unfinished(work, 0, None);
-        assert!(store.news(0, vec![]).is_well());
+        assert!(store.news(0, vec![], Trouble::default()).is_well());
     }
 
     /// A deletion for good waits only where facts were lost, and the host hears of it.
@@ -1477,7 +1486,7 @@ pub(super) mod tests {
         type E = crate::store::Error;
         let well = Absence::new(&found(false), None);
         well.may_delete::<E>("a read").unwrap();
-        assert!(well.news(0, vec![]).is_well());
+        assert!(well.news(0, vec![], Trouble::default()).is_well());
         let store = Absence::new(&found(true), None);
         for _ in 0..2 {
             let why = store.may_delete::<E>("a read").unwrap_err().to_string();
@@ -1485,7 +1494,7 @@ pub(super) mod tests {
         }
         let told = all(&mut store.signals());
         assert_eq!(told[1..], [Signal::DeletionWaits { read: "a read" }]);
-        let waiting = store.news(0, vec![]).waiting;
+        let waiting = store.news(0, vec![], Trouble::default()).waiting;
         assert_eq!((waiting[0].read, waiting[0].times), ("a read", 2));
     }
 
@@ -1534,7 +1543,7 @@ pub(super) mod tests {
         for mut host in [store.signals(), silent] {
             assert_eq!(all(&mut host), told);
         }
-        let news = store.news(0, vec![]);
+        let news = store.news(0, vec![], Trouble::default());
         let damaged: Vec<_> = news.damaged.iter().map(|d| (d.kind, d.met)).collect();
         assert_eq!(damaged, [("FOLD", 2), ("statement", 1)]);
         let by = news.damaged.iter().map(|d| d.mended_by.is_some());

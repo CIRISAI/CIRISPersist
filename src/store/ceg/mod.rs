@@ -102,7 +102,7 @@ use ceg_store::index::RedbIndex;
 
 pub use blobs::{BytesLeft, WhyLeft};
 pub use ceg_store::log::{Between, Harm, Neighbour, Which};
-pub use ceg_store::store::{Broke, IndexNews};
+pub use ceg_store::store::{Broke, Halt, IndexNews, Trouble};
 pub use damaged::{DamagedStatement, HaltNotApplied};
 pub(crate) use erase::for_the_devices_own_reading;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
@@ -162,6 +162,10 @@ pub struct News {
     pub index_broken_since: Option<chrono::DateTime<chrono::Utc>>,
     /// **The store takes no writes any more until the node is started anew**: since when, and why. Reads go on.
     pub stopped_for_writes: Option<StoppedForWrites>,
+    /// **What waits for room on the disk now, and how much it needs.** With `no_index` whatever needs the index is an error until there is room, and
+    /// the next call has it back by itself. With `reserve_missing` whatever adds something is refused until there is room, and what erases goes on. Nobody
+    /// has to start the node anew for either.
+    pub trouble: Trouble,
     /// This open could not use the index that was there, and made it again from the log: why.
     pub index_broke_at_open: Option<Broke>,
     /// **The accords of which this node could not read what it had written down of their halts.** For each a halt stands that only the
@@ -178,6 +182,10 @@ pub struct News {
     /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
     /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
     pub statements_lost: bool,
+    /// **So many of this device's records and pieces were named by the index that was there, and the log has them no more.** Reading one says "damaged",
+    /// and [`crate::Engine::everything_lost`] names them. Each is lost, or was removed since that index was written, if it was put back by hand or
+    /// from a copy. Every open says it until the first write that is safe, or an orderly close. It can be there without `records_lost`.
+    pub facts_named: usize,
     /// How many losses without a name that makes, of this device's records and of the statements, since the store was begun. They only grow, and
     /// the same loss does not count twice: **more than you saw before means that something more was lost since.**
     pub losses: ceg_store::store::Counts,
@@ -226,6 +234,9 @@ impl News {
             && self.stopped_for_writes.is_none()
             && self.halt_records_damaged.is_empty()
             && self.halt_records_not_read.is_empty()
+            && self.trouble.no_index.is_none()
+            && self.trouble.reserve_missing == 0
+            && self.facts_named == 0
             && !self.records_lost
             && !self.statements_lost
             && self.damage_at_open.is_empty()
@@ -526,7 +537,9 @@ impl CegBackend {
     pub fn news(&self) -> News {
         let around = self.open.held.without_merged_receipts();
         let store = &self.open.store;
-        let mut news = store.absence().news(around, store.index_news());
+        let mut news = store
+            .absence()
+            .news(around, store.index_news(), store.trouble());
         news.index_look = *store.looked();
         news
     }

@@ -452,7 +452,7 @@ fn note_of_the_loss(store: &CegStore) -> Result<Option<LostAfter>, StoreError> {
         return Ok(None);
     }
     let noted = lost_after(store)?.filter(|n| n.counted >= counted);
-    // on a full disk the number misses a loss, and the open tells of it all the same
+    // the number has an end (131,069 losses), and the open tells of a new one all the same
     if noted.is_some() && !absence.may_have_lost_more() {
         return Ok(noted);
     }
