@@ -915,6 +915,9 @@ with an index and without, where syncs are kept and where not, and on a full dis
 - 30 to 149 times in a run an index that the first open could not go on with fits the next one, for the place that it covers lay in what was cut off. It is asked that nothing is shown otherwise then.
 - An open that begins a lost log anew and is killed leaves that log without its first word in `confirmed`. The next open told of that as of a lost note, and it was never written; now it does not
   (`log_aside::a_note_that_was_not_written_yet_is_not_lost`; part D and part E saw it).
+- **An error that is not "full"** (`an_error_in_an_open_takes_no_witness_along`): `say` fails, or one call of the files, each that writes and some of the many that read, on the same kind of disks. Every failed write, sync, cut and deletion ends the open there, but for the
+  reserve, and for the word behind a commit that the open says again; after that the next open shows and tells the same, also if the power went meanwhile: 0 wrong of 8,336 opens that ended with the error in a plain run, and of 52,016 with `KILLS=20`. Where `say` fails nothing is done after it.
+  A failed look for a segment can pass unheard in two places (`src/log/walk.rs`, `walk_chain`; `src/log/chain.rs`, the segment before an empty last one). By reading nothing is destroyed there: a lost segment is not told in that open, and is told in the next.
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
 **Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all

@@ -1,8 +1,9 @@
 //! **An open destroys no witness before its word is safe.** The process is killed after each operation of an open, or the power goes
-//! there, and the next open shows and tells what one that was not killed does. What an open has told to `say` counts as written down.
+//! there, or one of its calls gives an error; and the next open shows and tells what one that was not killed does. What an open has told
+//! to `say` counts as written down.
 mod log_common;
 use ceg_store::{
-    files::{Durability, Files},
+    files::{Durability, File, Files},
     log::{Damage, Log},
     sim::{Disk, Rng as SimRng, SimFile, SimFiles},
     types::Put,
@@ -11,7 +12,10 @@ use ceg_store::{
 use log_common::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc, OnceLock,
+    },
 };
 
 /// What can be known of a store: each statement and fact, whole, erased or damaged.
@@ -34,17 +38,96 @@ struct Looked {
     fits: bool,
 }
 
-/// Files that promise a sync or do not.
+/// What gives an error, in one open of the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Call {
+    Say,
+    Open,
+    Read,
+    Size,
+    /// Nothing of it arrives.
+    Write,
+    /// Half of it does.
+    HalfAWrite,
+    /// What was written can be read, and the power takes it.
+    Sync,
+    Truncate,
+    Delete,
+}
+const CALLS: [Call; 9] = [
+    Call::Say,
+    Call::Open,
+    Call::Read,
+    Call::Size,
+    Call::Write,
+    Call::HalfAWrite,
+    Call::Sync,
+    Call::Truncate,
+    Call::Delete,
+];
+
+/// The call of this kind with this number fails, once. How many there were, and of which file it was.
+struct Breaks(Call, usize, AtomicUsize, OnceLock<String>);
+
+/// For `said`: here `say` gave the error.
+const FAILED: &str = "say failed";
+
+impl Breaks {
+    fn new(call: Call, at: usize) -> Arc<Breaks> {
+        Arc::new(Breaks(call, at, AtomicUsize::new(0), OnceLock::new()))
+    }
+    fn now(&self, call: Call, file: &str) -> bool {
+        let now = self.0 == call && self.2.fetch_add(1, Relaxed) == self.1;
+        now && self.3.set(file.into()).is_ok()
+    }
+    fn is_met(&self) -> bool {
+        self.2.load(Relaxed) > self.1
+    }
+}
+
+/// Files that promise a sync or do not, and whose calls may fail.
 #[derive(Clone)]
-struct With(SimFiles, Durability);
+struct With(SimFiles, Durability, Arc<Breaks>);
+
+struct WithFile(SimFile, Arc<Breaks>, String);
+
+fn unless<T>(breaks: &Breaks, call: Call, file: &str, it: impl FnOnce() -> Result<T>) -> Result<T> {
+    match breaks.now(call, file) {
+        true => Err(Error::Io(std::io::Error::other("a call that fails"))),
+        false => it(),
+    }
+}
+
+impl File for WithFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        unless(&self.1, Call::Read, &self.2, || self.0.read_at(buf, at))
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        unless(&self.1, Call::HalfAWrite, &self.2, || Ok(())).or_else(|e| {
+            self.0.write_at(&buf[..buf.len() / 2], at)?;
+            Err(e)
+        })?;
+        unless(&self.1, Call::Write, &self.2, || self.0.write_at(buf, at))
+    }
+    fn sync(&self) -> Result<()> {
+        unless(&self.1, Call::Sync, &self.2, || self.0.sync())
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        unless(&self.1, Call::Truncate, &self.2, || self.0.truncate(len))
+    }
+    fn size(&self) -> Result<u64> {
+        unless(&self.1, Call::Size, &self.2, || self.0.size())
+    }
+}
 
 impl Files for With {
-    type File = SimFile;
-    fn open(&self, name: &str, create: bool) -> Result<Option<SimFile>> {
-        self.0.open(name, create)
+    type File = WithFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<WithFile>> {
+        let file = unless(&self.2, Call::Open, name, || self.0.open(name, create))?;
+        Ok(file.map(|f| WithFile(f, self.2.clone(), name.to_owned())))
     }
     fn delete(&self, name: &str) -> Result<()> {
-        self.0.delete(name)
+        unless(&self.2, Call::Delete, name, || self.0.delete(name))
     }
     fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
         self.0.names(folder)
@@ -58,12 +141,26 @@ impl Files for With {
 }
 
 fn look(files: &SimFiles, index: &Model, durability: Durability) -> Result<Looked> {
-    let mut said = vec![];
-    let (log, o) =
-        Log::open_saying(Arc::new(With(files.clone(), durability)), SETTINGS, index.covers, &mut |damage| {
-            said.extend(damage.iter().map(|d| (files.record().len(), item(d))));
-            Ok(())
+    look_with(files, index, durability, &Breaks::new(Call::Say, usize::MAX), &mut vec![])
+}
+
+/// `said`: also if it ends with an error.
+fn look_with(
+    files: &SimFiles,
+    index: &Model,
+    durability: Durability,
+    breaks: &Arc<Breaks>,
+    said: &mut Vec<(usize, Item)>,
+) -> Result<Looked> {
+    let with = Arc::new(With(files.clone(), durability, breaks.clone()));
+    let (log, o) = Log::open_saying(with, SETTINGS, index.covers, &mut |damage| {
+        unless(breaks, Call::Say, "", || Ok(())).inspect_err(|_| {
+            said.push((files.record().len(), (FAILED.into(), String::new(), 0)));
         })?;
+        said.extend(damage.iter().map(|d| (files.record().len(), item(d))));
+        Ok(())
+    })?;
+    let said = said.clone();
     let mut m = if o.index_fits { index.clone() } else { Model::default() };
     // only looked at: what the walk would write is not the open's
     let damage = log.look_through(m.covers, &TestRule, &mut |c| {
@@ -140,6 +237,35 @@ fn hurt(disk: &Disk, rng: &mut SimRng) -> (Disk, String) {
     (disk, what)
 }
 
+/// What the second open shows and tells otherwise than the first of the same disk, but for what is `written` down already. True: the index
+/// that the first one could not go on with fits.
+fn judge(first: &Looked, second: &Looked, written: &BTreeSet<Item>, fail: &mut dyn FnMut(String)) -> bool {
+    // An index that an open could not go on with, for a place in it lay in what was cut off, may fit the next: then it
+    // knows more, and what is damaged behind it is told by whoever reads it.
+    if second.fits && !first.fits {
+        if let Some(t) = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1)) {
+            let (what, now) = (t.0.split(' ').next().unwrap(), second.shown.0.get(t.0));
+            fail(format!("with an index that fits again: {what} {} is {now:?}", t.1));
+        }
+        return true;
+    }
+    if second.shown != first.shown {
+        let gone = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1));
+        let new = second.shown.0.iter().find(|t| !first.shown.0.contains_key(t.0));
+        let kind = |t: Option<(&String, &String)>| {
+            t.map(|t| format!("{} {}", t.0.split(' ').next().unwrap(), t.1.split(' ').next_back().unwrap()))
+        };
+        fail(format!("shows other things: was {:?}, new {:?}", kind(gone), kind(new)));
+    }
+    let all =
+        |l: &Looked| -> BTreeSet<Item> { l.told.iter().cloned().chain(l.said.iter().map(|s| s.1.clone())).collect() };
+    let now = all(second);
+    for d in all(first).iter().filter(|d| !now.contains(d) && !written.contains(d)) {
+        fail(format!("{} of {} is not told", d.0, d.1.trim_end_matches("-b").trim_end_matches(char::is_numeric)));
+    }
+    false
+}
+
 #[test]
 fn a_kill_in_an_open_takes_no_witness_along() {
     let (mut met, mut between, mut short) = (BTreeMap::<String, u32>::new(), 0, 0);
@@ -176,8 +302,6 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                 for d in &first.said {
                     *met.entry(d.1 .0.clone()).or_default() += 1;
                 }
-                let all: BTreeSet<Item> =
-                    first.told.iter().cloned().chain(first.said.iter().map(|s| s.1.clone())).collect();
                 let (open, mut others) = (files.record(), Others::than(files.disk()));
                 for after in 0..=open.len() {
                     for power in [None, Some(1), Some(2), Some(3)] {
@@ -209,46 +333,8 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                                 continue;
                             }
                         };
-                        // An index that an open could not go on with, for a place in it lay in what was cut off, may fit the next: then it
-                        // knows more, and what is damaged behind it is told by whoever reads it.
-                        if second.fits && !first.fits {
-                            let less = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1));
-                            if let Some(t) = less {
-                                fail(format!(
-                                    "with an index that fits again: {} {} is {:?}",
-                                    t.0.split(' ').next().unwrap(),
-                                    t.1,
-                                    second.shown.0.get(t.0)
-                                ));
-                            }
-                            better += 1;
-                            continue;
-                        }
-                        if second.shown != first.shown {
-                            let gone = first.shown.0.iter().find(|t| second.shown.0.get(t.0) != Some(t.1));
-                            let new = second.shown.0.iter().find(|t| !first.shown.0.contains_key(t.0));
-                            let kind = |t: Option<(&String, &String)>| {
-                                t.map(|t| {
-                                    format!(
-                                        "{} {}",
-                                        t.0.split(' ').next().unwrap(),
-                                        t.1.split(' ').next_back().unwrap()
-                                    )
-                                })
-                            };
-                            fail(format!("shows other things: was {:?}, new {:?}", kind(gone), kind(new)));
-                        }
-                        let now: BTreeSet<Item> =
-                            second.told.iter().cloned().chain(second.said.iter().map(|s| s.1.clone())).collect();
-                        let written: BTreeSet<Item> =
-                            first.said.iter().filter(|s| s.0 <= after).map(|s| s.1.clone()).collect();
-                        for d in all.iter().filter(|d| !now.contains(d) && !written.contains(d)) {
-                            fail(format!(
-                                "{} of {} is not told",
-                                d.0,
-                                d.1.trim_end_matches("-b").trim_end_matches(char::is_numeric)
-                            ));
-                        }
+                        let written = first.said.iter().filter(|s| s.0 <= after).map(|s| s.1.clone()).collect();
+                        better += usize::from(judge(&first, &second, &written, &mut fail));
                     }
                 }
                 between += others.n;
@@ -317,4 +403,104 @@ fn a_damaged_word_of_a_tidying_is_said_again_first() {
         kills += others.n;
     }
     assert!(kills > 10, "{kills}");
+}
+
+/// One call in an open gives an error that is not "the disk is full": `say`, or any call of the files. The open ends there, and after that
+/// the next one shows and tells the same as if there had been no error; also if the power went meanwhile. Where `say` failed nothing was
+/// done after it.
+#[test]
+fn an_error_in_an_open_takes_no_witness_along() {
+    let (mut met, mut wrong) = (BTreeMap::<Call, [usize; 2]>::new(), BTreeMap::<String, (usize, String)>::new());
+    let mut went_on = BTreeMap::<String, usize>::new();
+    let seeds = std::env::var("KILLS").map_or(3, |n| n.parse().unwrap());
+    for seed in 0..seeds {
+        let files = SimFiles::new();
+        let mut w = Work::new(files.clone(), SETTINGS, seed);
+        while w.marks.len() < 50 {
+            w.step().unwrap();
+        }
+        let (record, made, mut rng) = (files.record(), w.marks[3].op, SimRng(seed ^ 0xE44));
+        for cut in (made..=record.len()).step_by(7) {
+            let mark = w.marks.iter().rev().find(|m| m.op <= cut).unwrap();
+            let (disk, hurt) = hurt(&record.disk(cut, rng.below(5), &mut SimRng(cut as u64)), &mut rng);
+            for durability in [Durability::Synced, Durability::BestEffort] {
+                let index = if rng.below(2) == 0 { Model::default() } else { mark.model.clone() };
+                let Ok(first) = look(&SimFiles::from_disk(disk.clone(), false), &index, durability) else { continue };
+                for call in CALLS {
+                    // each one that writes, and some of the many that read
+                    let reads = [Call::Open, Call::Read, Call::Size].contains(&call);
+                    let mut at = 0;
+                    // where the facts begin is looked for under 65,536 names: not each of these
+                    for _ in 0..if reads { 8 } else { usize::MAX } {
+                        at += if reads { 1 + rng.below(20) as usize } else { 1 };
+                        let (breaks, mut said) = (Breaks::new(call, at - 1), vec![]);
+                        let files = SimFiles::from_disk(disk.clone(), true);
+                        let what = format!("seed {seed}, cut {cut}, {hurt}{durability:?}, {call:?} no. {at} fails");
+                        let ended = look_with(&files, &index, durability, &breaks, &mut said);
+                        if !breaks.is_met() {
+                            break;
+                        }
+                        let mut fail = |kind: String| {
+                            wrong.entry(format!("{call:?}: {kind}")).or_insert((0, what.clone())).0 += 1;
+                        };
+                        let all = files.record();
+                        let count = met.entry(call).or_default();
+                        count[usize::from(ended.is_ok())] += 1;
+                        // an open that could do without that call is killed at each of its operations too
+                        let mut from = all.len();
+                        if let Ok(ended) = &ended {
+                            from = 0;
+                            let file = breaks.3.get().unwrap();
+                            // Only the reserve may stay as it is: that is told by its length. A file that could not be read or opened is
+                            // asked for again, or it is `confirmed`, and then the word finds no place.
+                            // The word that a commit is followed by may be missing, as while the log is open: that is counted below.
+                            let is_word = file == "confirmed" && [Call::Write, Call::HalfAWrite].contains(&call);
+                            if !reads && file != "reserve" && !is_word {
+                                fail(format!("the open goes on, of {file}"));
+                            }
+                            *went_on
+                                .entry(format!(
+                                    "{call:?} of {}",
+                                    file.trim_end_matches("-b").trim_end_matches(char::is_numeric)
+                                ))
+                                .or_insert(0) += 1;
+                            if ended.shown != first.shown && ended.fits == first.fits {
+                                fail("the open goes on and shows other things".into());
+                            }
+                        }
+                        if let Some(at) = said.iter().find(|s| s.1 .0 == FAILED) {
+                            assert!(at.0 == all.len() || ended.is_ok(), "{what}: something was done after that");
+                        }
+                        for (after, power) in
+                            (from..=all.len()).flat_map(|n| [None, Some(0), Some(2), Some(3)].map(|p| (n, p)))
+                        {
+                            let mut written: BTreeSet<Item> =
+                                said.iter().filter(|s| s.0 <= after).map(|s| s.1.clone()).collect();
+                            if let (Ok(ended), true) = (&ended, after == all.len()) {
+                                written.extend(ended.told.iter().cloned());
+                            }
+                            let left = match power {
+                                None => all.killed(after),
+                                Some(_) if durability == Durability::BestEffort => continue,
+                                Some(v) => {
+                                    SimFiles::from_disk(all.disk(after, v, &mut SimRng(at as u64 * 7 + v)), false)
+                                }
+                            };
+                            match look(&left, &index, durability) {
+                                Ok(second) => _ = judge(&first, &second, &written, &mut fail),
+                                Err(e) => fail(format!("the next does not open: {e}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("ended with the error, and went on without: {met:?}; of these: {went_on:?}");
+    wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
+    assert!(wrong.is_empty());
+    // only where an erasure or a tidying was said again: the word before a cut is no such one
+    let words = went_on.iter().filter(|w| w.0.contains("rite of confirmed")).map(|w| w.1).sum::<usize>();
+    assert!(words < 5 * seeds as usize, "{words}");
+    assert!(met.len() == CALLS.len() && met.values().all(|n| n[0] > 20), "{met:?}");
 }
