@@ -1,5 +1,59 @@
 # Part "rows": statements in and out, and every way they are found
 
+## Where this stands (30 December 2026)
+
+Branch `ceg-store/s2-rows`. The numbers below ran on `4b60b5655` or `e695d66a5`; between the two only the scripts of planted mistakes changed. S's head
+is the one of `ceg-store/s2-shell` at `5e4ee55ce`.
+
+**In `s2-shell`:** the rule and the reads (`rule.rs`, `rows.rs`, `held.rs`, `damaged.rs`), the look at the index (`look.rs`), their tests, the tests of a deletion and a
+damaged row (`tests/ceg_damaged_and_said.rs`, and those in `takedown_rooms.rs`, `ceg_erase.rs`, `ceg_traces.rs`), `plants_rows.py` and `plants_damaged.py`.
+
+**Not in `s2-shell`, only on this branch, and so on purpose:** the list of this device's changed facts (`changed.rs`, its lines in `noted.rs`, `lost.rs`, `mod.rs`, `for_tests.rs`
+and `watched.rs`, its test `tests/ceg_gate_facts.rs`; section 18). Nobody reads it before step 3 does. The three files `ROOMS_REVIEW*`, a review for step 3. And the first part of this page and
+`is_under.patch.txt`, which are new. S's head has commits that are not merged here yet: `s2-beside`, two tests mended for other seeds, and pages of other parts.
+
+**What ran:**
+
+| what | on | result |
+|---|---|---|
+| the suite, SQLite's tests on the new store | `4b60b5655` | 3,031 tests, 12 red, all known, see below |
+| clippy, with all features of the tests and with `sqlite ceg` alone | `4b60b5655` | clean |
+| `shell.py check` | `4b60b5655` | 483 wanted, 0 new, 0 twice |
+| `plants_damaged.py` | `e695d66a5` | "15 planted, 15 found, 0 that did not fit, 0 not run" |
+| `plants_rows.py`, all | `4b60b5655` | "148 planted, 147 found, 1 not found, 0 that did not fit, 0 not run" |
+| `plants_rows.py`, the 5 that were changed or are new since | `e695d66a5` | "5 planted, 5 found, 0 not found, 0 that did not fit, 0 not run" |
+| `shifts.py`, 0 to 15 | 0 to 8 `4b60b5655`, 9 to 15 `e695d66a5` | none of this part red; three tests of others, below |
+| `tests/ceg_traces.rs`, with `scrub` | `e695d66a5` | 3 of 3 |
+
+The one that was not found was planted in the wrong place: its text had come to stand twice in the file. The script refuses that now, and has 150 mistakes. **All 150 in one run have
+not run yet.**
+
+**Red tests, by kind:**
+
+- **The 12 known ones**, red on the new store because they ask SQLite itself (its tables, its plans, its upgrades): four in `retention::tests`, `i1954b…`, `i1817…`, `a_full_older_store_opens…`,
+  `v310_applies…`, `the_owner_read_uses…`, `the_page_read_uses_both_key_indexes…`, `the_page_read_is_an_index_search…`, `rows_held_before_the_columns…`.
+- **Under other seeds, on this branch**, and no fault of the store: `the_host_decides_about_a_lost_key` (SHIFT 10 and 11, too few cut disks), `rest::doors::the_same_answers_as_sqlite` (13 and 14, a
+  floor), `a_damaged_fact_is_never_none` (11, the setup puts a shorter log back beside newer notes). S's head has a mend for each. I have not run them there.
+- **None waits for a mend.**
+
+**Only read, not run:**
+
+- Three of the doors that cut what was withdrawn are made within `Engine::cutting` and have no test with a damaged row: the disclosures of withdrawals that come late, `own_copy_answer`, and a
+  file in chunks. The guard in `drop_erased_row` has none either: in the scenes the note before it holds the cut back already.
+- Two lines of `cutting` have no planted mistake, for no scene showed a difference without them; the reason is in `plants_damaged.py`.
+- On a full disk the number of losses can miss a new one (`ceg-store/src/store/lost.rs`), and `unseen_loss` goes by the number alone.
+- That no gate reads a kind of fact that `changed.rs` does not tell, in a scene that `ceg_gate_facts.rs` does not have.
+
+**What is left, in this order:**
+
+1. Merge S's head here, then all checks once more on the commit that is named: the suite, clippy both ways, `shell.py`, all plants, SHIFT 0 to 15.
+2. "beside"'s table over S's mend: whatever it finds in the reads is this part's.
+3. Tests for what is only read above, the full disk first.
+4. `is_under` and `is_namer` in `ceg-store`: one look instead of a list, for the look at the index. The patch is `is_under.patch.txt`; it is for the next hash of step 1, and applies to the
+   `ceg-store/` that is here.
+5. With step 3: the reader of `changed.rs`; the keys (room, family) and (room, author) with its part C; `edition2_rows_behind`.
+6. The probe of issue #1407 (`tests/ceg_rows_probe.rs`), and step 4's facts.
+
 This is the map before the code. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
 same. It covers the group "rows" of step 2 (`ceg-store/PLAN.md`).
 

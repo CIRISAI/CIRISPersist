@@ -1,0 +1,101 @@
+diff --git a/ceg-store/src/index/in_redb.rs b/ceg-store/src/index/in_redb.rs
+index e79a4f830..a221a998c 100644
+--- a/ceg-store/src/index/in_redb.rs
++++ b/ceg-store/src/index/in_redb.rs
+@@ -322,6 +322,11 @@ impl<F: Files> RedbIndex<F> {
+         self.with(|db| f(db.begin_read()?))
+     }
+ 
++    /// Whether this number is in a table under this prefix.
++    fn has(&self, table: List, prefix: &[u8], number: Number) -> Result<bool> {
++        self.read(|t| Ok(t.open_table(table)?.get(&numbered(prefix, number)[..])?.is_some()))
++    }
++
+     /// The rows whose numbers end the keys of a table, under one prefix.
+     fn listed(&self, table: List, prefix: &[u8], newest_first: bool, f: &mut dyn FnMut(Held) -> Walk) -> Result<()> {
+         self.read(|t| {
+@@ -600,6 +605,14 @@ impl<F: Files> Index for RedbIndex<F> {
+         self.listed(KEYS, key, true, f)
+     }
+ 
++    fn is_under(&self, key: &Key, number: Number) -> Result<bool> {
++        self.has(KEYS, key, number)
++    }
++
++    fn is_namer(&self, named: &Id, number: Number) -> Result<bool> {
++        self.has(NAMED, named, number)
++    }
++
+     /// One walk for each key, side by side. Entries whose row ids begin alike are taken together, for only the
+     /// whole ids say their order.
+     fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+diff --git a/ceg-store/src/index/memory.rs b/ceg-store/src/index/memory.rs
+index 9ffda0281..eda54fb28 100644
+--- a/ceg-store/src/index/memory.rs
++++ b/ceg-store/src/index/memory.rs
+@@ -168,6 +168,14 @@ impl Index for MemoryIndex {
+         self.walk(self.keys.get(key).into_iter().flat_map(|n| n.iter().rev()), f)
+     }
+ 
++    fn is_under(&self, key: &Key, number: Number) -> Result<bool> {
++        Ok(self.keys.get(key).is_some_and(|n| n.contains(&number)))
++    }
++
++    fn is_namer(&self, named: &Id, number: Number) -> Result<bool> {
++        Ok(self.named.get(named).is_some_and(|n| n.contains(&number)))
++    }
++
+     fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()> {
+         let live = |numbers: &Numbers| numbers.iter().any(|n| self.rows.get(n).is_some_and(|h| !h.erased));
+         let from = after.copied().unwrap_or([0; 32]);
+diff --git a/ceg-store/src/index/mod.rs b/ceg-store/src/index/mod.rs
+index 009de8b8f..5679e0ee4 100644
+--- a/ceg-store/src/index/mod.rs
++++ b/ceg-store/src/index/mod.rs
+@@ -197,6 +197,10 @@ pub trait Index: Send {
+     fn namers(&self, named: &Id, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
+     /// Table 5: the rows under a key, newest first.
+     fn under(&self, key: &Key, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
++    /// Table 5 again: is this number under the key? One look, however long the list is.
++    fn is_under(&self, key: &Key, number: Number) -> Result<bool>;
++    /// Table 4 again: does this number name the row?
++    fn is_namer(&self, named: &Id, number: Number) -> Result<bool>;
+     /// Table 5 again, `Reading::by_row`: the rows under any of these keys in order of their id, those after `after`,
+     /// each once, without those that have no voice under the keys that is not erased.
+     fn rows_under(&self, keys: &[Key], after: Option<&Id>, f: &mut dyn FnMut(&Id) -> Walk) -> Result<()>;
+diff --git a/ceg-store/src/store/read.rs b/ceg-store/src/store/read.rs
+index d86403176..05b32b917 100644
+--- a/ceg-store/src/store/read.rs
++++ b/ceg-store/src/store/read.rs
+@@ -220,6 +220,16 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
+         self.asking(|| self.list(limit, |i, f| i.under(key, f)))
+     }
+ 
++    /// Is the statement with this number under the key? One look, however long the list is.
++    pub fn is_under(&self, key: &Key, number: Number) -> Result<bool> {
++        self.asking(|| self.ask(|index| index.is_under(key, number)))
++    }
++
++    /// Does the statement with this number name the row? One look.
++    pub fn is_namer(&self, named: &Id, number: Number) -> Result<bool> {
++        self.asking(|| self.ask(|index| index.is_namer(named, number)))
++    }
++
+     /// All rows of a room in these families, in order of arrival.
+     pub fn room(&self, room: &Key, families: &[u16]) -> Result<Vec<Held>> {
+         self.asking(|| self.list(usize::MAX, |i, f| i.room(room, families, f)))
+diff --git a/ceg-store/tests/proof_size/with.rs b/ceg-store/tests/proof_size/with.rs
+index 7473bb53d..02aea779a 100644
+--- a/ceg-store/tests/proof_size/with.rs
++++ b/ceg-store/tests/proof_size/with.rs
+@@ -35,7 +35,9 @@ fn all(folder: &str) -> Result<usize> {
+         + s.held(&id)?.is_some() as usize
+         + s.voices(&id)?.len()
+         + s.namers(&id, 9)?.len()
+-        + s.under(&key, 9)?.len();
++        + s.under(&key, 9)?.len()
++        + s.is_under(&key, 1)? as usize
++        + s.is_namer(&id, 1)? as usize;
+     n += s.room(&key, &[1, 2])?.len() + s.feed(0, 9)?.len() + s.rows_from(&id, 9)?.len() + s.waiting(&id)?.len();
+     n += s.proof(1)?.is_some() as usize + s.facts(1, b"", 9)?.len() + s.pieces(&id, 9)?.len();
+     n += s.statement(&id)?.is_some_and(|v| v.text == Text::Erased) as usize + s.row(&id)?.len();
