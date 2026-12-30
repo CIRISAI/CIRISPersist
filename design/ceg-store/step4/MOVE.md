@@ -6,6 +6,63 @@ The design, with the lead's decisions of 2026-12-29 in it (section 8). It moves 
 mark is read. Line numbers are of 6e032ead (`ceg-store/s2-on-639`, on `v63.9.0-kernel16` at 82beaad3). The store crate is that of `ceg-store/step1`
 at 03ab3d0d. `v63.9.0` is 240124d0. Its tree is that of 82beaad3, and `measure/tables.py` ran against the tag's migrations: 152 tables, every one in the list.
 
+## Where step 4 stands (2026-12-30)
+
+**The move is built for statements only. No real node can be moved with it:** a store with a row in any of the 39 tables of facts is refused by name (`Stop::NotBuilt`), and so is one with a row in the 2 that need a space of their own first (`Stop::WithoutPlace`). All work is on `ceg-store/s4-move`; nothing is anywhere else.
+
+**Built** (sections 8a and 8b):
+
+| part | where |
+|---|---|
+| the look that writes nothing | `src/store/moving/look.rs`, `tables.rs`; `examples/look_before_move.rs` |
+| the move of statements: the copy, going on, the comparison line by line, the mark, the emptying, a rehearsal, going on without damaged rows by name | `src/store/moving/over.rs`, `old.rs`; `src/store/ceg/copy.rs`. Doors: `move_store`, `move_store_async`, `before_it_is_used` |
+| the wipe of a copy | `ceg-store/src/files/mover.rs`, feature `mover`. **It is in step 1** since 804b58d3 |
+| what was left out, told at each open | the space `LEFT_AT_MOVE` (55), `News::left_at_move`, `Signal::LeftAtMove`, in `src/store/ceg/` |
+
+**Not built:** the facts (these 41 tables, [FACTS.md](FACTS.md), not handed out yet), the pieces of blobs, layer 2 (the part "beside", `src/store/moving/answers.rs`), layer 3, the small file that keeps a move from being tried again after a difference.
+
+**Tested, and by which count.** The head on this day has no whole run of its own. Its source of Persist's part is that of 84f6e728; only `ceg-store/` and texts came after.
+
+| what | on which commit | count |
+|---|---|---|
+| Persist's whole suite, `sqlite test-anchor host ceg`, without `key_walk_needed` | 84f6e728 | 2,805 of 2,805 |
+| the same with `ceg-under-test` (the new store) | 84f6e728 | 2,891 of 2,917. 24 are the known ones by name; one is `own_copy::a_row_that_waits_is_read_on_its_own_device`, announced by "on 63.9"; one went over 360 s and passes alone in 28 s (`store::ceg::blobs::tests::the_same_answers_as_sqlite`) |
+| in these: `tests/move_over.rs`, `tests/move_look.rs` | 84f6e728 | 15 and 9, all pass |
+| mistakes planted in the move, `measure/plants_of_the_move.py` | 84f6e728 | 47 of 47 seen |
+| mistakes planted in the wipe, `measure/plants_of_the_wipe.py` | d76a0419 | 23 of 23 seen; `ceg-store/tests/mover.rs` 11 pass |
+| the crate's whole suite with and without the mover | 192bfcef | 503 and 492 pass, 1 fails in each: a test with a time limit, with both suites running at once. Alone it passes 6 of 6. The lead's own run of the same files: 504 pass, none fails |
+| power cuts under the files of both stores, `measure/power_cuts.sh` | 7b4910a7 | 2,186 of 8,747 operations of a move, all 466 of a rehearsal. On 84f6e728 again as a part of the planted mistakes, with every 20th of a move |
+| the phone's shape, `measure/phone.sh` | fe7582cb | 17,000 and 100,000 statements, at most 59 MB of memory |
+| clippy, library and the two test files, two sets of features | 84f6e728 | clean |
+
+**Only read, or not tried:** see section 9. The most important: no phone, no Windows, no Mac for Persist's part, no store of a real node, and nothing about facts and pieces was run.
+
+**The issue's boxes for step 4:**
+
+| box | state |
+|---|---|
+| one way, going on where it was stopped, at any point | **in part.** Shown for statements: a kill at every step, 40 kills from outside, the power cuts above. Open for facts and pieces |
+| every answer compared before the old file goes; until then nothing is deleted | **in part.** Nothing is deleted before the mark: shown. Compared is each line of the statements, both ways (layer 1). Asking every read of both stores (layers 2 and 3) is not built |
+| a phone's shape: 17,000 rows, no folder for temporary files, a read-only root | **in part.** Shown on Linux with a volume in memory, for statements. No real phone |
+| 100,000 rows | **in part.** Shown in the same way, for statements |
+| a disk with too little room, which must leave the old store working | **in part.** Shown on the simulated disk, for statements: too little at the start, and full at nine points |
+| what was erased stays erased | **in part.** Shown: no text of a statement is left in the old file, beside it, or in a wiped copy, and a statement that is not in the old store is not in the new one. **Open: the tombstones and purges are facts and are not moved yet**, so nothing would hold off a peer's copy of an erased row. The tests for each kind of erasure are not written |
+
+No box is met as a whole.
+
+**What it stands on:** step 1 at 84743ea8, step 2 on 63.9.0 at 6a0833f8 (`ceg-store/s2-on-639`), `v63.9.0`.
+
+**To be done again on the new heads** (step 1's candidate is b42591d8; step 2's second commit comes after it). Not begun:
+
+1. Merge both. Places where it met before: `lost.rs`, `mod.rs` and `spaces.rs` in `src/store/ceg` (the signal, the field of the news, space 55), `build_backend` in `src/engine.rs`, `OpenStore::on` (first `copy::refuse_a_copy`, then `copy::at_open` before all others).
+2. Look whether `ceg_store::store::Opening` has a new kind of loss. `Copy::on` has to ask for each when it goes on with a copy; the last one, `statements_lost`, was found by reading only.
+3. `ceg-store/tests/mover.rs`: its test `no_file_of_a_store_is_forgotten` says whether the store makes a file that the wipe does not know.
+4. Both scripts of planted mistakes, both whole suites, clippy, `power_cuts.sh` and `phone.sh`, all on the one commit that is named for the merge.
+5. The times of the four tests that `the_same_answers_as_sqlite` became, alone and beside others (the lead asked for them).
+6. After CIRISPersist#1407: "beside" takes the reads that are gone out of its list (section 3).
+
+**Open questions:** one process for each store (the owner's); what the Server's `config set` does with a store that is held (CIRISServer#1163); a home with an agent uses nearly all of the 46 tables that stay, so it does not move before those have another home (section 1, (e)).
+
 ## In short
 
 - **The host runs the move at its start, before it opens an engine.** While it runs nobody else can use either store. So no row and no erasure can come in between.
@@ -17,8 +74,7 @@ at 03ab3d0d. `v63.9.0` is 240124d0. Its tree is that of 82beaad3, and `measure/t
 - **After the mark the old file is emptied before a node serves.** Otherwise an erasure in the new store would leave the text in the old file.
   So there is no way back after the mark. A rehearsal does all but the mark.
 - **The host says which of the agent's, the lens's and the audit's tables it still uses through this engine.** One that it uses stops the move. What is in the others stays in the old file.
-- **Built so far: the look that writes nothing** (`src/store/moving/look.rs`, `examples/look_before_move.rs`). It counts all tables and says what would stop a move.
-- Moving and comparing the statements took 14 s for 17,000 rows and 90 s for 100,000 on one cloud machine (ran). A phone was not measured.
+- Moving and comparing the statements took 14 s for 17,000 rows and 90 s for 100,000 on one cloud machine (ran). A phone was not measured. That was the first trial; the times of the built move are in section 8b.
 
 ## 1. What is moved
 
