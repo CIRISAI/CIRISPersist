@@ -5658,7 +5658,7 @@ kill. If that no longer holds, the owner hears it before the hash.
 Still to come before the hash: the 2 of 5,630; part D's change that the note is not taken away inside the open; parts C's and
 G's heads merged; part E's whole run on the result; then the lead's reading of the store's part and the whole check.
 
-## The lead's reading of the store's part; the 2 of 5,630 (02:36 UTC, 30 December)
+## The lead's reading of the store's part; the 2 of 5,630 (02:22 UTC, 30 December)
 
 **The at-least-once change is in already**: part D's `309ebcf94`, inside part B's `e0e770fbe`, keeps `not-told` until the log
 has moved after an open or the store was closed in order; part E's test for it is green there (by part B).
@@ -5682,6 +5682,31 @@ written for it sees it. Part E assembles the head from part B's, part C's and pa
 
 For the round for size, from part B, not tried: the hash maps of the log and the store (six places, some 1.7 KB for our own
 types); the largest functions of the log are `open_saying` 16.5 KB, the walk 12.4 KB and `Chain::open` 9.7 KB.
+
+## The assembled head, and one fault that holds the hash (02:34 UTC, 30 December)
+
+**The assembled head is `50dae163f`** on `ceg-store/e-proof`: part B's `23cc13642`, part C's `2ba4fd377`, part G's
+`80343d4b9` and part E's tests; part D's `309ebcf94` is inside part B's. Checked by the lead: all five are ancestors of it.
+
+**Part E's strict test on it** (its runs):
+
+| what | result |
+|---|---|
+| one place of each open | the same after 5,630 of 5,630; 9 told more, 9 of them true |
+| every operation of each open, 6 disks | the same after 116,074 of 116,208 |
+| told again until the host goes on | 544 of 544 |
+
+**The 134 are one fault: one loss counted twice.** An open writes the mark of a lost end, cuts the segment back and is
+killed; the next open finds the same loss at another place and writes a second mark. What is told as damage is one item;
+the count of lost statements is 2 for good. Nothing is lost by it and nothing hidden, and an app judges by that count.
+**The hash waits for its mend** (part D): a mark that the walk makes for a damage that the note has takes the note's mark;
+a test for statements and for facts, a planted mistake for each place where a mark is made, the bytes it costs.
+
+Read by the lead, not run: what changed in `src` between `e0e770fbe` and `50dae163f` (the tool's three files,
+`sim/harness.rs`, `sim/mod.rs`). Asked of part E: why the harness's floor for "the damage was there" went from one disk
+in ten to one in twenty.
+
+From now on the strict test at every operation runs on every head (3 min 41 s on 6 disks), and on more disks before the hash.
 
 ## The way to a tag
 
