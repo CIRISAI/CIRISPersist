@@ -114,9 +114,9 @@ async fn what_is_refused_changes_nothing() {
     let mut short = hints(id, &[]);
     short.transport_identity.pop();
     let mut out_of_bounds = vec![hints(id, &[(1, &long)]), hints(id, &many), short];
-    if bytes <= MAX_DIAL_HINTS {
-        out_of_bounds.push(hints(id, &vec![(1, &full[..]); bytes]));
-    }
+    // as many as may be, each as long as it may be, are too much together
+    assert!(bytes <= MAX_DIAL_HINTS, "that is another case then");
+    out_of_bounds.push(hints(id, &vec![(1, &full[..]); bytes]));
     for h in out_of_bounds {
         let no = e.record_dial_hints(h).await.unwrap_err();
         assert!(token(&no).contains("dial_hint_out_of_bounds"), "{no:?}");
@@ -186,19 +186,22 @@ mod ceg {
         // the store takes any text as a node's id, and gives them in the order of the text
         let mut nodes: Vec<String> = (0..8).map(node).collect();
         nodes.extend(["", "a", "B", "é", "a\"b"].map(Into::into));
-        let (mut removed, mut most) = (0, 0);
+        let (mut removed, mut most, mut replaced, mut none) = (0, 0, 0, 0);
         for step in 0..600 {
             let n = &nodes[roll(nodes.len() as u64) as usize];
             if roll(3) == 0 {
                 let gone = old.remove_dial_hints(n).await.unwrap();
                 assert_eq!(new.remove_dial_hints(n).await.unwrap(), gone, "{step}");
                 removed += u32::from(gone);
+                none += u32::from(!gone);
             } else {
                 let body: Vec<u8> = (0..roll(5)).map(|_| roll(256) as u8).collect();
                 let mut h = hints(n, &[(roll(256) as u8, &body[..])][..roll(2) as usize]);
                 h.recorded_at_ms = roll(1 << 40) as i64 - (1 << 39);
                 h.kind = [None, Some(ContactKind::User), Some(ContactKind::Node)][roll(3) as usize];
                 h.identity = (roll(2) == 0).then(|| node(roll(9) as u8));
+                let held = old.dial_hints_for(n).await.unwrap();
+                replaced += u32::from(held.is_some_and(|held| held != h));
                 old.put_dial_hints(&h).await.unwrap();
                 new.put_dial_hints(&h).await.unwrap();
             }
@@ -214,7 +217,10 @@ mod ceg {
                 new = CegBackend::open(home.path().join("new")).await.unwrap();
             }
         }
-        assert!(removed > 50 && most > 8, "{removed} {most}");
+        let met = [removed, none, replaced];
+        // removed, none to remove, replaced by another word
+        let enough = met.iter().zip([80, 50, 170]).all(|(n, floor)| *n >= floor);
+        assert!(enough && most > 8, "{met:?} {most}");
     }
 
     /// Change one byte of this text where the store's facts have it. The store is closed.
