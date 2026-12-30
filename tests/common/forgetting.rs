@@ -47,14 +47,24 @@ pub async fn voices(e: &Engine, row: &RowId) -> Vec<Vec<u8>> {
     voices.expect("a read")
 }
 
-/// What each place shows of `user/1` once all that crosses has crossed.
-pub async fn shown(t: &Two) -> [Option<i32>; 2] {
+/// What each place shows of `user/1` once all that crosses has crossed. At least so many statements have to cross: where none does, the
+/// places have not told each other anything.
+pub async fn shown(t: &Two, crossing: usize) -> [Option<i32>; 2] {
+    let before = t.wire.lock().await.crossed();
     for _ in 0..3 {
         t.cross().await;
         sync_all(t.one()).await;
         sync_all(t.two()).await;
     }
+    let now = t.wire.lock().await.crossed();
+    assert!(now >= before + crossing, "{before} and then {now} crossed");
     [shows(t.one()).await, shows(t.two()).await]
+}
+
+/// The same after everything was offered again. A place that heard of the forgetting tells of it only then.
+pub async fn shown_again(t: &Two) -> [Option<i32>; 2] {
+    t.forget_what_crossed().await;
+    shown(t, 15).await
 }
 
 pub async fn shows(e: &Engine) -> Option<i32> {

@@ -94,9 +94,39 @@ fn edge(id: &str, ends: (&str, &str), scope: GraphScope, us: i64) -> GraphEdge {
     }
 }
 
+/// How often each thing happened that a random run is about. [`Self::at_least`] fails where one happened less often than the test says, so
+/// a run that does nothing is no proof.
+#[derive(Default)]
+struct Tally(std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>);
+
+impl Tally {
+    fn count(&self, what: &'static str, happened: bool) {
+        *self.0.lock().unwrap().entry(what).or_default() += usize::from(happened);
+    }
+
+    /// Every thing that is counted has its floor, and every floor its count.
+    fn at_least(&self, floors: &[(&'static str, usize)]) {
+        let met = self.0.lock().unwrap();
+        let names: Vec<_> = met.keys().copied().collect();
+        let mut floored: Vec<_> = floors.iter().map(|(what, _)| *what).collect();
+        floored.sort_unstable();
+        assert_eq!(names, floored, "{met:#?}");
+        drop(met);
+        self.these_at_least(floors);
+    }
+
+    /// Of a run that is about these alone.
+    fn these_at_least(&self, floors: &[(&'static str, usize)]) {
+        let met = self.0.lock().unwrap();
+        let mut thin = floors.iter().filter(|(what, floor)| met[what] < *floor);
+        assert!(thin.next().is_none(), "too seldom: {met:#?}");
+    }
+}
+
 struct Pair {
     old: SqliteBackend,
     new: CegBackend,
+    seen: Tally,
 }
 
 async fn open(folder: &Path) -> Pair {
@@ -105,7 +135,8 @@ async fn open(folder: &Path) -> Pair {
         .unwrap();
     crate::store::Backend::run_migrations(&old).await.unwrap();
     let new = CegBackend::open(folder.join("new")).await.unwrap();
-    Pair { old, new }
+    let seen = Tally::default();
+    Pair { old, new, seen }
 }
 
 impl Pair {
@@ -141,20 +172,36 @@ async fn every_read(p: &Pair) {
         both!(p, get_at_rest_grant(&id(2_000 + n), PERSIST_SELF_RECIPIENT)).unwrap();
     }
     for a in AGENTS {
-        both!(p, agent_records_noted(a)).unwrap();
-        both!(p, agent_record_writers(a)).unwrap();
-        both!(p, agent_records_forgotten_beside(a)).unwrap();
+        let all = both!(p, agent_records_noted(a)).unwrap().len();
+        p.seen.count("read: several notes", all > 1);
+        let by = both!(p, agent_record_writers(a)).unwrap().len();
+        p.seen.count("read: several writers", by > 1);
+        let beside = both!(p, agent_records_forgotten_beside(a)).unwrap();
+        p.seen.count("read: forgotten beside", !beside.is_empty());
         both!(p, agent_record_origin(a)).unwrap();
         both!(p, agent_record_feed(a)).unwrap();
         for n in 0..5 {
-            both!(p, agent_record_versions(a, &id(1_000 + n))).unwrap();
-            both!(p, agent_record_view(a, &id(1_000 + n))).unwrap();
+            let of = both!(p, agent_record_versions(a, &id(1_000 + n))).unwrap();
+            p.seen.count("read: several versions", of.len() > 1);
+            let view = both!(p, agent_record_view(a, &id(1_000 + n))).unwrap();
+            p.seen.count("read: a view", view.is_some());
         }
         for by in 0..6 {
             for set in 0..3 {
-                for limit in [0, 1, 3, 500] {
+                let mut whole = 0;
+                for limit in [500, 3, 1, 0] {
                     let owed = (&writer(by), &id(3_000 + set));
-                    both!(p, agent_records_to_grant(a, owed.0, owed.1, limit)).unwrap();
+                    let page = both!(p, agent_records_to_grant(a, owed.0, owed.1, limit));
+                    let page = page.unwrap().len();
+                    whole = whole.max(page);
+                    p.seen
+                        .count("read: owed, a page of more", page > 0 && page < whole);
+                    let all = p.new.agent_records_noted(a).await.unwrap();
+                    let his = all.iter().filter(|n| n.by == *owed.0).count();
+                    p.seen.count(
+                        "read: owed, and some given",
+                        page > 0 && page == whole && whole < his,
+                    );
                 }
             }
         }
@@ -166,14 +213,21 @@ async fn every_read_of_the_graph(p: &Pair) {
     let owns = ["OWNS".to_owned()];
     for scope in SCOPES {
         for n in NODES {
-            both!(graph p, get_node(n, scope)).unwrap();
+            let node = both!(graph p, get_node(n, scope)).unwrap();
+            p.seen.count("read: a node", node.is_some());
             for way in [
                 EdgeDirection::Outgoing,
                 EdgeDirection::Incoming,
                 EdgeDirection::Both,
             ] {
+                let mut whole = 0;
                 for only in [None, Some(&owns[..]), Some(&[][..])] {
-                    both!(graph p, get_edges_for_node(n, scope, way, only)).unwrap();
+                    let some = both!(graph p, get_edges_for_node(n, scope, way, only));
+                    let some = some.unwrap().len();
+                    whole = whole.max(some);
+                    p.seen.count("read: several edges", some > 1);
+                    p.seen
+                        .count("read: edges of one kind of more", some > 0 && some < whole);
                 }
             }
         }
@@ -200,16 +254,32 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
     match d.roll(14) {
         0 | 1 => {
             let n = note(d.roll(24), d.roll(5), d.roll(6));
+            let held = p.old.agent_record_noted(&n.row).await.unwrap();
             both!(p, agent_record_note(agent, &n)).unwrap();
+            p.seen.count("a note", held.is_none());
+            p.seen
+                .count("another note of a held row", held.is_some_and(|h| h != n));
         }
         2 | 3 => {
             let set = id(3_000 + d.roll(3));
+            let held = p.old.agent_record_noted(&row).await.unwrap();
             both!(p, agent_record_granted(&row, &set)).unwrap();
+            p.seen.count("given to a set", held.is_some());
+            p.seen.count("given, and no note", held.is_none());
         }
         4 => {
             let address = id(2_000 + d.roll(24));
             let address = (d.roll(3) > 0).then_some(&address);
+            let held = p.old.agent_record_noted(&row).await.unwrap().is_some();
+            let mut key = false;
+            if let Some(at) = address {
+                let to = PERSIST_SELF_RECIPIENT;
+                key = p.old.get_at_rest_grant(at, to).await.unwrap().is_some();
+            }
             both!(p, agent_record_gone(&row, address)).unwrap();
+            p.seen.count("a note goes", held);
+            p.seen.count("a key goes", key);
+            p.seen.count("nothing goes", !held && !key);
         }
         5 => {
             let at = id(2_000 + d.roll(24));
@@ -226,7 +296,15 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
                 d.roll(3) as i32 - 1,
             );
             let v = (d.roll(4) > 0).then_some(&v);
+            let held = p.old.agent_record_view(agent, &name).await.unwrap();
             both!(p, set_agent_record_view(agent, &name, v)).unwrap();
+            let beside = |v: &View| v.is_forgotten_beside();
+            let (was, is) = (held.as_ref().is_some_and(beside), v.is_some_and(beside));
+            p.seen
+                .count("a view is replaced", held.is_some() && v.is_some());
+            p.seen.count("a view goes", held.is_some() && v.is_none());
+            p.seen.count("forgotten beside", !was && is);
+            p.seen.count("forgotten beside no more", was && !is);
         }
         8 => {
             let heard = Heard {
@@ -236,23 +314,26 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
                 },
                 at_us: d.roll(1 << 40) as i64,
             };
+            let held = p.old.agent_record_origin(agent).await.unwrap();
             both!(p, set_agent_record_origin(agent, &heard)).unwrap();
+            let is = p.old.agent_record_origin(agent).await.unwrap();
+            p.seen.count("another origin", held.is_some() && is != held);
         }
         9 => {
             let read_to = StatementCursor {
                 admitted_us: d.roll(99) as i64,
                 statement_id: id(d.roll(9)),
             };
+            let held = p.old.agent_record_feed(agent).await.unwrap();
             both!(p, set_agent_record_feed(agent, &read_to)).unwrap();
+            let is = p.old.agent_record_feed(agent).await.unwrap();
+            p.seen
+                .count("read further or less far", held.is_some() && is != held);
         }
         10 | 11 => {
             let (n, scope) = (NODES[d.roll(5) as usize], SCOPES[d.roll(2) as usize]);
-            let held = p
-                .new
-                .get_node(n, scope)
-                .await
-                .unwrap()
-                .map_or(0, |n| n.version);
+            let there = p.new.get_node(n, scope).await.unwrap();
+            let held = there.as_ref().map_or(0, |n| n.version);
             // mostly the version that is there
             let expected = if d.roll(4) == 0 {
                 d.roll(4) as i32 - 1
@@ -260,7 +341,15 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
                 held
             };
             let version = d.roll(5) as i32;
-            let _ = both!(graph p, upsert_node(node(n, scope, version, step, "words"), expected, false));
+            let put = both!(graph p, upsert_node(node(n, scope, version, step, "words"), expected, false));
+            let there = there.is_some();
+            p.seen.count("a new node", !there && put.is_ok());
+            p.seen.count("a node changes", there && put.is_ok());
+            p.seen.count("a conflict", there && put.is_err());
+            p.seen.count(
+                "a new node, another version expected",
+                !there && expected != 0,
+            );
         }
         12 => {
             let ends = (NODES[d.roll(5) as usize], NODES[d.roll(5) as usize]);
@@ -270,15 +359,33 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
                 SCOPES[d.roll(2) as usize],
                 step,
             );
+            let held = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await;
             both!(graph p, upsert_edge(e.clone(), false)).unwrap();
+            let new = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await > held;
+            p.seen.count("a new edge", new);
+            p.seen.count("an edge that is held", !new);
+            p.seen.count("a new edge with no number as its weight", {
+                new && e.weight.is_some_and(f64::is_nan)
+            });
+            p.seen
+                .count("a new edge from a node to itself", new && ends.0 == ends.1);
         }
         _ if d.roll(2) == 0 => {
             let edge = format!("edge-{}", d.roll(12));
+            let held = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await;
             both!(graph p, drop_edge(&edge)).unwrap();
+            let went = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await < held;
+            p.seen.count("an edge is dropped", went);
         }
         _ => {
             let (n, scope) = (NODES[d.roll(5) as usize], SCOPES[d.roll(2) as usize]);
-            both!(graph p, delete_node(n, scope, true)).unwrap();
+            let held = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await;
+            let there = both!(graph p, delete_node(n, scope, true)).unwrap();
+            let went = keys_in(&p.new, &[spaces::GRAPH_EDGES]).await < held;
+            p.seen
+                .count("a node is deleted with its edges", there && went);
+            p.seen.count("no node, and its edges go", !there && went);
+            p.seen.count("nothing to delete", !there && !went);
         }
     }
 }
@@ -294,18 +401,52 @@ async fn the_same_answers_as_sqlite() {
             every_read(&p).await;
         }
         if step % 300 == 299 {
+            let seen = std::mem::take(&mut p.seen);
             drop(p);
-            p = open(folder.path()).await;
+            p = Pair {
+                seen,
+                ..open(folder.path()).await
+            };
             every_read(&p).await;
         }
     }
-    // the steps were such that there was something to read
-    let owed = AGENTS.map(|a| p.new.agent_records_noted(a));
-    let mut notes = 0;
-    for o in owed {
-        notes += o.await.unwrap().len();
-    }
-    assert!(notes > 8, "{notes}");
+    p.seen.at_least(&[
+        ("a conflict", 45),
+        ("a key goes", 25),
+        ("a new edge", 40),
+        ("a new edge from a node to itself", 10),
+        ("a new edge with no number as its weight", 7),
+        ("a new node", 30),
+        ("a new node, another version expected", 10),
+        ("a node changes", 70),
+        ("a node is deleted with its edges", 10),
+        ("a note", 60),
+        ("a note goes", 50),
+        ("a view goes", 25),
+        ("a view is replaced", 65),
+        ("an edge is dropped", 7),
+        ("an edge that is held", 35),
+        ("another note of a held row", 80),
+        ("another origin", 55),
+        ("forgotten beside", 30),
+        ("forgotten beside no more", 25),
+        ("given to a set", 75),
+        ("given, and no note", 55),
+        ("no node, and its edges go", 3),
+        ("nothing goes", 15),
+        ("nothing to delete", 6),
+        ("read further or less far", 60),
+        ("read: a node", 300),
+        ("read: a view", 400),
+        ("read: edges of one kind of more", 100),
+        ("read: forgotten beside", 90),
+        ("read: owed, a page of more", 250),
+        ("read: owed, and some given", 300),
+        ("read: several edges", 500),
+        ("read: several notes", 100),
+        ("read: several versions", 100),
+        ("read: several writers", 100),
+    ]);
 }
 
 /// The answers themselves, for what a run of both cannot say: that they are right.
@@ -878,6 +1019,18 @@ async fn under_another_master_the_graph_is_the_same() {
         assert_eq!(keys_in(&p.new, &graph).await, keys);
         assert_eq!(rename(&p.new, [round; 32]).await.0, 0, "all have it");
     }
+    // each round has something to rename, and the reads after it something to find
+    p.seen.these_at_least(&[
+        ("a new node", 20),
+        ("a node changes", 25),
+        ("a node is deleted with its edges", 5),
+        ("a new edge", 20),
+        ("a new edge from a node to itself", 3),
+        ("an edge is dropped", 5),
+        ("read: a node", 25),
+        ("read: several edges", 20),
+        ("read: edges of one kind of more", 4),
+    ]);
     for n in NODES {
         for scope in SCOPES {
             both!(graph p, delete_node(n, scope, true)).unwrap();
