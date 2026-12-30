@@ -245,7 +245,8 @@ pub struct Opening {
     /// the whole log and writes nothing.
     ///
     /// A limit: damage in the last end record before the place that the index covers is told by no open that keeps its index, and the
-    /// first one does not tell it either. Whoever reads a damaged record gets "damaged", and [`Store::check`] names it.
+    /// first one does not tell it either. Whoever reads a damaged record gets "damaged", and [`Store::check`] names it. But not a wrong
+    /// byte in the 16 of that end record's mark, which say nothing there: nothing is lost by it.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
     pub loose: usize,

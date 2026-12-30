@@ -1,5 +1,5 @@
 //! The end of the last commit that the index has is damaged, and behind it lies what was never confirmed. Whether the index fits is
-//! answered as it will be once that is cut off. Else an open that is stopped behind the cut takes along what the next one goes by.
+//! answered as after the cut. Else an open that is stopped behind that takes along what the next one goes by.
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
@@ -72,4 +72,63 @@ fn an_index_fits_before_the_cut_as_after_it() {
     }
     println!("{stopped} opens stopped");
     assert!(stopped > 20, "{stopped}");
+}
+
+/// Each byte of the last end record, wrong by one bit: no open tells of it, and `Store::check` names it. But for the mark, which
+/// says nothing in an end record: with that wrong the commit is whole.
+#[test]
+fn check_names_each_wrong_byte_of_the_last_end() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let bytes = statement(&[1], &[2], 1, 1, &[7; 300]);
+    s.put(&[Put { statement: id(3), row: id(103), first_held: 1, bytes: &bytes }]).unwrap();
+    s.flush().unwrap();
+    let whole = files.disk();
+    let mut not_named = vec![];
+    for (at, tail) in (0..END).flat_map(|at| [(at, 0), (at, 104)]) {
+        let mut disk = whole.clone();
+        let f = Arc::make_mut(disk.0.get_mut(LOG).unwrap());
+        let end = f.len();
+        f[end - END + at] ^= 1;
+        f.extend(vec![0x33; tail]);
+        let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+        assert!(opening.damage.is_empty() && !opening.index_made_again, "{at}: {opening:?}");
+        if s.check().unwrap().damage.is_empty() {
+            not_named.push((at, tail));
+        }
+    }
+    let mark: Vec<_> = (24..40).flat_map(|at| [(at, 0), (at, 104)]).collect();
+    assert_eq!(not_named, mark);
+}
+
+/// The word of how far the log was confirmed is behind by the last commit, as after a power cut, and the end of that commit is damaged, with
+/// a torn write behind it. The index has that commit: so it was confirmed, and it is not cut off as if it had never been.
+#[test]
+fn what_the_index_has_seen_is_not_cut_off() {
+    let bytes = statement(&[1], &[2], 1, 1, &[7; 300]);
+    for hurt in [1, END, END + 40] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        let put = |n| s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();
+        (0..3).for_each(|n| _ = put(n));
+        s.flush().unwrap();
+        let behind = files.disk();
+        put(3);
+        s.flush().unwrap();
+        let mut disk = files.disk();
+        disk.0.insert("confirmed".into(), behind.0["confirmed"].clone());
+        let f = Arc::make_mut(disk.0.get_mut(LOG).unwrap());
+        let end = f.len();
+        f[end - hurt..].iter_mut().for_each(|b| *b ^= 0x5A);
+        f.extend([0x33; 104]);
+        let files = SimFiles::from_disk(disk, false);
+        // the first open and the next one
+        for time in 0..2 {
+            let (s, opening) = open(&files).unwrap();
+            let voice =
+                s.statement(&id(3)).unwrap().unwrap_or_else(|| panic!("{hurt}, {time}: gone, and told {opening:?}"));
+            assert_eq!(matches!(voice.text, Text::Whole(_)), hurt <= END, "{hurt}, {time}: {opening:?}");
+            assert!(files.disk().0[LOG].len() == end && !opening.index_made_again, "{hurt}, {time}: {opening:?}");
+        }
+    }
 }
