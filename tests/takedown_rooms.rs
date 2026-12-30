@@ -2295,6 +2295,62 @@ fn a_settled_withdrawal_that_could_not_be_noted_is_noted_by_the_next_sweep() {
     });
 }
 
+/// **A sweep ends no purge whose end nobody asked for.** The window of a takedown is over and the host has not asked. The author withdraws the
+/// file, and the disk refuses the delete. With room again both sweeps run: the bytes go by the withdrawal, and the purge stays as it was until
+/// the host asks. SQLite's takedown sweep ends no such purge either (read: `is_unfinished` in `src/ask/takedown.rs`).
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_that_nobody_asked_to_end_is_ended_by_no_sweep() {
+    big(|| async {
+        let mut refused = 0;
+        for all_writes in [false, true] {
+            let s = Scene::new("sqlite::memory:").await;
+            let e = &s.b.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let (mark, bytes) = ("WANTED BY TWO ", file_of("WANTED BY TWO "));
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let dir = e.federation_directory();
+            let finished = async || {
+                let header = dir.purge_execution(&hex::encode(n.0)).await;
+                header.expect("read").expect("held").finalized_at.is_some()
+            };
+            // `open` and a notice's id
+            let is_open = || {
+                let all = b.everything().expect("a look");
+                all.iter()
+                    .any(|l| l.starts_with("fact PURGE_NOTICES 6f70656e"))
+            };
+            day(31);
+            match all_writes {
+                true => b.for_tests().fails("delete_blob"),
+                false => b.for_tests().bytes_stay(true),
+            }
+            s.takes_back(&s.c, &s.first, &st, 2200).await;
+            assert_ne!(s.on_disk(mark), Some(false), "the disk refused it");
+            refused += 1;
+            assert!(!is_open() && !finished().await);
+            b.for_tests().works_again();
+            b.for_tests().bytes_stay(false);
+            for _ in 0..2 {
+                e.takedown_sweep().await.expect("a sweep");
+                e.withdrawal_sweep().await.expect("a sweep");
+                assert!(!is_open() && !finished().await, "nobody asked");
+            }
+            assert_eq!(s.on_disk(mark), Some(false), "gone by the withdrawal");
+            assert!(e.store_news().expect("the news").unfinished.is_empty());
+            assert!(!s.finalizes(&n).await.already_finalized);
+            assert!(finished().await, "the host asked");
+            day(0);
+        }
+        assert_eq!(refused, 2);
+    });
+}
+
 /// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]

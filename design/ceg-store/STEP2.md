@@ -966,8 +966,12 @@ lost.
 **The index is made again when the rule reads otherwise, and not with every release of CIRISVerify** (part "rows"; more in `step2/ROWS.md`, sections 19 to 22). Guards 1 and
 2 (a hash of what the rule reads from 138,865 statements; a hash of the source it uses of CIRISVerify) are the nets for a change of the rule. The look at an
 open is the third and catches what the first two cannot know of, a store written by another build. The check that counts: CIRISVerify's own decoder was put
-back by hand to that of 26.1.0, and both hashes turned red. The look does not see an old statement under a long list, for it reads a list 8 deep, nor a
-statement that the index does not hold at all. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+back by hand to that of 26.1.0, and both hashes turned red. The look at an open is small (about 5 ms, 10 to 25 where
+the files are not in memory) and misses much. Beside the work each build looks once at every statement of the log. If one is missing the host is told, and answers may lack
+rows until it opens the store again; that open makes the index again. The pass counts what it cannot decide, a statement further than 20,000 down a list: none of 17,000,
+and 978,086 of 1,000,000 in a store that is one single chat. So it is no strong net for a large store. Not written yet: a note "this node has had a root"; without it an
+engine that has none in force reads the whole store at its start (1.5 to 1.9 s with 1,000,000 statements). It costs once for each build 2.4 s with 17,000 statements and 232 s with
+1,000,000, for which it reads 20 GB, and 13 times a write waits some 50 ms. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
 to another machine without it is red with the feature `ceg`.
 
 ## The upkeep that a host's clock asks for
@@ -1024,15 +1028,17 @@ to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. 
 whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
 the upkeep or the next open takes the bytes.
 
-**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where the disk refuses the delete, or the close finds bytes that lie there
-still, it notes that beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
+**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where `Engine::purge_finalize` fails in the store,
+on a full disk say, or the close finds bytes that lie there still, that is noted beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
 asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
 note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
 header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
 end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
-**Limit:** a steward's purge that names only rows is noted at the first refused delete only where this node's record says with which row the bytes came; else at the next
-close.
+**A sweep ends only what somebody asked to end.** A purge whose window is over and whose end the host never asked for has no such note, also where a withdrawal wanted the
+same bytes and the disk refused that delete: the withdrawal has its own note, and its sweep takes the bytes. The host may hold an end back for a reason that nobody reads
+here yet (a legal hold, #1081). SQLite's sweep ends no such purge either (read). A process that is killed after the host asked and before the store failed or answered has no
+note; the host had no answer then.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 
