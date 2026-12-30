@@ -1048,7 +1048,8 @@ that the purge is final. `News::unfinished` tells of bytes that lie there still.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
 Where a withdrawal wants the same bytes and the disk refuses that delete, the withdrawal has its own note, and its sweep takes the bytes; the purge is not begun by it. The host
 may hold an end back for a reason that nobody reads here yet (a legal hold, #1081).
-Where the answer is `voided`, the act is over or answered since, and no sweep ends the purge any more. If the act comes into force again, ask again. Call `Engine::purge_was_looked_at` then, so that the news stop telling of a purge that waits for the host.
+Where the answer is `voided`, the act is over or answered since, and no sweep ends the purge any more. Call `Engine::purge_was_looked_at`, so that the news stop telling of a purge that waits for the host. If the act comes into
+force again, ask again.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 
