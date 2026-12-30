@@ -5,6 +5,7 @@ use ceg_store::{
     files::{Durability, Files},
     log::{Damage, Log},
     sim::{Disk, Rng as SimRng, SimFile, SimFiles},
+    types::Put,
     Error, Result,
 };
 use log_common::*;
@@ -260,4 +261,46 @@ fn a_kill_in_an_open_takes_no_witness_along() {
     println!("{between} of these disks were not as after the whole open; {short} opens took from the reserve");
     assert!(short > 2 * seeds as usize, "{short}");
     assert!(met.len() == 10 && met.values().all(|n| *n >= seeds as u32), "{met:?}");
+}
+
+/// The word that a segment was tidied is the last commit, and it is damaged. The old file is gone, so all that tells an index with the
+/// old places is that word: it is said once more, and only then the damaged one goes.
+#[test]
+fn a_damaged_word_of_a_tidying_is_said_again_first() {
+    let files = SimFiles::new();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    let put = |log: &mut Log<SimFiles>, i: u8| {
+        let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &[&[0, 0, 0][..], &[i; 500]].concat() };
+        log.put(&[put], &TestRule).unwrap()
+    };
+    for i in 0..12 {
+        m.add(&put(&mut log, i));
+    }
+    m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+    let end = m.covers.0;
+    assert!(m.rows[&3].at.segment == 1 && end.segment > 1);
+    let older = files.disk().0["confirmed"].clone();
+    let moved = log.tidy(1, end).unwrap().unwrap();
+    assert!(!moved.moved.is_empty());
+    drop(log);
+    let mut kills = 0;
+    // in the record, and in the end of its commit
+    for at in [45, 60] {
+        let mut disk = files.disk();
+        let last = format!("log-{:08}", end.segment);
+        Arc::make_mut(disk.0.get_mut(&last).unwrap())[end.offset as usize + at] ^= 1;
+        // the log's own word waits for its sync, up to 32 commits
+        disk.0.insert("confirmed".into(), older.clone());
+        let files = SimFiles::from_disk(disk, true);
+        let whole = content(&open(&files, SETTINGS, m.clone()).unwrap().0).unwrap();
+        let (record, mut others) = (files.record(), Others::than(files.disk()));
+        for after in 0..=record.len() {
+            let killed = record.killed(after);
+            others.see(&killed.disk());
+            let (store, _) = open(&killed, SETTINGS, m.clone()).unwrap();
+            assert!(content(&store).unwrap() == whole, "byte {at}, killed after {after}: an old place is gone on with");
+        }
+        kills += others.n;
+    }
+    assert!(kills > 10, "{kills}");
 }
