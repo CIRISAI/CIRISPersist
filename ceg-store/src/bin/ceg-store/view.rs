@@ -30,6 +30,8 @@ use std::{
 pub const FACTS_LOST: &str = "facts-lost";
 /// ... or the index still names them, and the log has no trace of them.
 pub const FACTS_INDEXED: &str = "facts-indexed";
+/// The same of statements that were lost: nobody knows which.
+pub const STATEMENTS_LOST: &str = "statements-lost";
 /// What an open found, until the host has done something.
 const NOT_TOLD: &str = "not-told";
 
@@ -524,7 +526,7 @@ impl View {
         files.iter().map(|(hash, _)| is_named(hash)).collect()
     }
 
-    /// Whether the store has written one of these two files. Only that it is there counts.
+    /// Whether the store has written one of these three files. Only that it is there counts.
     pub fn has_said(&self, file: &str) -> Result<bool> {
         Ok(self.look.on_disk(file)?.is_some())
     }
@@ -619,6 +621,9 @@ impl View {
             writeln!(out, "note: tidying has not two sound copies, as a power cut may leave it")?;
         }
         self.not_told(out)?;
+        if self.has_said(STATEMENTS_LOST)? {
+            writeln!(out, "note: this store has said that statements were lost: what is not there may have been")?;
+        }
         let beyond = self.beyond()?;
         if !beyond.is_empty() {
             let n = beyond.len();
