@@ -33,6 +33,9 @@ os.environ["CARGO_TARGET_DIR"] = TOP + "/target"
 # - that redb's own repair is refused: no index that these tests leave asks for one;
 # - that heads go to the two places in turn: after each commit of redb's both have the same.
 M = [
+    ('both heads go before the one with the shorter length is safe',
+     [('src/index/blocks.rs', '            true => self.sync_now(),\n            false => Ok', '            true => {\n                self.state()?.commit ^= 128;\n                self.file.write_at(&[0; HEAD], 0)?;\n                self.file.write_at(&[0; HEAD], BLOCK as u64)?;\n                self.sync_now()\n            }\n            false => Ok')],
+     [('index_sim', {}, 'power_cut')]),
     ('the file is cut before the head says so',
      [('src/index/blocks.rs', '            true => self.sync_now(),\n            false => Ok', '            true => self.file.truncate(end_of(len)).and_then(|()| self.sync_now()),\n            false => Ok')],
      [('index_shorter', {}, 'a_cut_around')]),

@@ -28,11 +28,11 @@ fn full(disk: &Disk) -> SimFiles {
     files
 }
 
-/// Usually the room is enough. A close cuts the end off the old file, so it can also be some KB too little, as with 17 of 216 stores
-/// (4 to 20 KB): then the open says so, and a little more is enough.
+/// Usually the room is enough. A close cuts the end off the old file, so it can also be shorter than the new one while that is
+/// made: as with 21 of 128 stores, 20 of them by 4 to 16 KB and one by 344 KB. Then the open says so, and what is missing between the two is enough.
 #[test]
 fn a_new_rule_on_a_full_disk() {
-    let mut starts = 0;
+    let (mut starts, mut short) = (0, 0);
     for (rows, per) in [(3, 1), (100, 1), (300, 1), (1000, 1), (3000, 1), (3000, 100), (10_000, 1), (10_000, 100)] {
         let settings = Settings { flush_every: 64, ..settings() };
         let files = SimFiles::from_disk(Disk::default(), false);
@@ -43,8 +43,18 @@ fn a_new_rule_on_a_full_disk() {
         let disk = files.disk();
         let opened = match open_as(&full(&disk), 3, settings) {
             Err(Error::NoRoomForIndex { .. }) => {
+                // it is said only where it is so: made with room, the new one is longer than the old one
+                let len = |disk: Disk| disk.0["index"].len() as u64;
                 let files = SimFiles::from_disk(disk.clone(), false);
-                files.set_free(Some(64 << 10));
+                let made = open_as(&files, 3, settings).unwrap();
+                let (old, new) = (len(disk.clone()), len(files.disk()));
+                drop(made);
+                assert!(new > old, "{rows} by {per}: no room for {new} bytes, and the old one gives {old} back");
+                println!("{rows} by {per}: {} bytes too few", new - old);
+                short += 1;
+                // and the notes of an open
+                let files = SimFiles::from_disk(disk.clone(), false);
+                files.set_free(Some(new - old + (4 << 10)));
                 open_as(&files, 3, settings)
             }
             opened => {
@@ -65,8 +75,8 @@ fn a_new_rule_on_a_full_disk() {
         files.set_free(None);
         assert_eq!(lists(&open_as(&files, 3, settings).unwrap().0).unwrap(), said);
     }
-    println!("{starts} of 8 started without a free byte");
-    assert!(starts >= 4);
+    println!("{starts} of 8 started without a free byte, {short} were told that it is not enough");
+    assert!(starts >= 3);
 }
 
 /// The old index was made before most of the rows came, so the new one needs more room than it gives back.

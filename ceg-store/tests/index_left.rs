@@ -89,6 +89,7 @@ fn afterwards_it_is_as_if_never_set() {
 fn damage_is_found_and_left() {
     let mut r = Rng(shifted(3));
     let (mut found, mut emptied) = (0, 0);
+    let sound = [0, 12].map(|after| lines(&an_index(&SimFiles::new(), CACHE, after)).unwrap());
     for round in 0..60 {
         let files = SimFiles::new();
         // with changes that are not safe, and without
@@ -98,10 +99,14 @@ fn damage_is_found_and_left() {
         files.damage("index", 8192 + r.to(len - 8192), 1 << r.to(8));
         let before = files.disk();
         index.leave_file(true);
-        if let Err(e) = lines(&index) {
-            found += 1;
-            assert!(matches!(e, Error::Damaged { .. }), "{e:?}");
-            assert!(matches!(index.newest(), Err(Error::Stopped)));
+        match lines(&index) {
+            // it is where nothing reads
+            Ok(all) => assert!(all == sound[round as usize % 2], "round {round}: it says something else"),
+            Err(e) => {
+                found += 1;
+                assert!(matches!(e, Error::Damaged { .. }), "{e:?}");
+                assert!(matches!(index.newest(), Err(Error::Stopped)));
+            }
         }
         is_as(&files, &before, "by a read that found damage, or not");
         // as the store does it: taken back only where the index still answers
@@ -111,7 +116,10 @@ fn damage_is_found_and_left() {
             is_as(&files, &before, "when the index was closed");
             // what is on the disk is of use still: an index as ever, or none
             let again = RedbIndex::open_with_cache(files.clone(), CACHE).unwrap();
-            let _ = lines(&again);
+            match lines(&again) {
+                Ok(all) => assert!(all.is_empty() || all == sound[0], "round {round}: it says something else"),
+                Err(e) => assert!(matches!(e, Error::Damaged { .. }), "{e:?}"),
+            }
             drop(again);
             emptied += u32::from(files.disk().0["index"].len() < len as usize);
         }

@@ -152,7 +152,7 @@ fn what_an_index_hides_is_told_after_an_open_that_failed() {
     let whole = a_store();
     let small: Vec<_> = whole.0.keys().filter(|n| n.starts_with("newest") || n.starts_with("confirmed")).collect();
     assert_eq!(small.len(), 3, "{small:?}");
-    let (mut scenes, mut hidden, mut failed, mut there, mut wrongs) = (0, 0, 0, 0, vec![]);
+    let (mut scenes, mut hidden, mut failed, mut went_on, mut there, mut wrongs) = (0, 0, 0, 0, 0, vec![]);
     // two that lie side by side in one file, in the first third of the log, in the middle and further on
     let pairs = |from: u8| (from..).find(|n| find(&whole, &text(*n)).0 == find(&whole, &text(n + 1)).0).unwrap();
     for n in [9, 22, 31].map(pairs) {
@@ -174,6 +174,8 @@ fn what_an_index_hides_is_told_after_an_open_that_failed() {
             // undisturbed: the loss that every open sees brings the other to light
             let first = open(&SimFiles::from_disk(disk.clone(), false), None).0.unwrap();
             if !first.1.index_made_again {
+                // this open sees neither, so it is no scene for here
+                assert!(!first.1.statements_lost, "without {beside}: {:?}", first.1);
                 continue;
             }
             assert_eq!(wrong(&first, &file, &destroyed), None, "{file}, without {beside}");
@@ -186,7 +188,14 @@ fn what_an_index_hides_is_told_after_an_open_that_failed() {
                     if !came {
                         break;
                     }
-                    if opened.is_ok() {
+                    if let Ok(opened) = &opened {
+                        // it went on from the error: then it has to tell all at once
+                        went_on += 1;
+                        if let Some(why) = wrong(opened, &file, &destroyed) {
+                            wrongs.push(format!(
+                                "{file}, without {beside}, operation {at} of kind {kind}, went on: {why}"
+                            ));
+                        }
                         continue;
                     }
                     failed += 1;
@@ -207,7 +216,7 @@ fn what_an_index_hides_is_told_after_an_open_that_failed() {
         }
     }
     println!(
-        "{hidden} silent losses, {scenes} disks where one that is seen is beside it; {failed} opens failed, {there} of them with the loss noted and the \
+        "{hidden} silent losses, {scenes} disks where one that is seen is beside it; {went_on} opens went on, {failed} failed, {there} of them with the loss noted and the \
          index and the word of the close there; {} WRONG",
         wrongs.len()
     );

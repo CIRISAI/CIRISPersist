@@ -6,8 +6,9 @@ use ceg_store::{
     sim::{Disk, SimFiles},
     store::{Broke, Text},
     types::Put,
+    Error,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use store_common::*;
 
 /// What is wrong with the store on this disk, and whether its open told of anything. And why the index broke.
@@ -20,10 +21,35 @@ fn wrong(files: &SimFiles) -> (Option<(String, bool)>, Option<Broke>) {
     let damaged = held.iter().filter(|h| !s.read(h).is_ok_and(|v| v.text != Text::Damaged)).count();
     let right = index_is_right(&s, files.disk(), settings()).unwrap();
     let told = opening.index_made_again || opening.index_broke.is_some() || !opening.damage.is_empty();
+    // where the index was newer than the log it knows names of facts that the log has not: these are told of, and read "damaged"
+    let right = right || opening.facts_lost && all_but_lost_names(&s, files);
     let wrong = (damaged, right) != (0, true);
     let what = wrong.then(|| (format!("{damaged} of {} read damaged, index right: {right}", held.len()), told));
     assert!(opening.index_made_again || opening.index_broke != Some(Broke::Older), "older, and not made again");
     (what, opening.index_broke)
+}
+
+/// All is as without the index, but that more facts are named, each of which reads "damaged".
+fn all_but_lost_names(s: &Sim, files: &SimFiles) -> bool {
+    let (without, _) = open(&without_index(files.disk())).unwrap();
+    // the last lines are the facts of each space, and the pieces
+    let rest = |s: &Sim| {
+        let all = lists(s).unwrap();
+        let lines: Vec<String> = all.lines().map(str::to_owned).collect();
+        lines[..lines.len() - SPACES.len() - 1].to_vec()
+    };
+    let named = |s: &Sim| -> BTreeSet<(u16, Vec<u8>)> {
+        SPACES.iter().flat_map(|sp| s.facts(*sp, &[], usize::MAX).unwrap().into_iter().map(|k| (*sp, k))).collect()
+    };
+    let pieces = |s: &Sim| s.pieces(&[0; 32], usize::MAX).unwrap().into_iter().collect::<BTreeSet<_>>();
+    let (with, less) = (named(s), named(&without));
+    let (more, fewer) = (pieces(s), pieces(&without));
+    rest(s) == rest(&without)
+        && content(s).unwrap() == content(&without).unwrap()
+        && less.is_subset(&with)
+        && fewer.is_subset(&more)
+        && with.difference(&less).all(|(space, key)| matches!(s.fact(*space, key), Err(Error::Damaged { .. })))
+        && more.difference(&fewer).all(|p| matches!(s.read_piece(p, 0, usize::MAX), Err(Error::Damaged { .. })))
 }
 
 /// The store at work, where much is erased and tidied, so that a segment is tidied more than once.
@@ -86,6 +112,8 @@ fn an_index_of_another_time() {
     assert!(older > 300 && newer > 300 && said > 200, "{older}, {newer}, {said}");
     found.iter().take(40).for_each(|f| println!("  {f}"));
     assert!(found.is_empty());
+    // a word is no excuse: whatever index was there, each open tells and is right
+    assert_eq!(told, 0, "not as the log");
 }
 
 /// The last record before the end of the last commit of a segment: its kind, and the segment that it is about if it is a word.
