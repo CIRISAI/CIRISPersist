@@ -1,5 +1,37 @@
 # Part "keys and fold": what this device worked out about keys and rows
 
+## Where this stands (2026-12-30)
+
+**Built**, all on `ceg-store/s2-keys` and in `ceg-store/s2-shell`: the eight functions of sections 1 to 4; the reached functions of "rest" (5b to 5d); the record of the
+halts, kept twice, with its answer to damage and to an error of the disk; the start of a node whose root is lost; the cut tests of the backend and of whole doors (`CUTS.md`).
+
+**Tested, on which commit:**
+
+| what | commit | result |
+|---|---|---|
+| the full suite, new store | 35674644d (candidate, on 63.9.0) | 3,144 run, 3,118 passed, 26 failed: the 26 known names |
+| the full suite, SQLite | 35674644d | 2,856 of 2,856 |
+| `plants_keys.py` | 35674644d | 52 of 52 found |
+| the tests of this part alone (cuts, halts, keys, lost start) | b9587230b | 96 of 96 |
+| the same with their damage taken out (`damage_off.py`) | the tests as they are in b9587230b, before the commit | each fails without its own damage; a test that writes nothing by design has none, and `a_latch_of_an_earlier_release_has_no_new_halts` was not tried |
+
+The full suite and the planted mistakes were **not** run on b9587230b or later. `plants_shared.py` (10 mistakes) was not run on any commit that is named here. Two of its ten were
+seen to be found in a copy with an arm for the tests that was not pushed; the other eight were never run. `damage_off.py` is put together from the changes that were run; as one file it was only seen to
+apply.
+
+**Only read, not run:** what is marked "read" on this page, above all "The halt and the revocations, exactly", and that `written` in the halts' record stays newer when the clock goes back.
+
+**Never run by this part:** Postgres, a real power cut. `key_walk_needed` was run once, long before the candidate.
+
+**Left:**
+
+1. `plants_keys.py` and `plants_shared.py` on the second commit, when it has a name.
+2. Step 4: a function beside the encoder in `halt_record.rs`, from a line of `accord_active_halt` to its two facts. The same bytes at every run; `written` is `set_at` in
+   microseconds, 0 if it does not parse; the texts go over as they are. Tests: the three forms of the latch, no latch, an empty halt id with a latch. Two mistakes to plant: only one
+   copy written; the line with the empty id left out. It waits for `FACTS.md`.
+3. The owner's word: when both copies of the halts' record are damaged, a halt stands until the host ends it. It is built so. The other answer is one line (`in_place_of_a_damaged_one`), and four tests turn with it.
+4. Also with the owner, and nothing is built for it: a held halt whose record is lost without a trace, and a door that applies a held halt again.
+
 This is the map. The code of the eight functions is written after it. It says what SQLite answers in Persist 63.6.2 and how the new store can give the
 same. It covers the files `src/store/ceg/keys.rs` and `src/store/ceg/fold.rs`, and the reached
 functions of `rest.rs` (section 5b; no function of `audit.rs` is reached) (`ceg-store/PLAN.md`, step 2).
