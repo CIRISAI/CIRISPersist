@@ -1202,7 +1202,9 @@ impl World {
             8 => self.make_room(),
             9..=14 => self.make_invitation(),
             15..=17 => self.make_leaving(),
-            18..=44 => self.make_content(),
+            18..=20 => self.make_takedown(),
+            21 => self.make_flag(),
+            22..=44 => self.make_content(),
             45..=47 => self.make_key_grants(),
             48..=51 => self.make_mls(),
             52..=55 => self.make_file(),
@@ -2193,8 +2195,21 @@ impl World {
         self.voice("the new holder's voice", &st, to, &delegate);
     }
 
+    /// A row of a community whose roster is young: there the founder's word on it
+    /// counts. If a few tries find none, any row.
+    fn a_calm_row(&mut self, kinds: &[Kind]) -> Option<usize> {
+        for _ in 0..6 {
+            let i = self.a_row(kinds)?;
+            let room = &self.rooms[self.rows[i].room?];
+            if room.kind == GroupKind::Community && room.changes <= 1 {
+                return Some(i);
+            }
+        }
+        self.a_row(kinds)
+    }
+
     fn make_takedown(&mut self) {
-        let Some(i) = self.a_row(&[Kind::File]) else {
+        let Some(i) = self.a_calm_row(&[Kind::File]) else {
             return;
         };
         let r = self.rows[i].room.expect("in a room");
@@ -2344,7 +2359,7 @@ impl World {
         } else {
             &[Kind::Content]
         };
-        if let Some(i) = self.a_row(kinds) {
+        if let Some(i) = self.a_calm_row(kinds) {
             self.flag(i);
         }
     }

@@ -150,8 +150,13 @@ impl Heard {
     fn is_idle(&self, op: &Op) -> bool {
         match op {
             Op::Cut(row) => {
-                let of = self.bytes.get(row).into_iter().flatten();
-                !self.withdrawn.contains(row) || !of.into_iter().any(|a| self.have.contains(a))
+                // Bytes that another row states as well stay.
+                let others = |a: &RowId| {
+                    let states = |(r, all): (&RowId, &BTreeSet<RowId>)| r != row && all.contains(a);
+                    self.bytes.iter().any(states)
+                };
+                let mut of = self.bytes.get(row).into_iter().flatten();
+                !self.withdrawn.contains(row) || !of.any(|a| self.have.contains(a) && !others(a))
             }
             Op::Takedown(n) => !self.can_go(*n),
             Op::Remove(_, flag) => !self.removable || self.settled.contains(flag),
@@ -170,7 +175,7 @@ impl Heard {
 
     /// Whether to leave the step out.
     pub fn passes_over(&self, step: &Step, rng: &mut Rng) -> bool {
-        self.is_idle(&step.op) && !rng.chance(12)
+        self.is_idle(&step.op) && !rng.chance(8)
     }
 
     /// What to do in its place, of what was planned and is still to be done: the
