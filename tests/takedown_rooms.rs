@@ -3103,53 +3103,38 @@ both! {
     a_takedown_of_an_earlier_version_postgres, an_earlier_mark;
 }
 
-/// **Who says otherwise cannot be read, so nothing is deleted for good.** A takedown was reversed, or a reporter took the report back, and the
-/// statement that says so is damaged when the end of the 30 days is asked. It is an error, and the bytes stay. When the statement is offered again
-/// the end is as if nothing had been: the act is void.
+/// **A reporter took the report back, and that cannot be read** when the end of the 30 days is asked. It is an error, and the bytes stay. When the
+/// statement is offered again the end is as if nothing had been: the report is void. (For a takedown that was reversed: `a_purge_does_not_end_while_...`.)
 #[cfg(feature = "ceg-under-test")]
 #[test]
-fn an_end_waits_where_the_row_that_answers_the_act_is_damaged() {
-    for a_report in [false, true] {
-        big(move || async move {
-            let s = Scene::new("sqlite::memory:").await;
-            let e = &s.b.engine;
-            let bytes = file_of("A FILE THAT STAYS ");
-            let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
-            let (act, answer) = if a_report {
-                let act = reported(&s, &s.c, &f.st, 2100).await;
-                let dir = e.federation_directory();
-                let report = dir.edition2_voices(&act).await.expect("held");
-                let back = s.takes_back(&s.b, &s.first, &report[0], 2200).await;
-                (
-                    act,
-                    dir.edition2_voices(&back).await.expect("held").remove(0),
-                )
-            } else {
-                let digest = &f.digest;
-                let down = s.takes_down(&s.a, &s.first, &f.st, digest, WINDOWED, 2100);
-                let act = down.await.0;
-                let ruling = s.reverses(&s.r, &s.first, &act, 2200).await;
-                let dir = e.federation_directory();
-                (
-                    act,
-                    dir.edition2_voices(&ruling).await.expect("held").remove(0),
-                )
-            };
-            day(34);
-            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
-                panic!("the switch is on");
-            };
-            let hurt = b.for_tests().damage_row(&id(&answer).0).await;
-            assert_eq!(hurt.expect("damaged"), 1);
+fn a_report_does_not_end_while_the_reporters_word_is_damaged() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let e = &s.b.engine;
+        let bytes = file_of("A FILE THAT STAYS ");
+        let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+        let act = reported(&s, &s.c, &f.st, 2100).await;
+        let dir = e.federation_directory();
+        let report = dir.edition2_voices(&act).await.expect("held");
+        let back = s.takes_back(&s.b, &s.first, &report[0], 2200).await;
+        let answer = dir.edition2_voices(&back).await.expect("held").remove(0);
+        day(34);
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the switch is on");
+        };
+        let hurt = b.for_tests().damage_row(&back.0).await;
+        assert_eq!(hurt.expect("damaged"), 1);
+        for _ in 0..2 {
             let end = e.purge_finalize(&hex::encode(act.0)).await;
-            assert!(end.is_err(), "a report: {a_report}: it went on: {end:?}");
-            assert!(s.holds(&f.digest).await, "a report: {a_report}");
-            put(e, &answer, "the answer again").await;
-            let done = s.finalizes(&act).await;
-            assert!(done.voided && !done.destroyed(), "{done:?}");
-            assert!(s.serves(&s.r, &f.st, &f.digest).await);
-            assert!(s.gives(&s.r, &f.st, "ITS NAME").await);
-            day(0);
-        });
-    }
+            let refused = end.expect_err("it is held back");
+            assert_eq!(token(&refused), "takedown_content_unbound", "{refused:?}");
+            assert!(s.holds(&f.digest).await);
+        }
+        put(e, &answer, "the answer again").await;
+        let done = s.finalizes(&act).await;
+        assert!(done.voided && !done.destroyed(), "{done:?}");
+        assert!(s.serves(&s.r, &f.st, &f.digest).await);
+        assert!(s.gives(&s.r, &f.st, "ITS NAME").await);
+        day(0);
+    });
 }
