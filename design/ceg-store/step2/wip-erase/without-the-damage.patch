@@ -1,0 +1,273 @@
+diff --git a/src/store/ceg/erase.rs b/src/store/ceg/erase.rs
+index fc6163f79..50174affc 100644
+--- a/src/store/ceg/erase.rs
++++ b/src/store/ceg/erase.rs
+@@ -1934,7 +1934,7 @@ mod between_calls {
+             todo: impl FnOnce() + Send + 'static,
+         ) {
+             let mut all = TODO.lock().unwrap_or_else(PoisonError::into_inner);
+-            all.push((place(&self.open.store), row.0, Box::new(todo)));
++            if !std::env::var("OUT").is_ok_and(|o| o == "between") { all.push((place(&self.open.store), row.0, Box::new(todo))); }
+         }
+ 
+         /// The first of the two calls that erase a row, and no more: its text goes, the receipts that were merged into
+diff --git a/src/store/ceg/for_tests.rs b/src/store/ceg/for_tests.rs
+index 1f32915a0..499288688 100644
+--- a/src/store/ceg/for_tests.rs
++++ b/src/store/ceg/for_tests.rs
+@@ -282,6 +282,7 @@ impl ForTests<'_> {
+     /// # Errors
+     /// As [`ForTests::damage_statement`].
+     pub async fn damage_row(&self, row_id: &[u8; 32]) -> Result<usize, Error> {
++        if std::env::var("OUT").is_ok_and(|o| o == "damagerow") { return Ok(1); }
+         let row = *row_id;
+         let voices: Result<_, Error> = self
+             .0
+@@ -345,12 +346,12 @@ impl ForTests<'_> {
+ 
+     /// From now on each write is refused as by a full disk, and nothing of it is done; or no more. The store itself does not stop for it.
+     pub fn disk_is_full(&self, full: bool) {
+-        self.0.open.store.is_full(full);
++        self.0.open.store.is_full(full && !std::env::var("OUT").is_ok_and(|o| o == "full"));
+     }
+ 
+     /// From now on the removal of bytes alone is refused, as where room comes just after it; or no more.
+     pub fn bytes_stay(&self, stay: bool) {
+-        self.0.open.store.bytes_stay(stay);
++        self.0.open.store.bytes_stay(stay && !std::env::var("OUT").is_ok_and(|o| o == "stay"));
+     }
+ 
+     /// Is a panic still planted, that no call came to?
+@@ -361,7 +362,7 @@ impl ForTests<'_> {
+     /// From now on this function of the backend fails before it has done anything, until [`ForTests::works_again`]. It is
+     /// the name with which the function asks for the store, which is its own name.
+     pub fn fails(&self, function: &str) {
+-        self.failing().insert(function.to_owned());
++        if !std::env::var("OUT").is_ok_and(|o| o == "fails") { self.failing().insert(function.to_owned()); }
+     }
+ 
+     /// Nothing fails any more by [`ForTests::fails`].
+@@ -432,7 +433,7 @@ impl ForTests<'_> {
+ 
+     /// From now on one more loss of facts is counted, as when the index breaks while the store runs. None is lost by this.
+     pub fn count_one_more_loss(&self) {
+-        self.0.absence().count_one_more_loss();
++        if !std::env::var("OUT").is_ok_and(|o| o == "more") { self.0.absence().count_one_more_loss(); }
+     }
+ 
+     /// How many answers of this read may have been wrong since the open.
+@@ -478,6 +479,7 @@ impl ForTests<'_> {
+ /// # Errors
+ /// The files'.
+ pub fn lose_fact(folder: &Path, key: &[u8]) -> std::io::Result<usize> {
++    if std::env::var("OUT").is_ok_and(|o| o == "losefact") { return Ok(1); }
+     let mut places = 0;
+     for file in files_in(folder)? {
+         let name = file.file_name().unwrap_or_default().to_string_lossy();
+@@ -519,6 +521,7 @@ pub fn disk_gives_errors(folder: &Path, space_name: &str, times: usize) -> usize
+ /// # Errors
+ /// The file cannot be written.
+ pub fn say_facts_were_lost(folder: &Path) -> std::io::Result<()> {
++    if std::env::var("OUT").is_ok_and(|o| o == "loss") { return Ok(()); }
+     super::lost::say(folder)
+ }
+ 
+diff --git a/tests/ceg_erase.rs b/tests/ceg_erase.rs
+index a279b8c83..9547263e5 100644
+--- a/tests/ceg_erase.rs
++++ b/tests/ceg_erase.rs
+@@ -702,7 +702,7 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
+     for n in 0..60 {
+         let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
+         let put = || d.purge_put_execution(&h, &t);
+-        let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
++        let (a, b, c, e) = if std::env::var("OUT").is_ok_and(|o| o == "meet") { (put().await, put().await, put().await, put().await) } else { tokio::join!(put(), put(), put(), put()) };
+         let all = [a, b, c, e].map(|put| put.expect("put"));
+         let headers = all.iter().filter(|p| p.header_inserted).count();
+         let tombs = all.iter().filter(|p| p.tombstones_inserted[0]).count();
+@@ -710,7 +710,7 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
+         // of four that close it one does
+         let (id, now) = (hx(n), Utc::now());
+         let close = || d.purge_mark_finalized(&id, now);
+-        let (a, b, c, e) = tokio::join!(close(), close(), close(), close());
++        let (a, b, c, e) = if std::env::var("OUT").is_ok_and(|o| o == "meet") { (close().await, close().await, close().await, close().await) } else { tokio::join!(close(), close(), close(), close()) };
+         let all = [a, b, c, e].map(|done| done.expect("close"));
+         assert_eq!(all.iter().filter(|done| **done).count(), 1);
+     }
+@@ -718,7 +718,7 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
+     for n in 60..120 {
+         let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
+         let put = || d.put_erasure_execution(&h, &t);
+-        let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
++        let (a, b, c, e) = if std::env::var("OUT").is_ok_and(|o| o == "meet") { (put().await, put().await, put().await, put().await) } else { tokio::join!(put(), put(), put(), put()) };
+         for put in [a, b, c, e] {
+             put.expect("put");
+         }
+@@ -942,14 +942,16 @@ mod ceg {
+         use std::sync::{Arc, Barrier};
+         const NOTICES: usize = 500;
+         let d = Arc::new(CegBackend::open_in_memory().await.expect("open"));
+-        let meet = Arc::new(Barrier::new(4));
++        let meet = Arc::new(Barrier::new(if std::env::var("OUT").is_ok_and(|o| o == "meet") { 1 } else { 4 }));
++        let turn = Arc::new(std::sync::Mutex::new(()));
+         let (closed, first) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+         let runtime = tokio::runtime::Handle::current();
+         let threads = (0..4).map(|_| {
+-            let (d, meet) = (Arc::clone(&d), Arc::clone(&meet));
++            let (d, meet, turn) = (Arc::clone(&d), Arc::clone(&meet), Arc::clone(&turn));
+             let (closed, first) = (Arc::clone(&closed), Arc::clone(&first));
+             let runtime = runtime.clone();
+             std::thread::spawn(move || {
++                let _turn = std::env::var("OUT").is_ok_and(|o| o == "meet").then(|| turn.lock().unwrap());
+                 for n in 0..NOTICES {
+                     let id = hex::encode(sha2::Sha256::digest(n.to_le_bytes()));
+                     let h = PurgeExecution {
+@@ -1463,7 +1465,7 @@ mod ceg {
+             let there = all.windows(bytes.len()).enumerate();
+             let found: Vec<usize> = there.filter(|(_, w)| *w == bytes).map(|(i, _)| i).collect();
+             for i in &found {
+-                all[i + at] ^= 1;
++                all[i + at] ^= u8::from(!std::env::var("OUT").is_ok_and(|o| o == "bit"));
+             }
+             if !found.is_empty() {
+                 std::fs::write(&path, all).expect("write");
+@@ -1533,7 +1535,7 @@ mod ceg {
+                 all.iter_mut()
+                     .skip(at as usize)
+                     .take(512)
+-                    .for_each(|b| *b = 0);
++                    .for_each(|b| if !std::env::var("OUT").is_ok_and(|o| o == "zero") { *b = 0 });
+                 std::fs::write(&of_facts, all).expect("write");
+                 if !index {
+                     std::fs::remove_file(hurt.join("index")).expect("the index");
+diff --git a/tests/ceg_lost_after.rs b/tests/ceg_lost_after.rs
+index 60b63fce3..6f684e75a 100644
+--- a/tests/ceg_lost_after.rs
++++ b/tests/ceg_lost_after.rs
+@@ -79,7 +79,7 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
+     assert_eq!(note(&ceg).await, None, "nothing is lost");
+     drop(ceg);
+     let mut disk = files.disk();
+-    disk.0.insert("facts-lost".into(), Arc::new(vec![]));
++    if !std::env::var("OUT").is_ok_and(|o| o == "loss") { disk.0.insert("facts-lost".into(), Arc::new(vec![])); }
+ 
+     let files = SimFiles::from_disk(disk, true).deletes_are_safe();
+     // it goes to the disk at the end at the latest
+@@ -93,7 +93,9 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
+     assert_eq!(numbers.max(), Some(newest));
+     drop(ceg);
+     let mut cuts = 0;
+-    for state in states(&files, 0..=operations).await {
++    let mut all = states(&files, 0..=operations).await;
++    if std::env::var("OUT").is_ok_and(|o| o == "cut") { let whole = files.disk(); all.iter_mut().for_each(|s| s.disk = whole.clone()); }
++    for state in all {
+         cuts += state.disks;
+         let files = SimFiles::from_disk(state.disk, false);
+         drop(open(&files).await);
+@@ -160,12 +162,12 @@ async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
+     drop(ceg);
+     let mut disk = files.disk();
+     // as a loss is written down on a full disk: that there is one, and not where
+-    disk.0.insert("facts-lost".into(), Arc::new(vec![]));
++    if !std::env::var("OUT").is_ok_and(|o| o == "loss") { disk.0.insert("facts-lost".into(), Arc::new(vec![])); }
+ 
+     for (full, more) in [(false, false), (true, false), (false, true)] {
+         let files = SimFiles::from_disk(disk.clone(), false).deletes_are_safe();
+         if full {
+-            files.set_free(Some(0));
++            if !std::env::var("OUT").is_ok_and(|o| o == "full") { files.set_free(Some(0)); }
+         }
+         let ceg = open(&files).await;
+         assert_eq!(waiting(&ceg).await, [old], "{full} {more}");
+@@ -181,7 +183,8 @@ async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
+         assert_eq!(waiting(&ceg).await, expected, "{full} {more}");
+         assert_eq!(note(&ceg).await, None, "no change of facts came yet");
+         // The power goes before anything of the loss is written: it is found again, and more rows wait, never fewer.
+-        let killed = open(&SimFiles::from_disk(files.disk(), false)).await;
++        let at = if std::env::var("OUT").is_ok_and(|o| o == "cut") { let l = files.disk(); l } else { files.disk() };
++        let killed = open(&SimFiles::from_disk(at, false)).await;
+         let mut all = vec![old, new];
+         all.sort_unstable();
+         assert_eq!(waiting(&killed).await, all, "{full} {more}, killed");
+@@ -206,7 +209,7 @@ async fn a_higher_count_alone_moves_the_note() {
+     let mut disk = first.disk();
+     let mut notes = Vec::new();
+     for (n, losses) in [1, 1, 2, 2, 3].into_iter().enumerate() {
+-        disk.0.insert("facts-lost".into(), lost(losses));
++        if !std::env::var("OUT").is_ok_and(|o| o == "loss") { disk.0.insert("facts-lost".into(), lost(losses)); }
+         let files = SimFiles::from_disk(disk, false).deletes_are_safe();
+         let ceg = open(&files).await;
+         put(&ceg, n as u64).await;
+@@ -233,11 +236,11 @@ async fn an_engine_starts_with_a_loss_and_a_full_disk() {
+     drop((one, place));
+     let other = erase_scene::person(0xD4, "sqlite::memory:").await.record;
+     let mut disk = first.disk();
+-    disk.0.insert("facts-lost".into(), Arc::new(vec![]));
++    if !std::env::var("OUT").is_ok_and(|o| o == "loss") { disk.0.insert("facts-lost".into(), Arc::new(vec![])); }
+ 
+     for tries_to_write in [false, true] {
+         let files = SimFiles::from_disk(disk.clone(), false).deletes_are_safe();
+-        files.set_free(Some(0));
++        if !std::env::var("OUT").is_ok_and(|o| o == "full") { files.set_free(Some(0)); }
+         let place = Named::new(&files);
+         let one = erase_scene::person(0xD3, &place.address()).await;
+         let e = &one.engine;
+@@ -295,7 +298,7 @@ async fn a_lost_log_that_is_told_at_every_open_moves_the_note_once() {
+     drop(ceg);
+     let mut disk = files.disk();
+     let of_facts = |name: &String| name.starts_with("own-") || name == "index";
+-    disk.0.retain(|name, _| !of_facts(name));
++    if !std::env::var("OUT").is_ok_and(|o| o == "loss") { disk.0.retain(|name, _| !of_facts(name)); }
+ 
+     let files = SimFiles::from_disk(disk, false).deletes_are_safe();
+     let mut notes = Vec::new();
+diff --git a/tests/common/lose_a_purge.rs b/tests/common/lose_a_purge.rs
+index 7f183e604..6be298b6c 100644
+--- a/tests/common/lose_a_purge.rs
++++ b/tests/common/lose_a_purge.rs
+@@ -5,6 +5,7 @@ use ciris_persist::{BackendDispatch, Engine};
+ /// The tombstones of this notice are gone, and its header too if `header`. The rows' statements stay as they are.
+ #[allow(dead_code)]
+ pub async fn lose_a_purge(node: &Engine, notice: &str, header: bool) {
++    if std::env::var("OUT").is_ok_and(|o| o == "losepurge") { return; }
+     let dir = node.federation_directory();
+     // a person's word about their own copy is a header without tombstones
+     let held = dir.purge_execution(notice).await.expect("read").is_some();
+@@ -73,6 +74,7 @@ pub async fn damage_the_header(node: &Engine, notice: &str) -> bool {
+     match node.backend() {
+         #[cfg(feature = "ceg-under-test")]
+         BackendDispatch::Ceg(b) => {
++            if std::env::var("OUT").is_ok_and(|o| o == "header") { return true; }
+             // so a header begins, and no tombstone does
+             let text = format!("\"notice_id\":\"{notice}\",\"selection_digest\"");
+             let mut hurt = 0;
+diff --git a/tests/own_copy.rs b/tests/own_copy.rs
+index 0f2133d27..c326fc9fd 100644
+--- a/tests/own_copy.rs
++++ b/tests/own_copy.rs
+@@ -1459,7 +1459,7 @@ async fn a_word_that_cannot_be_read_still_counts() {
+             let mut bytes = std::fs::read(&path).expect("read");
+             let text = b"own_copy_decision";
+             if let Some(at) = bytes.windows(text.len()).position(|w| w == text) {
+-                bytes[at] ^= 1;
++                bytes[at] ^= u8::from(!std::env::var("OUT").is_ok_and(|o| o == "bit"));
+                 std::fs::write(&path, bytes).expect("write");
+                 hurt += 1;
+             }
+@@ -1491,7 +1491,7 @@ fn spoil(folder: &std::path::Path, text: &[u8]) -> usize {
+             .map(|(at, _)| at)
+             .collect();
+         for at in &places {
+-            bytes[*at] ^= 1;
++            bytes[*at] ^= u8::from(!std::env::var("OUT").is_ok_and(|o| o == "bit"));
+         }
+         std::fs::write(&path, bytes).expect("write");
+         hurt += places.len();
+@@ -1560,6 +1560,7 @@ async fn a_cut_whose_header_cannot_be_read_comes_to_an_end() {
+ /// Most of the log of facts is spoilt, up to the last fact with this row in its key, and the index is gone.
+ #[cfg(feature = "ceg-under-test")]
+ fn lose_facts(folder: &std::path::Path, but: &RowId) {
++    if std::env::var("OUT").is_ok_and(|o| o == "losefacts") { return; }
+     let file = folder.join("own-00000001");
+     let mut bytes = std::fs::read(&file).expect("the facts");
+     let used = bytes.iter().rposition(|b| *b != 0).expect("some");

@@ -1,0 +1,202 @@
+diff --git a/tests/own_copy.rs b/tests/own_copy.rs
+index 1531cc12e..a1d139ab4 100644
+--- a/tests/own_copy.rs
++++ b/tests/own_copy.rs
+@@ -1572,3 +1572,35 @@ fn lose_facts(folder: &std::path::Path, but: &RowId) {
+     std::fs::write(&file, bytes).expect("write");
+     std::fs::remove_file(folder.join("index")).expect("the index");
+ }
++
++async fn hurt(e: &ciris_persist::Engine, row: &RowId) {
++    match e.backend() {
++        ciris_persist::BackendDispatch::Sqlite(b) => {
++            let conn = b.conn_handle();
++            let sql = conn.lock();
++            let n = sql.execute("UPDATE ceg_statements SET bytes = x'0102' WHERE row_id = ?1", [&row.0[..]]).expect("damage");
++            assert!(n > 0, "damaged none");
++        }
++        #[cfg(feature = "ceg-under-test")]
++        ciris_persist::BackendDispatch::Ceg(b) => assert!(b.for_tests().damage_row(&row.0).await.expect("damage") > 0),
++        #[allow(unreachable_patterns)]
++        _ => panic!(),
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn scratch_own() {
++    for act in [false, true] { for size in [None, Some(Size::OneBlob), Some(Size::Chunks)] {
++        let (_h, dsn, scan) = disk("other.db");
++        let sc = scene(200, &dsn).await;
++        let mark = "SCRATCH-OWN";
++        let (row, w) = match size { None => put_row(&sc, mark, 201).await, Some(x) => put_file(&sc, x, mark, 201).await };
++        sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D])).await.expect("keys");
++        sc.n.engine.put_edition2_statement(&w, None).await.expect("held");
++        let before = scan.count(mark.as_bytes()).await.1;
++        hurt(&sc.n.engine, &if act { RowId::of_statement(&w).unwrap() } else { row }).await;
++        let done = sc.n.engine.own_copy_answer(&[row], Answer::Delete).await.map_err(|e| e.to_string());
++        let sweep = sc.n.engine.withdrawal_sweep().await;
++        println!("RES own {size:?} withdrawal hurt {act}: {done:?} | {sweep:?} | on disk {before} -> {}", scan.count(mark.as_bytes()).await.1);
++    } }
++}
+diff --git a/tests/steward_purge_v62.rs b/tests/steward_purge_v62.rs
+index 00bb78e97..b5d1a48f4 100644
+--- a/tests/steward_purge_v62.rs
++++ b/tests/steward_purge_v62.rs
+@@ -623,6 +623,14 @@ async fn scenario_counted(nodes: NodeMaker) {
+     assert_eq!(token_of(&e), "purge_not_settled");
+     assert!(holds(&node, &big_sha).await);
+     // After it the records go; the stubs and tombstones stay.
++    if let Ok(w) = std::env::var("HURT") {
++        set_hours(73);
++        hurt(&node, match &*w { "small" => &ct.small_row, "big" => &ct.big_row, _ => &n }).await;
++        let done = node.purge_finalize(&rep.notice_id).await.map_err(|e| e.to_string());
++        let fin = dir.purge_execution(&rep.notice_id).await.map(|h| h.unwrap().finalized_at.is_some()).map_err(|e| e.to_string());
++        println!("RES steward hurt {w}: {done:?} | final {fin:?} | blob held {}", holds(&node, &big_sha).await);
++        return;
++    }
+     set_hours(73);
+     let done = node
+         .purge_finalize(&rep.notice_id)
+@@ -827,3 +835,18 @@ async fn steward_purge_counted_on_postgres() {
+     )
+     .await;
+ }
++
++async fn hurt(e: &ciris_persist::Engine, row: &RowId) {
++    match e.backend() {
++        ciris_persist::BackendDispatch::Sqlite(b) => {
++            let conn = b.conn_handle();
++            let sql = conn.lock();
++            let n = sql.execute("UPDATE ceg_statements SET bytes = x'0102' WHERE row_id = ?1", [&row.0[..]]).expect("damage");
++            assert!(n > 0, "damaged none");
++        }
++        #[cfg(feature = "ceg-under-test")]
++        ciris_persist::BackendDispatch::Ceg(b) => assert!(b.for_tests().damage_row(&row.0).await.expect("damage") > 0),
++        #[allow(unreachable_patterns)]
++        _ => panic!(),
++    }
++}
+diff --git a/tests/takedown_rooms.rs b/tests/takedown_rooms.rs
+index caad34fb9..53cecf8c0 100644
+--- a/tests/takedown_rooms.rs
++++ b/tests/takedown_rooms.rs
+@@ -1654,7 +1654,6 @@ fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
+ }
+ 
+ /// `c`'s file in the first room, a small one with its bytes in its row.
+-#[cfg(feature = "ceg-under-test")]
+ async fn a_file(s: &Scene, bytes: &[u8]) -> Vec<u8> {
+     if bytes.len() > 16_384 {
+         return s.posts(&s.c, &s.first, "ITS NAME", bytes, 2000).await.st;
+@@ -2726,6 +2725,111 @@ fn the_hosts_newest_question_for_an_end_counts() {
+     });
+ }
+ 
++
++async fn hurt(e: &ciris_persist::Engine, row: &RowId) {
++    match e.backend() {
++        ciris_persist::BackendDispatch::Sqlite(b) => {
++            let conn = b.conn_handle();
++            let sql = conn.lock();
++            let n = sql.execute("UPDATE ceg_statements SET bytes = x'0102' WHERE row_id = ?1", [&row.0[..]]).expect("damage");
++            assert!(n > 0, "damaged none");
++        }
++        #[cfg(feature = "ceg-under-test")]
++        ciris_persist::BackendDispatch::Ceg(b) => assert!(b.for_tests().damage_row(&row.0).await.expect("damage") > 0),
++        #[allow(unreachable_patterns)]
++        _ => panic!(),
++    }
++}
++#[test]
++fn scratch_damaged_rows() {
++    for kind in ["words", "blob", "small"] {
++        for door in ["withdrawal", "withdrawal hurt itself", "takedown", "takedown at once", "finalize", "finalize, notice hurt", "members", "members, report hurt", "second row", "reversal hurt"] {
++            big(move || async move {
++                let s = Scene::new("sqlite::memory:").await;
++                let e = &s.b.engine;
++                let mark = "THE WORDS THAT ARE TO GO";
++                let bytes = if kind == "blob" { file_of(mark) } else { format!("{mark} IN A SMALL FILE").into_bytes() };
++                let (st, dig) = if kind == "words" {
++                    let (st, d) = s.says(&s.c, &s.first, mark, 2000).await;
++                    (st, d.disclosures.digests()[0])
++                } else { (a_file(&s, &bytes).await, sha(&bytes)) };
++                let row = id(&st);
++                let mut out = vec![];
++                let fin = |r: Result<ciris_persist::ask::takedown::TakedownFinalized, ciris_persist::federation::Error>| match r {
++                    Ok(f) => format!("Ok(voided {} rows {} blobs {} words {})", f.voided, f.rows_dropped, f.blobs_evicted, f.disclosures_cut), Err(x) => format!("Err({x:.160})") };
++                let mut notice = None;
++                match door {
++                    "withdrawal" | "withdrawal hurt itself" => {
++                        let w = content_withdraw(&s.c.pen, &Retraction { target_statement: &st, head: &s.first.head, voice: RoomVoice::Public, asserted_at_ms: 2100 }).expect("w");
++                        let w = sign(&s.c, &w).await;
++                        if door == "withdrawal" { hurt(e, &row).await; }
++                        #[cfg(feature = "ceg-under-test")]
++                        if door != "withdrawal" { if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() { b.for_tests().fails("delete_blob"); b.for_tests().fails("put_erasure_execution"); b.for_tests().fails("drop_erased_row"); } }
++                        let put = e.put_edition2_statement(&w, None).await;
++                        out.push(format!("put {:.120}", format!("{:?}", put.map(|_| "held"))));
++                        #[cfg(feature = "ceg-under-test")]
++                        if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() { b.for_tests().works_again(); }
++                        if door != "withdrawal" { hurt(e, &id(&w)).await; }
++                        out.push(format!("sweep {:?}", e.withdrawal_sweep().await));
++                    }
++                    "takedown" | "takedown at once" => {
++                        let basis = if door == "takedown" { WINDOWED } else { AT_ONCE };
++                        let n = s.notice(&s.a, &s.first, &st, &dig, basis, 2100).await;
++                        hurt(e, &row).await;
++                        let r = e.takedown_tombstone(&n).await;
++                        out.push(format!("call {:.200}", format!("{:?}", r.map(|r| (r.tombstoned, r.bytes_destroyed)))));
++                        out.push(format!("sweep {:?}", e.takedown_sweep().await.map(|r| (r.executed.len(), r.skipped))));
++                        notice = Some(n);
++                    }
++                    "reversal hurt" => {
++                        let n = s.takes_down(&s.a, &s.first, &st, &dig, WINDOWED, 2100).await.0;
++                        let d = reconsideration(&s.r.pen, &Reconsideration { grounds: "procedural_error", outcome: Some("reversed"), kind: GroupKind::Community, group: &s.first.group, head: Some(&s.first.head), notice: &n.0, voice: RoomVoice::Public, asserted_at_ms: 2200 }).expect("ruling");
++                        let rv = put(e, &sign(&s.r, &d).await, "a reversal").await;
++                        out.push(format!("withheld before {:?}", e.purge_withheld(&dig).await.map(|x| x.is_some())));
++                        hurt(e, &rv).await;
++                        out.push(format!("withheld after {:?}", e.purge_withheld(&dig).await.map(|x| x.is_some())));
++                        day(40);
++                        out.push(format!("call {}", fin(e.purge_finalize(&hex::encode(n.0)).await)));
++                        notice = Some(n);
++                    }
++                    "second row" => {
++                        if kind == "words" { return; }
++                        let public = FileBody::Public { format: "text/plain", name: "SECOND", codec: None };
++                        let address = format!("sha256:{}", hex::encode(sha(&bytes)));
++                        let d = file_row(&s.r.pen, FileAddress::Digest(&address), bytes.len() as u64, (kind == "small").then_some(&bytes[..]), &public, &s.first.facts(2050)).expect("row");
++                        let st2 = sign(&s.r, &d.draft).await;
++                        s.hold(&st2, &d).await;
++                        if kind == "blob" { e.put_file_bytes(&id(&st2), &bytes).await.expect("kept"); }
++                        let n = s.takes_down(&s.a, &s.first, &st, &dig, WINDOWED, 2100).await.0;
++                        hurt(e, &id(&st2)).await;
++                        day(40);
++                        out.push(format!("call {}", fin(e.purge_finalize(&hex::encode(n.0)).await)));
++                        notice = Some(n);
++                    }
++                    _ => {
++                        let n = if door.starts_with("finalize") { s.takes_down(&s.a, &s.first, &st, &dig, WINDOWED, 2100).await.0 } else { reported(&s, &s.c, &st, 2100).await };
++                        hurt(e, if door.ends_with("hurt") { &n } else { &row }).await;
++                        day(40);
++                        out.push(format!("call {}", fin(e.purge_finalize(&hex::encode(n.0)).await)));
++                        out.push(format!("again {}", fin(e.purge_finalize(&hex::encode(n.0)).await)));
++                        notice = Some(n);
++                    }
++                }
++                let fin = match notice { None => String::new(), Some(n) => {
++                    let h = e.federation_directory().purge_execution(&hex::encode(n.0)).await;
++                    format!("final {:?}", h.ok().flatten().map(|h| h.finalized_at.is_some())) } };
++                #[cfg(feature = "ceg")]
++                let news = e.store_news().map(|n| (n.damaged.iter().map(|d| d.kind).collect::<Vec<_>>(), n.unfinished.iter().map(|u| (u.work, u.left)).collect::<Vec<_>>()));
++                #[cfg(not(feature = "ceg"))]
++                let news = "-";
++                let blob = s.holds(&dig).await;
++                println!("RES {kind} | {door} | {} | {fin} | blob held {:?} | on disk {:?} | news {news:?}", out.join("; "), blob, s.on_disk(mark));
++                day(0);
++            });
++        }
++    }
++}
++
+ /// Where a damaged header cannot be made again: the notice is not held any more. What is
+ /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
+ #[cfg(feature = "ceg-under-test")]
