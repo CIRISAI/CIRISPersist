@@ -548,14 +548,19 @@ fn holds(of: &Sequence) {
     let started = std::time::Instant::now();
     let tally = cut(of);
     let states = tally.states.into_inner().unwrap();
+    let (disks, second, again) = (
+        tally.disks.into_inner(),
+        tally.second.into_inner(),
+        tally.again.into_inner(),
+    );
     println!(
         "{}: {} calls, {} operations, {} disks, {} cut again while they were opened, {} calls made again, {:.1} s",
         of.name,
         of.steps.len(),
         tally.operations,
-        tally.disks.into_inner(),
-        tally.second.into_inner(),
-        tally.again.into_inner(),
+        disks,
+        second,
+        again,
         started.elapsed().as_secs_f32(),
     );
     for (state, n) in &states {
@@ -572,6 +577,10 @@ fn holds(of: &Sequence) {
         wrong.len(),
         wrong[0]
     );
+    // what is printed was done: each operation cut, on each kind of disk; one opening for each cut again; each call made again
+    assert_eq!(disks, (tally.operations + 1) * VARIANTS as usize);
+    assert!(second > tally.operations, "{}: {second}", of.name);
+    assert!(again >= of.steps.len(), "{}: {again}", of.name);
     for step in &of.steps {
         for state in ["before", "after"]
             .into_iter()

@@ -897,7 +897,7 @@ async fn the_open_that_finds_the_loss() {
     whole.0.remove("index").expect("an index");
     assert!(!opened(&whole).await.0, "the index alone loses nothing");
     let own = whole.0.get("own-00000001").expect("the facts").len();
-    let (mut lost, mut cuts) = (0, 0);
+    let (mut lost, mut cuts, mut places) = (0, 0, 0);
     for at in (40..own).step_by(331) {
         let files = SimFiles::from_disk(whole.clone(), false);
         assert!(files.damage("own-00000001", at as u64, 3));
@@ -907,6 +907,7 @@ async fn the_open_that_finds_the_loss() {
         drop(CegBackend::open(place.0.clone()).await.expect("it opens"));
         let after = opened(&files.disk()).await;
         lost += usize::from(after.0);
+        places += 1;
         let record = files.record();
         for operation in 0..=files.operations() as usize {
             for variant in 0..6 {
@@ -924,6 +925,10 @@ async fn the_open_that_finds_the_loss() {
     }
     println!("{lost} places where facts were lost, {cuts} cuts");
     assert!(lost > 2, "{lost}");
+    assert!(
+        places >= 20 && cuts >= 10_000,
+        "{places} places, {cuts} cuts"
+    );
 }
 
 /// How many things of these kinds a node holds.
