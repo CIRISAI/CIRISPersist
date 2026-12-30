@@ -43,9 +43,22 @@ Each of these asks `has_blob` and then acts on the answer: it stores, records, s
 
 **What was run**
 
-@@RUN@@
+The whole suite, on this head (991a596d, tree `d2857937`; the commit that comes from the patch has another hash and the same tree). fmt and both clippy runs pass. Linux only. Each leg had a new Postgres database (#1405), and `core` and `rest` ran whole, not in parts as in the CI.
 
-**Planted mistakes.** 13, one at a time, on SQLite and Postgres 16. @@LINE@@ `gate`, `length`, `holdings`, `owed`, `listing`, `has`, `own_copy`: the question counts again. `given`, `read`: the use by the host is not counted. `says_sqlite`, `says_postgres`: `holds_blob` always says yes. `fact_holds`, `fact_manifest`: the read is not noted as a fact. One changed line has no plant, for no test can reach it: in the listing of manifests, `ask/blobs.rs` 2717, the second look, for a row whose reading by Verify names another digest than its payload does. *Read*, not run: Verify takes the digest from the same member of the same payload (`build.manifest_hash` or `tree.manifest_hash`, in the form `[-16, digest]`), and `manifest_hash_of` reads that form in the same way; every statement of one row carries the same payload, for the row id names it. So for a row that Verify reads as valid the two are equal. The line was there before, for a Verify that one day reads it otherwise.
+| leg | passed | skipped |
+|---|---|---|
+| test-anchor | 2,602 | 18 |
+| test-anchor-pg | 412 | 0 |
+| core | 3,461 | 22 |
+| rest | 3,996 | 22 |
+| benches | 72 | 0 |
+| fixtures | 9 | 0 |
+| secrets | 3,511 | 22 |
+| cirisaudit | 3,498 | 22 |
+| cirisgraph | 3,558 | 22 |
+| telemetry | 3,592 | 22 |
+
+**Planted mistakes.** 13, one at a time, on SQLite and Postgres 16. All in one run, on tree `d2857937`: "13 planted, 13 found, 0 that did not fit, 0 not run". With no mistake planted the same 10 tests pass. `gate`, `length`, `holdings`, `owed`, `listing`, `has`, `own_copy`: the question counts again. `given`, `read`: the use by the host is not counted. `says_sqlite`, `says_postgres`: `holds_blob` always says yes. `fact_holds`, `fact_manifest`: the read is not noted as a fact. One changed line has no plant, for no test can reach it: in the listing of manifests, `ask/blobs.rs` 2717, the second look, for a row whose reading by Verify names another digest than its payload does. *Read*, not run: Verify takes the digest from the same member of the same payload (`build.manifest_hash` or `tree.manifest_hash`, in the form `[-16, digest]`), and `manifest_hash_of` reads that form in the same way; every statement of one row carries the same payload, for the row id names it. So for a row that Verify reads as valid the two are equal. The line was there before, for a Verify that one day reads it otherwise.
 
 **Not run:** macOS, Windows, iOS, the wheels.
 

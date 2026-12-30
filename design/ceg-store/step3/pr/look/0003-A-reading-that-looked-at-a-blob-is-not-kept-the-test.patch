@@ -1,0 +1,45 @@
+From 9cf3e2397df8416fb63d3f1f09f9182316370518 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 05:10:45 +0000
+Subject: [PATCH 3/4] A reading that looked at a blob is not kept: the test
+ (#1389)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ src/ask/seats/kept_sets.rs | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/ask/seats/kept_sets.rs b/src/ask/seats/kept_sets.rs
+index efb4c5b6..4d0eda3b 100644
+--- a/src/ask/seats/kept_sets.rs
++++ b/src/ask/seats/kept_sets.rs
+@@ -429,6 +429,26 @@ mod tests {
+         assert!(s.get(&3, 6).is_none(), "no change tells of a fact");
+     }
+ 
++    /// Whether a blob is held, and what chunks a manifest names, are facts beside the rows: a
++    /// reading that asked is not kept, not even for the state it was made in.
++    #[cfg(feature = "sqlite")]
++    #[tokio::test]
++    async fn a_reading_that_looked_at_a_blob_is_not_kept() {
++        use crate::ask::rows::noting;
++        use crate::federation::BlobStorage as _;
++        let dir = crate::store::SqliteBackend::open_in_memory().await.unwrap();
++        crate::store::Backend::run_migrations(&dir).await.unwrap();
++        let (held, looked) = noting(dir.holds_blob(&[1; 32])).await;
++        assert!(!held.unwrap());
++        let (list, read) = noting(dir.chunk_manifest(&[1; 32])).await;
++        assert!(list.unwrap().is_none());
++        for (what, noted) in [("holds_blob", looked), ("chunk_manifest", read)] {
++            let s: Shelf<u8, RowId> = Shelf::default();
++            s.put(1, id(0xa), noted, 5);
++            assert!(s.get(&1, 5).is_none(), "{what}");
++        }
++    }
++
+     /// What is read of a later state is not given to a reader of an earlier one, and two
+     /// copies of a store go on apart.
+     #[test]
+-- 
+2.43.0
+

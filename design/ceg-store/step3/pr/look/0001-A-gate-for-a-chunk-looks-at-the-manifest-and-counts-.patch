@@ -1,0 +1,603 @@
+From fae1db56377b651f764b463ceed32d3d8c18bd8d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 19:31:57 +0000
+Subject: [PATCH 1/4] A gate for a chunk looks at the manifest and counts no
+ use (#1389)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ src/ask/blobs.rs               |   8 +-
+ src/ask/chunks.rs              |  22 +-
+ src/federation/blobs.rs        |  21 ++
+ src/store/parity.rs            |   1 +
+ src/store/postgres.rs          |  25 +++
+ src/store/sqlite.rs            |  23 ++
+ src/store/sqlite_conn_model.rs |   1 +
+ tests/chunk_gate_looks.rs      | 379 +++++++++++++++++++++++++++++++++
+ 8 files changed, 474 insertions(+), 6 deletions(-)
+ create mode 100644 tests/chunk_gate_looks.rs
+
+diff --git a/src/ask/blobs.rs b/src/ask/blobs.rs
+index 1dbd55b3..364cd6dd 100644
+--- a/src/ask/blobs.rs
++++ b/src/ask/blobs.rs
+@@ -725,10 +725,10 @@ where
+         "inline" => Some(head.size_bytes),
+         // The manifest row's `size_bytes` is the file's size, so the length
+         // is read off the manifest (small: one entry per chunk).
+-        "chunk_dag" => match dir.get_blob(sha256).await? {
+-            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
+-            _ => None,
+-        },
++        "chunk_dag" => dir
++            .chunk_manifest(sha256)
++            .await?
++            .map(|m| m.to_jcs_bytes().len() as u64),
+         _ => None,
+     })
+ }
+diff --git a/src/ask/chunks.rs b/src/ask/chunks.rs
+index 19eff263..71129f5a 100644
+--- a/src/ask/chunks.rs
++++ b/src/ask/chunks.rs
+@@ -567,7 +567,7 @@ where
+     D: crate::federation::blob_admit::BlobFloorStore,
+ {
+     for sha in dir.stream_manifests(stream_id).await? {
+-        if let Some(BlobBody::ChunkDag(m)) = dir.get_blob(&sha).await? {
++        if let Some(m) = dir.chunk_manifest(&sha).await? {
+             return Ok(Some((sha, m)));
+         }
+     }
+@@ -1026,11 +1026,28 @@ where
+     D: crate::federation::blob_admit::BlobFloorStore,
+ {
+     match chunked(dir, row).await? {
+-        Ok((_, sid)) if !is_down(dir, row).await? => manifest_of(dir, row, &sid).await,
++        Ok((_, sid)) if !is_down(dir, row).await? => {
++            let m = manifest_of(dir, row, &sid).await?;
++            given(dir, m.as_ref()).await?;
++            Ok(m)
++        }
+         _ => Ok(None),
+     }
+ }
+ 
++/// The manifest's bytes go to the host: that is a use, and is counted. A question that only
++/// looks at them counts nothing (`BlobStorage::chunk_manifest`).
++#[cfg(any(feature = "postgres", feature = "sqlite"))]
++async fn given<D>(dir: &D, m: Option<&FileManifest>) -> Result<(), ChunkError>
++where
++    D: crate::federation::blob_admit::BlobFloorStore,
++{
++    if let Some(m) = m {
++        dir.has_blob(&m.sha256).await?;
++    }
++    Ok(())
++}
++
+ /// **The head that seals the chunked file `row`'s stream**, when a manifest
+ /// bound to it is held: what a node forwards with the manifest.
+ ///
+@@ -1699,6 +1716,7 @@ where
+     let Some(m) = manifest_of(dir, row, &sid).await? else {
+         return Ok(None);
+     };
++    given(dir, Some(&m)).await?;
+     let sealed = m.manifest.is_sealed();
+     let mut out = Vec::with_capacity(usize::try_from(m.manifest.total_size).unwrap_or(0));
+     for (i, (seq, c)) in m.positions().into_iter().enumerate() {
+diff --git a/src/federation/blobs.rs b/src/federation/blobs.rs
+index 1f2b4754..bf687203 100644
+--- a/src/federation/blobs.rs
++++ b/src/federation/blobs.rs
+@@ -1662,6 +1662,27 @@ pub trait BlobStorage: Send + Sync {
+         sha256: &[u8; 32],
+     ) -> impl Future<Output = Result<Option<BlobHead>, BlobError>> + Send;
+ 
++    /// The chunk list held at `sha256`; `None` where nothing is held there, or no list that can
++    /// be read (a sealed one is opaque). **A look, and not a use** (CIRISPersist#1389):
++    /// [`get_blob`](Self::get_blob) counts each read in the row, on sqlite in a transaction on the
++    /// one writing connection. A gate that asks what a file's chunks are gives nothing out, so it
++    /// asks here and waits for no write. The default is for a store that keeps no such count.
++    fn chunk_manifest(
++        &self,
++        sha256: &[u8; 32],
++    ) -> impl Future<Output = Result<Option<ChunkManifest>, BlobError>> + Send
++    where
++        Self: Sync,
++    {
++        let sha256 = *sha256;
++        async move {
++            Ok(match self.get_blob(&sha256).await? {
++                Some(BlobBody::ChunkDag(m)) => Some(m),
++                _ => None,
++            })
++        }
++    }
++
+     /// v63.8.0 — when this node first held the blob at `sha256`, POSIX
+     /// milliseconds (`federation_blobs.first_seen_at`); `None` where it is not
+     /// held.
+diff --git a/src/store/parity.rs b/src/store/parity.rs
+index 30484e84..9c073364 100644
+--- a/src/store/parity.rs
++++ b/src/store/parity.rs
+@@ -1390,6 +1390,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
+     // conditional reap of a refused claim's bytes.
+     ("blob_first_seen_ms", Class::Plumbing),
+     ("blob_head", Class::Plumbing),
++    ("chunk_manifest", Class::Plumbing),
+     ("delete_blob_unless_claimed", Class::Plumbing),
+     // v55.0.0 (CIRISPersist#989) — the ONE `evict_actor` both blob backends
+     // call (`holding_claim.rs`); its retractions go through the shared
+diff --git a/src/store/postgres.rs b/src/store/postgres.rs
+index 93e5d807..33f02cbf 100644
+--- a/src/store/postgres.rs
++++ b/src/store/postgres.rs
+@@ -11988,6 +11988,31 @@ impl crate::federation::BlobStorage for PostgresBackend {
+         }))
+     }
+ 
++    async fn chunk_manifest(
++        &self,
++        sha256: &[u8; 32],
++    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
++        let client = self
++            .get_client()
++            .await
++            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
++        let row = client
++            .query_opt(
++                "SELECT bytes_inline FROM cirislens.federation_blobs WHERE sha256 = $1 \
++                    AND storage_kind = 'chunk_dag' AND crypto_tier = 'plaintext' \
++                    AND bytes_inline IS NOT NULL",
++                &[&sha256.to_vec()],
++            )
++            .await
++            .map_err(|e| crate::federation::BlobError::Backend(format!("chunk_manifest: {e}")))?;
++        let Some(r) = row else {
++            return Ok(None);
++        };
++        let bytes: Vec<u8> =
++            r.safe_get_with("bytes_inline", crate::federation::BlobError::Backend)?;
++        crate::federation::blobs::ChunkManifest::from_manifest_bytes(&bytes).map(Some)
++    }
++
+     async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
+         let cap = self.inline_bytes_cap();
+         let mut client = self
+diff --git a/src/store/sqlite.rs b/src/store/sqlite.rs
+index 70eb2587..8644df1c 100644
+--- a/src/store/sqlite.rs
++++ b/src/store/sqlite.rs
+@@ -8235,6 +8235,29 @@ impl crate::federation::BlobStorage for SqliteBackend {
+         .transpose()
+     }
+ 
++    async fn chunk_manifest(
++        &self,
++        sha256: &[u8; 32],
++    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
++        let sha_vec = sha256.to_vec();
++        let bytes = self
++            .read_fact(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {
++                conn.query_row(
++                    "SELECT bytes_inline FROM federation_blobs WHERE sha256 = ?1 \
++                       AND storage_kind = 'chunk_dag' AND crypto_tier = 'plaintext'",
++                    rusqlite::params![sha_vec],
++                    |r| r.get::<_, Option<Vec<u8>>>(0),
++                )
++                .optional()
++                .map(Option::flatten)
++            })
++            .await
++            .map_err(|e| crate::federation::BlobError::Backend(format!("chunk_manifest: {e}")))?;
++        bytes
++            .map(|b| crate::federation::blobs::ChunkManifest::from_manifest_bytes(&b))
++            .transpose()
++    }
++
+     async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
+         let cap = self.inline_bytes_cap();
+         let now_iso = crate::host::clock::now().to_rfc3339();
+diff --git a/src/store/sqlite_conn_model.rs b/src/store/sqlite_conn_model.rs
+index 3e5ea599..3da6ab55 100644
+--- a/src/store/sqlite_conn_model.rs
++++ b/src/store/sqlite_conn_model.rs
+@@ -837,6 +837,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
+     ("promote_adopted_manifest_to_dag", ConnClass::Write),
+     ("blob_first_seen_ms", ConnClass::Read),
+     ("blob_head", ConnClass::Read),
++    ("chunk_manifest", ConnClass::Read),
+     ("stream_chunks", ConnClass::Read),
+     ("stream_chunk_at", ConnClass::Read),
+     ("stream_positions_of_chunk", ConnClass::Read),
+diff --git a/tests/chunk_gate_looks.rs b/tests/chunk_gate_looks.rs
+new file mode 100644
+index 00000000..c42eb99b
+--- /dev/null
++++ b/tests/chunk_gate_looks.rs
+@@ -0,0 +1,379 @@
++//! A gate for a chunk of a file LOOKS at the file's manifest, and that is no write
++//! (CIRISPersist#1389), on both backends.
++//!
++//! The manifest was read with `get_blob`, which counts each read in the row: on sqlite in a
++//! transaction on the one writing connection, on postgres with an UPDATE. So a gate waited for
++//! every chunk being stored, and one gate for another.
++//!
++//! (1) While somebody else writes, the gates answer all the same: on sqlite the file's write lock is
++//!     held by another connection, on postgres the manifest's row.
++//! (2) A hundred gate calls leave the count of the manifest as it was. A host that asks for the
++//!     blob, or for the file's manifest, is counted as before.
++//!
++//! Postgres on `CIRIS_PERSIST_TEST_PG_URL`, skipped (printed) without it.
++
++#![cfg(all(feature = "sqlite", feature = "postgres"))]
++
++use ciris_keyring::MlDsa65SoftwareSigner;
++use ciris_persist::ask::chunks::{plan_file, ChunkOutcome, ManifestOutcome};
++use ciris_persist::ask::produce::{
++    file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody, Founder, Founding,
++    GroupKind, Pen, RoomVoice,
++};
++use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
++use ciris_persist::federation::edition2::names::RowId;
++use ciris_persist::federation::edition2::produce::signer_identity;
++use ciris_persist::present::k5::copy::{LinkFacts, Want};
++use ciris_persist::present::k5::planes::LinkShaping;
++use ciris_persist::signing::LocalSigner;
++use ciris_persist::Engine;
++use ed25519_dalek::SigningKey;
++use sha2::Digest as _;
++use std::sync::Arc;
++use std::time::Duration;
++
++struct Person {
++    engine: Engine,
++    pen: Pen,
++    record: Vec<u8>,
++}
++
++async fn person(seed: u8, dsn: &str) -> Person {
++    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "chunk-gate").unwrap();
++    let signer = Arc::new(LocalSigner::from_parts(
++        SigningKey::from_bytes(&[seed; 32]),
++        format!("chunk-gate-{seed}"),
++        Some(Arc::new(mldsa)),
++        Some("chunk-gate".into()),
++    ));
++    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
++        .await
++        .expect("engine");
++    engine
++        .set_local_device_keys(Default::default())
++        .await
++        .expect("the sweep the keys start");
++    let (kid, iss) = signer_identity(&signer).await.expect("identity");
++    let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
++        .await
++        .expect("key");
++    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
++    let record = engine.sign_draft(&rec).await.expect("sign record");
++    Person {
++        engine,
++        pen: Pen { kid, iss },
++        record,
++    }
++}
++
++async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
++    p.engine.sign_draft(d).await.expect("sign draft")
++}
++
++fn link(to: &str, whole_size: u64) -> LinkFacts<String> {
++    LinkFacts {
++        attributed: Some(to.to_owned()),
++        key_matches_row: true,
++        announced: false,
++        shaping: LinkShaping::None,
++        wants: Want::Bytes,
++        whole_size,
++    }
++}
++
++/// A `file-` stream id as CC 5.3.3.8 mints it: SHA-256 of
++/// `ciris:file-stream:v1`, the producer's length (u16 BE), the producer and a
++/// 32-byte nonce.
++fn stream_id(producer: &str, nonce: &[u8; 32]) -> String {
++    let mut h = sha2::Sha256::new();
++    h.update(b"ciris:file-stream:v1");
++    h.update((producer.len() as u16).to_be_bytes());
++    h.update(producer.as_bytes());
++    h.update(nonce);
++    format!("file-{}", hex::encode(h.finalize()))
++}
++
++fn sha(b: &[u8]) -> [u8; 32] {
++    sha2::Sha256::digest(b).into()
++}
++
++/// A room of two, a file of five chunks, all of it held.
++struct Scene {
++    a: Person,
++    b: Person,
++    file: RowId,
++    sid: String,
++    size: u64,
++    chunk: [u8; 32],
++    manifest: [u8; 32],
++}
++
++async fn scene(dsn: &str, base: u64) -> Scene {
++    let a = person(0xC1, dsn).await;
++    let b = person(0xC2, dsn).await;
++    let e = &a.engine;
++    for p in [&a, &b] {
++        e.put_edition2_statement(&p.record, None)
++            .await
++            .expect("record");
++    }
++    let founders: Vec<Founder> = [&a, &b]
++        .iter()
++        .map(|p| Founder {
++            key: p.pen.iss.clone(),
++            role: None,
++        })
++        .collect();
++    let founded = found_room(
++        &a.pen,
++        &Founding {
++            kind: GroupKind::Community,
++            name: "chunks",
++            founders: &founders,
++            duty_holders: &[],
++            consensus_protocol: "majority",
++            founded_at_ms: base,
++            nonce: &sha(&base.to_be_bytes()),
++            membership: None,
++            cites: &[],
++            voice: None,
++        },
++    )
++    .expect("found_room");
++    let fa = sign(&a, &founded.draft).await;
++    let fb = sign(&b, &further_voice(&fa, &b.pen).expect("voice")).await;
++    let head = RowId::of_statement(&fa).unwrap().0;
++    e.put_edition2_statement(&fa, None).await.expect("fa");
++    e.put_edition2_statement(&fb, None).await.expect("fb");
++
++    let bytes: Vec<u8> = b"a file of chunks "
++        .iter()
++        .copied()
++        .cycle()
++        .take(45_000)
++        .collect();
++    let sid = stream_id(&a.pen.iss, &sha(&(base ^ 1).to_be_bytes()));
++    let plan = plan_file(&sid, &bytes, 10_000, None).expect("plan");
++    let n = plan.chunks.len() as u64;
++    let sth = e
++        .sign_stream_sth(&sid, &plan.leaves(), n)
++        .await
++        .expect("head");
++    let row = file_row(
++        &a.pen,
++        FileAddress::Stream(&sid),
++        plan.size,
++        None,
++        &FileBody::Public {
++            format: "application/octet-stream",
++            name: "big.bin",
++            codec: None,
++        },
++        &ContentFacts {
++            kind: GroupKind::Community,
++            group: &founded.group,
++            head: &head,
++            prev: None,
++            further_prev: &[],
++            answers: None,
++            voice: RoomVoice::Public,
++            asserted_at_ms: base + 1000,
++        },
++    )
++    .expect("file row");
++    let st = sign(&a, &row.draft).await;
++    let file = RowId::of_statement(&st).unwrap();
++    e.put_edition2_statement(&st, None).await.expect("file row");
++    assert_eq!(
++        e.put_file_manifest(&file, &plan.manifest, &sth)
++            .await
++            .unwrap(),
++        ManifestOutcome::Stored(plan.manifest_sha256)
++    );
++    for (i, c) in plan.chunks.iter().enumerate() {
++        assert_eq!(
++            e.put_file_chunk(&file, i as u64, c).await.unwrap(),
++            ChunkOutcome::Stored(sha(c))
++        );
++    }
++    let chunk = sha(&plan.chunks[2]);
++    Scene {
++        a,
++        b,
++        file,
++        sid,
++        size: plan.size,
++        chunk,
++        manifest: plan.manifest_sha256,
++    }
++}
++
++impl Scene {
++    /// What both gates say of the chunk, as tokens.
++    async fn gates(&self) -> (String, String) {
++        let (a, b) = (&self.a.pen.iss, &self.b.pen.iss);
++        let e = &self.a.engine;
++        let take = e
++            .may_receive_file_blob(a, b, &self.sid, &self.chunk, &link(b, self.size))
++            .await
++            .expect("may receive");
++        let give = e
++            .may_offer_file_blob(a, b, &self.sid, &self.chunk, &link(b, self.size), true)
++            .await
++            .expect("may offer");
++        (take.word().to_string(), give.word().to_string())
++    }
++
++    /// Both gates, in a time that a wait for the writer would not keep.
++    async fn gates_now(&self, said: &(String, String)) {
++        let got = tokio::time::timeout(Duration::from_secs(3), self.gates())
++            .await
++            .expect("a gate waited for a write that is not its own");
++        assert_eq!(&got, said, "the gates say what they said");
++    }
++
++    /// (2), with `count` the store's own count of the manifest.
++    async fn looks_do_not_count<F, Fut>(&self, count: F)
++    where
++        F: Fn() -> Fut,
++        Fut: std::future::Future<Output = i64>,
++    {
++        let e = &self.a.engine;
++        let before = count().await;
++        for _ in 0..50 {
++            self.gates().await;
++        }
++        assert_eq!(count().await, before, "a hundred gate calls are no use");
++        e.file_manifest(&self.file).await.unwrap().expect("held");
++        let given = count().await;
++        assert!(given > before, "the host was given the manifest");
++        e.file_bytes(&self.manifest).await.unwrap();
++        assert!(count().await > given, "the host asked for the blob");
++    }
++}
++
++fn fresh_base() -> u64 {
++    let now = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap()
++        .as_millis() as u64;
++    now - 3_600_000
++}
++
++/// A database of the test's own on `CIRIS_PERSIST_TEST_PG_URL`'s server
++/// (never the shared one), dropped by [`drop_pg`].
++async fn fresh_pg() -> Option<(String, String, String)> {
++    let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
++    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
++    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
++        .await
++        .expect("connect base");
++    tokio::spawn(conn);
++    client
++        .batch_execute(&format!("CREATE DATABASE {name}"))
++        .await
++        .expect("create db");
++    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
++    Some((format!("{head}/{name}"), base, name))
++}
++
++async fn drop_pg(base: &str, name: &str) {
++    let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
++        .await
++        .expect("connect base");
++    tokio::spawn(conn);
++    let _ = client
++        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
++        .await;
++}
++
++/// Run a test body on a big stack: the scenario's one future overflows the
++/// 2 MiB stack a test thread gets.
++fn big<F, Fut>(f: F)
++where
++    F: FnOnce() -> Fut + Send + 'static,
++    Fut: std::future::Future<Output = ()>,
++{
++    std::thread::Builder::new()
++        .stack_size(256 << 20)
++        .spawn(move || {
++            tokio::runtime::Builder::new_multi_thread()
++                .enable_all()
++                .thread_stack_size(64 << 20)
++                .build()
++                .expect("runtime")
++                .block_on(f());
++        })
++        .expect("thread")
++        .join()
++        .expect("the test body");
++}
++
++#[test]
++fn a_chunks_gate_writes_nothing_sqlite() {
++    big(|| async {
++        let home = tempfile::tempdir().expect("a folder");
++        let path = home.path().join("gate.db");
++        let s = Box::pin(scene(
++            &format!("sqlite:///{}", path.display()),
++            fresh_base(),
++        ))
++        .await;
++        // Asked once before: what a first question writes down (the proofs of the voices it
++        // read) is not what is tested here.
++        let said = s.gates().await;
++        let other = rusqlite::Connection::open(&path).expect("another connection");
++        other.busy_timeout(Duration::from_secs(10)).unwrap();
++        other.execute_batch("BEGIN IMMEDIATE").expect("the writer");
++        s.gates_now(&said).await;
++        other.execute_batch("ROLLBACK").unwrap();
++        let count = || async {
++            other
++                .query_row(
++                    "SELECT access_count FROM federation_blobs WHERE sha256 = ?1",
++                    [&s.manifest[..]],
++                    |r| r.get::<_, i64>(0),
++                )
++                .expect("the manifest's row")
++        };
++        s.looks_do_not_count(count).await;
++    });
++}
++
++#[test]
++fn a_chunks_gate_writes_nothing_postgres() {
++    big(|| async {
++        let Some((dsn, base, name)) = fresh_pg().await else {
++            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
++            return;
++        };
++        let s = Box::pin(scene(&dsn, fresh_base())).await;
++        let said = s.gates().await;
++        let (other, conn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
++            .await
++            .expect("another connection");
++        tokio::spawn(conn);
++        other.batch_execute("BEGIN").await.unwrap();
++        other
++            .execute(
++                "SELECT 1 FROM cirislens.federation_blobs WHERE sha256 = $1 FOR UPDATE",
++                &[&s.manifest.to_vec()],
++            )
++            .await
++            .expect("the manifest's row");
++        s.gates_now(&said).await;
++        other.batch_execute("ROLLBACK").await.unwrap();
++        let count = || async {
++            other
++                .query_one(
++                    "SELECT access_count::int8 FROM cirislens.federation_blobs WHERE sha256 = $1",
++                    &[&s.manifest.to_vec()],
++                )
++                .await
++                .expect("the manifest's row")
++                .get::<_, i64>(0)
++        };
++        s.looks_do_not_count(count).await;
++        drop_pg(&base, &name).await;
++    });
++}
+-- 
+2.43.0
+

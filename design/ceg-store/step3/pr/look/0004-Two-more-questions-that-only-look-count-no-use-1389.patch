@@ -1,0 +1,132 @@
+From 991a596d227bf1a1a8ab15ffc5000cabf9c8203a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 05:10:45 +0000
+Subject: [PATCH 4/4] Two more questions that only look count no use (#1389)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ src/ask/blobs.rs             |  4 ++--
+ src/engine/own_copy_doors.rs |  2 +-
+ tests/chunk_gate_looks.rs    | 26 +++++++++++++++++++++-----
+ 3 files changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/src/ask/blobs.rs b/src/ask/blobs.rs
+index 0c74f562..ca797bd2 100644
+--- a/src/ask/blobs.rs
++++ b/src/ask/blobs.rs
+@@ -733,7 +733,7 @@ where
+     })
+ }
+ 
+-/// Which of `shas` this node holds, in order.
++/// Which of `shas` this node holds, in order. It looks, and counts no use.
+ ///
+ /// # Errors
+ /// [`BlobPlaneError::Store`].
+@@ -743,7 +743,7 @@ where
+ {
+     let mut out = Vec::with_capacity(shas.len());
+     for s in shas {
+-        out.push(dir.has_blob(s).await?);
++        out.push(dir.holds_blob(s).await?);
+     }
+     Ok(out)
+ }
+diff --git a/src/engine/own_copy_doors.rs b/src/engine/own_copy_doors.rs
+index e541d68f..a4c7aead 100644
+--- a/src/engine/own_copy_doors.rs
++++ b/src/engine/own_copy_doors.rs
+@@ -472,7 +472,7 @@ where
+         Some(f) => Some(match (&f.bytes, &f.address) {
+             (Some(_), _) => true,
+             (None, crate::ask::blobs::FileAddress::Digest(sha)) => {
+-                dir.has_blob(sha).await.unwrap_or(false)
++                dir.holds_blob(sha).await.unwrap_or(false)
+             }
+             _ => false,
+         }),
+diff --git a/tests/chunk_gate_looks.rs b/tests/chunk_gate_looks.rs
+index 204103b6..91539cf8 100644
+--- a/tests/chunk_gate_looks.rs
++++ b/tests/chunk_gate_looks.rs
+@@ -19,7 +19,7 @@
+ #![cfg(all(feature = "sqlite", feature = "postgres"))]
+ 
+ use ciris_keyring::MlDsa65SoftwareSigner;
+-use ciris_persist::ask::blobs::PutOutcome;
++use ciris_persist::ask::blobs::{has, PutOutcome};
+ use ciris_persist::ask::chunks::{plan_file, ChunkOutcome, ManifestOutcome};
+ use ciris_persist::ask::produce::{
+     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
+@@ -32,7 +32,7 @@ use ciris_persist::federation::BlobStorage;
+ use ciris_persist::present::k5::copy::{LinkFacts, Want};
+ use ciris_persist::present::k5::planes::LinkShaping;
+ use ciris_persist::signing::LocalSigner;
+-use ciris_persist::Engine;
++use ciris_persist::{Engine, OwnCopyReading};
+ use ed25519_dalek::SigningKey;
+ use sha2::Digest as _;
+ use std::sync::Arc;
+@@ -55,11 +55,11 @@ async fn person(seed: u8, dsn: &str) -> Person {
+     let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+         .await
+         .expect("engine");
++    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+     engine
+-        .set_local_device_keys(Default::default())
++        .set_local_device_keys([iss.clone()].into())
+         .await
+         .expect("the sweep the keys start");
+-    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
+         .await
+         .expect("key");
+@@ -108,6 +108,8 @@ struct Scene {
+     a: Person,
+     b: Person,
+     file: RowId,
++    /// The file that is one blob.
++    one: (RowId, [u8; 32]),
+     sid: String,
+     size: u64,
+     chunk: [u8; 32],
+@@ -242,6 +244,7 @@ async fn scene(dsn: &str, base: u64) -> Scene {
+         a,
+         b,
+         file,
++        one: (id, sha(&one)),
+         sid,
+         size: plan.size,
+         chunk,
+@@ -282,7 +285,7 @@ impl Scene {
+         assert_eq!(&got, said, "the gates say what they said");
+     }
+ 
+-    /// The two listings, and the length of a blob, in the same time.
++    /// The two listings, and three smaller questions, in the same time.
+     async fn listings_now(&self) {
+         let look = async {
+             let e = &self.a.engine;
+@@ -291,6 +294,19 @@ impl Scene {
+             let held = e.file_holdings(&self.file).await.unwrap().expect("a file");
+             assert!(held.whole());
+             assert!(e.blob_len(&self.manifest).await.unwrap().is_some());
++            let of = [self.one.1, self.chunk, [7; 32]];
++            let here = match (e.sqlite_backend(), e.postgres_backend()) {
++                (Some(d), _) => has(d.as_ref(), &of).await,
++                (_, Some(d)) => has(d.as_ref(), &of).await,
++                _ => unreachable!("one of the two"),
++            };
++            assert_eq!(here.unwrap(), [true, true, false]);
++            let stays = OwnCopyReading::Stays {
++                words_here: true,
++                file_bytes_here: Some(true),
++            };
++            let copy = e.own_copy_after_withdrawal(&self.one.0).await;
++            assert_eq!(copy.unwrap(), stays);
+         };
+         tokio::time::timeout(Duration::from_secs(3), look)
+             .await
+-- 
+2.43.0
+
