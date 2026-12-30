@@ -483,6 +483,17 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
         p.given(&held(8), &held(b))
     };
     let new = "Ok(Row { row_id: 1, new: true })";
+    // It had the clock for its place, which was ahead by then.
+    let ahead = |b: i64| {
+        let mut p = rules::Places::default();
+        p.given(&held(7), &held(7));
+        let again = new.replace("true", "false");
+        p.answered(&t(&again), &t(&again));
+        p.now_us = 100;
+        p.given(&t("Ok(None)"), &t("Ok(None)"));
+        p.given(&held(8), &held(b))
+    };
+    assert_eq!([99, 100, 101, 102].map(ahead), [false, false, true, false]);
     assert!(after(new, "Ok(None)", 9));
     assert!(!after(new, "Ok(None)", 10));
     assert!(!after(new, "Ok(Some(7))", 9));
@@ -820,6 +831,36 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
                 .expect("a thread");
         }
     });
+}
+
+/// The floors of the long run stop a run that counted nothing, and one in which a
+/// kind of step did its work too seldom.
+#[test]
+fn a_long_run_that_did_little_is_stopped() {
+    let floors = include_str!("beside/floors.txt");
+    let asked = floors
+        .lines()
+        .filter(|l| !l.starts_with(['#', '0']))
+        .count();
+    assert!(asked > 250, "only {asked} floors");
+    let mut run = Totals {
+        steps: 100_000,
+        ..Totals::default()
+    };
+    assert_eq!(
+        run.too_little(floors).len(),
+        asked + run::ERASING.len(),
+        "each floor asks, and each kind that erases"
+    );
+    // One of three is enough, and less is not.
+    for (did, not, stopped) in [(100, 200, false), (99, 201, true)] {
+        for (what, n) in [("something", did), ("nothing", not)] {
+            run.by_kind
+                .insert(format!("(steps that erase): Lapse removed {what}"), n);
+        }
+        let few = run.too_little(floors);
+        assert_eq!(few.iter().any(|f| f.starts_with("Lapse: only")), stopped);
+    }
 }
 
 /// One world of an agent; [`agents::world`] starts it.

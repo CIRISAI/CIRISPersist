@@ -46,40 +46,58 @@ pub struct Places {
     /// The last step's statement was new on both sides, and nobody has asked for
     /// its place yet.
     new: bool,
+    /// It was taken on both sides, new or not: a statement that is offered again and
+    /// whose row is withdrawn is written and dropped too.
+    taken: bool,
     /// How many statements were written and dropped in one step since then: they
     /// had a place that no read shows.
     dropped: i64,
+    /// The clock at the last of them, µs: the place it had, if the clock was ahead.
+    dropped_at: i64,
+    /// The clock of the last step, µs.
+    pub now_us: i64,
 }
 
 impl Places {
     /// The answers to a step.
     pub fn answered(&mut self, a: &Ans, b: &Ans) {
-        self.new = [a, b]
-            .iter()
-            .all(|x| matches!(x, Ans::Text(s) if s.starts_with("Ok(") && s.contains("new: true")));
+        let both = |has: &str| {
+            let one =
+                |x: &&Ans| matches!(x, Ans::Text(s) if s.starts_with("Ok(") && s.contains(has));
+            [a, b].iter().all(one)
+        };
+        (self.new, self.taken) = (both("new: true"), both("new: "));
     }
 
     /// The answers to `first_held`, asked first about the row of the last step.
     /// Is this the allowed difference? One of:
     /// - A's place is one it had passed, and B's is exactly one past its last;
     /// - both places are new, and B's is higher by no more than the statements
-    ///   that were written and dropped at once since the last place seen.
+    ///   that were written and dropped at once since the last place seen;
+    /// - both are new, and B's is past that of a statement written and dropped at
+    ///   once, by no more than there were of them.
     pub fn given(&mut self, a: &Ans, b: &Ans) -> bool {
         let place = |x: &Ans| match x {
             Ans::Text(s) => s.strip_prefix("Ok(Some(")?.strip_suffix("))")?.parse().ok(),
             _ => None,
         };
         let new = std::mem::take(&mut self.new);
+        let taken = std::mem::take(&mut self.taken);
         let (Some(pa), Some(pb)) = (place(a), place(b)) else {
             // Written just now, and neither side holds it.
             let gone = |x: &Ans| matches!(x, Ans::Text(s) if s == "Ok(None)");
-            self.dropped += i64::from(new && gone(a) && gone(b));
+            if taken && gone(a) && gone(b) {
+                self.dropped += i64::from(new);
+                self.dropped_at = self.now_us;
+            }
             return false;
         };
         let (ta, tb) = self.top.unwrap_or((i64::MIN, i64::MIN));
         if pa != pb && ta == tb {
             let passed = pa <= ta && pb == tb + 1;
-            return passed || (pa > ta && (1..=self.dropped).contains(&(pb - pa)));
+            let past = |place: i64, n: i64| (1..=n).contains(&(pb - place));
+            let clock = past(self.dropped_at, self.dropped.max(1));
+            return passed || (pa > ta && (past(pa, self.dropped) || clock));
         }
         if pa > ta {
             self.dropped = 0;

@@ -323,6 +323,7 @@ impl Stretch {
         stats: &mut Stats,
         kill: bool,
     ) -> Option<(Read, Ans, Ans)> {
+        pair.was_full = true;
         let there = pair.kill_both(|_| ());
         println!("  a start on a full disk: A {}, B {}", there[0], there[1]);
         // What is still owed to a withdrawal is carried out at a start. The new store

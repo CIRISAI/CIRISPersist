@@ -326,7 +326,11 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
                 *door = Door::Put;
             }
         }
-        if let Op::Remove(room, flag) = &step.op {
+        // On a full disk all is given: side A cannot say what there is to erase.
+        let is_full = s
+            .full
+            .is_some_and(|(from, long)| (from..from + long).contains(&n));
+        if let (Op::Remove(room, flag), false) = (&step.op, is_full) {
             // Its window closes in days: the stores say whether it has.
             pair.time_is(step.now_ms);
             let asked = read("report_removed", &[*flag], &[room], &[]);
@@ -345,6 +349,9 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         }
         let (mut idle, mut found) = (false, None);
         for again in [false, true] {
+            if is_full {
+                break;
+            }
             found = ask_ahead(&mut pair, &mut heard, &step, &mut stats);
             idle = heard.passes_over(&step, &mut chance);
             if found.is_some() || !idle {
@@ -429,6 +436,9 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
         }
         let (a, b, differ) = pair.act(&step, &mut stats);
         stats.steps += 1;
+        if pair.ended {
+            return (stats, Ok(None));
+        }
         if tell {
             let (a, b) = Ans::show(&a, &b);
             let of = step.op.file().map(|(row, _)| row.hex());

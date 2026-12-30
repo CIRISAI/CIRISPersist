@@ -146,7 +146,8 @@ impl Totals {
             }
         }
         for (k, n) in &self.by_kind {
-            if k.starts_with("(steps that erase)") || k.starts_with("agent: ") {
+            let of_a_step = k.starts_with("(steps that erase)") || k.starts_with("agent: ");
+            if of_a_step && !k.contains("was idle") {
                 out.insert(format!("came {k}"), *n);
             }
         }

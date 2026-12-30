@@ -192,6 +192,9 @@ pub struct Pair {
     /// One side took a statement while the other's disk was full. That one takes
     /// it later, so its place is another there, for good; nothing else is.
     pub places_apart: bool,
+    /// There was a full disk before. What was read then has another time of its
+    /// last read where that could not be written, and a cache goes by that time.
+    pub was_full: bool,
     /// A kill came at once.
     at_once: bool,
     /// The proofs side B lost at such a kill; nothing was read in full since.
@@ -213,6 +216,7 @@ impl Pair {
             places: Places::default(),
             ended: false,
             places_apart: false,
+            was_full: false,
             at_once: false,
             lost: Vec::new(),
             read_all: false,
@@ -329,13 +333,23 @@ impl Pair {
 
     /// Is this difference [`PROOF_WAITED`]? Only after a kill that came at once,
     /// for one of the readings that rest on such a proof, and only where side A
-    /// has the proof of a statement that side B has not.
+    /// has the proof of a statement that side B has not. After a full disk it is
+    /// the other way round too: side A had no room to write a proof down.
     fn proof_waited(&mut self, name: &str, stats: &mut Stats) -> bool {
         let rests = ["load_row", "person_directory", "room"].contains(&name);
-        if !self.at_once || !rests {
+        if !rests || !(self.at_once || self.was_full) {
             return false;
         }
-        !self.missing(stats).is_empty()
+        let q = super::reads::read("voice_proofs", &[], &[], &[]);
+        let (Ans::Ids(a), Ans::Ids(b)) = self.one(&q, stats) else {
+            return false;
+        };
+        if self.was_full && b.iter().any(|p| !a.contains(p)) {
+            let what = "a proof that A had no room for, the world ends".to_owned();
+            *stats.by_kind.entry(("(full disk)", what)).or_default() += 1;
+            return true;
+        }
+        self.at_once && a.iter().any(|p| !b.contains(p))
     }
 
     /// The statements whose proof side A has and side B has not.
@@ -485,9 +499,15 @@ impl Pair {
         *stats.time.entry("  A, steps").or_default() += ta;
         *stats.time.entry("  B, steps").or_default() += tb;
         self.places.answered(&a, &b);
+        self.places.now_us = s.now_ms * 1_000;
         let differ = compare(None, &a, &b) == Verdict::Differ;
         // A mark answers with the feed, which is in the order of the places.
-        let differ = differ && !(self.places_apart && s.op == Op::Mark);
+        let mut differ = differ && !(self.places_apart && s.op == Op::Mark);
+        if differ && self.was_full && matches!(s.op, Op::Evict(_)) {
+            let what = "a cache made smaller in another order, the world ends".to_owned();
+            *stats.by_kind.entry(("(full disk)", what)).or_default() += 1;
+            (self.ended, differ) = (true, false);
+        }
         (a, b, differ)
     }
 
