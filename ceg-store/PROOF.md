@@ -885,6 +885,14 @@ ended the open each time. Of two errors in one open only the first came in 3,825
 tells of it**, those 3 and the 895 of the single errors: why its index broke. But for 4, one in each start where the index is not believed:
 there only the sync failed with which `not-told` is taken away when all is done, and `found::forget` drops that error on purpose, for a note that stays is told once more, and that is no harm. The next open finds a sound index and makes none.
 
+**The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
+a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
+- Four did not and were mended for it: `an_error_leaves_the_word_of_a_close` had one floor for four kinds of fault (71, 40, 39 and 5 opens, each counted by itself now); `a_lost_end_is_one_whichever_open_tells_of_it` and `a_loss_whose_place_has_moved` did not ask whether a kill
+  fell into the middle (116 and 219 to 242 do); `full_from_each_operation_on` did not ask whether its power cuts took anything (5,766 did).
+- These pass with one kind taken out, for it is not what they ask about: `an_index_that_could_not_be_made_comes_back` fails its write by a fault and not by a full disk; `a_read_that_fails_is_not_taken_for_nothing` uses a kill only to come by a disk; the two tests of the mover that cut
+  compare with a killed one; `it_is_never_said_to_be_done_after_an_error` looks at a cut behind its end, where nothing is left to lose.
+- **Not counted: when a cut falls.** With every cut moved to the end of what was done, and what was not synced still lost, eleven tests pass: that they cut at every place is in how they are written and in no number.
+
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
 A write that finds no room is taken back and refused, and the same open log takes the next one when there is room (`src/log/mod.rs`, "A full disk does not

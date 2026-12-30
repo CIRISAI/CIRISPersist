@@ -150,6 +150,7 @@ fn all(s: &Sim) -> All {
 /// the work; what was refused has left nothing; and at the end everything is as without that, also after a power cut.
 #[test]
 fn full_from_each_operation_on() {
+    let took = std::sync::atomic::AtomicU64::new(0);
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     let states: Vec<All> = (0..STEPS)
@@ -188,9 +189,13 @@ fn full_from_each_operation_on() {
         assert!(s.check().unwrap().found_nothing() && s.index_news().is_empty(), "full from {at} on");
         std::mem::forget(s);
         let record = files.record();
+        let whole = files.disk();
         for variant in 0..3 {
             for index in [true, false] {
                 let mut disk = record.disk(record.len(), variant, &mut seeded(variant + at));
+                if disk != whole {
+                    took.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 if !index {
                     disk.0.remove("index");
                 }
@@ -211,8 +216,8 @@ fn full_from_each_operation_on() {
         let threads: Vec<_> = (0..4).map(|part| scope.spawn(move || of(part))).collect();
         threads.into_iter().map(|t| t.join().unwrap()).sum()
     });
-    println!("{operations} operations, {opened} of them in the open; each behind that twice, {refused} refusals");
-    assert!(refused > 1000, "{refused}");
+    println!("{operations} operations, {opened} of them in the open; each behind that twice, {refused} refusals, {took:?} cuts took something");
+    assert!(refused > 1000 && took.into_inner() > 1000, "{refused}");
 }
 
 /// The index is broken for another reason and cannot be made for want of room. It is said, what does not need it goes on, and as
@@ -930,15 +935,14 @@ fn a_lost_end_is_one_whichever_open_tells_of_it() {
         if killed.disk().0.get("not-told").is_none_or(|b| b.is_empty()) {
             continue;
         }
-        in_the_middle +=
-            u32::from(killed.disk().0.get("index").map(|b| b.len()) != files.disk().0.get("index").map(|b| b.len()));
+        in_the_middle += u32::from(killed.disk() != record.killed(record.len()).disk());
         later += u32::from(killed.disk().0[&last].len() < at_once.damage[0].at as usize);
         let then = open(&killed).unwrap().1;
         assert_eq!((ends(&then), then.cut), (ends(&at_once), at_once.cut), "killed at {at}");
         assert!(then.statements_lost && then.counts.statements >= at_once.counts.statements, "killed at {at}");
     }
-    assert!(later > 5, "{later} opens were killed behind the cut");
-    println!("{later} killed behind the cut, {in_the_middle} before the index was as long as it got");
+    println!("{later} killed behind the cut, {in_the_middle} before the open was through");
+    assert!(later > 5 && in_the_middle > 5, "{later}, {in_the_middle}");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
@@ -1056,19 +1060,21 @@ fn a_loss_whose_place_has_moved(of_facts: bool, keeps_syncs: bool) {
     let lost = right[0].2;
     assert!((if of_facts { lost.facts } else { lost.statements }) > 0, "{right:?}");
     assert_eq!(right.last(), right.get(right.len() - 2), "the last open counts something new");
-    let mut moved = 0;
+    let (mut moved, mut in_the_middle) = (0, 0);
     for at in 0..=record.len() {
         let files = record.killed(at);
         let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
-        moved += u32::from(noted && files.disk().0[&last].len() < length);
+        let behind = noted && files.disk().0[&last].len() < length;
+        moved += u32::from(behind);
+        in_the_middle += u32::from(behind && files.disk() != record.killed(record.len()).disk());
         assert_eq!(all(&files), right, "facts {of_facts}, syncs {keeps_syncs}, killed at {at} of {}", record.len());
     }
     let made_again = made_again.get();
     println!(
-        "facts {of_facts}, syncs {keeps_syncs}: {moved} of {} kills behind the cut; made again {made_again}; {right:?}",
+        "facts {of_facts}, syncs {keeps_syncs}: {moved} of {} kills behind the cut, {in_the_middle} before the open was through; made again {made_again}; {right:?}",
         record.len()
     );
-    assert!(moved > 5 && made_again > record.len(), "{moved}, {made_again}");
+    assert!(in_the_middle > 5 && made_again > record.len(), "{in_the_middle}, {made_again}");
 }
 
 #[test]
