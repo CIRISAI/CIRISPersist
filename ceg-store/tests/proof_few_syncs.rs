@@ -290,3 +290,71 @@ fn look(c: &mut Count, disk: Disk, (one_of, says): (u64, Durability), history: &
         c.first = format!("{place}: wrong {wrong}, less {less}, untold {untold}");
     }
 }
+
+/// Facts that were on the disk long before: the store was made on a sound volume and closed. Then it is on one that does one sync of so many, some facts
+/// are changed, the facts are tidied, and the power goes at every operation of that. What becomes of the facts that nobody touched.
+#[test]
+fn a_tidying_of_facts_where_syncs_are_lost() {
+    let mut counts = BTreeMap::<(u64, &str), (u64, u64, u64, u64, String)>::new();
+    let full = std::env::var("FULL").is_ok();
+    for (says, name) in [(Durability::BestEffort, "says so"), (Durability::Synced, "lies")] {
+        for one_of in [1, 2, 3, 5, 9] {
+            for seed in 0..if full { 8 } else { 2 } {
+                let files = SimFiles::new();
+                let (s, _) = open_few(&files, 1, Durability::Synced).unwrap();
+                let fact = |n: u8, by: u8| vec![n ^ by; 300 + usize::from(n)];
+                for n in 0..40u8 {
+                    s.change(&[Change { space: 1, key: &[n], value: Some(&fact(n, 0)) }]).unwrap();
+                }
+                s.close().unwrap();
+                let files = SimFiles::from_disk(files.disk(), true);
+                let mut rng = seeded(seed * 10 + one_of);
+                let (s, _) = open_few(&files, one_of, says).unwrap();
+                // how many syncs came before is another number each time
+                let first = 1 + rng.below(6) as u8;
+                let changed: Vec<u8> = (0..first).chain((first..40).filter(|_| rng.below(4) == 0)).collect();
+                for n in &changed {
+                    s.change(&[Change { space: 1, key: &[*n], value: Some(&fact(*n, 0x80)) }]).unwrap();
+                }
+                (0..8).for_each(|_| _ = s.tidy_facts(false).unwrap());
+                if seed % 2 == 0 {
+                    s.close().unwrap();
+                } else {
+                    std::mem::forget(s);
+                }
+                let record = files.record();
+                for after in (0..=record.len()).step_by(if full { 1 } else { 3 }) {
+                    for variant in 0..if full { 8 } else { 4 } {
+                        let disk = record.disk(after, variant, &mut rng);
+                        for (index, disk) in [("kept", disk.clone()), ("gone", without_index(disk).disk())] {
+                            let c = counts.entry((one_of, name)).or_default();
+                            c.0 += 1;
+                            let Ok((s, o)) = open_few(&SimFiles::from_disk(disk.clone(), false), 1, says) else {
+                                c.1 += 1;
+                                continue;
+                            };
+                            let gone = (0..40u8).filter(|n| !changed.contains(n));
+                            let gone = gone.filter(|n| matches!(s.fact(1, &[*n]), Ok(None))).count();
+                            if gone > 0 {
+                                c.2 += 1;
+                                if !o.facts_lost {
+                                    c.3 += 1;
+                                    if c.4.is_empty() {
+                                        let own = disk.0.iter().filter(|(n, _)| n.contains("own"));
+                                        let own: Vec<_> = own.map(|(n, b)| format!("{n}:{}", b.len())).collect();
+                                        let told: Vec<_> =
+                                            o.damage.iter().map(|d| format!("{:?} {}", d.kind, d.file)).collect();
+                                        c.4 = format!("seed {seed}, after {after} of {}, disk {variant}, index {index}: {gone} gone; {}; told {told:?}, cut {}, statements_lost {}", record.len(), own.join(" "), o.cut, o.statements_lost);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for ((one_of, name), (disks, refused, gone, silent, first)) in &counts {
+        println!("one sync of {one_of}, the volume {name}: {disks} disks, {refused} do not open, {gone} with an old fact gone, {silent} of them without facts_lost {first}");
+    }
+}
