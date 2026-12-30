@@ -127,6 +127,12 @@ fn hurt(disk: &Disk, rng: &mut SimRng) -> (Disk, String) {
                 disk.0.remove(&name);
                 what += &format!("{name} is gone; ");
             }
+            // the last segment, and the note that it was there: then only the index knows
+            7 if !name.ends_with("-b") && names.iter().filter(|n| n[..4] == name[..4]).count() > 1 => {
+                disk.0.remove(&name);
+                disk.0.remove(if name.starts_with("log") { "newest-log" } else { "newest-own" });
+                what += &format!("{name} is gone, and its note; ");
+            }
             _ => {}
         }
     }
@@ -135,6 +141,7 @@ fn hurt(disk: &Disk, rng: &mut SimRng) -> (Disk, String) {
 
 #[test]
 fn a_kill_in_an_open_takes_no_witness_along() {
+    let (mut met, mut between, mut short) = (BTreeMap::<String, u32>::new(), 0, 0);
     let (mut opens, mut kills, mut better, mut wrong) = (0, 0, 0, BTreeMap::<String, (usize, String)>::new());
     let seeds = std::env::var("KILLS").map_or(5, |n| n.parse().unwrap());
     for seed in 0..seeds {
@@ -163,9 +170,14 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                 files.set_free(free);
                 let Ok(first) = look(&files, &index, durability) else { continue };
                 opens += 1;
+                short += usize::from(free == Some(0) && files.disk().0.get("reserve").is_some_and(|b| b.len() < 65536));
+                *met.entry(with.clone()).or_default() += 1;
+                for d in &first.said {
+                    *met.entry(d.1 .0.clone()).or_default() += 1;
+                }
                 let all: BTreeSet<Item> =
                     first.told.iter().cloned().chain(first.said.iter().map(|s| s.1.clone())).collect();
-                let open = files.record();
+                let (open, mut others) = (files.record(), Others::than(files.disk()));
                 for after in 0..=open.len() {
                     for power in [None, Some(1), Some(2), Some(3)] {
                         let killed = match power {
@@ -178,8 +190,9 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                             // there the power takes whatever it likes
                             continue;
                         }
-                        killed.set_free(free);
                         kills += 1;
+                        others.see(&killed.disk());
+                        killed.set_free(free);
                         let what = format!(
                             "seed {seed}, cut {cut}, {hurt}{with}, after {after} of {}, power {power:?}",
                             open.len()
@@ -237,10 +250,14 @@ fn a_kill_in_an_open_takes_no_witness_along() {
                         }
                     }
                 }
+                between += others.n;
             }
         }
     }
-    println!("{opens} opens, killed at {kills} places; {better} times the index fits again");
+    println!("{opens} opens, killed at {kills} places; {better} times the index fits again; opened how, and told of what before it was mended: {met:?}");
     wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
-    assert!(wrong.is_empty() && opens > 500);
+    assert!(wrong.is_empty() && opens > 500 && kills > 30 * opens && between > kills / 2, "{between} of {kills}");
+    println!("{between} of these disks were not as after the whole open; {short} opens took from the reserve");
+    assert!(short > 2 * seeds as usize, "{short}");
+    assert!(met.len() == 10 && met.values().all(|n| *n >= seeds as u32), "{met:?}");
 }

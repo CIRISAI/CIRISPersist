@@ -626,10 +626,10 @@ Not asked: whether the index was made again, how many files of pieces were taken
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
 
-**OPEN, and red: a kill in an open can cost statements that are whole, and nothing says so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, ignored; the code of 4c3bada88). It takes three things at once: the
+**Repaired: a kill in an open could cost statements that are whole, and nothing said so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`; found on 4c3bada88). It takes three things at once: the
 last confirmed commit is damaged, behind it is the torn end of another one, and the process is killed between two operations of the open that cuts that end off. The end of a commit says that the one before it was confirmed,
-and the first open listens to it. It cuts it off before it has written that down. So the next one takes the damaged commit for a torn one, and cuts it off with the statements in it that are whole. On 67 made disks 24 of 5,349 opens after a kill did that.
-Without the torn end the same damage looks like a torn commit from the start, as long as the log's own word waits for its sync (up to 32 commits): that limit was known. With `vouch_safely` before the cut, in a copy, it was 0 of 5,416.
+and the first open listens to it. It cut it off before it had written that down. So the next one took the damaged commit for a torn one, and cut it off with the statements in it that are whole. On 67 made disks 24 of 5,349 opens after a kill did that.
+Now the word comes first: see "An open destroys no witness before its word is safe". Without the torn end the same damage looks like a torn commit from the start, as long as the log's own word waits for its sync (up to 32 commits): that limit stays.
 
 **Which reads can say "the disk is full"** (4c3bada88). When the index waits for room, every question that needs it does: `statement`, `held`, `feed`, `newest`, `row`, `voices`, `rows_from`, `statements_from`,
 `namers`, `waiting`, `under`, `rows_under`, `room`, `facts`, `fact`, `pieces`, `has_piece`, `read_piece`, `losses`. `Store::read` with a place in hand works, but where that record is damaged (9 of 15); `trouble` always
@@ -780,8 +780,6 @@ On the simulated disk, `store_full`, but for the last line.
 - **If there is no room for that note, also not in what is kept for erasures, the open ends with an error and has mended nothing of it**, so the next one finds it again. So it is with a store
   of which not even the first open was finished: it has no reserve yet, and holds nothing that could be lost.
 - What is not covered:
-  - the bytes cut (257 of those 4,269 opens) and what only the index knew of the log's end, if the open ends inside the log's own part, and damaged records at the end whose only word that they were
-    confirmed was in the torn end that is cut off: part B's, being mended;
   - of more than some 400 damages the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. A killed open can leave the others untold;
   - where `own-first` is lost and the index has to be made: the refused open has given up the old index, which alone could say that no fact was lost with that.
     `facts_lost` is true then, to the careful side (11 of some 49,800 in part E's long run, on ae98382b4).
@@ -856,3 +854,34 @@ headers are not written again.
   and a second place has to say the same number. If more than one place has an old word and no place a new one, the beginning of the new log did not arrive at all, and the old one is read as before it.
 - A text that was erased, before a tidying or after it: it is not shown, whichever of the two files are there. Where syncs are not kept and the old file is back, the first open takes it away.
 - Anything of another store: a number that no sound record of these files proves is not used.
+
+## An open destroys no witness before its word is safe (2026-12-30)
+
+An open mends what it finds, and the next one finds nothing of that. Part E's test found an open that cut off a torn end before it had written down what that end said of the commit before it. So the log's open was read through for
+each place that cuts, overwrites or deletes. They are listed in `src/log/mod.rs`, with what each witnessed and where that is safe by then. **Four of them were faults, all old:**
+
+| What went too early | What it cost if the open was killed there |
+|---|---|
+| the end behind the last whole commit, before `confirmed` had the word | a damaged commit that was confirmed was taken for a torn one by the next open, and was cut off with its whole statements |
+| a damaged record of an erasure, before the erasure was said again | the index was not told that the voices are erased |
+| the same, said again with one commit for each voice, and only some of them were written | as before, for the others |
+| the old file of a tidying whose word is damaged, before that word was said again | an index with the old places was gone on with |
+
+**And nothing is mended before it is told**: `say` of `Log::open_saying` hears of an end or a segment that only the index knew, and of what is cut off (`Harm::Cut`: the file, the place, the bytes), before that is mended or cut. The store writes it into `not-told`.
+Two tellings of a cut are one if the file and the place are the same. If there is no room for the note or for the word, also not in the reserve, the open says `Full` and has cut off nothing.
+
+`tests/log_killed.rs` asks the log: disks of power cuts with a torn end, damage in the last commits, notes, words and last segments lost, and several of these at once. The process is killed after each operation of the open, or the power goes there in three ways;
+with an index and without, where syncs are kept and where not, and on a full disk. The next open has to show the same and to tell all that was not told to `say`.
+- Before: about 1,800 of 53,976 were wrong. Now none of 851,304 (`SHIFT` 0 to 7, `KILLS=10`), and none of 729,525 with full disks and syncs that are not kept (`SHIFT` 0 to 3).
+- 30 to 149 times in a run an index that the first open could not go on with fits the next one, for the place that it covers lay in what was cut off. It is asked that nothing is shown otherwise then.
+- Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
+
+**Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all
+tests at once: every test that counts such cases fails now, at its floor or inside the case; one runs without end (`a_piece_that_was_begun_takes_nothing_from_erasures`, which erases until nothing is left of the reserve). Before, these passed or printed only a number, for they counted how often a loop ran:
+- of cuts and kills: `log_aside::a_cut_at_every_moment`, the four `log_powercut::cuts`, `log_faults::a_power_cut_while_a_refused_change_is_taken_back`, `log_basic::a_disk_the_piece_filled`,
+  `log_lost::one_of_the_two_logs_is_gone`, `a_new_segment_cut_short`, `log_reader::a_reader_at_every_moment`, `log_tidying::an_erasure_cut_short_while_two_files_are_there`, `log_sim::power_cuts_on_the_simulator`;
+- of wrong bits and lost bytes: `log_faults::a_wrong_bit_on_the_disk`, `anything_in_the_files`, `log_holes::a_fact_in_a_hole_can_be_changed`, `log_erased::a_wrong_bit_and_what_is_erased`,
+  `log_confirmed::every_stretch_of_the_last_segment`, `log_tidying::a_wrong_bit_at_every_step`, `log_sim::flipped_bits_on_the_simulator`.
+
+None had tried nothing: each met its cases, by hundreds. They count now how many disks are others than without the cut or the damage (`log_common::Others`). Two were thin: `an_old_erasure_is_not_done_again` and `an_erasure_done_again_spares_what_is_sound` met their case once
+in 88 lengths, and meet it 10 times in 440 now.

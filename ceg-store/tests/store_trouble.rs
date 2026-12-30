@@ -199,8 +199,8 @@ fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
-/// An erasure whose record is damaged, and an index made again. The log tells the index of it all the same, also if it was the last
-/// commit and its end is damaged too. The log has no text for it either way, and that is what counts.
+/// An erasure whose record is damaged, and an index made again. The log tells the index of it all the same, also where it was the
+/// last commit and its end is damaged too: the statement says by its mark that it is erased. And the log has no text for it.
 #[test]
 fn the_log_is_believed_about_an_erasure() {
     for last in [false, true] {
@@ -221,7 +221,7 @@ fn the_log_is_believed_about_an_erasure() {
         drop(s);
         files.delete("index").unwrap();
         let (s, _) = open(&files).unwrap();
-        assert!(s.held(&id(101)).unwrap().unwrap().erased, "{last}");
+        assert!(s.held(&id(101)).unwrap().unwrap().erased, "last: {last}");
         let voice = s.statement(&id(101)).unwrap().unwrap();
         assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
     }

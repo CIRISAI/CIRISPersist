@@ -55,10 +55,11 @@ fn a_fact_in_a_hole_can_be_changed() {
     let one = files.image()["own-00000001"].len();
     drop(log);
     let whole = files.image();
-    let mut tried = 0;
+    let mut others = Others::than(whole.clone());
     for (what, hurt) in hurts("own-00000001", one) {
         let mut image = whole.clone();
         hurt(&mut image);
+        others.see(&image);
         let left = image.get("own-00000001").map(Vec::len);
         let files = Mem::from(image);
         let (mut log, mut m) = open(&files, SETTINGS, m.clone()).unwrap().0;
@@ -75,9 +76,8 @@ fn a_fact_in_a_hole_can_be_changed() {
             assert!(!old, "{what}: an old value is left in {name}");
         }
         assert_facts(&files, (log, m), keys, &what);
-        tried += 1;
     }
-    assert!(tried > 1000);
+    assert!(others.n > 1000, "{}", others.n);
 }
 
 /// A file that is no piece yet goes, though what the log noted of it is in a hole.
