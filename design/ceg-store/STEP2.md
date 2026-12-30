@@ -158,6 +158,22 @@ a signal (`DeletionWaits`), and a line in `News::waiting`. Two places do:
 
 Read in the callers and **not built**: `blob_received_under` and `disclosure_seal_rows_at` before bytes go. A damaged statement leads to the same deletions without any lost fact: `edition2_voices` gives nothing for its row.
 
+**A deletion and a statement that cannot be read.** To a reader a damaged statement counts as missing, and the others are read. For a delete that is the wrong way round. Run,
+before it was mended: a takedown was lifted, the ruling that lifted it was damaged, and `Engine::purge_finalize` deleted the content for good, for no row said otherwise; a
+steward's purge did the same; and a purge became "final" although a row that was to go could not be read and its bytes lay there. SQLite gives an error in each of these cases.
+So a call that deletes notes each damaged statement it met (`unread.rs`), and `src/ask` is not changed:
+
+- **The end of a purge** (`purge_finalize`, `takedown_tombstone`, `takedown_sweep`): what was met while the act was judged holds the first delete back, and what was met while it
+  was carried out keeps it open. The answer is the one for a row that is not presentable yet (`takedown_content_unbound`, `retryable`), with the rows' ids under `damaged`. No record of the
+  asking is written. A damaged ruling on another act holds nothing back, for the index still knows its target. Once a peer has offered the row again, all goes on.
+- **`withdrawal_sweep`** counts each such row under `failed`, and `News::unfinished` names the first.
+- **`delete_traces_for_agent_id_hash`** erases all it can read and then answers with an error (`ERASED_BUT_FOR_DAMAGED`) that says how many rows were damaged and names one. The body of a
+  damaged trace stays until the row is offered again and the host asks once more.
+- The rule keeps readings in memory, also "there is no such row". So where an act is judged for a delete the damaged rows known by then are told to it as changed, and it reads them again.
+
+**What this does not reach:** a damaged statement that the index does not know any more, since it was made again after the damage. It is in no list, so no call meets it; the store says
+`statements_lost`, and which statement it was nobody knows.
+
 **The two keys a device makes for itself: nothing is made in the place of one that is missing until the host decides** (`own_keys.rs`). They are
 the content master, which seals private words and files here, and the pair that others wrap content keys for. The owner's word (2026-12-29):
 "it should be an app decision. Perhaps the key needs to be inserted?"
@@ -591,7 +607,7 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | what | SQLite | here |
 |---|---|---|
 | `blob_first_seen_ms` | the system's clock | the host's clock |
-| a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read (`tests/silence.rs`, `tests/scan_index_review.rs`) |
+| a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read; a call that deletes says so or holds the delete back, as there (`tests/silence.rs`, `tests/scan_index_review.rs`) |
 | a second process on one store | allowed | refused |
 | the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
 | the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |

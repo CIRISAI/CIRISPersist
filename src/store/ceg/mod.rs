@@ -61,6 +61,8 @@ mod threads;
 mod traits;
 #[cfg(feature = "ceg-under-test")]
 pub(crate) mod under_test;
+mod unread;
+pub use unread::ERASED_BUT_FOR_DAMAGED;
 mod upkeep;
 #[cfg(feature = "ceg-under-test")]
 pub mod watched;
@@ -722,6 +724,8 @@ impl CegBackend {
         let open = Arc::clone(&self.open);
         #[cfg(feature = "ceg-under-test")]
         let number = watched::numbered();
+        // asked here, for the work is done on another thread
+        let call = unread::call();
         crate::host::rt::dispatch_blocking(move || {
             #[cfg(feature = "ceg-under-test")]
             let _works = open.store.works(function, number);
@@ -729,7 +733,7 @@ impl CegBackend {
                 store: &open.store,
                 state: &open.held,
             };
-            let done = work(statements);
+            let done = unread::within(call, || work(statements));
             open.index_met();
             done.map_err(|failed| failed.said(function))
         })

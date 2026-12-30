@@ -2443,6 +2443,8 @@ impl Engine {
         if let Ok(_signer) = self.composite_signer("dsar_erasure") {}
         // v63.5.0 — the bodies first: a call cut short after them is made again
         // and finds the tables still to clear.
+        #[cfg(feature = "ceg")]
+        let mut unread: Vec<String> = Vec::new();
         let bodies = match &self.backend {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
@@ -2454,7 +2456,13 @@ impl Engine {
             }
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
-                crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash).await
+                // A trace whose statement is damaged counts as missing, and its body stays. That is said below, when all
+                // others are gone.
+                let drop = crate::ask::blobs::drop_trace_bodies_of(b.as_ref(), agent_id_hash);
+                let (dropped, rows) = Box::pin(b.deleting(drop)).await;
+                let rows = rows.map_err(|e| crate::store::Error::Backend(e.to_string()))?;
+                unread = rows.iter().map(|r| r.hex()).collect();
+                dropped
             }
         }
         .map_err(|e| crate::store::Error::Backend(format!("erasing trace bodies: {e}")))?;
@@ -2465,7 +2473,18 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
+            BackendDispatch::Ceg(b) => {
+                let erased = b.delete_traces_for_agent_id_hash(agent_id_hash).await?;
+                match unread.first() {
+                    None => Ok(erased),
+                    Some(first) => Err(crate::store::Error::Backend(format!(
+                        "{}: {} held rows are damaged and cannot be read, the first is {first}. The bodies of all others are \
+                         erased. Offer the rows again and ask once more",
+                        crate::store::ceg::ERASED_BUT_FOR_DAMAGED,
+                        unread.len()
+                    ))),
+                }
+            }
         }
     }
 
@@ -5379,14 +5398,14 @@ impl Engine {
                 }
                 #[cfg(feature = "ceg")]
                 BackendDispatch::Ceg(b) => {
-                    Box::pin(crate::ask::takedown::execute(
+                    let execute = Box::pin(crate::ask::takedown::execute(
                         b.as_ref(),
                         notice,
                         &node,
                         from,
                         now,
-                    ))
-                    .await
+                    ));
+                    Box::pin(b.deleting(execute)).await.0
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
@@ -5426,7 +5445,8 @@ impl Engine {
                 }
                 #[cfg(feature = "ceg")]
                 BackendDispatch::Ceg(b) => {
-                    let swept = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now)).await;
+                    let sweep = Box::pin(crate::ask::takedown::sweep(b.as_ref(), &node, now));
+                    let swept = Box::pin(b.deleting(sweep)).await.0;
                     // A notice that fails stops no other, and is in `skipped` (v63.9.0). Without the list
                     // of the notices there is no sweep.
                     let mut failed: Vec<String> = match &swept {
@@ -5443,7 +5463,13 @@ impl Engine {
                         Ok(open) => {
                             for notice in open {
                                 let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
-                                match Box::pin(done).await {
+                                match Box::pin(b.deleting(Box::pin(done))).await.0 {
+                                    // It rests on a row that is damaged: a peer or the host has to help.
+                                    Err(crate::federation::Error::PurgeRefused {
+                                        body, ..
+                                    }) if body.get("damaged").is_some() => {
+                                        failed.push(format!("the notice {}: {body}", notice.hex()));
+                                    }
                                     // not settled, or it waits: the next sweep asks again
                                     Ok(_) | Err(crate::federation::Error::PurgeRefused { .. }) => {}
                                     Err(e) => {
@@ -5512,7 +5538,8 @@ impl Engine {
                     // Once it is judged and before anything is deleted the store writes down that the host asked:
                     // a sweep ends only such a purge again.
                     let end = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
-                    Box::pin(b.asked_to_end(&notice, end)).await
+                    let end = Box::pin(b.asked_to_end(&notice, end));
+                    Box::pin(b.deleting(end)).await.0
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
@@ -8764,6 +8791,30 @@ impl Engine {
     /// Directory errors listing the rows.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn withdrawal_sweep(&self) -> Result<WithdrawalSweep, crate::federation::Error> {
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            let sweep = Box::pin(self.withdrawals_carried_out());
+            let (swept, damaged) = Box::pin(b.deleting(sweep)).await;
+            let (mut out, mut first) = swept?;
+            // A held row that is damaged counts as missing: a withdrawal, or the row that one withdraws. SQLite gives an
+            // error for each, which is counted. So is it here, and by the row's id.
+            for row in damaged? {
+                let why = format!("the held row {} is damaged and cannot be read", row.hex());
+                tracing::warn!(why, "withdrawal sweep: a row was passed over");
+                first.get_or_insert(why);
+                out.failed += 1;
+            }
+            b.unfinished("withdrawal_sweep", out.failed, first);
+            return Ok(out);
+        }
+        Ok(Box::pin(self.withdrawals_carried_out()).await?.0)
+    }
+
+    /// [`Self::withdrawal_sweep`], with the first failure in words.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn withdrawals_carried_out(
+        &self,
+    ) -> Result<(WithdrawalSweep, Option<String>), crate::federation::Error> {
         use crate::federation::edition2::index_reads::RowSelector;
         let directory = self.federation_directory();
         let ids = crate::ask::rows::select(directory.as_ref(), &RowSelector::Targeting)
@@ -8923,9 +8974,8 @@ impl Engine {
                     tracing::warn!(error = %e, "withdrawal sweep: what was carried out could not be noted");
                 }
             }
-            b.unfinished("withdrawal_sweep", out.failed, first);
         }
-        Ok(out)
+        Ok((out, first))
     }
 
     /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node
