@@ -953,3 +953,4 @@ The store adds one for the note `not-told` where something is cut off (read, not
 **So a phone that erases a tenth of a store at once, and then has to make its index again, needs some 10 MB more than its cache and what it needed before**: with the cache of 8 MB more than the 16 MB of the box, which is measured on an ordinary open.
 The table doubles at 114,688 erased statements that wait: with 125,000 it was 25.5 MB. `log_memory` holds it under 120 bytes for each, and at next to nothing once the records came. The walk itself is as fast as before where nothing is erased (three runs in turn: 218 to 227 ms before,
 208 to 228 after), and some 10% slower with a tenth erased (235 to 258, and 254 to 277).
+The smaller entry costs no time: four runs in turn of the commit before it (04930e4d8) and with it (0fd452e04), on the simulated disk: none erased 204 to 214 ms and 204 to 215, a tenth erased soon after 249 to 272 and 228 to 272, at the end 272 to 315 and 277 to 314.
