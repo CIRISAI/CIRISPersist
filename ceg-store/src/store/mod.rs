@@ -975,15 +975,15 @@ fn distrust<F: Files>(
     // the system's files know what a sync promises only once a file that is there was opened
     let is_there = files.open(INDEX, false)?.is_some();
     let trusted = files.durability() == Durability::Synced || !is_there;
-    let before = evidence.losses().count();
     // the log may have gone on after that close, or have lost its end
     let same = match closed {
         Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,
         None => trusted,
     };
     // after damage it is not sure either that the index has the places of the files that were kept
+    // what an open before this one wrote down counts too: the word is still there, so none has got through since
     // (that a log was begun anew is told at every open, and it is no news; but once only, where it may have been a first open that was cut)
-    if !same || evidence.losses().skip(before).any(|d| d.kind != log::Harm::BegunAnew) {
+    if !same || closed.is_some() && evidence.losses().any(|d| d.kind != log::Harm::BegunAnew) {
         files.delete(INDEX)?;
     }
     // The word counts once. It goes when what it alone could say is written down, and before anybody touches the index
