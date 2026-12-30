@@ -43,6 +43,24 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
     })
 }
 
+/// SQLite's upkeep takes "now" from the system's clock, the new store's from the
+/// host's, which the test sets. So SQLite's own statement for the keys that ended
+/// (`archive_expired`) runs once more, at the world's time.
+fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) {
+    use ciris_persist::engine::BackendDispatch;
+    if let BackendDispatch::Sqlite(b) = e.backend() {
+        let now = ciris_persist::host::clock::now().to_rfc3339();
+        let handle = b.conn_handle();
+        let gone = handle.lock().execute(
+            "DELETE FROM federation_keys \
+             WHERE valid_until IS NOT NULL \
+               AND julianday(valid_until) < julianday(?1, '-15552000 seconds')",
+            [now],
+        );
+        gone.expect("the keys that ended go");
+    }
+}
+
 /// The other small records: a peer that announces itself, a route, a node that is
 /// shut out or let in, and the look for contradictions, which notes what it finds.
 async fn own(side: &Side, o: &Json) -> Ans {
@@ -99,7 +117,11 @@ async fn own(side: &Side, o: &Json) -> Ans {
         // is what is compared.
         use ciris_persist::maintenance::MaintenanceService as _;
         let done = match e.maintenance() {
-            EngineMaintenance::Sqlite(m) => m.maintain().await.map(|_| ()),
+            EngineMaintenance::Sqlite(m) => {
+                let done = m.maintain().await.map(|_| ());
+                keys_end_by_the_worlds_clock(e);
+                done
+            }
             #[cfg(feature = "ceg")]
             EngineMaintenance::Ceg(m) => m.maintain().await.map(|_| ()),
         };

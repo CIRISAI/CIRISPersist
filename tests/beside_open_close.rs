@@ -5,9 +5,9 @@
 //!
 //! Run it twice: with `--features sqlite` it is SQLite, with
 //! `--features sqlite,ceg-under-test` the same addresses open the new store.
-//! There the disk can be told to refuse a delete; SQLite cannot be, so where a
-//! scene has a refusal it is on the new store alone, and the test says what
-//! that changes.
+//! On both the disk is made to refuse: the delete of the file's bytes alone, or
+//! every write. On SQLite a trigger and `query_only` do that, on the new store
+//! the switches it has for tests.
 #![cfg(feature = "sqlite")]
 
 #[cfg(feature = "ceg-under-test")]
@@ -19,13 +19,17 @@ mod world;
 
 use ciris_persist::ask::blobs::{may_serve, MayServe};
 use ciris_persist::ask::disclosures::Fetched;
+use ciris_persist::ask::moderation::{
+    content_class_flag, members_action_tombstone, moderation_ballot, Flag, RoomAct,
+};
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, reconsideration, takedown_notice,
     ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, Reconsideration, Retraction,
     RoomVoice, TakedownNotice,
 };
+use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::federation::erasable;
+use ciris_persist::federation::erasable::{self, DisclosureSet};
 use sha2::Digest as _;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -59,7 +63,7 @@ fn id(st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
 }
 
-/// How the delete is refused, on the new store.
+/// How the delete is refused.
 #[derive(Clone, Copy, Debug)]
 enum Refused {
     /// The disk takes writes and no removal of bytes.
@@ -78,12 +82,14 @@ struct Scene {
     head: [u8; 32],
     file: Vec<u8>,
     digest: [u8; 32],
+    /// The name's words, as they came with the row.
+    name: DisclosureSet,
     notice: RowId,
     home: tempfile::TempDir,
 }
 
 impl Scene {
-    /// Its file is taken down, and the window of the notice has passed.
+    /// The file is there.
     async fn new() -> Scene {
         day(0);
         let home = tempfile::tempdir().expect("a folder");
@@ -135,13 +141,71 @@ impl Scene {
             head: id(&st).0,
             file: Vec::new(),
             digest: [0; 32],
+            name: DisclosureSet::default(),
             notice: id(&st),
             home,
         };
         s.posts().await;
+        s
+    }
+
+    /// Its file is taken down, and the window of the notice has passed.
+    async fn taken_down() -> Scene {
+        let mut s = Scene::new().await;
         s.takes_down().await;
         day(31);
         s
+    }
+
+    /// A member has reported the file and nobody defends it: the members' word
+    /// removes it, and the window of that has passed.
+    async fn removed() -> Scene {
+        let mut s = Scene::new().await;
+        let flag = Flag {
+            after: &[],
+            item: &id(&s.file).0,
+            author: &s.c.pen.iss,
+            class: "reported",
+        };
+        let d = content_class_flag(&s.b.pen, &s.act(2_100), &flag);
+        let st = sign(&s.b, &d.expect("a flag")).await;
+        s.notice = put(&s.b.engine, &st, "a report").await;
+        day(3);
+        let (dir, now) = (
+            s.b.engine.federation_directory(),
+            ciris_persist::host::clock::now(),
+        );
+        let room = group_id32(&s.group).expect("a room");
+        let me = &s.b.pen.iss;
+        let done = members_action_tombstone(dir.as_ref(), &room, &s.notice, me, now).await;
+        assert!(done.expect("undefended").tombstoned);
+        day(34);
+        s
+    }
+
+    fn act(&self, at: u64) -> RoomAct<'_> {
+        RoomAct {
+            kind: GroupKind::Community,
+            group: &self.group,
+            head: &self.head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        }
+    }
+
+    /// The moderator says of the report whether the file is removed.
+    async fn moderates(&self, keep: bool, at: u64) {
+        let choice = if keep { "for" } else { "against" };
+        let d = moderation_ballot(&self.a.pen, &self.act(at), &self.notice.0, choice);
+        let st = sign(&self.a, &d.expect("a ballot")).await;
+        put(&self.b.engine, &st, "a moderator's vote").await;
+    }
+
+    /// The author names the file again.
+    async fn names_it_again(&self) {
+        let (by, row) = (&self.c.pen.iss, id(&self.file));
+        let put = self.b.engine.put_disclosures(by, &row, &self.name).await;
+        put.expect("the door of the words");
     }
 
     async fn posts(&mut self) {
@@ -176,6 +240,7 @@ impl Scene {
         let kept = self.b.engine.put_file_bytes(&id(&bare), &bytes).await;
         kept.expect("the bytes are kept");
         self.file = bare;
+        self.name = d.disclosures.clone();
     }
 
     async fn takes_down(&mut self) {
@@ -243,19 +308,31 @@ impl Scene {
         if swept.is_ok() { "swept" } else { "refused" }.to_owned()
     }
 
-    /// Refuse deletes from now on, or no more. Whether this store can.
-    #[allow(clippy::unused_self)]
-    fn refuses(&self, how: Refused, on: bool) -> bool {
-        #[cfg(feature = "ceg-under-test")]
-        if let ciris_persist::BackendDispatch::Ceg(b) = self.b.engine.backend() {
-            match how {
+    /// Refuse deletes from now on, or no more.
+    fn refuses(&self, how: Refused, on: bool) {
+        match self.b.engine.backend() {
+            ciris_persist::BackendDispatch::Sqlite(b) => {
+                let (at, handle) = (hex::encode(self.digest), b.conn_handle());
+                let sql = match (how, on) {
+                    (Refused::BytesStay, true) => format!(
+                        "CREATE TRIGGER stay BEFORE DELETE ON federation_blobs \
+                         WHEN lower(hex(OLD.sha256)) = '{at}' OR OLD.sha256 = '{at}' \
+                         BEGIN SELECT RAISE(ABORT, 'the bytes stay'); END"
+                    ),
+                    (Refused::BytesStay, false) => "DROP TRIGGER stay".into(),
+                    (Refused::Full, true) => "PRAGMA query_only = 1".into(),
+                    (Refused::Full, false) => "PRAGMA query_only = 0".into(),
+                };
+                handle.lock().execute_batch(&sql).expect("a switch");
+            }
+            #[cfg(feature = "ceg-under-test")]
+            ciris_persist::BackendDispatch::Ceg(b) => match how {
                 Refused::BytesStay => b.for_tests().bytes_stay(on),
                 Refused::Full => b.for_tests().disk_is_full(on),
-            }
-            return true;
+            },
+            #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+            ciris_persist::BackendDispatch::Ceg(_) => panic!("build with `ceg-under-test`"),
         }
-        let _ = (how, on);
-        false
     }
 
     /// The host asks for the end of the takedown.
@@ -361,16 +438,34 @@ fn big<F: std::future::Future<Output = ()>>(f: impl FnOnce() -> F + Send + 'stat
 }
 
 const NEW: bool = cfg!(feature = "ceg-under-test");
-const GONE: &str = "bytes gone and not served, name not given";
-const ALL_HERE: &str = "bytes here and served, name given";
 
-/// A takedown is lifted while its close was asked for and is still open, and
-/// once more before anybody asked. One sweep follows, then the host asks again.
+/// What was said, line by line. `(old, new)`: SQLite says the first, the new store
+/// the second, by a decision on record.
+fn is(at: &str, said: &[String], expected: &[(&str, &str)]) {
+    assert_eq!(said.len(), expected.len(), "{at}: {said:#?}");
+    for (said, (old, new)) in said.iter().zip(expected) {
+        assert_eq!(said, if NEW { new } else { old }, "{at}");
+    }
+}
+
+const fn both(line: &str) -> (&str, &str) {
+    (line, line)
+}
+
+const HERE: &str = "bytes here and served, name given";
+const AWAY: &str = "bytes here and not served, name not given";
+const GONE: &str = "bytes gone and not served, name not given";
+/// The delete of the name was done when that of the bytes was refused.
+const NAMELESS: &str = "bytes here and served, name not given";
+
+/// A takedown is lifted after its close was asked for and refused by the disk, and
+/// once more before anybody asked. One sweep follows, then the host asks again, and
+/// the author names the file again.
 ///
-/// Nothing is deleted after the lift, on neither store, and both end it. Where the
-/// new store's disk refused, SQLite had deleted: there the bytes are gone for good,
-/// and here what the disk did not take is served again. Where the disk took no write
-/// at all, the store could not note that its end was asked for: the host asks again.
+/// The same on both: after the lift nothing more is deleted. A file whose bytes
+/// alone were refused has lost its name, for that goes first; the author can give
+/// it again. On purpose apart: the new store remembers that the end was asked for,
+/// and its sweep ends the purge; on SQLite the host asks again.
 #[test]
 fn a_takedown_is_lifted_while_its_close_is_open() {
     big(|| async {
@@ -378,58 +473,66 @@ fn a_takedown_is_lifted_while_its_close_is_open() {
         for how in [Refused::BytesStay, Refused::Full] {
             for before in [false, true] {
                 let at = format!("{how:?}, lifted before the asking: {before}");
-                let s = Scene::new().await;
+                let s = Scene::taken_down().await;
                 if before {
                     s.lifts().await;
                 }
-                let refuses = s.refuses(how, true);
-                assert_eq!(refuses, NEW, "the new store alone can refuse");
-                let asked = s.asks_for_the_end().await;
-                // A lifted notice deletes nothing, so only a disk that takes no
-                // write at all stops its close.
-                let open = refuses && (!before || matches!(how, Refused::Full));
-                assert_eq!(!s.is_final().await, open, "{at}: {asked}");
-                left_open += u32::from(open);
-                let expected = match (before, open) {
-                    (_, true) => "refused",
-                    (true, false) => "void, deleted nothing",
-                    (false, false) => "not void, deleted",
-                };
-                assert_eq!(asked, expected, "{at}");
-                if !before {
-                    let is = s.stands().await;
-                    let bytes = if refuses { "here" } else { "gone" };
-                    let expected = format!("bytes {bytes} and not served, name not given");
-                    assert!(is.ends_with(&expected), "{at}: {is}");
-                }
-                if refuses {
-                    assert_eq!(s.on_disk(), Some(true), "{at}");
-                }
-
+                s.refuses(how, true);
+                let mut said = vec![s.asks_for_the_end().await];
                 s.refuses(how, false);
+                left_open += u32::from(!s.is_final().await);
                 if !before {
+                    said.push(s.stands().await);
                     s.lifts().await;
                 }
-                // What was left of it, and is left from here on.
-                let left = match (before, refuses, how) {
-                    (true, ..) | (_, true, Refused::Full) => ALL_HERE,
-                    // The name went with the first delete that the store wrote down.
-                    (_, true, Refused::BytesStay) => "bytes here and served, name not given",
-                    (_, false, _) => "bytes gone and served, name not given",
-                };
-                let now = |is: &str| is.split_once(", ").expect("two parts").1.to_owned();
-                assert_eq!(now(&s.stands().await), left, "{at}: lifted");
+                said.push(s.stands().await);
                 s.sweeps().await;
-                let noted = !(open && before);
-                assert_eq!(s.is_final().await, noted, "{at}: after one sweep");
-                assert_eq!(now(&s.stands().await), left, "{at}: after one sweep");
-                let again = s.asks_for_the_end().await;
-                assert!(again.contains("deleted nothing"), "{at}: {again}");
-                assert!(s.is_final().await, "{at}");
-                assert_eq!(now(&s.stands().await), left, "{at}: at the end");
+                said.push(s.stands().await);
+                said.push(s.asks_for_the_end().await);
+                s.names_it_again().await;
+                said.push(s.stands().await);
+
+                let (open, end) = (|x| format!("open, {x}"), |x| format!("final, {x}"));
+                let left = match (how, before) {
+                    (Refused::BytesStay, false) => NAMELESS,
+                    _ => HERE,
+                };
+                let (o_away, o_left) = (open(AWAY), open(left));
+                let (f_left, f_here) = (end(left), end(HERE));
+                let (void, again) = (
+                    "void, deleted nothing",
+                    "not void, deleted nothing, final before",
+                );
+                let expected = match (how, before) {
+                    // A lifted notice deletes nothing, so no delete is refused.
+                    (Refused::BytesStay, true) => vec![
+                        both(void),
+                        both(&f_left),
+                        both(&f_left),
+                        both(again),
+                        both(&f_here),
+                    ],
+                    // Not even the asking could be noted.
+                    (Refused::Full, true) => vec![
+                        both("refused"),
+                        both(&o_left),
+                        both(&o_left),
+                        both(void),
+                        both(&f_here),
+                    ],
+                    _ => vec![
+                        both("refused"),
+                        both(&o_away),
+                        both(&o_left),
+                        (&o_left, &f_left),
+                        (void, again),
+                        both(&f_here),
+                    ],
+                };
+                is(&at, &said, &expected);
             }
         }
-        assert_eq!(left_open, if NEW { 3 } else { 0 }, "closes left open");
+        assert_eq!(left_open, 3, "closes left open");
     });
 }
 
@@ -440,21 +543,94 @@ fn a_takedown_is_lifted_while_its_close_is_open() {
 #[test]
 fn a_purge_whose_end_nobody_asked_for_stays_open() {
     big(|| async {
-        let s = Scene::new().await;
-        let refuses = s.refuses(Refused::BytesStay, true);
+        let s = Scene::taken_down().await;
+        s.refuses(Refused::BytesStay, true);
         s.withdraws().await;
-        assert_eq!(s.stands().await, format!("open, {GONE}"));
-        let refused = refuses && s.on_disk() == Some(true);
-        assert_eq!(refused, NEW, "the delete was refused on the new store");
+        let mut said = vec![s.stands().await];
+        // SQLite says that it has them still; the new store says no, and they lie
+        // in its file.
+        let refused = if NEW {
+            s.on_disk() == Some(true)
+        } else {
+            said[0].contains("here")
+        };
+        assert!(refused, "the delete was refused");
         s.refuses(Refused::BytesStay, false);
         for _ in 0..2 {
             s.sweeps().await;
             let swept = s.b.engine.withdrawal_sweep().await;
             swept.expect("a sweep of withdrawals");
-            assert_eq!(s.stands().await, format!("open, {GONE}"));
+            said.push(s.stands().await);
             assert_ne!(s.on_disk(), Some(true), "the bytes are deleted by now");
         }
-        assert_eq!(s.asks_for_the_end().await, "not void, deleted nothing");
-        assert_eq!(s.stands().await, format!("final, {GONE}"));
+        said.push(s.asks_for_the_end().await);
+        said.push(s.stands().await);
+        let (away, gone) = (format!("open, {AWAY}"), format!("open, {GONE}"));
+        let end = format!("final, {GONE}");
+        let expected = [
+            (&away[..], &gone[..]),
+            both(&gone),
+            both(&gone),
+            both("not void, deleted nothing"),
+            both(&end),
+        ];
+        is("nobody asked", &said, &expected);
+    });
+}
+
+/// The members removed a file, the moderator keeps it, and then removes it again.
+/// Before that the host may have asked for the end and been let, with the delete
+/// refused by the disk; and it may ask while the file is kept, and is refused.
+///
+/// SQLite keeps no word of an asking: no sweep ends the purge there, whatever was
+/// asked. The new store ends it by a sweep where the host was let and did not ask
+/// again; its newest question counts.
+#[test]
+fn the_newest_question_for_an_end_counts() {
+    big(|| async {
+        for (let_before, asks_again) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let s = Scene::removed().await;
+            let mut said = vec![s.stands().await];
+            if let_before {
+                s.refuses(Refused::BytesStay, true);
+                assert_eq!(s.asks_for_the_end().await, "refused");
+                s.refuses(Refused::BytesStay, false);
+            }
+            s.moderates(true, 2_200).await;
+            s.sweeps().await;
+            said.push(s.stands().await);
+            if asks_again {
+                assert_eq!(s.asks_for_the_end().await, "void, deleted nothing");
+            }
+            s.moderates(false, 2_203).await;
+            said.push(s.stands().await);
+            s.sweeps().await;
+            s.sweeps().await;
+            said.push(s.stands().await);
+            said.push(s.asks_for_the_end().await);
+            said.push(s.stands().await);
+
+            let away = format!("open, {AWAY}");
+            let kept = format!("open, {}", if let_before { NAMELESS } else { HERE });
+            let end = format!("final, {GONE}");
+            let by_a_sweep = let_before && !asks_again;
+            let after = if by_a_sweep { &end } else { &away };
+            let asked = if by_a_sweep {
+                "not void, deleted nothing, final before"
+            } else {
+                "not void, deleted"
+            };
+            let expected = [
+                both(&away),
+                both(&kept),
+                both(&away),
+                (&away[..], &after[..]),
+                ("not void, deleted", asked),
+                both(&end),
+            ];
+            let at = format!("let before: {let_before}, asks again: {asks_again}");
+            is(&at, &said, &expected);
+        }
     });
 }

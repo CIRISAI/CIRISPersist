@@ -136,6 +136,10 @@ it, so **the world ends there**, and the long run makes other worlds until its s
 Always a failure, also when both sides say it: a function that answers `ceg: not yet: <name>` (the name is
 printed), a token that came twice, a side whose process ended.
 
+**The clock of the upkeep.** SQLite's upkeep deletes the lines of keys that ended 180 days ago by the system's clock, the new store's by
+the host's. On a node they are one clock. Here SQLite's own statement runs once more at the world's time (`small.rs`), so the rule is
+compared and the clock is not.
+
 ## What a store cannot do yet
 
 `BESIDE_LEAVE_OUT` takes names with commas between them. Both sides get the same steps and reads, a name that
