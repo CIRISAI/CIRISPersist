@@ -6,6 +6,45 @@ new store. It covers `src/store/ceg/blobs.rs` and `src/store/ceg/sealed.rs` (ste
 **How to read a claim.** "Read" means read in the code and not run. "Ran" means that a program or a test showed it. A
 claim without a mark is read. Line numbers are of commit 13ada93c. `sqlite.rs` is `src/store/sqlite.rs`.
 
+## Where this stands (30 December 2026)
+
+The head of this part's branch, `ceg-store/s2-blobs`, before this page was aa78e28f9, on `v63.9.0`.
+
+**In `ceg-store/s2-shell`** (looked at bdf180276): all code and all tests of this part. By commit there: the mends for damaged heads, places and
+lost records of bytes (3b1a92360), the name of a stream from any fact (fe40465b7), an open on a full disk (033f9152a), the floors of the tests
+that count (115ced13f), and the tests that fail without their damage (6bb141950). `s2-shell` goes on from there in
+the same files: what a refused delete notes for the purge, and the shifted seeds of the random tests, are other parts' work and are not, or not in
+their last form, in this part's branch.
+**Not in `s2-shell`:** this section.
+
+**The planted mistakes** (`plants_blobs.py`), each run on the sound code first:
+
+| commit | planted | found |
+|---|---|---|
+| 35674644d, the candidate for the first commit on the tag | 43 | 43 |
+| 77fbeceb1 | 50 | 50 |
+| aa78e28f9, the two new ones alone | 2 | 2 |
+| the second commit on the tag, not named yet | 52 | **not run** |
+
+**Run:** the whole suite last at 2b0476070: 2,908 of 2,932 tests pass, and the 24 others are the known ones that ask for SQLite itself. At aa78e28f9 the
+77 tests of blobs, `footprint`, `ceg_bytes_left` and `same_file_two_rooms`, and clippy in the two feature sets with `ceg`. **Not run at aa78e28f9:** the whole
+suite, clippy without `ceg`. Section 11 says what was run before, on v63.8.0 and older.
+
+**Only read, no test:**
+
+- After a full disk **and** a loss of facts before the next open, the open keeps bytes without a row. `has_blob` says "yes" for them while a takedown
+  names them, and they are in `bytes_left()`. Each step has a test, the chain has none.
+- The look of `discard_trace_blob` beside a put, and what the host's doors say of a damaged piece.
+
+**Left:**
+
+- The 52 plants on the second commit on the tag.
+- CIRISPersist#1407 takes `blob_associations` and `dag_chunks_of_manifest` out of the traits. Tests here call them: `all`, the table of reads that find none,
+  `a_long_manifest` and `one_manifest_of_two_streams` in `blobs/tests.rs`, and the reads in `cuts/sequences.rs`. When it is merged each is named: it gets
+  another way, or it goes.
+- Step 3's note of changed facts (`ROOMS.md` 4.4 on `ceg-store/s3-kernel`): its form is agreed, nothing is built.
+- The list in section 9.
+
 ## In short
 
 - **There are no counters of blob reads.** Nobody reads them, Edge neither (section 2).
@@ -677,5 +716,5 @@ a stream key and for an epoch that must be the present one.
   a file in plain. 13 breaks more, each caught.
 - Clippy with warnings as errors, tests included.
 
-**Not run:** the whole suite. **Only read:** the look of `discard_trace_blob` beside a put, and what the host's doors say of a damaged
+**Not run then:** the whole suite. **Only read:** the look of `discard_trace_blob` beside a put, and what the host's doors say of a damaged
 piece.
