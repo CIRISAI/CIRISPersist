@@ -1038,7 +1038,8 @@ fn was_asked(store: &CegStore, id: &Id) -> Answer<bool> {
 /// **Call it with the backend's lock held.**
 fn note_refused(store: &CegStore, id: &Id) -> Answer<()> {
     let header = header_of(store, &hex::encode(id))?;
-    let is_open = header.is_some_and(|h| h.finalized_at.is_none());
+    // one that cannot be read, and that a full disk kept from being made again, is not known to be final
+    let is_open = header.is_none_or(|h| h.finalized_at.is_none());
     if !is_open || !was_asked(store, id)? {
         return Ok(());
     }

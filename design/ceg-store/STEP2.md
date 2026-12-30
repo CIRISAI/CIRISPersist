@@ -1033,7 +1033,7 @@ the upkeep or the next open takes the bytes.
 **A purge is final when its bytes are gone, and a sweep ends only a purge whose end the host asked for and was let.** `Engine::purge_finalize` is the asking. `src/ask`
 judges it, and before anything is deleted the store writes a record beside the header (`asked` and the notice's id): the first read of the tombstones of that notice in that call
 is the word that it was let. A refusal writes none. If the disk does not take the record, the call is an error and nothing is deleted. The record stays as long as the
-header, or until the host asks again and is refused: **its newest question counts**, so after a refusal no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
+header, or until the host asks again and hears `voided` ("not settled" and "waiting" change nothing): **its newest question counts**, so after that no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
 (`the_hosts_newest_question_for_an_end_counts`). `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
 anew: a notice that was lifted in between is void. The store writes "final" for none by itself. SQLite's sweep ends no purge either whose end nobody asked for, but for a
 takedown that destroys on receipt, which each sweep carries out until it is final, on both.
