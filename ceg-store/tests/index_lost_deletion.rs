@@ -98,7 +98,11 @@ fn a_lost_deletion_does_not_bring_the_old_value_back() {
 fn nor_after_a_power_cut_and_an_open() {
     let (before, from) = with_the_old_value();
     let files = SimFiles::from_disk(before, true);
-    change(&files, KEY, None);
+    let confirmed = {
+        let (store, _) = open(&files).unwrap();
+        store.change(&[Change { space: 1, key: KEY, value: None }]).unwrap();
+        files.operations() as usize
+    };
     let record = files.record();
     let (mut finished, mut asks, mut lost) = (0, 0, 0);
     for after in 0..=record.len() {
@@ -108,6 +112,7 @@ fn nor_after_a_power_cut_and_an_open() {
             let was_there = files.disk().0[LOG].windows(OLD.len()).any(|w| w == OLD);
             if open(&files).unwrap().0.fact(1, KEY).unwrap().is_some() {
                 // the deletion was never confirmed, and is not there
+                assert!(after < confirmed, "cut after {after} operations, variant {variant}: it was confirmed");
                 continue;
             }
             finished += u32::from(was_there);
@@ -181,6 +186,7 @@ fn moved_then_deleted(removed: bool) {
     assert_eq!(files.disk().0.contains_key(LOG), !removed);
     assert_eq!(s.fact(1, KEY).unwrap().as_deref(), Some(OLD));
     s.change(&[Change { space: 1, key: KEY, value: None }]).unwrap();
+    let confirmed = files.operations() as usize;
     s.change(&[Change { space: 1, key: b"another", value: Some(b"behind it") }]).unwrap();
     drop(s);
 
@@ -193,6 +199,7 @@ fn moved_then_deleted(removed: bool) {
             cuts += u32::from(files.disk().0 != record.disk(after, 1, &mut seeded(1)).0);
             let is_deleted = open(&files).unwrap().0.fact(1, KEY).unwrap().is_none();
             if !is_deleted {
+                assert!(after < confirmed, "cut after {after}, variant {variant}: it was confirmed");
                 continue;
             }
             for back in [false, true] {

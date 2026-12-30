@@ -182,8 +182,10 @@ fn cuts(seed: u64, part: usize, each: u64) -> (u64, bool, u64, u64) {
             cost += u64::from(lost);
             let at = look(disk, &told, &what);
             let next = told.safe.iter().find(|s| s.0 > cut).map_or(u64::MAX, |s| s.1);
-            assert!(resetting || at >= safe, "{what}: at commit {at}, and {safe} was safe (rule {version})");
-            assert!(at <= next || resetting, "{what}: at commit {at}, later than {next}");
+            // a reset that was cut leaves nothing, which is commit 1, or what any other cut leaves
+            let none = resetting && at == 1;
+            assert!(none || at >= safe, "{what}: at commit {at}, and {safe} was safe (rule {version})");
+            assert!(at <= next, "{what}: at commit {at}, later than {next}");
             later += u64::from(at > safe);
             total += 1;
         }
@@ -274,7 +276,7 @@ fn faults(fault: Fault, cache: usize, each: u64) {
     let clean = MemFiles::default();
     assert!(faulty(&clean, seed, steps, cache).is_ok());
     let all = clean.disk().count[fault.kind()];
-    let (mut hit, mut anew, mut full_reads, mut rng) = (0, 0, 0, Rng(shifted(cache as u64 + 1)));
+    let (mut hit, mut unseen, mut anew, mut full_reads, mut rng) = (0, 0, 0, 0, Rng(shifted(cache as u64 + 1)));
     // at every one, or at some 200 of them, spread evenly
     for at in (1..=all).step_by((all / (200 * each)).max(1) as usize) {
         let what = format!("{fault:?} at {at} of {all}");
@@ -287,8 +289,17 @@ fn faults(fault: Fault, cache: usize, each: u64) {
         }
         hit += 1;
         let (e, told, safe) = match r {
-            // the open threw the file away, or the wrong bit did not matter
-            Ok(()) => continue,
+            Ok((told, safe)) => {
+                // All that was read was right. A close says nothing of an error, a read that could not make room goes on, and a
+                // wrong bit may be where it does not matter: then the file has all that was flushed, or is not used again
+                unseen += 1;
+                files.disk().fault = None;
+                let at = look_at(&RedbIndex::open(files.clone()).unwrap(), &told, &what);
+                let lost = matches!(f, Fault::Sync | Fault::Flip(_)) && at == 1;
+                assert!(at >= safe || lost, "{what}, and nobody was told: at {at}, {safe} was safe");
+                anew += u64::from(at < safe);
+                continue;
+            }
             Err(x) => *x,
         };
         match f {
@@ -315,7 +326,7 @@ fn faults(fault: Fault, cache: usize, each: u64) {
             anew += 1;
         }
     }
-    println!("{fault:?}, cache {cache}: {hit} hit, {anew} began anew, {full_reads} opened on the full disk");
+    println!("{fault:?}, cache {cache}: {hit} hit, {unseen} without an error, {anew} began anew, {full_reads} opened on the full disk");
     assert!(hit > 20, "{fault:?}, cache {cache}: {hit}");
     assert!(fault != Fault::Full || full_reads > hit / 2);
 }
@@ -327,7 +338,7 @@ fn look_at(i: &dyn Index, told: &Told, what: &str) -> u64 {
 }
 
 /// Commits and reads until an error comes out: the error, what was said, and the last safe commit.
-fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(), Box<(Error, Told, u64)>> {
+fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(Told, u64), Box<(Error, Told, u64)>> {
     let mut m = Maker::new(seed, IDS);
     let mut told = Told::default();
     let mut model = MemoryIndex::new();
@@ -371,7 +382,7 @@ fn faulty(files: &MemFiles, seed: u64, steps: u64, cache: usize) -> Result<(), B
             return Err(Box::new((e, told, safe)));
         }
     }
-    Ok(())
+    Ok((told, safe))
 }
 
 /// A stopped index can be emptied and used again.

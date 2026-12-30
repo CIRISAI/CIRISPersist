@@ -15,7 +15,9 @@ const LOG: &str = "log-00000001";
 /// So long is the record of the end of a commit.
 const END: usize = 56;
 
-fn told(o: &Opening) -> (Vec<(Harm, String, u64, u64)>, u64, bool, usize) {
+type Told = (Vec<(Harm, String, u64, u64)>, u64, bool, usize);
+
+fn told(o: &Opening) -> Told {
     let damage = o.damage.iter().map(|d| (d.kind, d.file.clone(), d.at, d.len)).collect();
     (damage, o.cut, o.statements_lost, o.counts.statements)
 }
