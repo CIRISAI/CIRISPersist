@@ -595,6 +595,7 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | a second process on one store | allowed | refused |
 | the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
 | the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |
+| a takedown is lifted after the disk refused one of its deletes | that delete is rolled back, so what it named is there again; what went before it is gone | what the store wrote down as gone stays gone, also where its bytes could not be removed; the rest is there again. For a file the name goes first (`src/ask` cuts a row's words, then its bytes, each in a write of its own, on both stores), so it has its bytes and not its name. The row is in `Engine::disclosures_wanted_since`, as after every lift of a takedown that was carried out, on both; the statement with its name, put again, makes all as before (`a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again`; the scene is `a_takedown_is_lifted_while_its_close_is_open` in `tests/beside_open_close.rs`) |
 
 ### How the list was found
 
