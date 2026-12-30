@@ -5368,6 +5368,217 @@ the answer itself, by the news that name the function, or by `purges_to_look_at(
 before were not used in these worlds, and a members' removal carried out once more was not met in 150 worlds. Ordered: a scene
 that makes each of those cases, with a planted difference that the rule must not cover.
 
+## The note is built; no exception by name; the size (23:58 UTC)
+
+**Part D's note is built** (`ae98382b4` on `ceg-store/d-store`, merged by part E as `bcec3326f`): a file `not-told`, written
+before the log writes over anything, once more right after the log is open, and once more when the open gives any error. Items
+are only added at its end, each with a checksum. The next open that succeeds tells each once and takes the file away.
+**After a refused open, once, twice in a row, and once with a kill behind it, the next open tells all: 648 of 648 each** (374
+before the note). The count of losses was a fault of its own: one lost note was counted up to three times; it counts once.
+
+**No exception by name.** Part E's test counted four after a kill, a power cut or a failed sync in an open: how much was cut off
+(47), why the index was given up (68), fewer losses counted than there are (70), a damage told without its neighbours (8). All
+four are red from now on, and so is what the walk over the log finds once the index is safe past it (19 of 134 kills in a made
+scene). The rule: the next open that succeeds tells the same as an open that was not disturbed. **Where the note cannot be
+written, also not with room from the reserve, the open does not mend and gives `Full`**, so the next open finds it again.
+
+**Part C's index looks before it changes** (`9f0f822c` on `ceg-store/c-index`): until an open has found the index's file of use,
+nothing in that file changes: the engine's head is kept in memory, a write of a block is refused, a damaged file is not emptied.
+So the store can write down why an index is given up before the index is gone. Read by the lead, both files; found sound. Asked:
+how often the two guards fired over the cut tests (it must be 0), since they are a claim about the engine; the number of sound
+indexes that cuts cost (321 of 13,548 before); what the open gives where accepting finds no room.
+
+**Part B's first mend is pushed** (`32bd629d` on `ceg-store/b-log`): the lost number. Stricter than proposed: the newest word of
+`confirmed`, only if a second place says the same number, and only if a sound record proves it. 228 mixes of old and new words:
+a lost log never comes back. The power cuts again: 45,091 disks where syncs are not kept, 0 second opens unlike the first. For
+the other two (the kill that costs confirmed statements; the cut told before it is made) part B builds a test that kills the
+open after each operation on disks with every kind of hurt.
+
+**The size.** 1,032,760 bytes with the note (15,816 left); with part C's change 1,033,440, **15,136 left**; part B's first mend
+is 368 more. This is under the mark of 20,000, and it is let in because it mends faults. **After the hash nothing goes into step
+1 before a round for size**: the twenty largest functions of the build that `proof_size` measures, and what `Store::open`
+(15 KB) says twice.
+
+## Step 2 at 23:58 UTC
+
+**"Rows": way (a) is done** (`76efc1ef` on part S's `75ba0ef3`): "126 planted, 126 found, 0 not found, 0 that did not fit, 0 not
+run"; the suite 2,972 of 2,984, the 12 known. The look at an open takes 12 statements: at 1,000,000 it is 4.0 to 6.6 ms, the
+middle 4.9, and 10 to 25 ms where the files are not in memory. **It is a weak net:** the chance that one open misses a change
+that reads 1 in 10 of the statements otherwise is 28 %, 1 in 100 is 89 %, 1 in 1,000 is 99 %. The two hashes at test time are
+the guard. Ordered as a commit of its own: a look beside the work after the open, 1,000 statements by chance from the log's
+files, which also follows a long list to its end and finds a statement that the index does not hold; a finding is told, the
+store keeps serving, and the index is made again at the next open. With it the miss at 1 in 1,000 is 37 % for one open.
+
+The whole Engine at 1,000,000 statements: with a root in force 17 to 26 ms, without one 1.5 to 1.9 s. Two kinds of node are
+large and without a root: one opened before genesis, and one whose bundle is damaged or lost.
+
+**"Beside": the made scenes found two things.** A rule that was too narrow (`CutMadeAgain`: a cut's header can also be written
+anew whole, with a later instant). And a step never taken: the worlds never carried out a members' removal, so **the first
+million did not compare it**. It is in the worlds now on both sides. Ordered before the final million: a count, for every
+function the new backend answers itself and every kind of step, of how often the worlds call it and compare its answers, with
+every zero by name; and for the steps that erase, how often they in fact removed something.
+
+On the full disk (part S's `16a2609f7`, 20 worlds): the new store alone leaves no read without an answer, and a refused step
+moves neither the generation nor the list of changes.
+
+## Behind the round for size: two questions for the index; the look as a pass (00:03 UTC, 30 December)
+
+**First on the list behind the round for size, not in this hash:** two questions of the store that "rows" needs so that a look
+can follow a list of any length with one look each: `is_under(key, number)` and `is_namer(row, number)`. Tried by "rows" on
+`5c32c934`: 2,656 bytes, 34 lines, no change of a file format. Today a key's list can only be read from its newest entry down,
+in one go and under the index's lock: to the end of a family of 1,000,000 that is about a second, and a put waits all that time.
+Until they are in, a look leaves a list undecided beyond 8 entries, and the text of step 2 says how many statements that is.
+
+**The look beside the work is a pass, not a sample, and it is paid once for each build.** A note of the device says which build
+has looked: the crate's version, the rules of the proofs and the two hash files. The first open under another build writes
+"under way"; the pass goes over the log from a mark, beside the work and at the next open, at a pace that makes no put or read
+wait; it writes "done" when every statement has been looked at. After "done" by its own build an open looks at nothing, also
+not for the 5 ms. A statement that cannot be decided keeps the note at "under way". A finding is told, the store keeps serving,
+the index is made again at the next open, and the note goes back to "under way".
+
+## Rule 8: a test that counts asserts a floor; part D's head for part B (00:16 UTC, 30 December)
+
+**Part D's head for part B to go on top: `771673e82`** on `ceg-store/d-store`, with the stricter rule built, part C's `look` and
+part E's `bcec3326f` merged. Why an index was given up is written down before its file is touched; what the walk over the log
+will find is written down before the index is told of it; neighbours, statement and key are kept with each item. Where the note
+cannot be written the open ends with `Full` (or `NoRoomForIndex` where there is no index) and has mended nothing. A limit: the
+note holds 48 KB, some 400 damages; a killed open can leave those beyond that untold. On part E's wide test, before part D's
+last small mends: all told after 514 refused opens, after 1,151 kills, and without room; left 3 of 1,151 power cuts and 2 of
+345 failed syncs, which by reading are the log's and so part B's. **Size: 1,035,080, 13,496 left**; with unwinding 1,178,416.
+
+**One of part D's tests was empty.** `store_full::full_from_each_operation_on` healed the disk after each step, which also took
+away a fault that had not come yet: behind the open it met no refusal, and the 90 to 100 it printed were all from the open.
+Repaired it meets 3,340 refusals, and it found a fault at once (a new store that was never flushed made its index again on a
+full disk; mended). Part E's 2,663 refusals are another test and were real.
+
+**Rule 8, for all parts: a test that counts cases asserts a floor for its count.** Where a test is about "N refusals", "N cuts",
+"N kills", "N rows removed", the test itself fails if the thing it is about happened fewer times than a number written in it. A
+printed number is not a check. The same for a step in a random world that can do nothing. Every part goes through its own tests
+that count before the hash, or before its next named commit, and sends the lead the tests that got a floor and any that turned
+out thin or empty.
+
+**Step 3's part A needs it.** Its random worlds assert only that some reading was kept, and its race does not count how often a
+reader and the writer met. Floors come as tests alone, after the suite. The floor the pull request's sentence rests on: a room
+asked again after a row of the seat law was stored, and nothing gathered anew. It is counted in a process of its own over the
+same worlds step for step; a sister test shows each such reading was right. It must be 0 on the code before part A, and 0 with
+the plant `all`.
+
+## From Edge's runners (00:16 UTC)
+
+Edge's figures for the doors, from its own CI on its branch (the doors on `30acacc5`, live tests one room at a time): 3 MB in
+chunks until every device is whole 2.9 / 3.4 / 3.7 s on Linux and 2.9 / 3.6 / 4.5 s on Windows (least, middle, most; 64 devices
+each); one blob 1.8 to 2.1 s; no piece twice.
+
+A line in those logs, not a failure: "blocking task cancelled by runtime shutdown" (`src/host/rt.rs`), 21 to 26 times a job. By
+reading: a task still asks the store while the runtime is dropped; the closure is never started; `dispatch_blocking` panics, as
+its own words say. The store's reads and writes both go this way, and so does the new backend. A write is one closure, so it
+is whole or was never begun, and no caller is told "done" for a write that was not made. Asked of Edge: which of its loops
+still ask, and whether it has an orderly stop. Asked of part S: one test on the new backend with writes queued while the
+runtime is dropped.
+
+## Step 2: closing a purge (00:19 UTC, 30 December)
+
+Part S's head `5d2f771d3` on `ceg-store/s2-shell`; on `75ba0ef33` 3,458 of 3,472 pass and the 14 that fail are the 14 by name.
+**"Final" is not written while bytes lie there:** the store's close of a purge first tries the removal, and if bytes are left
+the purge stays open, with no error. Read by the lead. Its plants on that head: "5 planted, 4 found"; the test for the fifth
+was too thin and is written anew.
+
+Found with it, and decided:
+- **Nobody asks again by itself.** The host's call to close a purge gets an answer that looks done while the header is not
+  final. Decided: the store keeps a small record that a close was asked and left open, also over a new start; the takedown
+  sweep's list holds those purges too, so the sweep asks the Kernel's side again; the store never writes "final" on its own. A
+  host that runs no sweep asks again itself. A line for the Server goes into the adoption issue.
+- **A withdrawal's header says final before its bytes are deleted**, on SQLite too by part S's reading. `src/ask` stays as it
+  is in step 2. On the new store the removal is on the list of unfinished removals before or with that header, so bytes left
+  by a kill or a refused delete are given to nobody, the upkeep takes them, and the news names them. Whether the order changes
+  is for step 3.
+- A delete that the disk refused was told to nobody; now the news has it.
+
+All 24 callers of `has_blob` ask the lenient question: 9 keep what comes, 9 tell what is here, 6 delete.
+
+## Rule 8, second half: a counting test is seen to fail without its damage (00:31 UTC, 30 December)
+
+Part G took the damage out of each of its 13 counting tests, one at a time (every disk whole, no cut, no wrong bit). Twelve
+failed, as they must. **The thirteenth passed:** `an_index_after_a_power_cut_is_right` counted the wrong thing, and it had been
+reported as good. It now counts the indexes that the cut left behind the log and demands more than a quarter (1,008 to 1,081
+of 1,500). One branch of another test never happened (0 of 6,000) and is a failure now. Two thin counts got a made disk each.
+Part G's head: `052625507` on `ceg-store/g-tool`, on part D's `771673e82`; plants on the hash.
+
+**For all parts: every test that counts is seen to fail once with its damage taken out**: the power cut, the full disk, the
+kill, the failing sync, the wrong bit, the refused write, the removal. It must fail at its floor, not pass with a smaller
+number. Each part's list for rule 8 says for each counting test: floor, and whether it fails without its damage.
+
+Part C's answers on its `look` (`e453fe9f`, tests and words on `9f0f822c`): 202,204 opens of a file that was there, and in none
+was a guard the reason an index was refused; a new test holds the claim about the engine (about 4,400 kills, each next look
+takes the index). Sound indexes that cuts cost: 307 of 13,548, as before the change. **A limit, behind the round for size:** the
+store writes a head of the index at every open; on a file system that wants room to write over what is there, a full disk
+makes the store give up a sound index, make it again and tell it, at every open while the disk stays full. Not tried on such a
+file system.
+
+Edge's log line is explained: all six cases come from tests that return without stopping their wire; a node that stops in
+order drops its tasks and cannot reach it. No issue.
+
+## The strict wide test; "more, and true of the disk" (01:08 UTC, 30 December)
+
+Part E's `213feb69b` on `ceg-store/e-proof` is part D's `771673e8` with the wide test made strict: no exception by name, red
+also where the next open tells MORE, and `EVERY=1` ends the open at each of its operations. **4,941 of 5,329.** After a refusal,
+all three ways: 500 of 500 each, nothing differs.
+
+**The rule made exact:**
+- What is read is the same, always.
+- Less told than the undisturbed open: red, always.
+- After a refusal or a kill nothing is torn, so the next open tells the same, not more. More there is a loss counted twice or
+  an open that destroyed something before its word was safe.
+- After a power cut or a failed sync in the open, the open's own writes can be torn. More is allowed there only where the test
+  finds it true of the disk as the cut left it, by a look that does not go through the store's open, in one counted line.
+
+**What is left, by part E's table** (3,829 opens that were not refused): more losses counted 269 (112 after a kill), `facts_lost`
+34, a reason for the index 22, a damage that was not there 21; fewer bytes cut 94; and, once or twice each, damage missing, a
+loss not counted, `statements_lost`. **What is read differed once**: it is part B's kill fault (mend 3), not a new one. The open
+behind a disturbed open took the last confirmed statement for a torn commit and cut it off, and told nobody; its bytes were
+hurt already. On that disk: 45 of 916 disturbed opens on `213feb69`, **0 of 1,247 on part B's `95181893`**. A second disk (a
+failed sync): `statements_lost` and a loss not counted 42 of 1,470 against 0 of 2,122 on part B's head; fewer bytes cut still
+26 there. All of it is asked again on the merged head; part D merges the two heads.
+
+Corrected: the kill behind the flush of the index was 3 of 118 operations, not 19 of 134 (the test counted the store's close);
+mended with `771673e8`.
+
+**Rule 8 found two more.** Part E's `a_tidying_removes_what_no_erasure_reaches` never met the text it is about, and passed. No
+finding: since B10 the open writes over a text that nobody can name, so none is left for a tidying. The test is real now under
+the name `a_text_that_nobody_can_name_is_in_no_file`: 330 such texts met on 3,620 hurt disks, 0 after the open, 0 disks with
+any text after erasing every row; seen to fail both ways. And the harness itself now counts the disks on which the damage is
+really there, and refuses a report without it, so every test on the harness has that floor.
+
+Step 3: the floors are in part A's branch (`878bd9c1d` on `ceg-store/s3-part-a`, tree `009fff2d`, tests alone, picked by the
+lead after reading). A room asked again after a row of the seat law was stored and answered from what was kept: 40 times in two
+worlds, 0 on the code before part A. The race's floor rests on time; 40 runs on one and two cores decide whether the test has
+to make its meeting.
+
+## What an open found is told at least once (01:24 UTC, 30 December)
+
+Part E found the operation behind 26 cases of "fewer bytes cut" on part B's own head: no fault of the log's. They are the last
+two operations of an open that succeeds (134 and 135 of 136), where the open takes its note away **before it has returned**. A
+kill there, and the host never got what the open was about to tell, and the next open has no note. It is the small end of a
+likelier thing: a host that dies in its start right after the open has passed the news to nobody.
+
+**Decided: the note is not taken away inside the open.** It is taken away with the first change the host makes that is safe
+after that open, or at an orderly close. Until then every open tells its items again; a repeat is the same item (kind, file,
+place). So what an open found is told at least once. Part D builds it on top of the merge with part B's head, red first with
+part E's kill at those two operations, if it costs under 300 bytes. Part E's test leaves no operation of the open out.
+
+"More, and true of the disk" is in part E's wide test: of 171 opens that told more after a power cut or an error, 23 are true
+of the disk as the cut left it. The other 148 are not, mostly one loss counted twice, and fail the test: part D's.
+
+Part C's rule 8, both halves (`ebc1429e` on `ceg-store/c-index`, tests and words only): no fault of the index came out of it.
+Empty were `index_cuts::a_fault_is_an_error` (a failing read met once, a wrong bit never) and
+`index_threads::a_sync_that_fails_under_readers` (no reader ever answered beside the sync). A dozen tests counted cuts and not
+cuts that lost something. Every counting test of the index now fails with its damage taken out. The head that cannot be written
+on a full disk is as before part C's `look`, by the same test on `ae98382b`.
+
+A kept call stream is not in this plan. Edge says the owner approved it on Edge's side; the lead has asked the owner for his
+word on Persist's side and has given Edge a sketch of the doors, not agreed and not built. The layout of its signed rows is the
+Constitution's and the Kernel's.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
