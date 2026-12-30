@@ -539,7 +539,10 @@ impl<F: Files> Chain<F> {
         // A segment without a sound header and with nothing whole in it had a sound one once, for that is synced
         // before anything is written behind it. So this is damage and no torn end: nothing is cut off, and the
         // log goes on in a new segment, so that the next open finds the same.
-        let ruin = s.header.is_none() && t.last.is_none() && covered.is_none();
+        // An index that has all of the file is enough, and nothing is cut off then. If there is more behind its place, a sound end has to stand
+        // before that: what is cut off could be the last that proves the salt.
+        let goes_on = here && (covered.is_some() || covers.offset == s.size);
+        let ruin = s.header.is_none() && t.last.is_none() && (t.end == HEADER || !goes_on);
         if ruin {
             // all of it stays, so what it asks for is looked for in all of it
             c.len = s.size;
