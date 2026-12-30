@@ -238,8 +238,9 @@ fn tidying_flushes_the_index_first() {
     let settings = ceg_store::store::Settings { flush_every: 100_000, ..settings() };
     let (s, _) = open_as(&files, 1, settings).unwrap();
     let mut rng = seeded(2);
-    let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
-    // flushed in the middle of the first segment
+    let mut all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
+    // flushed in the middle of the first segment: the first four fit into it, however long they came out
+    all.iter_mut().take(4).for_each(|b| b.truncate(700));
     for (n, b) in all.iter().enumerate() {
         s.put(&[put(n as u64, n as u64, b)]).unwrap();
         s.change(&[Change { space: 1, key: &[n as u8 % 5], value: Some(&b[..b.len().min(900)]) }]).unwrap();
