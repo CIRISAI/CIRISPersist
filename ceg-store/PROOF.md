@@ -658,7 +658,12 @@ that is true, which is asked of the bytes: at that place they are like no moment
 9 times more was told, 9 of them true (7 bytes that the stopped open left half written, 2 a neighbour behind a hole).
 **At every operation of each open** (`EVERY=1`, 11 disks, on the source of dd783455): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
 
-**Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
+**Closed in order, syncs not kept, an end lost** (`closed_in_order_and_an_end_lost_is_told_however_the_open_ends`): none of the disks above had been closed, and part D found by another test that an open took the word of the close away before it had written down what
+only that word could say. Three stores that were closed (one with an older `confirmed`, one of those without a reserve), six kinds of hurt, the open ended at every operation: on the source of dd783455 the next one told less, or more and not true, after 510 of 28,968, also
+after a plain refusal with nothing in the reserve; on part D's c3370554 the same after 25,924 of 25,924. Not asked: such a folder moved to a volume that keeps syncs, and a power cut in the first open there; the index that this open deletes can come back, and
+the next one then knows more names of what is lost than an open that nothing disturbed.
+
+**Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts; 5 of 11,856 in the scene where it was met, all at that one operation). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
 in it, and `remove_aside` takes it away.
 
 **What is read was the same after each**, and no name of a lost fact went.
@@ -729,7 +734,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 77 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 78 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

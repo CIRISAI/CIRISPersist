@@ -865,7 +865,11 @@ impl Told {
                     };
                     let was = (content(&s).unwrap(), lists(&s).unwrap());
                     drop(s);
-                    for way in WAYS {
+                    // The word of a close is written only where syncs are not kept. On a volume that keeps them the folder was moved, and the
+                    // index is not trusted: it is deleted. A power cut can bring it back, and then the next open knows more, the names
+                    // of what is lost, than the one that nothing disturbed. That is no loss, and is not asked here.
+                    let moved = says == Durability::Synced && scene.disk.0.contains_key("closed");
+                    for way in WAYS.into_iter().filter(|w| !(moved && matches!(w, Cut | CutWithoutRoom))) {
                         for (files, end) in scene.not_opened(way, rng, every) {
                             count(&mut self.ends, format!("{way:?} {end}"), &place);
                             let left = files.disk();
@@ -1001,6 +1005,9 @@ fn what_a_refused_open_found_is_told_by_the_next() {
     told.print(disks.len());
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
     assert!(told.other.is_empty() && told.more.0 == told.more.1);
+    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured.
+    let aside: u64 = told.true_ones.iter().filter(|(what, _)| what.contains("set aside")).map(|(_, n)| n.0).sum();
+    assert!(aside <= if every { 10 } else { 1 }, "{aside} times a file more was set aside");
     // Else the look at what is told beyond has looked at nothing. Measured on dd783455d, by how the open ended: a plain run 9 (7 more bytes cut:
     // 6 after a short write and 1 after a power cut; 2 a neighbour behind a hole: a kill and a power cut), `EVERY` on 11 disks 378 more
     // bytes cut (372 after a short write, 6 after a power cut), and 2 a file set aside after a power cut. None after a failed sync.
@@ -1047,7 +1054,9 @@ fn closed_in_order_and_an_end_lost_is_told_however_the_open_ends() {
         }
     }
     let n: u64 = told.ways.values().map(|w| w.0).sum();
-    assert!(n > 5000 && told.other.is_empty() && told.more.0 == told.more.1, "{n}");
+    // `Refused`: the case with nothing in the reserve needs no kill
+    assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 20)), "{:?}", told.ways);
+    assert!(n > 20_000 && told.other.is_empty() && told.more.0 == told.more.1, "{n}");
 }
 
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once
