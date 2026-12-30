@@ -784,17 +784,19 @@ On the simulated disk, `store_full`, but for the last line.
 - **Not opened on a full disk:** a store whose index was never flushed, or has to be made and finds no room (`NoRoomForIndex`); one with a loss to write down and nothing left of the reserve
   (in the test the next open found room, for a closed index cuts its file); and one where the last word on a fact is lost and what the log has more does not fit the index's cache.
   The last two say `Full`, and with room they open with their index and tell all (`what_does_not_open_loses_nothing`).
-- **An open that gives an error, or is killed, takes no evidence along.** Nothing that it finds is mended, deleted or made again before it is written down in `not-told`, and the
-  next open that succeeds tells it as one that succeeds at once: the damage with its neighbours, the bytes cut off, why the index was of no use, and the numbers of losses.
-  `what_a_refused_open_found_is_told`: 1,017 refused opens, 642 of them had found something; opened again after one, after three, and after the power went.
-  `an_open_that_is_killed_takes_no_evidence_along`: 2,379 opens cut at each of their operations, 1,890 with a sync that fails at each. Part E asked it first and found that
+- **What an open found is told at least once: by every open until the host has made its first safe change after one, or has closed the store in order.** Nothing that an open finds is
+  mended, deleted or made again before it is written down in `not-told`: the damage with its neighbours, the bytes cut off, why the index was of no use, and the names of lost facts that only
+  the old index has. So an open that gives an error or is killed takes no evidence along, and the next one tells the same, with the same numbers of losses.
+  `what_a_refused_open_found_is_told`: some 1,000 refused opens, 640 of them had found something; opened again after one, after three, after the power went, and once more behind that.
+  `an_open_that_is_killed_takes_no_evidence_along`: 2,400 opens cut at each of their operations, 1,900 with a sync that fails at each.
+  `no_name_is_lost_without_a_word_when_the_power_goes`: 17,024 opens after a cut, no name lost; 90 times nothing had the names but the note. Part E asked it first and found that
   754 of 1,626 told less.
 - **If there is no room for that note, also not in what is kept for erasures, the open ends with an error and has mended nothing of it**, so the next one finds it again. So it is with a store
   of which not even the first open was finished: it has no reserve yet, and holds nothing that could be lost.
 - What is not covered:
-  - of more than some 400 damages the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. A killed open can leave the others untold;
-  - where `own-first` is lost and the index has to be made: the refused open has given up the old index, which alone could say that no fact was lost with that.
-    `facts_lost` is true then, to the careful side (11 of some 49,800 in part E's long run, on ae98382b4).
+  - of more than some 400 damages and names the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. The open itself tells all of them; a killed one can leave the others untold,
+    and names that had no room are lost if the index is just being made again. `facts_lost` says so then;
+  - a host that never changes anything and never closes the store is told the same at every open.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 

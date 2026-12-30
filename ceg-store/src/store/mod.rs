@@ -94,9 +94,10 @@
 //! [`Error::NoRoomForIndex`]. An index that has not been flushed once: the same. And [`Error::Full`], if nothing is left of what
 //! is kept for erasures, or if the last word on a fact is lost and what the log has more does not fit: the index would say that there is no such fact.
 //!
-//! **An open that gives an error, or is killed, takes nothing of what it found with it.** It has mended by then what it could, and the next open finds that sound.
-//! So it is written down, in the file `not-told`, and the next open that succeeds tells it: [`Opening::damage`], [`Opening::cut`] and
-//! [`Opening::index_broke`]. A host needs to do nothing for that.
+//! **What an open found is told at least once.** An open mends what it can, and the next one would find that sound. So it is written down before, in the file
+//! `not-told`, and every open tells it: [`Opening::damage`], [`Opening::cut`] and [`Opening::index_broke`], each item once. The file goes with the
+//! first change that is safe after an open, or with [`Store::close`]: then the host was there to read it. So an open that gives an error or is killed takes
+//! nothing of it along, nor does a host that dies in its start. A host needs to do nothing for that; one that only reads and never closes is told each time.
 //!
 //! **What cannot be caught:** a panic in a program built with `panic = "abort"`, and a second panic during the first.
 //!
