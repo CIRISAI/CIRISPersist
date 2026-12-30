@@ -909,12 +909,14 @@ mod no_sync {
                 }));
                 match looked.expect("a panic") {
                     Ok(()) => opened += 1,
-                    Err(_) => refused += 1,
+                    Err(Error::Damaged { .. } | Error::Lost { .. }) => refused += 1,
+                    Err(e) => panic!("no answer to a damaged disk: {e:?}"),
                 }
             }
         }
         println!("{tried} disks: {opened} opened, {refused} did not");
-        assert!(opened > 0);
+        // with SHIFT 0 to 15: 1165 to 1179 of 1200, and 21 to 35. Without damage none is refused
+        assert!(opened > 1000 && refused > 10, "{opened}, {refused}");
     }
 }
 

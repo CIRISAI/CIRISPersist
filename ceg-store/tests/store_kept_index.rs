@@ -331,7 +331,21 @@ fn after_errors(what: &str, disk: &Disk, promise: Durability, first: u64, step: 
         if is_less(&right_told, &now) {
             all.less.push(format!("{case}: {now:?} instead of {right_told:?}"));
         }
-        sort(&right, ask(&s), &case, all);
+        let answers = ask(&s);
+        // Whatever kind of difference it is: nothing that was put reads as if it had never been there unless the open says that such is lost.
+        for (told, answers, of) in [(&right_told, &right, "undisturbed"), (&now, &answers, "after the error")] {
+            let gone = |all: &[Said], put: std::ops::Range<usize>, but| {
+                put.into_iter().any(|n| n != but && all[n] == Said::Nothing)
+            };
+            if gone(&answers.facts, 0..14, 5) && !told.1 || gone(&answers.statements, 0..22, 99) && !told.2 {
+                all.less.push(format!("{case}, {of}: something is not there, and only this is told: {told:?}"));
+            }
+        }
+        // the one fact that was deleted is named only by an index of before that
+        if answers.facts[5] == Said::Damaged && right.facts[5] == Said::Nothing && !what.contains("index hurt 6") {
+            all.wrong.push(format!("{case}: the deleted fact is named, and no old index was there"));
+        }
+        sort(&right, answers, &case, all);
         // the host closes it in order and goes on, and what was said to be lost stays so
         s.close().unwrap();
         for time in 1..3 {
