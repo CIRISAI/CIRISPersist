@@ -506,6 +506,7 @@ fn begun_anew_with_the_same_salt() {
 /// facts lost: either the caller has written that down, or the next open finds it too.
 #[test]
 fn a_loss_is_told_before_it_is_written_over() {
+    let mut unsaid = 0;
     let (files, (mut log, mut m)) = full();
     // so that the facts have some segments
     for key in [b"x", b"y", b"z"] {
@@ -569,6 +570,7 @@ fn a_loss_is_told_before_it_is_written_over() {
                     if disk.0.contains_key("said") {
                         continue;
                     }
+                    unsaid += 1;
                     let (mut told, files) = (false, SimFiles::from_disk(disk, false));
                     let mut say = |damage: &[Damage]| {
                         told |= of_facts(damage);
@@ -582,6 +584,7 @@ fn a_loss_is_told_before_it_is_written_over() {
             }
         }
     }
+    assert!(unsaid > 0, "{unsaid}");
 }
 
 /// A segment of facts is gone. The facts are tidied up to it, and past it only if it is given up. What was in it still

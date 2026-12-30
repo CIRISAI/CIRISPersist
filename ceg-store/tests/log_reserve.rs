@@ -246,7 +246,7 @@ fn an_open_makes_it() {
             assert_eq!(store.0.reserve(), WHOLE);
         }
     }
-    assert!(opened > 0);
+    assert!(opened > 0, "no open met the sync of the reserve");
 }
 
 /// Part of the reserve is used, and then there is room. A put comes: the reserve is whole before its record is written. The power
@@ -391,7 +391,7 @@ fn a_piece_that_was_begun_takes_nothing_from_erasures() {
     };
     let (alone, beside) = (count(false), count(true));
     println!("{alone} erasures, and {beside} while pieces are written");
-    assert_eq!(alone, beside);
+    assert!(alone == beside && alone > 300, "{alone} {beside}");
 }
 
 /// A store that was never tidied, with whole segments of facts that nobody needs or with none, and not a free byte.

@@ -218,6 +218,7 @@ fn every_state_of_two_files() {
         println!("{state}, note {note:?}: {n} disks, damage told {told}");
     }
     assert_eq!(seen.len(), 4 * 5, "every state was met");
+    assert!(seen.values().all(|(n, _)| *n >= 30), "{seen:?}");
 }
 
 /// The log's word that the segment was tidied is the last commit and is damaged, so it is cut off as if it

@@ -112,6 +112,8 @@ fn cuts(part: u64) {
         }
     }
     println!("{cuts} power cuts in {} workloads, and {again} more while opening: {by_step:?}", seed & 0xffff_ffff);
+    // each of them, so that none is a loop over nothing
+    assert!(cuts >= want && again > cuts / 2 && by_step.len() > 9, "{cuts} {again} {by_step:?}");
 }
 
 /// Once an open has answered, that is confirmed as well: the next power cut does not take it back. After a

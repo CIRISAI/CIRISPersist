@@ -359,6 +359,7 @@ fn a_cut_at_every_moment() {
         }
     }
     println!("{cuts} cuts");
+    assert!(cuts > 1500, "{cuts}");
 }
 
 /// Both logs say one number, also if the first open of all was cut short anywhere; a log that is begun anew has another

@@ -105,6 +105,7 @@ fn every_stretch_of_the_last_segment() {
         }
     }
     println!("nothing was lost, and nothing told: {cut_off}");
+    assert!(cut_off > 1000, "{cut_off}");
 }
 
 /// An ordinary power cut leaves a part of a commit behind that word, and with no index that is cut off without a word. If

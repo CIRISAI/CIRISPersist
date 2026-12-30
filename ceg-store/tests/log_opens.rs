@@ -76,7 +76,7 @@ fn a_new_store_and_one_that_is_there() {
     let again = files.opens();
     assert_eq!(files.listed(), 0);
     println!("files opened: {look} by the look at a new store, {new} by its open; {empty}, {used} by the look and {again} by the next open");
-    assert!([look, new, empty, used, again].iter().all(|n| *n < 150));
+    assert!([look, new, empty, used, again].iter().all(|n| (30..150).contains(n)));
 }
 
 /// A store that was used. Its facts were tidied so that the first segments are gone, and what says where they begin is lost:

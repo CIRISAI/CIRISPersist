@@ -195,6 +195,7 @@ fn faults_on_the_simulator() {
     for seed in 1..=4 {
         let r = faults(&subject(seed, 50), 4).unwrap();
         say("faults", &r);
+        assert!(r.disks > 1000, "seed {seed}: {r}");
         assert!(r.clean(), "seed {seed}: {r}");
     }
 }
@@ -204,6 +205,7 @@ fn flipped_bits_on_the_simulator() {
     for seed in 1..=4 {
         let r = flipped_bits(&subject(seed, 50), 1500, seed).unwrap();
         say("flipped bits", &r);
+        assert!(r.disks > 1000, "seed {seed}: {r}");
         assert!(r.served_nothing_wrong(), "seed {seed}: {r}");
         assert_eq!(r.does_not_open, 0, "seed {seed}: {r}");
     }
