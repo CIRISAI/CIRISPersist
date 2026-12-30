@@ -726,6 +726,7 @@ impl World {
 
     /// How many acts of the kind that `headers:<basis>` names the world of `seed`
     /// plans in its first `steps` steps.
+    #[cfg(feature = "ceg")]
     pub fn purges_of(seed: u64, steps: u64, lose: &str) -> usize {
         let basis = lose.trim_start_matches("headers:");
         let notice = format!("a takedown notice ({basis})");

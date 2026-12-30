@@ -46,6 +46,7 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
 /// SQLite's upkeep takes "now" from the system's clock, the new store's from the
 /// host's, which the test sets. So SQLite's own statement for the keys that ended
 /// (`archive_expired`) runs once more, at the world's time.
+#[allow(irrefutable_let_patterns)] // one kind of store without `ceg`
 fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) -> usize {
     use ciris_persist::engine::BackendDispatch;
     if let BackendDispatch::Sqlite(b) = e.backend() {
