@@ -6584,6 +6584,191 @@ every open sees and one in the middle of the log; that is why part C's earlier d
 are gone then); the host is told by `Engine::disclosures_wanted_since` and can give the name again; the order (words
 first, each in a write of its own) is that of `src/ask/takedown.rs` on both stores and stays.
 
+## The suite under shifted seeds; rule 9; the test freeze opened once (08:10 UTC, 30 December)
+
+**What happened between 07:20 and 08:10 UTC.** No head is named for the hash. `src` is still that of `75893a1dd`.
+
+1. **Part D's counted run stopped** at 72 of 103 with eight plants not found. One because its line carries nothing any
+   more (`mended`, 894,669 of 894,669 whole openings the same with and without it). Three because a test had no teeth,
+   held now by `tests/store_unheld.rs`: a full disk uses up the tries of making the index; names of lost facts that had
+   no room are not said (the old assertion was "all names, or `facts_lost`" in a scene where `facts_lost` is always
+   true); an open store asks for the same number of bytes again. The sound store does all three right. Six more are open.
+2. **Part B's plants** needed eight hours on one machine. Its script is in the repository now
+   (`ceg-store/tests/log_breakages.py`, `f51929cb7`), and helper sessions run slices of it on machines of their own.
+3. **The first helper found the suite red on the sound code under shifts**, three shifts and three tests:
+   `store_names` (a floor "more than 10" met with 9 to 12; SHIFT 1, 2, 4), `log_faults` (the running store's index is one
+   empty commit of 56 bytes behind the log after a refused first fact; by part B's reading the test's model; old; SHIFT
+   4, 5, 6), `store_trouble` (a precondition of the test's setup; SHIFT 3). Until today the whole suite was never run
+   under a shift; `SHIFT=1` was run with each part's own plants.
+4. **Part E's wide test with `FULL`** on four workloads, run for the first time on the merged state: 318 of 198,322
+   stopped opens differ. Six "tell less": the first is one loss counted from two sides (facts 2 undisturbed, 1 after a
+   kill in one window, 3 after a later one), nothing untold, old. Of the "more": one cautious ("facts may be lost"), one a
+   false alarm that stays (a store hardly begun; "facts are lost" and none was). Part E sorts all 318.
+5. **`Older` where the log ends in a tidied segment**: a power cut alone gets there where the names of new files are not
+   kept (12 of 14,951 where the host says so; 131 of 13,942 where it says they are kept; 0 where a volume keeps what it
+   promises; 0 by the rules of Windows); 0.5 s for each such open at 17,000 rows, 109 s at 1,000,000; it ends after at
+   most 14,000 rows. `src` stays; the mend is first behind the round for size.
+
+**Rule 9: the whole suite is green on the sound code under `SHIFT` 0 to 15 before a head is named for the hash**, and
+PROOF.md names the shifts it was run under and by whom.
+
+**The freeze of test files is open once, for this and nothing else**, for each part's own test files, until the lead
+closes it. `src`, the Cargo files and `tests/store_common` stay as in `75893a1dd`. Each part runs its own files under the
+sixteen shifts on `ce1bb09b0`, names every red test as a floor, a precondition, a model or the store, mends the first
+three kinds in one commit, and says "16 of 16". Anything that may be the store comes to the lead with its scene and no
+mend. Part E merges and names the one head; every counted run is then on it, plain and with `SHIFT=1`.
+
+**Counted lines in so far** (their runs, on `75893a1dd`): part C 97 of 97 in 112 runs, part G 102 of 102, each plain and
+with `SHIFT=1`. They stand if rule 1's diff is empty for their files against the one head.
+
+**Behind the round for size, in this order now:** the `Older` mend; one loss is one count; a mark of a loss that was none
+can be taken away; then the list as it was.
+
+## `src` moves a third time: names of lost facts that were not written down (08:18 UTC, 30 December)
+
+**Found by part B**, which ran part E's wide test with `FULL` for one damage (the last file of the facts and all notes
+gone, the index kept): 51 of 7,126 stopped opens told otherwise than an undisturbed one. Two causes in `src`:
+
+- **(a) `src/log/mod.rs`.** Where the files and notes of a log are gone and only the index knows how far it reached, the
+  new log was begun with the same segment number again. If that open is stopped, the next one compares the old index with
+  the new file and says that the segment has lost its end, which is false, or counts one loss where the open at once
+  counted two. The mend is one line: the new log begins behind what the index has seen.
+- **(b) `src/store/found.rs` and `mod.rs`.** `not-told` may already say that an index is being made, left by an open that
+  was killed at its very end. If the next open takes names of lost facts from the old index, it does not write them down,
+  because the file already says so. Killed after that, the names are gone: the next open says that facts are lost and
+  cannot name them. 24 of the 51. It takes two kills and a damage. The mend is one small function.
+
+With both, in part B's run: 7,126 of 7,126 tell the same, and no names are lost. The other 14 kinds of damage have not
+been run with them.
+
+**Decided by the lead: both go in.** (b) is what this hash is for: what an open found is told at least once. (a) makes
+the store say something false; by itself it would have been a stated limit, but `src` moves anyway, every plant runs
+again anyway, and with it the strict test can be exact. Two commits by part B on `ce1bb09b0`, each with a test in a new
+file seen red without it; part D reads (b), which is in its files, and puts the scene into its own search.
+
+**Corrected:** the lead had passed on part E's reading that the first of the six "tell less" was one loss counted from
+two sides and no fault. Part B's (a) is where the higher count came from.
+
+**The lead's own run under a shift** (the whole suite on the sound code of `75893a1dd`, `SHIFT=1`, plain): 658 passed,
+3 failed, 34 ignored. The floor in `store_names`; and two of part E's tests in the plain run: the `Older` case is met
+under this shift (4 each in three ways), and the wide test has 12 of 5,510 that count more losses. Its own printed line
+"7 times names of lost facts or pieces were gone" is cause (b), counted by the test and let pass.
+
+**The new frozen head** is named by part E when these are in: part B's two commits and its mended `log_faults`, part D's
+yes to (b) and its store tests under the shifts (`99bdae839` for `store_names`), every part's "16 of 16", part E's own
+wide test green with what is left named and counted, and part B's script `f51929cb7`. Every plant of every part runs
+again on it, parts C and G too.
+
+**And (c), from part E's sorting** (271,013 stopped opens on the `src` of `75893a1dd`, 1,166 that differ): about 17 where
+the stopped open mends the end of the log before it writes down what it found; the kept index then fits again and the
+next open never tells that damage. A reader sees "damaged"; the host that goes by what an open says never hears of it.
+That is "told less", and it goes into this round as a third commit, if part B finds it to be what part E says.
+
+Part E's kinds, for what is left after the mends: "may be lost" after the index was deleted and the open stopped before
+the new one was there (by far the most; cautious, stays); the false alarm that stays (339 of 1,166, only on a store
+hardly begun that lost its only segment of statements; a stated fault, behind the round for size); `Older` (6); more
+told that is true of the bytes. A stronger question goes into part E's test for good: every statement and fact that the
+store had before it was hurt is there, or reads as damaged, or is covered by "lost", and a stopped open is no worse in
+that than an undisturbed one. 12 of 271,013 looked like a silent loss and are none.
+
+**Added to rule 8 (08:32 UTC), from part G:** before a floor is set or lowered, the count is measured with its damage
+taken out, under all sixteen shifts; the floor stands above the highest of those and well below the least with the
+damage, and both rows of numbers stand in the commit. Part G's floor under `SHIFT=11` ("more than 20 of 400", met with
+exactly 20) would have been green at 10 without the damage it counts (8 to 21); the scene was made richer and the floor
+put up to 40 (`40d915326`, `tests/tool_sim.rs` only). Part D's floor in `store_names`: `99bdae839`.
+
+## A fact gone without a word, and a gap in every search (08:34 UTC, 30 December)
+
+**Found by part D**, on the sound code with part B's (a) and (b), when asked "is there a third place like (b)?":
+
+- 60 facts in 7 segments, closed in order. One segment of the facts is lost.
+- An open makes the index again. It asks the old index for the names of what is lost and writes them down, with the word
+  that it has asked. It is killed behind that.
+- A second segment of the facts is lost.
+- The next open makes the index again and succeeds. It says that no facts are lost, counts 0, and the facts of the second
+  segment read as "not there", not as damaged. 52 of 97 kills.
+
+Why, by reading: the names are asked of an index only if the note does not yet say "asked"; the note says so from before
+the second loss, so the names of the first loss are taken for all there are. Old by reading; not yet run on `38dc5c9b9`.
+
+**(d), decided: it is mended in this round**, by part D, as a commit of its own with a test seen red without it; part B
+reads it from the log's side.
+
+**The gap:** in every search of step 1 all damage is there before the first open. None hurts the store again between a
+stopped open and the next one. So:
+
+- **A second search**: hurt, stop, hurt, open. In part D's search, in part E's wide test (by its stronger question,
+  against the bytes: every statement and fact from before the first hurt is there, or reads as damaged, or is covered by
+  "lost"), and in part B's log tests. Each must be red without (b) and without (d).
+- **A list, by reading, today**: every word that an earlier open wrote down and a later one takes as "already known"
+  (`asked`, "being made", the names, `closed`, `confirmed`, `newest-log`, `newest-own`, `tidying`, the index's place):
+  who trusts it for what, and what a loss between the two opens does. Parts B and D.
+
+The new frozen head waits for (a), (b), (c), (d), that list, every part's sixteen shifts, and part E's wide test green.
+
+**Seen a second way (08:44 UTC):** part E's new test `tests/proof_hurt_twice.rs` (a store hurt, an open stopped, the
+store hurt again, then opened; every answer compared with what was put) finds (d) by itself: 180 silent of 15,784 opens
+after a second hurt, every one "a fact is not there"; no statement silent, nothing reads otherwise than it was put, no
+erased statement back; 0 silent after one hurt alone. Part D's mend must bring all 180 to 0.
+
+**(c), by part B's reading:** the index covers the log up to a place; the end record right before it is damaged and
+unconfirmed bytes lie behind it. The undisturbed open finds that the index does not fit, makes it anew and the walk tells
+the hole; an open after a stopped one finds the unconfirmed bytes cut, the place is now the end of the file, the same
+index fits, and nothing is told. The lead's call: tell it at both, by always asking for a sound end before the index's
+place (one small read), if that is small; else part B's way (the cut cannot change the answer, the hole is told at
+neither) as a stated limit that `check` covers.
+
+**(e), found by part C under `SHIFT=7` (08:51 UTC):** a flush of the index has returned, the process is killed, and the
+next open that compares all sums refuses the sound index. redb sets a shorter length after its sync; the index's layer
+cut the file at once, while its own head, which holds the length and the sum of the sums, goes out only with the next
+sync. 29 of 6,000 flushes in a work that makes the index longer and shorter all the time. No wrong answer: a sound index
+is thrown away, made again (13 s for a million rows), and its proofs are gone; in a program that ends on a panic, on a
+volume that keeps syncs. It needs only a kill, no damage. The lead's call: it goes into this move of `src` if it stays
+small (`src/index/blocks.rs` only); else a stated limit with a counted exception, behind the round for size.
+
+**(c) settled (08:55 UTC), part B's way:** the answer whether the index fits is asked for the end that the log has after
+the cut; three lines in `src/log/chain.rs`. Asking for a sound end before the index's place at every open, the lead's
+first wish, would make the index anew at every open for one wrong bit in the last end record. So a **stated limit**:
+damage in the last end record before the place that the index covers is told by no open that keeps its index (before
+this commit the first open told it once and a later one never); a reader of a damaged record gets "damaged"; `check`
+exits 1 and names it. Behind the round for size: such damage is told once, by a word in `not-told` written before the cut.
+
+**Three tests saw a fault today and let it pass:** part E's wide test counted "names of lost facts were gone" and went
+on; an assertion of part D's ended in an "or" whose one side was always true; part B's `log_killed` counted "the index
+fits again" as better. So every part lists, by reading, every branch in its tests that lets a difference pass, with what
+proves each case to be of the kind it is taken for; a number that is only printed is asserted or taken out.
+
+**Part E's wide count with (a) and (b) in (08:54 UTC; `FULL`, 15 damages, 4 workloads, 304,329 stopped opens):** names of
+lost facts gone 162 to 0; one loss counted 1, 2 or 3 times 51 to 0; "may be lost" 357 to 35 (most of those were (b), not
+caution); the false alarm of a store hardly begun 188; `Older` 20; told less by (c) 19, waiting for its commit; more and
+true of the bytes 19; not explained 0; silent 0.
+
+**The lead's own runs of the whole suite on the sound code of `75893a1dd` under shifts (plain, 34 ignored each):**
+
+| `SHIFT` | passed | failed | which |
+|---|---|---|---|
+| 1 | 658 | 3 | `store_names` (floor); the wide test's two in `proof_full` (the faults (a) and (b), and `Older` met in the plain run) |
+| 2 | 659 | 2 | `store_names`; the wide test |
+| 3 | 654 | 7 | the wide test's two; `store_trouble` (precondition); `store_deleted::nor_after_a_power_cut` (the test takes a border behind the end of a cut file); `proof_hurt::records_that_became_zeros_are_told_of`, twice (the scene has too few segments of facts); `proof_few_syncs::a_few_syncs_give_no_wrong_answer` |
+
+The last one is not yet sorted and may be the store: a volume that does one sync of three and says so, the power goes,
+one bit in a head of the index is wrong; the store uses the index, a list has a statement with it that it has not
+without it, neither open tells of a loss, and `check` finds that the index is not the log's. One disk of 1,105. With
+parts E and C.
+
+The helper's run under `SHIFT=9` on the same code: 658 passed, 3 failed: the wide test, `log_faults` (the model, since
+mended), `index_sim::a_power_cut_leaves_an_earlier_commit_whole` (in one workload no file got shorter).
+
+**State at 09:10 UTC.** `src` gets five small mends in this round: (a) `aea5266be` and (b) `9e1db71f9` are committed on
+`ceg-store/b-log` and read by the lead; (c) is written by part B; (d) is being written by part D; (e) by part C if it
+stays small. Sizes so far: (a) 80 bytes, (b) 48; 13,928 left under the limit before (c), (d), (e). Because `src` moves,
+every counted line runs again on the new head, parts C and G too. The new frozen head is named by part E when these are
+in: the five commits, each with a test seen red without it and read by a second part; the lists by reading (words that an
+earlier open wrote and a later one trusts; branches in tests that let a difference pass); every part's own test files
+green under `SHIFT` 0 to 15 with its floors measured both ways; part E's wide test, its stronger question and the second
+hurt green with each kind named and counted; part B's script `f51929cb7`; and what `proof_few_syncs` under `SHIFT=3`
+turns out to be.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
