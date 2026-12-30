@@ -1,0 +1,146 @@
+//! What no test held: found when all plants of `store_breakages.py` ran again after an open began to write down what it finds. Each was seen to fail
+//! with the plant that it names.
+#![cfg(feature = "redb")]
+use ceg_store::{
+    files::{File, Files},
+    log::Change,
+    sim::SimFiles,
+    store::Settings,
+    types::Put,
+    Error,
+};
+
+mod store_common;
+use store_common::*;
+
+fn put(s: &Sim, rows: std::ops::Range<u64>, names: u8) {
+    let named: Vec<u8> = (0..names).collect();
+    for n in rows {
+        let b = statement(&named, &[2], 1, 1, &n.to_le_bytes());
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+    }
+}
+
+/// Somebody empties the index of a store that is open and keeps none of it in memory: the next read finds it broken, and what it took is not free
+/// for the one that is made then.
+fn breaks(files: &SimFiles) {
+    files.open("index", false).unwrap().unwrap().truncate(0).unwrap();
+    files.set_free(Some(0));
+}
+
+/// The index of an open store breaks on a full disk, and room comes little by little: ten times too little for it. Each refusal is "the disk is full" and
+/// not "there is no index": what failed for want of room does not count as a making that failed, of which there are two. With room it is back.
+///
+/// Plant "a full disk uses up the tries".
+#[test]
+fn room_that_comes_slowly_does_not_use_up_the_tries() {
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, Settings { index_cache: Some(0), ..settings() }).unwrap();
+    put(&s, 0..3000, 4);
+    s.flush().unwrap();
+    breaks(&files);
+    let (mut free, mut refused) = (0, 0);
+    loop {
+        match s.feed(0, 9999) {
+            Ok(all) => break assert_eq!(all.len(), 3000),
+            Err(Error::Full) => refused += 1,
+            Err(e) => panic!("with {free} bytes free, after {refused} refusals: {e}"),
+        }
+        assert!(s.trouble().room_at_least > free, "{:?} with {free}", s.trouble());
+        // more than the store waits for before it tries again
+        free += 100_000;
+        files.set_free(Some(free));
+    }
+    let tried = s.index_news().len();
+    println!("{refused} refusals, {tried} makings");
+    assert!(refused > 5 && tried > 5, "{refused}, {tried}");
+    assert_eq!((s.trouble().no_index, s.is_stopped()), (None, false));
+}
+
+/// The index of an open store breaks on a full disk when it is much smaller than what the log asks for, and the host frees what it is told. Each time it is told
+/// more than what was free and did not do, so that it comes to an end.
+///
+/// Plant "so does a store that is open".
+#[test]
+fn an_open_store_asks_for_more_than_what_did_not_do() {
+    let mut most = 0;
+    for (rows, names) in [(1000, 0), (1000, 8), (1000, 16), (3000, 16)] {
+        let files = SimFiles::new();
+        let set = Settings { index_cache: Some(0), flush_every: 1_000_000, ..settings() };
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        put(&s, 0..10, names);
+        s.flush().unwrap();
+        put(&s, 10..rows, names);
+        breaks(&files);
+        let (mut free, mut rounds) = (0, 0);
+        while let Err(e) = s.feed(0, 9999) {
+            let asked = s.trouble().room_at_least;
+            rounds += 1;
+            assert!(
+                matches!(e, Error::Full) && asked > free && rounds <= 5,
+                "{rows} rows of {names} names, {rounds}: {e}, {asked} asked after {free}"
+            );
+            free = asked;
+            files.set_free(Some(free));
+        }
+        println!("{rows} rows of {names} names: {rounds} rounds, {free} bytes");
+        most = most.max(rounds);
+        assert_eq!(s.feed(0, 9999).unwrap().len() as u64, rows);
+    }
+    assert!(most > 2, "{most}");
+}
+
+/// One segment of the facts is gone, with more names than the note has room for, and only the old index has them. An open that is killed while it makes the index again leaves the
+/// note without some, and nothing else is lost: so the next open can only say that facts are lost if the note says that it has not all names.
+///
+/// Plant "that not all names had room is not said".
+#[test]
+fn a_note_without_room_for_all_names_says_so() {
+    let set = || {
+        let mut set = settings();
+        set.log.facts = 200 << 10;
+        set
+    };
+    let files = SimFiles::new();
+    let (s, _) = open_as(&files, 1, set()).unwrap();
+    let keys: Vec<Vec<u8>> = (0..600u16).map(|n| [&n.to_be_bytes()[..], &[7; 100]].concat()).collect();
+    let change = |keys: &[Vec<u8>], value: &[u8]| {
+        for part in keys.chunks(50) {
+            let all: Vec<_> = part.iter().map(|k| Change { space: 1, key: k, value: Some(value) }).collect();
+            s.change(&all).unwrap();
+        }
+    };
+    let segments = || files.disk().0.keys().filter(|n| n.starts_with("own-0")).cloned().collect::<Vec<_>>();
+    // the first segment has something else, the second the keys, the third what comes after
+    let mut n = 0u16;
+    let mut fill = |until: usize| {
+        while segments().len() < until {
+            n += 1;
+            change(&[[&b"other"[..], &n.to_be_bytes()].concat()], &[1; 3000]);
+        }
+    };
+    fill(2);
+    change(&keys, b"value");
+    assert_eq!(segments().len(), 2);
+    fill(3);
+    s.close().unwrap();
+    let mut disk = files.disk();
+    let gone = segments()[1].clone();
+    disk.0.remove(&gone).unwrap();
+    let files = SimFiles::from_disk(disk, true);
+    let (s, opening) = open_as(&files, 2, set()).unwrap();
+    let named = |s: &Sim| keys.iter().filter(|k| matches!(s.fact(1, k), Err(Error::Damaged { .. }))).count();
+    assert!(named(&s) == keys.len() && !opening.facts_lost, "all of it has a name: {}, {opening:?}", named(&s));
+    let record = files.record();
+    std::mem::forget(s);
+    let (mut fewer, mut silent) = (0, 0);
+    for at in 0..=record.len() {
+        let (s, opening) = open_as(&record.killed(at), 2, set()).unwrap();
+        let there = named(&s);
+        fewer += u32::from(there < keys.len());
+        silent += u32::from(there < keys.len() && !opening.facts_lost);
+    }
+    println!("{} operations, {fewer} times not all names were there, {silent} times without a word", record.len());
+    assert_eq!(silent, 0);
+    assert!(fewer > 10, "{fewer}");
+}
