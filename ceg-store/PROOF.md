@@ -97,17 +97,18 @@ resident of the whole process, the binary's pages with it (`VmHWM`, set back bef
 | was killed, 63 rows: the most at `flush_every` 64 | 61 / **89** / 95 ms | 19 / 20 / 36 ms | 13,904 KB | 14,728 KB | e7acdcd0 |
 | was killed, 255 rows: the most at 256, as it was | 242 / **289** / 378 ms | 66 / **79** / 89 ms | 14,712 KB | 14,756 KB | 5a73ea60 |
 
-**With an end that is torn, and since an open writes down what it finds** (`a_million_rows_with_a_torn_end`; 2026-12-30). 1,000,000 rows of 4,500 bytes, 63 of them not in the index but where it was closed; nine opens each, the code of 7fd41462 and
+**With an end that is lost, and since an open writes down what it finds** (`a_million_rows_with_a_torn_end`; 2026-12-30). 1,000,000 rows of 4,500 bytes, 63 of them not in the index but where it was closed; nine opens each, the code of 7fd41462 and
 of 50dae163 in turn on one quiet machine, each with a store of its own; least / **middle** / most in ms, and the syncs that the open makes:
 
 | the process before | warm, 7fd41462 | warm, 50dae163 | syncs | cold, 7fd41462 | cold, 50dae163 | most memory now |
 |---|---|---|---|---|---|---|
 | closed the store | 2.7 / **4.1** / 4.5 | 2.6 / **3.6** / 4.9 | 7, 7 | 15 / **17** / 27 | 12 / **19** / 31 | 14,632 KB |
 | was killed | 20 / **25** / 30 | 19 / **23** / 26 | 9, 8 | 80 / **90** / 131 | 74 / **88** / 106 | 14,896 KB |
-| was killed, the last commit torn | 21 / **28** / 51 | 20 / **23** / 36 | 12, 12 | 72 / **89** / 98 | 69 / **88** / 131 | 14,924 KB |
+| was killed, and the last 1,000 bytes of what was confirmed are lost | 21 / **28** / 51 | 20 / **23** / 36 | 12, 12 | 72 / **89** / 98 | 69 / **88** / 131 | 14,924 KB |
 | the same, and killed again when the open had returned (now with the note `not-told`) | 23 / **31** / 35 | 22 / **28** / 32 | 8, 7 | 63 / **100** / 185 | 86 / **95** / 115 | 14,936 KB |
 
-The open got no slower. The same again on 90f5ab74 in turn with 50dae163, nine each, the middle in ms: closed 3.4 (3.2), killed 21.6 (19.8), torn 23.6 (23.4), torn and opened before 26.3 (24.1); cold 15.0 (15.5), 81.0 (83.5), 81.0 (84.2), 83.2 (85.6); the same syncs, at most 14,912 KB. Cold is as after a power cut: about 105 ms was accepted. Not timed: a log that is hurt in more places, and a disk whose syncs are slow (here the middle one of them takes 0.25 ms, and some took 8).
+The open got no slower. (Until 2026-12-30 this table called the third row "torn". It is none: a kill in the middle of a write leaves a part of a commit that was never confirmed, the open cuts that off and makes 9 syncs, one less than on 50dae163;
+bytes of a confirmed commit that are gone are damage, which the open tells of, with 12 syncs. The torn end is measured by itself since.) The same again on 90f5ab74 in turn with 50dae163, nine each, the middle in ms: closed 3.4 (3.2), killed 21.6 (19.8), an end lost 23.6 (23.4), an end lost and opened before 26.3 (24.1); cold 15.0 (15.5), 81.0 (83.5), 81.0 (84.2), 83.2 (85.6); the same syncs, at most 14,912 KB. Cold is as after a power cut: about 105 ms was accepted. Not timed: a log that is hurt in more places, and a disk whose syncs are slow (here the middle one of them takes 0.25 ms, and some took 8).
 
 A closed store opened in 2.5 / 3.6 / 4.3 ms on 928da91d. The code, the disk and how the cache is dropped have changed
 since; which of them it is was not looked into.
@@ -660,8 +661,17 @@ that is true, which is asked of the bytes: at that place they are like no moment
 
 **Closed in order, syncs not kept, an end lost** (`closed_in_order_and_an_end_lost_is_told_however_the_open_ends`): none of the disks above had been closed, and part D found by another test that an open took the word of the close away before it had written down what
 only that word could say. Three stores that were closed (one with an older `confirmed`, one of those without a reserve), six kinds of hurt, the open ended at every operation: on the source of dd783455 the next one told less, or more and not true, after 510 of 28,968, also
-after a plain refusal with nothing in the reserve; on part D's c3370554 the same after 25,924 of 25,924. Not asked: such a folder moved to a volume that keeps syncs, and a power cut in the first open there; the index that this open deletes can come back, and
-the next one then knows more names of what is lost than an open that nothing disturbed.
+after a plain refusal with nothing in the reserve; on part D's c3370554 the same after 25,924 of 25,924. Not asked: such a folder moved to a volume that keeps syncs, and a power cut in the first open there: that is `proof_moved`, below.
+
+**Known, and left as it is, on Windows: one loss too many can be counted after a power cut in the first open of a folder that was moved** (`proof_moved`). A store is closed in order on a volume that keeps no syncs, its folder comes to one that keeps them, and the end of the facts is lost.
+The open there does not trust the index and deletes it. On Unix the store syncs the folder after a deletion. On Windows `SystemFiles` syncs no folder, so a deletion is as safe as the file system makes it by itself (whether NTFS brings a deletion back while a later write stays nobody has run). If the
+power goes in that open and the index is back, the next open marks the same lost end once more: **the losses of facts are one too high, and `facts_lost` stays true though the names of all that is lost are known.** Nothing is hidden, what is read is right. Asked against the truth of what
+the store held when it was closed, the power cut at every operation of that open, on 90f5ab74 with FULL:
+
+| | the same | more, and true | one lost end counted twice | less |
+|---|---|---|---|---|
+| a deletion is safe when it returns (Unix) | 52,140 of 52,140 | 0 | 0 | 0 |
+| it can come back | 50,238 of 51,156 | 838 | 80 | 0 |
 
 **Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts; 5 of 11,856 in the scene where it was met, all at that one operation). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
 in it, and `remove_aside` takes it away.
@@ -734,7 +744,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 78 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 80 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

@@ -251,6 +251,8 @@ fn the_process_that_opens() {
     let opened = memory();
     let say = |what: &str, n: u128| println!("\nsaid {what} {n}");
     say("made_again", opening.index_made_again.into());
+    say("damages", opening.damage.len() as u128);
+    say("cut", opening.cut.into());
     if std::env::var("CLOSE_IT").is_ok() {
         s.close().unwrap();
         std::process::exit(0);
@@ -405,17 +407,30 @@ fn a_million_rows_after_a_kill() {
     }
 }
 
-/// As a kill in the middle of a write leaves it: the last 1,000 bytes of the last commit are not there.
-fn tear(folder: &Path) {
+/// The last segment of the statements, and how long it is.
+fn last_segment(folder: &Path) -> (PathBuf, u64) {
     let names = fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
     let last = names.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("log-")).max().unwrap();
-    let f = fs::OpenOptions::new().write(true).open(&last).unwrap();
-    let len = f.metadata().unwrap().len();
+    let len = fs::metadata(&last).unwrap().len();
     assert!(len > 10_000, "a segment that has only begun");
-    f.set_len(len - 1000).unwrap();
+    (last, len)
 }
 
-/// What each open does to the files, and how long it takes: after a close, after a kill, after a kill that tore the last commit, and
+/// As a kill in the middle of a write leaves it: the first 3,000 bytes of a commit that was never confirmed, here those of the one before it.
+fn tear(folder: &Path) {
+    let (last, len) = last_segment(folder);
+    let b = fs::read(&last).unwrap();
+    let f = fs::OpenOptions::new().append(true).open(&last).unwrap();
+    std::io::Write::write_all(&mut &f, &b[len as usize - 5000..len as usize - 2000]).unwrap();
+}
+
+/// The last 1,000 bytes of a commit that was confirmed are gone. No kill does that: it is damage, and the open tells of it.
+fn lose_the_end(folder: &Path) {
+    let (last, len) = last_segment(folder);
+    fs::OpenOptions::new().write(true).open(&last).unwrap().set_len(len - 1000).unwrap();
+}
+
+/// What each open does to the files, and how long it takes: after a close, after a kill, after a kill in the middle of a write, with the end of what was confirmed lost, and
 /// after that once more, with the note of what the one before it found. For an end that is cut off the open writes what it found, the last commit
 /// once more, the word that it was confirmed, and the cut, each with a sync.
 ///
@@ -446,7 +461,9 @@ fn a_million_rows_with_a_torn_end() {
     };
     for _ in 0..env("ROUNDS", 5) {
         for cold in [false, true] {
-            for how in ["closed", "killed", "torn", "torn, and opened before"] {
+            for how in
+                ["closed", "killed", "torn", "torn, and opened before", "an end lost", "an end lost, and opened before"]
+            {
                 let mut counted = 0;
                 for counts in [true, false] {
                     match how {
@@ -455,6 +472,9 @@ fn a_million_rows_with_a_torn_end() {
                     }
                     if how.starts_with("torn") {
                         tear(&folder);
+                    }
+                    if how.starts_with("an end") {
+                        lose_the_end(&folder);
                         held -= 1;
                     }
                     if how.ends_with("before") {
@@ -466,6 +486,9 @@ fn a_million_rows_with_a_torn_end() {
                         println!("{how}, cold {cold}, {counted} syncs:");
                         let said = open(&folder, held, size, 0, cold);
                         assert_eq!(said("made_again"), 0);
+                        // each is what it is called: a torn end is cut off and is no damage, and a lost one is told
+                        assert_eq!(said("damages") > 0, how.starts_with("an end"), "{how}");
+                        assert_eq!(said("cut") > 0, how.starts_with("torn"), "{how}");
                         all.entry((how, cold)).or_default().push([
                             said("open_us"),
                             counted,
