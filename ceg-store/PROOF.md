@@ -464,6 +464,15 @@ And one never saw what it was for: the table of hurts took "damaged" as a right 
   says that nothing was overwritten", needed a rare disk among 6,000 of three workloads; `a_text_whose_mark_is_torn_is_not_served` makes the torn marks now, all 128 ways, and waits
   for none. L2, "a panic of redb in an open is not caught": such a panic comes about 0.7 times in a workload (44 in 60), and the test had two; it has ten.
 
+**The index's tests (part C, 2026-12-30).** Each that counts cases fails if there were too few, and was seen to fail with its damage taken out. Three things were not tried though a test was
+green, in two tests:
+
+- `index_cuts::a_fault_is_an_error_and_never_a_wrong_answer`, a read that fails, with a cache of 8 MB: met once, for nothing is read twice there. With 64 KB over 200 times.
+- The same test, a wrong bit in a read, with that cache: never met. With 64 KB over 200 times.
+- `index_threads::a_sync_that_fails_under_readers`: no reader got an answer beside the sync, in 60 of 60. The sync waits for six answers now.
+
+None of them hid a fault. Others counted power cuts and not those that lost something; now they count these.
+
 ## Three questions that were open
 
 - **What a flipped bit takes lay in what it hit** (`proof_faults`, same name), at any moment of the work, on the disk or in one read:
