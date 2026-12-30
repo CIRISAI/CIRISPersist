@@ -33,50 +33,42 @@ pub(super) fn is_said<F: Files>(files: &F, what: &str) -> Result<bool> {
 /// So a file of these begins. After it come the marks of what was lost, 8 bytes each.
 const BEGIN: &[u8; 24] = b"records are lost; where:";
 
-/// The marks in it, each once. A file without any, for the disk was full, or one of an older version, says one thing.
+/// The marks in it, each once. A file without any says one thing: it is of an older version, or the power went when it was begun.
 pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
+    let marks = placed(files, what)?;
+    Ok(if marks.is_empty() && is_said(files, what)? { vec![0] } else { marks })
+}
+
+/// The marks that are written there.
+fn placed<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
     let Some(f) = files.open(what, false)? else { return Ok(vec![]) };
     let mut b = vec![0; usize::try_from(f.size()?).unwrap_or(0).min(MOST)];
     let n = f.read_at(&mut b, 0)?;
     let all = b.get(BEGIN.len()..n).unwrap_or_default().chunks_exact(8);
-    let marks: Vec<u64> = all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).collect();
-    Ok(if marks.is_empty() { vec![0] } else { marks })
+    Ok(all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).collect())
 }
 
 /// As long as such a file gets: with 131,069 marks. A loss after that has none, and [`Counts`] stays as it is.
 const MOST: usize = 1 << 20;
 
 /// Write down that these are lost. One that is there already is not written again, so that the same loss found again is no new
-/// one. With `last` there is no more room to be had, and an empty file says it too; `Error::Full` if there is no room
-/// even for that.
-pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64], last: bool) -> Result<()> {
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let mut all = marks(files, what)?;
-    let (had, before) = (!all.is_empty(), all.len());
-    for &mark in lost {
-        if !all.contains(&mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
-            all.push(mark);
+/// one. `Error::Full`: there is no room for it. It can be done again then, and what is there of it says no more than that something is lost.
+pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
+    let mut all = placed(files, what)?;
+    let before = all.len();
+    for mark in lost {
+        if !all.contains(mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
+            all.push(*mark);
         }
     }
-    if had && all.len() == before {
+    if all.len() == before {
         return Ok(());
     }
     let Some(f) = files.open(what, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
     // the old ones again at their places: what a cut leaves of this is no less than there was
     let bytes: Vec<u8> = BEGIN.iter().copied().chain(all.iter().flat_map(|m| m.to_le_bytes())).collect();
-    match f.write_at(&bytes, 0) {
-        Err(Error::Full) if last => f.sync(),
-        Err(Error::Full) if !had => {
-            // a part of it would be taken for a loss that was there before
-            drop(f);
-            files.delete(what)?;
-            Err(Error::Full)
-        }
-        Ok(()) => f.sync(),
-        failed => failed,
-    }
+    f.write_at(&bytes, 0)?;
+    f.sync()
 }
 
 /// The mark of a loss that is new. A note is written anew, so one that is lost was not lost before, and counts again.
@@ -113,12 +105,9 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
 /// later, as when a hole grows.
 ///
-/// **On a full disk the number can miss a new loss, so whoever goes by the number also looks whether this open told of one**:
-/// [`super::Opening::damage`]. It is told there all the same, and [`super::Losses`] lists it.
+/// Whoever goes by the number also looks whether this open told of a loss, [`super::Opening::damage`]; [`super::Losses`] lists them.
 ///
-/// Limits: on a full disk a loss may be written down without its place. If there was none before, it counts as one, and
-/// again once its place can be written; else it is counted only if it is found again when there is room, and not every loss is found twice. And 131,069 are the
-/// most that are written: **what is lost after that is not counted**, so the number stays as it is and says nothing any more.
+/// Limits: 131,069 are the most that are written. **What is lost after that is not counted**, so the number stays as it is and says nothing any more.
 /// That something is lost is still said then, and [`super::Losses`] still names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {

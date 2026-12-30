@@ -851,8 +851,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
                 assert!(opening.index_broke == right.index_broke || broken_since(&opening), "{what}: {opening:?}");
-                assert!(opening.counts.facts >= right.counts.facts, "{what}: {opening:?}");
-                assert!(opening.counts.statements >= right.counts.statements, "{what}: {opening:?}");
+                assert_eq!(opening.counts, right.counts, "{what}");
                 assert_eq!(opening.cut, right.cut, "{what}");
             };
             // an open that is refused, so that none of these had told anything

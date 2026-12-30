@@ -491,7 +491,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         let mut moving = !names.is_empty();
         write_evidence(&mut log, &mut opening.used_reserve, &*files, evidence)?;
-        note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news, false))?;
+        note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
         opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
         names.append(&mut news.named);
         let (mut walked, mut waits) = (None, false);
@@ -535,7 +535,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     evidence.add(&news.damage);
                     names = lost_names(&*files, &index, covered, &mut news)?;
                     moving = !names.is_empty();
-                    note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news, false))?;
+                    note(&mut log, &mut opening.used_reserve, &mut || write_down(&*files, &news))?;
                     opening.facts_lost = lost::is_said(&*files, lost::LOST)?;
                     names.append(&mut news.named);
                 }
@@ -838,12 +838,12 @@ fn note<F: Files>(log: &mut Log<F>, used: &mut bool, write: &mut dyn FnMut() -> 
 }
 
 /// Write down what is lost, before anything takes away what says it.
-fn write_down<F: Files>(files: &F, news: &lost::News, last: bool) -> Result<()> {
+fn write_down<F: Files>(files: &F, news: &lost::News) -> Result<()> {
     let mut indexed = news.indexed.clone();
     indexed.extend(news.named_marks());
-    lost::say(files, lost::INDEXED, &indexed, last)?;
-    lost::say(files, lost::STATEMENTS, &news.statements, last)?;
-    lost::say(files, lost::LOST, &news.lost, last)
+    lost::say(files, lost::INDEXED, &indexed)?;
+    lost::say(files, lost::STATEMENTS, &news.statements)?;
+    lost::say(files, lost::LOST, &news.lost)
 }
 
 /// An index that was made from the whole log is made safe at once.
@@ -897,10 +897,10 @@ fn open_log<F: Files>(
                 true => lost::mark(d),
                 false => lost::new_mark(&**files, what, d)?,
             };
-            log::with_room(&**files, &mut || lost::say(&**files, what, &[mark], false))?;
+            log::with_room(&**files, &mut || lost::say(&**files, what, &[mark]))?;
         }
         let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();
-        log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements, false))
+        log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements))
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
     evidence.add(&log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
