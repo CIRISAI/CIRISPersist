@@ -2,7 +2,8 @@
 //! power goes under that open and more is lost before the next, the next one must not take the second loss for the first.
 //!
 //! What the store answers is compared with what was PUT, and with no other open of the store: each thing is there as it was put, or it reads as
-//! damaged, or the host is told that it is lost or may be.
+//! damaged, or the host is told that it is lost or may be. One exception, and it is counted: where this test itself took away the file that
+//! says so (`statements-lost`, `facts-lost`), nothing tells any more.
 #![cfg(feature = "ceg-under-test")]
 
 use ceg_store::sim::{Disk, Rng, SimFiles};
@@ -227,6 +228,7 @@ async fn what_is_lost_after_an_open_was_stopped_is_told() {
         end.min(1024) + draw.below(end.saturating_sub(1024) as u64) as usize
     };
     let (mut disks, mut two, mut facts, mut statements, mut by_name) = (0, 0, 0, 0, 0);
+    let mut untold = 0;
     let mut silent = vec![];
     for scene in 0..12 {
         // the index with both, gone before the first hurt, or gone with the second
@@ -292,7 +294,17 @@ async fn what_is_lost_after_an_open_was_stopped_is_told() {
                 facts += found.facts;
                 statements += found.statements;
                 by_name += found.by_name;
+                // The word that something is lost, taken away itself, takes the telling with it (a limit of the store, STEP2.md).
+                let word_gone = |what: &str| {
+                    matches!(second_how, Hurt::Gone)
+                        && (file == "statements-lost" && what.contains(": statement ")
+                            || file == "facts-lost" && what.contains(": fact "))
+                };
                 for what in found.silent {
+                    if word_gone(&what) {
+                        untold += 1;
+                        continue;
+                    }
                     silent.push(format!(
                         "scene {scene}, {first_file} {first_how:?} at {first}, stopped at {operation} ({variant}), {file} {second_how:?} at {at}, index goes {index_goes}: {what}"
                     ));
@@ -300,7 +312,7 @@ async fn what_is_lost_after_an_open_was_stopped_is_told() {
             }
         }
     }
-    println!("{disks} disks, on {two} more was lost by the second hurt; {facts} facts and {statements} statements not as they were put, {by_name} told by name alone; {} silent", silent.len());
+    println!("{disks} disks, on {two} more was lost by the second hurt; {facts} facts and {statements} statements not as they were put, {by_name} told by name alone; {untold} untold, for the test took away the word itself; {} silent", silent.len());
     for what in silent.iter().take(20) {
         println!("  {what}");
     }
