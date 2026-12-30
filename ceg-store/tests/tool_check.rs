@@ -161,13 +161,13 @@ fn check(disk: &Disk, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
 /// The same for an index that was made under `by`.
 fn check_of(disk: &Disk, by: &dyn Rule, rule: Option<&dyn Rule>) -> Option<(Anew, Answer)> {
     let files = SimFiles::from_disk(disk.clone(), false);
-    let mut index = opened(files.clone()).unwrap();
+    let mut index = opened(files.clone()).ok()?;
     let (a, b, version) = index.covers();
     let (log, opening) = Log::open(Arc::new(files), settings().log, (a, b)).ok()?;
     if !opening.index_fits || version != by.version() {
         return None;
     }
-    log.walk((a, b), by, &mut |c| index.add(&c)).unwrap();
+    log.walk((a, b), by, &mut |c| index.add(&c)).ok()?;
     let (anew, mut answer) = (Anew::of(&log, rule), Answer::default());
     anew.compare(&*index, &mut answer);
     Some((anew, answer))
@@ -198,7 +198,12 @@ fn an_index_after_a_power_cut_is_right() {
         // the second half of the work is under this rule
         let after = record.len() / 2 + i * (record.len() / 2) / n;
         let disk = record.disk(after, i as u64, &mut seeded(i as u64));
-        let Some((anew, answer)) = check(&disk, Some(&Rules)) else { return };
+        let Some((anew, answer)) = check(&disk, Some(&Rules)) else {
+            // the power went while the index was made anew under this rule: there is still the one of the rule before, or one just begun
+            let version = opened(SimFiles::from_disk(disk.clone(), false)).unwrap().covers().2;
+            assert!(version != Rules.version(), "after {after}: an index of this rule was not compared");
+            return;
+        };
         assert!(answer.differences.is_empty() && answer.broke_off.is_none(), "after {after}: {answer:?}");
         assert_eq!(answer.parts.iter().filter(|p| p.1 == How::Full).count(), 8);
         compared.fetch_add(1, Ordering::Relaxed);
@@ -240,14 +245,15 @@ fn an_index_is_not_blamed_for_the_log() {
             }
         }
         for rule in [Some(&Rules as &dyn Rule), None] {
-            let Some((_, answer)) = check(&disk, rule) else { continue };
+            let (anew, answer) = check(&disk, rule).unwrap();
+            assert!(answer.left_out == 0 || !anew.damage.is_empty(), "{i}: left out, and the log is sound: {answer:?}");
             assert!(answer.differences.is_empty() && answer.broke_off.is_none(), "{i}: {answer:?}");
             compared.fetch_add(1, Ordering::Relaxed);
             left_out.fetch_add(answer.left_out.min(1), Ordering::Relaxed);
         }
     });
     println!("{n} hurt logs: {compared:?} comparisons, {left_out:?} with statements left out");
-    assert!(compared.into_inner() > n && left_out.into_inner() > n / 4);
+    assert!(compared.into_inner() == 2 * n && left_out.into_inner() > n / 4);
 }
 
 fn sum(block: u64, bytes: &[u8]) -> u32 {
@@ -299,13 +305,80 @@ fn all(index: &dyn Index) -> Result<Vec<String>> {
     Ok(all)
 }
 
-/// From here on a panic of the index's engine is not printed; any other is.
+/// Every line of every table, with what [`all`] and the comparison leave out: the bytes of proofs, and what erased statements have
+/// more than the log keeps.
+fn everything(disk: &Disk) -> Option<Vec<String>> {
+    let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
+    let mut all = vec![];
+    for table in Table::ALL {
+        index
+            .lines(table, &mut |line| {
+                all.push(format!("{line:?}"));
+                if all.len() < 100_000 {
+                    Walk::On
+                } else {
+                    Walk::Stop
+                }
+            })
+            .ok()?;
+    }
+    Some(all)
+}
+
+/// Every line that a table has, for [`looked_up`].
+fn lines_of(index: &dyn Index) -> Vec<Line> {
+    let mut all = vec![];
+    let add = &mut |line| {
+        all.push(line);
+        Walk::On
+    };
+    Table::ALL.iter().for_each(|t| index.lines(*t, add).unwrap());
+    all
+}
+
+/// What the index of a disk answers when it is asked for each of these by its key. A wrong bit in an inner page of a tree leaves every line
+/// where it was, and leads whoever looks one up elsewhere.
+fn looked_up(disk: &Disk, lines: &[Line]) -> Option<Vec<String>> {
+    let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
+    let mut answers = vec![];
+    for line in lines {
+        let mut found = vec![];
+        let held = &mut |h: ceg_store::types::Held| {
+            found.push(h.number);
+            Walk::On
+        };
+        let done = match line {
+            Line::Voice(row, _) => index.voices(row, held),
+            Line::Waiting(row, _) => index.waiting(row, held),
+            Line::Room(room, family, _) => index.room(room, &[*family], held),
+            Line::Name(row, _) => index.namers(row, held),
+            Line::Key(key, _) => index.under(key, held),
+            Line::Statement(id, _) => index.statement(id).map(|h| found.extend(h.map(|h| h.number))),
+            Line::Proof(n, ..) => index.proof(*n).map(|p| found.extend(p.map(|p| p.0))),
+            Line::Fact(space, key, _) => index
+                .fact(*space, key)
+                .map(|at| found.extend(at.map(|at| u64::from(at.segment) << 32 | u64::from(at.offset)))),
+            Line::ByRow(key, ..) => index.rows_under(&[*key], None, &mut |row| {
+                found.push(u64::from(crc32fast::hash(row)));
+                Walk::On
+            }),
+        };
+        answers.push(format!("{found:?} {}", done.is_ok()));
+    }
+    Some(answers)
+}
+
+/// Panics that are not the engine's: of the crate itself, or of a test.
+static OTHERS: AtomicUsize = AtomicUsize::new(0);
+
+/// From here on a panic of the index's engine is not printed; any other is, and is counted, for a test that catches panics.
 fn quiet() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let others = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if !info.location().is_some_and(|l| l.file().contains("redb")) {
+                OTHERS.fetch_add(1, Ordering::Relaxed);
                 others(info);
             }
         }));
@@ -356,6 +429,9 @@ fn a_wrong_bit_in_the_index() {
     const BLOCK: usize = 4096;
     let whole = worked(23).disk();
     let original = all(&RedbIndex::open(SimFiles::from_disk(whole.clone(), false)).unwrap()).unwrap();
+    let all_there_is = everything(&whole).unwrap();
+    let lines = lines_of(&*opened(SimFiles::from_disk(whole.clone(), false)).unwrap());
+    let answers = looked_up(&whole, &lines).unwrap();
     let blocks = (whole.0["index"].len() / BLOCK - 3).min(1024);
     let names = {
         let index = RedbIndex::open(SimFiles::from_disk(whole.clone(), false)).unwrap();
@@ -379,8 +455,6 @@ fn a_wrong_bit_in_the_index() {
         index[at] ^= 1 << rng.below(8);
         let crc = sum(block as u64 + 1, &index[start..start + BLOCK]);
         index[2 * BLOCK + block * 4..][..4].copy_from_slice(&crc.to_le_bytes());
-        let caught =
-            |f: &dyn Fn() -> Option<bool>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None);
         let differs = caught(&|| {
             let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
             Some(all(&*index).ok()? != original)
@@ -392,6 +466,12 @@ fn a_wrong_bit_in_the_index() {
             stopped.fetch_add(1, Ordering::Relaxed);
             return;
         };
+        if !differs && (a || b) {
+            // no false alarm: something that is not compared is another, or an answer is
+            let is_other = caught(&|| everything(&disk)).is_none_or(|e| e != all_there_is)
+                || caught(&|| looked_up(&disk, &lines)).is_none_or(|a| a != answers);
+            assert!(is_other, "{i}: nothing is wrong, and it is told");
+        }
         if differs && !a {
             missed.lock().unwrap().push(i);
         }
@@ -409,6 +489,7 @@ fn a_wrong_bit_in_the_index() {
     assert!(missed.is_empty(), "not found with the rule: {missed:?}");
     assert!(without.into_inner() < with.into_inner() && other.into_inner() > n / 50);
     assert!(stopped.into_inner() > n / 200);
+    assert_eq!(OTHERS.load(Ordering::Relaxed), 0, "a panic that is not the engine's was caught");
     // under SHIFT 0 to 15 it is 24 to 66, and 1 to 5 if these bits lie anywhere in the file
     assert!(rule_alone.into_inner() > n / 500);
 }
@@ -512,25 +593,8 @@ fn alter(whole: &Disk, by: &dyn Rule) {
         assert!(answer.differences.is_empty() && answer.broke_off.is_none());
     }
     let read = read.lock().unwrap().clone();
-    // with what the comparison leaves out: the bytes of proofs, and what erased statements have more than the log keeps
-    let everything = |disk: &Disk| -> Option<Vec<String>> {
-        let index = opened(SimFiles::from_disk(disk.clone(), false)).ok()?;
-        let mut all = vec![];
-        for table in Table::ALL {
-            index
-                .lines(table, &mut |line| {
-                    all.push(format!("{line:?}"));
-                    if all.len() < 100_000 {
-                        Walk::On
-                    } else {
-                        Walk::Stop
-                    }
-                })
-                .ok()?;
-        }
-        Some(all)
-    };
     let original = everything(whole).unwrap();
+    let what_is_compared = all(&*opened(SimFiles::from_disk(whole.clone(), false)).unwrap()).unwrap();
     let blocks = (whole.0["index"].len() / BLOCK - 3).min(1024);
     let n = env("CHECK_BLOCKS", 600) as usize;
     let [with, without, free, left_out, unused] = [(); 5].map(|()| AtomicUsize::new(0));
@@ -553,9 +617,11 @@ fn alter(whole: &Disk, by: &dyn Rule) {
                 caught(&|| check_of(&disk, by, rule).map(|(_, a)| !a.differences.is_empty() || a.broke_off.is_some()));
             found.unwrap_or(true)
         };
-        without.fetch_add(usize::from(seen(None)), Ordering::Relaxed);
+        let (a, b) = (seen(Some(by)), seen(None));
+        assert!(a || !b, "{i}: seen without the rule and not with it");
+        without.fetch_add(usize::from(b), Ordering::Relaxed);
         let at = (3 + block) as u64;
-        let count = if seen(Some(by)) {
+        let count = if a {
             &with
         } else if read.contains(&at) {
             // the block was read, and what the index has is the same, or it is something nobody compares
@@ -563,6 +629,9 @@ fn alter(whole: &Disk, by: &dyn Rule) {
             if same {
                 &unused
             } else {
+                // proofs and what erased statements have more than the log keeps: that is what `all` passes over
+                let compared = caught(&|| all(&*opened(SimFiles::from_disk(disk.clone(), false)).ok()?).ok());
+                assert!(compared.is_some_and(|c| c == what_is_compared), "{i}: another entry, and it is not seen");
                 &left_out
             }
         } else {
@@ -572,18 +641,14 @@ fn alter(whole: &Disk, by: &dyn Rule) {
     });
     println!(
         "{n} altered blocks of {blocks}, {} of them read: {with:?} seen with the rule, {without:?} without. Of the \
-         others {free:?} lie in blocks nobody read, {unused:?} change nothing an entry has",
+         others {free:?} lie in blocks nobody read, {unused:?} change nothing an entry has, and {left_out:?} what is not compared",
         read.len()
     );
-    if left_out.load(Ordering::Relaxed) > 0 {
-        println!(
-            "a remark, not looked at any further: {left_out:?} changed something that no comparison claims to see"
-        );
-    }
     let with = with.into_inner();
     assert!(with >= without.into_inner() && with > n / 20 && read.len() > 10);
     // and what this test is about, those that are not seen
     assert!(free.into_inner() > n / 4 && unused.into_inner() > n / 60);
+    assert_eq!(OTHERS.load(Ordering::Relaxed), 0, "a panic that is not the engine's was caught");
 }
 
 /// The same wrong blocks under the sums they had, so wrong ones: before the index is opened, and under it while it is open.
@@ -592,6 +657,7 @@ fn alter(whole: &Disk, by: &dyn Rule) {
 fn a_block_with_a_wrong_sum() {
     let whole = worked(23).disk();
     let len = whole.0["index"].len() as u64;
+    let original = all(&RedbIndex::open(SimFiles::from_disk(whole.clone(), false)).unwrap()).unwrap();
     let n = env("CHECK_SUMS", 3000) as usize;
     let [refused, broke] = [(); 2].map(|()| AtomicUsize::new(0));
     each(n, |i| {
@@ -603,7 +669,7 @@ fn a_block_with_a_wrong_sum() {
         if before {
             hurt();
         }
-        let Ok(mut index) = RedbIndex::open_with_cache(files.clone(), [0, 1 << 20][i / 2 % 2]) else { return };
+        let mut index = RedbIndex::open_with_cache(files.clone(), [0, 1 << 20][i / 2 % 2]).unwrap();
         if !before {
             hurt();
         }
@@ -613,6 +679,11 @@ fn a_block_with_a_wrong_sum() {
         let mut answer = Answer::default();
         Anew::of(&log, Some(&Rules)).compare(&index, &mut answer);
         let read = all(&index);
+        // no wrong block is taken for a right one: what was not begun anew says what it said, or gives an error
+        if version != 0 {
+            assert!(answer.broke_off.is_some() || answer.differences.is_empty(), "{i}: {answer:?}");
+            assert!(read.as_ref().is_ok_and(|r| *r == original) || read.is_err(), "{i}: it reads as something else");
+        }
         let written = log.walk((a, b), &Rules, &mut |c| index.add(&c)).and_then(|_| index.flush());
         broke
             .fetch_add(usize::from(answer.broke_off.is_some() || read.is_err() || written.is_err()), Ordering::Relaxed);
