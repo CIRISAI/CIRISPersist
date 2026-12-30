@@ -303,8 +303,9 @@ pub struct Opening {
     /// "damaged"; [`Store::losses`] names them. A name means: lost, **or removed since that index was written. Which of the two is not known**, for the log has no
     /// word of a removal. The second is so only with an index of another time than its log: put back by hand, or from a copy that was made while the store ran.
     ///
-    /// It is said at every open until each was put again or removed ([`Store::change`], [`Store::remove_piece`]): then the name is gone for good. This and
-    /// [`Opening::facts_lost`] are two things, and either can be there without the other: names, and that there may be more without one.
+    /// It is said as [`Opening::damage`] is: by the open that gives them to its new index and by every one after that, until the host has made its first change that is safe, or has
+    /// closed the store in order. The names stay until each was put again or removed ([`Store::change`], [`Store::remove_piece`]). This and [`Opening::facts_lost`] are two things,
+    /// and either can be there without the other: names, and that there may be more without one.
     pub facts_named: usize,
     /// **The log of signed statements lost records, and nobody knows which.** Then a statement, or a row, that is not found
     /// may have been there; ask others for it. [`Opening::damage`] says where, at the open that finds it.
@@ -313,9 +314,11 @@ pub struct Opening {
     /// does not count. An index that is made again does not take them along. A damaged record whose head can be read does
     /// not count either, for its id is known.
     ///
+    /// Also where both copies of a segment's header are damaged: they said how long the segment before was, or this one if it was tidied, so an end can be
+    /// missing. It is said then though all may be there.
+    ///
     /// It stays true at every later open: the store writes it down in a file `statements-lost`. Nothing takes it back
-    /// yet. What it cannot tell of is as with [`Opening::facts_lost`], and one thing more: a segment that has lost its end
-    /// while both copies of the next one's header, which says how long it was, are damaged too.
+    /// yet. What it cannot tell of is as with [`Opening::facts_lost`].
     pub statements_lost: bool,
     /// How many losses that makes, of both, since this store was begun.
     pub counts: Counts,
@@ -538,7 +541,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                     waits = true;
                     // the walk may have gone past some of it
                     let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;
-                    Some(Walked { damage, since: 0, something: false, loose: vec![] })
+                    Some(Walked { damage, since: 0, something: false, loose: vec![], given: 0 })
                 }
                 // one that cannot be brought up to date is made again: it is only a cache
                 Err(e) => {
@@ -589,10 +592,11 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         }
         opening.counts = lost::counts(&*files)?;
         opening.statements_lost = opening.counts.statements > 0;
-        // the note is there from the first name on
-        if lost::is_said(&*files, lost::INDEXED)? {
-            opening.facts_named = lost::named(&index);
+        // else the note says how many an open before this one gave
+        if evidence.making {
+            evidence.given = walked.given;
         }
+        opening.facts_named = evidence.given;
         opening.damage = walked.damage;
         // not taken out: an error may still come
         found::add(&mut opening.damage, evidence.losses());
@@ -890,9 +894,11 @@ fn name_again<F: Files, I: Index>(log: &Log<F>, index: &mut I, names: &[Fact], w
     let mut facts = vec![];
     for name in names {
         let Fact::Put(space, key, _) = name else { continue };
-        // the log has another value for it
-        if index.fact(*space, key)?.is_some() {
-            continue;
+        match index.fact(*space, key)? {
+            // the log has another value for it
+            Some(at) if at.len > 0 => continue,
+            // An open that was killed gave it that name already. It counts all the same
+            _ => walked.given += usize::from(*space != LOOSE),
         }
         if *space == LOOSE {
             walked.loose.extend(Id::try_from(&key[..]).ok());
@@ -1043,6 +1049,8 @@ struct Walked {
     something: bool,
     /// The files of pieces that are none.
     loose: Vec<Id>,
+    /// So many names of lost facts were given to the index, if it was made again.
+    given: usize,
 }
 
 /// Read the log into the index from `from` on.
@@ -1090,7 +1098,7 @@ fn follow<F: Files, I: Index, R: Rule>(
         loose.extend(Id::try_from(key).ok());
         Walk::On
     })?;
-    Ok(Walked { damage, since, something, loose })
+    Ok(Walked { damage, since, something, loose, given: 0 })
 }
 
 fn only_entries(c: &Commit) -> bool {

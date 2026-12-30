@@ -116,8 +116,8 @@ fn silent(s: &SaidStore, o: &Opening) -> Vec<String> {
             Ok(None) if deleted || o.facts_lost => {}
             Ok(Some(v)) if !deleted && v == value_of(n) => {}
             Ok(None) => all.push("a fact is not there".to_owned()),
-            // where the word of the deletion is what was lost, and that is told
-            Ok(Some(_)) if deleted && (o.facts_lost || !o.damage.is_empty()) => {}
+            // the word of the deletion is what was lost, and it is told that facts, and what is said of them, are lost
+            Ok(Some(_)) if deleted && o.facts_lost => {}
             Ok(Some(_)) if deleted => all.push("a deleted fact is there".to_owned()),
             Ok(Some(_)) => all.push("a fact reads otherwise".to_owned()),
             Err(e) => all.push(format!("a fact cannot be read: {e}")),
