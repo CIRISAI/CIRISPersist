@@ -398,7 +398,10 @@ fn a_log_that_is_older_than_the_close() {
     let files = Loose(SimFiles::new());
     let store: Best =
         Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap().0;
-    (0..8).for_each(|i| put(&store, i));
+    (0..4).for_each(|i| put(&store, i));
+    store.flush().unwrap();
+    let earlier = files.0.disk();
+    (4..8).for_each(|i| put(&store, i));
     store.flush().unwrap();
     let before = files.0.disk();
     (8..10).for_each(|i| put(&store, i));
@@ -460,6 +463,26 @@ fn a_log_that_is_older_than_the_close() {
         only_the_word += usize::from(is_only_the_word);
     }
     assert_eq!(only_the_word, 6);
+
+    // An open wrote down that the end is lost and was killed before it took the word away; and then more of it was lost. That is one
+    // loss still, though its place is another one
+    let mut disk = whole.clone();
+    disk.0.insert(logs[0].into(), before.0[logs[0]].clone());
+    let files = SimFiles::from_disk(disk, false);
+    drop(Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap());
+    let not_told = files.disk().0["not-told"].clone();
+    let mut disk = whole.clone();
+    for name in [logs[0], "confirmed", "index"] {
+        disk.0.insert(name.into(), earlier.0[name].clone());
+    }
+    let faults = |disk: &Disk| {
+        let check = folder(disk).run("check", &[]);
+        check.out.lines().filter(|l| l.starts_with("DAMAGED")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let without = faults(&disk);
+    disk.0.insert("not-told".into(), not_told);
+    assert_eq!(without.len(), 1, "{without:?}");
+    assert_eq!(faults(&disk), without);
 
     // The store went on after that close, and the word of it is back: that is no loss
     let files = Loose(SimFiles::from_disk(whole.clone(), false));
