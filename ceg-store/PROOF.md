@@ -18,7 +18,7 @@ beside it, for an operation with little to lose has few.
 | 2. The six mistakes are found | yes | `proof_mistakes` (feature `mistakes`) | each from each of 6 workloads, on 20 or more of about 500 disks |
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
-| 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms | `proof_million` | below |
+| 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms. **Not after a kill in the middle of writing an erasure**: 1 to 4 seconds, once, see below | `proof_million` | below |
 | 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); 1,012,128 without unwinding on 7fd41462; see Box 6 |
 
 ### Box 1: each kind by itself
@@ -109,6 +109,27 @@ of 50dae163 in turn on one quiet machine, each with a store of its own; least / 
 
 The open got no slower. (Until 2026-12-30 this table called the third row "torn". It is none: a kill in the middle of a write leaves a part of a commit that was never confirmed, the open cuts that off and makes 9 syncs, one less than on 50dae163;
 bytes of a confirmed commit that are gone are damage, which the open tells of, with 12 syncs. The torn end is measured by itself since.) The same again on 90f5ab74 in turn with 50dae163, nine each, the middle in ms: closed 3.4 (3.2), killed 21.6 (19.8), an end lost 23.6 (23.4), an end lost and opened before 26.3 (24.1); cold 15.0 (15.5), 81.0 (83.5), 81.0 (84.2), 83.2 (85.6); the same syncs, at most 14,912 KB. Cold is as after a power cut: about 105 ms was accepted. Not timed: a log that is hurt in more places, and a disk whose syncs are slow (here the middle one of them takes 0.25 ms, and some took 8).
+
+**All six at once on 38dc5c9b**, in turn with 50dae163, nine each, 1,000,000 rows, least / **middle** / most in ms:
+
+| the process before | warm, 38dc5c9b | warm, 50dae163 | syncs | cold, 38dc5c9b | cold, 50dae163 |
+|---|---|---|---|---|---|
+| closed the store | 3.2 / **3.7** / 5.9 | 3.1 / **3.4** / 5.3 | 6 to 7 | 13 / **15** / 38 | 15 / **21** / 30 |
+| was killed | 19 / **26** / 42 | 18 / **24** / 44 | 8 | 64 / **94** / 150 | 83 / **90** / 137 |
+| was killed in the middle of writing a statement: a torn end | 20 / **24** / 47 | 20 / **27** / 35 | 9 (10) | 68 / **92** / 172 | 64 / **88** / 152 |
+| the same, and killed again when the open had returned | 23 / **30** / 35 | 23 / **31** / 369 | 7 | 80 / **95** / 151 | 78 / **95** / 192 |
+| was killed, and an end that was confirmed is lost | 19 / **23** / 34 | 21 / **26** / 30 | 12 | 63 / **97** / 108 | 65 / **93** / 110 |
+| the same, and killed again when the open had returned | 24 / **27** / 62 | 24 / **30** / 71 | 7 | 69 / **89** / 111 | 67 / **91** / 177 |
+
+At most 14,972 KB. **The one exception: a kill in the middle of writing an erasure** (`a_million_rows_killed_in_an_erasure`; 63 rows not in the index, a first part of the erasure's commit there and nothing overwritten yet). The next open reads every statement, 4.5 GB
+here, to say the erasure again if it was a confirmed one that is damaged. Five opens each in turn, on a machine with 15 GB of memory:
+
+| what had arrived of the erasure | warm, with the mend 6ac1a57d | warm, 38dc5c9b | cold, with the mend | cold, 38dc5c9b |
+|---|---|---|---|---|
+| its first 60 bytes | 0.92 / **3.49** / 3.84 s | 14 / **15** / 17 ms | 2.65 / **2.82** / 2.92 s | 75 / **86** / 93 ms |
+| all but its end | 0.95 / **1.16** / 1.17 s | 1.02 / **3.74** / 3.94 s | 3.14 / **3.29** / 3.53 s | 3.17 / **3.32** / 3.70 s |
+
+About 1 second where all of the log was in the system's cache, and up to 4 where a part had been pushed out of it. It happens once: the open after it takes 21 to 28 ms warm (one of 20 took 522) and 65 to 94 ms cold. At most 14,904 KB. A slower disk takes longer; it was not tried on one.
 
 A closed store opened in 2.5 / 3.6 / 4.3 ms on 928da91d. The code, the disk and how the cache is dropped have changed
 since; which of them it is was not looked into.
@@ -584,6 +605,17 @@ A test that counts fails if what it is about happened too seldom. The harness as
 operation, the process was killed before its work was at its end, the flipped bit was read; after a fault or a kill and then a cut, both. Measured share of the disks, plain runs of the stores' tests: 47 to 100 % where one thing has to happen, 29 to 65 % where both have to;
 flipped bits 495 of 600. The harness's own small store, killed and then cut, has 63 of 899 (7 %): that one test asks for its own number, 50.
 
+## Two losses that the strict test did not see (2026-12-30)
+
+`proof_full` stops an open at every operation and asks that the next one tells no less. Part B and part D found one loss each beside it. Each has a test now that is red on the code before the mend.
+
+- **The last commit is an erasure, a bit in it is wrong, and the open that says it again is stopped in the first record** (`proof_last_commit`, mended by part B). An index that is behind did not hear of the erasure: it said "damaged" where the log says "erased". The text was gone all the time. Not seen
+  before, for no disk ended in an erasure with a wrong bit in that commit; and it takes the note `confirmed` to be behind as well, and a write that stops within the first record. Six kinds of last commit, the index kept, behind or gone, `confirmed` knowing of it or not. On `src` of 38dc5c9b 40 of 69,702 such opens forget it, now
+  none. With `FULL=1` a bit in every byte: 8,880 disks, 715,540 opens, none on db8e14ea. In 11,544 of these the open says of more bytes that it cut them, and it is true: the one before it wrote the erasure anew and shorter, and this one cuts the rest off and adds it to what is noted. The file's length is asked.
+- **A store closed in order where syncs are not kept, a file gone that is not the last, and an open that ends in an error after it noted the loss** (`proof_closed`, mended by part D). The next one kept the index and counted fewer losses, and after a close in order nobody told of them any more. Not seen before: the wide test has
+  such damage but never the word of a close, and the test with that word damages the last segment alone, where the word does not fit and the index goes for that. Every file of the log and every note but the word itself, in 8 ways; 456 disks, 7,946 stopped opens, 1,870 where something is lost. Without the mend 86 of them count fewer, 34 of these for
+  good; now none. **No wrong answer**: in 126 more the kept index still listed the statements of a lost segment, line for line as the undamaged store does, with the loss told, and no value that was not put. (This test does not ask for proofs; `store_kept_index` does.)
+
 ## A full disk (`proof_full`, `proof_reserve`, `proof_system`)
 
 Up to 7fd41462 a full disk stopped the store until somebody opened it again. Nothing was lost by that (62,068 disks of a cut in and after a refusal,
@@ -673,6 +705,8 @@ the store held when it was closed, the power cut at every operation of that open
 | a deletion is safe when it returns (Unix) | 52,140 of 52,140 | 0 | 0 | 0 |
 | it can come back | 50,238 of 51,156 | 838 | 80 | 0 |
 
+This test compared one open with another, so a count that is one too low at every open was not found by it (plant E7). Now the number is also asked against the marks in the file `facts-lost`, and E7 is found.
+
 **Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts; 5 of 11,856 in the scene where it was met, all at that one operation). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
 in it, and `remove_aside` takes it away.
 
@@ -744,7 +778,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 80 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 81 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
