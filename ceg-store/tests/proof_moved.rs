@@ -109,12 +109,16 @@ fn see(files: &SimFiles, version: u64, truth: &Truth, place: &str) -> Seen {
     Seen { opening, facts, statements, content, lists, marks }
 }
 
-/// Something that was there at the close is not there, it has no name, and the open does not say that something is lost. Asked of every open, for one that
+/// Something that was there at the close is not there, it has no name, and the open does not say that something is lost; or it counts otherwise than
+/// is written down. Asked of every open, for one that
 /// is silent as the one that nothing disturbed is no better.
 fn silent(seen: &Seen) -> Option<String> {
     let nameless = |all: &BTreeMap<Vec<u8>, Said>| all.values().filter(|s| **s == Said::Nothing).count();
     let (facts, statements) = (nameless(&seen.facts), nameless(&seen.statements));
     let (o, counts) = (&seen.opening, seen.opening.counts);
+    if counts.facts != seen.marks.len() {
+        return Some(format!("{} losses of facts are written down and {} counted", seen.marks.len(), counts.facts));
+    }
     let is = facts > 0 && (!o.facts_lost || counts.facts == 0)
         || statements > 0 && (!o.statements_lost || counts.statements == 0);
     is.then(|| format!("{facts} facts and {statements} statements are missing and nothing says so"))
