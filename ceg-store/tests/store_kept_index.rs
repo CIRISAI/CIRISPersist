@@ -187,14 +187,21 @@ fn ask(s: &OnHost) -> Answers {
     if feed.windows(2).any(|w| w[0].number >= w[1].number) {
         a.wrong.push("two of one number".into());
     }
-    for h in &feed {
-        if let Some((_, proof)) = s.proof(h.number).unwrap() {
-            // each is made of the number of the statement that it proves
-            if proof != [number(h) + 1; 9] {
-                a.wrong.push(format!("the proof of {}", number(h)));
-            }
-            a.proofs.push(h.number);
+    // A proof is bytes to the store, kept under a number. Here each is made of the number that its statement had when it was put, so it is known by
+    // itself which statement it is for. One that is erased has none, and none is under a number that nobody has.
+    for n in 0..99 {
+        let Some((rules, proof)) = s.proof(n).unwrap() else { continue };
+        let of = feed.iter().find(|h| h.number == n);
+        if of.is_none_or(|h| {
+            rules != 1 || proof != [number(h) + 1; 9] || a.statements[usize::from(number(h))] == Said::Erased
+        }) {
+            a.wrong.push(format!("the proof {n}: {rules} {proof:?} of {of:?}"));
         }
+        a.proofs.push(n);
+    }
+    let listed: Vec<_> = s.proofs(1, 0, 99).unwrap().iter().map(|h| h.number).collect();
+    if listed != a.proofs {
+        a.wrong.push(format!("proofs are listed for {listed:?} and given for {:?}", a.proofs));
     }
     let mut list = |name: String, held: Vec<Held>| _ = a.lists.insert(name, held.iter().map(number).collect());
     (0..3).for_each(|k| list(format!("under {k}"), s.under(&key(k), 99).unwrap()));
@@ -232,6 +239,8 @@ struct Sorted {
     listed: usize,
     /// Only the undisturbed one has its proofs, or only the other.
     proofs: usize,
+    /// Proofs that were given by the open after an error, each compared with its statement.
+    given: usize,
     /// A fact that was deleted is named as damaged: an old index had it.
     named: usize,
     /// The undisturbed one kept an index that names a file which went, and says damaged; the other reads it.
@@ -293,6 +302,7 @@ fn sort(right: &Answers, now: Answers, case: &str, all: &mut Sorted) {
     all.better += usize::from(better);
     all.keyless += usize::from(keyless);
     all.proofs += usize::from(proofs);
+    all.given += now.proofs.len();
     all.wrong.extend(other);
 }
 
@@ -341,10 +351,10 @@ fn after_errors(what: &str, disk: &Disk, promise: Durability, first: u64, step: 
 
 fn say(all: &Sorted) {
     println!(
-        "{} opens failed; in {} the loss was noted, and the index and the word of the close there. The next one: {} times all the same; {} other proofs; \
+        "{} opens failed; in {} the loss was noted, and the index and the word of the close there. The next one: {} times all the same; {} other proofs, {} given and each the right one unless it says WRONG; \
          {} times something without its text is listed in one of the two; {} times a deleted fact is named; {} times it reads what the other calls damaged; {} times something without its text in both is not under its keys in one; \
          {} LESS TOLD, {} NEVER, {} WRONG",
-        all.failed, all.noted, all.same, all.proofs, all.listed, all.named, all.better, all.keyless, all.less.len(), all.never.len(), all.wrong.len()
+        all.failed, all.noted, all.same, all.proofs, all.given, all.listed, all.named, all.better, all.keyless, all.less.len(), all.never.len(), all.wrong.len()
     );
     assert!(all.never.is_empty(), "{:#?}", &all.never[..all.never.len().min(9)]);
     assert!(all.less.is_empty(), "{:#?}", &all.less[..all.less.len().min(9)]);
@@ -405,6 +415,7 @@ fn search(closed: Durability, promise: Durability, alone: u64, pairs: u64) -> So
                 all.same += one.same;
                 all.listed += one.listed;
                 all.proofs += one.proofs;
+                all.given += one.given;
                 all.named += one.named;
                 all.better += one.better;
                 all.keyless += one.keyless;
@@ -429,7 +440,10 @@ fn after_an_error_an_open_tells_and_answers_as_an_undisturbed_one() {
         println!("syncs: {what}");
         say(&all);
         // where syncs are kept no close writes its word
-        assert!(all.failed > 1000 && (all.noted > 50 || closed == KEEPS) && all.same > 200, "{all:?}");
+        assert!(
+            all.failed > 1000 && (all.noted > 50 || closed == KEEPS) && all.same > 200 && all.given > 500,
+            "{all:?}"
+        );
     }
 }
 
@@ -444,6 +458,9 @@ fn all_of_them() {
         let all = search(closed, promise, 1, 7);
         println!("syncs: {what}");
         say(&all);
-        assert!(all.failed > 30_000 && (all.noted > 2000 || closed == KEEPS) && all.same > 10_000, "{all:?}");
+        assert!(
+            all.failed > 30_000 && (all.noted > 2000 || closed == KEEPS) && all.same > 10_000 && all.given > 20_000,
+            "{all:?}"
+        );
     }
 }
