@@ -353,6 +353,9 @@ def main():
         print("on", git("rev-parse", "HEAD").strip())
         clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
+        if clean:
+            # a test that fails by itself would find every mistake
+            return
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             for name, red in pool.map(found_by, plants):
                 print("%-48s %s" % (name, ", ".join(red) if red else "NOT FOUND"), flush=True)

@@ -80,6 +80,10 @@ mod graph;
 mod halt_record;
 mod keys;
 #[cfg(any(test, feature = "ceg-under-test"))]
+mod shift;
+#[cfg(any(test, feature = "ceg-under-test"))]
+pub use shift::shifted;
+#[cfg(any(test, feature = "ceg-under-test"))]
 pub mod on_sim;
 mod own_keys;
 mod quiet;

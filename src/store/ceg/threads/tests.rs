@@ -823,7 +823,7 @@ struct Dice(u64);
 impl Dice {
     /// With `SHIFT` other numbers.
     fn from(seed: u64) -> Self {
-        Self(seed + super::rule::tests::shift() * 1000)
+        Self(super::shifted(seed))
     }
 
     fn below(&mut self, n: u64) -> u64 {
@@ -1669,7 +1669,7 @@ async fn another_write_meets_a_drop_that_was_cut() {
 #[tokio::test(flavor = "multi_thread")]
 async fn panics_among_threads_are_mended() {
     const WRITERS: u64 = 6;
-    const EACH: u64 = 1_000;
+    const EACH: u64 = 1_500;
     // every kind, and more of those that have steps to panic behind
     // On new things again and again, for what is held already is not written once more.
     let of_whom = |of: u64, n: u64| of + WRITERS * (n / 100);
@@ -1797,7 +1797,7 @@ async fn how_long_a_small_write_waits() {
             for of in 0..busy {
                 let (ceg, stop, runtime) = (ceg.clone(), stop.clone(), runtime.clone());
                 threads.start(format!("busy {of}"), move |count| {
-                    let mut dice = Dice(of + 1);
+                    let mut dice = Dice::from(of + 1);
                     // signed before the clock runs
                     for n in 0..OBJECTS {
                         _ = (row_of(of, n), statement(of, What::Talk(1, n), &[]));

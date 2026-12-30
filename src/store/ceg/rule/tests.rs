@@ -23,11 +23,6 @@ pub(crate) fn blind_for(mark: [u8; 32], kind: Option<u8>) {
     blind.extend(kind.map(|k| (mark, k)));
 }
 
-/// By how much the seeds of the random tests of this part move, for a run with others: `SHIFT`.
-pub(crate) fn shift() -> u64 {
-    std::env::var("SHIFT").map_or(0, |s| s.parse::<u64>().unwrap() * 1000)
-}
-
 pub(super) fn blind(statement: &[u8], mut reading: Reading) -> Reading {
     let blind = BLIND.lock().unwrap().clone();
     for (mark, kind) in blind {
@@ -505,7 +500,7 @@ fn every_statement(tell: &mut dyn FnMut(&'static str, &[u8])) {
         tell("no statement", &[&good.done()[..], v].concat());
     }
     // many things at once
-    let mut rng = Rng(1389 + shift());
+    let mut rng = Rng(super::super::shifted(1389));
     let (keys, roles) = ([0u8, 1, 2, 3], ROLES);
     for _ in 0..30_000 {
         let mut one = whole(rng.of(FAMILIES), rng.of(DIMENSIONS));
@@ -611,7 +606,7 @@ fn the_rule_reads_as_it_did() {
         );
     }
     assert!(all > 90_000 && nothing * 20 > all && nothing * 2 < all);
-    if shift() != 0 {
+    if super::super::shifted(0) != 0 {
         // other statements, so there is no hash to compare
         return;
     }

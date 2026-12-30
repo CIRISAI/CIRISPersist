@@ -395,7 +395,7 @@ async fn a_step(p: &Pair, d: &mut Dice, step: i64) {
 async fn the_same_answers_as_sqlite() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = open(folder.path()).await;
-    let mut d = Dice(1389);
+    let mut d = Dice(crate::store::ceg::shifted(1389));
     for step in 0..1_500 {
         a_step(&p, &mut d, step).await;
         if step % 25 == 0 {
@@ -1011,7 +1011,7 @@ async fn rename(new: &CegBackend, master: [u8; 32]) -> (usize, super::Renamed) {
 async fn under_another_master_the_graph_is_the_same() {
     let folder = tempfile::tempdir().unwrap();
     let p = open(folder.path()).await;
-    let mut d = Dice(2026);
+    let mut d = Dice(crate::store::ceg::shifted(2026));
     let graph = [
         spaces::GRAPH_NODES,
         spaces::GRAPH_EDGES,

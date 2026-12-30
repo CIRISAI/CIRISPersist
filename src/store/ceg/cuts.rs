@@ -457,8 +457,13 @@ impl<'a> Model<'a> {
         if variant == operation as u64 % VARIANTS {
             let whole = opened.disk(opened.len(), 1, &mut Rng(1));
             for n in 0..opened.len() {
-                let disk =
-                    opened.disk(n, variant + 1, &mut Rng(operation as u64 * 1000 + n as u64));
+                let disk = opened.disk(
+                    n,
+                    variant + 1,
+                    &mut Rng(crate::store::ceg::shifted(
+                        operation as u64 * 1000 + n as u64,
+                    )),
+                );
                 let cut = usize::from(disk.0 != whole.0);
                 let second = open(&SimFiles::from_disk(disk, false))
                     .and_then(|ceg| look(&ceg, self.of.reads))
@@ -529,7 +534,8 @@ fn cut(of: &Sequence) -> Tally {
                     while replay.done() < operation && replay.step() {}
                     let whole = replay.disk(1, &mut Rng(1));
                     for variant in 0..VARIANTS {
-                        let mut rng = Rng(variant << 32 | operation as u64);
+                        let mut rng =
+                            Rng(crate::store::ceg::shifted(variant << 32 | operation as u64));
                         let disk = replay.disk(variant, &mut rng);
                         let lacks = usize::from(disk.0 != whole.0);
                         tally.lacking.fetch_add(lacks, Ordering::Relaxed);
