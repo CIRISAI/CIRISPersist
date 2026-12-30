@@ -422,32 +422,64 @@ fn a_piece_that_does_not_fit() {
 
 /// An index from before, whole: a deletion a power cut took back, or a copy somebody put there. The log tells
 /// it what happened since, or it is made again; never is it believed.
+///
+/// The price of asking an index that is given up: what was removed since it was written, and of whose removal the log has no word any more, is named again
+/// and reads as damaged. Each such name is shown to be one, the open says how many there are, and who removes them is rid of them.
 #[test]
 #[cfg(feature = "redb")]
 fn an_old_index_comes_back() {
-    let (mut fits, mut again) = (0, 0);
+    let (mut fits, mut again, mut named) = (0, 0, 0);
     for seed in 1..=4 {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
-        let mut old: Vec<Arc<Vec<u8>>> = vec![];
+        let mut old: Vec<(Arc<Vec<u8>>, Names)> = vec![];
+        // all that was ever there: an index on the disk is behind, so it can have what was removed a moment ago
+        let mut ever = Names::new();
         for step in 0..2 * KINDS.len() {
             run.step().unwrap();
+            ever.extend(run.truth.names());
             if step % 3 == 0 {
-                old.push(files.disk().0["index"].clone());
+                old.push((files.disk().0["index"].clone(), ever.clone()));
             }
         }
-        for index in old {
+        for (index, then) in old {
             let mut disk = files.disk();
             disk.0.insert("index".into(), index);
             let files = SimFiles::from_disk(disk, false);
             let (s, opening) = open(&files).unwrap();
             *(if opening.index_made_again { &mut again } else { &mut fits }) += 1;
-            assert_eq!(content(&s).unwrap(), run.truth.names());
+            let truth = run.truth.names();
+            assert_eq!(content(&s).unwrap(), truth);
+            let was_removed = |name: Vec<u8>| then.contains_key(&name) && !truth.contains_key(&name);
+            let mut names = 0;
+            for space in SPACES {
+                for key in s.facts(space, &[], usize::MAX).unwrap() {
+                    if s.fact(space, &key).is_err() {
+                        assert!(was_removed(fact_name(space, &key)), "{space} {key:?} is named and was not removed");
+                        s.change(&[Change { space, key: &key, value: None }]).unwrap();
+                        names += 1;
+                    }
+                }
+            }
+            for hash in s.pieces(&[0; 32], usize::MAX).unwrap() {
+                if s.read_piece(&hash, 0, 1).is_err() {
+                    assert!(was_removed(piece_name(&hash)), "a piece is named and was not removed");
+                    s.remove_piece(&hash).unwrap();
+                    names += 1;
+                }
+            }
+            assert_eq!(opening.facts_named, names, "{opening:?}");
+            assert!(names == 0 || opening.index_made_again && !opening.facts_lost, "{opening:?}");
+            named += usize::from(names > 0);
+            // and then they are gone, also for the next open
+            assert_eq!(content(&s).unwrap(), truth);
             assert!(index_is_right(&s, files.disk(), settings()).unwrap());
+            s.close().unwrap();
+            assert_eq!(open(&files).unwrap().1.facts_named, 0);
         }
     }
-    println!("{fits} were told the rest, {again} made again");
-    assert!(fits > 5 && again > 5);
+    println!("{fits} were told the rest, {again} made again; {named} named what was removed since");
+    assert!(fits > 5 && again > 5 && named * 2 < again, "{fits}, {again}, {named}");
 }
 
 /// A position alone is what tells it: an index from before a tidying does not look current.

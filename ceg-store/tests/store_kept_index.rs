@@ -272,7 +272,7 @@ fn sort(right: &Answers, now: Answers, case: &str, all: &mut Sorted) {
     for (n, (was, is)) in right.facts.iter().zip(&now.facts).enumerate().filter(|(_, (a, b))| a != b) {
         facts.insert(n as u8);
         match (was, is) {
-            (Said::Nothing, Said::Damaged) if n == 5 => named = true,
+            (Said::Nothing, Said::Damaged) | (Said::Damaged, Said::Nothing) if n == 5 => named = true,
             (Said::Damaged, Said::Whole(_)) => better = true,
             _ => other.push(format!("{case}: fact {n} is {is:?} and was {was:?}")),
         }
@@ -342,7 +342,7 @@ fn after_errors(what: &str, disk: &Disk, promise: Durability, first: u64, step: 
             }
         }
         // the one fact that was deleted is named only by an index of before that
-        if answers.facts[5] == Said::Damaged && right.facts[5] == Said::Nothing && !what.contains("index hurt 6") {
+        if [&answers, &right].iter().any(|a| a.facts[5] == Said::Damaged) && !what.contains("index hurt 6") {
             all.wrong.push(format!("{case}: the deleted fact is named, and no old index was there"));
         }
         sort(&right, answers, &case, all);

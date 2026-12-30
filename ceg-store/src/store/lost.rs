@@ -12,14 +12,15 @@
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
 //! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
-use super::found;
+use super::{again, found};
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Harm, Log, Which, LOOSE},
-    types::{At, Position, Reading, Rule},
+    types::{At, Position, Reading, Rule, Space},
     Error, Result,
 };
+use std::{collections::HashSet, hash::BuildHasher};
 
 /// That one of them is there says it, whatever is in it: a wrong bit takes nothing away.
 pub(super) const LOST: &str = "facts-lost";
@@ -195,8 +196,9 @@ pub(super) struct News {
     pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
-    /// What was deleted after the place that the index covers.
-    deleted: Vec<Fact>,
+    /// What was changed or deleted after the place that the index covers: a hash of each key, with a secret of this process, for a tidying can have
+    /// moved a million of them. Two keys with one hash would hide a loss: with a million changed one in 10^13 for each lost fact.
+    changed: HashSet<u64>,
 }
 
 impl News {
@@ -230,10 +232,14 @@ pub(super) fn news<F: Files>(
     let mut news = News::default();
     let damage = log.look_through(from, &NoRule, &mut |commit| {
         for fact in commit.facts {
-            match fact {
+            match &fact {
                 Fact::Put(_, _, at) => news.read.push((at.segment, at.offset)),
-                deleted if covered.is_some_and(|c| commit.covers_facts > c) => news.deleted.push(deleted),
                 Fact::Deleted(..) => {}
+            }
+            if let (true, Fact::Put(space, key, _) | Fact::Deleted(space, key)) =
+                (covered.is_some_and(|c| commit.covers_facts > c), fact)
+            {
+                news.changed.insert(hash_of(&news.changed, space, &key));
             }
         }
         Ok(())
@@ -275,6 +281,24 @@ pub(super) fn news<F: Files>(
     Ok(news)
 }
 
+fn hash_of(with: &HashSet<u64>, space: Space, key: &[u8]) -> u64 {
+    with.hasher().hash_one((space, key))
+}
+
+/// How many facts and pieces the index names that the log has not. Read from its table, so of today: one that was put again or deleted is none any more.
+/// If it cannot be read whoever asks it next finds that.
+pub(super) fn named<I: Index>(index: &I) -> usize {
+    let mut n = 0;
+    let count = |n: &mut usize| {
+        index.all_facts(&mut |space, _, at| {
+            *n += usize::from(at.len == 0 && space != LOOSE);
+            Walk::On
+        })
+    };
+    _ = again::caught(|| count(&mut n));
+    n
+}
+
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
 /// be made again, and the new one would not know them. An error: it cannot say all of them.
 ///
@@ -284,8 +308,10 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
         let is_there = news.read.binary_search(&(at.segment, at.offset)).is_ok();
-        let deleted = |d: &Fact| matches!(d, Fact::Deleted(s, k) if *s == space && k[..] == *key);
-        if !is_there && !news.deleted.iter().any(deleted) {
+        // A value that was overwritten is told of as deleted too, and if what came after it is lost the log names it.
+        let of_it = |f: &Fact| matches!(f, Fact::Put(s, k, _) if *s == space && k[..] == *key);
+        let changed = || news.changed.contains(&hash_of(&news.changed, space, key)) && !news.named.iter().any(of_it);
+        if !is_there && !changed() {
             // its place says nothing any more: something else may come to lie there
             names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }
