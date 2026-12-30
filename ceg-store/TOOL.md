@@ -100,11 +100,13 @@ damage, then **one last line**:
 
 ### The index
 
-It is made from the log, so what is wrong in it alone costs a rebuild and no statement. **But it can know facts that the log has lost.** So:
+It is made from the log, so what is wrong in it alone costs a rebuild and the proofs, and no statement. **But it can know facts that the log has lost.** So:
 
 1. Is there damage in an `own-…` file, or a note that `only its index still names` facts? Then **keep it**. Let the program open the store: it takes the
    names from the index before it makes a new one.
-2. Else, on a copy: delete the file `index` and let the program open the store. It is made again. The proofs in it are made again too, which takes time.
+2. Else, on a copy: delete the file `index` and let the program open the store. It is made again from the log.
+   **The proofs of statements are not**: they are in the index alone and are lost with it. The store does not make them. The program has to verify those
+   statements anew and set their proofs again. That costs time and no statement. `list STORE` says how many there are (`proofs: N`).
 3. `it covers more than this log has: the log lost its end`. True if the log was hurt. **It is not true if the index is an older one or another
    copy's**: then the log has lost nothing. Were files mixed? Then step 2.
 4. `number N has another place, statement, row than in the log`: the index is another copy's, or it is wrong. Until it is deleted the store can say that a
