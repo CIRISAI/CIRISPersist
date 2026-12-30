@@ -593,6 +593,8 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | `blob_first_seen_ms` | the system's clock | the host's clock |
 | a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read (`tests/silence.rs`, `tests/scan_index_review.rs`) |
 | a second process on one store | allowed | refused |
+| the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
+| the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |
 
 ### How the list was found
 
