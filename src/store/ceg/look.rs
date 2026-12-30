@@ -476,22 +476,51 @@ const SHORT: usize = if cfg!(test) { 8 } else { 32 };
 /// So far down a list is read, once in a pass. Whoever puts a statement waits meanwhile, some 20 ms with 17,000 statements and 50 with
 /// 1,000,000 (measured, `ROWS.md`, section 22). What stands below that cannot be decided.
 const LONG: usize = if cfg!(test) { 250 } else { 20_000 };
-/// So many numbers are kept in memory at the most, 8 MB.
-const KEPT: usize = 1 << 20;
+/// So many numbers of long lists are kept in memory at the most, 32 MB. A statement stands in some six lists, so a store of 1,000,000 needs less.
+const KEPT: usize = 8 << 20;
+/// After a list was read the pass rests so many times as long as that took, for whoever puts a statement has waited for it.
+const REST_AFTER_A_LIST: u32 = 10;
 
 /// The name in [`super::News::unfinished`]. Until the store is opened again it goes on serving, and answers may lack rows.
 pub(super) const LACKS: &str = "THE INDEX LACKS ENTRIES of held statements, so answers may lack rows: open the store again, and it is made again";
 
-/// The long lists of the index that the pass has read. Each was read after the pass had begun, so it has every statement that is looked at.
-#[derive(Default)]
+/// The long lists of the index that the pass has read, **each of them once**: where there is no room for one more, it is not decided whether a
+/// statement is in it. To forget one and read it again would cost more than all the rest: with 1,000,000 statements in 333 chats, mixed, a pass that did
+/// so came to 10,000 statements in 7 minutes. Each was read after the pass had begun, so it has every statement that is looked at.
 struct Lists {
-    /// The numbers in a list, the highest first, and whether that is all of it.
-    kept: HashMap<Vec<u8>, (Vec<Number>, bool)>,
+    kept: HashMap<Vec<u8>, List>,
+    /// How many numbers there are in all of them, and how many there may be.
     numbers: usize,
+    room: usize,
+    /// Where the pass was when room was made the last time.
+    made_room: Number,
+    /// How long the lists took that were read since somebody asked.
+    took: Duration,
+}
+
+/// A list down to a depth.
+struct List {
+    /// The numbers in it, the highest first. There is no statement with a higher one than 32 bits have.
+    numbers: Vec<u32>,
+    /// It has every number of the list from this one on.
+    down_to: Number,
+}
+
+impl Default for Lists {
+    fn default() -> Self {
+        Self {
+            kept: HashMap::default(),
+            numbers: 0,
+            room: KEPT,
+            made_room: 0,
+            took: Duration::ZERO,
+        }
+    }
 }
 
 impl Lists {
-    /// Whether this number is in the list that `read` gives, down to a depth. `None`: it may be further down.
+    /// Whether this number is in the list that `read` gives, down to a depth. `None`: it may be further down. The numbers that are asked for
+    /// only rise.
     fn has(
         &mut self,
         list: &[u8],
@@ -506,18 +535,40 @@ impl Lists {
             if top.len() < SHORT {
                 return Ok(Some(false));
             }
-            let numbers: Vec<Number> = read(LONG)?.iter().map(|h| h.number).collect();
-            if self.numbers + numbers.len() > KEPT {
-                *self = Self::default();
+            if !self.has_room(number) {
+                return Ok(None);
             }
+            let begun = monotonic_now();
+            let held = read(LONG)?;
+            self.took += begun.elapsed();
+            let whole = held.len() < LONG;
+            let numbers: Vec<u32> = (held.iter())
+                .map(|h| u32::try_from(h.number).unwrap_or(u32::MAX))
+                .collect();
+            let down_to = held.last().filter(|_| !whole).map_or(0, |h| h.number);
             self.numbers += numbers.len();
-            let whole = numbers.len() < LONG;
-            self.kept.insert(list.to_vec(), (numbers, whole));
+            self.kept.insert(list.to_vec(), List { numbers, down_to });
         }
-        let (numbers, whole) = &self.kept[list];
-        let there = numbers.binary_search_by(|n| number.cmp(n)).is_ok();
-        let can_tell = there || *whole || numbers.last().is_some_and(|last| number > *last);
-        Ok(can_tell.then_some(there))
+        let List { numbers, down_to } = &self.kept[list];
+        let there = numbers
+            .binary_search_by(|n| number.cmp(&Number::from(*n)))
+            .is_ok();
+        Ok((there || number >= *down_to).then_some(there))
+    }
+
+    /// Whether one more list can be kept. If not, the numbers below this one go first, for nobody asks for them any more. That goes over all the
+    /// lists, so it is not done again before the pass has come a good way further.
+    fn has_room(&mut self, number: Number) -> bool {
+        if self.numbers + LONG > self.room && number >= self.made_room + LONG as u64 {
+            self.made_room = number;
+            for list in self.kept.values_mut() {
+                let still = (list.numbers).partition_point(|n| Number::from(*n) >= number);
+                list.numbers.truncate(still);
+                list.numbers.shrink_to_fit();
+            }
+            self.numbers = self.kept.values().map(|l| l.numbers.len()).sum();
+        }
+        self.numbers + LONG <= self.room
     }
 }
 
@@ -692,7 +743,9 @@ fn pass(open: &Weak<OpenStore>, files: &HostFiles) -> Result<()> {
     loop {
         if begun.elapsed() >= AT_WORK {
             if !cfg!(test) {
-                std::thread::sleep(3 * begun.elapsed().min(10 * AT_WORK));
+                let took = std::mem::take(&mut lists.took);
+                let rest = 3 * begun.elapsed().min(10 * AT_WORK) + REST_AFTER_A_LIST * took;
+                std::thread::sleep(rest);
             }
             begun = monotonic_now();
         }
@@ -969,6 +1022,49 @@ mod tests {
         let ceg = open(folder.path()).await;
         assert_eq!(told(&ceg), IndexLooked::Undecided(5));
         assert_eq!(state(&ceg), Some(State::Partly(5)));
+    }
+
+    /// Each long list is read once, however many there are. Where there is no room for one more it is not decided, and room comes when the pass has
+    /// gone by what is kept.
+    #[tokio::test]
+    async fn no_list_is_read_twice() {
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBD; 32]);
+        let ceg = open(folder.path()).await;
+        put(&ceg, &mark, 0..900).await;
+        let all = ceg.open.store.feed(0, usize::MAX).unwrap();
+        assert_eq!(all.len(), 900);
+        // three lists that take turns, and each has every third statement
+        let reads = std::cell::RefCell::new([0; 3]);
+        let mut lists = Lists {
+            room: 2 * LONG + 100,
+            ..Lists::default()
+        };
+        let mut said = [[0; 3]; 3];
+        for held in &all {
+            let list = held.number as usize % 3;
+            let read = |n: usize| {
+                reads.borrow_mut()[list] += usize::from(n == LONG);
+                let its = all.iter().rev().filter(|h| h.number as usize % 3 == list);
+                Ok(its.take(n).copied().collect())
+            };
+            let has = lists.has(&[list as u8], held.number, read).unwrap();
+            said[list][match has {
+                Some(true) => 0,
+                Some(false) => 1,
+                None => 2,
+            }] += 1;
+            assert!(lists.numbers <= lists.room);
+        }
+        assert_eq!(*reads.borrow(), [1; 3]);
+        // the first two are read at once, but for the 50 below the depth. For the third there is room behind the 500th
+        let of_the_third = said.iter().find(|s| s[2] != 50).expect("one had to wait");
+        assert_eq!(
+            said.iter().filter(|s| **s == [250, 0, 50]).count(),
+            2,
+            "{said:?}"
+        );
+        assert!(of_the_third[0] >= 100 && of_the_third[2] >= 100, "{said:?}");
+        assert_eq!(of_the_third[1], 0);
     }
 
     /// The log has a statement that the index does not know at all: here one stands where another was. Behind the newest one a cut can leave such a
