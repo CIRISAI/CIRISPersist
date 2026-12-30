@@ -12,7 +12,7 @@
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
 //! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
-use super::{again, found};
+use super::found;
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
@@ -143,8 +143,9 @@ fn is_the_word(d: &Damage) -> bool {
 }
 
 /// Whether statements may be lost in this without anybody knowing which. Of a record that is damaged the id is known.
+/// A header said how long the segment before it was, and that of a tidied file how long this one is: without it an end can be missing.
 pub(super) fn hides_statements(d: &Damage) -> bool {
-    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::BegunAnew);
+    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::Header | Harm::BegunAnew);
     (hides || is_the_word(d)) && !is_of_facts(d)
 }
 
@@ -283,20 +284,6 @@ pub(super) fn news<F: Files>(
 
 fn hash_of(with: &HashSet<u64>, space: Space, key: &[u8]) -> u64 {
     with.hasher().hash_one((space, key))
-}
-
-/// How many facts and pieces the index names that the log has not. Read from its table, so of today: one that was put again or deleted is none any more.
-/// If it cannot be read whoever asks it next finds that.
-pub(super) fn named<I: Index>(index: &I) -> usize {
-    let mut n = 0;
-    let count = |n: &mut usize| {
-        index.all_facts(&mut |space, _, at| {
-            *n += usize::from(at.len == 0 && space != LOOSE);
-            Walk::On
-        })
-    };
-    _ = again::caught(|| count(&mut n));
-    n
 }
 
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to

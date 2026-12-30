@@ -102,6 +102,9 @@ ALL = [
     ("an index that goes is asked only if a loss is known", [(M, "    if !evidence.has_all_names() {\n", "    if nothing_known {\n        return Ok(vec![]);\n    }\n    if !evidence.has_all_names() {\n")], "store_asked", ""),
     ("a value that was overwritten counts as deleted", [(L, "&& !news.named.iter().any(of_it);", ";\n        _ = of_it;")], "store_asked", "goes_is_asked"),
     ("what was changed since counts as named by the index alone", [(L, "(covered.is_some_and(|c| commit.covers_facts > c), fact)", "(covered.is_some_and(|c| commit.covers_facts > c) && matches!(fact, Fact::Deleted(..)), fact)")], "store_asked", "nothing_is_lost"),
+    ("a name that the index has already does not count", [(M, "            _ => walked.given += usize::from(*space != LOOSE),", "            Some(_) => {}\n            _ => walked.given += usize::from(*space != LOOSE),")], "store_asked", "the_number"),
+    ("the number of names is told once", [(N, "|| !self.damage.is_empty() || self.given > 0;", "|| !self.damage.is_empty();"), (N, "other(&mut b, MADE, self.given as u64, 0, \"\");", "other(&mut b, MADE, 0, 0, \"\");")], "store_asked", ""),
+    ("a damaged header hides nothing", [(L, "Harm::Segment | Harm::Header | Harm::BegunAnew", "Harm::Segment | Harm::BegunAnew")], "store_unheld", "a_header"),
     ("what was lost since the old index was asked has its answer", [(N, "self.asked.is_some() && !self.damage.iter().skip(self.known).any(is_new)", "_ = is_new;\n        self.asked.is_some()")], "store_two_losses", "what"),
     ("what was cut off is counted with it", [(N, "!self.damage.iter().skip(self.known).any(is_new)", "!self.losses().skip(self.known).any(is_new)")], "store_two_losses", "what"),
     ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.known) = (covered, false, self.damage.len());", "(self.asked, self.known) = (covered, self.damage.len());")], "store_two_losses", "what"),
@@ -123,7 +126,7 @@ ALL = [
     ("a damage loses its neighbours in it", [(N, "        if let Some(n) = near {", "        if let (Some(n), true) = (near, d.len > 1 << 30) {")], FULL, "refused_open"),
     ("what an open before found does not count for the names", [(M, "        news.any |= evidence.losses()", "        _ = evidence.losses()")], FULL, "evidence"),
     ("a new store without room makes its index again", [(A, "        if (a, b) == Default::default() && index.tied_to() != salt {", "        if false && index.tied_to() != salt {")], FULL, "full_from"),
-    ("the bytes for the reserve are not named", [(M, "had.max(least_room(rows))) + kept }", "had.max(least_room(rows))) + (kept & 0) }")], "proof_full", "the_bytes -- --include-ignored"),
+    ("the bytes for the reserve are not named", [(M, "had.max(least_room(rows))) + kept }", "had.max(least_room(rows))) + (kept & 0) }")], "store_unheld", "the_bytes"),
     ("the bytes cut are not in it", [(N, "            item(&mut b, kind as u8, d);", "            if d.kind != Harm::Cut {\n                item(&mut b, kind as u8, d);\n            }")], FULL, "refused_open"),
     ("nor why the index broke", [(N, "        if making == self.making {", "        if true || making == self.making {")], FULL, "refused_open"),
     ("the note is written from its beginning each time", [(N, "f.write_at(&b, at)?;", "f.write_at(&b, at & 0)?;")], FULL, "refused_open"),
@@ -162,6 +165,9 @@ NO_EFFECT = [
 
 only = sys.argv[2:]
 chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
+# SLICE=2/4: every fourth of them from the second on, so that several machines share the list. The last line counts the slice.
+n, of = map(int, os.environ.get("SLICE", "1/1").split("/"))
+chosen = chosen[n - 1::of]
 unfit = [(n, f) for n, edits, *_ in chosen for f, a, _ in edits if open(f"{W}/{f}").read().count(a) != 1]
 if not chosen:
     sys.exit("no such breakage")
@@ -217,8 +223,8 @@ for name, edits, test, which in chosen:
     endless += any(f.startswith(ENDLESS) for f in failed)
     print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
 stale = planted - len(chosen)
-gone = [m[0] for m in NO_EFFECT if not only or any(o in m[0] for o in only)]
+gone = [m[0] for m in NO_EFFECT if n == 1 and (not only or any(o in m[0] for o in only))]
 for name in gone:
     print("NO EFFECT ANY MORE, not planted", name, sep=" | ")
-print(f"{planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run; {len(gone)} that no longer has an effect")
+print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run; {len(gone)} that no longer has an effect")
 sys.exit(0 if found == planted else 1)
