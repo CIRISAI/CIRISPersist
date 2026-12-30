@@ -3,6 +3,129 @@
 What the shell (part S) made, what it counted, and what it found. The plan is `ceg-store/PLAN.md`, "Step 2".
 Each statement here says whether it was tested or only read.
 
+## Where step 2 stands (2026-12-30)
+
+**Read this first.** It is a snapshot of one day; the parts below are kept up to date with the code.
+
+**The head** is the last commit of `ceg-store/s2-shell`. It holds the work of all parts. The first commit of step 2 that was named is `35674644`. The
+second is not named yet. `ceg-store/` in this branch is not step 1's candidate: that one is `b42591d82` on `ceg-store/e-proof`, and its merge comes with
+the second commit, tried first on `ceg-store/s2-second`.
+
+**In one sentence:** every test of the crate that takes a store's address passes on the new store, but for 14 that are named below.
+
+### What is tested, and by which count
+
+| what | commit | result |
+|---|---|---|
+| the whole suite on the new store, without `key_walk_needed` | `239637e97` | 3,513 of 3,527; the 14 are those below |
+| the whole suite on SQLite | `5c2eda74b` | 3,152 of 3,152 |
+| the suite with Postgres | `5c2eda74b` | 412 of 412 |
+| the tests of the new store, all random seeds moved, `SHIFT` 0 to 7 | `239637e97` | two tests red, see below |
+| the same, `SHIFT` 8 to 15 | `6622c75b6` | three red, see below |
+| planted mistakes of the shell (`plants.py`, `plants_shared.py`) | `7b5f150bd` | 81 of 81 found |
+| 16 more, for deletes that wait for a damaged statement | `239637e97` and before | all found |
+| planted mistakes of "erase" (`plants_erase.py`) | its own branch | 117 of 117 found |
+| planted mistakes of "rows" (`plants_rows.py`, `plants_damaged.py`) | its own branch | 148 of 148 found |
+| Clippy with `-D warnings`, four sets of features | `bdf180276` | silent |
+
+Not run on a late commit: the planted mistakes of the agent, the blobs and the keys, `key_walk_needed`, and `ceg_last_cuts` twenty times. **No single commit
+has had everything run on it yet.** That is what naming the second commit means.
+
+### The 14 tests that fail on the new store, on purpose
+
+The list is `step2/tests/take-an-address-and-fail.tsv`, and `count.py check` compares a run with it.
+
+Four use tables that step 5 takes out: `archive_audit_range_preserves_chain_sqlite`, `archive_audit_range_rejects_multi_tenant_sqlite`,
+`backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows_sqlite`.
+
+Ten ask for SQLite itself (its file, its plans, its upgrade): `storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite`,
+`storage_summary_names_every_table_with_real_bytes_767`, `i1954b_the_engine_open_deletes_an_edition_one_store`,
+`i1817_the_engine_open_honours_single_process_end_to_end`, `a_full_older_store_opens_in_pieces_and_after_a_kill`, `v310_applies_over_held_slots_sqlite`,
+`the_owner_read_uses_the_author_index_on_sqlite`, `the_page_read_uses_both_key_indexes_on_sqlite`, `the_page_read_is_an_index_search_on_sqlite`,
+`rows_held_before_the_columns_are_read_at_the_open`.
+
+### Tests that were red under another seed, each with its kind
+
+| test | `SHIFT` | kind | state |
+|---|---|---|---|
+| `ceg_hurt_again` | 2 | **the store** (step 1): the file `statements-lost` itself was taken away, and nothing tells of the loss any more | a stated limit; the first mend behind step 1's hash. The test counts these scenes apart, and only where it took that file away itself |
+| `blobs::a_damaged_fact_is_never_none` | 11 | setup: a log was put back without its small notes | mended |
+| `rest::doors::the_same_answers_as_sqlite` | 13, 14 | floor: too few steps for every kind to come up | mended, with more steps; no floor went down |
+| `ceg_agent_cuts::a_record_is_read_for_the_first_time` | 3 | precondition | mended |
+| `ceg_last_cuts::the_open_that_finds_the_loss` | 1 | the test's model: an open that was cut counts the same loss once more | mended |
+| the same comparison in `blobs` and `agent_records`, two tests of threads | several | floor or setup | mended |
+
+After these mends the 16 seeds have not been run again as a whole.
+
+### Known limits
+
+- **With the file `statements-lost` gone nothing waits, and nothing tells.** The same holds for `facts-lost` and this device's own facts. A host that was told
+  once must not rely on the word being there for ever: it notes for itself what it was told.
+- **Sealed words whose SEAL is lost:** a takedown or a withdrawal does not find the sealed copy. It stays in its file, nothing waits for it, and
+  `Engine` names no bytes; only `News` counts `disclosure_seal_of`. There is no test of it. A mend is possible: `BLOBS_RECEIVED` still says with which row
+  the copy came (`step2/BLOBS.md`, 4a and 9).
+- **A store that has stopped for writes** (`stopped_for_writes`) stays so until the host starts it anew. The shell does not open it again.
+- STREAM_COUNT lost: the count begins at 0, so one key can hold more chunks than its cap. Nothing names it.
+- A power cut was tried on simulated disks only. Nothing was built for macOS, Windows, a phone or `wasm32`.
+- CI would fail on this branch as it is: "The features", below, says why, and `step2/ci-before-main.patch` is the change.
+
+### What is only read, not tested
+
+"Two kinds of thing in one transaction", "What is not a function of the statement's bytes", the table "Which words are trusted later" below, and what a kill
+leaves between two closures of one call where no test of cuts reaches it.
+
+### The branches of the parts
+
+| branch | is all of it in `s2-shell`? |
+|---|---|
+| `s2-doors`, `s2-beside` | yes, merged |
+| `s2-on-639`, `s2-agent`, `s2-keys` | yes, as single commits |
+| `s2-blobs` | yes, by its content |
+| `s2-erase` | yes, taken as one change of its files, up to `bf5481923`; this branch has later mends on top |
+| `s2-rows` | **not all.** Not in: `src/store/ceg/changed.rs` with its lines in `noted.rs`, `lost.rs`, `for_tests.rs`, `watched.rs` and `mod.rs`, and `tests/ceg_gate_facts.rs`: they are for step 3. Not in either: `step2/ROOMS_REVIEW*`, a review and its scenes |
+
+**Never merge `s2-rows`, `s2-blobs` or `s2-erase` whole**: their history holds commits that this branch must not have. Take single commits or files.
+
+### Still to do, in this order
+
+For the second commit:
+
+1. Merge step 1's `b42591d82` on `ceg-store/s2-second`. Turn round the tests that it changes: no write goes on after a full disk until a new start, an open without
+   its index on a full disk, the news with `facts_named`, a new kind of harm (`Cut`), a new file (`not-told`). Look whether `no_loss_is_unseen` can miss a loss on a full disk.
+2. When step 1's hash is named: everything in "What is checked before a commit is named", on one commit, with `SHIFT` 0 to 15 and all planted mistakes again.
+3. The run of an agent beside SQLite without its damage; a store that stopped and is opened anew as a case of its own (`tests/beside`).
+4. When `main` has #1413: say whether the new store keeps a count of uses (`chunk_manifest`, `holds_blob`).
+
+For the third:
+
+1. Open the log anew in place after an error that is not a full disk, some 150 to 250 lines; try the index again after a pause.
+2. After #1407, take out the 126 functions that nobody calls then. The number 53 (`KEEP_EPOCHS`) is never used again, nor 55 (`LEFT_AT_MOVE`).
+3. The mend of `statements-lost`, with step 1.
+4. For step 3: a tombstone for a withdrawal's bytes together with its header; "it is there and cannot be read" as an answer of its own in
+   `src/ask`, 15 to 20 places, which is the owner's to decide.
+
+### How to run it
+
+4 cores and 15 GB of memory. Two large builds at once run out of memory. Each worktree has a build folder of its own: 33 GB for the whole suite with
+several sets of features, 12 GB for the tests of the new store.
+
+```
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
+F="host host-abi test-anchor sqlite classify scrub secrets encrypted-kv cirisgraph cirisaudit telemetry cirisincident cirislens_tasks cirislens_thoughts cirislens_correlations cirislens_tickets cirislens_deferral_reports cirislens_maintenance_locks cirislens_creation_ceremonies cirislens_wa_cert cirislens_service_token_revocation cirislens_legacy_migration"
+# the whole suite on the new store: 5 to 9 min to build, 17 to 21 min to run
+cargo nextest run --lib --bins --tests --no-fail-fast --status-level all --features "$F ceg ceg-under-test" -E 'not binary(key_walk_needed)' > run.log 2>&1
+python3 design/ceg-store/step2/count.py check run.log       # compares it with the 14
+# the same on SQLite: leave out `ceg ceg-under-test`. 12 min
+# all random seeds moved: 8 to 10 min for each
+python3 design/ceg-store/step2/shifts.py "$F ceg ceg-under-test" 0 15
+SHIFT=2 cargo nextest run --features "$F ceg ceg-under-test" --test ceg_hurt_again
+# planted mistakes: some 20 min each. The last line counts, and an error is returned if one was not found
+python3 design/ceg-store/step2/plants.py
+python3 design/ceg-store/step2/shell.py check               # every trait's function has its version
+```
+
+A script of plants changes the source while it runs. Nothing else may use that worktree, and nothing of it is committed before the script has ended.
+
 ## The frame
 
 - `src/store/ceg/` has `CegBackend`, which holds a `ceg_store::Store`. It has a version of every trait that
@@ -1158,6 +1281,41 @@ writes in several closures**. What a kill between two of them leaves, and who en
 
 What waits for the next change of facts (`later.rs`) is
 written when the store is let go.
+
+## Which tests that count were run without their damage
+
+A test that says "so many times something was lost, and each time it was told" holds nothing if its floor is reached with no damage at all. So for each, the damage
+was taken out and the test was seen to fail at its floor. Before a floor is set or lowered this is measured under all sixteen `SHIFT`; where the
+count is reached without the damage the scene becomes richer and the floor goes up.
+
+- **The shell's:** 18 tests that rest on a full disk, a refused removal, a function that fails or a sync that fails: yes, all. `a_refused_change_moves_nothing` and
+  `ceg_hurt_again`: yes, at the floor. `one_of_four_keeps_it`: 26 to 60 of 60 over 16 seeds, none without the meeting, and the floor is above 10.
+  **Not tried:** `a_runtime_that_ends_leaves_no_write_half`, the test that damage stops one segment, the one of a folder with one note left.
+- **The agent's, the blobs':** yes, all.
+- **"erase":** yes; five were blind and are mended.
+- **Keys and fold:** 35 door tests, yes, after a correction.
+- **"rows":** yes, but **not tried:** `it_ends_when_the_store_is_closed`, `the_rule_reads_as_it_did`, `ceg_rows_genesis`.
+- **"beside":** each counting test has a floor (the long run's are in `tests/beside/floors.txt`). Yes for the worlds of loss (facts, index, heads, seals, the headers
+  of a steward's purge and of a withdrawal), the full disk, a planted difference, a store begun anew, a run that did little. **Not tried:** `every_planted_difference`,
+  three kinds of takedown among the worlds of loss, the agents' run.
+
+## Which words are trusted later
+
+The store and this layer write words down and rest on them afterwards. What happens if such a word is lost (read, but where a test is named):
+
+| word | if it is lost |
+|---|---|
+| "losses seen" | it waits again: the safe way |
+| `statements-lost`, `facts-lost` | nothing tells and nothing waits: **the wrong way**, and step 1's to mend (`tests/ceg_hurt_again.rs`, `SHIFT=2`) |
+| "root lost" | the start puts the built-in genesis; told as `unreadable_bundles` |
+| "names under way" | told by `records_lost` only |
+| STREAM_COUNT | it counts from 0, and more chunks than the cap can lie under one key; nobody names it |
+| "a blob is held", and its file is gone | `has_blob` says yes and the read is an error |
+| what is read off keys and revocations | it stands on what is there: safe |
+| "this statement is proven" | bound to the statement's id, and **the id does not cover the signature**; so a statement that is written back has its signature proven again |
+| the last numbers of peers, routes and purges | only ties are decided otherwise |
+| "final" in a header | the one of "erase"'s words that is not to be trusted alone |
+| `asked`, `again`, `cut`, `lost`, "looked", `ROWS_DROPPING` (`erase.rs`, `look.rs`) | they err to the safe side, or the loss is seen by other means |
 
 ## What is checked before a commit is named
 
