@@ -3,6 +3,73 @@
 The test is `tests/beside.rs`; its first comment says what each part does. This file says how to run it, what
 is compared, what is not, and what the planted differences showed.
 
+## Where this stands (30 December 2026)
+
+**The run that decides has not been made.** 1,000,000 steps count only on step 2's second commit, on the test as it then
+stands. Everything below was a look: it says that the test works and what it found, not that the store has passed.
+
+**What is compared.** Random worlds in SQLite and in the store for the CEG alone (`ceg://`), step by step and read by read: `TABLE.md`
+has the functions, the steps and the counts. 150 of the 186 functions that the new store answers are called in the worlds; the other 36
+stand there by name with their reason. Beside the worlds:
+
+| file | what |
+|---|---|
+| `tests/beside_open_close.rs` | made scenes: a takedown lifted while its close is open, a purge whose end nobody asked for, the newest question for an end, and a statement that cannot be read behind each of these doors: the end of a takedown, its carrying out (the notice, a row of the file), the sweep of a withdrawal |
+| `tests/beside_traces.rs` | three agents' traces, 20,100 of them, one agent erased: the same bodies go, the others stay |
+| `NOT-YET.md` | functions that stay in step 5's list and that the new store does not answer; read by a script, not judged |
+
+**What is not compared:** "What the test does not reach" below, the 36 of `TABLE.md`, and side by side with a statement that cannot be read:
+the erasure of traces, the lapse of short counted rows, a steward's purge.
+
+**How to run it.** On four cores, with a warm build folder of about 6 GB (`target`). `BESIDE_B='ceg://{}/store'` and the features
+`sqlite,test-anchor,cirisgraph,ceg` in each.
+
+| what | command | time |
+|---|---|---|
+| short tests | `cargo test --test beside` | minutes |
+| made scenes | `cargo test --test beside_open_close` (ten seconds), `--test beside_traces -- --ignored` | 15 minutes the second |
+| the long run | `the_long_run` (below) | about 50 steps a second: near 6 hours for 1,000,000 |
+| all other worlds of one shift | `shifts.sh 8 8` | 70 minutes without the hunt for planted differences |
+| the full disk | `the_disk_is_full_for_a_while`, as root | 2 to 5 minutes |
+| a loss | `BESIDE_LOSE=... no_answer_is_wrong_in_silence_after_a_loss` | 5 to 20 minutes |
+
+**What was run, as a look.** "Old store" is `ceg-store/s2-shell` as it was; "mended" is the same with step 1's 75893a1dd.
+
+| run | on | result |
+|---|---|---|
+| 121 worlds, 126,921 steps, 5,784,398 reads of each side | old store | no difference |
+| the 17 kinds of an agent's steps, each left out on one side | old store | each found |
+| traces; made scenes | old store; the made scenes on 34d8f2205's text | green |
+| loss: `all`, `index`, `heads` | old store, SHIFT 8 and 9 | green |
+| full disk | mended | SHIFT 0, 1, 3 to 8, 10, 11 green, 9 green when run again (0, 1, 3, 4 and 8 with a slightly older test) |
+
+**Red, each with its kind.**
+
+| run | kind |
+|---|---|
+| full disk on the old store: "stopped by an earlier error" | THE STORE; known, mended in step 1, not in this branch |
+| full disk, SHIFT 2 | a floor (9 starts on a full disk of 10); the floor is 8 now; not run again |
+| full disk, SHIFT 12, 13, 14 | the test's model; mended in 0bfe9a83b; not run again |
+| full disk, SHIFT 15 | NOT SORTED YET. Run on the test before 0bfe9a83b |
+| loss `headers:dmca512`, SHIFT 8 | the test's model (a header made again has the instant of its place); the red world is green since 34d8f2205 |
+| loss `headers:*` on a small number of worlds | a precondition: too few worlds had such a header; mended in 0bfe9a83b |
+
+**The shifts.** Nothing counts yet: the shifts that count start on the second commit. Then: loss `all`, `index` and `heads` under
+all sixteen, the five kinds of headers and the seals under four each, the full disk and the agents under all sixteen.
+
+**Still owed, in this order**
+
+1. The five kinds of headers under SHIFT 8 on 34d8f2205, all worlds of each (they run while this is written).
+2. The agents' run with nothing left out (`BESIDE_NO_DAMAGE=1`): it has to fail. Not tried.
+3. The full disk on step 1's candidate (b42591d82): SHIFT 2 and 12 to 15 first.
+4. A damaged statement, side by side: traces, the lapse, the steward's purge.
+5. The made worlds of a loss once more: their worlds have changed since most of them ran. A members' removal whose header is spoilt
+   has no made world.
+6. On step 2's second commit: the kept cases and every planted difference, the full disk, the loss worlds, the shifts, and then the
+   million, seeds from 1,001, both stores on a disk; `TABLE.md` and `floors.txt` anew from it.
+7. When #1407 is in `main`: the reads that go with it leave this test (`blob_associations`, `community_dek_retain_past_epochs`,
+   `dag_chunks_of_manifest`, the three unfolded lists of routes, `remove_transport_destination`); layer 1 of the move compares them.
+
 ## Run it
 
 ```
@@ -21,7 +88,7 @@ BESIDE_B='ceg://{}/store' ...
 |---|---|---|
 | `BESIDE_A`, `BESIDE_B` | the two addresses; `{}` is a new folder for each store. If just one is in memory, the accord's steps are left out: a halt's fuse counts from the start of a process, and a store in memory cannot be killed | `sqlite:///{}/a.db`, `sqlite:///{}/store.db` |
 | `BESIDE_SEED`, `BESIDE_STEPS` | the world, and how long it is | 1, 600 (the long run 1,000,000) |
-| `SHIFT` | moves every seed to another world of the same kind; the sound code passes under 0 to 15 | 0 |
+| `SHIFT` | moves every seed to another world of the same kind; the sound code has to pass under 0 to 15 | 0 |
 | `BESIDE_WORLD`, `BESIDE_JOBS` | long run: steps of a world, worlds at a time | 1,000, half the cores |
 | `BESIDE_LONG` | long run: one world in a hundred is so many times as long | 7 |
 | `BESIDE_KEEP` | long run: a file that keeps the counts of each world that ended; a run started again with it goes on after them. It refuses a file of another program or of other settings | nothing kept |
@@ -155,9 +222,9 @@ does not exist is an error, and every run prints what was left out and how often
 
 ## What the test does not reach
 
-- Traces; streams that are written live; the content master; blobs kept elsewhere; an agent's records (they are sealed
-  under random keys, so two stores have different rows from there on). The graph is compared where the device is no
-  agent, and only in a build with the feature `cirisgraph`.
+- Streams that are written live; the content master; blobs kept elsewhere. Traces are in `tests/beside_traces.rs` alone.
+- An agent's records row by row: they are sealed under random keys, so two stores have different rows from there on (see "The
+  worlds of an agent"). The graph is compared where the device is no agent, and only in a build with the feature `cirisgraph`.
 - MLS messages: no tree is read. The test says of every Commit that it gives the group the keys the room is
   wrapped for now.
 - `fold_held_page` was empty in every run on SQLite, so the read `held_rows` compared two empty lists.

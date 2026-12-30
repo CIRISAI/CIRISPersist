@@ -310,6 +310,8 @@ Before each both stores are asked what there is; one with nothing to erase is mo
 | after an open the new store cannot say what changed before it | 28,478 |
 | SQLite gives a place in the feed a second time, after the newest statement was dropped and while the clock is not ahead of it; the new store does not. The world ends there | 1 |
 | the new store ends a purge by its sweep where the host asked, was let, and the disk refused; SQLite waits for the host (`beside_open_close.rs`) | a made scene |
+| a door that deletes meets a statement that cannot be read: both refuse and nothing goes; SQLite gives the error of the read, the new store `takedown_content_unbound`, which can be tried again and names the rows (`beside_open_close.rs`) | a made scene |
+| after a loss: a header made again has as its time the instant of its place in the list of purges, at most 100 microseconds after the clock | 0 (6 in one world of a loss) |
 | SQLite's upkeep takes the time from the system's clock, the new store's from the host's. On a node they are one clock; the worlds run SQLite's own statement at their time | 114 |
 | `Engine::purge_was_looked_at` is `false` on SQLite by its page; asked at each end of a purge, where nothing was damaged: `false` on both | 490 |
 
