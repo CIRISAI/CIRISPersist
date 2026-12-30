@@ -1,0 +1,44 @@
+none: 20 ok; failed: 
+take_what_fits: 19 ok; failed: nothing_is_left 
+no_poison: 19 ok; failed: nothing_is_left 
+order: 17 ok; failed: one_manifest_two_streams steps_are_the_whole two_receivers 
+short_ok: 19 ok; failed: nothing_is_left 
+no_hash: 17 ok; failed: nothing_is_left two_receivers withdrawn_on_the_way 
+keep_early: 10 ok; failed: a_chunk_costs_no_more_than_before a_mark_of_another_room came_by_another_way changed_on_the_way here_already nothing_is_left one_manifest_two_streams steps_are_the_whole two_lengths taken_down 
+held_any: 19 ok; failed: two_lengths 
+list_again: 19 ok; failed: a_chunk_costs_no_more_than_before 
+first_only: 16 ok; failed: came_by_another_way here_already steps_are_the_whole two_lengths 
+late_answers: 17 ok; failed: changed_on_the_way one_manifest_two_streams withdrawn_on_the_way 
+late_withdrawn: 17 ok; failed: changed_on_the_way one_manifest_two_streams withdrawn_on_the_way 
+late_no_manifest: 19 ok; failed: changed_on_the_way 
+here_length: 19 ok; failed: begin_refuses_alike 
+here_unrecorded: 18 ok; failed: here_already taken_down 
+down_always_asked: 18 ok; failed: a_chunk_costs_no_more_than_before taken_down 
+down_here: 18 ok; failed: a_reversed_takedown taken_down 
+never_here: 13 ok; failed: a_mark_of_another_room a_reversed_takedown begin_refuses_alike here_already one_manifest_two_streams steps_are_the_whole taken_down 
+no_cap: 19 ok; failed: begin_refuses_alike 
+cap_off: 19 ok; failed: begin_refuses_alike 
+error_down: 19 ok; failed: taken_down 
+error_withdrawn: 18 ok; failed: here_already withdrawn_on_the_way 
+error_at_write: 19 ok; failed: changed_on_the_way 
+swap_at_write: 19 ok; failed: changed_on_the_way 
+here_elsewhere: 15 ok; failed: a_chunk_costs_no_more_than_before a_clear_manifest here_already one_manifest_two_streams steps_are_the_whole 
+here_first: 19 ok; failed: here_already 
+file_not_named: 19 ok; failed: begin_refuses_alike 
+address: 19 ok; failed: begin_refuses_alike 
+withdrawn: 18 ok; failed: begin_refuses_alike one_manifest_two_streams 
+gather: 18 ok; failed: begin_refuses_alike taken_down 
+down_no_manifest: 19 ok; failed: taken_down 
+not_named: 6 ok; failed: a_chunk_costs_no_more_than_before a_mark_of_another_room a_clear_manifest a_reversed_takedown begin_refuses_alike came_by_another_way here_already nothing_is_left one_list_for_good one_manifest_two_streams steps_are_the_whole two_lengths two_receivers taken_down 
+length: 19 ok; failed: begin_refuses_alike 
+length_any: 19 ok; failed: two_lengths 
+kind: 17 ok; failed: a_clear_manifest answers_for_a_large_file one_manifest_two_streams 
+range_off: 18 ok; failed: ranges taken_down 
+empty_first: 18 ok; failed: a_clear_manifest ranges 
+beyond: 18 ok; failed: ranges one_manifest_two_streams 
+capdoor: 18 ok; failed: begin_refuses_alike small_doors 
+blobdoor: 13 ok; failed: begin_refuses_alike here_already nothing_is_left small_doors taken_down steps_are_the_whole withdrawn_on_the_way 
+hasdoor: 19 ok; failed: small_doors 
+cutscope: 19 ok; failed: small_doors 
+cutnone: 19 ok; failed: small_doors 
+PLANTSDONE

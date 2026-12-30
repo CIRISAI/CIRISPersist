@@ -1,0 +1,27 @@
+#![cfg(feature = "sqlite")]
+#[path = "common/erase_scene.rs"]
+mod erase_scene;
+use ciris_persist::ask::admit::ids_of;
+use ciris_persist::federation::edition2::receipts::statement_id_of;
+use erase_scene::*;
+#[tokio::test(flavor = "multi_thread")]
+async fn measure() {
+    let a = person(0x75, "sqlite::memory:").await;
+    for n in [40usize, 1_000, 16_000, 250_000, 900_000] {
+        let (_, st, _, _) = chat_in_room(&a, &a, &"a".repeat(n), 3).await;
+        for (what, f) in [
+            ("statement_id_of", (|s: &[u8]| { std::hint::black_box(statement_id_of(s)); }) as fn(&[u8])),
+            ("ids_of", |s: &[u8]| { let _ = std::hint::black_box(ids_of(s)); }),
+        ] {
+            let mut t = Vec::new();
+            for _ in 0..15 {
+                let k = if n < 100_000 { 200 } else { 5 };
+                let s = std::time::Instant::now();
+                for _ in 0..k { f(std::hint::black_box(&st)); }
+                t.push(s.elapsed().as_secs_f64() / f64::from(k) * 1e6);
+            }
+            t.sort_by(f64::total_cmp);
+            println!("MEASURED {what}: {} bytes: median {:.1} us, least {:.1}, most {:.1}", st.len(), t[7], t[0], t[14]);
+        }
+    }
+}
