@@ -5953,6 +5953,27 @@ Part C, `1f047a4f` on `ceg-store/c-index` (part D's `c33705545` plus two files, 
 mac target; fmt; docs; the size build: the store adds 1,034,120 bytes, so 14,456 left. All ok. The one that counts runs on
 the hash.
 
+## The last pieces before the freeze (03:40 UTC, 30 December)
+
+**Part G, `08ca2deec` on `ceg-store/g-tool`** (three commits on part D's `58a016c8d`; its runs): where a log ends before the
+word of the close, `check` opens the log once more with that word, as the store does, and the lost end is one fault, exit 1.
+Red first: `a_log_that_is_older_than_the_close` goes through 48 combinations; the old tool was wrong in exactly 6. On a
+volume that keeps syncs the tool and the open agree in all 48. 98 plants.
+
+**Part D, `a0a397b4d` on `ceg-store/d-store`** (`ceg-store/src` the same as on `c33705545`, checked by the lead; its runs):
+`store_full::a_read_that_fails_is_not_taken_for_nothing`: every open of a file, every size, every read and every list of
+names fails once, 2,323 openings on six disks; a failing read of `closed`, `not-told` or the marks ends the open with the
+error every time; the next open told the same all 2,323 times. Floors; three plants found. 100 plants. The table a to m
+is in PROOF.md.
+
+**Decided, stays as it is:** one failing read of the index makes it an index not to be used; it is made again from the log
+and that is told (`index_broke: Io`). By the owner's rule the store keeps serving and says it. Its cost is a stated limit:
+the proofs are gone, which the host makes again, and making the index takes 13 s at 1,000,000 rows. Behind the round for
+size: the read tried once more before the index is given up.
+
+Kept call streams: Edge's side is on its fork (`f7d32d87`; the proposed Constitution text on `drafts/kept-call-streams`
+there). Nothing is built in Persist; it waits for the owner's word.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
