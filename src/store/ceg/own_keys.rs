@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use super::blobs::facts::{decode, encode, get, is_there, key, or_passed_over, under, Batch, ONLY};
 use super::lost::{Absence, KEM, MASTER};
 use super::sealed::Grant;
-use super::{spaces, CegBackend, CegStore, Failed};
+use super::{disk_takes_none, spaces, CegBackend, CegStore, Failed};
 use crate::federation::at_rest_cascade::{
     content_master_key, resolve_persisted_content_master, resolve_persisted_content_master_cached,
     unwrap_dek_for_persist, wrap_dek_for_persist, ContentMasterRow, ContentMasterSource,
@@ -508,7 +508,11 @@ impl CegBackend {
             };
             let place = places(store, spaces::CONTENT_MASTER)?.pop();
             let place = place.unwrap_or_else(|| ONLY.to_vec());
-            put(store, spaces::CONTENT_MASTER, &place, &Master::of(&row))?;
+            match put(store, spaces::CONTENT_MASTER, &place, &Master::of(&row)) {
+                // the key is there without its record. It is derived again when it is asked for next
+                Err(e) if disk_takes_none(&e) => return Ok(Some(row)),
+                done => done?,
+            }
             absence.key_is_there(MASTER);
             absence.mended("the record of the content master, which is the hardware's");
             Ok(Some(row))
@@ -1153,6 +1157,15 @@ mod tests {
         assert!(other.is_none(), "another key than the pair's");
         assert_eq!(ceg.news().keys_missing[0].what, MASTER);
         assert_eq!(ceg.content_master_kind_if_there().await, None);
+        #[cfg(feature = "ceg-under-test")]
+        {
+            // on a full disk the key is there all the same, and its record is still missing
+            ceg.for_tests().disk_is_full(true);
+            let given = ceg.the_hardwares_again(source(key)).await;
+            assert!(given.expect("a read goes on").is_some());
+            assert_eq!(ceg.news().keys_missing[0].what, MASTER);
+            ceg.for_tests().disk_is_full(false);
+        }
         let again = ceg.the_hardwares_again(source(key)).await.unwrap();
         assert!(again.is_some());
         let kind = ceg.content_master_kind_if_there().await;

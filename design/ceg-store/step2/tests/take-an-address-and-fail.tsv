@@ -1,8 +1,8 @@
 why	binary	test
-a table that step 5 takes out: traces, the audit	ciris-persist	retention::tests::archive_audit_range_preserves_chain_sqlite
-a table that step 5 takes out: traces, the audit	ciris-persist	retention::tests::archive_audit_range_rejects_multi_tenant_sqlite
-a table that step 5 takes out: traces, the audit	ciris-persist	retention::tests::backfill_moves_admission_but_not_the_producer_timestamp_606
-a table that step 5 takes out: traces, the audit	ciris-persist	retention::tests::delete_traces_older_than_caps_rows_sqlite
+the new store refuses this by rule: a table that step 5 takes out	ciris-persist	retention::tests::archive_audit_range_preserves_chain_sqlite
+the new store refuses this by rule: a table that step 5 takes out	ciris-persist	retention::tests::archive_audit_range_rejects_multi_tenant_sqlite
+the new store refuses this by rule: a table that step 5 takes out	ciris-persist	retention::tests::backfill_moves_admission_but_not_the_producer_timestamp_606
+the new store refuses this by rule: a table that step 5 takes out	ciris-persist	retention::tests::delete_traces_older_than_caps_rows_sqlite
 it asks for SQLite itself	ciris-persist	retention::tests::storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite
 it asks for SQLite itself	ciris-persist	retention::tests::storage_summary_names_every_table_with_real_bytes_767
 it asks for SQLite itself	ciris-persist	store::edition_upgrade_invariants::sqlite::i1954b_the_engine_open_deletes_an_edition_one_store
@@ -13,15 +13,3 @@ it asks for SQLite itself	ciris-persist::occurrence_plan	the_owner_read_uses_the
 it asks for SQLite itself	ciris-persist::person_reads	the_page_read_uses_both_key_indexes_on_sqlite
 it asks for SQLite itself	ciris-persist::relay_candidates	the_page_read_is_an_index_search_on_sqlite
 it asks for SQLite itself	ciris-persist::scan_columns_backfill	rows_held_before_the_columns_are_read_at_the_open
-it opens a bare SQLite backend beside the engine	ciris-persist::bootstrap_hints_follow_acceptance	sqlite_a_directory_with_no_node_identity_and_two_bundles
-it opens a bare SQLite backend beside the engine	ciris-persist::directory_reader_node	sqlite_several_bundles_need_a_node_identity_ref
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_device_whose_add_completes_later_reads_what_was_shared_first
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_family_note_reaches_a_newly_seated_member
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_removal_that_never_took_effect_makes_no_key_returned
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_returned_device_is_not_given_earlier_content_by_itself
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_row_with_text_and_note_carries_both_disclosures
-src/ask gets its arm in step 3	ciris-persist	ask::content_grants_invariants::cascade_sqlite_a_self_note_reaches_the_second_device
-src/ask gets its arm in step 3	ciris-persist	ask::disclosures_invariants::i2610_sqlite_a_chat_messages_words_are_minted_blind_and_travel_to_members
-src/ask gets its arm in step 3	ciris-persist	ask::disclosures_invariants::i2610_sqlite_a_self_rows_disclosure_is_sealed_at_rest
-src/ask gets its arm in step 3	ciris-persist	ask::disclosures_invariants::i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names
-src/ask gets its arm in step 3	ciris-persist	ask::disclosures_invariants::sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal

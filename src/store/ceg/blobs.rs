@@ -23,7 +23,7 @@ use work::{NewBlob, Write};
 
 use super::held::Statements;
 use super::lost::Absence;
-use super::{spaces, CegStore, Failed};
+use super::{disk_takes_none, spaces, CegStore, Failed};
 use crate::federation::blob_admit::{self, HeldStream, ItemAppended, StreamClaimWrite};
 use crate::federation::steward_purge::{
     refuse_tombstoned_at_write, TombstoneFloor, TombstonedAtWrite,
@@ -559,7 +559,12 @@ impl CegBackend {
             if (said || is_held(s.store, &sha)?) && open.waits.has_to(&s, &absence, &sha)? {
                 return Ok(false);
             }
-            Ok(work::delete(s.store, &alone, &sha)? || said)
+            let deleted = work::delete(s.store, &alone, &sha);
+            // the row has gone, and the bytes are still in a file: the host is told, and the upkeep takes them away
+            if deleted.as_ref().is_err_and(disk_takes_none) && work::is_going(s.store, &sha)? {
+                open.waits.go_later(s.store, sha);
+            }
+            Ok(deleted? || said)
         })
         .await
     }
@@ -1137,7 +1142,7 @@ impl CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         let sha = *sha256;
         let absence = self.absence();
-        let pieces = self.open.pieces.clone();
+        let (pieces, open) = (self.open.pieces.clone(), self.open.clone());
         self.statements("has_blob", move |s| {
             let store = s.store;
             if is_held(store, &sha)? {
@@ -1157,7 +1162,17 @@ impl CegBackend {
                 if is_held(store, &sha)? {
                     return Ok(true);
                 }
-                store.remove_piece(&sha)?;
+                match store.remove_piece(&sha) {
+                    Ok(_) => {}
+                    // There is no such blob, and that is the answer. The upkeep takes the bytes away.
+                    Err(e) if disk_takes_none(&e) => {
+                        let of_a_file = pieces.as_deref().is_some_and(|p| p.has_file(&sha));
+                        if of_a_file || store.has_piece(&sha)? {
+                            open.waits.go_later(store, sha);
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
                 return Ok(false);
             }
             // a "no" keeps whoever deletes from calling the delete
@@ -1458,7 +1473,11 @@ impl CegBackend {
             let mut batch = Batch::default();
             let line = encode(&facts::Cached { minute, ..line })?;
             batch.put(spaces::TREE_CACHE, sha.to_vec(), line);
-            Ok(batch.write(store)?)
+            match batch.write(store) {
+                // whoever asks reads the bytes next, and is to have them. The time stays as it was
+                Err(e) if disk_takes_none(&e) => Ok(()),
+                done => Ok(done?),
+            }
         })
         .await
     }

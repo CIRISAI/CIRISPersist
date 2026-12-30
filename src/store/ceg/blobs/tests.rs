@@ -2271,3 +2271,205 @@ async fn a_lost_link_is_read_from_the_manifest() {
     forget(&ceg, spaces::BLOB, &m1).await;
     assert_eq!(manifests(&ceg).await, [m0].into());
 }
+
+/// **`has_blob` answers on a disk that takes no write**, though it takes away bytes that a takedown names and that have no row: there is no
+/// such blob. The bytes go with the upkeep once there is room, and the host is told until then.
+#[tokio::test]
+async fn a_question_is_answered_by_a_store_that_has_stopped() {
+    use ceg_store::sim::SimFiles;
+    for there in [false, true] {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        let id = match there {
+            true => put_piece(&ceg, MARK).await,
+            false => sha(MARK),
+        };
+        take_down(&ceg, &id).await;
+        files.fail_at(files.operations(), ceg_store::sim::Fault::ShortWrite);
+        let refused = below(&ceg, |s| {
+            let (key, value) = (&b"no"[..], Some(&b"write"[..]));
+            let space = spaces::DEVICE;
+            Ok(s.change(&[Change { space, key, value }]).is_err())
+        });
+        assert!(refused.await, "the disk takes nothing");
+        assert!(!ceg.has_blob(&id).await.expect("an answer"));
+        let told = ceg.news().unfinished;
+        assert_eq!(told.len(), usize::from(there), "{told:?}");
+        assert!(told.iter().all(|u| u.left == 1), "{told:?}");
+        ceg.maintain().await.ok();
+        assert_eq!(ceg.news().unfinished, told, "still so");
+    }
+}
+
+/// The same while the disk is full, and then there is room.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn bytes_that_could_not_go_go_with_the_upkeep() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let id = put_piece(&ceg, MARK).await;
+    take_down(&ceg, &id).await;
+    ceg.for_tests().disk_is_full(true);
+    assert!(!ceg.has_blob(&id).await.expect("an answer"));
+    ceg.maintain().await.expect("no error");
+    assert_eq!(files_with(folder.path(), MARK), 1);
+    assert_eq!(ceg.news().unfinished.len(), 1);
+    ceg.for_tests().disk_is_full(false);
+    ceg.maintain().await.expect("room");
+    assert_eq!(files_with(folder.path(), MARK), 0);
+    assert!(ceg.news().unfinished.is_empty());
+}
+
+/// **The use time of a list in the cache is not worth its read**: where it cannot be written it stays as it was, and that is no error.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_use_time_that_cannot_be_written_is_no_error() {
+    let ceg = CegBackend::open_in_memory().await.unwrap();
+    let id = sha(MARK);
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    ceg.tree_cache_note(&id, &"ab".repeat(32), false, 9, 1)
+        .await
+        .unwrap();
+    let minute = async || ceg.tree_cache_entries().await.unwrap()[0].last_served_min;
+    ceg.for_tests().disk_is_full(true);
+    ceg.tree_cache_touch(&id, 2)
+        .await
+        .expect("the bytes are read next");
+    assert_eq!(minute().await, 1);
+    ceg.for_tests().disk_is_full(false);
+    ceg.tree_cache_touch(&id, 3).await.unwrap();
+    assert_eq!(minute().await, 3);
+}
+
+/// **A purge is final when its bytes are gone, and not before.** The removal of the bytes is refused and other writes go through: to a
+/// question they are not held, but the purge stays open, and that is no error. It closes when the upkeep has taken them, when a new start
+/// has, or by the same call once it can.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_purge_whose_bytes_lie_there_is_not_final() {
+    let now = crate::host::clock::now;
+    let notice = hex::encode([0xAB; 32]);
+    for end in ["upkeep", "a new start", "asked again"] {
+        for has_a_row in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+            let id = match has_a_row {
+                true => {
+                    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+                    sha(MARK)
+                }
+                false => put_piece(&ceg, MARK).await,
+            };
+            take_down(&ceg, &id).await;
+            ceg.for_tests().bytes_stay(true);
+            if has_a_row {
+                assert!(ceg.has_blob(&id).await.unwrap());
+                assert!(ceg.delete_blob(&id).await.is_err());
+            }
+            for _ in 0..2 {
+                assert!(!ceg.has_blob(&id).await.unwrap(), "nobody is given them");
+                let closed = ceg.purge_mark_finalized(&notice, now()).await;
+                assert!(!closed.expect("no error"), "{end}: they are there");
+                let header = ceg.purge_execution(&notice).await.unwrap().unwrap();
+                assert_eq!(header.finalized_at, None, "{end}");
+                assert_eq!(files_with(folder.path(), MARK), 1);
+                assert_eq!(ceg.news().unfinished.len(), 1);
+            }
+            ceg.for_tests().bytes_stay(false);
+            match end {
+                "upkeep" => _ = ceg.maintain().await.unwrap(),
+                "a new start" => {
+                    drop(ceg);
+                    ceg = CegBackend::open(folder.path()).await.unwrap();
+                }
+                _ => {}
+            }
+            let closed = ceg.purge_mark_finalized(&notice, now()).await.unwrap();
+            assert!(closed, "{end}");
+            assert_eq!(files_with(folder.path(), MARK), 0, "{end}");
+            assert!(ceg.news().unfinished.is_empty(), "{end}");
+        }
+    }
+}
+
+/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, so none is final.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_purge_whose_bytes_lie_there_without_its_naming_them_is_not_final() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    take_down(&ceg, &sha(b"something else")).await;
+    ceg.for_tests().bytes_stay(true);
+    assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
+    let notice = hex::encode([0xAB; 32]);
+    let close = async || {
+        let now = crate::host::clock::now();
+        ceg.purge_mark_finalized(&notice, now).await.unwrap()
+    };
+    assert!(!close().await);
+    ceg.for_tests().bytes_stay(false);
+    assert!(close().await);
+    assert_eq!(files_with(folder.path(), MARK), 0);
+}
+
+/// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
+const TO_GO: [&str; 3] = ["named", "going", "loose"];
+
+async fn put_to_go(ceg: &CegBackend, case: &str) -> Sha {
+    let id = put_piece(ceg, MARK).await;
+    match case {
+        "named" => take_down(ceg, &id).await,
+        "going" => put_fact(ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await,
+        _ => {}
+    }
+    id
+}
+
+/// The disk is full when the store is opened. The host is told that bytes are left, and the first open with room takes them away.
+#[tokio::test]
+async fn an_open_on_a_full_disk_says_that_bytes_are_left() {
+    use ceg_store::sim::SimFiles;
+    for case in TO_GO {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        let id = put_to_go(&ceg, case).await;
+        drop(ceg);
+        files.set_free(Some(0));
+        let ceg = CegBackend::open_on(&files).expect("a full disk stops no open");
+        assert!(ceg.absence().sure(), "{case}: nothing is lost");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        let told = ceg.news().unfinished;
+        assert!(matches!(&told[..], [u] if u.left == 1), "{case}: {told:?}");
+        ceg.maintain().await.ok();
+        assert_eq!(ceg.news().unfinished, told, "{case}: still so");
+        drop(ceg);
+        files.heal();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
+    }
+}
+
+/// Where the store itself goes on once there is room, no new open is needed: the upkeep does what the open could not.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn the_upkeep_does_what_an_open_could_not() {
+    for case in TO_GO {
+        let ceg = CegBackend::open_in_memory().await.unwrap();
+        let held = sha(&body(1));
+        ceg.store_planned_blob(plain(&body(1))).await.unwrap();
+        // the last write: the next one would finish a delete that was cut
+        let id = put_to_go(&ceg, case).await;
+        ceg.open.waits.open_left_some(&ceg.absence());
+        ceg.for_tests().disk_is_full(true);
+        ceg.maintain().await.expect("no error");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert_eq!(ceg.news().unfinished.len(), 1, "{case}");
+        ceg.for_tests().disk_is_full(false);
+        ceg.maintain().await.expect("room");
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
+        assert!(ceg.get_blob(&held).await.unwrap().is_some(), "{case}");
+    }
+}

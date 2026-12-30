@@ -3,7 +3,7 @@
 //! The keys are those of `design/ceg-store/step2/ROWS.md`, section 3. One place makes them ([`Keys`]), for the rule
 //! that puts a statement under a key and for the read that asks for it.
 //!
-//! **To find a statement by one thing more:** a kind in [`Keys`], a line in [`read_row`], and a higher [`REVISION`].
+//! **To find a statement by one thing more:** a kind in [`Keys`], a line in [`read_row`], and the new hash in `rule/readings.txt`: its test says how.
 //! Each key is an entry in the index for every statement that has it.
 use ceg_store::types::{Id, Key, Reading, Rule};
 use ciris_verify_core::namespace_match::family_id;
@@ -16,16 +16,47 @@ use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::store::{address_of, placement_of, ROW_TYP};
 
-/// Raise it with every change of what [`CegRule::read`] gives: the index is then made again from the log.
-const REVISION: &str = "rows/2";
+/// Raise it to have the index of every store made again from the log. A change of what [`CegRule::read`] gives needs no other number here,
+/// for the hash in [`READINGS`] is then another one.
+const REVISION: &str = "rows/3";
+
+/// One hash of what the rule reads from many statements (`rule/tests.rs`, which fails when it is not true any more).
+const READINGS: &str = include_str!("rule/readings.txt");
+
+#[cfg(test)]
+pub(super) mod tests;
 
 /// Persist's rule for the store's index.
-pub(crate) struct CegRule;
+#[derive(Default)]
+pub(crate) struct CegRule {
+    /// The index that is there lacks something, so the next question for the version gets another number.
+    doubted: std::sync::atomic::AtomicBool,
+}
+
+impl CegRule {
+    /// For an open that is to make the index again, though it is of this version. The store asks for the version to see whether the
+    /// index fits, and again for the number that it writes into the new one: the first is a wrong one and the rest are right. So the
+    /// index is made once, the names of lost facts are taken over from the old one, and the open after this one leaves it alone.
+    pub(super) fn that_makes_the_index_again() -> Self {
+        Self {
+            doubted: true.into(),
+        }
+    }
+}
 
 impl Rule for CegRule {
-    /// Our own revision, and the rules of the CIRISVerify release: a family and an address are read by its tables.
+    /// Our own revision and what the rule reads. **Not the release of CIRISVerify**: one that reads nothing otherwise leaves the index as it is,
+    /// and with 1,000,000 statements it takes 90 s to make it again. The proofs of statements have the rules they were made under in their
+    /// own keys ([`super::spaces::VOICE_PROOF`]).
     fn version(&self) -> u64 {
-        number_of(&[REVISION, crate::ask::voice_gate::PROOF_RULES])
+        let version = number_of(&[REVISION, READINGS]);
+        match self
+            .doubted
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            true => !version,
+            false => version,
+        }
     }
 
     fn read(&self, statement: &[u8]) -> Reading {
@@ -35,9 +66,12 @@ impl Rule for CegRule {
                 ..Reading::default()
             },
             // what does not decode is found by its ids and in the feed
-            _ => decode_statement(statement)
-                .map(|row| read_row(&row))
-                .unwrap_or_default(),
+            _ => {
+                let reading = decode_statement(statement).map(|row| read_row(&row));
+                #[cfg(test)]
+                let reading = reading.map(|r| tests::blind(statement, r));
+                reading.unwrap_or_default()
+            }
         }
     }
 }

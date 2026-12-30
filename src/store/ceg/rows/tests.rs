@@ -1798,6 +1798,31 @@ async fn a_statement_that_comes_again_is_not_proven_by_an_old_proof() {
     }
 }
 
+/// After a release that moved the rules of the proofs: the open makes nothing again, no proof of the old rules is given out, and the proof
+/// that a read makes then takes the old one's place.
+#[tokio::test(flavor = "multi_thread")]
+async fn proofs_of_other_rules_are_not_given_out() {
+    let folder = tempfile::tempdir().expect("folder");
+    let rows = [1, 2].map(|n| decoded(&row(1, "chat:general", "S", n, vec![])));
+    let ids = rows.each_ref().map(|r| r.statement_id);
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    for r in &rows {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    ceg.note_voice_proofs(&ids, "verify-1").await.expect("note");
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    assert!(ceg.news().mended.is_empty(), "{:?}", ceg.news().mended);
+    let under = async |rules: &str| ceg.voice_proofs(rules).await.expect("proofs");
+    assert_eq!(under("verify-2").await, [[0u8; 32]; 0]);
+    assert_eq!(under("verify-1").await.len(), 2);
+    ceg.note_voice_proofs(&ids[..1], "verify-2")
+        .await
+        .expect("note");
+    assert_eq!(under("verify-2").await, ids[..1]);
+    assert_eq!(under("verify-1").await, ids[1..]);
+}
+
 /// A proof that was left behind, as by a note beside an erasure, goes when its statement comes again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_left_behind_goes_when_its_statement_comes() {
@@ -1824,7 +1849,7 @@ async fn a_proof_left_behind_goes_when_its_statement_comes() {
 #[test]
 fn the_rule_reads_any_bytes() {
     use ceg_store::types::{Reading, Rule};
-    let rule = super::super::rule::CegRule;
+    let rule = super::super::rule::CegRule::default();
     let good = row(
         1,
         "chat:general",
@@ -1856,4 +1881,74 @@ fn the_rule_reads_any_bytes() {
         assert_eq!(rule.read(&good[..n]), Reading::default());
     }
     assert_eq!(rule.read(&[]), Reading::default());
+}
+
+/// A disk with this much room left refuses one step or another. **The generation moves for what was written and for nothing else**, and the
+/// list of changes names no other row: a kept reading takes a named row that is not held for one that went. Asked again of the store that
+/// has stopped, it is the same.
+#[test]
+fn a_refused_change_moves_nothing() {
+    use super::super::held::New;
+    use ceg_store::sim::SimFiles;
+    let (new, held) = (
+        row(1, "chat:general", "S", 1, vec![]),
+        row(1, "chat:general", "S", 2, vec![]),
+    );
+    let more = with_receipts(&held, &[receipt(1)]).expect("a receipt");
+    let all = [&new, &held].map(|b| decoded(b));
+    let put = |s: Statements, bytes: &[&Vec<u8>]| {
+        let of: Vec<_> = bytes.iter().map(|b| decoded(b)).collect();
+        let new: Vec<New> = (of.iter().zip(bytes))
+            .map(|(of, bytes)| New {
+                statement: of.statement_id,
+                row: of.row_id.0,
+                bytes,
+            })
+            .collect();
+        let put = s.put(&mut s.lock(), &new);
+        put.map(|_| ())
+    };
+    let seen = |s: Statements| {
+        all.each_ref()
+            .map(|r| s.statement(&r.statement_id).unwrap())
+    };
+    let (mut nothing, mut half) = (BTreeSet::new(), 0);
+    for step in ["put", "merge", "both", "erase"] {
+        for free in (0..90).map(|n| n * 50) {
+            let files = SimFiles::new().deletes_are_safe();
+            let ceg = CegBackend::open_on(&files).expect("a new store");
+            let s = Statements {
+                store: &ceg.open.store,
+                state: &ceg.open.held,
+            };
+            put(s, &[&held]).expect("room");
+            files.set_free(Some(free));
+            for again in [false, true] {
+                let (from, before) = (s.generation(), seen(s));
+                let done = match step {
+                    "put" => put(s, &[&new]),
+                    "merge" => put(s, &[&more]),
+                    "both" => put(s, &[&more, &new]),
+                    _ => s.erase(&mut s.lock(), &all[1].row_id).map(|_| ()),
+                };
+                let after = seen(s);
+                let changed = (0..2).filter(|n| before[*n] != after[*n]);
+                let changed: BTreeSet<RowId> = changed.map(|n| all[n].row_id).collect();
+                let (now, said) = s.changed_since(&from).expect("near");
+                let said: BTreeSet<RowId> = said.into_iter().collect();
+                assert_eq!(said, changed, "{step}, {free} bytes, {again}: {done:?}");
+                assert_eq!(now == from, changed.is_empty(), "{step}, {free} bytes");
+                if done.is_err() {
+                    match changed.len() {
+                        0 => _ = nothing.insert((step, again)),
+                        n => half += usize::from(step == "both" && n == 1),
+                    }
+                }
+            }
+        }
+    }
+    let seen: Vec<_> = nothing.iter().filter(|(_, again)| !again).collect();
+    println!("refused with nothing written: {nothing:?}; half of it: {half}");
+    assert!(seen.len() >= 3, "each was refused once: {seen:?}");
+    assert!(half > 0, "and once in the middle");
 }

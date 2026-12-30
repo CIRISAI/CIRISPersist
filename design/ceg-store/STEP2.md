@@ -961,6 +961,15 @@ last change of facts writes them all, in 4 commits. No read of the store sees th
 last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
 lost.
 
+## When the index is made again because the rule reads otherwise
+
+**The index is made again when the rule reads otherwise, and not with every release of CIRISVerify** (part "rows"; more in `step2/ROWS.md`, sections 19 to 22). Guards 1 and
+2 (a hash of what the rule reads from 138,865 statements; a hash of the source it uses of CIRISVerify) are the nets for a change of the rule. The look at an
+open is the third and catches what the first two cannot know of, a store written by another build. The check that counts: CIRISVerify's own decoder was put
+back by hand to that of 26.1.0, and both hashes turned red. The look does not see an old statement under a long list, for it reads a list 8 deep, nor a
+statement that the index does not hold at all. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+to another machine without it is red with the feature `ceg`.
+
 ## The upkeep that a host's clock asks for
 
 `EngineMaintenance::Ceg(..).maintain()` gives the room of erased statements and of replaced facts back to the disk (`upkeep.rs`). **Nothing else does.** A
@@ -994,6 +1003,45 @@ host that matches on `EngineMaintenance` needs an arm for `Ceg` once it switches
 - **Seen:** 2,000 rows of 1 KB with 1,500 erased and 300 facts replaced ten times, with small segments: 4.18 MB before and 1.93 MB after, in 4 calls. Power cuts in a
   tidying are step 1's proofs (`store_cuts::a_power_cut_loses_nothing`, with both kinds of tidying, and `proof_beside::a_cut_in_an_erasure_beside_a_tidying`), and are not
   written again here.
+
+## What a read writes, and what it does when the disk takes none
+
+**A read does not fail because what it notes cannot be written** (`disk_takes_none`: the disk is full, or failed, or the store has stopped for
+it). All reads of `src/store/ceg` were looked through (read, by every place that writes); these write besides their answer:
+
+| read | what it writes | on a full disk |
+|---|---|---|
+| `tree_cache_touch`, before `file_bytes` | when a list in the cache was used last | the time stays as it was, and the bytes are given |
+| `has_blob` | bytes that a takedown names and that have no row are taken away | "no", for there is no such blob. The bytes go with the next upkeep, or at the next open; `News::unfinished` tells of them until then |
+| `purge_execution`, of a damaged header | the header made again from its notice, and a note of it | the header is given and not kept: the next who asks tries again |
+| `purges_to_carry_out_again` | the same, for members' removals | the list is given, and the next call looks for the headers again |
+| `load_or_init_content_master_row`, where the record of the hardware's key is lost | the record | the key is given; it is still in the news as missing |
+| `note_voice_proofs` | proofs that were made by a read | they wait in memory. `src/ask` goes on whatever this says |
+| `load_or_init_content_master_row`, `load_or_init_content_kem_identity`, the first time on a device | the new key | **an error, and it stays one**: a key that is not kept would be lost with all that is sealed under it. Nothing was sealed yet |
+
+**Two questions about bytes, and who asks which.** `has_blob` asks whether bytes are held and can be given: "no" also while bytes that were
+to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. **The close of a purge asks the second** (`purge_mark_finalized`),
+whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
+the upkeep or the next open takes the bytes, or the next who asks for the close. **The host has to ask again** (`Engine::purge_finalize`): the
+takedown sweep ends only purges whose record was made again. `TakedownFinalized` does not say that the purge is still open; the header's
+`finalized_at` does, and `News::unfinished` while the bytes are there. It tries the removal itself first, so where the disk takes it the purge closes at once.
+It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
+
+All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
+
+| asks in order to | calls | where |
+|---|---|---|
+| keep bytes that come, or say that they are here | 9 | `disclosures::keep_set` 2, `chunks::put_manifest`, `chunks::put_chunk`, `content_grants::keep_sealed` 2, `blobs::keep`, `trace_blob_floor`, `engine/piece_doors` |
+| tell what is here | 9 | `chunks::holdings`, `chunks::owed_files`, `blobs::has`, `blobs::manifest_blob_rows` 2, `blobs::own_manifest_here`, `blobs::manifest_blob_not_held`, `engine/own_copy_doors`, and `takedown::finalize` for whom bytes were kept |
+| delete them | 6 | `disclosures::cut_words`, `chunks::cut_stream` 2, `blobs::cut_blob_unless_kept`, `blobs::drop_trace_bodies_of`, `steward::finalize_settled` |
+
+Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. **A withdrawal
+writes its header as final before it deletes**, on SQLite too, so its header says that the act was decided and not that the bytes are gone; the
+strict question does not touch it (read). **SQLite differs, and neither is at fault:** there a full disk makes `has_blob` itself fail, for it notes when a
+blob was read, and the close of a purge fails with it.
+
+`stream_chunks`, and a read of bytes whose piece is gone, take the lock of the writers and write nothing. Left as they are, by the lead:
+`halt_in_force` and `accord_history`, which write the halt's record first, on SQLite too.
 
 ## What is checked before a commit is named
 

@@ -46,6 +46,7 @@ mod footprint;
 pub mod for_tests;
 mod held;
 mod later;
+mod look;
 mod lost;
 mod not_kept;
 mod noted;
@@ -263,6 +264,13 @@ fn index_cache() -> Option<usize> {
     None
 }
 
+/// **The disk takes no write**: it is full, or it failed, or the store has stopped for that. A read does not fail for it, whatever it wanted
+/// to note besides its answer (`design/ceg-store/STEP2.md`, "What a read writes").
+fn disk_takes_none(e: &ceg_store::Error) -> bool {
+    use ceg_store::Error::{Full, Io, Stopped};
+    matches!(e, Full | Io(_) | Stopped)
+}
+
 /// How the two logs are laid out. A test can say how large their segments are (`CIRIS_CEG_SEGMENTS`, "statements,facts", in bytes).
 fn log_settings() -> ceg_store::log::Settings {
     let settings = ceg_store::log::Settings {
@@ -314,29 +322,37 @@ struct OpenStore {
 }
 
 impl OpenStore {
-    /// Open what is in these files; the store and its index each have a handle on them. `folder`: where they are, if they
-    /// are on the machine's disk.
+    /// Open what is in these files. `files` gives a handle on them, each time a new one: the store and its index have one each. `folder`: where
+    /// they are, if they are on the machine's disk.
     fn on(
-        files: HostFiles,
-        for_index: HostFiles,
+        files: impl Fn() -> Result<HostFiles, ceg_store::Error>,
         folder: Option<&Path>,
     ) -> Result<Self, ceg_store::Error> {
-        let lock = files.lock()?;
-        let pieces = files.pieces();
-        let settings = ceg_store::store::Settings {
-            index_cache: index_cache(),
-            log: log_settings(),
-            ..Default::default()
-        };
-        let index = || settings.open_index(for_index);
-        let (store, found) = CegStore::open(Arc::new(files), index, CegRule, settings, folder)?;
+        let lock = files()?.lock()?;
+        let (mut store, mut found, mut pieces) =
+            Self::store_in(&files, CegRule::default(), folder)?;
+        // an index that was just made is of this rule
+        if !found.index_made_again {
+            let seen = look::at_open(&files()?, &store);
+            if let Some((statement, n)) = seen.and_then(|seen| seen.lacks) {
+                tracing::error!(
+                    statement = %hex::encode(statement),
+                    of_the_sample = n,
+                    "ceg: THE INDEX LACKS ENTRIES of statements that are held, so they were not found. It is made again from the log"
+                );
+                drop(store);
+                let rule = CegRule::that_makes_the_index_again();
+                (store, found, pieces) = Self::store_in(&files, rule, folder)?;
+                store.absence().mended(look::MENDED);
+            }
+        }
         // before anybody has the store, and this before the others
         // a new key is the first thing a host hears of
         own_keys::at_open(&store, store.absence())?;
         if found.index_made_again {
             store.absence().mended("the index");
         }
-        blobs::at_open(&store, store.absence())?;
+        let waits = blobs::at_open(&store, store.absence())?;
         let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
         let held = held::HeldState::open(&store)?;
@@ -346,7 +362,7 @@ impl OpenStore {
             held,
             newest_at_open,
             words,
-            waits: blobs::Waits::default(),
+            waits,
             upkeep: upkeep::Upkeep::default(),
             pieces,
             _lock: lock,
@@ -359,7 +375,31 @@ impl OpenStore {
     }
 }
 
+/// The store, what its open found, and the count of the pieces' bytes.
+type Opened = (
+    CegStore,
+    ceg_store::store::Opening,
+    Option<Arc<footprint::PieceBytes>>,
+);
+
 impl OpenStore {
+    fn store_in(
+        files: &impl Fn() -> Result<HostFiles, ceg_store::Error>,
+        rule: CegRule,
+        folder: Option<&Path>,
+    ) -> Result<Opened, ceg_store::Error> {
+        let (files, for_index) = (files()?, files()?);
+        let pieces = files.pieces();
+        let settings = ceg_store::store::Settings {
+            index_cache: index_cache(),
+            log: log_settings(),
+            ..Default::default()
+        };
+        let index = || settings.open_index(for_index);
+        let (store, found) = CegStore::open(Arc::new(files), index, rule, settings, folder)?;
+        Ok((store, found, pieces))
+    }
+
     /// If the index broke during a piece of work, or the store stopped, the host hears of it before the answer goes out.
     fn index_met(&self) {
         self.store.absence().index_met(&self.store.index_news());
@@ -411,9 +451,8 @@ impl CegBackend {
         folder: Option<TemporaryFolder>,
     ) -> Result<Self, crate::store::Error> {
         let open = |place| {
-            let files = HostFiles::new(path, durability)?;
-            let index = HostFiles::new(path, durability)?;
-            let mut open = OpenStore::on(files, index, Some(path))?;
+            let files = || HostFiles::new(path, durability);
+            let mut open = OpenStore::on(files, Some(path))?;
             open.folder = folder;
             open.path = path.canonicalize()?;
             open._place = Some(place);
