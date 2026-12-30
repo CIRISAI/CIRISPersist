@@ -474,38 +474,40 @@ fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
     }
 }
 
-/// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
-/// of the segment that gives it up. The text is then in no file.
+/// The index is gone and a record's head is damaged, so nobody can name its text and no erasure would reach it. The open writes over it:
+/// the text is in no file then, before anything is erased; and after every row is erased no text is left at all.
 #[test]
-fn a_tidying_removes_what_no_erasure_reaches() {
-    let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
+fn a_text_that_nobody_can_name_is_in_no_file() {
+    let (mut disks, mut met, mut stays, mut after) = (0, 0, vec![], 0);
     let (_, store) = stores().into_iter().next().unwrap();
     let mut rng = seeded(8);
+    // a long enough piece of the text, for a hurt may take a part of it
+    let is_in = |disk: &Disk, text: &[u8]| {
+        let parts: std::collections::HashSet<&[u8]> = text.chunks_exact(16).collect();
+        disk.0.values().any(|f| f.windows(16).any(|w| parts.contains(w)))
+    };
     for (name, content) in store.disk.0.iter().filter(|f| f.0.starts_with("log-")) {
-        for (h, step) in [(Hurt::Bit, 101), (Hurt::Zeros, 512)] {
+        for (h, step) in [(Hurt::Bit, 11), (Hurt::Zeros, 512)] {
             for at in (0..content.len()).step_by(step) {
                 let disk = without_index(hurt(&store.disk, name, h, at, &mut rng)).disk();
                 let (s, _, files) = open_any(&disk, false).unwrap();
-                every_call(&s, &store.truth).unwrap();
-                if !left(&files.disk(), &store.truth) {
-                    continue;
-                }
-                before += 1;
-                for n in 1..s.segments() {
-                    if let Err(e) = s.tidy(n) {
-                        let mut e = e.to_string();
-                        e.truncate(e.find(" in ").unwrap_or(e.len()));
-                        *said.entry(e).or_default() += 1;
+                disks += 1;
+                for (statement, (_, text)) in &store.truth.voices {
+                    let Some(text) = text.as_ref().filter(|t| t.len() >= 64) else { continue };
+                    if s.statement(statement).unwrap().is_none() && is_in(&disk, text) {
+                        met += 1;
+                        if is_in(&files.disk(), text) {
+                            stays.push(format!("{name}, {h:?} at {at}"));
+                        }
                     }
                 }
+                every_call(&s, &store.truth).unwrap();
                 after += u64::from(left(&files.disk(), &store.truth));
             }
         }
     }
-    println!(
-        "{before} times a text was out of reach of its erasure; {after} times also after a tidying; it said {said:?}"
-    );
-    assert_eq!(after, 0);
+    println!("{disks} disks; {met} times a text that nobody can name was in a file before the open; after it {}, {:?}; after erasing every row {after} disks with a text", stays.len(), stays.first());
+    assert!(met > 200 && stays.is_empty() && after == 0);
 }
 
 /// Whole files of a log that is long enough: `from` and as many after it.
