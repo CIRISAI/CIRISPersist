@@ -498,6 +498,7 @@ fn all_erased_or_there(s: &Sim) {
 /// anywhere: then the store is open too, and the index waits.
 #[test]
 fn an_open_after_a_cut_on_a_full_disk() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     // before the first flush there is no index on the disk, and to make one takes room
@@ -510,7 +511,7 @@ fn an_open_after_a_cut_on_a_full_disk() {
     let (mut opened, mut waited, mut hurts) = (0, 0, 0);
     for cut in (flushed..=record.len()).step_by(3) {
         for hurt in ["", "newest-own", "own-first", "own-0", "log-0"] {
-            let mut disk = record.disk(cut, cut as u64 % 3, &mut seeded(cut as u64));
+            let mut disk = cuts.disk(&record, cut, cut as u64 % 3, &mut seeded(cut as u64));
             if !hurt.is_empty() {
                 let used = |b: &[u8]| b.iter().any(|b| *b != 0);
                 let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| n.starts_with(hurt) && used(b)) else { continue };
@@ -738,6 +739,7 @@ fn what_does_not_open_loses_nothing() {
 /// gone, after an error of the disk in the open, and after the power went right behind the refused one or in the middle of it.
 #[test]
 fn what_a_refused_open_found_is_told() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
@@ -752,7 +754,7 @@ fn what_a_refused_open_found_is_told() {
     let (mut refused, mut something, mut kinds) = (0, 0, std::collections::BTreeMap::new());
     for (n, after) in (150..=record.len()).step_by(7).enumerate() {
         for hurt in hurts {
-            let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
+            let mut disk = cuts.disk(&record, after, n as u64 % 4, &mut seeded(after as u64));
             let name = if hurt == "a cut end" { "log-0" } else { hurt };
             let used = |b: &[u8]| b.iter().any(|b| *b != 0);
             if let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| !hurt.is_empty() && n.starts_with(name) && used(b)) {
@@ -831,6 +833,7 @@ fn what_a_refused_open_found_is_told() {
 /// next open tells all damage, all that was cut off, and why the index was of no use.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
@@ -876,7 +879,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             if open(&files).is_err() {
                 let opening = files.record();
                 for at in 0..=opening.len() {
-                    let disk = opening.disk(at, at as u64 % 4, &mut seeded(at as u64));
+                    let disk = cuts.disk(&opening, at, at as u64 % 4, &mut seeded(at as u64));
                     compare(&SimFiles::from_disk(disk, false), format!("the power goes at {at} of {}", opening.len()));
                     killed += 1;
                 }

@@ -51,6 +51,7 @@ fn look(files: &SimFiles, truth: &Truth, may: &[Vec<u8>], what: &str) -> (Openin
 
 #[test]
 fn a_segment_given_up_is_written_down_first() {
+    let mut cuts = Cuts::default();
     let (disk, truth) = filled();
     let segments: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
     assert!(segments.len() > 4, "{segments:?}");
@@ -79,7 +80,7 @@ fn a_segment_given_up_is_written_down_first() {
         for after in begun..=record.len() {
             for variant in 0..12 {
                 let what = format!("{gap}, after {after}, disk {variant}");
-                let mut disk = record.disk(after, variant, &mut rng);
+                let mut disk = cuts.disk(&record, after, variant, &mut rng);
                 let files = SimFiles::from_disk(disk.clone(), false);
                 let (opening, damaged, missing) = look(&files, &truth, &lost, &what);
                 assert!(!opening.index_made_again && !opening.facts_lost, "{what}: {opening:?}");
