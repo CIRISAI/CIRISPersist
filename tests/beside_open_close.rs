@@ -243,13 +243,13 @@ impl Scene {
         self.name = d.disclosures.clone();
     }
 
-    async fn takes_down(&mut self) {
+    /// The notice is held, and not carried out.
+    async fn states_a_notice(&mut self, law: &str) -> Vec<u8> {
         let by = &self.a.pen;
         let d = takedown_notice(
             by,
             &TakedownNotice {
-                // Thirty days.
-                legal_basis: "community_standards",
+                legal_basis: law,
                 kind: GroupKind::Community,
                 group: &self.group,
                 head: &self.head,
@@ -268,12 +268,18 @@ impl Scene {
         );
         let st = sign(&self.a, &d.expect("a notice")).await;
         self.notice = put(&self.b.engine, &st, "a notice").await;
+        st
+    }
+
+    async fn takes_down(&mut self) {
+        // Thirty days.
+        self.states_a_notice("community_standards").await;
         let done = self.b.engine.takedown_tombstone(&self.notice).await;
         assert!(done.expect("the notice counts").tombstoned);
     }
 
     /// The reviewer lifts the notice.
-    async fn lifts(&self) {
+    async fn lifts(&self) -> Vec<u8> {
         let d = reconsideration(
             &self.r.pen,
             &Reconsideration {
@@ -289,10 +295,38 @@ impl Scene {
         );
         let st = sign(&self.r, &d.expect("a ruling")).await;
         put(&self.b.engine, &st, "a ruling").await;
+        st
+    }
+
+    /// A held statement of this row cannot be read any more; `Some` again: it is as it
+    /// was. The new store takes it from whoever offers it again; on SQLite nobody
+    /// can bring it back but by hand, so the test does.
+    async fn unreadable(&self, statement: &[u8], again: bool) {
+        let row = id(statement);
+        match self.b.engine.backend() {
+            ciris_persist::BackendDispatch::Sqlite(b) => {
+                let bytes = if again { statement } else { &[0][..] };
+                let handle = b.conn_handle();
+                let done = handle.lock().execute(
+                    "UPDATE ceg_statements SET bytes = ?2 WHERE row_id = ?1",
+                    rusqlite::params![&row.0[..], bytes],
+                );
+                assert_eq!(done.expect("an update"), 1);
+            }
+            #[cfg(feature = "ceg-under-test")]
+            ciris_persist::BackendDispatch::Ceg(b) if !again => {
+                let n = b.for_tests().damage_row(&row.0).await;
+                assert_eq!(n.expect("damaged"), 1);
+            }
+            #[cfg(feature = "ceg")]
+            ciris_persist::BackendDispatch::Ceg(_) => {
+                put(&self.b.engine, statement, "the statement again").await;
+            }
+        }
     }
 
     /// The author withdraws the file; what erases it is the engine's own door.
-    async fn withdraws(&self) -> String {
+    async fn withdraws(&self) -> Vec<u8> {
         let d = content_withdraw(
             &self.c.pen,
             &Retraction {
@@ -304,8 +338,8 @@ impl Scene {
         );
         let st = sign(&self.c, &d.expect("a withdrawal")).await;
         put(&self.b.engine, &st, "a withdrawal").await;
-        let swept = self.b.engine.withdrawal_sweep().await;
-        if swept.is_ok() { "swept" } else { "refused" }.to_owned()
+        let _ = self.b.engine.withdrawal_sweep().await;
+        st
     }
 
     /// Refuse deletes from now on, or no more.
@@ -367,12 +401,8 @@ impl Scene {
             .is_some()
     }
 
-    /// What there is of the file, and who is given it.
-    async fn stands(&self) -> String {
-        let (e, to) = (&self.b.engine, &self.r.pen.iss);
-        let dir = e.federation_directory();
-        let row = id(&self.file);
-        let bytes = match e.backend() {
+    async fn has_bytes(&self) -> bool {
+        let has = match self.b.engine.backend() {
             ciris_persist::BackendDispatch::Sqlite(b) => {
                 ciris_persist::ask::blobs::has(b.as_ref(), &[self.digest]).await
             }
@@ -381,6 +411,14 @@ impl Scene {
                 ciris_persist::ask::blobs::has(b.as_ref(), &[self.digest]).await
             }
         };
+        has.expect("a read")[0]
+    }
+
+    /// What there is of the file, and who is given it.
+    async fn stands(&self) -> String {
+        let (e, to) = (&self.b.engine, &self.r.pen.iss);
+        let dir = e.federation_directory();
+        let row = id(&self.file);
         let serves = may_serve(dir.as_ref(), to, &row, &self.digest).await;
         let name = match e.fetch_disclosures(to, &row).await.expect("a read") {
             Fetched::Disclosed(s) if !s.disclosures.is_empty() => "given",
@@ -390,7 +428,7 @@ impl Scene {
         format!(
             "{}, bytes {} and {}, name {name}",
             is(self.is_final().await, "final", "open"),
-            is(bytes.expect("a read")[0], "here", "gone"),
+            is(self.has_bytes().await, "here", "gone"),
             is(
                 serves.expect("a read") == MayServe::Yes,
                 "served",
@@ -632,5 +670,89 @@ fn the_newest_question_for_an_end_counts() {
             let at = format!("let before: {let_before}, asks again: {asks_again}");
             is(&at, &said, &expected);
         }
+    });
+}
+
+/// Four doors that delete meet a held statement that cannot be read any more: the
+/// ruling that lifted a takedown, the notice itself, the row of the file, and the
+/// withdrawal. Both stores refuse, delete nothing, and go on when the statement can
+/// be read again. SQLite says it as an error of the read, the new store as a refusal
+/// to be tried again.
+#[test]
+fn a_door_that_deletes_meets_a_statement_that_cannot_be_read() {
+    /// Of a refusal: is it that of this store?
+    fn refused<T: std::fmt::Debug, E: std::fmt::Debug>(at: &str, r: Result<T, E>) {
+        let said = format!("{r:?}");
+        let its_words = if NEW {
+            "retryable\": Bool(true)"
+        } else {
+            "does not decode"
+        };
+        assert!(
+            said.starts_with("Err(") && said.contains(its_words),
+            "{at}: {said}"
+        );
+    }
+    big(|| async {
+        // The end of a takedown, with the ruling that lifted it.
+        let s = Scene::taken_down().await;
+        let ruling = s.lifts().await;
+        s.unreadable(&ruling, false).await;
+        let e = &s.b.engine;
+        refused("the ruling", e.purge_finalize(&s.notice.hex()).await);
+        let sweep = e.takedown_sweep().await.expect("a sweep");
+        assert!(sweep.executed.is_empty());
+        assert!(!s.is_final().await && s.has_bytes().await);
+        s.unreadable(&ruling, true).await;
+        assert_eq!(s.asks_for_the_end().await, "void, deleted nothing");
+        assert_eq!(s.stands().await, format!("final, {HERE}"));
+
+        // Before it is carried out: a law that destroys at once.
+        for what in ["the notice", "the file's row"] {
+            let mut s = Scene::new().await;
+            let notice = s.states_a_notice("ncmec_csam").await;
+            let hurt = if what == "the notice" {
+                notice
+            } else {
+                s.file.clone()
+            };
+            s.unreadable(&hurt, false).await;
+            let e = &s.b.engine;
+            refused(what, e.takedown_tombstone(&s.notice).await);
+            let sweep = e.takedown_sweep().await.expect("a sweep");
+            assert_eq!(
+                (sweep.executed.len(), sweep.skipped.len()),
+                (0, 1),
+                "{what}"
+            );
+            assert!(s.has_bytes().await, "{what}");
+            s.unreadable(&hurt, true).await;
+            let sweep = e.takedown_sweep().await.expect("a sweep");
+            assert_eq!(
+                (sweep.executed.len(), sweep.skipped.len()),
+                (1, 0),
+                "{what}"
+            );
+            assert!(!s.has_bytes().await && s.on_disk() != Some(true), "{what}");
+        }
+
+        // The withdrawal, whose delete the disk had refused.
+        let s = Scene::new().await;
+        s.refuses(Refused::BytesStay, true);
+        let w = s.withdraws().await;
+        s.refuses(Refused::BytesStay, false);
+        s.unreadable(&w, false).await;
+        let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+        assert_eq!((swept.failed, swept.settled), (1, 0));
+        let there = if NEW {
+            s.on_disk() == Some(true)
+        } else {
+            s.has_bytes().await
+        };
+        assert!(there, "the bytes are not deleted");
+        s.unreadable(&w, true).await;
+        let swept = s.b.engine.withdrawal_sweep().await.expect("a sweep");
+        assert_eq!((swept.failed, swept.settled), (0, 1));
+        assert!(!s.has_bytes().await && s.on_disk() != Some(true));
     });
 }
