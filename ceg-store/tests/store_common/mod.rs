@@ -121,6 +121,12 @@ pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).map_or(or, |v| v.parse().unwrap())
 }
 
+/// The random numbers of a workload. With `SHIFT=1`, `2`, .. every test has other workloads than in a plain run: a test that finds
+/// a breakage only without that rests on luck, and is blind after the next change of what the log writes.
+pub fn seeded(seed: u64) -> Rng {
+    Rng(seed.wrapping_add(env("SHIFT", 0) * 1_000_003))
+}
+
 /// Bytes that are in no text.
 pub fn id(n: u64) -> Id {
     let mut id = [0xAB; 32];
@@ -452,6 +458,8 @@ pub struct Run<'a, P: Place = SimFiles> {
     ledger: Option<&'a Ledger>,
     rng: Rng,
     pub long: bool,
+    /// A disk that is full refuses a change and no more: the ledger is told that it was refused, and the work goes on.
+    pub goes_on: bool,
     steps: usize,
     /// How often each kind did something, and segments that were tidied and began. The ledger is told of the same
     /// names as parts of the work.
@@ -469,8 +477,9 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             truth,
             confirmed: None,
             ledger,
-            rng: Rng(seed),
+            rng: seeded(seed),
             long: false,
+            goes_on: false,
             steps: 0,
             did,
         })
@@ -485,7 +494,11 @@ impl<'a, P: Place + Clone> Run<'a, P> {
         if let Some(l) = self.ledger {
             l.begin(changes);
         }
-        let done = f(self.store())?;
+        let done = f(self.store());
+        if let (Err(Error::Full), true, Some(l)) = (&done, self.goes_on, self.ledger) {
+            l.refused();
+        }
+        let done = done?;
         if let Some(l) = self.ledger {
             l.confirm();
         }
@@ -494,6 +507,16 @@ impl<'a, P: Place + Clone> Run<'a, P> {
             f(&self.truth);
         }
         Ok(done)
+    }
+
+    /// Whether there is a store: a close that failed has none.
+    pub fn is_open(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Open it again after an open or a close that failed.
+    pub fn open_again(&mut self) -> Result<Opening> {
+        self.again(false, 1, |_| Ok(()))
     }
 
     /// The operations since `from` did this.
@@ -600,6 +623,33 @@ impl<'a, P: Place + Clone> Run<'a, P> {
         self.commit(changes.collect(), now, |s| s.change(&facts))?;
         what.into_iter().for_each(|w| self.did(w, from));
         Ok(())
+    }
+
+    /// Put one statement.
+    pub fn put_one(&mut self) -> Result<()> {
+        self.put(1)
+    }
+
+    /// Delete one fact, and nothing else in the same commit. False: there is none.
+    pub fn delete_a_fact(&mut self) -> Result<bool> {
+        let Some((space, key)) = self.truth.facts.keys().next().cloned() else { return Ok(false) };
+        let mut now = self.truth.clone();
+        now.facts.remove(&(space, key.clone()));
+        let changes = vec![Change::Delete(fact_name(space, &key))];
+        self.commit(changes, now, |s| s.change(&[Fact { space, key: &key, value: None }]))?;
+        Ok(true)
+    }
+
+    /// Delete one fact and put a new one, in one commit.
+    pub fn delete_a_fact_and_put_one(&mut self) -> Result<()> {
+        let (space, key) = self.truth.facts.keys().next().cloned().unwrap();
+        let (new, value) = (self.steps.to_be_bytes(), text(&mut self.rng, 40));
+        let mut now = self.truth.clone();
+        now.facts.remove(&(space, key.clone()));
+        now.facts.insert((space, new.to_vec()), value.clone());
+        let changes = vec![Change::Delete(fact_name(space, &key)), Change::Put(fact_name(space, &new), value.clone())];
+        let facts = [Fact { space, key: &key, value: None }, Fact { space, key: &new, value: Some(&value) }];
+        self.commit(changes, now, |s| s.change(&facts))
     }
 
     /// One step. An error is the store's.
@@ -843,7 +893,9 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
     gone: bool,
     open: &dyn Fn(&SimFiles) -> Opened<F, I>,
 ) -> Result<()> {
-    let (disk, shown) = (files.disk(), (content(store)?, lists(store)?));
+    let (mut disk, shown) = (files.disk(), (content(store)?, lists(store)?));
+    // what was found is told until the host does something. Without that a second open has to find nothing itself
+    disk.0.remove("not-told");
     let look = |files: &SimFiles| {
         let (store, opening) = open(files)?;
         if opening.cut > 0 {
@@ -1123,4 +1175,30 @@ pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
         }
     }
     Ok(asked)
+}
+
+/// Disks that a power cut leaves. A cut that takes nothing says nothing: when this goes, at the end of a test, one disk in ten has to have
+/// lost something that was written and not safe.
+#[derive(Default)]
+pub struct Cuts {
+    disks: u64,
+    lost: u64,
+}
+
+impl Cuts {
+    pub fn disk(&mut self, record: &ceg_store::sim::Record, after: usize, variant: u64, rng: &mut Rng) -> Disk {
+        self.seen(record, after, record.disk(after, variant, rng))
+    }
+    pub fn seen(&mut self, record: &ceg_store::sim::Record, after: usize, disk: Disk) -> Disk {
+        self.disks += 1;
+        self.lost += u64::from(disk != record.killed(after).disk());
+        disk
+    }
+}
+
+impl Drop for Cuts {
+    fn drop(&mut self) {
+        println!("{} disks of a power cut, {} have lost something", self.disks, self.lost);
+        assert!(std::thread::panicking() || self.disks > 0 && self.lost * 10 >= self.disks, "the cuts took nothing");
+    }
 }

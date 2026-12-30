@@ -4,9 +4,10 @@
     python3 tests/index_breakages.py <a folder that does not exist> [part of a name ..]
 
 Made after `proof_breakages.py`, whose words it uses: it works in a git worktree of HEAD that it makes in that folder. Each
-line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and what fails there
-counts for nothing. A breakage that no longer fits the code is told
-of before any is run, and has to be written anew. All of them take about half an hour.
+line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile) or NO TEST RAN. Each test runs on the sound code first, and if one fails
+there nothing is broken at all. With `SHIFT=1` before it the tests have other workloads: what is seen only without rests on luck. A breakage that no longer fits the code is told
+of before any is run, and has to be written anew; the others are tried. A mistake is found if each of its tests saw it. The last line
+counts them all, and unless all were found the script ends with an error. All of them take about half an hour.
 It builds in that folder too, whatever CARGO_TARGET_DIR says, and removes the folder at its end, also after an error or Ctrl-C.
 """
 import atexit
@@ -32,6 +33,27 @@ os.environ["CARGO_TARGET_DIR"] = TOP + "/target"
 # - that redb's own repair is refused: no index that these tests leave asks for one;
 # - that heads go to the two places in turn: after each commit of redb's both have the same.
 M = [
+    ('any place in a segment fits an index',
+     [('src/log/chain.rs', '            if matches!(i, Item::Record(h, _) if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset) {\n                return Ok(false);\n            }\n', '            let _ = i;\n')],
+     [('index_fork', {}, 'an_index')]),
+    ('both heads go before the one with the shorter length is safe',
+     [('src/index/blocks.rs', '            true => self.sync_now(),\n            false => Ok', '            true => {\n                self.state()?.commit ^= 128;\n                self.file.write_at(&[0; HEAD], 0)?;\n                self.file.write_at(&[0; HEAD], BLOCK as u64)?;\n                self.sync_now()\n            }\n            false => Ok')],
+     [('index_sim', {}, 'power_cut')]),
+    ('the file is cut before the head says so',
+     [('src/index/blocks.rs', '            true => self.sync_now(),\n            false => Ok', '            true => self.file.truncate(end_of(len)).and_then(|()| self.sync_now()),\n            false => Ok')],
+     [('index_shorter', {}, 'a_cut_around')]),
+    ('a shorter length waits for the next sync',
+     [('src/index/blocks.rs', '            true => self.sync_now(),\n            false => Ok', '            true => self.file.truncate(end_of(len)),\n            false => Ok')],
+     [('index_shorter', {}, 'a_cut_around'), ('index_shorter', {}, 'a_kill_behind')]),
+    ('what is behind the end stays',
+     [('src/index/blocks.rs', 'if self.file.size()? > end_of(state.len) {', 'if false {')],
+     [('index_shorter', {}, 'a_kill_behind')]),
+    ('a block too many is cut',
+     [('src/index/blocks.rs', 'BLOCK as u64 * (1 + (len', 'BLOCK as u64 * ((len')],
+     [('index_shorter', {}, 'a_cut_around'), ('index_shorter', {}, 'a_kill_behind')]),
+    ('an index hides what was lost before a failed open',
+     [('src/store/mod.rs', 'if !same || closed.is_some() && evidence.losses().any(|d| d.kind != log::Harm::BegunAnew) {', 'if !same {')],
+     [('index_hides_a_loss', {}, 'what_an')]),
     ('no sync of the index',
      [('src/index/blocks.rs', '        let synced = self.file.sync();\n        if synced.is_err()', '        let synced = Ok::<(), Error>(());\n        if synced.is_err()')],
      [('index_cuts', {}, 'a_power_cut_leaves'), ('index_sim', {}, 'power_cut')]),
@@ -75,10 +97,10 @@ M = [
      [('src/index/blocks.rs', '        drop(state);\n        self.sync_file()?;\n        // a reader', '        let synced = self.file.sync();\n        drop(state);\n        synced?;\n        // a reader')],
      [('index_threads', {}, 'reads_do')]),
     ('damage during the last sync is not seen by it',
-     [('src/index/blocks.rs', '            // the same once more\n            self.state().map(drop)?;\n', '')],
+     [('src/index/blocks.rs', '            // the same once more\n            state = self.state()?;\n', '            state = self.state.lock().unwrap_or_else(PoisonError::into_inner);\n')],
      [('lib', {}, 'damage_during')]),
     ('damage during a sync is not seen by it',
-     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);'), ('src/index/blocks.rs', '            // the same once more\n            self.state().map(drop)?;\n', '')],
+     [('src/index/blocks.rs', '        // a reader may have found damage meanwhile, and emptied the file\n        let mut state = self.state()?;', '        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);'), ('src/index/blocks.rs', '            // the same once more\n            state = self.state()?;\n', '            state = self.state.lock().unwrap_or_else(PoisonError::into_inner);\n')],
      [('lib', {}, 'damage_during')]),
     ('a second flush does not wait',
      [('src/index/in_redb.rs', '                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;\n                self.unsafe_yet.store(false, Ordering::Release);', '                self.unsafe_yet.store(false, Ordering::Release);\n                let mut t = db.begin_write()?;\n                t.set_quick_repair(true);\n                t.commit()?;')],
@@ -93,7 +115,7 @@ M = [
      [('src/index/in_redb.rs', 'set_cache_size(cache)', 'set_cache_size({\n            let _ = cache;\n            CACHE\n        })')],
      [('index_cache', {}, '')]),
     ('a left file is emptied',
-     [('src/index/blocks.rs', '        s.spoiled = true;\n        if self.leave.is_set() {', '        s.spoiled = true;\n        if false {')],
+     [('src/index/blocks.rs', '        s.spoiled = true;\n        if self.leave.is_set() || self.is_looking() {', '        s.spoiled = true;\n        if self.is_looking() {')],
      [('index_left', {}, 'damage_is'), ('index_left', {}, 'on_the')]),
     ('a left file is written',
      [('src/index/blocks.rs', 'fn write(&self, offset: u64, data: &[u8]) -> Result<()> {\n        let s = &mut *self.to_change()?;', 'fn write(&self, offset: u64, data: &[u8]) -> Result<()> {\n        let s = &mut *self.state()?;')],
@@ -246,7 +268,7 @@ M = [
      [('src/log/chain.rs', 's => Ok(s?.header.is_some_and(|h| h.generation > 0)),', 's => Ok(s?.header.is_some_and(|_| false)),')],
      [('index_older', {}, 'an_index'), ('proof_copied', {'SEEDS': '24'}, 'an_index')]),
     ('that an index is older is not told',
-     [('src/store/mod.rs', 'opening.index_broke = Some(Broke::Older);', '')],
+     [('src/store/mod.rs', 'evidence.is_not_ours(Broke::Older);', '')],
      [('index_older', {}, 'an_index')]),
     ('an old word counts for a file that is not whole',
      [('src/log/tidy.rs', '&& new == Some(true)))\n                });', '))\n                });')],
@@ -263,12 +285,90 @@ M = [
     ('what is given up is not written down',
      [('src/store/change.rs', 'super::lost::say(&*self.files, super::lost::INDEXED, &[mark])?;', '_ = mark;')],
      [('index_lost_deletion', {}, 'gives_up')]),
+    ('a full disk deletes the index',
+     [('src/index/in_redb.rs', 'Self::existing(&self.files, self.cache, &self.leave)?.ok_or_else(damaged)?;', 'Self::fresh(&self.files, self.cache, &self.leave, 0)?;')],
+     [('index_full', {}, 'a_write_without')]),
+    ('a write without room empties the file',
+     [('src/index/blocks.rs', '            self.file.write_at(bytes, at)?;', '            if let Err(e) = self.file.write_at(bytes, at) {\n                self.spoil(s);\n                return Err(e);\n            }')],
+     [('index_full', {}, 'a_write_without')]),
+    ('open_again trusts a file whose sums are wrong',
+     [('src/index/blocks.rs', 'if all != state.all {', 'if false {')],
+     [('index_full', {}, 'does_not_trust')]),
+    ('open_again trusts a block that is wrong',
+     [('src/index/blocks.rs', 'if n != BLOCK || want != sum(block, out) {', 'if n != BLOCK {')],
+     [('index_full', {}, 'does_not_trust')]),
+    ('open_again begins a new index in an emptied file',
+     [('src/index/in_redb.rs', 'if file.size()? == 0 {', 'if false {')],
+     [('index_full', {}, 'a_sync_without')]),
+    ('open_again leaves it stopped',
+     [('src/index/in_redb.rs', '        self.stopped.store(false, Ordering::Relaxed);', '')],
+     [('index_full', {}, 'a_write_without')]),
+    ('what is added is not known to be unsafe yet',
+     [('src/index/in_redb.rs', 'self.meta = self.with(|db| apply(db, commit, self.meta))?;\n        self.unsafe_yet.store(true, Ordering::Release);', 'self.meta = self.with(|db| apply(db, commit, self.meta))?;')],
+     [('index_full', {}, 'a_write_without')]),
+    ('no room for a new index is an error of opening',
+     [('src/index/in_redb.rs', '                Err(Error::Full) => {}\n', '')],
+     [('index_full', {}, 'no_room_is')]),
+    ('an index that found no room leaves a file',
+     [('src/index/in_redb.rs', 'if made.is_err() {', 'if false {')],
+     [('index_full', {}, 'no_room_is')]),
+    ('redb asks for more than an open may, on a sound file',
+     [('src/index/blocks.rs', 'true => self.to_change().map(drop),', 'true => Err(Error::Invalid("asked too early")),')],
+     [('index_full', {}, 'a_sound_index')]),
+    ('a head that cannot be written empties the file',
+     [('src/index/blocks.rs', '        self.sync_now()?;\n        self.looking.store(false, SeqCst);\n        Ok(())', '        self.looking.store(false, SeqCst);\n        self.sync_now()')],
+     [('index_full', {}, 'a_head_that')]),
+    ('a look empties a damaged file',
+     [('src/index/blocks.rs', 'if self.leave.is_set() || self.is_looking() {', 'if self.leave.is_set() {')],
+     [('index_full', {}, 'a_look')]),
+    ('a look lets redb write its head',
+     [('src/index/blocks.rs', 'match self.is_looking() {', 'match false {')],
+     [('index_full', {}, 'a_look')]),
+    ('a look deletes what is of no use',
+     [('src/index/in_redb.rs', '                thrown_away = not.err();', '                thrown_away = not.err();\n                files.delete(FILE)?;')],
+     [('index_full', {}, 'a_look')]),
+    ('an open that found it of use does not make both heads the same',
+     [('src/index/blocks.rs', '        self.sync_now()?;\n        self.looking', '        self.looking')],
+     [('lib', {}, 'an_open_makes')]),
+    ('an error in `distrust` is swallowed',
+     [('src/store/mod.rs', 'Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,', 'Some(covers) => open_log(log_files, settings, covers, evidence).is_ok_and(|l| l.0.covers() == covers),')],
+     [('index_kept_until_noted', {}, 'an_error_does'), ('index_kept_until_noted', {}, 'nor_do'), ('index_kept_until_noted', {}, 'nor_an')]),
+    ('an open goes on from an error and does not tell of it',
+     [('src/store/mod.rs', 'evidence.broke.get_or_insert_with(|| again::why(&e));', '')],
+     [('index_kept_until_noted', {}, 'an_error_does')]),
+    # each of the two says it alone, so both go
+    ('the index goes before a loss of the log is in the note',
+     [('src/store/mod.rs', 'log::with_room(&**files, &mut || evidence.write(&**files))?;', ''),
+      ('src/store/mod.rs', '    write_evidence(&mut log, &mut opening.used_reserve, &**files, evidence)?;\n    Ok((log, opening))', '    Ok((log, opening))')],
+     [('index_kept_until_noted', {}, 'nor_does')]),
+    ('the index goes before the note',
+     [('src/store/mod.rs', 'true => note(log, used, &mut || evidence.write(files)),', 'true => note(log, used, &mut || Ok(())),')],
+     [('index_kept_until_noted', {}, 'an_error_does')]),
+    ('the sums of a new group take no room before its blocks',
+     [('src/index/blocks.rs', 'if !g.has_room {', 'if false {')],
+     [('index_full', {}, 'the_sums')]),
 ]
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+planted = len(chosen)
+for name, file in unfit:
+    print("DOES NOT FIT", name, file, sep=" | ", flush=True)
+chosen = [m for m in chosen if m[0] not in {name for name, _ in unfit}]
+state = {"found": 0, "not found": 0, "did not run or build": 0}
+
+
+def end():
+    """The last line, whatever came before: every mistake is in one of its numbers."""
+    not_fit = planted - len(chosen)
+    not_run = planted - not_fit - sum(state.values())
+    print(f"{planted} planted, {state['found']} found, {state['not found']} not found, {not_fit} that did not fit,",
+          f"{state['did not run or build']} that did not build or whose test did not run, {not_run} not run", flush=True)
+    sys.exit(0 if state["found"] == planted else 1)
+
+
 bad = 0
 
 
@@ -291,18 +391,20 @@ for test, env, which in [t for _, _, tests in chosen for t in tests]:
             print("FAILS ON THE SOUND CODE", *key, sep=" | ", flush=True)
             bad += 1
 print(sum(sound.values()), "of", len(sound), "tests pass on the sound code", flush=True)
+if bad:
+    print("nothing was broken: first the sound code has to pass", flush=True)
+    end()
 for name, eds, tests in chosen:
     subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
     for f, a, b in eds:
         s = open(f"{W}/{f}").read()
         open(f"{W}/{f}", "w").write(s.replace(a, b))
+    all_said = []
     for test, env, which in tests:
         started = time.time()
         code, out = run(test, env, which)
         why = re.findall(r"panicked at [^\n]*\n([^\n]*)", out)
-        if not sound[(test, *env.items(), which)]:
-            said = "COUNTS FOR NOTHING, fails on the sound code"
-        elif code and (why or "test result: FAILED" in out):
+        if code and (why or "test result: FAILED" in out):
             said = "SEEN TO FAIL"
         elif code:
             said = "BROKEN " + str(re.findall(r"^error(?:\[|: (?!test)).*", out, re.M)[:2])
@@ -310,7 +412,9 @@ for name, eds, tests in chosen:
             said = "NOT FOUND"
         else:
             said = "NO TEST RAN"
-        bad += said != "SEEN TO FAIL"
+        all_said.append(said)
         what = env.get("PARTS", which)
         print(said, name, test, what, (why or [""])[0][:330], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-sys.exit(1 if bad else 0)
+    others = [s for s in all_said if s != "SEEN TO FAIL"]
+    state["found" if not others else "not found" if "NOT FOUND" in others else "did not run or build"] += 1
+end()

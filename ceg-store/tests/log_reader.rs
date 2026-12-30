@@ -159,7 +159,7 @@ fn workload(files: Watched, seed: u64) -> Work<'static, Watched> {
 /// overwriting of a record keeps it waiting, never a sync.
 #[test]
 fn a_reader_at_every_moment() {
-    let (mut moments, mut news, mut waited) = (0, 0, BTreeSet::new());
+    let (mut moments, mut news, mut taken, mut waited) = (0, 0, 0, BTreeSet::new());
     for seed in 0..12 {
         let mut places = Places::default();
         let mut w = workload(watched(), seed);
@@ -245,7 +245,9 @@ fn a_reader_at_every_moment() {
             if !new.is_empty() || !facts.is_empty() {
                 news += 1;
                 for variant in 0..5 {
-                    let files = SimFiles::from_disk(replay.disk(variant, &mut SimRng(variant)), false);
+                    let disk = replay.disk(variant, &mut SimRng(variant));
+                    taken += usize::from(disk != replay.disk(1, &mut SimRng(variant)));
+                    let files = SimFiles::from_disk(disk, false);
                     let (store, _) = open(&files, SETTINGS, Model::default()).unwrap();
                     let c = content(&store).unwrap();
                     for ((_, id), bytes) in &new {
@@ -266,8 +268,10 @@ fn a_reader_at_every_moment() {
             before = got.clone();
         }
     }
-    println!("{moments} moments, {news} of them with something new; waited for {waited:?}");
-    assert!(moments > 3000 && news > 250);
+    println!(
+        "{moments} moments, {news} of them with something new, {taken} cuts took something; waited for {waited:?}"
+    );
+    assert!(moments > 3000 && news > 250 && taken > 250, "{moments} {news} {taken}");
     assert_eq!(waited, [Now::Overwrite].into(), "nobody was kept out of a record while it was overwritten");
 }
 
@@ -802,10 +806,11 @@ fn a_copy_nobody_knows_of() {
     let from = files.record().len();
     m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
     let record = files.record();
-    let mut both = 0;
+    let (mut both, mut others) = (0, Others::than(files.disk()));
     for after in from..=record.len() {
         for variant in 0..40 {
             let mut disk = record.disk(after, variant, &mut SimRng(after as u64 * 100 + variant));
+            others.see(&disk);
             disk.0.remove("tidying");
             let there = |b: &&str| disk.0.get(&format!("log-00000001{b}")).is_some_and(|f| !f.is_empty());
             let two = ["", "-b"].iter().all(there);
@@ -816,7 +821,7 @@ fn a_copy_nobody_knows_of() {
             assert_eq!(content(&store).unwrap(), before, "after {after}, disk {variant}");
         }
     }
-    assert!(both > 100, "{both}");
+    assert!(both > 100 && others.n > 100, "{both} {}", others.n);
 }
 
 // ---- a file that is open while it is deleted ----
@@ -943,10 +948,10 @@ fn one_piece<F: Files>(what: &str, files: F, rounds: u32, room: &dyn Fn(Option<u
             let mut writer = {
                 let mut log = log.lock().unwrap();
                 if round % 3 == 0 {
-                    tell(log.put_piece(&hash, bytes.len() as u64, &mut &bytes[..], &current).unwrap());
+                    tell(log.put_whole(&hash, bytes.len() as u64, &mut &bytes[..], &current).unwrap());
                     None
                 } else {
-                    let (w, c) = log.begin_piece(&hash, bytes.len() as u64, &current).unwrap();
+                    let (w, c) = log.begin(&hash, bytes.len() as u64, &current).unwrap();
                     tell(c);
                     Some(w)
                 }
@@ -1063,7 +1068,7 @@ fn what_is_left_of_a_closed_log_has_no_file_open() {
         m.add(&log.put(&[put], &TestRule).unwrap());
     }
     m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
-    let (mut w, c) = log.begin_piece(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&[5; 32], 100, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     w.write(&[1; 50]).unwrap();
     let reader = log.reader();
@@ -1083,7 +1088,7 @@ fn what_is_left_of_a_closed_log_has_no_file_open() {
     assert!(reader.statement(place, &[1; 32]).is_err(), "it is not of this log");
     m.add(&log.tidy(1, m.covers.0).unwrap().unwrap());
     // and in the same log: a piece is removed though its writer is there
-    let (mut w, c) = log.begin_piece(&[6; 32], 100, &|s, k| m.fact(s, k)).unwrap();
+    let (mut w, c) = log.begin(&[6; 32], 100, &|s, k| m.fact(s, k)).unwrap();
     m.add(&c);
     w.write(&[1; 50]).unwrap();
     m.add(&log.remove_piece(&[6; 32], &|s, k| m.fact(s, k)).unwrap());

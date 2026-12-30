@@ -79,6 +79,7 @@ fn a_flipped_bit_serves_nothing_wrong() {
 #[test]
 #[cfg(feature = "redb")]
 fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
+    let mut cuts = Cuts::default();
     const MANY: u64 = 40;
     let files = SimFiles::new();
     // so seldom that only this test flushes
@@ -106,7 +107,8 @@ fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
     loop {
         let least = safe.iter().rfind(|s| s.0 <= replay.done() as u64).map_or(0, |s| s.1);
         for variant in 0..env("VARIANTS", 24) {
-            let disk = replay.disk(variant, &mut Rng(variant << 32 | replay.done() as u64));
+            let disk = replay.disk(variant, &mut seeded(variant << 32 | replay.done() as u64));
+            let disk = cuts.seen(&record, replay.done(), disk);
             let (s, _) = open(&SimFiles::from_disk(disk, false)).unwrap();
             let of: Vec<u64> = (1..=MANY).map(|n| s.proof(n).unwrap().map_or(0, |p| p.0)).collect();
             assert!(of.iter().all(|r| *r == of[0]), "after operation {}: {of:?}", replay.done());
@@ -132,7 +134,7 @@ impl Subject for Voices {
         Ok(open(files)?.0)
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
-        let (mut s, mut rng) = (open(files)?.0, Rng(12));
+        let (mut s, mut rng) = (open(files)?.0, seeded(12));
         let put = |s: &Sim, n: u64, again: u64, rng: &mut Rng| {
             // the ledger knows a statement by its id: the text of one that is put again is another one here
             let b = random_statement(rng);

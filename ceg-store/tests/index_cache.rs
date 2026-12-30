@@ -13,7 +13,7 @@ use ceg_store::{
     sim::SimFiles,
     types::{At, Entry, Id, Position, Reading},
 };
-use index_common::Rng;
+use index_common::{shifted, Rng};
 
 fn id(n: u64) -> Id {
     let mut r = Rng(n);
@@ -290,7 +290,7 @@ mod in_a_process_of_its_own {
         let (cache, rows, next) = (env("CACHE_IS", 0), env("CACHE_ROWS", 0), env("CACHE_NEXT", 0));
         let before = own_memory();
         let s = open(Path::new(&dir), cache as usize).unwrap();
-        let mut r = Rng(cache);
+        let mut r = Rng(shifted(cache));
         // the first of each is to warm it
         let mut each = |what: &str, times: u64, f: &mut dyn FnMut(u64)| {
             (0..times).for_each(|_| f(r.to(rows)));

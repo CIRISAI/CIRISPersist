@@ -29,10 +29,10 @@
 //!
 //! # After an error
 //!
-//! After any error but `Error::Invalid` an index stops: every call but `reset` gives `Error::Stopped`.
-//! Open it again: it is at the last `flush` that worked, and the log says the rest. That holds on a full disk
-//! too, where rows are still found: `add` needs the disk only when its cache is full. If what was read did
-//! not match its checksum, or a sync failed, the file is emptied and the next open begins a new one.
+//! After any error but `Error::Invalid` an index stops: every call but `open_again` and `reset` gives `Error::Stopped`.
+//! Open it again, with [`Index::open_again`] or anew: it is at the last `flush` that worked, and the log says the rest. That
+//! holds on a full disk too, where a write that found no room leaves the file as sound as it was. If what was read did
+//! not match its checksum, or a sync failed, for want of room too, the file is emptied and the next open begins a new one.
 use crate::{
     types::{Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
@@ -155,6 +155,13 @@ fn rising(mut last: Number, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
+/// So many bytes at least the file of an index of so many statements takes: for telling somebody how much room is missing where
+/// one cannot be made. It is a lower bound, for statements that name nothing and are under no key. Usual ones took up to six
+/// times as much, so if there was an index before, its length says more.
+pub fn least_room(statements: u64) -> u64 {
+    statements.saturating_mul(200).saturating_add(60_000)
+}
+
 /// What an engine has to do to be the index.
 pub trait Index: Send {
     /// The log positions it covers (statements, own facts) and the rule's version it was made under.
@@ -177,6 +184,21 @@ pub trait Index: Send {
     /// Make everything added so far safe. Reads go on meanwhile, also while the disk syncs, and a second
     /// flush waits for the first.
     fn flush(&self) -> Result<()>;
+    /// After an error: close it, and open the same file again. Nothing is deleted, and nothing is begun anew. It also works
+    /// on an index that did not stop.
+    ///
+    /// Ok: it answers again. It is at the last `flush` that worked or at a later commit, whole and with its proofs, and
+    /// [`Index::covers`] says at which: **what the log has behind that it does not know, so nobody may ask it before it is told.**
+    /// An error: it is stopped. `Error::Full`: there was no room even to open it, and the file is as it was, so try once more
+    /// later. After any other the file is of no use, and `reset` begins a new one.
+    ///
+    /// While the disk is full it can be told only what fits in its cache and in the free places of its file. Told more, `add` is
+    /// `Error::Full` and it is stopped once more. It never says of a row that it was told that it is not there.
+    ///
+    /// An index that has no file, or does not say how, is of no use after an error: `Error::Stopped`.
+    fn open_again(&mut self) -> Result<()> {
+        Err(Error::Stopped)
+    }
     /// Empty it, for a new rule's version: the store then reads the log into it again.
     fn reset(&mut self, rule_version: u64) -> Result<()>;
 

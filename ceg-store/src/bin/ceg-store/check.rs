@@ -12,15 +12,16 @@ use super::{
     look::Change,
     raw::{
         confirmed, first, note, AsIt, Body, Header, Hole, Item, Kind, Record, Segment, What, CONFIRMED, HEADER,
-        LOG_FIRST, NEWEST, OWN_FIRST, TIDYING,
+        LOG_FIRST, NEWEST, OWN_FIRST, RESERVE, TIDYING,
     },
     say::{hex, line, Stop},
-    view::{guarded, Found, NoRule, View, FACTS_INDEXED},
+    view::{guarded, Found, NoRule, View, FACTS_INDEXED, STATEMENTS_LOST},
 };
 use ceg_store::{
     check::{Anew, Answer, How, Wrong},
     index::{Index, Line, MemoryIndex},
     log::{Between, Damage, Harm, Neighbour, PIECES},
+    store::is_one_loss,
     types::{Id, Number},
     Error,
 };
@@ -72,6 +73,20 @@ impl Faults {
     fn add_unknown(&mut self, file: &str, at: (u64, u64), kind: u8) {
         let what = format!("a sound record of kind {kind}, which this tool does not know. A newer one may");
         self.0.push(Fault { file: file.into(), unknown: true, at: Some(at), what, between: None });
+    }
+
+    /// Add what an open found and wrote down, unless the log finds it still: what is one loss the store says, and `found` is what
+    /// the log's reader found now. Of one that is there twice the last word says most.
+    fn add_told(&mut self, all: &[Damage], found: &[Damage]) {
+        for (i, d) in all.iter().enumerate() {
+            if !all.iter().skip(i + 1).chain(found).any(|other| is_one_loss(d, other)) {
+                let before = self.0.len();
+                self.add_new(d);
+                if let Some(new) = self.0.get_mut(before) {
+                    new.what.insert_str(0, "found by an open, see the note on not-told: ");
+                }
+            }
+        }
     }
 
     /// Add what the log's own reader says, unless it is said already.
@@ -144,6 +159,7 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
     small(view, &mut faults, out)?;
     ends(view, &mut faults, out)?;
     words(view, &mut faults, out)?;
+    reserve(view, out)?;
     two_files(view, &mut faults)?;
     if let Some(e) = &view.trouble {
         let e = match e {
@@ -167,6 +183,10 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         None => {}
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
+    let mut found = view.lost_since_closed()?;
+    found.iter().for_each(|d| faults.add_new(d));
+    found.extend(anew.damage.iter().cloned());
+    faults.add_told(&view.not_told.damage, &found);
 
     pieces(view, &anew.index, &mut faults, out)?;
     index(view, &anew, &mut faults, out)?;
@@ -190,17 +210,21 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
             writeln!(out, "  {between}")?;
         }
     }
+    let before = match (view.has_said(STATEMENTS_LOST)?, view.facts_lost()?.is_some()) {
+        (true, true) => Some("statements and facts were"),
+        (false, true) => Some("facts were"),
+        _ if view.was_lost().next().is_some() => Some("a log was"),
+        (true, false) => Some("statements were"),
+        (false, false) => None,
+    };
     match faults.0.len() {
         0 if matches!(view.index, Found::OtherFormat(_)) => {
             writeln!(out, "what was checked is sound. The index was not checked")?;
         }
-        0 if view.facts_lost()?.is_some() => {
-            writeln!(out, "what was checked is sound. But facts were lost before, see above")?;
-        }
-        0 if view.was_lost().next().is_some() => {
-            writeln!(out, "what was checked is sound. But a log was lost before, see above")?;
-        }
-        0 => writeln!(out, "what was checked is sound")?,
+        0 => match before {
+            Some(what) => writeln!(out, "what was checked is sound. But {what} lost before, see above")?,
+            None => writeln!(out, "what was checked is sound")?,
+        },
         n => writeln!(out, "NOT SOUND: {n} faults")?,
     }
     Ok(i32::from(!faults.0.is_empty()))
@@ -433,6 +457,20 @@ fn words(view: &View, faults: &mut Faults, out: &mut dyn Write) -> Result<(), St
             }
         }
     }
+    Ok(())
+}
+
+/// How much is left of what is kept for erasing on a full disk. Any length of it is right, and so is none.
+fn reserve(view: &View, out: &mut dyn Write) -> Result<(), Stop> {
+    let (name, whole) = RESERVE;
+    let left = view.look.on_disk(name)?.map(|f| f.metadata()).transpose().map_err(Error::Io)?.map_or(0, |m| m.len());
+    let left = left.min(whole);
+    let less = if left < whole {
+        ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+    } else {
+        ""
+    };
+    writeln!(out, "kept for erasures on a full disk: {left} of {whole} bytes{less}")?;
     Ok(())
 }
 

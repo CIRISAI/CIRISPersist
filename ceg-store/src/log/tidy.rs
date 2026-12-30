@@ -2,6 +2,7 @@
 use super::{
     chain::{self, Chain, Found, Header, Kind, New, HEADER},
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
+    reserve::with_room,
     scan::{Hole, Item, Scanner},
     shared::{name, Shared},
     Current, Damage, Harm, Log,
@@ -436,7 +437,13 @@ fn two_files<F: Files>(files: &F, segment: u32) -> Result<(bool, Option<u32>, Op
 impl<F: Files> Log<F> {
     /// Leave every segment with one file, as the log and the files say. `last_commit` is what the index may
     /// not have seen. False: the index has places that are no more, and has to be made again.
-    pub(super) fn settle(&mut self, last: &mut Last, last_commit: &[(Head, Body)]) -> Result<bool> {
+    /// The others, segment and generation, have two files still, for [`Log::finish_again`] once all is done that the last commit asks for.
+    pub(super) fn settle(
+        &mut self,
+        last: &mut Last,
+        last_commit: &[(Head, Body)],
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
+    ) -> Result<(bool, Vec<(u32, u32)>)> {
         let (mut fits, mut again) = (true, vec![]);
         let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
         for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
@@ -458,6 +465,7 @@ impl<F: Files> Log<F> {
                 if word.is_none() && !sure {
                     self.erase_in_the_new(segment, generation, last_commit)?;
                     again.push((segment, generation));
+                    continue;
                 }
             } else if last.loose && old && new.is_none() && Some((segment, generation)) == last.copy {
                 match self.word_of(segment, generation, true)?.0 {
@@ -465,7 +473,9 @@ impl<F: Files> Log<F> {
                     Some(word) => {
                         fits = false;
                         let file = name(Kind::Statements, segment, generation);
-                        last.damage.push(Damage::of(Harm::Segment, file, 0, 0));
+                        let lost = Damage::of(Harm::Segment, file, 0, 0);
+                        say(std::slice::from_ref(&lost))?;
+                        last.damage.push(lost);
                         self.erase_again(segment, word)?;
                     }
                     // it was given up: the note says nothing that has to be looked at each time
@@ -476,14 +486,28 @@ impl<F: Files> Log<F> {
         }
         if last.mend {
             match last.copy {
-                Some((segment, generation)) => write_note(&*self.files, segment, generation)?,
+                Some((segment, generation)) => {
+                    with_room(&*self.files, &mut || write_note(&*self.files, segment, generation))?
+                }
                 None => chain::remove(&*self.files, NOTE)?,
             }
         }
-        for (segment, generation) in again {
-            self.say_tidied_again(segment, generation)?;
-        }
-        Ok(fits)
+        Ok((fits, again))
+    }
+
+    /// A tidying was finished, and the word of that cannot be read any more: it is said once more, and only then the old file
+    /// goes. That it was there beside a whole new one is all that told of it.
+    pub(super) fn finish_again(&mut self, segment: u32, generation: u32) -> Result<()> {
+        self.say_tidied(segment, generation)?;
+        self.settle_copy(segment, generation, true)
+    }
+
+    fn say_tidied(&mut self, segment: u32, generation: u32) -> Result<()> {
+        let what = What::TidyDone { segment, generation };
+        let files = self.files.clone();
+        with_room(&*files, &mut || {
+            self.statements.append(&[New { what: what.clone(), body: &[], reserve: 0 }]).map(drop)
+        })
     }
 
     /// Whether a segment has this file; `true`: with a sound header, so it is whole.
@@ -598,8 +622,7 @@ impl<F: Files> Log<F> {
             s => s?.name == new,
         };
         if is_new {
-            let what = What::TidyDone { segment, generation };
-            self.statements.append(&[New { what, body: &[], reserve: 0 }])?;
+            self.say_tidied(segment, generation)?;
         }
         Ok(())
     }
@@ -742,8 +765,16 @@ impl<F: Files> Log<F> {
         let moved = std::mem::take(&mut held.state.moved);
         drop(held);
         let done = done.and_then(|_| self.settle_copy(segment, generation, true));
-        self.or_stop(done)?;
+        if let Err(e) = self.or_stop(done) {
+            if !self.stopped {
+                // There was no room for the commit. The new file is whole, and what is erased from now on is not overwritten in
+                // it, so it goes now. If it does not, that stops the log.
+                _ = self.drop_copy();
+            }
+            return Err(e);
+        }
         self.tidying = None;
+        self.fill_reserve();
         Ok(Some(Commit { moved: moved.into_iter().map(|m| (m.number, m.to)).collect(), ..self.commit() }))
     }
 
@@ -852,6 +883,12 @@ impl<F: Files> Log<F> {
     /// them says "damaged" until they are written anew or deleted.
     pub fn tidy_facts(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         self.ready()?;
+        let done = self.tidy_facts_now(safe, current, give_up_damaged);
+        self.fill_reserve();
+        done
+    }
+
+    fn tidy_facts_now(&mut self, safe: Position, current: Current, give_up_damaged: bool) -> Result<Option<Commit>> {
         let mut first = self.own.first;
         let mut live = vec![];
         while first < self.own.last {
@@ -862,7 +899,11 @@ impl<F: Files> Log<F> {
             first += 1;
         }
         if first > self.own.first {
-            let dropped = self.own.drop_before(first);
+            let mut dropped = self.own.drop_before(first);
+            // the note is some hundred bytes, and what it lets go is at least a segment
+            if matches!(dropped, Err(Error::Full)) && self.own.intact && self.give_room() {
+                dropped = self.own.drop_before(first);
+            }
             self.or_stop(dropped)?;
         }
         if live.is_empty() {
@@ -885,7 +926,9 @@ impl<F: Files> Log<F> {
                 _ => None,
             })
             .collect();
-        let at = self.append_facts(&new).and_then(|at| self.wipe_facts(&old).map(|()| at));
+        let at = self
+            .append(super::Which::Facts, &new, super::Use::Neither)
+            .and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = old.iter().zip(at).map(|((space, key, _), at)| Fact::Put(*space, key.to_vec(), at));
         Ok(Some(Commit { facts: facts.collect(), ..self.commit() }))

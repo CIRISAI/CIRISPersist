@@ -5,7 +5,7 @@ use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex},
     sim::{Rng, SimFiles},
 };
-use index_common::Maker;
+use index_common::{shifted, Maker};
 
 const LOG: u64 = 0xF00D_0000_0000_0001;
 
@@ -31,7 +31,7 @@ fn it_is_told_and_forgotten() {
         index.tie(LOG + 2).unwrap();
         index.flush().unwrap();
         let record = files.record();
-        let safe = SimFiles::from_disk(record.disk(record.len(), 0, &mut Rng(1)), false);
+        let safe = SimFiles::from_disk(record.disk(record.len(), 0, &mut Rng(shifted(1))), false);
         safe_ones.push(RedbIndex::open(safe).unwrap().tied_to());
     }
     assert_eq!(safe_ones.last(), Some(&(LOG + 2)), "with only what is safe on the disk, and the index not closed");
@@ -52,10 +52,11 @@ fn a_power_cut_leaves_nothing_untied() {
         }
     }
     drop(index);
-    let (record, mut tied, mut empty) = (files.record(), 0, 0);
+    let (record, mut tied, mut empty, mut lost) = (files.record(), 0, 0, 0);
     for after in 0..=record.len() {
         for variant in 0..4 {
-            let disk = record.disk(after, variant, &mut Rng(variant + 9));
+            let disk = record.disk(after, variant, &mut Rng(shifted(variant + 9)));
+            lost += u32::from(disk.0 != record.disk(after, 1, &mut Rng(1)).0);
             let index = RedbIndex::open(SimFiles::from_disk(disk, false)).unwrap();
             match index.covers() == Default::default() {
                 true => empty += 1,
@@ -66,6 +67,6 @@ fn a_power_cut_leaves_nothing_untied() {
             }
         }
     }
-    println!("{tied} tied, {empty} with nothing in them");
-    assert!(tied > 100 && empty > 0);
+    println!("{tied} tied, {empty} with nothing in them; {lost} cuts lost something");
+    assert!(tied > 100 && empty > 5 && lost > 100, "{tied}, {empty}, {lost}");
 }

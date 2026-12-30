@@ -214,3 +214,69 @@ fn what_it_costs() {
     drop(i);
     std::fs::remove_dir_all(files.dir).unwrap();
 }
+
+/// A flush that finds no room, and the index opened again on the full disk: what that takes, and how many rows it can be told
+/// there before its cache is full. `ENTRIES`, `DIR` as above.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_full_disk_costs() {
+    let entries = env("ENTRIES", 1_000_000);
+    let files = std::env::var("DIR").map_or_else(|_| StdFiles::new("full"), |d| StdFiles::at(d.into()));
+    let mut i = RedbIndex::open_with_cache(files.clone(), 2 << 30).unwrap();
+    for from in (0..entries).step_by(1000) {
+        i.add(&commit(from, 1000.min(entries - from))).unwrap();
+        if from % 100_000 == 0 {
+            i.flush().unwrap();
+        }
+    }
+    drop(i);
+    let bytes = || std::fs::metadata(files.dir.join("index")).unwrap().len();
+    for cache in [8 << 20, 1 << 20, 64 << 10] {
+        for many in [1, 100] {
+            files.full.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+            let mut i = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+            let at = i.covers();
+            files.full.store(bytes(), std::sync::atomic::Ordering::SeqCst);
+            // until it is refused, for the file has free places in it: they are filled first
+            let mut next = u64::from(at.0.offset);
+            let refused = loop {
+                let told = (0..4).try_for_each(|_| {
+                    next += 1000;
+                    i.add(&commit(next - 1000, 1000))
+                });
+                if let Err(e) = told.and_then(|()| i.flush()) {
+                    break e;
+                }
+            };
+            for dropped in [false, true] {
+                let dropped = dropped && std::fs::write("/proc/sys/vm/drop_caches", "1").is_ok();
+                let (before, t) = (files.io(), Instant::now());
+                i.open_again().unwrap();
+                let (took, now) = (t.elapsed(), files.io());
+                println!(
+                    "{entries} rows, {} MB, cache {} KB: {refused}; opened again in {took:.1?} (system's cache dropped: {dropped}), {} KB read, {} written",
+                    bytes() >> 20,
+                    cache >> 10,
+                    (now[0] - before[0]) >> 10,
+                    (now[1] - before[1]) >> 10
+                );
+            }
+            // the worst: no free place in the file either, so that all of it has to fit in the cache
+            for (what, up_to) in [("free places in the file", bytes()), ("no free place", 2 * 4096)] {
+                i.open_again().unwrap();
+                files.full.store(up_to, std::sync::atomic::Ordering::SeqCst);
+                let from = u64::from(i.covers().0.offset);
+                let (mut next, t, mut first) = (from, Instant::now(), None);
+                while next - from < 20_000 && i.add(&commit(next, many)).is_ok() {
+                    next += many;
+                    if next - from >= 64 {
+                        first.get_or_insert_with(|| t.elapsed());
+                    }
+                }
+                let told = next - from;
+                println!("    {what}: told {told} rows, {many} in a commit, before there was no room; the first 64 in {first:.1?}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(files.dir).unwrap();
+}

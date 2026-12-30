@@ -10,7 +10,7 @@ use ceg_store::{
     store::{Settings, Store},
     types::{Id, Key, Put, Reading, Rule},
 };
-use index_common::{env, Rng, StdFiles};
+use index_common::{env, shifted, Rng, StdFiles};
 use std::{os::unix::fs::MetadataExt, path::Path, sync::Arc, time::Instant};
 
 fn id(n: u64) -> Id {
@@ -123,7 +123,7 @@ fn grow(name: &str, rows: u64, batch: u64, cache: usize, flush_every: u32, opens
 /// Reads by an index of a small cache, in calls to the system for each.
 fn reads(name: &str, dir: &Path, rows: u64) {
     let s = open(dir, 1 << 20, 64);
-    let mut r = Rng(3);
+    let mut r = Rng(shifted(3));
     let mut each = |what: &str, times: u64, f: &mut dyn FnMut(u64)| {
         (0..times).for_each(|_| f(r.to(rows)));
         let (t, before) = (Instant::now(), io());

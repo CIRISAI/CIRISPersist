@@ -4,16 +4,22 @@
 mod store_common;
 mod tool_common;
 use ceg_store::{
+    files::{Durability, Files},
+    index::{Index, RedbIndex},
     log::Change,
-    sim::{Disk, Rng, SimFiles},
-    store::Text,
+    sim::{Disk, Rng, SimFile, SimFiles},
+    store::{Store, Text},
     types::{Id, Put},
+    Result,
 };
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
 };
-use store_common::{env, id, open_as, settings, Run, Sim, KINDS};
+use store_common::{env, id, open_as, seeded, settings, ByBytes, Run, Sim, KINDS};
 use tool_common::*;
 
 /// All cores, for each number below `n`.
@@ -77,7 +83,7 @@ fn a_power_cut_is_no_damage() {
     // a disk that a cut left was opened, more was done, and the power went again
     let again: Vec<_> = (1..5)
         .map(|part| {
-            let disk = record.disk(record.len() * part / 5, part as u64, &mut Rng(part as u64));
+            let disk = record.disk(record.len() * part / 5, part as u64, &mut seeded(part as u64));
             let files = SimFiles::from_disk(disk, true);
             let (store, _) = open_as(&files, 1, settings()).unwrap();
             for i in 0..24u8 {
@@ -95,12 +101,12 @@ fn a_power_cut_is_no_damage() {
             files.record()
         })
         .collect();
-    let [recovery, none, erased, no_index] = [(); 4].map(|()| AtomicUsize::new(0));
+    let [recovery, none, erased, no_index, with_text] = [(); 5].map(|()| AtomicUsize::new(0));
     each(n, |i| {
         let record = if i % 3 == 2 { &again[i / 3 % again.len()] } else { &record };
         // spread over the whole of the work
         let after = 1 + i * record.len() / n;
-        let disk = record.disk(after, i as u64 * 7 + 1, &mut Rng(i as u64));
+        let disk = record.disk(after, i as u64 * 7 + 1, &mut seeded(i as u64));
         let folder = folder(&disk);
         let check = folder.run("check", &[]);
         // the power went in the first open of all: nothing was written yet but an index, and there is nothing in that
@@ -114,6 +120,11 @@ fn a_power_cut_is_no_damage() {
         // a power cut in the first syncs of an index leaves one that does not open, and looks like damage
         let begun = check.out.contains("power went when it was begun\nNOT SOUND: 1 faults");
         no_index.fetch_add(usize::from(begun), Ordering::Relaxed);
+        if begun {
+            // it is so: there is nothing in it, and it takes no commit for its own
+            let index = RedbIndex::open(SimFiles::from_disk(disk.clone(), false)).unwrap();
+            assert_eq!(index.covers(), Default::default(), "after {after}: an index with something in it");
+        }
         assert_eq!(check.code, i32::from(begun), "after {after}: {}{}", check.out, check.err);
         assert!(begun || check.out.ends_with("what was checked is sound\n"));
         // nor is it without the index, which else knows what was confirmed
@@ -123,30 +134,79 @@ fn a_power_cut_is_no_damage() {
         assert!(check.code == 0 && check.out.ends_with("what was checked is sound\n"), "after {after}: {check:?}");
         let export = folder.run_only("export", &[]);
         assert_eq!(export.code, 0, "after {after}: {}", export.err);
-        assert!(read_export(&export.out).unwrap().lines == served(&disk), "after {after}");
+        let served = served(&disk);
+        assert!(read_export(&export.out).unwrap().lines == served, "after {after}");
+        let has_text = served.iter().any(|l| matches!(l.state, State::Held(_)));
+        with_text.fetch_add(usize::from(has_text), Ordering::Relaxed);
         let list = folder.run("list", &["--limit", "1000"]);
         assert_eq!(list.code, 0);
         recovery.fetch_add(usize::from(list.out.contains("needs recovery")), Ordering::Relaxed);
         erased.fetch_add(usize::from(list.out.contains("its text is still in the file")), Ordering::Relaxed);
     });
     println!("{n} disks: {recovery:?} need recovery, {erased:?} have a text that is still to go, {none:?} no store");
-    println!("{no_index:?} have an index that was just begun");
-    assert!(no_index.into_inner() < n / 10);
-    assert!(recovery.into_inner() > n / 20 && erased.into_inner() > 0);
+    println!("{no_index:?} have an index that was just begun, {with_text:?} have a statement with its text");
+    assert!((n / 100..n / 10).contains(&no_index.into_inner()));
+    assert!(recovery.into_inner() > n / 8 && erased.into_inner() > n / 200 && none.into_inner() > 0);
+    assert!(with_text.into_inner() > n / 2);
+}
+
+/// Whether a byte of a file says something, by the format as the head of `src/log/mod.rs` has it: it is in one of the copies of a header or
+/// a note, in the head of a record, or in its body as far as it is there. All of any other file does.
+fn says_something(name: &str, file: &[u8], at: usize) -> bool {
+    let is_log = name.starts_with("log-0") || name.starts_with("own-0");
+    match name {
+        "confirmed" => return at % 512 < 32,
+        "newest-log" | "newest-own" | "log-first" | "own-first" | "tidying" => return at % 512 < file.len() % 512,
+        _ if !is_log => return true,
+        _ if at < 1024 => return at % 512 < 48,
+        _ => {}
+    }
+    let mut record = 1024;
+    loop {
+        assert_eq!(file[record], 0xCE, "{name}: no record at {record}");
+        let (len, head, body) = (number(file, record + 4), number(file, record + 8), number(file, record + 12));
+        if at < record + len {
+            // overwritten: the mark says how much of it is kept
+            let is_there = if number(file, record + 24) == 1 { number(file, record + 28) } else { body };
+            return at < record + head + is_there;
+        }
+        record += len;
+    }
+}
+
+/// What `check` blames without a reason: a file that none of these begins with. A file of bytes also if the log of facts lost its record. The index is blamed with reason where it has something that
+/// the log lost, and nothing else is said of it: then a file of that log is among these.
+fn not_guilty<'a>(check: &'a Said, named: &[String]) -> Vec<&'a str> {
+    let is_named = |name: &str| named.iter().any(|n| n.split([' ', ':']).next() == Some(name));
+    let is_right = |line: &&str| match line.strip_prefix("index: ") {
+        // the record that names a file of bytes is a fact
+        None if line.starts_with("bytes/") && line.contains(": no record names it, ") => {
+            named.iter().any(|n| n.starts_with("own-"))
+        }
+        None => is_named(line.split([' ', ':']).next().unwrap()),
+        Some(what) => {
+            let log = if what.starts_with("own facts: ") { "own-" } else { "log-" };
+            let lost = ["is not in the log: it was lost there, or the index is wrong", "and the log does not say so"];
+            lost.iter().any(|l| what.ends_with(l)) && named.iter().any(|n| n.starts_with(log))
+        }
+    };
+    check.out.lines().filter_map(|l| l.strip_prefix("DAMAGED ")).filter(|l| !is_right(l)).collect()
 }
 
 /// One wrong bit anywhere: either check says so, or it changes nothing that anybody reads. And there is no panic.
+/// One file is an exception, by its name and counted: what is in `reserve` says nothing, so `check` has to say what it says of the whole store.
 #[test]
 fn a_wrong_bit_is_found() {
     let files = SimFiles::new();
     worked(&files, 12);
     let disk = files.disk();
     let right = folder(&disk).run("export", &[]).out;
-    assert_eq!(folder(&disk).run("check", &[]).code, 0);
+    let sound = folder(&disk).run("check", &[]);
+    assert_eq!(sound.code, 0);
     let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n).collect();
-    let (n, found) = (env("TOOL_FLIPS", 500) as usize, AtomicUsize::new(0));
+    let (n, found, excepted) = (env("TOOL_FLIPS", 500) as usize, AtomicUsize::new(0), AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 31 + 5);
+        let mut rng = seeded(i as u64 * 31 + 5);
         let name = names[i % names.len()];
         let mut disk = disk.clone();
         let bytes = std::sync::Arc::make_mut(disk.0.get_mut(name).unwrap());
@@ -160,22 +220,43 @@ fn a_wrong_bit_is_found() {
         } else {
             assert_eq!(check.code, 0, "{name} at {at}: {check:?}");
             assert!(folder.run("export", &[]).out == right, "{name} at {at} is wrong, and check does not say it");
-            // zeros between records and behind them, what was overwritten, and files that count no more
-            let original = &files.disk().0[name];
-            let area = original[at.saturating_sub(3)..original.len().min(at + 4)].contains(&0);
+            // zeros between records and behind them, and what was overwritten
+            let is_live = says_something(name, &files.disk().0[name], at);
             // a power cut may leave one of the two copies, so that is a note
             let noted = check.out.contains(&format!("{name} has not two sound copies"))
                 || name == "confirmed" && check.out.contains("note: confirmed has 1 torn words of the log of ");
-            assert!(area || noted, "{name} at {at}: check does not see it");
+            if is_live && !noted {
+                assert!(name == "reserve", "{name} at {at}: check does not see it");
+            }
+        }
+        if name == "reserve" {
+            assert_eq!((check.code, &check.out), (0, &sound.out), "reserve at {at}");
+            excepted.fetch_add(1, Ordering::Relaxed);
         }
     });
-    println!("{n} wrong bits, {found:?} found by check");
-    assert!(found.into_inner() > n / 2);
+    let excepted = excepted.into_inner();
+    // each file has its turn, so this is what one file has, and no second one is under the exception
+    assert!(excepted > 0 && [n / names.len(), n.div_ceil(names.len())].contains(&excepted), "{excepted} exceptions");
+    println!("{n} wrong bits, {found:?} found by check, {excepted} in the reserve");
+    assert!(found.into_inner() > (n - excepted) / 2);
+}
+
+/// Has the file something in it that is the log's? What is in `reserve` says nothing: that nobody takes it for a fault, whatever
+/// it is, is in `tests/tool_commands.rs`.
+fn can_be_hurt(name: &str, bytes: &[u8]) -> bool {
+    !["index", "reserve"].contains(&name) && !bytes.is_empty()
 }
 
 /// Hurt a file that is not the index: gone, cut, a sector, its first 4 KB or all of it zeros, or one bit.
 fn hurt(disk: &mut Disk, rng: &mut Rng) -> String {
-    let names: Vec<_> = disk.0.iter().filter(|(n, b)| *n != "index" && !b.is_empty()).map(|(n, _)| n.clone()).collect();
+    // half the time a segment of a log, or a store with many pieces would have few hurts that count
+    let a_segment = rng.below(2) == 0;
+    let is_one = |n: &str| n.starts_with("log-0") || n.starts_with("own-0");
+    let there = disk.0.iter().filter(|(n, b)| can_be_hurt(n, b));
+    let mut names: Vec<_> = there.map(|(n, _)| n.clone()).collect();
+    if a_segment && names.iter().any(|n| is_one(n)) {
+        names.retain(|n| is_one(n));
+    }
     let name = names[rng.below(names.len() as u64) as usize].clone();
     let b = std::sync::Arc::make_mut(disk.0.get_mut(&name).unwrap());
     let at = rng.below(b.len() as u64) as usize;
@@ -218,9 +299,9 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
         (disk, settings)
     });
     let n = env("TOOL_HURTS", 400) as usize;
-    let [refused, damaged, only_tool, unopened] = [(); 4].map(|()| AtomicUsize::new(0));
+    let [refused, damaged, only_tool, with_text] = [(); 4].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 13 + 3);
+        let mut rng = seeded(i as u64 * 13 + 3);
         let (mut disk, settings) = stores[i / 2 % 3].clone();
         let hurts: Vec<_> = (0..1 + rng.below(3)).map(|_| hurt(&mut disk, &mut rng)).collect();
         if i % 2 == 0 {
@@ -233,21 +314,19 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
         let open = |s| open_as(&SimFiles::from_disk(disk.clone(), false), 1, s);
         let refuses = open(settings).is_err();
         let folder = folder(&disk);
-        // nothing is left but pieces, and for the store that is a new one
-        if disk.0.keys().all(|name| name.starts_with("bytes/")) {
+        // nothing is left but pieces and what is kept for a full disk, and for the store that is a new one
+        if disk.0.keys().all(|name| name.starts_with("bytes/") || name == "reserve") {
             assert!(!refuses && folder.run("check", &[]).code == 2, "{why}");
             return;
         }
         let (check, export) = (folder.run("check", &[]), folder.run("export", &[]));
-        let Ok((store, opening)) = open(word) else {
-            unopened.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(check.code, 1, "{why}: {check:?}");
-            return;
-        };
+        let (store, opening) = open(word).unwrap_or_else(|e| panic!("{why}: {e:?}, though told to go on"));
         let lost = export.err.contains(" is lost (");
         assert_eq!(lost, refuses, "{why}: {export:?}");
         assert_eq!(check.out.contains("is lost whole"), refuses, "{why}: {check:?}");
         let expected = lines(&store);
+        let has_text = expected.iter().any(|l| matches!(l.state, State::Held(_)));
+        with_text.fetch_add(usize::from(has_text), Ordering::Relaxed);
         let got = read_export(&export.out).unwrap_or_else(|| panic!("{why}: {export:?}"));
         if i % 2 == 0 {
             assert!(got.lines == expected, "{why}: {} lines and {}", got.lines.len(), expected.len());
@@ -261,16 +340,232 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
             let more: Vec<_> = got.lines.iter().filter(|l| !expected.contains(l) && !erased(l)).collect();
             assert!(more.is_empty(), "{why}: {more:?}");
         }
+        // no false alarm: each file that is blamed was hurt, or the store names it too
+        let losses = store.losses().unwrap().damage;
+        let named: Vec<_> = opening.damage.iter().chain(&losses).map(|d| d.file.clone()).chain(hurts.clone()).collect();
+        assert_eq!(not_guilty(&check, &named), Vec::<&str>::new(), "{why}: {check:?}");
         if !opening.damage.is_empty() {
             damaged.fetch_add(1, Ordering::Relaxed);
             assert_eq!(check.code, 1, "{why}: {:?} {check:?}", opening.damage);
         } else if check.code == 1 {
             only_tool.fetch_add(1, Ordering::Relaxed);
+        } else {
+            // nor is a loss passed over by both: there is none
+            let sound = open_as(&SimFiles::from_disk(stores[i / 2 % 3].0.clone(), false), 1, settings).unwrap().0;
+            assert!(lines(&sound) == got.lines, "{why}: something is lost, and nobody says it");
+            assert_eq!(store.losses().unwrap(), Default::default(), "{why}");
         }
         refused.fetch_add(usize::from(refuses), Ordering::Relaxed);
     });
-    println!("{n} hurt disks: {refused:?} refused, {damaged:?} damaged by the store's word, {only_tool:?} by the tool's alone, {unopened:?} do not open at all");
-    assert!(refused.into_inner() > n / 20 && damaged.into_inner() > n / 4);
+    println!("{n} hurt disks: {refused:?} refused, {damaged:?} damaged by the store's word, {only_tool:?} by the tool's alone, {with_text:?} still have a statement with its text");
+    assert!(refused.into_inner() > n / 20 && damaged.into_inner() > n / 2);
+    assert!(only_tool.into_inner() > n / 10 && with_text.into_inner() > n / 2);
+}
+
+/// An open of a hurt store is killed somewhere in it, or the power goes there, or it ends and the program does nothing. Wherever the next
+/// open tells of damage, `check` ends with 1, also if nothing of that is left in the files but the word of the first open.
+#[test]
+fn what_an_open_found_and_mended_is_told() {
+    let files = SimFiles::new();
+    worked(&files, 16);
+    let whole = files.disk();
+    let sound = served(&whole);
+    let mut word = settings();
+    (word.log.begin_lost_anew, word.log.salt) = (true, Some(99));
+    let n = env("TOOL_OPENS", 400) as usize;
+    let [told, by_the_word, killed, silent] = [(); 4].map(|()| AtomicUsize::new(0));
+    each(n, |i| {
+        let mut rng = seeded(i as u64 * 5 + 4);
+        let mut disk = whole.clone();
+        let mut hurts = vec![hurt(&mut disk, &mut rng)];
+        if i % 2 == 0 {
+            if i % 8 == 0 {
+                // nothing but the note, or what else is hurt mostly says it too
+                (disk, hurts) = (whole.clone(), vec![]);
+            }
+            // the notes are mended by the open, so that nothing else says it afterwards
+            let name = ["newest-log", "newest-own"][i / 4 % 2];
+            if let Some(note) = disk.0.get_mut(name) {
+                std::sync::Arc::make_mut(note).fill(0);
+            }
+            hurts.push(format!("{name}: zeros"));
+        }
+        let files = SimFiles::from_disk(disk, true);
+        let opening = open_as(&files, 1, word).map(|o| o.1);
+        let record = files.record();
+        let is_whole = i % 4 < 2;
+        let after = if is_whole { record.len() } else { rng.below(record.len() as u64 + 1) as usize };
+        let disk = record.disk(after, 1 + i as u64 % 2 * 6, &mut rng);
+        let why = format!("{i}: {hurts:?}, {after} of {}: {opening:?}", record.len());
+        let next = open_as(&SimFiles::from_disk(disk.clone(), false), 1, word);
+        let Ok((store, next)) = next else { panic!("{why}: it does not open") };
+        let check = folder(&disk).run("check", &[]);
+        let begun = |d: &ceg_store::log::Damage| d.kind == ceg_store::log::Harm::BegunAnew;
+        if next.damage.iter().all(begun) {
+            silent.fetch_add(1, Ordering::Relaxed);
+            let losses = store.losses().unwrap();
+            if check.code == 0 {
+                // there is nothing to tell
+                assert!(lines(&store) == sound && losses == Default::default(), "{why}: nobody says it: {losses:?}");
+            } else {
+                // the store kept its index and did not come across it, and it is there
+                let named: Vec<_> = losses.damage.iter().map(|d| d.file.clone()).chain(hurts.clone()).collect();
+                assert_eq!(not_guilty(&check, &named), Vec::<&str>::new(), "{why}: {check:?}");
+            }
+            return;
+        }
+        assert_eq!(check.code, 1, "{why}, then {next:?}: {check:?}");
+        told.fetch_add(1, Ordering::Relaxed);
+        killed.fetch_add(usize::from(!is_whole), Ordering::Relaxed);
+        let mut without = disk.clone();
+        without.0.remove("not-told");
+        by_the_word.fetch_add(usize::from(folder(&without).run("check", &[]).code == 0), Ordering::Relaxed);
+    });
+    println!(
+        "{n} opens of a hurt store: the next one tells of {told:?}, {killed:?} of them after a kill, and so does check. In \
+         {by_the_word:?} nothing else says it. {silent:?} tell of nothing"
+    );
+    // under SHIFT 0 to 15 the last one is 65 to 88 of 400, and 5 to 17 if the notes stay whole
+    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 10);
+}
+
+/// Files on a volume that keeps no syncs, by its own word.
+#[derive(Clone)]
+struct Loose(SimFiles);
+
+impl Files for Loose {
+    type File = SimFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<SimFile>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+
+/// On a volume that keeps no syncs a power cut after a close can bring back any file as it was before. Where the log is older the
+/// open tells of the lost end, for the index, `confirmed` or the word of that close still knows it: each alone is enough. `check` says the same
+/// in every one of these cases, and the loss once.
+#[test]
+fn a_log_that_is_older_than_the_close() {
+    type Best = Store<Loose, RedbIndex<Loose>, ByBytes>;
+    let open = |disk: &Disk| -> (Best, ceg_store::store::Opening) {
+        let files = Loose(SimFiles::from_disk(disk.clone(), false));
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files), ByBytes(1), one_file()).unwrap()
+    };
+    let put = |store: &Best, i: u8| {
+        store.put(&[Put { statement: id(i.into()), row: id(i.into()), first_held: 1, bytes: &[i; 20] }]).unwrap();
+        store.change(&[Change { space: 1, key: &[i], value: Some(&[i; 90]) }]).unwrap();
+    };
+    let files = Loose(SimFiles::new());
+    let store: Best =
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap().0;
+    (0..4).for_each(|i| put(&store, i));
+    store.flush().unwrap();
+    let earlier = files.0.disk();
+    (4..8).for_each(|i| put(&store, i));
+    store.flush().unwrap();
+    let before = files.0.disk();
+    (8..10).for_each(|i| put(&store, i));
+    store.close().unwrap();
+    let whole = files.0.disk();
+    // it was opened again, went on, and the word of the close is back
+    let (store, opening) = open(&whole);
+    assert!(opening.damage.is_empty(), "{opening:?}");
+    drop(store);
+
+    let logs = ["log-00000001", "own-00000001"];
+    let mut only_the_word = 0;
+    // which of the files are older, and which are gone
+    for case in 0..64 {
+        let is = |bit: u32| case >> bit & 1 == 1;
+        let mut disk = whole.clone();
+        for (name, _) in [(logs[0], is(0)), (logs[1], is(1)), ("confirmed", is(2))].into_iter().filter(|f| f.1) {
+            disk.0.insert(name.into(), before.0[name].clone());
+        }
+        match case >> 3 & 3 {
+            0 => {}
+            1 => _ = disk.0.insert("index".into(), before.0["index"].clone()),
+            2 => _ = disk.0.remove("index"),
+            _ => continue,
+        }
+        if is(5) {
+            disk.0.remove("closed");
+        }
+        let is_only_the_word = (is(0) || is(1)) && is(2) && case >> 3 & 3 > 0 && !is(5);
+        let opening = open(&disk).1;
+        let check = folder(&disk).run("check", &[]);
+        let why = format!("logs {} {}, confirmed {}, index {}, closed {}", is(0), is(1), is(2), case >> 3 & 3, !is(5));
+        // a store on a volume that keeps syncs, as after the folder was copied, says just what the tool says
+        let copied = open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file()).unwrap().1;
+        assert_eq!(check.code == 1, !copied.damage.is_empty(), "{why}: {copied:?} {check:?}");
+        // Without the word of a close the store does not believe the index, for after a power cut that may be ahead of the log. The
+        // tool cannot know what the disk promises, and tells what the index says
+        let index_alone = is(5) && case >> 3 & 3 == 0;
+        assert!(check.code == 1 || opening.damage.is_empty(), "{why}: {opening:?} {check:?}");
+        assert!(check.code == 0 || !opening.damage.is_empty() || index_alone, "{why}: {opening:?} {check:?}");
+        for (log, name) in logs.into_iter().enumerate() {
+            let is_told = opening.damage.iter().any(|d| d.file == name);
+            let faults = check.out.lines().filter(|l| l.starts_with(&format!("DAMAGED {name} at "))).count();
+            assert!(
+                faults == usize::from(is_told) || index_alone && is(log as u32) && faults == 1,
+                "{why}, {name}: {opening:?} {check:?}"
+            );
+            // with the word of the close no loss is silent
+            assert!(is_told || !is(log as u32) || is(5), "{why}: {opening:?}");
+            let note = format!(
+                "note: when the store was closed {} went on up to",
+                ["the log of statements", "the log of own facts"][log]
+            );
+            let has_note = check.out.contains(&note);
+            assert!(!has_note || is(log as u32) && !is(5), "{why}: {check:?}");
+            // where nothing else knows it the note says why it is a loss
+            assert!(has_note || !(is(log as u32) && is_only_the_word), "{why}: {check:?}");
+        }
+        only_the_word += usize::from(is_only_the_word);
+    }
+    assert_eq!(only_the_word, 6);
+
+    // An open wrote down that the end is lost and was killed before it took the word away; and then more of it was lost. That is one
+    // loss still, though its place is another one
+    let mut disk = whole.clone();
+    disk.0.insert(logs[0].into(), before.0[logs[0]].clone());
+    let files = SimFiles::from_disk(disk, false);
+    drop(Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap());
+    let not_told = files.disk().0["not-told"].clone();
+    let mut disk = whole.clone();
+    for name in [logs[0], "confirmed", "index"] {
+        disk.0.insert(name.into(), earlier.0[name].clone());
+    }
+    let faults = |disk: &Disk| {
+        let check = folder(disk).run("check", &[]);
+        check.out.lines().filter(|l| l.starts_with("DAMAGED")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let without = faults(&disk);
+    disk.0.insert("not-told".into(), not_told);
+    assert_eq!(without.len(), 1, "{without:?}");
+    assert_eq!(faults(&disk), without);
+
+    // The store went on after that close, and the word of it is back: that is no loss
+    let files = Loose(SimFiles::from_disk(whole.clone(), false));
+    let store: Best =
+        Store::open(Arc::new(files.clone()), || RedbIndex::open(files.clone()), ByBytes(1), one_file()).unwrap().0;
+    put(&store, 11);
+    store.flush().unwrap();
+    drop(store);
+    let mut disk = files.0.disk();
+    disk.0.insert("closed".into(), whole.0["closed"].clone());
+    let check = folder(&disk).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("when the store was closed"), "{check:?}");
 }
 
 fn sum(block: u64, bytes: &[u8]) -> u32 {
@@ -296,7 +591,7 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     let n = env("TOOL_BLOCKS", 200) as usize;
     let [unsound, gave_up] = [(); 2].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 + 77);
+        let mut rng = seeded(i as u64 + 77);
         let mut disk = disk.clone();
         let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
         // this small index has one group: two heads, the sums, then the blocks from number 1 on
@@ -328,7 +623,43 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     println!(
         "{n} wrong blocks of {blocks}, {unsound:?} seen by check, {gave_up:?} of them stop the engine when it opens"
     );
-    assert!(unsound.into_inner() > 0 && gave_up.into_inner() > 0);
+    assert!(unsound.into_inner() > n / 5 && gave_up.into_inner() > n / 100);
+}
+
+/// The same on one made disk, where it has to happen: nothing in it is drawn. In each block in turn one byte is wrong, where a page
+/// of redb has numbers of other pages. Some of these stop the engine, and then `check` says it and the rest of it goes on.
+#[test]
+fn a_wrong_block_that_stops_the_engine() {
+    const BLOCK: usize = 4096;
+    let files = SimFiles::new();
+    let store = open_as(&files, 1, settings()).unwrap().0;
+    for i in 0..40u8 {
+        let (statement, row) = (id(u64::from(i)), id(u64::from(i) % 7));
+        store.put(&[Put { statement, row, first_held: 1, bytes: &[i; 90] }]).unwrap();
+        store.change(&[Change { space: 1, key: &[b'k', i], value: Some(&[i; 90]) }]).unwrap();
+    }
+    store.close().unwrap();
+    let disk = files.disk();
+    let right = folder(&disk).run("export", &[]).out;
+    let mut stopped = vec![];
+    for block in 0..disk.0["index"].len() / BLOCK - 3 {
+        let mut disk = disk.clone();
+        let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
+        let start = (3 + block) * BLOCK;
+        index[start + 59] ^= 0xB0;
+        let crc = sum(block as u64 + 1, &index[start..start + BLOCK]);
+        index[2 * BLOCK + block * 4..][..4].copy_from_slice(&crc.to_le_bytes());
+        let folder = folder(&disk);
+        let check = folder.run("check", &[]);
+        if check.out.contains("(the index's engine panicked on its file)") {
+            assert!(check.code == 1 && check.out.contains("log of own facts: "), "block {block}: {check:?}");
+            stopped.push(block);
+        }
+        let export = folder.run_only("export", &[]);
+        assert!((export.code, &export.out) == (0, &right), "block {block}: {}", export.err);
+    }
+    println!("the engine stops where one of the blocks {stopped:?} is wrong");
+    assert!(!stopped.is_empty());
 }
 
 /// What comes to the file `confirmed`, in which each commit is noted in one of three places.
@@ -392,7 +723,7 @@ fn ended(how: Ended, commits: u8, variant: u64) -> Disk {
         open_as(&files, 1, one_file()).unwrap().0.close().unwrap();
     }
     let record = files.record();
-    let mut disk = record.disk(record.len(), variant, &mut Rng(variant));
+    let mut disk = record.disk(record.len(), variant, &mut seeded(variant));
     disk.0.remove("index");
     if how == Ended::CutAtWorst {
         *std::sync::Arc::make_mut(disk.0.get_mut("confirmed").unwrap()) = synced.concat();
@@ -451,8 +782,9 @@ fn content(store: &Sim) -> (Vec<Line>, Vec<Fact>) {
 fn damage_up_to_the_end_of_a_log_is_told() {
     let mut ends = vec![(Ended::Closed, 70, 1), (Ended::Noted, 75, 2), (Ended::Noted, 83, 3)];
     // at every distance from the last sync of the words
-    ends.extend((0..32).map(|i| ([Ended::Cut, Ended::CutAtWorst][i as usize % 2], 70 + i as u8, i * 5 + 1)));
-    ends.push((Ended::CutAtWorst, 95, 4));
+    for (how, first) in [(Ended::Cut, 1), (Ended::CutAtWorst, 2)] {
+        ends.extend((0..32).map(|i| (how, 70 + i as u8, i * 5 + first)));
+    }
     let stores: Vec<_> = ends
         .into_iter()
         .map(|(how, commits, variant)| {
@@ -477,10 +809,23 @@ fn damage_up_to_the_end_of_a_log_is_told() {
             assert!(![Ended::Closed, Ended::Noted].contains(how) || (at, places) == (size, 3), "{how:?}: {check:?}");
         }
     }
+    // how many commits the best of the words is behind, and each of them if it is the only one left
+    let (mut most, mut most_of_one) = (0, 0);
+    for ((_, disk, _), kind) in stores.iter().flat_map(|s| [(s, 0), (s, 1)]) {
+        let (words, file) = (&disk.0["confirmed"], &disk.0[["log-00000001", "own-00000001"][kind]]);
+        most = most.max(commits_behind(file, up_to(words, kind).unwrap()));
+        for one in 0..3 {
+            let mut words = words.to_vec();
+            (0..3).filter(|i| *i != one).for_each(|i| words[kind * 1536 + 512 * i..][..32].fill(0));
+            most_of_one = most_of_one.max(commits_behind(file, up_to(&words, kind).unwrap()));
+        }
+    }
+    assert_eq!((most, most_of_one), (31, 63), "the bounds are reached");
+
     let n = env("TOOL_ENDS", 600) as usize;
-    let [lost, silent, told, by_what_is_read, most, most_of_one] = [(); 6].map(|()| AtomicUsize::new(0));
+    let [lost, silent, told, by_what_is_read] = [(); 4].map(|()| AtomicUsize::new(0));
     each(n, |i| {
-        let mut rng = Rng(i as u64 * 3 + 8);
+        let mut rng = seeded(i as u64 * 3 + 8);
         let (how, whole, right) = &stores[rng.below(stores.len() as u64) as usize];
         let (kind, what, words) = (i % 2, i / 2 % 4, WORDS[i / 8 % WORDS.len()]);
         let name = ["log-00000001", "own-00000001"][kind];
@@ -539,8 +884,6 @@ fn damage_up_to_the_end_of_a_log_is_told() {
             _ => 31,
         };
         assert!(behind.is_none_or(|n| n <= bound), "{why}: the word is {behind:?} commits behind");
-        let most = if bound == 63 { &most_of_one } else { &most };
-        most.fetch_max(behind.unwrap_or(0), Ordering::Relaxed);
 
         let (store, opening) = open_as(&SimFiles::from_disk(disk.clone(), false), 1, one_file()).unwrap();
         let store_tells = !opening.damage.is_empty() || opening.facts_lost;
@@ -556,7 +899,14 @@ fn damage_up_to_the_end_of_a_log_is_told() {
                     let older = number(file, last + 48);
                     from < older + number(file, older + 4) + 56
                 }
-                _ => false,
+                2 => false,
+                // nothing is left behind it
+                1 => false,
+                // The last commit alone, and that one may never have been confirmed: nothing says that there were more
+                _ => {
+                    assert_eq!((what, commits_behind(file, last)), (3, 1), "{why}");
+                    false
+                }
             };
             assert!(!could_be_read, "{why}: something could still be read");
             silent.fetch_add(1, Ordering::Relaxed);
@@ -591,10 +941,11 @@ fn damage_up_to_the_end_of_a_log_is_told() {
     println!(
         "{n} logs damaged up to the end, in {lost:?} of them something is lost. The store tells of {told:?}, and the tool of \
          the same; {by_what_is_read:?} times it was what can be read behind the last word. {silent:?} times nothing can say \
-         it. The best word was {most:?} commits behind at most, and one alone {most_of_one:?}"
+         it. The best word was {most} commits behind at most, and one alone {most_of_one}"
     );
-    assert!(lost.into_inner() > n / 2 && silent.into_inner() < n / 5 && by_what_is_read.into_inner() > 0);
-    assert_eq!((most.into_inner(), most_of_one.into_inner()), (31, 63), "the bounds are reached");
+    assert!(lost.into_inner() > n / 2 && told.into_inner() > n / 2 && by_what_is_read.into_inner() > n / 20);
+    // what this test says of the one exception it says only if there are such
+    assert!((n / 30..n / 5).contains(&silent.into_inner()));
 }
 
 /// The power goes after each step of a wipe. What is left is told as what it is: a store of which something is missing, as
@@ -611,7 +962,7 @@ fn a_wipe_that_was_cut_short() {
     let variants = env("TOOL_WIPES", 2) as usize;
     each((record.len() + 1) * variants, |i| {
         let (after, variant) = (i / variants, (i % variants) as u64);
-        let disk = record.disk(after, variant, &mut Rng(i as u64 + 9));
+        let disk = record.disk(after, variant, &mut seeded(i as u64 + 9));
         let check = folder(&disk).run("check", &[]);
         let why = format!("after {after} of {}, variant {variant}: {check:?}", record.len());
         let is_log = |name: &str| name.starts_with("log-0") || name.starts_with("own-0");
@@ -627,5 +978,6 @@ fn a_wipe_that_was_cut_short() {
     println!(
         "wipes cut short: {sound:?} had touched no log yet, {damaged:?} are damaged, {none:?} have no store any more"
     );
-    assert!([sound, damaged, none].into_iter().all(|n| n.into_inner() > 0));
+    let least = [variants, 50 * variants, variants];
+    assert!([sound, damaged, none].into_iter().zip(least).all(|(n, least)| n.into_inner() >= least));
 }

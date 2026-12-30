@@ -5,7 +5,7 @@
 mod store_common;
 use ceg_store::{
     log::{Change, Damage, Harm, Which, PIECES},
-    sim::{Disk, Fault, Rng, SimFiles},
+    sim::{Disk, Fault, SimFiles},
     store::{Broke, Opening, Settings, Text},
     types::{Id, Put},
     Error, Result,
@@ -28,7 +28,7 @@ fn filled(settings: Settings, close: bool) -> (Disk, Truth, String) {
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
     s.put_piece(&id(7), 5, &mut &b"piece"[..]).unwrap();
     truth.insert(id(7).to_vec(), None);
-    let mut rng = Rng(5);
+    let mut rng = seeded(5);
     let mut put = |n: u8, len: u64| {
         let (key, value) = (vec![n % 14; 5], text(&mut rng, len));
         s.change(&[change(&key, Some(&value))]).unwrap();
@@ -336,8 +336,8 @@ fn an_index_that_fails_while_it_is_brought_up_to_date() {
     let (mut again, mut kept) = (0, 0);
     for at in (0..disk.0["index"].len() as u64).step_by(101) {
         let files = SimFiles::from_disk(hurt(&disk, "index", &Hurt::Bit(at, 3)), false);
-        // what is found out only by a read is an error, and the next open makes the index again
-        let Ok((s, opening)) = open(&files) else { continue };
+        // a wrong bit in the index never stops an open
+        let (s, opening) = open(&files).unwrap_or_else(|e| panic!("{at}: {e}"));
         assert_eq!(opening.facts_lost, opening.index_made_again, "{at}: {opening:?}");
         *if opening.index_made_again { &mut again } else { &mut kept } += 1;
         drop(s);
@@ -380,6 +380,7 @@ fn the_two_notes() {
 /// What a power cut leaves of a commit that was not confirmed is cut off, and that is no loss.
 #[test]
 fn a_torn_end_is_no_loss() {
+    let mut cuts = Cuts::default();
     let (disk, truth, ..) = filled(settings(), true);
     let mut torn = 0;
     for index in [true, false] {
@@ -391,10 +392,10 @@ fn a_torn_end_is_no_loss() {
         let (s, _) = open(&files).unwrap();
         let begun = files.operations() as usize;
         s.change(&[change(b"new", Some(&[7; 1500]))]).unwrap();
-        let (record, mut rng) = (files.record(), Rng(4));
+        let (record, mut rng) = (files.record(), seeded(4));
         for after in begun..=files.operations() as usize {
             for variant in 0..40 {
-                let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                 let (opening, missing, damaged) = look(&files, &truth).unwrap();
                 assert!(!opening.facts_lost && missing.is_empty() && damaged == 0, "{opening:?}");
                 assert_eq!(said(&files), [false; 2]);
@@ -460,6 +461,7 @@ fn what_a_tidying_gives_up_is_said() {
 /// begins the facts anew, or that writes a lost note again. The next one says that records are lost.
 #[test]
 fn a_power_cut_does_not_make_it_forget() {
+    let mut cuts = Cuts::default();
     let (disk, truth, last) = filled(settings(), true);
     let whole = disk.clone();
     let mut hurt_head = disk.clone();
@@ -471,7 +473,7 @@ fn a_power_cut_does_not_make_it_forget() {
     // and no index that says how far they went
     gone.0.retain(|n, _| !n.starts_with("own-0") && n != "index");
 
-    let (mut rng, mut anew) = (Rng(8), settings());
+    let (mut rng, mut anew) = (seeded(8), settings());
     anew.log.begin_lost_anew = true;
     // each note, with the segment that it alone would tell of
     let without = |disk: &Disk, names: [&str; 2]| {
@@ -498,7 +500,7 @@ fn a_power_cut_does_not_make_it_forget() {
         let (mut told, mut refused) = (0, 0);
         for after in 0..=record.len() {
             for variant in 0..6 {
-                let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                 match look(&files, &truth) {
                     Ok((opening, ..)) => {
                         assert!(opening.facts_lost, "{what}, cut after {after}, {variant}: {opening:?}");
@@ -534,8 +536,8 @@ fn a_note_lost_with_what_it_named() {
     }
 }
 
-/// On a full disk an empty file says it. Where there is no room for that either the store stays shut: opened, it would
-/// forget.
+/// On a full disk the note that says it takes its room from what is kept for erasures. Where nothing is left of that
+/// the store stays shut: opened, it would forget.
 #[test]
 fn on_a_full_disk() {
     let (mut disk, truth, last) = filled(settings(), true);
@@ -548,21 +550,29 @@ fn on_a_full_disk() {
     disk = files.disk();
     disk.0.insert("index".into(), index);
     let disk = hurt(&disk, &last, &Hurt::Bit(at + 8, 0));
-    for (free, opens) in [(0, false), (1, true)] {
-        let files = SimFiles::from_disk(disk.clone(), false);
+    for (free, reserve, opens) in [(0, true, true), (0, false, false), (1, false, false)] {
+        let mut disk = disk.clone();
+        if !reserve {
+            disk.0.remove("reserve").unwrap();
+        }
+        let files = SimFiles::from_disk(disk, false);
         files.set_free(Some(free));
         match look(&files, &truth) {
-            Ok((opening, ..)) => assert!(opens && opening.facts_lost && !opening.index_made_again, "{opening:?}"),
+            Ok((opening, ..)) => {
+                assert!(opens && opening.facts_lost && !opening.index_made_again, "{opening:?}");
+                assert!(opening.used_reserve || !reserve, "{opening:?}");
+            }
             Err(e) => assert!(!opens && matches!(e, Error::Full), "{e}"),
         }
-        assert_eq!(said(&files), [opens, false]);
+        assert!(said(&files)[0] || !opens);
         files.heal();
         assert!(look(&files, &truth).unwrap().0.facts_lost);
     }
 }
 
-/// A loss was written down before, and now there is a new one on a full disk: the number may miss it, but the open tells of it
-/// and it is in the list of all losses, now and when there is room again.
+/// A loss was written down before, and now there is a new one on a full disk: the number has it, with room from what is kept for
+/// erasures. With nothing left of that the store does not open: it is told when there is room.
+/// It is in the list of all losses, now and when there is room again.
 #[test]
 fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     let (mut disk, _, last) = filled(settings(), true);
@@ -578,10 +588,22 @@ fn a_new_loss_on_a_full_disk_is_told_all_the_same() {
     before.extend(77u64.to_le_bytes());
     disk.0.insert("facts-lost".into(), Arc::new(before));
     let is_new = |d: &Damage| d.file == last && d.kind == Harm::Hole;
-    for (free, counted) in [(Some(0), 1), (Some(7), 1), (None, 2)] {
-        let files = SimFiles::from_disk(disk.clone(), false);
+    for (free, reserve, counted) in [(Some(0), true, 2), (Some(0), false, 0), (Some(7), false, 0), (None, true, 2)] {
+        let mut disk = disk.clone();
+        if !reserve {
+            disk.0.remove("reserve").unwrap();
+        }
+        let files = SimFiles::from_disk(disk, false);
         files.set_free(free);
-        let (s, opening) = open(&files).unwrap();
+        let opened = open(&files);
+        if counted == 0 {
+            assert!(matches!(opened, Err(Error::Full)), "{free:?} free");
+            files.heal();
+            let (_, opening) = open(&files).unwrap();
+            assert!(opening.counts.facts == 2 && opening.damage.iter().any(is_new), "{free:?} free: {opening:?}");
+            continue;
+        }
+        let (s, opening) = opened.unwrap();
         let what = format!("{free:?} free: {opening:?}");
         assert!(opening.facts_lost && opening.damage.iter().any(is_new) && !opening.index_made_again, "{what}");
         assert_eq!(opening.counts.facts, counted, "{what}");
@@ -658,6 +680,7 @@ fn a_comparison_leaves_the_damage_as_it_is() {
 /// open, what was written over is written down as lost already.
 #[test]
 fn a_loss_is_written_down_before_the_log_writes_over_it() {
+    let mut cuts = Cuts::default();
     let (whole, ..) = filled(settings(), true);
     let (s, _) = open(&SimFiles::from_disk(whole.clone(), false)).unwrap();
     let (file, at) = head_of(&s, &[9; 5], &whole);
@@ -668,11 +691,11 @@ fn a_loss_is_written_down_before_the_log_writes_over_it() {
     let files = SimFiles::from_disk(disk, true);
     let (s, _) = open(&files).unwrap();
     std::mem::forget(s);
-    let (record, mut rng) = (files.record(), Rng(2));
+    let (record, mut rng) = (files.record(), seeded(2));
     let (mut over, mut before) = (0, 0);
     for after in 0..=record.len() {
         for variant in 0..20 {
-            let disk = record.disk(after, variant, &mut rng);
+            let disk = cuts.disk(&record, after, variant, &mut rng);
             let is_said = disk.0.contains_key("facts-lost");
             if disk.0[&file] == hurt_file {
                 before += usize::from(is_said);
@@ -1191,12 +1214,7 @@ fn segments_of(files: &SimFiles) -> Vec<u32> {
 fn a_note_is_all_that_is_left() {
     let mut note = b"records are lost; where:".to_vec();
     note.extend(77u64.to_le_bytes());
-    for (name, bytes) in [
-        ("facts-lost", note.clone()),
-        ("facts-indexed", note.clone()),
-        ("statements-lost", note),
-        ("facts-moving", vec![1; 26]),
-    ] {
+    for (name, bytes) in [("facts-lost", note.clone()), ("facts-indexed", note.clone()), ("statements-lost", note)] {
         let left = |bytes: Vec<u8>| {
             let mut disk = Disk::default();
             disk.0.insert(name.into(), Arc::new(bytes));

@@ -453,6 +453,9 @@ pub fn index_format(look: &Look) -> Result<Option<u8>> {
     Ok(newest.map(|n| n.1))
 }
 
+/// Room that an erasure on a full disk may take. What is in it says nothing, and how much of it is there is no fault.
+pub const RESERVE: (&str, u64) = ("reserve", ceg_store::log::RESERVE_WHOLE);
+
 /// How far each log was confirmed, as the log notes it behind each commit: three words for each.
 pub const CONFIRMED: &str = "confirmed";
 const WORDS: usize = 3;
@@ -464,6 +467,15 @@ pub struct Confirmed {
     pub words: Vec<(u64, u32, u32)>,
     /// So many of the three have something in them that is no such word.
     pub torn: usize,
+}
+
+impl Confirmed {
+    /// The salt of a log without a sound header, as the log takes it from here: that of the newest word, if a second place has it
+    /// too. It counts only if a record is sound with it.
+    pub fn salt(&self) -> Option<u64> {
+        let salt = self.words.iter().max_by_key(|w| (w.1, w.2))?.0;
+        (self.words.iter().filter(|w| w.0 == salt).count() > 1).then_some(salt)
+    }
 }
 
 pub fn confirmed(look: &Look, kind: Kind) -> Result<Confirmed> {

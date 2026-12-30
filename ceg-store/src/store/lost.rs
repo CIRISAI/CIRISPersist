@@ -11,14 +11,15 @@
 //!
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
-//! A last one, `facts-moving`, is there while the names are on their way from the old index to the new one.
+//! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Harm, Log, Which, LOOSE},
-    types::{At, Position, Reading, Rule},
+    types::{At, Position, Reading, Rule, Space},
     Error, Result,
 };
+use std::{collections::HashSet, hash::BuildHasher};
 
 /// That one of them is there says it, whatever is in it: a wrong bit takes nothing away.
 pub(super) const LOST: &str = "facts-lost";
@@ -33,47 +34,54 @@ pub(super) fn is_said<F: Files>(files: &F, what: &str) -> Result<bool> {
 /// So a file of these begins. After it come the marks of what was lost, 8 bytes each.
 const BEGIN: &[u8; 24] = b"records are lost; where:";
 
-/// The marks in it, each once. A file without any, for the disk was full, or one of an older version, says one thing.
+/// The marks in it, each once. A file without any says one thing: it is of an older version, or the power went when it was begun.
 pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
+    let marks = placed(files, what)?;
+    Ok(if marks.is_empty() && is_said(files, what)? { vec![NO_PLACE] } else { marks })
+}
+
+/// The mark of a loss of which nobody knows the place.
+pub(super) const NO_PLACE: u64 = 1;
+
+/// The marks that are written there. Zeros are none: a write whose length arrived and whose bytes did not.
+fn placed<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
     let Some(f) = files.open(what, false)? else { return Ok(vec![]) };
     let mut b = vec![0; usize::try_from(f.size()?).unwrap_or(0).min(MOST)];
     let n = f.read_at(&mut b, 0)?;
     let all = b.get(BEGIN.len()..n).unwrap_or_default().chunks_exact(8);
-    let marks: Vec<u64> = all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).collect();
-    Ok(if marks.is_empty() { vec![0] } else { marks })
+    Ok(all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).filter(|m| *m != 0).collect())
 }
 
 /// As long as such a file gets: with 131,069 marks. A loss after that has none, and [`Counts`] stays as it is.
 const MOST: usize = 1 << 20;
 
 /// Write down that these are lost. One that is there already is not written again, so that the same loss found again is no new
-/// one. On a full disk an empty file says it too; `Error::Full` if there is no room even for that.
+/// one. `Error::Full`: there is no room for it. It can be done again then, and what is there of it says no more than that something is lost.
 pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let mut all = marks(files, what)?;
-    let (had, before) = (!all.is_empty(), all.len());
+    let mut all = placed(files, what)?;
+    let before = all.len();
     for mark in lost {
-        let mut mark = *mark;
-        // a note is written anew, so one that is lost was not lost before
-        while mark >> 60 == 7 && all.contains(&mark) {
-            mark += 1;
-        }
-        if !all.contains(&mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
-            all.push(mark);
+        if !all.contains(mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
+            all.push(*mark);
         }
     }
-    if had && all.len() == before {
+    if all.len() == before {
         return Ok(());
     }
     let Some(f) = files.open(what, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
     // the old ones again at their places: what a cut leaves of this is no less than there was
     let bytes: Vec<u8> = BEGIN.iter().copied().chain(all.iter().flat_map(|m| m.to_le_bytes())).collect();
-    match f.write_at(&bytes, 0) {
-        Ok(()) | Err(Error::Full) => f.sync(),
-        failed => failed,
+    f.write_at(&bytes, 0)?;
+    f.sync()
+}
+
+/// The mark of a loss that is new. A note is written anew, so one that is lost was not lost before, and counts again.
+pub(super) fn new_mark<F: Files>(files: &F, what: &str, d: &Damage) -> Result<u64> {
+    let (mut mark, all) = (mark(d), marks(files, what)?);
+    while mark >> 60 == 7 && all.contains(&mark) {
+        mark += 1;
     }
+    Ok(mark)
 }
 
 /// By this a loss is known again: what it is, and where.
@@ -99,14 +107,11 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
 /// How many losses are written down of which nobody has the names. They only grow: **a number that is higher than the one seen
 /// before means that something more was lost since**, for example an answer that was given to the loss before. The same loss
 /// found again does not count again, nor does an index that is made again. One loss can count for several, and for more
-/// later, as when a hole grows, or a note that is lost and found so in several steps of one open.
+/// later, as when a hole grows.
 ///
-/// **On a full disk the number can miss a new loss, so whoever goes by the number also looks whether this open told of one**:
-/// [`super::Opening::damage`]. It is told there all the same, and [`super::Losses`] lists it.
+/// Whoever goes by the number also looks whether this open told of a loss, [`super::Opening::damage`]; [`super::Losses`] lists them.
 ///
-/// Limits: on a full disk a loss may be written down without its place. If there was none before, it counts as one, and
-/// again once its place can be written; else it is counted only if it is found again when there is room, and not every loss is found twice. And 131,069 are the
-/// most that are written: **what is lost after that is not counted**, so the number stays as it is and says nothing any more.
+/// Limits: 131,069 are the most that are written. **What is lost after that is not counted**, so the number stays as it is and says nothing any more.
 /// That something is lost is still said then, and [`super::Losses`] still names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -131,8 +136,9 @@ fn is_the_word(d: &Damage) -> bool {
 }
 
 /// Whether statements may be lost in this without anybody knowing which. Of a record that is damaged the id is known.
+/// A header said how long the segment before it was, and that of a tidied file how long this one is: without it an end can be missing.
 pub(super) fn hides_statements(d: &Damage) -> bool {
-    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::BegunAnew);
+    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::Header | Harm::BegunAnew);
     (hides || is_the_word(d)) && !is_of_facts(d)
 }
 
@@ -178,12 +184,28 @@ pub(super) struct News {
     pub held: Vec<u64>,
     /// Statements are lost, or may be, that this index does not have, or that the next one will not have.
     pub statements: Vec<u64>,
+    /// All that was found.
+    pub damage: Vec<Damage>,
     /// Names of facts whose last word is lost, by what the log says itself: also without an old index.
     pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
-    /// What was deleted after the place that the index covers.
-    deleted: Vec<Fact>,
+    /// A checksum of those places, if the log was read from its beginning. Between two opens of which none succeeded only a loss changes it.
+    pub has: Option<u64>,
+    /// What was changed or deleted after the place that the index covers: a hash of each key, with a secret of this process, for a tidying can have
+    /// moved a million of them. Two keys with one hash would hide a loss: with a million changed one in 10^13 for each lost fact.
+    changed: HashSet<u64>,
+}
+
+impl News {
+    /// The marks of those that the log names itself.
+    pub(super) fn named_marks(&self) -> Vec<u64> {
+        let mark = |f: &Fact| match f {
+            Fact::Put(_, _, at) => Some(6 << 60 | u64::from(at.segment) << 32 | u64::from(at.offset)),
+            Fact::Deleted(..) => None,
+        };
+        self.named.iter().filter_map(mark).collect()
+    }
 }
 
 /// It only looks: what cannot be read is written over by the walk that comes after this, and by then the store has
@@ -192,23 +214,39 @@ pub(super) struct News {
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
 ///
-/// `seen`, `covered`: up to where the index has the statements and the facts. `all`: it is to be made again, so the log is
+/// `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
 /// read from its beginning. The new one takes over the names of facts, and none of statements.
-pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Position>, all: bool) -> Result<News> {
-    let from = if all { Default::default() } else { (seen, covered.unwrap_or_default()) };
+pub(super) fn news<F: Files>(
+    log: &Log<F>,
+    (seen, to): (Position, Position),
+    covered: Option<Position>,
+    all: bool,
+) -> Result<News> {
+    let from = if all { Default::default() } else { (seen, to) };
     let mut news = News::default();
     let damage = log.look_through(from, &NoRule, &mut |commit| {
         for fact in commit.facts {
-            match fact {
+            match &fact {
                 Fact::Put(_, _, at) => news.read.push((at.segment, at.offset)),
-                deleted if covered.is_some_and(|c| commit.covers_facts > c) => news.deleted.push(deleted),
                 Fact::Deleted(..) => {}
+            }
+            if let (true, Fact::Put(space, key, _) | Fact::Deleted(space, key)) =
+                (covered.is_some_and(|c| commit.covers_facts > c), fact)
+            {
+                news.changed.insert(hash_of(&news.changed, space, &key));
             }
         }
         Ok(())
     })?;
     // the log was read from its beginning to its end
     debug_assert!(news.read.is_sorted());
+    news.has = (from == Default::default()).then(|| {
+        let mut sum = crc32fast::Hasher::new();
+        news.read
+            .iter()
+            .for_each(|(segment, at)| sum.update(&(u64::from(*segment) << 32 | u64::from(*at)).to_le_bytes()));
+        sum.finalize().into()
+    });
     let is_new = |d: &&Damage| hides_statements(d) && (all || segment(d).is_none_or(|n| n >= seen.segment));
     news.statements = damage.iter().filter(is_new).map(mark).collect();
     // the log ends before what the index has seen: what came after that is gone too, and it has not seen that
@@ -240,7 +278,12 @@ pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Posit
         }
     }
     news.any |= !news.lost.is_empty();
+    news.damage = damage;
     Ok(news)
+}
+
+fn hash_of(with: &HashSet<u64>, space: Space, key: &[u8]) -> u64 {
+    with.hasher().hash_one((space, key))
 }
 
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
@@ -252,8 +295,10 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
         let is_there = news.read.binary_search(&(at.segment, at.offset)).is_ok();
-        let deleted = |d: &Fact| matches!(d, Fact::Deleted(s, k) if *s == space && k[..] == *key);
-        if !is_there && !news.deleted.iter().any(deleted) {
+        // A value that was overwritten is told of as deleted too, and if what came after it is lost the log names it.
+        let of_it = |f: &Fact| matches!(f, Fact::Put(s, k, _) if *s == space && k[..] == *key);
+        let changed = || news.changed.contains(&hash_of(&news.changed, space, key)) && !news.named.iter().any(of_it);
+        if !is_there && !changed() {
             // its place says nothing any more: something else may come to lie there
             names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }
@@ -262,37 +307,13 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     Ok(names)
 }
 
-/// While names are in no index on the disk: which index had them. If it is not that one any more, they are lost.
-pub(super) const MOVING: &str = "facts-moving";
-
-pub(super) type Covers = (Position, Position, u64);
-
-fn encode(c: Covers) -> Vec<u8> {
-    let places = [c.0.segment, c.0.offset, c.1.segment, c.1.offset];
-    places.iter().flat_map(|n| n.to_le_bytes()).chain(c.2.to_le_bytes()).chain([1]).collect()
-}
-
-/// Whether names were on their way when the power went, and this is not the index any more that has them.
-pub(super) fn were_dropped<F: Files>(files: &F, index: Covers) -> Result<bool> {
-    let Some(f) = files.open(MOVING, false)? else { return Ok(false) };
-    let mut b = [0; 26];
-    let n = f.read_at(&mut b, 0)?;
-    // an empty one came back after it was deleted
-    Ok(n > 0 && b.get(..n) != Some(&encode(index)[..]))
-}
-
-pub(super) fn begin_to_move<F: Files>(files: &F, index: Covers) -> Result<()> {
-    let Some(f) = files.open(MOVING, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
-    f.write_at(&encode(index), 0)?;
-    f.sync()
-}
-
-pub(super) fn have_moved<F: Files>(files: &F) -> Result<()> {
-    if let Some(f) = files.open(MOVING, false)? {
+/// Empty first: a file that was deleted may come back so.
+pub(super) fn take_away<F: Files>(files: &F, what: &str) -> Result<()> {
+    if let Some(f) = files.open(what, false)? {
         f.truncate(0)?;
         f.sync()?;
         drop(f);
-        files.delete(MOVING)?;
+        files.delete(what)?;
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ use ceg_store::{
     files::Files,
     index::{Commit, Index, Line, Table, Walk},
     log::Change,
-    sim::{Disk, Fault, Rng, SimFiles},
+    sim::{Disk, Fault, SimFiles},
     store::{Broke, IndexNews, Opening, Settings, Store, Text},
     types::{At, Held, Id, Key, Number, Position, Put, Space},
     Error, Result,
@@ -174,6 +174,10 @@ impl<I: Index> Index for Breaks<I> {
         self.call()?;
         self.0.facts(space, from, f)
     }
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        self.call()?;
+        self.0.all_facts(f)
+    }
 }
 
 /// The simulated disk with such an index, for the common workload.
@@ -272,6 +276,7 @@ fn it_goes_on_wherever_the_index_breaks() {
 /// the store once or not at all, and if its caller was told that it is done it is there.
 #[test]
 fn a_change_is_there_once_or_not_at_all() {
+    let mut cuts = Cuts::default();
     #[derive(Clone, Copy, Debug)]
     enum Does {
         Put,
@@ -323,7 +328,7 @@ fn a_change_is_there_once_or_not_at_all() {
         }
         done.unwrap()
     };
-    let (mut cuts, mut errors, mut kept) = (0, 0, 0);
+    let (mut looked, mut errors, mut kept, mut refused) = (0, 0, 0, 0);
     for does in [Does::Put, Does::Erase, Does::Facts, Does::Piece] {
         // at which call of the change the index breaks: its questions, and what it is told
         for call in 0..4 {
@@ -337,13 +342,13 @@ fn a_change_is_there_once_or_not_at_all() {
             if !broke {
                 continue;
             }
-            let (record, mut rng) = (files.record(), Rng(1));
+            let (record, mut rng) = (files.record(), seeded(1));
             for after in first as usize..=end as usize {
                 for variant in 0..3 {
                     let what = format!("{does:?}, broke at call {call}, cut after {after}, {variant}");
-                    let done = is_done(record.disk(after, variant, &mut rng), does, &what);
+                    let done = is_done(cuts.disk(&record, after, variant, &mut rng), does, &what);
                     assert!(done || after < end as usize, "{what}: it was confirmed");
-                    cuts += 1;
+                    looked += 1;
                 }
             }
             for at in first..end {
@@ -362,13 +367,14 @@ fn a_change_is_there_once_or_not_at_all() {
                         assert!(!done, "{what}: told that the index is broken, and it was kept");
                     }
                     kept += usize::from(told.is_ok());
+                    refused += usize::from(told.is_err());
                     errors += 1;
                 }
             }
         }
     }
-    println!("{cuts} cuts; {errors} errors of the disk, {kept} of them the caller did not have to know");
-    assert!(cuts > 200 && errors > 200 && kept > 50);
+    println!("{looked} cuts; {errors} errors of the disk, {kept} of them the caller did not have to know");
+    assert!(looked > 200 && errors > 200 && kept > 50 && refused > 50, "{refused} refused");
 }
 
 /// It breaks again and again: twice, then the store tries no more. What does not need the index goes on, and a change that is
@@ -580,7 +586,7 @@ fn many_meet(panics: bool) {
         for t in 0..4 {
             let (s, done, reads) = (&s, &done, &reads);
             scope.spawn(move || {
-                let mut rng = Rng(t);
+                let mut rng = seeded(t);
                 while !done.load(Ordering::Acquire) {
                     let n = rng.below(200);
                     assert_eq!(s.row(&id(n)).unwrap().len(), 1);

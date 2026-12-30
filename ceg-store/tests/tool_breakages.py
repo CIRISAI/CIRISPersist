@@ -5,10 +5,13 @@
 
 It works in a git worktree of HEAD that it makes in that folder, and never in this one; what is not committed is not in
 it. First the same tests have to pass on the code as it is: else a test that fails anyway would look as if it had found
-something. Each line: SEEN TO FAIL, NOT FOUND, or BROKEN (it does not compile). A breakage that no longer fits the code is
-told of before any is run, and has to be written anew. That a breakage was found once says nothing of later code: run it
-on whatever is to be merged. It builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a
-shared one can be taken for this code; and it removes the folder when it ends.
+something. Each line: SEEN TO FAIL, NOT FOUND, BROKEN (it does not compile), or DOES NOT FIT the code any more: that one
+has to be written anew, and the others are run all the same. The last line counts them, one that is BROKEN as one that
+did not fit, and this ends with an error unless every one was found. That a breakage was found once says nothing of
+later code: run it on whatever is to be merged. With SHIFT=1, 2, .. in the environment every test has other random
+numbers and workloads: a breakage that is found only without it was found by luck, and its test has to see more. It
+builds in that folder too, whatever CARGO_TARGET_DIR says, for what another build left in a shared one can be taken for
+this code; and it removes the folder when it ends.
 """
 import atexit
 import os
@@ -27,7 +30,8 @@ W = TOP + "/ceg-store"
 ENV = {**os.environ, "CARGO_TARGET_DIR": TOP + "/target"}
 RAW, VIEW, CHECK, LIST, LOOK, SHOW = (f"src/bin/ceg-store/{f}.rs" for f in ["raw", "view", "check", "list", "look", "show"])
 CHAIN, SCAN, COMPARE, STORE = "src/log/chain.rs", "src/log/scan.rs", "src/check/mod.rs", "src/store/check.rs"
-CMD, SIM, READS, INDEX = "tool_commands", "tool_sim", "tool_reads_only", "tool_check"
+CMD, SIM, READS, INDEX, HALF = "tool_commands", "tool_sim", "tool_reads_only", "tool_check", "tool_half_said"
+OPENS = "tool_failed_opens"
 ON_DISK = "fs::File::open(self.root.join(name))"
 FOR_WRITING = "fs::File::options().read(true).write(true).open(self.root.join(name))"
 WRITE = "        let mut s = locked(&self.state);\n        let end = at"
@@ -90,8 +94,6 @@ M = [
     ("facts-indexed is not told", [(VIEW, "!self.has_said(FACTS_INDEXED)?", "true")], [CMD]),
     ("an empty facts-lost says nothing", [(VIEW, "Ok(self.look.on_disk(file)?.is_some())", "Ok(self.look.on_disk(file)?.is_some_and(|f| f.metadata().is_ok_and(|m| m.len() > 0)))")], [CMD]),
     ("an index that does not fit is not to be kept", [(VIEW, "} else if matches!(self.index, Found::OfAnotherLog) {", "} else if false {")], [CMD]),
-    ("an empty facts-moving counts", [(VIEW, "moving.is_some_and(|m| m.len() > 0)", "moving.is_some()")], [CMD]),
-    ("facts-moving is not told", [(VIEW, "moving.is_some_and(|m| m.len() > 0)", "false")], [CMD]),
     ("a name that was taken along is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "!files.contains(&at.segment)")], [CMD, INDEX]),
     ("a given up segment is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "at.len == 0")], [CMD, INDEX]),
     ("a wrong place is a lost fact", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "true")], [CMD, INDEX]),
@@ -111,7 +113,10 @@ M = [
     # files set aside, and what lies beside a damage
     ("set aside is said before it is so", [(VIEW, "if n > 0 && !self.is_lost(kind) {", "if n > 0 {")], [CMD]),
     ("list does not say that it is yet to come", [(LIST, 'if view.is_lost(kind) { "the next open would set aside" }', 'if false { "the next open would set aside" }')], [CMD]),
-    ("a lost log is not in the last line", [(CHECK, "0 if view.was_lost().next().is_some() =>", "0 if false =>")], [CMD]),
+    ("a lost log is not in the last line", [(CHECK, "_ if view.was_lost().next().is_some() => Some(\"a log was\"),", "")], [CMD]),
+    ("statements-lost is not told", [(VIEW, "if self.has_said(STATEMENTS_LOST)? {", "if false {")], [CMD]),
+    ("lost statements are not in the last line", [(CHECK, "(true, false) => Some(\"statements were\"),", "(true, false) => None,")], [CMD]),
+    ("lost facts hide that statements are lost too", [(CHECK, "Some(\"statements and facts were\")", "Some(\"facts were\")")], [CMD]),
     ("any name shows the first file set aside", [(VIEW, "aside.iter().find(|a| a.1 == name) else", "aside.iter().find(|_| true) else")], [CMD]),
     ("the key of a fact is read at the wrong place", [(RAW, "Some((space, head.get(16..16 + usize::from(len))?))", "Some((space, head.get(4..4 + usize::from(len))?))")], [CMD]),
     ("no salt from another file set aside", [(VIEW, "                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);", "")], [CMD]),
@@ -126,6 +131,30 @@ M = [
     ("torn words are told at the wrong place", [(CHECK, "let at = (kind as u64 * 1536, 1536);", "let at = (0, 1536);")], [SIM]),
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
+    # what an open found
+    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage, &found);\n", "")], [CMD, SIM]),
+    ("what an open found is told twice", [(CHECK, "                self.add_new(d);\n                if let", "                self.0.push(Fault { file: d.file.clone(), unknown: false, at: None, what: String::new(), between: None });\n                if let")], [CMD]),
+    ("a loss that is still there is told again", [(CHECK, ".skip(i + 1).chain(found).any(", ".skip(i + 1).any(")], [CMD]),
+    ("every loss is the same as another", [(CHECK, ".any(|other| is_one_loss(d, other))", ".any(|other| is_one_loss(d, other) || true)")], [CMD]),
+    ("store: the end of a file is another loss at another place", [("src/store/found.rs", "(place || a.kind == Harm::End)", "place")], [CMD]),
+    ("a cut end that an open found is not told", [(VIEW, "if *cut > 0 {", "if false {")], [CMD]),
+    ("a broken index that an open found is not told", [(VIEW, "if let Some(why) = index_broke {", "if let (Some(why), false) = (index_broke, true) {")], [CMD]),
+    ("an empty not-told says something", [(VIEW, "        if len == 0 {\n            return Ok(());\n        }\n        let NotTold", "        let NotTold")], [CMD]),
+    ("a torn end of not-told is not told", [(VIEW, "if *unread > 0 {", "if false {")], [CMD]),
+    ("not-told is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == NOT_TOLD;")], [CMD]),
+    # where a store was closed
+    ("what a close knew to be there is not missed", [(CHECK, "    found.iter().for_each(|d| faults.add_new(d));\n", "")], [SIM]),
+    ("what a close knew is not known as told already", [(CHECK, "    found.extend(anew.damage.iter().cloned());\n", "    found = anew.damage.clone();\n")], [SIM]),
+    ("the word of a close is not told", [(VIEW, "= self.closed_behind(kind) {", "= self.closed_behind(kind).filter(|_| false) {")], [SIM]),
+    ("a log that goes on behind the close is short", [(VIEW, "(at > self.end(kind)).then_some(at)", "(at != self.end(kind)).then_some(at)")], [SIM]),
+    # a log whose headers are all lost
+    ("the salt in the words is not used", [(VIEW, "                    None => match (kind, self.log.salts()) {", "                    None if true => 0,\n                    None => match (kind, self.log.salts()) {")], [SIM]),
+    ("the words do not say that a log is there", [(VIEW, " || by_word.is_some_and(has_record)", "")], [SIM]),
+    # what is kept for a full disk
+    ("a short reserve is a fault", [(CHECK, "    reserve(view, out)?;\n", "    reserve(view, out)?;\n    if view.look.on_disk(RESERVE.0)?.map_or(0, |f| f.metadata().map_or(0, |m| m.len())) < RESERVE.1 { faults.add(RESERVE.0, None, \"it is short\"); }\n")], [CMD]),
+    ("a short reserve needs recovery", [(VIEW, "name != RESERVE.0 && (", "(")], [CMD]),
+    ("the reserve is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == RESERVE.0;")], [CMD]),
+    ("how much is left of the reserve is not told", [(CHECK, "    let left = left.min(whole);\n", "    let left = whole.max(left);\n")], [CMD]),
     ("in how many places a word stands is not looked at", [(CHECK, "is_its_own(w) && (w.1, w.2) == (n, at)", "is_its_own(w)")], [SIM]),
     ("that a log goes on behind its word is not told", [(CHECK, "match (end.segment, end.offset) == (n, at) {", "match true {")], [SIM]),
     ("a lost log without files is not told", [(VIEW, "} else if self.was_lost().any(|lost| lost == kind) {", "} else if false {")], [CMD]),
@@ -134,11 +163,34 @@ M = [
     ("store: a word waits one commit longer for its sync", [(CHAIN, "const SURE_EVERY: u32 = 32;", "const SURE_EVERY: u32 = 33;")], [SIM]),
     ("store: note_the_end leaves one place", [(CHAIN, "let places = if last { 2..3 } else { 0..2 };", "let places = if last { 2..2 } else { 0..2 };")], [SIM]),
     ("store: note_the_end syncs nothing", [(CHAIN, "        self.sure.as_ref().map_or(Ok(()), |f| f.sync())", "        Ok(())")], [SIM]),
-    ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        let floor", "            None => HEADER,\n        };\n        let floor")], [SIM]),
+    ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        // And what", "            None => HEADER,\n        };\n        // And what")], [SIM]),
     ("store: what is read behind the word counts for nothing", [(CHAIN, "if t.sure > t.end && t.sure <= s.size {", "if false {")], [SIM]),
     ("store: the word counts for nothing", [(CHAIN, "            Some(p) if p.segment == last && s.header.is_none_or(|h| h.end == 0) => p.offset,\n", "")], [SIM]),
     ("store: an older value says nothing", [(SCAN, "                old.offset.saturating_add(old.len)\n", "                0\n")], [SIM]),
     ("store: the end of a commit says nothing", [(SCAN, "What::End { start, .. } => start,\n            What::Put { old: Some", "What::End { .. } => 0,\n            What::Put { old: Some")], [SIM]),
+    ("store: an erasure that is half said again is no erasure", [(CHAIN, "(ends || !record::begins_like_no_erasure(&b))", "ends")], [HALF]),
+    ("an index that has an erased statement as held is right", [(COMPARE, "(h.erased != s.erased,", "(false,")], [HALF]),
+    # it is told twice over, by the tool's own reading and by the log's walk: one alone is not missed
+    ("a place that a store wrote over is no fault", [
+        (CHECK, "    anew.damage.iter().for_each(|d| faults.add_new(d));\n", ""),
+        (CHECK, "                    fault(match hole {",
+         "                    if matches!(hole, Hole::WrittenOver) { last_hole = Some(at); continue; }\n                    fault(match hole {")], [HALF]),
+    ("a loss of facts before is not in the last line, after opens that failed", [(CHECK, "(false, true) => Some(\"facts were\"),", "(false, true) => None,")], [OPENS]),
+    # each of these went by while a test let a difference pass without a proof that it was a harmless one
+    ("a damaged mark is no fault", [(CHECK, 'fault("the mark that says whether the body is overwritten is damaged");', "")], [SIM]),
+    ("a file is blamed that nobody hurt", [
+        (CHECK, "    small(view, &mut faults, out)?;\n",
+         "    small(view, &mut faults, out)?;\n    if !view.changes.is_empty() && !faults.0.is_empty() { faults.add(\"lock\", None, \"nothing\"); }\n")], [SIM]),
+    ("the comparison panics where much is wrong", [
+        (COMPARE, "        let number = entry.and_then(number);\n",
+         "        let number = entry.and_then(number);\n        assert!(self.answer.differences.len() < 3);\n")], [INDEX]),
+    ("something is left out though the log is sound", [
+        (COMPARE, "        self.numbers();", "        self.numbers();\n        self.answer.left_out += self.has.len() % 2;")], [INDEX]),
+    ("store: what the index has seen is cut off", [(CHAIN, "        let sure = sure.max(seen);\n", "        let sure = sure.max(seen.min(HEADER));\n")], [HALF]),
+    ("store: any place in the last segment is one of the index", [
+        (CHAIN, "if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset)", "if h.at.offset > p.offset && h.at.offset < p.offset)")], [HALF]),
+    ("store: a place in the middle of a commit is one of the index", [
+        (CHAIN, "h.at.offset + h.at.len >= p.offset)", "h.at.offset + h.at.len > p.offset)")], [HALF]),
 ]
 
 
@@ -158,22 +210,38 @@ def test(tests):
 
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
-unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
-if unfit or not chosen:
-    sys.exit(f"these no longer fit the code: {unfit}" if unfit else "no such breakage")
+if not chosen:
+    sys.exit("no such breakage")
+found, lost, unfit = 0, [], []
 as_it_is = test(sorted({t for m in chosen for t in m[2]}))
-if as_it_is[0] != "NOT FOUND":
-    sys.exit(f"the tests do not pass on the code as it is: {as_it_is}")
-print(f"the tests pass on the code as it is; {len(chosen)} breakages", flush=True)
-bad = 0
-for name, eds, tests in chosen:
-    subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
-    for f, a, b in eds:
-        s = open(f"{W}/{f}").read()
-        open(f"{W}/{f}", "w").write(s.replace(a, b))
-    started = time.time()
-    said, which = test(tests)
-    bad += said != "SEEN TO FAIL"
-    print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
-          f"{time.time() - started:.0f}s", sep=" | ", flush=True)
-sys.exit(f"{bad} not seen to fail" if bad else 0)
+sound = as_it_is[0] == "NOT FOUND"
+try:
+    if sound:
+        print(f"the tests pass on the code as it is; {len(chosen)} breakages, SHIFT={ENV.get('SHIFT', 0)}", flush=True)
+    else:
+        print(f"the tests do not pass on the code as it is, so nothing is planted: {as_it_is}")
+    for name, eds, tests in chosen if sound else []:
+        subprocess.run(["git", "checkout", "-q", "."], cwd=W, check=True)
+        if any(open(f"{W}/{f}").read().count(a) != 1 for f, a, _ in eds):
+            unfit.append(name)
+            print(f"DOES NOT FIT | {name}", flush=True)
+            continue
+        for f, a, b in eds:
+            s = open(f"{W}/{f}").read()
+            open(f"{W}/{f}", "w").write(s.replace(a, b))
+        started = time.time()
+        said, which = test(tests)
+        if said == "SEEN TO FAIL":
+            found += 1
+        else:
+            (unfit if said == "BROKEN" else lost).append(name)
+        print(said, name, ", ".join(which[:4]) + (f" and {len(which) - 4} more" if len(which) > 4 else ""),
+              f"{time.time() - started:.0f}s", sep=" | ", flush=True)
+finally:
+    # also if this stops on the way, so that no end looks clean that is none
+    for what, names in [("not found", lost), ("did not fit", unfit)]:
+        for name in names:
+            print(f"{what}: {name}")
+    not_run = len(chosen) - found - len(lost) - len(unfit)
+    print(f"{len(chosen)} planted, {found} found, {len(unfit)} that did not fit, {not_run} not run", flush=True)
+sys.exit(0 if found == len(chosen) else 1)

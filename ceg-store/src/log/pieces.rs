@@ -1,6 +1,11 @@
 //! Large pieces of bytes, one file each. The log knows of them by a fact in [`PIECES`]: their length and a
 //! checksum of each block. A file that must go is a fact in [`LOOSE`] first, since no file can be listed.
-use super::{chain, record::Bytes, Change, Current, Log, LOOSE, PIECES};
+use super::{
+    chain,
+    record::Bytes,
+    reserve::{Mark, Use},
+    Change, Current, Log, LOOSE, PIECES,
+};
 use crate::{
     files::{File, Files},
     index::{Commit, Fact},
@@ -83,7 +88,7 @@ pub struct PieceWriter<F: Files> {
     at: u64,
     state: State,
     /// Which log it is of, and which fact in [`LOOSE`].
-    log: Arc<()>,
+    log: Arc<Mark>,
     token: Vec<u8>,
 }
 
@@ -108,6 +113,9 @@ impl<F: Files> PieceWriter<F> {
 
     /// Write the next bytes, not more than are missing. After an error of the file nothing more can be
     /// written: give the piece up. The log itself goes on.
+    ///
+    /// While the log's reserve is not whole this writes nothing and gives `Error::Full`: what room there is belongs to erasures. The
+    /// piece stays as it is, and [`PieceWriter::missing`] too. It goes on once the reserve is whole, which [`Log::note_the_end`] sees to if there is room.
     pub fn write(&mut self, mut bytes: &[u8]) -> Result<()> {
         if self.state == State::Broken {
             return Err(Error::Stopped);
@@ -117,6 +125,9 @@ impl<F: Files> PieceWriter<F> {
         }
         if bytes.is_empty() {
             return Ok(());
+        }
+        if self.log.is_short() {
+            return Err(Error::Full);
         }
         let file = lock(&self.file);
         let open = file.as_ref().ok_or(NOT_OURS)?;
@@ -160,8 +171,10 @@ impl<F: Files> Log<F> {
     /// may be writing it: a file left over from a writer that was dropped goes with [`Log::remove_piece`]
     /// first.
     ///
-    /// If the file cannot be made nothing is left, and the index has missed nothing.
-    pub fn begin_piece(&mut self, hash: &Id, len: u64, current: Current) -> Result<(PieceWriter<F>, Commit)> {
+    /// **The commit is what the log has now, also if the file could not be made** (the inner error): tell the index of it in
+    /// either case. Then nothing is left but, if there was no room for the word that takes it back, the name in [`LOOSE`]. That is
+    /// removed like a file left over.
+    pub fn begin_piece(&mut self, hash: &Id, len: u64, current: Current) -> Result<(Result<PieceWriter<F>>, Commit)> {
         self.ready()?;
         if current(PIECES, hash)?.is_some() {
             return Err(Error::Invalid("a piece that is there already"));
@@ -172,7 +185,7 @@ impl<F: Files> Log<F> {
         // no two facts begin at one place
         let end = self.own.end();
         let token = [end.segment.to_le_bytes(), end.offset.to_le_bytes()].concat();
-        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current)?;
+        let begun = self.change_any(&[Change { space: LOOSE, key: hash, value: Some(&token) }], current, Use::Adds)?;
         let block = BLOCK.max(len.div_ceil(2048).next_multiple_of(BLOCK));
         let piece = Piece { len, block, crcs: vec![] };
         let (log, state) = (self.instance.clone(), State::Written);
@@ -182,12 +195,9 @@ impl<F: Files> Log<F> {
                 let file = Arc::new(Mutex::new(Some(file)));
                 self.writers.retain(|w| w.1.strong_count() > 0);
                 self.writers.push((*hash, Arc::downgrade(&file)));
-                Ok((PieceWriter { file, hash: *hash, piece, crc, at: 0, state, log, token }, begun))
+                Ok((Ok(PieceWriter { file, hash: *hash, piece, crc, at: 0, state, log, token }), begun))
             }
-            Err(e) => {
-                self.take_back(hash, &begun)?;
-                Err(e)
-            }
+            Err(e) => Ok((Err(e), self.take_back(hash, begun)?)),
         }
     }
 
@@ -197,13 +207,21 @@ impl<F: Files> Log<F> {
         Ok(file)
     }
 
-    /// Remove what `begun` announced, of which the index has not been told.
-    fn take_back(&mut self, hash: &Id, begun: &Commit) -> Result<Commit> {
-        let loose = loose_at(begun);
+    /// Remove what `begun` announced, of which the index has not been told. What it has to be told of now: the name is left if
+    /// there is no room for the word that it goes.
+    fn take_back(&mut self, hash: &Id, begun: Commit) -> Result<Commit> {
         let removed = chain::remove(&*self.files, &name(hash));
         self.or_stop(removed)?;
-        let done = self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose));
-        self.or_stop(done)
+        self.forget(hash, begun)
+    }
+
+    /// The file under this name in [`LOOSE`], which `begun` put there, is gone: so the name goes, if there is room to say so.
+    fn forget(&mut self, hash: &Id, begun: Commit) -> Result<Commit> {
+        let loose = loose_at(&begun);
+        match self.change_any(&[Change { space: LOOSE, key: hash, value: None }], &|_, _| Ok(loose), Use::Neither) {
+            Err(Error::Full) if !self.stopped => Ok(begun),
+            done => done.map(|done| Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done }),
+        }
     }
 
     /// Make a piece of what was written. It is safe when this returns. All of its bytes must be there;
@@ -220,7 +238,7 @@ impl<F: Files> Log<F> {
             Change { space: PIECES, key: &w.hash, value: Some(&value) },
             Change { space: LOOSE, key: &w.hash, value: None },
         ];
-        let done = self.change_any(&done, current)?;
+        let done = self.change_any(&done, current, Use::Adds)?;
         *lock(&w.file) = None;
         Ok(done)
     }
@@ -251,9 +269,18 @@ impl<F: Files> Log<F> {
     /// bytes that are there already.
     ///
     /// If the bytes do not come, or there is no room for them, what was written is removed and the log goes
-    /// on. The index may miss that: nothing is left of it.
-    pub fn put_piece(&mut self, hash: &Id, len: u64, from: &mut dyn Read, current: Current) -> Result<Commit> {
-        let (mut w, begun) = self.begin_piece(hash, len, current)?;
+    /// on: the inner error, and the commit that the index has to be told of all the same, as in [`Log::begin_piece`].
+    pub fn put_piece(
+        &mut self,
+        hash: &Id,
+        len: u64,
+        from: &mut dyn Read,
+        current: Current,
+    ) -> Result<(Result<()>, Commit)> {
+        let (mut w, begun) = match self.begin_piece(hash, len, current)? {
+            (Ok(w), begun) => (w, begun),
+            (Err(e), begun) => return Ok((Err(e), begun)),
+        };
         let mut buf = vec![0; BLOCK.min(len) as usize];
         let mut copy = || {
             while w.missing() > 0 {
@@ -264,18 +291,20 @@ impl<F: Files> Log<F> {
             }
             w.sync()
         };
-        if let Err(e) = copy() {
-            drop(w);
-            self.take_back(hash, &begun)?;
-            return Err(e);
-        }
+        let copied = copy();
         // the index does not know of it yet
         let loose = loose_at(&begun);
         let now = |space, key: &[u8]| if space == LOOSE && key == hash { Ok(loose) } else { current(space, key) };
-        let done = self.finish_piece(&mut w, &now);
-        // the file is there and only the last commit can say so
-        let done = self.or_stop(done)?;
-        Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
+        let e = match copied.and_then(|()| self.finish_piece(&mut w, &now)) {
+            Ok(done) => {
+                return Ok((Ok(()), Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done }))
+            }
+            // the file is there and only the last commit could say so
+            Err(e) if self.stopped => return Err(e),
+            Err(e) => e,
+        };
+        drop(w);
+        Ok((Err(e), self.take_back(hash, begun)?))
     }
 
     /// Zeros over all of a piece's file, before it is cut to nothing: a file system that keeps its blocks in
@@ -349,30 +378,41 @@ impl<F: Files> Log<F> {
     /// on a disk which that file has filled. For a piece the record comes first: after a power cut the piece
     /// is there whole or it is gone. Only if there is no room for that record is the piece freed before it.
     /// If the power goes just then, nothing of the piece is left but the word that it is there, and reading
-    /// it says `Error::Damaged` until it is removed again.
+    /// it says `Error::Damaged` until it is removed again. That is so only if the reserve does not hold the record either. A piece too small to make room for the record is not freed:
+    /// `Error::Full`, and it is there as before.
     pub fn remove_piece(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         self.ready()?;
+        let done = self.remove_piece_now(hash, current)?;
+        self.fill_reserve();
+        Ok(done)
+    }
+
+    fn remove_piece_now(&mut self, hash: &Id, current: Current) -> Result<Commit> {
         let gone = |space| Change { space, key: hash, value: None };
         if current(PIECES, hash)?.is_none() {
             self.free(hash)?;
             return match current(LOOSE, hash)? {
-                Some(_) => self.change_any(&[gone(LOOSE)], current),
+                Some(_) => self.change_any(&[gone(LOOSE)], current, Use::Neither),
                 None => Ok(self.commit()),
             };
         }
         let loose = Change { space: LOOSE, key: hash, value: Some(&[]) };
-        let begun = match self.change_or_make_room(&[gone(PIECES), loose], current, true) {
-            Err(Error::Full) if !self.is_stopped() => {
+        let begun = match self.change_any(&[gone(PIECES), loose], current, Use::Erases) {
+            Err(Error::Full) if !self.stopped && self.makes_room(hash)? => {
                 self.free(hash)?;
-                return self.change_any(&[gone(PIECES)], current);
+                return self.change_any(&[gone(PIECES)], current, Use::Erases);
             }
             begun => begun?,
         };
-        let loose = loose_at(&begun);
         self.free(hash)?;
-        let done = self.change_any(&[gone(LOOSE)], &|_, _| Ok(loose));
-        let done = self.or_stop(done)?;
-        Ok(Commit { facts: begun.facts.into_iter().chain(done.facts).collect(), ..done })
+        // The piece is gone. If its name stays in `LOOSE`, the next open removes that, or whoever begins this piece again.
+        self.forget(hash, begun)
+    }
+
+    /// Whether there is room for one more record once this file is gone, with a new segment for it. Or there is no file: it was
+    /// freed before, and only the record is missing.
+    fn makes_room(&self, hash: &Id) -> Result<bool> {
+        self.files.open(&name(hash), false)?.map_or(Ok(true), |f| Ok(f.size()? >= 2 * u64::from(chain::HEADER)))
     }
 }
 

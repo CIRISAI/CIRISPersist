@@ -6,9 +6,10 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
+    files::Files,
     sim::{
         harness::{faults, power_cuts, Ledger, Plan, Report, Seen, Subject},
-        Rng, SimFiles,
+        SimFiles,
     },
     store::{Settings, Text},
     types::Put,
@@ -16,7 +17,10 @@ use ceg_store::{
 };
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Mutex,
+    },
 };
 use store_common::*;
 
@@ -26,13 +30,25 @@ struct Broken {
     /// How often the store made its index again while it ran, in all runs.
     again: AtomicU64,
     may_fail: bool,
+    /// So many disks looked at, and on so many the first look met a block of the index that this test had hurt and nobody had read before the process ended.
+    looks: AtomicU64,
+    met_late: AtomicU64,
+    /// The blocks that this test has hurt.
+    hurt: Mutex<HashSet<u64>>,
 }
 
 impl Broken {
     fn new(seed: u64, may_fail: bool) -> Self {
         let mut work = Work::strict(seed, 0);
         work.settings = Settings { index_cache: Some(0), ..settings() };
-        Broken { work, again: AtomicU64::new(0), may_fail }
+        Broken {
+            work,
+            again: AtomicU64::new(0),
+            may_fail,
+            looks: AtomicU64::new(0),
+            met_late: AtomicU64::new(0),
+            hurt: Default::default(),
+        }
     }
 }
 
@@ -42,7 +58,7 @@ impl Subject for Broken {
         self.work.open(files)
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
-        let mut rng = Rng(self.work.seed);
+        let mut rng = seeded(self.work.seed);
         let mut run = Run::new(files, self.work.seed, self.work.settings, Some(ledger))?;
         let mut told = 0;
         // a plain run is short
@@ -54,7 +70,9 @@ impl Subject for Broken {
                 run.store().index_try_again();
                 let len = files.disk().0.get("index").map_or(0, |i| i.len() as u64);
                 for _ in 0..if len > 8192 { 12 } else { 0 } {
-                    files.damage("index", 8192 + rng.below(len - 8192), rng.next() as u8);
+                    let at = 8192 + rng.below(len - 8192);
+                    self.hurt.lock().unwrap().insert(at / 4096);
+                    files.damage("index", at, rng.next() as u8);
                 }
             }
             match run.step() {
@@ -74,7 +92,23 @@ impl Subject for Broken {
         }
         Ok(())
     }
+    /// The process can end before anybody has read a block that this test hurt. Then the first look meets it: one error, of the index and of such a block. Without that
+    /// index all is right. That and nothing else is let through.
     fn look(&self, store: Sim, files: &SimFiles, begun: &[Vec<u8>]) -> Result<Seen> {
+        self.looks.fetch_add(1, Relaxed);
+        match self.look_once(store, files, begun) {
+            Err(Error::Damaged { file, at }) if file == "index" && self.hurt.lock().unwrap().contains(&(at / 4096)) => {
+                self.met_late.fetch_add(1, Relaxed);
+                files.delete("index")?;
+                self.look_once(self.open(files)?, files, begun)
+            }
+            seen => seen,
+        }
+    }
+}
+
+impl Broken {
+    fn look_once(&self, store: Sim, files: &SimFiles, begun: &[Vec<u8>]) -> Result<Seen> {
         // a statement is put once in this work: it is in the feed once, and in the log once
         let held = store.feed(0, usize::MAX)?;
         let mut seen = HashSet::new();
@@ -122,8 +156,12 @@ fn a_fault_while_the_index_breaks_and_is_made_again() {
     for seed in 1..=env("FAULTS", 1) {
         let work = Broken::new(seed, true);
         let r = faults(&work, 2).unwrap();
-        println!("seed {seed}: {r}; the index was made again {} times", work.again.load(Relaxed));
-        assert!(r.clean(), "seed {seed}: {r}");
+        let (looks, late) = (work.looks.load(Relaxed), work.met_late.load(Relaxed));
+        println!(
+            "seed {seed}: {r}; the index was made again {} times; {late} of {looks} looks met it late",
+            work.again.load(Relaxed)
+        );
+        assert!(r.clean() && late * 100 < looks, "seed {seed}: {late} of {looks}, {r}");
     }
 }
 
@@ -134,7 +172,7 @@ fn a_whole_statement_is_not_called_damaged_because_the_index_is_gone() {
     let set = Settings { index_cache: Some(0), ..settings() };
     let files = SimFiles::new();
     let (s, _) = open_as(&files, 1, set).unwrap();
-    let mut rng = Rng(1);
+    let mut rng = seeded(1);
     for n in 0..12 {
         let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, 600));
         s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &bytes }]).unwrap();

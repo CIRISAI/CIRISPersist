@@ -10,6 +10,14 @@ pub enum Error {
     Io(std::io::Error),
     /// The disk is full. Nothing was confirmed, and the store still answers reads.
     Full,
+    /// The disk is full, and the store cannot be opened: its index has to be made from the log, for it is gone or of no use, and
+    /// there is no room for it. Nothing is lost and nothing was changed. Open it again when there is more room.
+    NoRoomForIndex {
+        /// So many bytes should be free at the least: as many as the index had, or what so many statements take that name
+        /// nothing. Usual ones took up to six times as much. **It is always more than was free**, if the host says how much that is: free so
+        /// much and open again, and after three times at the most there was enough, for statements that name up to eight others.
+        at_least: u64,
+    },
     /// Another process holds the store.
     Locked,
     /// A record that is there but does not match its checksum. It is reported missing and never served.
@@ -46,6 +54,9 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "the file layer: {e}"),
             Error::Full => f.write_str("the disk is full"),
+            Error::NoRoomForIndex { at_least } => {
+                write!(f, "the disk is full, and the index has to be made: that takes {at_least} bytes at least")
+            }
             Error::Locked => f.write_str("another process holds the store"),
             Error::Damaged { file, at } => write!(f, "a damaged record in {file} at {at}"),
             Error::Lost { log } => {

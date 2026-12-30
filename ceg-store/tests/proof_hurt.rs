@@ -64,8 +64,9 @@ fn stores() -> Vec<(&'static str, Store)> {
             // no tidying of facts in the small one: a new segment would begin
             run.step().unwrap_or_else(|e| panic!("step {step}: {e}"));
         }
-        for n in 0..6u8 {
-            // each key more than once, so that there are old places
+        // each key more than once, so that there are old places; and with small segments until there are enough of them, whatever was drawn
+        let facts = || files.disk().0.keys().filter(|n| n.starts_with("own-0")).count();
+        for n in (0..60u8).take_while(|n| *n < 6 || !small && facts() < 6) {
             let change = Fact { space: 1, key: &[b'z', n % 3], value: Some(&[n; 300]) };
             run.store().change(&[change]).unwrap();
             run.truth.facts.insert((1, vec![b'z', n % 3]), vec![n; 300]);
@@ -211,7 +212,7 @@ struct Count {
 fn all() -> BTreeMap<(String, String, Hurt), Count> {
     let full = std::env::var("FULL").is_ok();
     let mut counts: BTreeMap<_, Count> = BTreeMap::new();
-    let mut rng = Rng(8);
+    let mut rng = seeded(8);
     for (kind, store) in stores() {
         let small = kind != "many segments";
         // the piece is noted in the facts
@@ -298,17 +299,14 @@ fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
     }
 }
 
-/// It prints what one hurt of each kind does; nothing panics.
-#[test]
-fn what_one_hurt_does() {
-    print(&all());
-}
-
 /// A bit or a sector: the store opens, with the index and without, and every call works or says that the one thing it
 /// was asked for is damaged.
 #[test]
 fn after_a_small_hurt_the_store_opens_and_every_call_works() {
     let (mut wrong, counts) = (0, all());
+    print(&counts);
+    // the index gives no place that is wrong: nothing is damaged with it and sound without
+    assert_eq!(counts.values().map(|c| c.better_without).sum::<u64>(), 0);
     for (what, c) in counts.iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
         // the only header of a log is no small hurt, and is asked for below
         wrong += c.refuses_kept + c.refuses_gone + c.worse.values().map(|w| w.0).sum::<u64>();
@@ -329,7 +327,7 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
 #[test]
 fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
     let variants = if std::env::var("FULL").is_ok() { 12 } else { 1 };
-    let (mut rng, mut hurts, mut cuts, mut silent) = (Rng(5), 0, 0, BTreeMap::<String, u64>::new());
+    let (mut rng, mut hurts, mut cuts, mut torn, mut silent) = (seeded(5), 0, 0, 0, BTreeMap::<String, u64>::new());
     for (kind, store) in stores() {
         let small = kind != "many segments";
         let of_facts: Vec<&String> = store.disk.0.keys().filter(|n| n.contains("own")).collect();
@@ -356,6 +354,7 @@ fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
                     for variant in 0..variants {
                         let cut = record.disk(after, variant, &mut rng);
                         cuts += 1;
+                        torn += u64::from(cut != record.disk(after, 1, &mut Rng(0)));
                         let place = || format!("{kind}, {how:?} in {names:?}, index {index}, cut after {after}");
                         let (s, opening, files) = open_any(&cut, small).unwrap_or_else(|e| panic!("{}: {e}", place()));
                         unrecorded_is_right(&s, &files.disk(), &opening).unwrap_or_else(|e| panic!("{}: {e}", place()));
@@ -367,8 +366,8 @@ fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
             }
         }
     }
-    println!("{hurts} hurts that lose facts, {cuts} cuts in the open that finds them; silent: {silent:?}");
-    assert!(hurts > 60 && cuts > 5000, "{hurts} hurts, {cuts} cuts");
+    println!("{hurts} hurts that lose facts, {cuts} cuts in the open that finds them, {torn} of them lost something; silent: {silent:?}");
+    assert!(hurts > 60 && torn > 2000, "{hurts} hurts, {cuts} cuts, {torn} lost something");
     assert!(silent.is_empty(), "{silent:?}");
 }
 
@@ -388,7 +387,7 @@ fn a_log_without_its_header_opens() {
     let (_, store) = stores().into_iter().nth(1).unwrap();
     for name in ["log-00000001", "own-00000001"] {
         for gone in [false, true] {
-            let mut disk = hurt(&store.disk, name, Hurt::Header, 0, &mut Rng(1));
+            let mut disk = hurt(&store.disk, name, Hurt::Header, 0, &mut seeded(1));
             if gone {
                 disk = without_index(disk).disk();
             }
@@ -455,7 +454,7 @@ fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
     for (name, h) in ["log-00000001", "own-00000001"].into_iter().flat_map(|n| [(n, Hurt::Gone), (n, Hurt::AllZeros)]) {
         for gone in [false, true] {
             let place = format!("{h:?} {name}, the index gone: {gone}");
-            let mut disk = hurt(&store.disk, name, h, 0, &mut Rng(1));
+            let mut disk = hurt(&store.disk, name, h, 0, &mut seeded(1));
             if gone {
                 disk = without_index(disk).disk();
             }
@@ -474,38 +473,40 @@ fn a_lost_log_is_begun_anew_when_the_caller_says_so() {
     }
 }
 
-/// The way out where the index is gone and a record's head is damaged, so that no erasure reaches its text: a tidying
-/// of the segment that gives it up. The text is then in no file.
+/// The index is gone and a record's head is damaged, so nobody can name its text and no erasure would reach it. The open writes over it:
+/// the text is in no file then, before anything is erased; and after every row is erased no text is left at all.
 #[test]
-fn a_tidying_removes_what_no_erasure_reaches() {
-    let (mut before, mut after, mut said) = (0, 0, BTreeMap::<String, u64>::new());
+fn a_text_that_nobody_can_name_is_in_no_file() {
+    let (mut disks, mut met, mut stays, mut after) = (0, 0, vec![], 0);
     let (_, store) = stores().into_iter().next().unwrap();
-    let mut rng = Rng(8);
+    let mut rng = seeded(8);
+    // a long enough piece of the text, for a hurt may take a part of it
+    let is_in = |disk: &Disk, text: &[u8]| {
+        let parts: std::collections::HashSet<&[u8]> = text.chunks_exact(16).collect();
+        disk.0.values().any(|f| f.windows(16).any(|w| parts.contains(w)))
+    };
     for (name, content) in store.disk.0.iter().filter(|f| f.0.starts_with("log-")) {
-        for (h, step) in [(Hurt::Bit, 101), (Hurt::Zeros, 512)] {
+        for (h, step) in [(Hurt::Bit, 11), (Hurt::Zeros, 512)] {
             for at in (0..content.len()).step_by(step) {
                 let disk = without_index(hurt(&store.disk, name, h, at, &mut rng)).disk();
                 let (s, _, files) = open_any(&disk, false).unwrap();
-                every_call(&s, &store.truth).unwrap();
-                if !left(&files.disk(), &store.truth) {
-                    continue;
-                }
-                before += 1;
-                for n in 1..s.segments() {
-                    if let Err(e) = s.tidy(n) {
-                        let mut e = e.to_string();
-                        e.truncate(e.find(" in ").unwrap_or(e.len()));
-                        *said.entry(e).or_default() += 1;
+                disks += 1;
+                for (statement, (_, text)) in &store.truth.voices {
+                    let Some(text) = text.as_ref().filter(|t| t.len() >= 64) else { continue };
+                    if s.statement(statement).unwrap().is_none() && is_in(&disk, text) {
+                        met += 1;
+                        if is_in(&files.disk(), text) {
+                            stays.push(format!("{name}, {h:?} at {at}"));
+                        }
                     }
                 }
+                every_call(&s, &store.truth).unwrap();
                 after += u64::from(left(&files.disk(), &store.truth));
             }
         }
     }
-    println!(
-        "{before} times a text was out of reach of its erasure; {after} times also after a tidying; it said {said:?}"
-    );
-    assert_eq!(after, 0);
+    println!("{disks} disks; {met} times a text that nobody can name was in a file before the open; after it {}, {:?}; after erasing every row {after} disks with a text", stays.len(), stays.first());
+    assert!(met > 200 && stays.is_empty() && after == 0);
 }
 
 /// Whole files of a log that is long enough: `from` and as many after it.
@@ -562,7 +563,7 @@ fn after_the_loss(whole: &Disk, truth: &Truth, statements: bool, from: u32, many
 
 /// A store of 40 segments of statements and as many of facts as they become.
 fn long_store() -> (Disk, Truth) {
-    let (files, mut truth, mut rng) = (SimFiles::new(), Truth::default(), Rng(4));
+    let (files, mut truth, mut rng) = (SimFiles::new(), Truth::default(), seeded(4));
     let (s, _) = open(&files).unwrap();
     let mut n = 0;
     while s.segments() < 40 {
@@ -615,8 +616,8 @@ fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
     assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
 }
 
-/// A log begun anew sets the files of the lost one aside: here the header of its only file is there no more and the other
-/// log is gone, so nobody has the salt, and the records are sound for nobody. Its texts are where the open says, and in no
+/// A log begun anew sets the files of the lost one aside: here the header of its only file is there no more, and the other
+/// log and the words are gone, so nobody has the salt, and the records are sound for nobody. Its texts are where the open says, and in no
 /// other file; and once that is removed they are nowhere.
 #[test]
 fn a_log_begun_anew_sets_the_old_one_aside() {
@@ -624,8 +625,11 @@ fn a_log_begun_anew_sets_the_old_one_aside() {
     let mut anew = settings();
     (anew.log.statements, anew.log.facts, anew.log.begin_lost_anew) = (64 << 20, 4 << 20, true);
     anew.log.salt = Some(8);
-    let mut disk = hurt(&store.disk, "log-00000001", Hurt::Header, 0, &mut Rng(1));
+    let mut disk = hurt(&store.disk, "log-00000001", Hurt::Header, 0, &mut seeded(1));
     disk.0.retain(|n, _| !n.starts_with("own-") && n != "index");
+    assert!(open_any(&disk, true).is_err(), "the facts are lost, and it opened by itself");
+    // the words of how far a log is confirmed have its salt too
+    disk.0.remove("confirmed");
     assert!(left(&disk, &store.truth));
     assert!(open_any(&disk, true).is_err(), "it opened by itself");
     let before = disk.0.get("log-00000001").cloned();
@@ -665,7 +669,7 @@ fn a_text_in_the_index_would_be_found() {
 fn a_piece_whose_note_is_lost_can_be_removed() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let (hash, bytes) = (id(5 << 40), text(&mut Rng(1), 3000));
+    let (hash, bytes) = (id(5 << 40), text(&mut seeded(1), 3000));
     s.put(&[Put { statement: id(100), row: id(1), first_held: 1, bytes: b"\0\0\0\0a statement" }]).unwrap();
     s.put_piece(&hash, bytes.len() as u64, &mut &bytes[..]).unwrap();
     s.close().unwrap();
@@ -728,7 +732,7 @@ fn given_up(cases: &[(u32, u32, Hurt)]) {
     let (whole, truth) = long_store();
     let number = |n: &String| n.strip_prefix("own-")?.parse::<u32>().ok();
     let last = whole.0.keys().filter_map(number).max().unwrap();
-    let (mut rng, mut cuts, mut with_gap) = (Rng(6), 0, 0);
+    let (mut rng, mut cuts, mut with_gap) = (seeded(6), 0, 0);
     for &(from, many, how) in cases {
         let case = format!("{how:?}, {many} from {from} of {last}");
         let names: Vec<&String> =
@@ -899,7 +903,7 @@ struct Zeros {
     disks: u64,
     /// Something that was there is not there.
     missing: u64,
-    /// And the last open says nothing, but something before it did.
+    /// And the last open says nothing, but something before it did: never, for the host may have looked only at the last.
     told_before: u64,
     /// And nothing said so, ever.
     silent: u64,
@@ -944,7 +948,9 @@ fn zeros_over_records(then: &[Then]) -> BTreeMap<(String, &'static str, Then), Z
                 let c = counts.entry((log.to_owned(), run, then)).or_default();
                 c.disks += 1;
                 let mut told = false;
-                let tells = |o: &ceg_store::store::Opening| !o.damage.is_empty() || o.facts_lost;
+                // by its own word: a loss in the other log says nothing of this one
+                let facts = log == "own-";
+                let tells = |o: &ceg_store::store::Opening| if facts { o.facts_lost } else { o.statements_lost };
                 if matches!(then, Then::Gone | Then::GoneTidying) {
                     disk = without_index(disk).disk();
                 }
@@ -1012,14 +1018,14 @@ fn records_that_became_zeros_are_told_of() {
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
     // the index that is kept knows them all
     assert!(counts.iter().all(|c| c.0 .2 != Then::Kept || c.1.missing == 0));
-    assert!(counts.values().all(|c| c.silent == 0));
+    assert!(counts.values().all(|c| c.silent == 0 && c.told_before == 0));
 }
 
 #[test]
 fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
     let counts = zeros_over_records(&[Then::Tidying, Then::GoneTidying]);
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
-    assert!(counts.values().all(|c| c.silent == 0));
+    assert!(counts.values().all(|c| c.silent == 0 && c.told_before == 0));
 }
 
 /// The search of an erasure in a segment that was tidied, where the index has the place from before: the word of the
@@ -1029,7 +1035,7 @@ fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
 fn an_erasure_that_searches_meets_zeros() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(3);
+    let mut rng = seeded(3);
     let mut truth = Truth::default();
     let mut put = |s: &Sim, n: u64| {
         let bytes = statement(&[], &[], 0, 0, &text(&mut rng, 1200));
@@ -1136,11 +1142,13 @@ fn an_erased_row_has_its_keys_at_the_first_open_and_the_second() {
 fn a_hurt_takes_nothing_but_what_it_is_in() {
     let (mut hurts, mut kinds, mut wrong) = (0, BTreeMap::<u8, u64>::new(), BTreeMap::<String, (u64, String)>::new());
     let (mut unknown, mut still_gone) = (0u64, 0u64);
-    // The fault of an old erasure done again needs places that meet, which few workloads have: 16 is one. Whoever changes the
-    // work below has to look for another (`Z4` in proof_breakages.py must be seen to fail).
-    let many = env("SEEDS", 0);
-    for seed in if many > 0 { (0..many).collect() } else { vec![0, 1, 16] } {
-        let (files, mut rng) = (SimFiles::new(), Rng(seed));
+    // The fault of an old erasure done again needs places that meet, which about one workload in thirty has, and another one after
+    // each change of what the log writes (`Z4` in proof_breakages.py). So after the first two there are many, with that hurt alone:
+    // a wrong bit in the head of a commit's end, and the index gone.
+    let (many, aimed) = (env("SEEDS", 2), env("AIMED", 60));
+    for seed in 0..many + aimed {
+        let all_hurts = seed < many;
+        let (files, mut rng) = (SimFiles::new(), seeded(seed));
         let (s, _) = open(&files).unwrap();
         let (mut truth, mut deleted) = (Truth::default(), std::collections::BTreeSet::<Vec<u8>>::new());
         for n in 0..60u64 {
@@ -1215,6 +1223,9 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                     if bit && at >= to || !bit && hit.end > all[ends] {
                         continue;
                     }
+                    if !all_hurts && !(part == "head" && content[from + 1] == 7 && name.starts_with("log-0")) {
+                        continue;
+                    }
                     hurts += 1;
                     let kind = content[from + 1];
                     *kinds.entry(kind).or_default() += 1;
@@ -1228,6 +1239,9 @@ fn a_hurt_takes_nothing_but_what_it_is_in() {
                         }
                     };
                     for index in ["kept", "gone"] {
+                        if !all_hurts && index == "kept" {
+                            continue;
+                        }
                         let mut disk = if index == "kept" { disk.clone() } else { without_index(disk.clone()).disk() };
                         for time in 1..=2 {
                             let (s, _, files) = open_any(&disk, false).unwrap();
@@ -1308,7 +1322,7 @@ fn a_cut_in_a_tidying_beside_zeros_hides_nothing() {
     let step = if std::env::var("FULL").is_ok() { 1 } else { 2 };
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(9);
+    let mut rng = seeded(9);
     let mut truth = BTreeMap::new();
     for n in 1..=20 {
         let bytes = statement(&[1], &[2], 1, 1, &text(&mut rng, 600));
@@ -1352,23 +1366,25 @@ fn a_cut_in_a_tidying_beside_zeros_hides_nothing() {
     println!("tidied: {first:?}, and once more {again:?}");
     assert!(files.disk().0.contains_key("log-00000002") || first.is_ok(), "{first:?}");
     let record = files.record();
-    let mut cuts = 0;
+    let (mut cuts, mut torn) = (0, 0);
     for after in (0..=record.len()).step_by(step) {
         for variant in 0..4 {
             let cut = record.disk(after, variant, &mut rng);
             cuts += 1;
+            torn += u64::from(cut != record.disk(after, 1, &mut Rng(0)));
             assert!(!look(without_index(cut.clone()).disk(), &format!("cut after {after}, {variant}, the index gone")));
             assert!(!look(cut, &format!("cut after {after}, {variant}")));
         }
     }
-    println!("{cuts} cuts in {} operations, {begun} of them in the first open", record.len());
+    println!("{cuts} cuts in {} operations, {begun} of them in the first open; {torn} lost something", record.len());
+    assert!(torn > 100);
 }
 
 /// Every hurt there is, with leave to begin a lost log anew, as a node may give it: the store opens, whatever is gone, and
 /// tells of what is not there. Files gone alone, both logs, and all of the files too.
 #[test]
 fn with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost() {
-    let (mut disks, mut only_so, mut silent, mut rng) = (0, BTreeMap::<String, u64>::new(), vec![], Rng(2));
+    let (mut disks, mut only_so, mut silent, mut rng) = (0, BTreeMap::<String, u64>::new(), vec![], seeded(2));
     for (kind, store) in stores() {
         let small = kind != "many segments";
         let mut set = settings();
@@ -1398,7 +1414,7 @@ fn with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost() {
                 let files = SimFiles::from_disk(disk, false);
                 let (s, opening) = open_as(&files, 1, anew).unwrap_or_else(|e| panic!("{place}: {e}"));
                 let rows = store.truth.voices.keys().any(|v| s.statement(v).unwrap().is_none());
-                if says_none(&s, &store.truth) && !opening.facts_lost || rows && opening.damage.is_empty() {
+                if says_none(&s, &store.truth) && !opening.facts_lost || rows && !opening.statements_lost {
                     silent.push(format!("{place}: {opening:?}").chars().take(260).collect::<String>());
                 }
                 every_call(&s, &Truth::default()).unwrap_or_else(|e| panic!("{place}: {e}"));
@@ -1418,7 +1434,7 @@ fn an_older_value_does_not_come_back_when_the_word_of_its_end_is_lost() {
     let variants = if std::env::var("FULL").is_ok() { 12 } else { 3 };
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let (mut rng, mut old) = (Rng(4), vec![]);
+    let (mut rng, mut old) = (seeded(4), vec![]);
     for n in 0..24u8 {
         // an empty value too, and one of zeros, which look like what was overwritten
         let value = match n % 8 {
@@ -1496,4 +1512,68 @@ fn an_older_value_does_not_come_back_when_the_word_of_its_end_is_lost() {
     }
     println!("{disks} disks, {lost} records lost; old values that are back: {back:?}");
     assert!(lost > 1000 && back.is_empty());
+}
+
+/// Where syncs are not kept a cut can leave of an overwritten record: a mark that is half the old one and half the new, and the old
+/// text as it was; and of what was written after it nothing. The mark says all the same that something was done to it: the old
+/// text is not served, as a value nor as a statement. Every way to tear the mark is made, none waited for.
+#[test]
+fn a_text_whose_mark_is_torn_is_not_served() {
+    let mut set = settings();
+    (set.log.statements, set.log.facts) = (1 << 20, 1 << 20);
+    let (mut torn, mut served) = (0, vec![]);
+    for what in
+        ["a fact that is replaced", "a fact that is deleted", "a row that is erased", "a statement that is erased"]
+    {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        let (old, mut rng) = (b"the old text, which is long enough to be seen in a file".to_vec(), seeded(1));
+        let bytes = statement(&[1], &[2], 1, 1, &old);
+        for n in 0..4u64 {
+            let b = if n == 2 { bytes.clone() } else { statement(&[1], &[2], 1, 1, &text(&mut rng, 80)) };
+            s.put(&[Put { statement: id(n), row: id(100 + n), first_held: 1, bytes: &b }]).unwrap();
+            let value = if n == 2 { old.clone() } else { text(&mut rng, 80) };
+            s.change(&[Fact { space: 1, key: &[n as u8], value: Some(&value) }]).unwrap();
+        }
+        let before = files.disk();
+        match what {
+            "a fact that is replaced" => s.change(&[Fact { space: 1, key: &[2], value: Some(b"new") }]).unwrap(),
+            "a fact that is deleted" => s.change(&[Fact { space: 1, key: &[2], value: None }]).unwrap(),
+            "a row that is erased" => _ = s.erase(&id(102)).unwrap(),
+            _ => _ = s.erase_voice(&id(2)).unwrap(),
+        }
+        drop(s);
+        let after = files.disk();
+        let name = if what.starts_with("a fact") { "own-00000001" } else { "log-00000001" };
+        let (was, is) = (&before.0[name], &after.0[name]);
+        let r =
+            raw_records(name, was).into_iter().find(|r| r.body.as_ref().is_some_and(|b| b.ends_with(&old))).unwrap();
+        let mark = r.from + 24..r.from + 40;
+        assert!(was[mark.clone()] != is[mark.clone()], "{what}: it was marked");
+        for k in 0..=16 {
+            for new_first in [true, false] {
+                // the file as it was before, but for the mark
+                let mut b = was.to_vec();
+                let part = if new_first { mark.start..mark.start + k } else { mark.start + k..mark.end };
+                b[part.clone()].copy_from_slice(&is[part]);
+                if b[mark.clone()] == was[mark.clone()] {
+                    // nothing of the new mark has arrived: then nobody can know
+                    continue;
+                }
+                torn += 1;
+                let mut disk = before.clone();
+                disk.0.insert(name.to_owned(), Arc::new(b));
+                let (s, _) = open_as(&without_index(disk), 1, set).unwrap();
+                let shown = match what.starts_with("a fact") {
+                    true => matches!(s.fact(1, &[2]), Ok(Some(v)) if v == old),
+                    false => s.statement(&id(2)).unwrap().is_some_and(|v| v.text == Text::Whole(bytes.clone())),
+                };
+                if shown {
+                    served.push(format!("{what}, {k} bytes, the new ones first: {new_first}"));
+                }
+            }
+        }
+    }
+    println!("{torn} torn marks; the old text is served: {} {:?}", served.len(), served.first());
+    assert!(torn > 100 && served.is_empty());
 }

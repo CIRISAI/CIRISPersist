@@ -6,6 +6,7 @@ use ceg_store::{
     files::{Durability, File, Files, SystemFiles},
     index::{Commit, Index, MemoryIndex, RedbIndex},
     sim::{Fault, SimFile, SimFiles},
+    types::Position,
     Error, Result,
 };
 use index_common::*;
@@ -83,6 +84,10 @@ struct Held {
 }
 
 fn held() -> Held {
+    held_with(1)
+}
+
+fn held_with(seed: u64) -> Held {
     let files = SimFiles::new();
     let (say, begun) = mpsc::channel();
     let (go_on, wait) = mpsc::channel();
@@ -97,7 +102,7 @@ fn held() -> Held {
         }
     });
     let mut index = RedbIndex::open_with_cache(AtSync { files: files.clone(), hook }, 0).unwrap();
-    let (mut model, mut m) = (MemoryIndex::new(), Maker::new(1, IDS));
+    let (mut model, mut m) = (MemoryIndex::new(), Maker::new(seed, IDS));
     for n in 0..30 {
         let c = m.commit();
         index.add(&c).unwrap();
@@ -110,15 +115,21 @@ fn held() -> Held {
     Held { files, index, model, begun, go_on, armed }
 }
 
-/// Everything is read while a sync hangs, for each sync of a flush.
-#[test]
-fn reads_do_not_wait_for_a_sync() {
-    let Held { index, model, begun, go_on, .. } = held();
-    let want = everything(&model, IDS).unwrap();
-    let mut syncs = 0;
+/// How long redb's file is by the newest head of ours: the length that a sync made safe.
+fn length(files: &SimFiles) -> u64 {
+    let disk = files.disk();
+    let n = |at: usize| u64::from_le_bytes(disk.0["index"][at..at + 8].try_into().unwrap());
+    [0, 4096].map(|head| (n(head + 8), n(head + 16))).into_iter().max().unwrap().1
+}
+
+/// One flush. While each of its syncs hangs everything is read. How many syncs there were, and the length before and behind it. An error:
+/// a read did not come back until the sync did.
+fn reads_beside_a_flush(held: &Held) -> (std::result::Result<u64, String>, u64, u64) {
+    let Held { files, index, model, begun, go_on, armed } = held;
+    let want = everything(model, IDS).unwrap();
+    let (before, mut syncs, mut bad) = (length(files), 0, None);
+    armed.store(true, Ordering::SeqCst);
     std::thread::scope(|s| {
-        // whatever happens, the flush is let go in the end
-        let go_on = go_on;
         let flush = s.spawn(|| index.flush());
         while !flush.is_finished() {
             if begun.recv_timeout(Duration::from_millis(50)).is_err() {
@@ -126,21 +137,119 @@ fn reads_do_not_wait_for_a_sync() {
             }
             syncs += 1;
             let (say, said) = mpsc::channel();
-            let (index, model) = (&index, &model);
             s.spawn(move || {
                 let mut m = Maker::new(syncs, IDS);
                 let some = some_reads(index, &mut m.clone()).unwrap() == some_reads(model, &mut m).unwrap();
                 let _ = say.send((everything(index, IDS).unwrap(), some));
             });
-            let answer = said.recv_timeout(LONG);
+            let answer = said.recv_timeout(BESIDE);
+            // whatever comes now, no sync is held for good
+            let right = answer.as_ref().is_ok_and(|(all, some)| *some && *all == want);
+            if !right && bad.is_none() {
+                bad = Some(match answer {
+                    Ok(_) => format!("another answer during sync {syncs}"),
+                    Err(_) => format!("a read waits for sync {syncs}"),
+                });
+                armed.store(false, Ordering::SeqCst);
+            }
             go_on.send(()).unwrap();
-            let (all, some) = answer.expect("a read waits for the sync");
-            same(&all, &want, format!("during sync {syncs}"));
-            assert!(some);
         }
         flush.join().unwrap().unwrap();
     });
-    assert_eq!(syncs, 3, "a flush is two syncs of redb's, and one of the second copy of the head");
+    // closing it is a sync too, and what comes before the next flush
+    armed.store(false, Ordering::SeqCst);
+    (bad.map_or(Ok(syncs), Err), before, length(files))
+}
+
+/// Long enough for reads that take milliseconds.
+const BESIDE: Duration = Duration::from_secs(3);
+
+/// Everything is read while a sync hangs, for each sync of a flush.
+///
+/// **There is one that reads do wait for: where redb's file gets longer within the flush.** redb syncs the new length while it holds the
+/// lock that a read needs to begin. It was in 5 of 4,000 workloads like this. The answer is right, and as late as that sync.
+#[test]
+fn reads_do_not_wait_for_a_sync() {
+    let (mut same, mut longer) = (0, 0);
+    for seed in 1..=env("SEEDS", 20) {
+        let held = held_with(seed);
+        let (syncs, before, after) = reads_beside_a_flush(&held);
+        match syncs {
+            Err(why) => {
+                assert!(
+                    why == "a read waits for sync 1" && after > before,
+                    "seed {seed}: {why}, {before} to {after} bytes"
+                );
+                longer += 1;
+            }
+            Ok(syncs) => {
+                same += 1;
+                let more = u64::from(after < before);
+                assert_eq!(
+                    syncs,
+                    3 + more,
+                    "seed {seed}: two of redb's and one for the second copy of the head; {before} to {after}"
+                );
+            }
+        }
+    }
+    println!("{same} flushes beside which all was read, {longer} in which the file got longer");
+    assert!(longer <= 1 + env("SEEDS", 20) / 20, "{longer}");
+}
+
+/// Nor for the one that says that the file is shorter, before it is cut.
+#[test]
+fn nor_for_the_sync_of_a_shorter_length() {
+    let mut held = held_with(1);
+    held.armed.store(false, Ordering::SeqCst);
+    let mut shorter = 0;
+    // until three did, whatever `SHIFT` is
+    for round in 0..40u8 {
+        if shorter >= 3 {
+            break;
+        }
+        let mut m = Maker::new(50 + u64::from(round), IDS);
+        m.last = last_number(&held.index).unwrap();
+        for _ in 0..3 {
+            let entry = m.entry();
+            let c = Commit {
+                entries: vec![entry],
+                covers: Position { segment: 100 + 2 * u32::from(round), offset: m.at().offset },
+                ..Commit::default()
+            };
+            held.index.add(&c).unwrap();
+            held.model.add(&c).unwrap();
+            for i in [&mut held.index as &mut dyn Index, &mut held.model] {
+                i.set_proof(m.last, 1, &vec![round; 1_500_000]).unwrap();
+            }
+        }
+        held.index.flush().unwrap();
+        for i in [&mut held.index as &mut dyn Index, &mut held.model] {
+            for number in m.last - 2..=m.last {
+                if i.proof(number).unwrap().is_some() {
+                    i.set_proof(number, 1, b"small").unwrap();
+                }
+            }
+        }
+        // what is free goes by halves, a flush later or two
+        for _ in 0..6 {
+            let (syncs, before, after) = reads_beside_a_flush(&held);
+            let syncs = syncs.unwrap_or_else(|why| panic!("{why}, {before} to {after} bytes"));
+            if after < before {
+                assert_eq!(syncs, 4, "{before} to {after} bytes");
+                shorter += 1;
+            }
+            // so that the next flush has something to do
+            let c = Commit {
+                covers: Position { segment: 101 + 2 * u32::from(round), offset: m.at().offset },
+                ..Commit::default()
+            };
+            held.index.add(&c).unwrap();
+            held.model.add(&c).unwrap();
+        }
+    }
+    println!("{shorter} flushes made it shorter");
+    assert!(shorter >= 3, "{shorter}");
 }
 
 /// A flush that finds another one under way must not say that all is safe before it is.
@@ -284,7 +393,7 @@ fn readers_that_never_stop_get_the_models_answers() {
                 .map(|reader| {
                     let (both, asked, flushing, during, stop) = (&both, &asked, &flushing, &during, &stop);
                     s.spawn(move || {
-                        let mut rng = Rng(seed << 8 | reader);
+                        let mut rng = Rng(shifted(seed << 8 | reader));
                         let mut times = Times::default();
                         while !stop() {
                             let lock = times.of("waited for its turn", || both.read());
@@ -470,12 +579,25 @@ fn costs<F: Files>(what: &str, files: F, cache: usize, readers: u64) {
     assert_eq!(writer.too_long(), [""; 0], "{what}: readers keep the writer out");
 }
 
-/// A sync fails while others read: each answer is right or `Stopped`, and then the index has stopped.
+/// A sync fails while others read: each answer is right or `Stopped`, and then the index has stopped. The sync waits until there were
+/// answers beside it, and only then fails.
 #[test]
 fn a_sync_that_fails_under_readers() {
+    let (right, stopped) = (Arc::new(AtomicU64::new(0)), AtomicU64::new(0));
+    let (armed, answered) = (Arc::new(AtomicBool::new(false)), right.clone());
+    let on = armed.clone();
+    let hook: Hook = Arc::new(move || {
+        // the first sync only: emptying the file is one too
+        if on.swap(false, Ordering::SeqCst) {
+            let (from, began) = (answered.load(Ordering::SeqCst), Instant::now());
+            while answered.load(Ordering::SeqCst) < from + 6 && began.elapsed() < LONG {
+                std::thread::yield_now();
+            }
+        }
+    });
     for seed in 0..20 {
         let files = SimFiles::new();
-        let mut index = RedbIndex::open_with_cache(files.clone(), 0).unwrap();
+        let mut index = RedbIndex::open_with_cache(AtSync { files: files.clone(), hook: hook.clone() }, 0).unwrap();
         let (mut model, mut m) = (MemoryIndex::new(), Maker::new(seed, IDS));
         for n in 0..10 {
             let c: Commit = m.commit();
@@ -487,21 +609,34 @@ fn a_sync_that_fails_under_readers() {
         }
         files.fail_at(files.operations(), Fault::Sync);
         let want = everything(&model, IDS).unwrap();
+        armed.store(true, Ordering::SeqCst);
+        let failed = AtomicBool::new(true);
         std::thread::scope(|s| {
             for _ in 0..3 {
                 s.spawn(|| loop {
                     match everything(&index, IDS) {
-                        Ok(all) => same(&all, &want, "while a sync fails"),
-                        Err(Error::Stopped) => break,
+                        _ if !failed.load(Ordering::SeqCst) => break,
+                        Ok(all) => {
+                            same(&all, &want, "while a sync fails");
+                            right.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Err(Error::Stopped) => {
+                            stopped.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
                         Err(e) => panic!("{e}"),
                     }
                 });
             }
-            let failed = index.flush();
-            assert!(matches!(failed, Err(Error::Io(_))), "{failed:?}");
+            let flushed = index.flush();
+            // else the readers would never end
+            failed.store(flushed.is_err(), Ordering::SeqCst);
+            assert!(matches!(flushed, Err(Error::Io(_))), "{flushed:?}");
         });
         drop(index);
         // not where it was flushed: the file is not used again
         assert_eq!(RedbIndex::open(files).unwrap().covers(), MemoryIndex::new().covers());
     }
+    println!("{right:?} right answers beside a sync that fails, {stopped:?} readers were stopped");
+    assert!(right.load(Ordering::SeqCst) >= 6 * 20 && stopped.into_inner() == 3 * 20);
 }

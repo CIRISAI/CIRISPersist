@@ -4,7 +4,7 @@
 mod store_common;
 use ceg_store::{
     log::Change,
-    sim::{Disk, Rng, SimFiles},
+    sim::{Disk, SimFiles},
     store::Opening,
     types::Put,
     Error,
@@ -18,7 +18,7 @@ type Truth = BTreeMap<Vec<u8>, Vec<u8>>;
 fn filled() -> (Disk, Truth) {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let (mut truth, mut rng) = (Truth::new(), Rng(3));
+    let (mut truth, mut rng) = (Truth::new(), seeded(3));
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
     for key in 0..10 {
         let value = text(&mut rng, 1500);
@@ -51,10 +51,11 @@ fn look(files: &SimFiles, truth: &Truth, may: &[Vec<u8>], what: &str) -> (Openin
 
 #[test]
 fn a_segment_given_up_is_written_down_first() {
+    let mut cuts = Cuts::default();
     let (disk, truth) = filled();
     let segments: Vec<_> = disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
     assert!(segments.len() > 4, "{segments:?}");
-    let (mut rng, mut given_up) = (Rng(1), 0);
+    let (mut rng, mut given_up) = (seeded(1), 0);
     // without the first one the open takes `own-first` for lost: that is in `store_lost.rs`
     for gap in &segments[1..segments.len() - 1] {
         let had = |key: &&Vec<u8>| disk.0[gap].windows(1500).any(|w| w == truth[*key]);
@@ -79,7 +80,7 @@ fn a_segment_given_up_is_written_down_first() {
         for after in begun..=record.len() {
             for variant in 0..12 {
                 let what = format!("{gap}, after {after}, disk {variant}");
-                let mut disk = record.disk(after, variant, &mut rng);
+                let mut disk = cuts.disk(&record, after, variant, &mut rng);
                 let files = SimFiles::from_disk(disk.clone(), false);
                 let (opening, damaged, missing) = look(&files, &truth, &lost, &what);
                 assert!(!opening.index_made_again && !opening.facts_lost, "{what}: {opening:?}");

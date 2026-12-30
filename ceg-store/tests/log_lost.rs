@@ -142,14 +142,16 @@ fn one_of_the_two_logs_is_gone() {
     // but where there was nothing yet, nothing is lost
     let files = SimFiles::new();
     open(&files, SETTINGS, Model::default()).unwrap();
-    let record = files.record();
+    let (record, mut others) = (files.record(), Others::than(files.disk()));
     for after in 0..=record.len() {
         for variant in 0..6 {
             let disk = record.disk(after, variant, &mut SimRng(variant));
+            others.see(&disk);
             let (_, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, Model::default()).unwrap();
             assert_eq!(damage, [], "after {after}, disk {variant}");
         }
     }
+    assert!(others.n > 40, "{}", others.n);
 }
 
 /// The file that says which segment of facts is the first one is gone, or cut short, or damaged. The facts are
@@ -264,11 +266,12 @@ fn a_new_segment_cut_short() {
         }
     }
     assert!(begun.len() > 3);
-    let record = files.record();
+    let (record, mut others) = (files.record(), Others::than(files.disk()));
     for (from, i) in begun {
         for after in from..(from + 8).min(record.len()) {
             for variant in 0..40 {
                 let disk = record.disk(after, variant, &mut SimRng(variant * 1000 + after as u64));
+                others.see(&disk);
                 let what = format!("row {i}, after {after}, disk {variant}");
                 let (s, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, Model::default())
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -277,6 +280,7 @@ fn a_new_segment_cut_short() {
             }
         }
     }
+    assert!(others.n > 1000, "{}", others.n);
 }
 
 /// The only segment of a log has no sound header. The other log still says the salt, and all is found.
@@ -486,6 +490,7 @@ fn begun_anew_with_the_same_salt() {
     for name in ["log-00000001", "own-00000001"] {
         image.get_mut(name).unwrap()[..1024].fill(0);
     }
+    [false, true].iter().for_each(|facts| no_words(image.get_mut("confirmed").unwrap(), *facts));
     let files = Mem::from(image);
     assert!(open(&files, SETTINGS, Model::default()).is_err());
     let word = Settings { begin_lost_anew: true, ..SETTINGS };
@@ -493,7 +498,7 @@ fn begun_anew_with_the_same_salt() {
     assert!(s.1.rows.is_empty() && s.1.facts.is_empty());
     let left: Vec<_> = files.image().into_keys().collect();
     let (one, two) = (["log-00000001", "log-00000002", "log-first", "newest-log"], ["newest-own", "own-00000001"]);
-    assert_eq!(left, [&["confirmed"], &one[..], &two, &["own-00000002", "own-first"]].concat());
+    assert_eq!(left, [&["confirmed"], &one[..], &two, &["own-00000002", "own-first", "reserve"]].concat());
     (11..14).for_each(|i| put(&mut s, i, i));
     drop(s);
     let (s, _) = open(&files, word, Model::default()).unwrap();
@@ -505,6 +510,7 @@ fn begun_anew_with_the_same_salt() {
 /// facts lost: either the caller has written that down, or the next open finds it too.
 #[test]
 fn a_loss_is_told_before_it_is_written_over() {
+    let mut unsaid = 0;
     let (files, (mut log, mut m)) = full();
     // so that the facts have some segments
     for key in [b"x", b"y", b"z"] {
@@ -525,10 +531,11 @@ fn a_loss_is_told_before_it_is_written_over() {
         ("the last segment gone", SETTINGS, &|i| _ = i.remove(&last)),
         ("all segments gone", word, &|i| i.retain(|name, _| !name.starts_with("own-0"))),
         ("no header sound", word, &|i| {
-            // with the salt of the other log it could still be read
+            // with the salt of the other log it could still be read, and with that of the words
             i.iter_mut()
                 .filter(|f| f.0.starts_with("own-0") || f.0.starts_with("log-0"))
-                .for_each(|f| f.1[..1024].fill(0))
+                .for_each(|f| f.1[..1024].fill(0));
+            [false, true].iter().for_each(|facts| no_words(i.get_mut("confirmed").unwrap(), *facts));
         }),
     ];
     let of_facts = |damage: &[Damage]| damage.iter().any(|d| d.file.starts_with("own-") || d.file == "newest-own");
@@ -567,6 +574,7 @@ fn a_loss_is_told_before_it_is_written_over() {
                     if disk.0.contains_key("said") {
                         continue;
                     }
+                    unsaid += 1;
                     let (mut told, files) = (false, SimFiles::from_disk(disk, false));
                     let mut say = |damage: &[Damage]| {
                         told |= of_facts(damage);
@@ -580,6 +588,7 @@ fn a_loss_is_told_before_it_is_written_over() {
             }
         }
     }
+    assert!(unsaid > 0, "{unsaid}");
 }
 
 /// A segment of facts is gone. The facts are tidied up to it, and past it only if it is given up. What was in it still
@@ -697,4 +706,42 @@ fn a_fact_known_by_its_name_alone() {
         }
     }
     assert_eq!(log.fact(there, 1, b"there").unwrap(), b"a value");
+}
+
+/// All up to the place of the index is zeros, the header too, and behind it lies a commit whose end did not arrive. The sound record in that is
+/// the last thing that proves the salt: it is not cut off, or the next open calls the log lost whole.
+#[test]
+fn the_last_sound_record_of_a_ruin_stays() {
+    for facts in [false, true] {
+        let files = Mem::default();
+        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+        let put = |log: &mut Log<Mem>, m: &Model, n: u8| {
+            let bytes = [&[0, 0, 0][..], &[n; 300]].concat();
+            if facts {
+                let c = [Change { space: 1, key: &[n], value: Some(&bytes) }];
+                return log.change(&c, &|s, k| m.fact(s, k)).unwrap();
+            }
+            log.put(&[Put { statement: [n; 32], row: [n; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap()
+        };
+        m.add(&put(&mut log, &m, 1));
+        log.note_the_end().unwrap();
+        let (word, seen) = (files.image()["confirmed"].clone(), m.clone());
+        put(&mut log, &m, 2);
+        drop(log);
+        let (name, at) = match facts {
+            true => ("own-00000001", seen.covers.1.offset),
+            false => ("log-00000001", seen.covers.0.offset),
+        };
+        let mut image = files.image();
+        image.insert("confirmed".into(), word);
+        let f = image.get_mut(name).unwrap();
+        f[..at as usize].fill(0);
+        f.truncate(f.len() - 56);
+        let files = Mem::from(image);
+        for time in 0..3 {
+            let (_, damage) =
+                open(&files, SETTINGS, seen.clone()).unwrap_or_else(|e| panic!("{name}, open {time}: {e}"));
+            assert!(damage.iter().any(|d| d.file == name && d.kind == Harm::Header), "{name}, {time}: {damage:?}");
+        }
+    }
 }

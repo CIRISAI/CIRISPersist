@@ -4,6 +4,7 @@
 use ceg_store::{
     files::{Durability, File, Files},
     index::{Commit, Fact, Index, Walk},
+    sim::{SimFile, SimFiles},
     types::{At, Entry, Id, Key, Number, Position, Reading},
     Error, Result,
 };
@@ -12,7 +13,10 @@ use std::{
     fmt::Write as _,
     io::{Read, Seek, SeekFrom, Write as _},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 /// splitmix64: the same numbers on every system.
@@ -33,6 +37,13 @@ impl Rng {
     pub fn one_in(&mut self, n: u64) -> bool {
         self.to(n) == 0
     }
+}
+
+/// The seed of a workload. With `SHIFT=1`, `2`, .. every test has other workloads than in a plain run, as with `seeded` of the
+/// store's tests: what finds a mistake only without that rests on luck. What makes the ids and the rows is not shifted, nor a
+/// disk that is known by its number.
+pub fn shifted(seed: u64) -> u64 {
+    seed.wrapping_add(env("SHIFT", 0) * 1_000_003)
 }
 
 pub fn env(name: &str, or: u64) -> u64 {
@@ -241,6 +252,8 @@ pub struct StdFiles {
     pub dir: PathBuf,
     /// Bytes read, bytes written, syncs.
     pub io: Arc<Mutex<[u64; 3]>>,
+    /// The disk is full: a write that goes past this byte of a file fails.
+    pub full: Arc<AtomicU64>,
 }
 
 impl StdFiles {
@@ -251,7 +264,7 @@ impl StdFiles {
     }
     pub fn at(dir: PathBuf) -> Self {
         std::fs::create_dir_all(&dir).unwrap();
-        StdFiles { dir, io: Arc::default() }
+        StdFiles { dir, io: Arc::default(), full: Arc::new(AtomicU64::new(u64::MAX)) }
     }
     pub fn io(&self) -> [u64; 3] {
         *self.io.lock().unwrap()
@@ -304,6 +317,9 @@ impl File for StdFile {
     }
     fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
         let mut f = self.0.lock().unwrap();
+        if at + buf.len() as u64 > self.1.full.load(Ordering::SeqCst) {
+            return Err(Error::Full);
+        }
         f.seek(SeekFrom::Start(at))?;
         f.write_all(buf)?;
         self.1.io.lock().unwrap()[1] += buf.len() as u64;
@@ -318,6 +334,68 @@ impl File for StdFile {
     }
     fn size(&self) -> Result<u64> {
         Ok(self.0.lock().unwrap().metadata()?.len())
+    }
+}
+
+/// The file layer refuses one write or sync of the index, by its number, and says why.
+#[derive(Clone)]
+pub struct Refuses(pub SimFiles, pub Arc<Mutex<Option<Refusal>>>);
+/// Whether it is a sync, how many come before it, and the error.
+pub type Refusal = (bool, u32, fn() -> Error);
+pub struct RefusesFile(SimFile, Refuses, bool);
+
+impl Refuses {
+    fn due(&self, sync: bool) -> Result<()> {
+        let mut at = self.1.lock().unwrap();
+        match &mut *at {
+            Some((s, 0, e)) if *s == sync => {
+                let e = e();
+                *at = None;
+                Err(e)
+            }
+            Some((s, n, _)) if *s == sync => {
+                *n -= 1;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+impl Files for Refuses {
+    type File = RefusesFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<RefusesFile>> {
+        Ok(self.0.open(name, create)?.map(|f| RefusesFile(f, self.clone(), name == "index")))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::Synced
+    }
+}
+impl File for RefusesFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.2.then(|| self.1.due(false)).transpose()?;
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.2.then(|| self.1.due(true)).transpose()?;
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
     }
 }
 
@@ -377,6 +455,10 @@ pub struct Maker {
 
 impl Maker {
     pub fn new(seed: u64, ids: u64) -> Self {
+        Self::exactly(shifted(seed), ids)
+    }
+    /// The same, whatever `SHIFT` says.
+    pub fn exactly(seed: u64, ids: u64) -> Self {
         Maker { rng: Rng(seed), ids, last: 0, places: BTreeMap::new(), at: 0, statements: 0, rows: BTreeMap::new() }
     }
     /// The index was emptied.
@@ -389,7 +471,7 @@ impl Maker {
     }
     /// One that asks about what `other` made.
     pub fn asking(seed: u64, other: &Maker) -> Self {
-        Maker { rng: Rng(seed), ..other.clone() }
+        Maker { rng: Rng(shifted(seed)), ..other.clone() }
     }
     pub fn at(&mut self) -> At {
         self.at += 1;

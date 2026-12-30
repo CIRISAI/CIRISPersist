@@ -102,6 +102,12 @@
 //!   only if the index has not seen that one, as it is told after all is done.
 //! - **A sync that failed** may leave bytes that can be read and are not on the disk. The log stops
 //!   ([`Error::Stopped`]), and the next open writes the last commit once more before it is believed.
+//! - **A full disk does not stop the log.** What did not fit of a commit is cut off again, a segment that was begun for it
+//!   goes too, and that is synced: then the log is as it was, the change is refused with [`Error::Full`], and the next one is
+//!   taken once there is room. Ask [`Log::is_stopped`]. **It stops all the same** where that cutting off fails; where the commit was made and what
+//!   follows it found no room: overwriting an erased or replaced text, or an old file's end (only on file systems that need
+//!   room to write over old bytes); and where a sync says that there is no room, as after any sync that failed
+//!   (`Error::Io`). No step is refused half done without a word: [`Log::begin_piece`] gives the commit that was made beside the error.
 //! - **Tidying** writes the segment under its other name while the log goes on with the old one. Which
 //!   file that is stands in `tidying` before it is begun. Its header is written last, after a sync, so a file
 //!   with a header is whole. The log's word that it is done (kind 6) makes it the segment, and the old file is
@@ -150,6 +156,36 @@
 //! two notes, which are written again. **Not told of**, for nothing says that it was there: both logs with all else. And if such a note is lost with segments: those at
 //! the end, and what is behind 8 in a row. The file of a piece that is gone is told of by whoever reads the piece.
 //!
+//! **A log whose headers are all lost is not lost**, if its records are there. The number (salt) that each checksum needs is in every
+//! header, in those of the other log, and in the words of `confirmed`. The newest of these words is used if a second place says the
+//! same number, and only if a sound record proves it; so a word of a log that was lost before this one was begun brings nothing back.
+//! Each lost header is told of where the log is read from its beginning, and that of the last segment at every open.
+//!
+//! # An open destroys no witness before its word is safe
+//!
+//! What an open finds and mends the next one does not find. So nothing is mended, cut off or deleted before the caller was told of it
+//! ([`Log::open_saying`], also of what is no loss: [`Harm::Cut`]), and nothing that says of something else that it was confirmed goes before
+//! that is said elsewhere, and synced. Each place in an open that cuts, overwrites or deletes, what it witnessed, and where that is safe by then:
+//!
+//! - *What is behind the last whole commit, cut off:* that the commit before it was confirmed, for the next one is written only then. That commit is
+//!   written once more and synced, then `confirmed` says so in its three places. How much it was is told before.
+//! - *The same, if it looks like an erasure or like the word of a tidying:* that it may have been one, confirmed and then damaged. It stays until that is said
+//!   once more behind it, all voices in one commit. If an open ends before that commit is whole, the marks of the statements say it: the walk looks for them.
+//! - *The file from before a tidying, deleted:* that the new one is finished. The word that it is is in the log, or it is said once more first. The new file
+//!   that was not finished is deleted too: the old one has all that it has.
+//! - *The old file is back where syncs are not kept, and the new one is lost:* overwriting in it what was erased since destroys only what is erased.
+//!   That the file is lost is told before.
+//! - *The last commit, written once more, and its header with it:* nothing, these are the same bytes. A header is written from its other copy.
+//! - *`own-first`, `newest-log`, `newest-own` and `tidying`, written again:* that they were hurt. That is told before, where it may hide a loss.
+//! - *The places of `confirmed`, overwritten:* how far the log went. If it ends before that now, the end that is lost was told of, and the
+//!   header of a segment that is begun behind it says it at every open. The first two are synced before the third is touched.
+//! - *A segment begun anew:* its file has no commit, or it would be the last one. A log begun anew behind a lost one takes the next numbers, and
+//!   no file of the lost one is touched.
+//! - *Overwriting what the last commit erases or replaces:* the text itself, and that is what was asked for. The commit was synced.
+//! - *The reserve, cut:* that a disk was full. [`Opening::used_reserve`] is told by the open that did it, and if that is killed by none.
+//!
+//! On a disk with no room at all, also not in the reserve, an open gives [`Error::Full`] and has cut off nothing.
+//!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
 //! `own-first`, `tidying` and the two notes, so the answer is the same without the index, but where both logs are gone
@@ -170,6 +206,8 @@
 //! Written once the header of that segment is safe and before anything is written behind it. So it is never ahead of
 //! what was there, and behind by one segment at most, which has no commit yet: an open looks at the next 8 numbers too.
 //!
+//! `own-first` is written after `newest-own` names the segment that the facts were moved to, and that order has to stay: `own-first` hides what was
+//! before it, and does not say where to it went. If that segment is lost, `newest-own` alone says so.
 //! `own-first` says where the facts begin, once their first segments are given up: "cegfirst" · the lowest number that
 //! may still be there u32 · the first segment u32 · crc u32, twice too. `log-first` is the same for the statements, and
 //! is there only if their log was begun anew behind the files of one that was lost.
@@ -217,7 +255,8 @@
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
 //! nothing in them can be read that says that there were several. **They are 32 of each log at the most**, and fewer
 //! after a flush ([`Log::note_the_end`]); and only a power cut, damage to just those and no index, all three together,
-//! do it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
+//! do it. After a kill, or in a store that was not flushed, one place alone may have the newest word: then damage to that place and
+//! to the last commit does the same, if no index has it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
 //! and the walk says so.
 //!
 //! # What no erasure would reach
@@ -253,6 +292,7 @@ mod chain;
 mod pieces;
 mod reader;
 mod record;
+mod reserve;
 mod scan;
 mod shared;
 mod tidy;
@@ -270,6 +310,9 @@ use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
+pub(crate) use reserve::with_room;
+pub use reserve::RESERVE_WHOLE;
+use reserve::{Mark, Use};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
@@ -402,6 +445,9 @@ pub enum Harm {
     LastWord,
     /// A sound record of a kind that this program does not know. It is not harmed, but what it says is not heeded.
     Unknown,
+    /// What an open is about to cut off behind the last whole commit: [`Opening::cut`]. After a power cut that is no loss. It is told to
+    /// `say` of [`Log::open_saying`] alone, so that whoever has to remember it can write it down before it is gone.
+    Cut,
 }
 
 /// The sound records nearest to a damage. In the log of statements these are statements. `None`: there is none, or the
@@ -440,7 +486,7 @@ impl Damage {
     /// neither found nor named was never there or was deleted. If one does, nobody knows which are lost. The same
     /// holds for the statements and [`Damage::statement`].
     pub fn may_hide(&self) -> Option<Which> {
-        if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE {
+        if self.statement.is_some() || self.fact.is_some() || self.file == tidy::NOTE || self.kind == Harm::Cut {
             return None;
         }
         let of_facts = self.file.starts_with("own-")
@@ -463,6 +509,8 @@ pub struct Opening {
     /// Bytes cut off after the last whole commit, of which nothing says that they were confirmed: what a power cut
     /// leaves. Anything else that is damaged there stays, and the walk tells of it.
     pub cut: u64,
+    /// There was no room to finish the open, and it took some from the reserve. [`Log::reserve`] says how much is left.
+    pub used_reserve: bool,
 }
 
 /// One statement as the log has it.
@@ -500,8 +548,10 @@ pub struct Log<F: Files> {
     /// The segment that is being tidied. An erasure has to reach its new file too.
     tidying: Option<Arc<tidy::Copy<F>>>,
     stopped: bool,
+    /// How many bytes are left of the file `reserve`.
+    reserve: u64,
     /// Which one it is, for the writers of pieces: they may outlive it.
-    instance: Arc<()>,
+    instance: Arc<Mark>,
     /// The files of the pieces that are being written.
     writers: Vec<(Id, Weak<pieces::OpenFile<F>>)>,
     /// Damage the open met beside the log itself; every walk tells of it.
@@ -560,19 +610,22 @@ impl<F: Files> Log<F> {
         Log::open_saying(files, settings, covers, &mut |_| Ok(()))
     }
 
-    /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
-    /// say nothing any more and are written again, and a log that is begun anew. At most once, and only if there is
-    /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
-    /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
-    /// nothing was written over.
+    /// The same, and before this writes over or cuts off anything that says that something was lost, `say` is told of it: notes that
+    /// say nothing any more and are written again, a log that is begun anew, an end or a segment that only the index knows of, and
+    /// what was never confirmed and is cut off ([`Harm::Cut`], which is no loss). Only if there is something to tell, and up to four times in one open.
+    /// After that nobody may find it again: if the power goes, the next open sees nothing wrong.
+    /// So whoever has to remember it writes it down there. If `say` gives an error so does this, and then
+    /// nothing of what it was told was written over. An open that was killed after that, and before it mended, leaves the same to the
+    /// next one, which tells it again: the kind, the file and the place are the same then.
     ///
-    /// [`Log::walk`] tells of the same once more, and of what this leaves as it is.
+    /// [`Log::walk`] tells of the losses once more, and of what this leaves as it is.
     pub fn open_saying(
         files: Arc<F>,
         settings: Settings,
         covers: (Position, Position),
         say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(Self, Opening)> {
+        let reserved = reserve::length(&*files)?;
         refuse_newer(&*files)?;
         let salt = settings.salt.unwrap_or_else(draw_salt);
         let newest = chain::read_newest(&*files, Kind::Statements)?.0.unwrap_or(0);
@@ -592,12 +645,16 @@ impl<F: Files> Log<F> {
         let any_order = !b.has_some() && files.durability() == Durability::BestEffort;
         let new_a = new && !a.is_there && (!b.is_there || any_order) && !chain::is_said(&*files, a.newest);
         let (other, new_b) = (b.is_there, new && !b.is_there);
-        for (new, log, place) in [(new_a, Which::Statements, &mut a), (new_b, Which::Facts, &mut b)] {
+        for (new, log, place, seen) in
+            [(new_a, Which::Statements, &mut a, covers.0), (new_b, Which::Facts, &mut b, covers.1)]
+        {
             if place.salt.is_some() {
                 // told at every open, until somebody says that it is judged
                 last.damage.extend(place.anew.then(|| place.lost()));
                 continue;
             }
+            // the index has seen it, also if no file and no note is left: what is begun now is no part of that
+            place.last = place.last.max(seen.segment);
             let lost = place.lost();
             if !new && !settings.begin_lost_anew {
                 return Err(Error::Lost { log });
@@ -616,8 +673,8 @@ impl<F: Files> Log<F> {
         // the first open of all was cut short between the two: the second is begun with the number of the first
         let known = a.salt.or(b.salt.map(|s| s.rotate_right(32)));
         let salt = known.filter(|_| new).unwrap_or(salt);
-        let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy)?;
-        let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None)?;
+        let (statements, a) = Chain::open(files.clone(), &a, settings.statements, salt, covers.0, last.copy, say)?;
+        let (own, b) = Chain::open(files.clone(), &b, settings.facts, salt.rotate_left(32), covers.1, None, say)?;
         last.damage.extend(a.lost.into_iter().chain(b.lost));
         last.only_from(statements.first);
         let aside: Vec<_> = a.aside.into_iter().chain(b.aside).collect();
@@ -634,31 +691,54 @@ impl<F: Files> Log<F> {
             reader,
             tidying: None,
             stopped: false,
+            reserve: 0,
             instance: Arc::default(),
             writers: vec![],
             found: vec![],
             aside,
         };
-        let fits = log.settle(&mut last, &a.last)?;
+        let (fits, again) = log.settle(&mut last, &a.last, say)?;
         log.finish(&a.last)?;
         log.finish(&b.last)?;
+        // from here on that commit is not the last one any more
+        for (segment, generation) in again {
+            log.finish_again(segment, generation)?;
+        }
         if a.cut_erasure {
             log.say_erased_again()?;
         }
         if let (true, Some((segment, generation))) = (a.cut_tidying, last.copy) {
             log.say_tidied_again(segment, generation)?;
         }
+        // now that it is said once more
+        a.rest.map_or(Ok(()), |rest| log.statements.cut_rest(rest))?;
+        log.statements.has_rest = false;
         log.found = last.damage;
+        let used_reserve = log.look_at_reserve() < reserved;
         let index_is_older = log.statements.is_inside_a_tidied(covers.0)?;
-        Ok((log, Opening { index_fits: fits && a.covers_ok && b.covers_ok, index_is_older, cut: a.cut + b.cut }))
+        Ok((
+            log,
+            Opening {
+                index_fits: fits && a.covers_ok && b.covers_ok,
+                index_is_older,
+                cut: a.cut + b.cut,
+                used_reserve,
+            },
+        ))
     }
 
     /// The record of an erasure that was the last commit is damaged and cut off. If its statements are
     /// overwritten it was confirmed: write it once more.
     fn say_erased_again(&mut self) -> Result<()> {
         let body = record::encode_targets(&[]);
-        for (number, row) in self.unsaid(self.statements.end(), true)?.take() {
-            self.statements.append(&[New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 }])?;
+        // all in one commit: it is written over the damaged one, and after a part of them nobody would look for the others
+        let voices = self.unsaid(self.statements.end(), true)?.take().into_iter();
+        let new: Vec<_> = voices
+            .map(|(number, row)| New { what: What::EraseVoice { number, row }, body: &body, reserve: 0 })
+            .collect();
+        if !new.is_empty() {
+            let files = self.files.clone();
+            reserve::with_room(&*files, &mut || self.statements.append(&new).map(drop))?;
         }
         Ok(())
     }
@@ -719,6 +799,7 @@ impl<F: Files> Log<F> {
     /// closed: after this, damage up to the end of a log is told of whatever else is lost. Nothing is lost without it.
     pub fn note_the_end(&mut self) -> Result<()> {
         self.ready()?;
+        self.fill_reserve();
         if self.statements.is_noted() && self.own.is_noted() {
             return Ok(());
         }
@@ -773,9 +854,14 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
-    /// Any error after writing began stops the log: what the disk holds is not known.
+    /// An error after writing began stops the log: what the disk holds is not known. But not where there was no room for a
+    /// commit and all of it was taken back: then the log is as it was before, and takes the next change once there is room.
+    ///
+    /// That is asked right after the commit, and once: whoever gives an error on to another `or_stop` stops the log there.
+    /// So does all that fails behind a commit.
     fn or_stop<T>(&mut self, r: Result<T>) -> Result<T> {
-        self.stopped |= r.is_err();
+        let undone = std::mem::take(&mut self.statements.intact) | std::mem::take(&mut self.own.intact);
+        self.stopped |= r.is_err() && !(undone && matches!(r, Err(Error::Full)));
         r
     }
 
@@ -798,7 +884,7 @@ impl<F: Files> Log<F> {
             .collect();
         let first = self.statements.next;
         chain::commit_len(&new)?;
-        let at = self.statements.append(&new);
+        let at = self.append(Which::Statements, &new, Use::Adds);
         let at = self.or_stop(at)?;
         let entries = puts.iter().zip(readings).zip(at).zip(first..);
         let entries = entries.map(|(((p, reading), at), number)| Entry {
@@ -874,7 +960,8 @@ impl<F: Files> Log<F> {
         let body = record::encode_targets(&targets);
         let new = [New { what: by, body: &body, reserve: 0 }];
         chain::commit_len(&new)?;
-        let done = self.statements.append(&new).and_then(|_| self.wipe_statements(&new[0].what, &targets));
+        let done = self.append(Which::Statements, &new, Use::Erases);
+        let done = done.and_then(|_| self.wipe_statements(&new[0].what, &targets));
         self.or_stop(done)
     }
 
@@ -896,16 +983,11 @@ impl<F: Files> Log<F> {
         if changes.iter().any(|c| c.space >= LOOSE) {
             return Err(Error::Invalid("a space the log keeps for itself"));
         }
-        self.change_any(changes, current)
+        let erases = changes.iter().all(|c| c.value.is_none());
+        self.change_any(changes, current, if erases { Use::Erases } else { Use::Adds })
     }
 
-    fn change_any(&mut self, changes: &[Change], current: Current) -> Result<Commit> {
-        self.change_or_make_room(changes, current, false)
-    }
-
-    /// With `room_can_be_made`, `Error::Full` does not stop the log if nothing is left of what was tried: the
-    /// caller frees something and tries again.
-    fn change_or_make_room(&mut self, changes: &[Change], current: Current, room_can_be_made: bool) -> Result<Commit> {
+    fn change_any(&mut self, changes: &[Change], current: Current, this: Use) -> Result<Commit> {
         if changes.is_empty() {
             return Ok(self.commit());
         }
@@ -936,16 +1018,11 @@ impl<F: Files> Log<F> {
         chain::commit_len(&new)?;
         // so that a log of facts that is lost is known to be lost: see `Log::open`
         let first = match self.statements.end() {
-            EMPTY => self.statements.append(&[]),
+            EMPTY => self.append(Which::Statements, &[], this),
             _ => Ok(vec![]),
         };
-        let begun = first.is_ok();
-        let at = match first.and_then(|_| self.append_facts(&new)) {
-            Err(Error::Full) if room_can_be_made && if begun { self.own.intact } else { self.statements.intact } => {
-                return Err(Error::Full)
-            }
-            at => at.and_then(|at| self.wipe_facts(&old).map(|()| at)),
-        };
+        let at = first.and_then(|_| self.append(Which::Facts, &new, this));
+        let at = at.and_then(|at| self.wipe_facts(&old).map(|()| at));
         let at = self.or_stop(at)?;
         let facts = new.into_iter().zip(at).filter_map(|(n, at)| match n.what {
             What::Put { space, key, .. } => Some(Fact::Put(space, key, at)),
@@ -953,12 +1030,6 @@ impl<F: Files> Log<F> {
             _ => None,
         });
         Ok(Commit { facts: facts.collect(), ..self.commit() })
-    }
-
-    /// The end of a commit of facts says which number the next statement gets: see [`Neighbour::number`].
-    fn append_facts(&mut self, new: &[New]) -> Result<Vec<At>> {
-        self.own.next = self.statements.next;
-        self.own.append(new)
     }
 
     fn wipe_facts<K: AsRef<[u8]>>(&self, old: &[(Space, K, At)]) -> Result<()> {

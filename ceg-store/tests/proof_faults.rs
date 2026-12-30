@@ -66,7 +66,7 @@ fn a_killed_process_then_an_open_then_a_cut() {
 /// a piece. They are there afterwards, whatever the killed process had begun.
 #[test]
 fn a_killed_process_then_a_change_then_a_cut() {
-    let (mut disks, mut lost) = (0, BTreeMap::<String, (u64, String)>::new());
+    let (mut disks, mut torn, mut lost) = (0, 0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 6 } else { 2 } {
         let files = any_disk(seed + 1);
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
@@ -84,7 +84,9 @@ fn a_killed_process_then_a_change_then_a_cut() {
             let now = files.record();
             for variant in 0..if full() { 6 } else { 2 } {
                 disks += 1;
-                let cut = SimFiles::from_disk(now.disk(now.len(), variant, &mut Rng(variant)), false);
+                let cut = now.disk(now.len(), variant, &mut Rng(variant));
+                torn += u64::from(after < record.len() && cut != files.disk());
+                let cut = SimFiles::from_disk(cut, false);
                 let what = match open(&cut) {
                     Err(e) => Some(format!("does not open: {e}")),
                     Ok((s, _)) => {
@@ -105,8 +107,8 @@ fn a_killed_process_then_a_change_then_a_cut() {
             }
         }
     }
-    println!("{disks} disks; confirmed and not there: {lost:?}");
-    assert!(lost.is_empty(), "{lost:?}");
+    println!("{disks} disks, on {torn} the cut lost something; confirmed and not there: {lost:?}");
+    assert!(torn > 300 && lost.is_empty(), "{torn}, {lost:?}");
 }
 
 /// The file of the last operation before the kill.
@@ -136,13 +138,13 @@ fn a_flipped_bit_at_any_moment() {
 /// that was not confirmed.
 #[test]
 fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
-    let (mut disks, mut took, mut told, mut cut_off, mut by_a_read) = (0, 0, 0, 0, 0);
+    let (mut disks, mut took, mut told, mut cut_off, mut by_a_read, mut not_read) = (0, 0, 0, 0, 0, 0);
     for seed in 1..=if full() { 20 } else { 2 } {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for n in 0..if full() { 4000 } else { 500 } {
             let point = record.len() - if n % 3 == 0 { 0 } else { rng.below(record.len() as u64) as usize };
             let mut disk = record.disk(point, 0, &mut rng);
@@ -176,8 +178,29 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
                 Err(Error::Damaged { file, .. }) if file == "index" => open(&files).unwrap(),
                 opened => opened.unwrap_or_else(|e| panic!("{place}: {e}")),
             };
-            let Ok(found) = content(&s) else { continue };
+            let found = match content(&s) {
+                Ok(found) => found,
+                // a bit of the index is wrong, and only a read met it: the store says so, and there is nothing to compare
+                Err(e) => {
+                    let of_index = matches!(&e, Error::IndexBroken)
+                        || matches!(&e, Error::Damaged { file, .. } if file == "index");
+                    assert!(of_index && hit.is_none(), "{place}: {e}");
+                    not_read += 1;
+                    continue;
+                }
+            };
             disks += 1;
+            // what this open took out of the logs: from the first byte on that is not as it was
+            let now = files.disk();
+            let ends: Vec<_> = logs
+                .iter()
+                .map(|(name, was)| {
+                    let is = now.0.get(*name).map_or(&[][..], |b| &b[..]);
+                    let same = was.iter().zip(is).take_while(|(a, b)| a == b).count();
+                    (*name, &was[..], same)
+                })
+                .filter(|(_, was, same)| *same < was.len())
+                .collect();
             for (name, value) in &want {
                 match found.get(name) {
                     Some(v) if v == value => continue,
@@ -197,7 +220,17 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
                 if is_in(key) || matches!(value, Found::Value(b) if b.len() > 3 && last(b)) {
                     continue;
                 }
-                if opening.cut > whole.1.cut {
+                let was_cut = |b: &[u8]| {
+                    !b.is_empty() && ends.iter().any(|(_, was, from)| was[*from..].windows(b.len()).any(|w| w == b))
+                };
+                let word_was_cut = || match value {
+                    Found::Value(b) => was_cut(&b[b.len().saturating_sub(16)..]),
+                    // the word of the erasure, of a row or of one voice
+                    Found::Erased => ends.iter().any(|(name, was, from)| {
+                        raw_records(name, was).iter().any(|r| r.to > *from && [4, 5].contains(&was[r.from + 1]))
+                    }),
+                };
+                if opening.cut > whole.1.cut && (was_cut(key) || word_was_cut()) {
                     cut_off += 1;
                     by_a_read += u64::from(hit.is_none());
                 } else if hit.is_none() && (!opening.damage.is_empty() || opening.facts_lost) {
@@ -211,8 +244,8 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
             }
         }
     }
-    println!("{disks} disks, {took} things gone: {cut_off} cut off at the end, {by_a_read} of them for a bit that was only read wrongly, {told} told of after a wrong read, all others hit");
-    assert!(took > 50);
+    println!("{disks} disks, {took} things gone: {cut_off} cut off at the end, {by_a_read} of them for a bit that was only read wrongly, {told} told of after a wrong read, all others hit; {not_read} not read for a bit of the index");
+    assert!(took > 50 && cut_off > 0 && not_read * 20 < disks, "{took} {cut_off} {not_read} of {disks}");
 }
 
 /// [`Work`], and why its looks failed.
@@ -255,7 +288,7 @@ fn a_flipped_bit_costs_one_thing_at_most() {
         drop(run);
         let disk = files.disk();
         let sizes: Vec<_> = disk.0.iter().filter(|f| !f.1.is_empty()).map(|(n, c)| (n, c.len() as u64)).collect();
-        let mut rng = Rng(seed);
+        let mut rng = seeded(seed);
         for n in 0..flips {
             // each file as often as every other one, or most of the bits hit the index
             let (name, len) = sizes[n % sizes.len()];
@@ -312,7 +345,7 @@ fn a_flipped_bit_before_an_empty_segment() {
         let header = files.touched(before..files.operations()).iter().rfind(|t| t.1 == "log-00000002").unwrap().0 - 1;
         drop(s);
         // all but the last write into the new segment and its sync
-        let mut disk = files.record().disk(header as usize, 0, &mut Rng(1));
+        let mut disk = files.record().disk(header as usize, 0, &mut seeded(1));
         if index_gone {
             disk.0.remove("index");
         }
@@ -342,7 +375,7 @@ impl Subject for TidiedFacts {
         }
     }
     fn work(&self, files: &SimFiles, ledger: &Ledger) -> Result<()> {
-        let (s, mut rng) = (self.open(files)?, Rng(1));
+        let (s, mut rng) = (self.open(files)?, seeded(1));
         for n in 0..9u8 {
             let (key, value) = ([n % 3], text(&mut rng, 1000));
             ledger.begin(vec![Change::Put(fact_name(1, &key), value.clone())]);
@@ -386,7 +419,7 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for after in (0..=record.len()).step_by(if full() { 1 } else { 5 }) {
             // all that was written is on the disk: a process that was killed, or a cut that lost nothing
             let disk = record.disk(after, 1, &mut rng);
@@ -431,7 +464,7 @@ fn a_wrong_bit_in_a_head_of_the_index_does_not_give_an_older_one() {
 /// open or at the one after it, and the open says so; what the store shows is what the log has.
 #[test]
 fn with_no_sound_head_the_index_is_made_again() {
-    let (mut opens, mut again, mut rng) = (0, 0, Rng(7));
+    let (mut opens, mut again, mut rng) = (0, 0, seeded(7));
     for seed in 1..=if full() { 10 } else { 2 } {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
@@ -481,7 +514,7 @@ fn a_wrong_bit_in_a_head_after_a_cut_and_more_work() {
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
         (0..46).for_each(|_| run.step().unwrap());
         drop(run);
-        let (record, mut rng) = (files.record(), Rng(seed));
+        let (record, mut rng) = (files.record(), seeded(seed));
         for cut in 0..if full() { 20 } else { 4 } {
             let after = rng.below(record.len() as u64 + 1) as usize;
             let next = SimFiles::from_disk(record.disk(after, cut % 4, &mut rng), true);

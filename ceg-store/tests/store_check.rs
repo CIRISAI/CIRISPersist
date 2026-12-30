@@ -6,7 +6,7 @@ use ceg_store::{
     files::Files,
     index::{Commit, Index, Line, MemoryIndex, Table, Walk},
     log::Change,
-    sim::{Rng, SimFiles},
+    sim::SimFiles,
     store::{Broke, Checked, IndexNews, Settings, Store, Text},
     types::{At, Held, Id, Key, Number, Position, Put, Space},
     Error, Result,
@@ -316,7 +316,7 @@ fn others_read_meanwhile_and_a_change_waits() {
 fn it_is_right_at_every_moment_of_the_work() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(3);
+    let mut rng = seeded(3);
     let all: Vec<Vec<u8>> = (0..300).map(|_| random_statement(&mut rng)).collect();
     let (done, reads) = (AtomicBool::new(false), AtomicUsize::new(0));
     let checks = std::thread::scope(|scope| {
@@ -332,7 +332,7 @@ fn it_is_right_at_every_moment_of_the_work() {
         for t in 0..2 {
             let (s, done, reads) = (&s, &done, &reads);
             scope.spawn(move || {
-                let mut rng = Rng(t);
+                let mut rng = seeded(t);
                 while !done.load(Ordering::Acquire) {
                     s.row(&id(rng.below(20))).unwrap();
                     reads.fetch_add(1, Ordering::Relaxed);

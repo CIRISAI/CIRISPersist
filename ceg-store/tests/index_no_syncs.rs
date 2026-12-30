@@ -13,7 +13,7 @@ use ceg_store::{
     types::Position,
     Result,
 };
-use index_common::{env, lines, Maker};
+use index_common::{env, lines, shifted, Maker};
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -100,7 +100,7 @@ fn look(disk: Disk, states: &States, promises_nothing: bool) -> &'static str {
 fn work(seed: u64, one_of: u64) -> (Record, States) {
     let files = SimFiles::new();
     let mut index = RedbIndex::open(NoSyncs(files.clone(), one_of, Arc::default())).unwrap();
-    let (mut model, mut m, mut states) = (MemoryIndex::default(), Maker::new(seed, 60), States::new());
+    let (mut model, mut m, mut states) = (MemoryIndex::default(), Maker::exactly(seed, 60), States::new());
     for n in 1..=60 {
         let mut commit = m.commit();
         commit.covers = Position { segment: 1, offset: n };
@@ -126,11 +126,12 @@ fn a_disk(record: &Record, seed: u64, n: u64, damaged: bool) -> Option<Disk> {
     Some(disk)
 }
 
+/// A known disk, by its number: `SHIFT` does not change it.
 /// The one disk of 16,806 on which the index was wrong and said nothing, before the head had a sum of all the sums.
 #[test]
 fn a_mix_of_two_times_is_seen() {
     let (record, states) = work(6, 7);
-    let disk = a_disk(&record, 6, 449, true).unwrap();
+    let disk = a_disk(&record, 6, 453, true).unwrap();
     // on a volume that keeps syncs nobody compares, and it is as it was: this is still that disk
     assert_eq!(look(disk.clone(), &states, false), "WRONG");
     assert_eq!(look(disk, &states, true), "begun anew");
@@ -141,13 +142,21 @@ fn a_mix_of_two_times_is_seen() {
 #[ignore = "started by the one below"]
 fn a_part() {
     let Ok(damaged) = std::env::var("DAMAGED") else { return };
-    let (seed, from) = (env("SEED", 1), env("FROM", 0));
+    let (seed, from) = (shifted(env("SEED", 1)), env("FROM", 0));
     let (record, states) = work(seed, env("ONE_OF", 7));
     std::panic::set_hook(Box::new(|_| ()));
     let mut out = std::fs::OpenOptions::new().append(true).open(std::env::var("OUT").unwrap()).unwrap();
     for n in from..(record.len() * 4) as u64 {
         let Some(disk) = a_disk(&record, seed, n, damaged == "1") else { continue };
         writeln!(out, "at {n}").unwrap();
+        // what the disk would be if nothing that was written were lost
+        let mut kept = record.disk(n as usize / 4, 1, &mut Rng(1)).0.remove("index").unwrap().to_vec();
+        if damaged == "1" {
+            kept[4096 * (n as usize % 2) + 76] ^= 8;
+        }
+        if *disk.0["index"] != kept {
+            writeln!(out, "CUTS THAT LOST SOMETHING").unwrap();
+        }
         let said = look(disk, &states, env("COMPARE", 1) == 1);
         if said == "WRONG" {
             eprintln!("WRONG: seed {seed}, disk {n}");
@@ -185,7 +194,18 @@ fn what_a_volume_without_syncs_gives() {
         println!(
             "one sync of {one_of} done, a head damaged: {}: {} disks: {count:?}",
             damaged == "1",
-            count.values().sum::<u64>()
+            count.values().sum::<u64>() - count.get("CUTS THAT LOST SOMETHING").unwrap_or(&0)
+        );
+        assert!(count.values().sum::<u64>() > 1000 * env("SEEDS", 10), "too few disks: {count:?}");
+        if env("COMPARE", 1) == 1 {
+            let bad =
+                ["WRONG", "THE PROCESS ENDS", "a panic out of the open", "a panic in a read", "a panic in closing"];
+            assert!(bad.iter().all(|k| !count.contains_key(*k)), "{count:?}");
+        }
+        // and that syncs are not kept has to show
+        assert!(
+            ["a state that was", "CUTS THAT LOST SOMETHING"].iter().all(|k| count.get(*k).is_some_and(|n| *n > 100)),
+            "{count:?}"
         );
     }
     let _ = std::fs::remove_file(out);

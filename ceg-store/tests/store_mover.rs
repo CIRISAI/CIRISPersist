@@ -91,7 +91,7 @@ fn with_lost_files(lost: &[&str]) -> Disk {
     disk
 }
 
-/// The first bytes of each file of these logs are gone, and the index is as it was.
+/// The first bytes of each file of these logs are gone, and the word of how far they go, and the index is as it was.
 fn damaged(lost: &[&str]) -> Disk {
     let files = SimFiles::from_disk(filled(), false);
     let logs: Vec<_> =
@@ -100,6 +100,7 @@ fn damaged(lost: &[&str]) -> Disk {
     for name in &logs {
         files.open(name, false).unwrap().unwrap().write_at(&[0; 1024], 0).unwrap();
     }
+    files.delete("confirmed").unwrap();
     files.disk()
 }
 
@@ -127,7 +128,7 @@ fn cuts(disk: Disk) {
     }
     let record = files.record();
     let mut rng = Rng(7);
-    let mut halfway = 0;
+    let (mut halfway, mut took, mut disks) = (0, 0, 0);
     for after in 0..=record.len() {
         // every fifth place, and all near the end, with nothing, all and mixes of what was not safe
         if after % 5 != 0 && after + 8 < record.len() {
@@ -135,6 +136,9 @@ fn cuts(disk: Disk) {
         }
         for variant in 0..6 {
             let cut = record.disk(after, variant, &mut rng);
+            // a cut that takes nothing says nothing
+            disks += 1;
+            took += usize::from(cut != record.killed(after).disk());
             if after == record.len() {
                 is_wiped(&cut);
             }
@@ -147,6 +151,7 @@ fn cuts(disk: Disk) {
             }
         }
     }
+    assert!(took * 10 >= disks, "{took} of {disks} cuts took something");
     assert!(halfway > 10, "no cut fell into the middle");
 }
 
@@ -176,6 +181,8 @@ fn it_is_never_said_to_be_done_after_an_error() {
 fn a_full_disk_does_not_stop_it() {
     let files = SimFiles::from_disk(filled(), false);
     files.set_free(Some(0));
+    let more = files.open("reserve", false).unwrap().unwrap();
+    assert!(more.write_at(b"x", 1 << 20).is_err(), "there is room");
     wipe(&files).unwrap();
     is_wiped(&files.disk());
 }
@@ -275,11 +282,13 @@ fn no_block_is_given_back_with_a_text_in_it() {
     let disk = filled();
     let files = SimFiles::from_disk(disk.clone(), false);
     wipe(&Strict(files.clone())).unwrap();
+    let mut failed = 0;
     for at in 0..files.operations() {
         let files = SimFiles::from_disk(disk.clone(), false);
         files.fail_at(at, Fault::Sync);
-        let _ = wipe(&Strict(files));
+        failed += u32::from(wipe(&Strict(files)).is_err());
     }
+    assert!(failed > 10, "{failed}");
 }
 
 #[test]
@@ -388,6 +397,7 @@ fn the_names_of_a_store() {
         "tidying",
         "statements-lost",
         "facts-moving",
+        "not-told",
         "log-first",
         COPY,
     ] {
@@ -434,7 +444,7 @@ fn no_file_of_a_store_is_forgotten() {
     work(&files, |files| Poor(files, true));
     look(files);
     for name in
-        ["confirmed", "tidying", "closed", "index", "facts-lost", "facts-moving", "statements-lost", "log-00000001-b"]
+        ["confirmed", "tidying", "closed", "index", "facts-lost", "not-told", "statements-lost", "log-00000001-b"]
     {
         assert!(names.contains(name), "the work never makes {name}: {names:?}");
     }

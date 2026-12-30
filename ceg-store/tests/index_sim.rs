@@ -4,19 +4,22 @@ mod index_common;
 use ceg_store::{
     index::{Commit, Fact, Index, MemoryIndex, RedbIndex, Walk},
     sim::{
-        harness::{faults, flipped_bits, power_cuts, Change, Found, Ledger, Plan, Seen, Subject},
+        harness::{faults, flipped_bits, power_cuts, power_cuts_in, Change, Found, Ledger, Plan, Seen, Subject},
         SimFiles,
     },
     types::Position,
     Error, Result,
 };
-use index_common::{env, everything, last_number, Maker};
+use index_common::{env, everything, last_number, shifted, Maker};
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const IDS: u64 = 12;
+const MOST_STEPS: u64 = 300;
+/// What the ledger calls a step in which the file got shorter.
+const SHORTER: &str = "the file gets shorter";
 
 type Names = BTreeMap<Vec<u8>, Found>;
 
@@ -34,8 +37,8 @@ struct Work {
     /// All that the index says at each commit, by the position it covers and the rule's version.
     said: BTreeMap<(Position, u64), String>,
     cache: usize,
-    /// The file got shorter at some time.
-    shrank: AtomicBool,
+    /// In how many steps the file got shorter.
+    shorter: AtomicU64,
 }
 
 /// What the harness is told: rows by number and facts by key, each with where it is. The index is not what
@@ -70,7 +73,7 @@ impl Work {
     fn new(seed: u64, steps: u64, cache: usize) -> Self {
         let mut m = Maker::new(seed, IDS);
         let mut model = MemoryIndex::new();
-        let mut w = Work { steps: vec![], said: BTreeMap::new(), cache, shrank: AtomicBool::new(false) };
+        let mut w = Work { steps: vec![], said: BTreeMap::new(), cache, shorter: AtomicU64::new(0) };
         w.said.insert(Default::default(), everything(&model, IDS).unwrap());
         for n in 0..steps {
             let before = names(&model).unwrap();
@@ -95,6 +98,19 @@ impl Work {
         w
     }
 
+    /// Work that goes on until the file has got shorter in `times` of its steps, whatever the seed is.
+    fn until_shorter(seed: u64, cache: usize, times: u64) -> Self {
+        for steps in (45..=MOST_STEPS).step_by(15) {
+            let work = Work::new(seed, steps, cache);
+            let files = SimFiles::new();
+            work.work(&files, &Ledger::of(&files)).unwrap();
+            if work.shorter.swap(0, Ordering::Relaxed) >= times {
+                return work;
+            }
+        }
+        panic!("in {MOST_STEPS} steps the file did not get shorter {times} times");
+    }
+
     /// Does it say what the model said at the commit it says it is at? All of it, not only the names.
     fn right(&self, i: &dyn Index) -> Result<bool> {
         let (at, _, version) = i.covers();
@@ -114,6 +130,7 @@ impl Subject for Work {
         let (mut waiting, mut size) = (0, 0);
         for (step, changes, flush) in &self.steps {
             let mut safe = *flush;
+            let from = files.operations();
             match step {
                 Step::Add(commit) => {
                     ledger.begin(changes.clone());
@@ -146,7 +163,8 @@ impl Subject for Work {
             }
             let now = files.disk().0.get("index").map_or(0, |f| f.len());
             if now < size && !matches!(step, Step::Reset(_)) {
-                self.shrank.store(true, Ordering::Relaxed);
+                self.shorter.fetch_add(1, Ordering::Relaxed);
+                ledger.part(SHORTER, from..files.operations());
             }
             size = now;
         }
@@ -177,11 +195,22 @@ impl Subject for Work {
 fn a_power_cut_leaves_an_earlier_commit_whole() {
     let disks = env("CUTS", 8000);
     for (seed, cache) in [(1, 8 << 20), (2, 0)] {
-        let work = Work::new(seed, 45, cache);
-        let report = power_cuts(&work, Plan { seed, ..Plan::disks(disks / 2) }).unwrap();
-        println!("cache {cache}: {report}");
+        let work = Work::until_shorter(seed, cache, 1);
+        let report = power_cuts(&work, Plan { seed: shifted(seed), ..Plan::disks(disks / 2) }).unwrap();
+        println!("cache {cache}, {} steps: {report}", work.steps.len());
         assert!(report.clean(), "{report}");
-        assert!(work.shrank.load(Ordering::Relaxed), "no cut around a file getting shorter");
+        assert!(
+            report.disks > disks / 3 && report.different > disks / 8 && report.second_cuts > disks / 40,
+            "{report}"
+        );
+        // a cut that loses nothing leaves one disk for each operation
+        assert!(report.different > 2 * report.operations, "too few cuts lost something: {report}");
+        let around = Plan { seed: shifted(seed + 9), ..Plan::disks(disks / 8) };
+        let report = power_cuts_in(&work, around, SHORTER, &SimFiles::new).unwrap();
+        println!("around a file getting shorter {} times: {report}", work.shorter.load(Ordering::Relaxed));
+        assert!(report.clean(), "{report}");
+        // 3.6 to 16 for each operation under sixteen shifts, and one at the most if no cut loses anything
+        assert!(report.different > 2 * report.operations, "too few cuts there lost something: {report}");
     }
 }
 
@@ -194,7 +223,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
     assert_eq!(asked, [0; 4], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.takes_no_new_row], [0; 3], "{report}");
     assert_eq!(report.a_call_fails, 0, "{report}");
-    assert!(report.confirmed_lost > 0, "no sync failed: {report}");
+    assert!(report.disks > 400 && report.confirmed_lost > 10, "too few syncs failed: {report}");
 }
 
 /// What is damaged is an error, a new index or, for its newest head, the commit before: never another answer.
@@ -203,7 +232,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
 fn a_flipped_bit_is_found_out() {
     let report = flipped_bits(&Work::new(4, 30, 0), env("FLIPS", 2000), 7).unwrap();
     println!("{report}");
-    assert!(report.disks > 0 && report.does_not_open + report.a_call_fails > 0);
+    assert!(report.does_not_open + report.a_call_fails > report.disks / 5, "{report}");
     assert_eq!([report.panics, report.wrong_bytes], [0; 2], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.missing_before_a_later_one], [0; 3], "{report}");
 }

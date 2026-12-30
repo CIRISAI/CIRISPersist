@@ -196,6 +196,7 @@ fn an_export_is_the_statements() {
     // a part of an export is not taken for the whole
     let text = folder.run("export", &[]).out;
     let whole: Vec<_> = text.lines().collect();
+    assert!(whole.len() > 5);
     assert!((0..whole.len()).all(|n| read_export(&whole[..n].join("\n")).is_none()));
     let without: Vec<_> = whole.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, l)| *l).collect();
     assert!(read_export(&without.join("\n")).is_none());
@@ -1084,6 +1085,7 @@ fn a_record_of_an_unknown_kind() {
 fn a_log_that_begins_later() {
     let mut files = closed().files();
     let old = files.iter().filter(|f| f.0.starts_with("log-")).map(|f| f.0.clone()).collect::<Vec<_>>();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }
@@ -1424,7 +1426,7 @@ fn files_of_bytes_without_a_record() {
 
     // a file that has to go is one the log knows: the next open removes it
     let folder = with_log(&folder, |log| {
-        let (mut writer, _) = log.begin_piece(&[7; 32], 100, &|_, _| Ok(None)).unwrap();
+        let mut writer = log.begin_piece(&[7; 32], 100, &|_, _| Ok(None)).unwrap().0.unwrap();
         writer.write(&[1; 50]).unwrap();
     });
     let list = folder.run("list", &["--pieces"]);
@@ -1731,14 +1733,169 @@ fn names_that_were_taken_along() {
     let line = |hash: &str| list.out.lines().find(|l| l.contains(hash)).unwrap();
     assert!(line(&piece).ends_with("a piece whose record is lost: the index still names it"), "{list:?}");
     assert!(line(&hex(&[9; 32])).ends_with(&hex(&[9; 32])), "{list:?}");
+}
 
-    // an open that was cut on the way; an empty file is one that came back after it was deleted
-    for (bytes, told) in [(&[1, 0, 0, 0, 77][..], true), (&[], false)] {
-        after.write("facts-moving", bytes);
-        for (command, words) in [("check", &[][..]), ("list", &[])] {
-            let said = after.run(command, words);
-            let note = "note: an open of this store was cut while it took the names of lost facts";
-            assert_eq!(said.out.contains(note), told, "{command}: {said:?}");
+/// What an open found and mended is told by every open until the program has done something, and so by the tool. It is a fault, but
+/// what a power cut leaves is none.
+#[test]
+fn what_an_open_found_is_told_after_it() {
+    const TOLD: &str = "found by an open, see the note on not-told: ";
+    // a store that is opened and dropped without a word, as if the process was killed
+    let opened = |mut files: std::collections::BTreeMap<String, Vec<u8>>, name: &str, hurt: &dyn Fn(&mut Vec<u8>)| {
+        hurt(files.get_mut(name).unwrap());
+        let folder = Folder::of(&files);
+        let (store, opening) = open_saying(&folder, false);
+        drop(store);
+        (Folder::of(&folder.files()), opening)
+    };
+    let sound = closed().files();
+    let (folder, opening) = opened(sound.clone(), "newest-log", &|b| b.fill(0));
+    assert_eq!(opening.damage.len(), 1, "{opening:?}");
+    let check = folder.run("check", &[]);
+    let line = format!("DAMAGED newest-log at 0: {TOLD}no sound note of the newest segment of this log");
+    assert!(check.code == 1 && check.out.contains(&line), "{check:?}");
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    assert!(check.out.contains("newest segment of the log of statements: 4, as noted"), "it is mended: {check:?}");
+    let note = "note: not-told holds what an open of this store found";
+    let list = folder.run("list", &[]);
+    assert!(list.code == 0 && list.out.contains(note) && list.out.contains("\n  damage: see check\n"), "{list:?}");
+    assert!(!check.out.contains("  the index was of no use") && !check.out.contains(" of it cannot be read"));
+
+    // what is still there is told once
+    let files = folder.files();
+    let mut both = files.clone();
+    both.get_mut("newest-log").unwrap().fill(0);
+    let check = Folder::of(&both).run("check", &[]);
+    assert!(check.out.ends_with("NOT SOUND: 1 faults\n") && !check.out.contains(TOLD), "{check:?}");
+
+    // the end of a write that was cut is no fault, and what is before it counts
+    let mut torn = files.clone();
+    torn.get_mut("not-told").unwrap().extend([7; 13]);
+    let check = Folder::of(&torn).run("check", &[]);
+    assert!(check.code == 1 && check.out.contains(&line), "{check:?}");
+    assert!(check.out.contains("\n  13 bytes of it cannot be read"), "{check:?}");
+    // an empty file says nothing, for a deleted one comes back so; and alone the file is no store
+    torn.insert("not-told".into(), vec![]);
+    let check = Folder::of(&torn).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("not-told"), "{check:?}");
+    let alone = Folder::new();
+    alone.write("not-told", &files["not-told"]);
+    has_no_store(&alone, "only what an open found");
+
+    // the program has done something: it knew
+    let store = open(&folder);
+    put(&store, 900, 90, b"more");
+    put(&store, 901, 91, b"and more");
+    let check = close(&folder, store).run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("not-told"), "{check:?}");
+
+    // an index that was made again is no fault of the store
+    let (folder, opening) = opened(sound.clone(), "index", &|b| b[..8192].fill(0));
+    assert!(opening.index_broke.is_some() && opening.damage.is_empty(), "{opening:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains(note), "{check:?}");
+    assert!(check.out.contains("\n  the index was of no use: the block at "), "{check:?}");
+    // nor is an end that was never confirmed
+    let mut open_one = {
+        let folder = Folder::of(&sound);
+        let store = open(&folder);
+        put(&store, 902, 92, b"the last");
+        drop(store);
+        folder.files()
+    };
+    let last = open_one.keys().filter(|n| n.starts_with("log-0")).max().unwrap().clone();
+    open_one.get_mut(&last).unwrap().extend([0xCE; 40]);
+    let (folder, opening) = opened(open_one, &last, &|_| {});
+    assert!(opening.cut == 40 && opening.damage.is_empty(), "{opening:?}");
+    let check = folder.run("check", &[]);
+    assert!(check.code == 0 && check.out.contains("\n  40 bytes that were never confirmed were cut off"), "{check:?}");
+}
+
+/// One loss is one fault, also if the open that found it wrote down another place of it than the log finds now: by the store's own word of
+/// what is one loss. The end of a file is one, wherever it begins. Two losses stay two.
+#[test]
+fn one_loss_is_one_fault() {
+    let mut sound = closed().files();
+    sound.remove("index");
+    let last = "log-00000003";
+    let cut = |len: usize| {
+        let mut files = sound.clone();
+        files.get_mut(last).unwrap().truncate(len);
+        files
+    };
+    let size = sound[last].len();
+    let first = Folder::of(&cut(size - 100));
+    let (store, opening) = open_saying(&first, false);
+    drop(store);
+    let is_end = |d: &ceg_store::log::Damage| d.kind == ceg_store::log::Harm::End && d.file == last;
+    assert!(opening.damage.iter().any(is_end), "{opening:?}");
+    let word = first.read("not-told");
+    // the file has lost more since
+    let check = |mut files: std::collections::BTreeMap<String, Vec<u8>>, with: bool| {
+        if with {
+            files.insert("not-told".into(), word.clone());
+        }
+        let check = Folder::of(&files).run("check", &[]);
+        assert_eq!(check.code, 1, "{check:?}");
+        check.out.lines().filter(|l| l.starts_with("DAMAGED")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let (without, with) = (check(cut(size - 300), false), check(cut(size - 300), true));
+    assert!(!without.is_empty() && without.iter().all(|l| l.contains(last)), "{without:?}");
+    assert_eq!(with, without);
+    // another file has lost something: what the open found is there besides
+    let mut files = sound.clone();
+    files.get_mut("log-00000002").unwrap()[1024..1100].fill(0);
+    let (without, with) = (check(files.clone(), false), check(files, true));
+    assert_eq!(with.len(), without.len() + opening.damage.len(), "{with:?}");
+}
+
+/// The files of a folder.
+type Files = std::collections::BTreeMap<String, Vec<u8>>;
+
+/// A store that lost statements says so at every later open, and so does the tool: also where nothing in the files shows it any more.
+#[test]
+fn the_store_has_said_that_statements_were_lost() {
+    const NOTE: &str = "note: this store has said that statements were lost: what is not there may have been\n";
+    const LAST: &str = "what was checked is sound. But statements were lost before, see above\n";
+    const BOTH: &str = "what was checked is sound. But statements and facts were lost before, see above\n";
+    let sound = closed();
+    let check = sound.run("check", &[]);
+    assert!(check.code == 0 && !check.out.contains("statements were lost"), "{check:?}");
+    // hurt, opened, tidied, with one more statement, and closed
+    let made = |hurt: &dyn Fn(&mut Files)| {
+        let mut files = sound.files();
+        files.remove("index");
+        hurt(&mut files);
+        let folder = Folder::of(&files);
+        let (store, opening) = open_saying(&folder, true);
+        assert!(opening.statements_lost && !opening.damage.is_empty(), "{opening:?}");
+        if !opening.aside.is_empty() {
+            // somebody has judged that the log was lost, so nothing says it any more but this file
+            store.remove_aside(ceg_store::log::Which::Statements).unwrap();
+        }
+        for n in (1..store.segments()).filter(|_| opening.aside.is_empty()) {
+            store.tidy(n).unwrap();
+        }
+        put(&store, 900, 90, b"");
+        let folder = close(&folder, store);
+        let (store, opening) = open_saying(&Folder::of(&folder.files()), false);
+        assert!(opening.statements_lost && opening.damage.is_empty(), "{opening:?}");
+        drop(store);
+        folder
+    };
+    let hole = made(&|files| files.get_mut("log-00000002").unwrap()[1024..1100].fill(0));
+    let all = made(&|files| files.iter_mut().filter(|f| f.0.starts_with("log-0")).for_each(|f| f.1.fill(0)));
+    // how far either log went is not known then, so both may have lost something
+    let no_word = made(&|files| _ = files.remove("confirmed"));
+    // the hole has a place that stays; of the other two nothing in the files shows it any more
+    for (folder, code, last) in [(&hole, 1, "NOT SOUND: 1 faults\n"), (&all, 0, LAST), (&no_word, 0, BOTH)] {
+        let check = folder.run("check", &[]);
+        assert!(check.code == code && check.out.ends_with(last), "{check:?}");
+        assert_eq!(check.out.contains("DAMAGED"), code == 1, "{check:?}");
+        let export = folder.run("export", &[]);
+        assert_eq!(export.err.matches(NOTE).count(), 1, "{export:?}");
+        for said in [check, folder.run("list", &[]), folder.run("show", &["1"])] {
+            assert_eq!(said.out.matches(NOTE).count(), 1, "{said:?}");
         }
     }
 }
@@ -1748,6 +1905,7 @@ fn names_that_were_taken_along() {
 fn facts_that_are_set_aside() {
     let mut files = closed().files();
     let old: Vec<_> = files.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }
@@ -1838,6 +1996,50 @@ fn has_no_store(folder: &Folder, what: &str) {
 
 /// What the wipe of the mover leaves of a store is none: the lock, empty folders, and what others put there. Nor is it one
 /// again if a power cut brings the deleted files back, for they are empty then.
+/// What is in the file `reserve` says nothing, and an erasure on a full disk cuts it shorter. So nothing about it is a fault
+/// or needs recovery, and alone it is no store.
+#[test]
+fn what_is_kept_for_a_full_disk_is_never_a_fault() {
+    const WHOLE: usize = 65536;
+    let folder = closed();
+    let sound = folder.run("check", &[]);
+    let line = |n: usize, more: &str| format!("kept for erasures on a full disk: {n} of {WHOLE} bytes{more}\n");
+    assert!(sound.code == 0 && sound.out.contains(&line(WHOLE, "")), "{sound:?}");
+    let list = folder.run("list", &[]);
+    let right = folder.files().remove("reserve").unwrap();
+    assert_eq!(right.len(), WHOLE);
+    for len in (0..=WHOLE).step_by(8192).chain([1, 511, WHOLE - 1, WHOLE + 1, 2 * WHOLE]) {
+        for byte in [None, Some(0), Some(0xFF)] {
+            let bytes: Vec<u8> = (0..len).map(|i| byte.unwrap_or(right[i % WHOLE])).collect();
+            folder.write("reserve", &bytes);
+            let more = if len < WHOLE {
+                ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+            } else {
+                ""
+            };
+            let expected = sound.out.replace(&line(WHOLE, ""), &line(len.min(WHOLE), more));
+            let check = folder.run("check", &[]);
+            assert_eq!((check.code, &check.out), (0, &expected), "{len} bytes of {byte:?}");
+            assert_eq!(folder.run("list", &[]).out, list.out, "{len} bytes of {byte:?}");
+        }
+    }
+    std::fs::remove_file(folder.0.join("reserve")).unwrap();
+    let check = folder.run("check", &[]);
+    assert!(
+        check.code == 0
+            && check.out.contains(&line(
+                0,
+                ". The store fills it before it takes anything new, and refuses that while the disk has no room"
+            )),
+        "{check:?}"
+    );
+    assert_eq!(folder.run("list", &[]).out, list.out);
+
+    let alone = Folder::new();
+    alone.write("reserve", &right);
+    has_no_store(&alone, "only what is kept for a full disk");
+}
+
 #[test]
 fn a_wiped_folder_has_no_store() {
     // one with nearly every kind of file, and one that lost both logs, with their files set aside

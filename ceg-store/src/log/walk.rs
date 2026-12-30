@@ -91,12 +91,15 @@ impl<F: Files> Log<F> {
         // told once more where everything is that it had already.
         let (mut damage, mut told_again) = (false, false);
         // Or that a row was erased. Then its statements say so and nothing after them does. After the first
-        // damage: the rows of which that is so up to here.
-        let mut unsaid: Option<Unsaid> = None;
+        // damage: the rows of which that is so up to here. A walk over all of the log knows it from its beginning.
+        let all = chain.kind == Kind::Statements && from == Position { segment: chain.first, offset: HEADER };
+        let mut unsaid = all.then(Unsaid::default);
         // nothing before `from` is read, but its files have to be there
         for n in chain.first..from.segment {
-            if let Err(Error::Damaged { file, at }) = chain.segment(n) {
-                damaged.push(Damage::of(Harm::Segment, file, at, 0));
+            match chain.segment(n) {
+                Err(Error::Damaged { file, at }) => damaged.push(Damage::of(Harm::Segment, file, at, 0)),
+                // a look that failed is no answer
+                s => _ = s?,
             }
         }
         // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last
@@ -120,6 +123,11 @@ impl<F: Files> Log<F> {
                 if size < h.previous_end {
                     let len = u64::from(h.previous_end - size);
                     damage = true;
+                    // the open that found it said it already, and not what is next to it: it is among what was there before this walk
+                    if let Some(i) = damaged.iter().position(|d| d.kind == Harm::End && d.file == file) {
+                        damaged.remove(i);
+                        near.open = near.open.saturating_sub(1);
+                    }
                     damaged.push(near.of(Harm::End, file, size.into(), len));
                 }
             }
@@ -278,6 +286,12 @@ impl<F: Files> Log<F> {
                 damaged.push(near.of(Harm::End, s.name.clone(), size.into(), len));
             }
         }
+        // The record of the last erasure may have been cut off damaged, and the power gone while it was written once more.
+        let numbers: Vec<_> = unsaid.filter(|_| all).map(|mut u| u.take()).unwrap_or_default();
+        if !numbers.is_empty() {
+            let erased_voices = numbers.into_iter().map(|(number, _)| number).collect();
+            tell(Commit { erased_voices, ..Commit::default() }, chain.end())?;
+        }
         damaged.extend(last_words.left());
         if !over.is_empty() {
             tell(Commit { facts: over, ..Commit::default() }, chain.end())?;
@@ -392,17 +406,32 @@ impl Near {
 pub(super) struct Unsaid(HashMap<Id, Vec<(Number, bool)>>);
 
 impl Unsaid {
+    /// An index made from the log holds each erased statement here until its record comes. So with no more room than it takes: most rows
+    /// have one voice.
+    fn add(&mut self, row: Id, voice: (Number, bool)) {
+        let voices = self.0.entry(row).or_default();
+        if voices.is_empty() {
+            voices.reserve_exact(1);
+        }
+        voices.push(voice);
+    }
+
     fn note(&mut self, h: &Head, body: &Body) {
         match (&h.what, body, h.mark) {
             (What::Statement { row, number, .. }, Body::Erased(_), _) => {
-                self.0.entry(*row).or_default().push((*number, true));
+                self.add(*row, (*number, true));
             }
             (What::Statement { row, number, .. }, Body::Damaged, Mark::Unsound) => {
-                self.0.entry(*row).or_default().push((*number, false));
+                self.add(*row, (*number, false));
             }
             (What::Erase { row }, ..) => _ = self.0.remove(row),
             (What::EraseVoice { row, number }, ..) => {
-                self.0.entry(*row).or_default().retain(|v| v.0 != *number);
+                if let Some(voices) = self.0.get_mut(row) {
+                    voices.retain(|v| v.0 != *number);
+                    if voices.is_empty() {
+                        self.0.remove(row);
+                    }
+                }
             }
             _ => {}
         }

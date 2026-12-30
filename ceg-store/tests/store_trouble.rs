@@ -4,7 +4,7 @@ use ceg_store::{
     files::Files,
     index::MemoryIndex,
     log::Change,
-    sim::{Fault, Rng, SimFiles},
+    sim::{Fault, SimFiles},
     store::{Store, Text},
     types::{Held, Id, Put},
     Error,
@@ -194,14 +194,14 @@ fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     s.put(&[put(3, 3, b"\0\0\0\0")]).unwrap();
     drop(s);
     files.delete("index").unwrap();
-    let (s, _) = open(&files).unwrap();
+    let (s, opening) = open(&files).unwrap();
+    assert!(opening.damage.len() == 1 && s.statement(&id(101)).unwrap().unwrap().text == Text::Damaged);
     s.erase(&id(1)).unwrap();
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
 
-/// An erasure whose record is damaged, and an index made again. In the first case the log tells the index of it
-/// all the same; in the second (it was the last commit, and its end is damaged too) the index says "not erased".
-/// The log has no text for it either way, and that is what counts.
+/// An erasure whose record is damaged, and an index made again. The log tells the index of it all the same, also where it was the
+/// last commit and its end is damaged too: the statement says by its mark that it is erased. And the log has no text for it.
 #[test]
 fn the_log_is_believed_about_an_erasure() {
     for last in [false, true] {
@@ -221,8 +221,9 @@ fn the_log_is_believed_about_an_erasure() {
         }
         drop(s);
         files.delete("index").unwrap();
-        let (s, _) = open(&files).unwrap();
-        assert_eq!(s.held(&id(101)).unwrap().unwrap().erased, !last);
+        let (s, opening) = open(&files).unwrap();
+        assert!(!opening.damage.is_empty(), "last: {last}");
+        assert!(s.held(&id(101)).unwrap().unwrap().erased, "last: {last}");
         let voice = s.statement(&id(101)).unwrap().unwrap();
         assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
     }
@@ -236,9 +237,10 @@ fn tidying_flushes_the_index_first() {
     let files = SimFiles::new();
     let settings = ceg_store::store::Settings { flush_every: 100_000, ..settings() };
     let (s, _) = open_as(&files, 1, settings).unwrap();
-    let mut rng = Rng(2);
-    let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
-    // flushed in the middle of the first segment
+    let mut rng = seeded(2);
+    let mut all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
+    // flushed in the middle of the first segment: the first four fit into it, however long they came out
+    all.iter_mut().take(4).for_each(|b| b.truncate(700));
     for (n, b) in all.iter().enumerate() {
         s.put(&[put(n as u64, n as u64, b)]).unwrap();
         s.change(&[Change { space: 1, key: &[n as u8 % 5], value: Some(&b[..b.len().min(900)]) }]).unwrap();
@@ -286,7 +288,7 @@ fn a_wrong_bit_while_opening() {
     for read in 0..reads {
         for bit in 0..4u64 {
             let files = copy(&files);
-            files.flip_in_read(read, Rng(read << 8 | bit).next());
+            files.flip_in_read(read, seeded(read << 8 | bit).next());
             let (s, opening) = match open(&files) {
                 Ok(it) => it,
                 Err(_) => {
@@ -339,8 +341,19 @@ fn it_stops_after_an_error() {
                 continue;
             };
             assert!(matches!((fault, failed), (Fault::Full, Error::Full) | (_, Error::Io(_))));
-            assert!(s.is_stopped());
             files.heal();
+            if fault == Fault::Full {
+                // nothing is left of what did not fit, and there is room now: the same store takes it
+                assert!(!s.is_stopped());
+                s.put(&[put(n, 1, &b)]).unwrap();
+                assert_eq!(s.feed(0, 999).unwrap().len(), n as usize);
+                s.close().unwrap();
+                let (s, opening) = open(&files).unwrap();
+                assert!(opening.damage.is_empty() && s.feed(0, 999).unwrap().len() == n as usize);
+                seen += 1;
+                continue;
+            }
+            assert!(s.is_stopped());
             let before = files.operations();
             assert!(matches!(s.put(&[put(99, 1, &b)]), Err(Error::Stopped)));
             assert!(matches!(s.erase(&id(1)), Err(Error::Stopped)));
@@ -409,32 +422,64 @@ fn a_piece_that_does_not_fit() {
 
 /// An index from before, whole: a deletion a power cut took back, or a copy somebody put there. The log tells
 /// it what happened since, or it is made again; never is it believed.
+///
+/// The price of asking an index that is given up: what was removed since it was written, and of whose removal the log has no word any more, is named again
+/// and reads as damaged. Each such name is shown to be one, the open says how many there are, and who removes them is rid of them.
 #[test]
 #[cfg(feature = "redb")]
 fn an_old_index_comes_back() {
-    let (mut fits, mut again) = (0, 0);
+    let (mut fits, mut again, mut named) = (0, 0, 0);
     for seed in 1..=4 {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
-        let mut old: Vec<Arc<Vec<u8>>> = vec![];
+        let mut old: Vec<(Arc<Vec<u8>>, Names)> = vec![];
+        // all that was ever there: an index on the disk is behind, so it can have what was removed a moment ago
+        let mut ever = Names::new();
         for step in 0..2 * KINDS.len() {
             run.step().unwrap();
+            ever.extend(run.truth.names());
             if step % 3 == 0 {
-                old.push(files.disk().0["index"].clone());
+                old.push((files.disk().0["index"].clone(), ever.clone()));
             }
         }
-        for index in old {
+        for (index, then) in old {
             let mut disk = files.disk();
             disk.0.insert("index".into(), index);
             let files = SimFiles::from_disk(disk, false);
             let (s, opening) = open(&files).unwrap();
             *(if opening.index_made_again { &mut again } else { &mut fits }) += 1;
-            assert_eq!(content(&s).unwrap(), run.truth.names());
+            let truth = run.truth.names();
+            assert_eq!(content(&s).unwrap(), truth);
+            let was_removed = |name: Vec<u8>| then.contains_key(&name) && !truth.contains_key(&name);
+            let mut names = 0;
+            for space in SPACES {
+                for key in s.facts(space, &[], usize::MAX).unwrap() {
+                    if s.fact(space, &key).is_err() {
+                        assert!(was_removed(fact_name(space, &key)), "{space} {key:?} is named and was not removed");
+                        s.change(&[Change { space, key: &key, value: None }]).unwrap();
+                        names += 1;
+                    }
+                }
+            }
+            for hash in s.pieces(&[0; 32], usize::MAX).unwrap() {
+                if s.read_piece(&hash, 0, 1).is_err() {
+                    assert!(was_removed(piece_name(&hash)), "a piece is named and was not removed");
+                    s.remove_piece(&hash).unwrap();
+                    names += 1;
+                }
+            }
+            assert_eq!(opening.facts_named, names, "{opening:?}");
+            assert!(names == 0 || opening.index_made_again && !opening.facts_lost, "{opening:?}");
+            named += usize::from(names > 0);
+            // and then they are gone, also for the next open
+            assert_eq!(content(&s).unwrap(), truth);
             assert!(index_is_right(&s, files.disk(), settings()).unwrap());
+            s.close().unwrap();
+            assert_eq!(open(&files).unwrap().1.facts_named, 0);
         }
     }
-    println!("{fits} were told the rest, {again} made again");
-    assert!(fits > 5 && again > 5);
+    println!("{fits} were told the rest, {again} made again; {named} named what was removed since");
+    assert!(fits > 5 && again > 5 && named * 2 < again, "{fits}, {again}, {named}");
 }
 
 /// A position alone is what tells it: an index from before a tidying does not look current.
@@ -443,7 +488,7 @@ fn an_old_index_comes_back() {
 fn an_index_from_before_a_tidying_is_not_current() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
-    let mut rng = Rng(2);
+    let mut rng = seeded(2);
     let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
     all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
     s.erase(&id(0)).unwrap();
@@ -758,7 +803,7 @@ mod no_sync {
     fn an_old_file_is_back() -> (Disk, Vec<Vec<u8>>) {
         let files = SimFiles::new();
         let (s, _) = open_best(&files).unwrap();
-        let mut rng = Rng(2);
+        let mut rng = seeded(2);
         let all: Vec<Vec<u8>> = (0..30).map(|_| random_statement(&mut rng)).collect();
         all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
         s.erase(&id(0)).unwrap();
@@ -860,7 +905,7 @@ mod no_sync {
         let (mut opened, mut refused, mut tried) = (0, 0, 0);
         for seed in 0..env("LOOSE", 60) {
             let files = SimFiles::new();
-            let mut rng = Rng(seed);
+            let mut rng = seeded(seed);
             let (mut s, _) = open_best(&files).unwrap();
             let mut texts = vec![];
             for n in 0..60 {
@@ -896,12 +941,14 @@ mod no_sync {
                 }));
                 match looked.expect("a panic") {
                     Ok(()) => opened += 1,
-                    Err(_) => refused += 1,
+                    Err(Error::Damaged { .. } | Error::Lost { .. }) => refused += 1,
+                    Err(e) => panic!("no answer to a damaged disk: {e:?}"),
                 }
             }
         }
         println!("{tried} disks: {opened} opened, {refused} did not");
-        assert!(opened > 0);
+        // with SHIFT 0 to 15: 1165 to 1179 of 1200, and 21 to 35. Without damage none is refused
+        assert!(opened > 1000 && refused > 10, "{opened}, {refused}");
     }
 }
 

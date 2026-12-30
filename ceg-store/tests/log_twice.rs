@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::{Change, Damage, Log, Settings, LOOSE, PIECES},
+    log::{Change, Damage, Harm, Log, Settings, LOOSE, PIECES},
     types::{Id, Put},
     Error,
 };
@@ -120,8 +120,13 @@ fn is_mended(d: &Damage) -> bool {
 /// What is not there any more, and that nothing on the disk says, is told once, by the open that sees it: a chain
 /// that was lost whole and is begun anew, and what only the index knew of.
 fn is_told_once(d: &Damage, before: &Image, bare: &Option<Shown>, now: &Image, told: &[Damage]) -> bool {
-    let nothing_there = before.get(&d.file).is_none_or(|f| d.at >= f.len() as u64);
-    let begun_anew = (d.at, d.len) == (0, 0) && now.contains_key(&d.file);
+    // a file that is no longer than a header and has none is no segment
+    let is_empty = |f: &[u8]| {
+        f.len() <= 1024 && [0, 512].iter().all(|at| f.get(*at..).is_none_or(|b| !b.starts_with(b"cegstor1")))
+    };
+    let nothing_there =
+        before.get(&d.file).is_none_or(|f| d.at >= f.len() as u64 || d.kind == Harm::Segment && is_empty(f));
+    let begun_anew = matches!(d.kind, Harm::BegunAnew | Harm::Note) && now.contains_key(&d.file);
     // the first segment of the own facts is lost, and nothing sound says where they begin: the next open says that
     let begins_later =
         d.file == "own-00000001" && (d.at, d.len) == (0, 0) && told.iter().any(|t| t.file == "own-first");
@@ -146,6 +151,8 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         "confirmed" => {
             f.chunks(512).any(|w| w.starts_with(b"cegsures") && w.len() >= 32 && w[12..20] != [1, 0, 0, 0, 0, 4, 0, 0])
         }
+        // what is in the reserve says nothing
+        "reserve" => false,
         n => !n.starts_with("bytes") && !f.is_empty(),
     });
     let bare_why = bare.is_none().then(|| why(look(&Disk1(Mem::from(image.clone()), durability), Model::default())));
@@ -183,6 +190,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
         all_can_go(&Disk1(Mem::from(files.0.image()), durability), m.clone(), what);
         goes_on(&Disk1(Mem::from(files.0.image()), durability), m, what);
     }
+    let begun_at = index.covers;
     for keep in [true, false] {
         let index = if keep { first.index.clone() } else { Model::default() };
         let files = Disk1(Mem::from(files.0.image()), durability);
@@ -213,6 +221,14 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
             // from nothing the walk goes over all of the log
             // the files of a log that was begun anew are removed, and that is told by the open that did it
             let removed = |d: &Damage| refused && (d.at, d.len) == (0, 0) && !now.contains_key(&d.file);
+            // The place of the index can lie in a hole: from there only the rest of it is seen, and from nothing all of it. So the first one
+            // lies in one that is told now, in the same file.
+            let in_a_hole = |d: &Damage| {
+                let holds = |t: &&Damage| t.file == d.file && t.at < d.at && t.at + t.len >= d.at + d.len;
+                d.kind == Harm::Hole
+                    && d.at == u64::from(if d.file.starts_with("own") { begun_at.1.offset } else { begun_at.0.offset })
+                    && second.damage.iter().filter(|t| t.kind == Harm::Hole).any(|t| holds(&t))
+            };
             // a record that was overwritten only half is told of by the open that does it once more
             let mended = |d: &Damage| place(image, d) != place(&now, d) && place(&now, d).first() == Some(&0xCE);
             let missing: Vec<_> = first
@@ -223,6 +239,7 @@ fn twice(image: &Image, durability: Durability, index: &Model, what: &str) -> Op
                         && !removed(d)
                         && !mended(d)
                         && !has(&second.damage, d)
+                        && !in_a_hole(d)
                         && !is_told_once(d, image, &bare, &now, &second.damage)
                         && place(&now, d) == place(&after, d)
                 })
@@ -294,7 +311,7 @@ fn goes_on(files: &Disk1, m: Model, what: &str) {
     let c = log.change(&[Change { space: 7, key: b"new", value: Some(b"new") }], &|s, k| m.fact(s, k));
     m.add(&c.unwrap_or_else(|e| panic!("{what}: a new fact: {e}")));
     let piece = [5; 3000];
-    let c = log.put_piece(&[9; 32], piece.len() as u64, &mut &piece[..], &|s, k| m.fact(s, k));
+    let c = log.put_whole(&[9; 32], piece.len() as u64, &mut &piece[..], &|s, k| m.fact(s, k));
     m.add(&c.unwrap_or_else(|e| panic!("{what}: a piece: {e}")));
     // every second row that was there, and one of the new ones
     let gone: Vec<Id> = rows.into_iter().step_by(2).chain([[1; 32]]).collect();
