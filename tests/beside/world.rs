@@ -517,6 +517,8 @@ pub struct World {
     /// Acts of the node to come: the step they are due at, the days that pass
     /// first, and the act.
     plans: Vec<(u64, i64, &'static str, Op)>,
+    /// Requests that a device go.
+    asked_to_go: Vec<RowId>,
     /// Statements offered so far, to offer again.
     given: Vec<Vec<u8>>,
     notices: Vec<RowId>,
@@ -640,6 +642,7 @@ impl World {
             ready: VecDeque::new(),
             later: Vec::new(),
             plans: Vec::new(),
+            asked_to_go: Vec::new(),
             given: Vec::new(),
             notices: Vec::new(),
             purges: Vec::new(),
@@ -2340,11 +2343,11 @@ impl World {
         self.push("a row is flagged", &st);
         // Nobody defends most of them; when the window has closed the node carries
         // the members' removal out.
-        if class == "reported" && kind == GroupKind::Community && self.rng.chance(60) {
+        if class == "reported" && kind == GroupKind::Community && self.rng.chance(30) {
             let id = RowId::of_statement(&st).expect("row id");
             let soon = self.n + 4 + self.rng.below(12);
             let what = "the members remove a reported row";
-            let days = 3 + i64::try_from(self.rng.below(12)).expect("small");
+            let days = 10 + i64::try_from(self.rng.below(16)).expect("small");
             self.plans
                 .push((soon, days, what, Op::Remove(group.clone(), id)));
             if self.rng.chance(50) {
@@ -2455,6 +2458,8 @@ impl World {
             p,
             None,
         );
+        let id = RowId::of_statement(&st).expect("row id");
+        self.asked_to_go.push(id);
         self.push("a device is evicted", &st);
         for o in self.actors[p].devices.clone() {
             if o != dev && self.rng.chance(80) {

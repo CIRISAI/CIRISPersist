@@ -30,7 +30,12 @@ impl SmallDisk {
     }
 
     /// As small as what lies in it, or large.
+    ///
+    /// With `BESIDE_NO_DAMAGE` it always has room, and the test has to fail.
     pub fn is_full(&self, full: bool) {
+        if std::env::var("BESIDE_NO_DAMAGE").is_ok() {
+            return;
+        }
         if full {
             self.no_room_in_the_wal();
         }

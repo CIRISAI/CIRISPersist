@@ -2,6 +2,7 @@
 //! symbols kept for a room), and the store's own questions that no reading of
 //! this test asked for itself.
 
+use super::bytes::on_store;
 use super::reads::{text, Ans, Read};
 use super::side::Side;
 use super::world::Op;
@@ -13,7 +14,7 @@ use ciris_persist::federation::edition2::fixture_genesis::FAMILY_KEY_ID;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::self_at_login::TransportDestination;
-use ciris_persist::federation::{GroupDekRef, HardCaseFilter};
+use ciris_persist::federation::{BlobStorage, GroupDekRef, HardCaseFilter};
 use serde_json::Value as Json;
 
 /// A step of these; `None` when `op` is another one.
@@ -81,11 +82,47 @@ async fn own(side: &Side, o: &Json) -> Ans {
     if let Some(hash) = hash(&o["knock"]) {
         return text(e.blackhole_record_hit(&hash).await);
     }
+    if let Some(now) = when(&o["prune"]) {
+        return text(e.blackhole_prune_expired(now).await);
+    }
+    if let Some(row) = o["answer"].as_str() {
+        let row = RowId(hex::decode(row).expect("hex").try_into().expect("an id"));
+        return text(e.acknowledge_removal_request(&row).await);
+    }
+    if o["kem"] == Json::Bool(true) {
+        // The keys are random: that the same come again is what is compared.
+        let one = on_store!(side, b => b.load_or_init_content_kem_identity().await);
+        let two = on_store!(side, b => b.load_or_init_content_kem_identity().await);
+        let (one, two) = (format!("{one:?}"), format!("{two:?}"));
+        return text((one.starts_with("Ok("), one == two));
+    }
+    if let Some(at) = o["wrap"].as_str() {
+        // A blob's key, wrapped for a recipient.
+        let at: [u8; 32] = hex::decode(at)
+            .expect("hex")
+            .try_into()
+            .expect("an address");
+        let (to, dek) = (words("to"), words("dek"));
+        let row = o["row"].as_str();
+        let alg = "x25519_mlkem768_aes256_gcm_hkdf_sha256";
+        let cohort = "community";
+        return match words("how") {
+            "put" => {
+                text(on_store!(side, b => b.put_at_rest_grant(&at, to, alg, dek, cohort).await))
+            }
+            "stamp" => text(on_store!(side, b => {
+                b.stamp_at_rest_grant(&at, to, dek, row.unwrap_or("walk")).await
+            })),
+            _ => text(on_store!(side, b => {
+                b.replace_at_rest_grant(&at, to, alg, dek, cohort, row).await
+            })),
+        };
+    }
     text(e.record_equivocations().await)
 }
 
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 24] = [
+pub const NAMES: [&str; 29] = [
     "dial_hints_for",
     "dial_hints",
     "symbol",
@@ -108,6 +145,11 @@ pub const NAMES: [&str; 24] = [
     "canonical_withdrawals",
     "shut_out",
     "routes",
+    "wrap_of",
+    "wraps_of",
+    "may_sign_by_itself",
+    "removal_asked_of",
+    "routes_by_place",
     "routes_to",
     "voice_proofs",
 ];
@@ -187,6 +229,17 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         },
         "routes_to" => text(d.list_transport_destinations_for_unfolded(&q.k[0]).await),
         "canonical_withdrawals" => text(d.list_canonical_withdrawals().await),
+        "routes_by_place" => {
+            let to = &q.k[0];
+            text(
+                d.list_transport_destinations_by_destination_unfolded(to)
+                    .await,
+            )
+        }
+        "wrap_of" => text(on_store!(side, b => b.get_at_rest_grant_row(sha(), &q.k[0]).await)),
+        "wraps_of" => text(on_store!(side, b => b.list_at_rest_grant_recipients(sha()).await)),
+        "may_sign_by_itself" => text(e.may_sign_by_itself(&q.k[0]).await),
+        "removal_asked_of" => text(e.removal_asked_of(&q.k[0]).await),
         other => panic!("no read is called {other}"),
     }
 }

@@ -6,7 +6,6 @@ use super::side::Side;
 use super::world::{node_ref, Ending, Op};
 use ciris_persist::ask::blobs;
 use ciris_persist::engine::piece_doors::{Begun, Wrote};
-use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
@@ -16,12 +15,12 @@ use sha2::{Digest as _, Sha256};
 macro_rules! on_store {
     ($s:expr, $b:ident => $e:expr) => {
         match $s.engine().backend() {
-            BackendDispatch::Sqlite(b) => {
+            ciris_persist::engine::BackendDispatch::Sqlite(b) => {
                 let $b = b.as_ref();
                 $e
             }
             #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => {
+            ciris_persist::engine::BackendDispatch::Ceg(b) => {
                 let $b = b.as_ref();
                 $e
             }
@@ -30,6 +29,7 @@ macro_rules! on_store {
         }
     };
 }
+pub(super) use on_store;
 
 /// Bytes as a value to compare and to print: their length and their hash.
 fn print(b: &[u8]) -> (usize, String) {

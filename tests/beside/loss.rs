@@ -21,6 +21,7 @@ use ciris_persist::federation::erasable::{digests, split};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The store's own functions behind the reads that ask the store alone: the
 /// news has to name this one when its answer may be wrong.
@@ -103,6 +104,14 @@ impl Told {
         }
         for u in &n.unfinished {
             also.insert(format!("unfinished {}", u.work), u.left);
+        }
+        for p in &n.damage_at_open {
+            if let Some((kind, _)) = &p.fact {
+                *also.entry(format!("at the open {kind}")).or_default() += 1;
+            }
+        }
+        for m in &n.mended {
+            also.insert(format!("mended {}", m.what), m.times);
         }
         for k in &n.keys_missing {
             also.insert(format!("missing {}", k.what), 1);
@@ -369,6 +378,8 @@ fn taken_down_again(pair: &mut Pair, row: &RowId) -> bool {
 struct Gone {
     rows: BTreeSet<RowId>,
     statements: BTreeSet<RowId>,
+    /// The rows that these rows name.
+    named: BTreeSet<RowId>,
     /// Whom these rows are about.
     subs: BTreeSet<String>,
     /// The addresses and streams that no other row of this world names.
@@ -388,6 +399,9 @@ impl Gone {
             if let Ans::Bytes(v) = a {
                 let ids = v.iter().filter_map(|b| statement_id_of(b).map(RowId));
                 gone.statements.extend(ids);
+                for touch in v.iter().filter_map(|b| super::seen::Touch::of(b)) {
+                    gone.named.extend(touch.a.names.iter().map(|n| n.row));
+                }
                 let subs = v.iter().filter_map(|b| Some(decode_statement(b).ok()?.sub));
                 gone.subs.extend(subs);
             }
@@ -456,6 +470,13 @@ impl Gone {
                 let more: Vec<_> = b.iter().filter(|r| !a.contains(r)).collect();
                 more.iter().all(|r| rows.contains(r)) && b.len() == a.len() + more.len()
             }
+            // The past of some rows is found from row to row: with such a row what it
+            // alone names is not found either.
+            (Ans::Ids(a), Ans::Ids(b)) if q.name == "where_past" => {
+                let missing: Vec<_> = a.iter().filter(|r| !b.contains(r)).collect();
+                let known = |r: &RowId| rows.contains(r) || self.named.contains(r);
+                b.iter().all(|r| a.contains(r)) && missing.into_iter().all(known)
+            }
             (Ans::Ids(a), Ans::Ids(b)) => {
                 let rest: Vec<_> = a.iter().filter(|r| !rows.contains(r)).collect();
                 rest.into_iter().eq(b)
@@ -477,6 +498,13 @@ impl Gone {
                 };
                 let names_one = words(a).iter().any(|w| is_one(w));
                 match q.name {
+                    // It waits for such a row now.
+                    "held_reason" => {
+                        let waits = b.contains("reason: \"waits_on_rows\"");
+                        let detail = b.split("detail: \"").nth(1).unwrap_or("");
+                        let on = detail.split(|c: char| !c.is_ascii_hexdigit()).next();
+                        waits && !a.starts_with("Ok(Held") && on.is_some_and(is_one)
+                    }
                     "first_row_stating" => names_one && b == "Ok(None)",
                     "recheck" if b.starts_with("Ok(Held") => {
                         a.starts_with("Ok(Kept") && b_waits_for(rows, &Ans::Text(b.clone()))
@@ -755,6 +783,9 @@ pub fn index_alone() -> bool {
 /// With `BESIDE_LOSE=heads` the places are the signed heads of files that were
 /// withdrawn (`heads`, their roots): then the store cannot say whose the stream
 /// is, and bytes that SQLite deletes wait there.
+/// How many stores this run has harmed ([`spoil`]).
+static HARMED: AtomicU64 = AtomicU64::new(0);
+
 fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
     let folder = Path::new(url.strip_prefix("ceg://").expect("a store in a folder"));
     let mut facts: Vec<_> = std::fs::read_dir(folder)
@@ -765,9 +796,14 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
             name.starts_with("own-0")
         })
         .collect();
+    if std::env::var("BESIDE_NO_DAMAGE").is_ok() {
+        // Nothing is lost, and the test has to fail.
+        return;
+    }
     if index_alone() {
         // The index alone, which is a cache: nothing may change by it.
         std::fs::remove_file(folder.join("index")).expect("the index goes");
+        HARMED.fetch_add(1, Ordering::Relaxed);
         return;
     }
     facts.sort();
@@ -822,6 +858,7 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
     }
     std::fs::write(file, bytes).expect("the facts are written");
     std::fs::remove_file(folder.join("index")).expect("the index goes");
+    HARMED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Where the headers of purges lie: of one kind of purge, by what ordered it. The
@@ -946,7 +983,8 @@ pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
     let tried = |rule: &str| -> u64 { all.iter().filter_map(|a| a.narrow.get(rule)).sum() };
     let again = [How::AgainByName, How::RemovedAgain];
     let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
-    match lose.as_str() {
+    let harmed = HARMED.load(Ordering::Relaxed);
+    let mut floors = match lose.as_str() {
         // The index is a cache: nothing may be unequal.
         "index" => vec![],
         "seals" => vec![
@@ -991,7 +1029,9 @@ pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
             let told = of(&[How::ByItsText, How::ByName, How::Once, How::Waits]);
             vec![("answers that tell of the loss", told, worlds)]
         }
-    }
+    };
+    floors.push(("stores that lost something", harmed, worlds));
+    floors
 }
 
 /// The rows that wait for a person's word, and who is given them meanwhile.
@@ -1276,7 +1316,10 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
                 told = How::Before;
             }
         }
-        if told > How::Once && stands("damaged PURGE_NOTICES") && cut_made_again(&q, &a, &b) {
+        if told > How::Once
+            && (stands("damaged PURGE_NOTICES") || stands("at the open PURGE_NOTICES"))
+            && cut_made_again(&q, &a, &b)
+        {
             told = How::CutMadeAgain;
             let fits = |b: &Ans| cut_made_again(&q, &a, b);
             not_covered(&mut out.narrow, "CutMadeAgain", (&a, &b), &fits, &q);

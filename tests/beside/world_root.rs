@@ -363,7 +363,31 @@ impl World {
     fn of_own(&mut self, node: &str) -> (String, Op) {
         let who = self.rng.below(6) as u8;
         let at = self.now_ms;
-        let (what, own) = match self.rng.below(12) {
+        let (what, own) = match self.rng.below(18) {
+            12 | 13 => {
+                // The address of a file's bytes, or of nothing.
+                let i = self.rng.usize(self.rows.len().max(1));
+                let row = self.rows.get(i).map(|r| r.id);
+                let at = row.and_then(|r| self.an_address(r));
+                let at = at.unwrap_or_else(|| super::super::small::record(who).0);
+                (
+                    "a blob's key is wrapped",
+                    json!({ "wrap": hex::encode(at), "to": node,
+                            "how": self.rng.of(&["put", "replace", "replace", "stamp"]),
+                            "dek": format!("a key, {}", self.rng.below(3)),
+                            "row": self.rng.chance(50).then(|| "ab".repeat(32)) }),
+                )
+            }
+            14 | 15 if !self.asked_to_go.is_empty() => {
+                let row = *self.rng.of(&self.asked_to_go);
+                (
+                    "a person answers a removal request",
+                    json!({ "answer": row.hex() }),
+                )
+            }
+            14 | 15 => ("shut out nodes whose time is over", json!({ "prune": at })),
+            16 => ("shut out nodes whose time is over", json!({ "prune": at })),
+            17 => ("the node's content key", json!({ "kem": true })),
             0..=2 => (
                 "a peer announces itself",
                 json!({ "announce": who, "kind": self.rng.of(&["node", "user"]),

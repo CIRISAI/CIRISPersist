@@ -318,8 +318,11 @@ fn the_same_seed_makes_the_same_world() {
 
 /// Steps until `plant` is found; `None` if it is not.
 fn hunt(plant: &str, seed: u64, steps: u64) -> (Stats, Option<Found>) {
+    // With `BESIDE_NO_DAMAGE` nothing is planted, and the tests have to fail.
+    let none = std::env::var("BESIDE_NO_DAMAGE").is_ok();
+    let plant = Plant::parse(if none { "nothing" } else { plant }).expect("a plant");
     let s = Setup {
-        plant: Some(Plant::parse(plant).expect("a plant")),
+        plant: Some(plant),
         seed,
         steps,
         keys: run::keys_of_this_device(seed),

@@ -201,6 +201,9 @@ pub struct Seen {
     /// Nodes that somebody said how to dial, and symbols: record and number.
     dialled: Once<String>,
     symbols: Once<(RowId, u64)>,
+    /// Where routes lead, and for whom a blob's key is wrapped: its address and who.
+    places: Once<String>,
+    wraps: Once<(RowId, String)>,
     marks: Vec<u64>,
 }
 
@@ -258,6 +261,16 @@ impl Seen {
                 let o: Json = serde_json::from_str(o).expect("JSON");
                 if let Some(n) = o["route"].as_str() {
                     self.dialled.add(n.to_owned());
+                }
+                if let Some(to) = o["to"].as_str().filter(|_| o["route"].is_string()) {
+                    self.places.add(to.to_owned());
+                }
+                if let Some(at) = o["wrap"]
+                    .as_str()
+                    .and_then(|a| rows_of_sha(&format!("sha256:{a}")))
+                {
+                    let to = o["to"].as_str().expect("a recipient").to_owned();
+                    self.wraps.add((at, to));
                 }
             }
             Op::Symbol(record, index, ..) => self.symbols.add((*record, *index)),
@@ -519,6 +532,17 @@ impl Seen {
                 for name in ["announced_peers", "shut_out", "routes", "hard_cases"] {
                     out.push(read(name, &[], &[], &[]));
                 }
+                if let Some((at, to)) = self.wraps.all.last() {
+                    out.push(read("wrap_of", &[*at], &[to], &[]));
+                    out.push(read("wraps_of", &[*at], &[], &[]));
+                }
+                if let Some(to) = self.places.all.last() {
+                    out.push(read("routes_by_place", &[], &[to], &[]));
+                }
+                for k in self.keys.all.iter().rev().take(2) {
+                    out.push(read("may_sign_by_itself", &[], &[k], &[]));
+                    out.push(read("removal_asked_of", &[], &[k], &[]));
+                }
             }
             Op::Symbol(record, index, ..) => {
                 out.push(read("symbol", &[*record], &[], &[*index]));
@@ -537,7 +561,15 @@ impl Seen {
     /// One of the store's own questions in [`super::small`].
     fn any_small(&self, rng: &mut Rng) -> Option<Read> {
         let alone = |name| Some(read(name, &[], &[], &[]));
-        match rng.below(16) {
+        match rng.below(18) {
+            16 => {
+                let name = *rng.of(&["may_sign_by_itself", "removal_asked_of"]);
+                return Some(read(name, &[], &[self.keys.some(rng)?], &[]));
+            }
+            17 => {
+                let (at, to) = self.wraps.some(rng)?;
+                return Some(read("wrap_of", &[*at], &[to], &[]));
+            }
             0 => return Some(read("dial_hints_for", &[], &[self.dialled.some(rng)?], &[])),
             1 => {
                 let (record, index) = self.symbols.some(rng)?;
@@ -1276,6 +1308,17 @@ impl Seen {
         for (id, scope) in &self.nodes.all {
             out.push(read("graph_node", &[], &[id, scope], &[]));
             out.push(read("graph_edges", &[], &[id, scope], &[]));
+        }
+        for (at, to) in &self.wraps.all {
+            out.push(read("wrap_of", &[*at], &[to], &[]));
+            out.push(read("wraps_of", &[*at], &[], &[]));
+        }
+        for to in &self.places.all {
+            out.push(read("routes_by_place", &[], &[to], &[]));
+        }
+        for k in &self.keys.all {
+            out.push(read("removal_asked_of", &[], &[k], &[]));
+            out.push(read("may_sign_by_itself", &[], &[k], &[]));
         }
         let mut mints = BTreeSet::new();
         let mut to = BTreeSet::new();
