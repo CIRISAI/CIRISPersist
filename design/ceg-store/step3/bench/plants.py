@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Every planted mistake of step 3, on the commit that is checked out (CIRISPersist#1389).
 
-    python3 plants.py tips|a|door FOLDER [MISTAKE ...]        FOLDER: a checkout that nothing else uses, with no change in it
+    python3 plants.py tips|a|door|look FOLDER [MISTAKE ...]        FOLDER: a checkout that nothing else uses, with no change in it
 
 It writes all mistakes of a set into the source, each behind the variable PLANT, builds once, and runs the tests once with none and once with
 each. It ends with the names of those that NO test found, and with a failure if there is one, or if the tests fail with no mistake planted. The
-source is put back at the end. CARGO_TARGET_DIR must name a folder of its own. SQLite.
+source is put back at the end. CARGO_TARGET_DIR must name a folder of its own. SQLite;
+`look` on Postgres too, on the server that CIRIS_PERSIST_TEST_PG_URL names: without it the tests there are skipped, and `says_postgres` is not found.
 
 A mistake is written into the text of the source. Where that text is gone the mistake DOES NOT FIT: it is named, the others are tried all the
 same, and the script ends with a failure. Then the mistake has to be written anew and seen to fail again. The last line counts them:
@@ -73,6 +74,34 @@ DOOR = {
     "plants": A["plants"] + ["door", "fact"],
 }
 
+C, B, P = "src/ask/chunks.rs", "src/ask/blobs.rs", "src/store/postgres.rs"
+# A question that only looks counts no use, and so writes nothing.
+LOOK = {
+    "edits": [
+        ("gate", C, "if let Some(m) = dir.chunk_manifest(&sha).await? {",
+         "if %s { dir.get_blob(&sha).await?; }\n        if let Some(m) = dir.chunk_manifest(&sha).await? {"),
+        ("length", B, "        \"chunk_dag\" => dir\n            .chunk_manifest(sha256)\n            .await?\n",
+         "        \"chunk_dag\" if %s && dir.get_blob(sha256).await?.is_none() => None,\n"
+         "        \"chunk_dag\" => dir\n            .chunk_manifest(sha256)\n            .await?\n"),
+        ("holdings", C, "let held = dir.holds_blob(&c.sha).await?",
+         "if %s { dir.has_blob(&c.sha).await?; }\n        let held = dir.holds_blob(&c.sha).await?"),
+        ("owed", C, "(false, dir.holds_blob(d).await?, Some(*d), Vec::new())",
+         "(false, if %s { dir.has_blob(d).await? } else { dir.holds_blob(d).await? }, Some(*d), Vec::new())"),
+        ("listing", B, "let stated_held = dir.holds_blob(&stated).await?;",
+         "let stated_held = if %s { dir.has_blob(&stated).await? } else { dir.holds_blob(&stated).await? };"),
+        ("given", C, "        dir.has_blob(&m.sha256).await?;\n    }\n    Ok(())",
+         "        if !%s { dir.has_blob(&m.sha256).await?; }\n    }\n    Ok(())"),
+        ("read", C, "    given(dir, Some(&m)).await?;", "    if !%s { given(dir, Some(&m)).await?; }"),
+        ("says_sqlite", S, "SELECT EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)\")?\n                .query_row(rusqlite::params![sha_vec], |r| r.get(0))",
+         "SELECT EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)\")?\n                .query_row(rusqlite::params![sha_vec], |r| r.get(0)).map(|h: bool| h || %s)"),
+        ("says_postgres", P, "BlobError::Backend(format!(\"holds_blob: {e}\")))?;\n        Ok(row.is_some())",
+         "BlobError::Backend(format!(\"holds_blob: {e}\")))?;\n        Ok(row.is_some() || %s)"),
+    ],
+    "tests": {"chunk_gate_looks": {}, "build_blob_flow": {"args": ["the_listing_covers"]}},
+    "plants": ["gate", "length", "holdings", "owed", "listing", "given", "read", "says_sqlite", "says_postgres"],
+    "features": "sqlite postgres scrub test-anchor",
+}
+
 
 def further_prev(text):
     """The rows a row names under `further_prev` are not taken from the newest."""
@@ -98,7 +127,7 @@ SPECIAL = {"further_prev": further_prev, "wide": wide, "put": put}
 
 
 def main():
-    which, folder = {"tips": TIPS, "a": A, "door": DOOR}[sys.argv[1]], os.path.abspath(sys.argv[2])
+    which, folder = {"tips": TIPS, "a": A, "door": DOOR, "look": LOOK}[sys.argv[1]], os.path.abspath(sys.argv[2])
     if not os.environ.get("CARGO_TARGET_DIR"):
         sys.exit("name a build folder of its own: CARGO_TARGET_DIR")
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
@@ -124,7 +153,7 @@ def main():
                     unfit.append(name)
                 continue
             open(path, "w").write(text)
-        cargo = ["cargo", "test", "--features", "sqlite test-anchor", "--no-fail-fast"]
+        cargo = ["cargo", "test", "--features", which.get("features", "sqlite test-anchor"), "--no-fail-fast"]
         for t in which["tests"]:
             cargo += ["--lib"] if t == "lib" else ["--test", t]
         built = subprocess.run(cargo + ["--no-run"], cwd=folder, capture_output=True, text=True)
