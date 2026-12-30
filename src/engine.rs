@@ -5508,7 +5508,18 @@ impl Engine {
                 }
                 #[cfg(feature = "ceg")]
                 BackendDispatch::Ceg(b) => {
-                    Box::pin(crate::ask::takedown::finalize(b.as_ref(), &notice, now)).await
+                    let done = crate::ask::takedown::finalize(b.as_ref(), &notice, now);
+                    let done = Box::pin(done).await;
+                    // The host asked for the end and the store failed on the way, on a full disk say: the
+                    // next sweep asks again. A refusal is an answer, and nothing is begun then.
+                    if done.as_ref().is_err_and(|e| {
+                        !matches!(e, crate::federation::Error::PurgeRefused { .. })
+                    }) {
+                        if let Err(e) = b.purge_stayed_open(&notice).await {
+                            tracing::warn!(error = %e, "a purge that stayed open could not be noted");
+                        }
+                    }
+                    done
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {

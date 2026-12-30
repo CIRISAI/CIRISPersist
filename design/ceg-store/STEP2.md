@@ -1024,15 +1024,17 @@ to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. 
 whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
 the upkeep or the next open takes the bytes.
 
-**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where the disk refuses the delete, or the close finds bytes that lie there
-still, it notes that beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
+**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where `Engine::purge_finalize` fails in the store,
+on a full disk say, or the close finds bytes that lie there still, that is noted beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
 asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
 note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
 header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
 end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
-**Limit:** a steward's purge that names only rows is noted at the first refused delete only where this node's record says with which row the bytes came; else at the next
-close.
+**A sweep ends only what somebody asked to end.** A purge whose window is over and whose end the host never asked for has no such note, also where a withdrawal wanted the
+same bytes and the disk refused that delete: the withdrawal has its own note, and its sweep takes the bytes. The host may hold an end back for a reason that nobody reads
+here yet (a legal hold, #1081). SQLite's sweep ends no such purge either (read). A process that is killed after the host asked and before the store failed or answered has no
+note; the host had no answer then.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 

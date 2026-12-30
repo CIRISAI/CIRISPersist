@@ -39,7 +39,7 @@ const LOST_AFTER: &[u8] = b"lost";
 /// purge is carried out once more. The value: the rows that went then ([`Again`]).
 const AGAIN: &[u8] = b"again";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **somebody asked to close it, and it stayed open for its bytes**, which the disk did
-/// not let go; or the disk refused the delete of bytes that it names to whoever wanted it, a withdrawal, say. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
+/// not let go. A purge whose end nobody asked for has none, whatever becomes of its bytes: the host may hold the end back for its own reasons. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
 /// the purge is not final, and this that its end was asked for. Without a value.
 const LEFT_OPEN: &[u8] = b"open";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **its header said "final" when it was written, and its bytes were deleted only after
@@ -1048,26 +1048,21 @@ fn left_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
     Ok(open)
 }
 
-/// The delete of these bytes was refused by the disk, and `rows` are the rows they came with. Whoever carries out a purge that names one of
-/// them gets an error for it, and is not to be the only one who knows: the purge is left open.
-pub(super) fn a_delete_was_refused(store: &CegStore, sha: &Id, rows: &[Id]) -> Answer<()> {
-    let mut notices = notices_of(
-        store,
-        PurgePlane::Blob.as_str(),
-        &hex::encode(sha),
-        usize::MAX,
-    )?;
-    for row in rows {
-        let plane = PurgePlane::Attestation.as_str();
-        notices.extend(notices_of(store, plane, &hex::encode(row), usize::MAX)?);
+impl CegBackend {
+    /// **The end of this purge was asked for and it is not final**, for the disk refused something on the way. Only who asked says it: a delete
+    /// that is refused to somebody else, to a withdrawal of the same bytes, begins no purge.
+    pub(crate) async fn purge_stayed_open(&self, notice: &RowId) -> Result<(), Error> {
+        let id = notice.0;
+        self.statements("purge_stayed_open", move |s| {
+            let _lock = s.lock();
+            let header = header_of(s.store, &hex::encode(id))?;
+            if header.is_some_and(|h| h.finalized_at.is_none()) {
+                leave_open(s.store, &[id])?;
+            }
+            Ok(())
+        })
+        .await
     }
-    let mut open = BTreeSet::new();
-    for notice in notices {
-        let of_an_open_one = header_of(store, &notice)?.is_some_and(|h| h.finalized_at.is_none());
-        open.extend(id_of(&notice).filter(|_| of_an_open_one));
-    }
-    let open: Vec<Id> = open.into_iter().collect();
-    Ok(leave_open(store, &open)?)
 }
 
 /// A row that its author withdrew and that is not cut here, for the person's word to keep their own copy may be lost
