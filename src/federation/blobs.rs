@@ -1662,6 +1662,27 @@ pub trait BlobStorage: Send + Sync {
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<BlobHead>, BlobError>> + Send;
 
+    /// The chunk list held at `sha256`; `None` where nothing is held there, or no list that can
+    /// be read (a sealed one is opaque). **A look, and not a use** (CIRISPersist#1389):
+    /// [`get_blob`](Self::get_blob) counts each read in the row, on sqlite in a transaction on the
+    /// one writing connection. A gate that asks what a file's chunks are gives nothing out, so it
+    /// asks here and waits for no write. The default is for a store that keeps no such count.
+    fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<Option<ChunkManifest>, BlobError>> + Send
+    where
+        Self: Sync,
+    {
+        let sha256 = *sha256;
+        async move {
+            Ok(match self.get_blob(&sha256).await? {
+                Some(BlobBody::ChunkDag(m)) => Some(m),
+                _ => None,
+            })
+        }
+    }
+
     /// v63.8.0 — when this node first held the blob at `sha256`, POSIX
     /// milliseconds (`federation_blobs.first_seen_at`); `None` where it is not
     /// held.
@@ -1770,6 +1791,16 @@ pub trait BlobStorage: Send + Sync {
     /// Existence check. Cheaper than [`get_blob`](BlobStorage::get_blob)
     /// — does not pull the body column.
     fn has_blob(&self, sha256: &[u8; 32]) -> impl Future<Output = Result<bool, BlobError>> + Send;
+
+    /// [`has_blob`](Self::has_blob), **as a look and not a use** (CIRISPersist#1389): the same
+    /// row under the same condition, and nothing is counted, so nothing is written. For a listing
+    /// that asks of each chunk of each file. The default is for a store that keeps no count.
+    fn holds_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<bool, BlobError>> + Send {
+        self.has_blob(sha256)
+    }
 
     /// v3.6.0 (CIRISPersist#134) — perceptual-hash matcher hook.
     /// Default `None` (no hook installed). Backends override with an

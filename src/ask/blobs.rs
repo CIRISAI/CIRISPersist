@@ -725,15 +725,15 @@ where
         "inline" => Some(head.size_bytes),
         // The manifest row's `size_bytes` is the file's size, so the length
         // is read off the manifest (small: one entry per chunk).
-        "chunk_dag" => match dir.get_blob(sha256).await? {
-            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
-            _ => None,
-        },
+        "chunk_dag" => dir
+            .chunk_manifest(sha256)
+            .await?
+            .map(|m| m.to_jcs_bytes().len() as u64),
         _ => None,
     })
 }
 
-/// Which of `shas` this node holds, in order.
+/// Which of `shas` this node holds, in order. It looks, and counts no use.
 ///
 /// # Errors
 /// [`BlobPlaneError::Store`].
@@ -743,7 +743,7 @@ where
 {
     let mut out = Vec::with_capacity(shas.len());
     for s in shas {
-        out.push(dir.has_blob(s).await?);
+        out.push(dir.holds_blob(s).await?);
     }
     Ok(out)
 }
@@ -2701,7 +2701,7 @@ where
             else {
                 continue;
             };
-            let stated_held = dir.has_blob(&stated).await?;
+            let stated_held = dir.holds_blob(&stated).await?;
             if stated_held && !held {
                 continue;
             }
@@ -2714,7 +2714,7 @@ where
             let is_held = if digest == stated {
                 stated_held
             } else {
-                dir.has_blob(&digest).await?
+                dir.holds_blob(&digest).await?
             };
             if is_held != held {
                 continue;

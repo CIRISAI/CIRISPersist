@@ -472,7 +472,7 @@ where
         Some(f) => Some(match (&f.bytes, &f.address) {
             (Some(_), _) => true,
             (None, crate::ask::blobs::FileAddress::Digest(sha)) => {
-                dir.has_blob(sha).await.unwrap_or(false)
+                dir.holds_blob(sha).await.unwrap_or(false)
             }
             _ => false,
         }),
