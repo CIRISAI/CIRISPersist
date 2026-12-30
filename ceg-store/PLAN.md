@@ -6880,6 +6880,144 @@ stronger question asks "covered by lost" by kind.
 precondition in `store_basic`) and runs part D's store tests on `46043ff90` under `SHIFT` 8 to 15; part D runs 0 to 7.
 
 
+## 30 December, 09:54 to 10:28 UTC, in the order it came
+
+Read to the end: the first paragraph held for two minutes.
+
+**`ceg-store/c-index` at `6aac23b0a`** holds part B's `1f0a1ff33` and part C's (e), `bb2dac8f8`: the head of the index's
+file with the shorter length is synced, and then the file is cut (64 bytes; two tests red without it and green with it
+under `SHIFT` 0 to 15). The lead has read the `src` of each of the seven; none is run by the lead yet. Against `75893a1dd`
+the tree differs in `src/index/blocks.rs`, `src/log/chain.rs`, `src/log/mod.rs`, `src/store/found.rs` and
+`src/store/mod.rs`, and in no Cargo file. No head is named: part D's and part G's newest tests are not in it, and each
+part's sixteen shifts and plants on it are owed.
+
+**The copied folder, traced by part C.** A tidying of facts writes `newest-own`, which names the new segment, before
+`own-first` gives up the old ones. A copy of a running store can hold the old `newest-own` beside the new `own-first`
+and no new segment: facts are gone and only "statements are lost" is said. A power cut cannot leave that where syncs of
+files that were there are kept (0 of 9,247 cuts behind every operation of the step). Decided: a stated limit of a copy,
+with a counted exception proved from the folder. A volume that loses syncs could leave the same with no word at all, by
+part C's reading; part E runs it on volumes that keep few syncs, and part B reads whether `own-first` can name the newest
+segment. Not decided.
+
+**A host can choose not to believe an index where syncs are not kept, today (part D, by reading):** only `close` writes
+the word of a close; a host that drops the store there, with a `flush` before, gets a new index from the log at the next
+open. A field in the settings for it would change the contract and waits for after the tag.
+
+**Step 2:** part S's test of a second hurt is green on its base (915 disks, 0 silent) and is no third witness of (d).
+Its shifts found no fault of the store. The end of a steward's purge is mended first, as an error inside a call that
+deletes where a row that names the act cannot be read. Helper 2 runs half of "beside"'s shifts.
+
+**09:56 UTC: (c) made whole, as pushed in `2ef48bad7`, is wrong, and nothing that ran on a tree with it counts**
+(`1f0a1ff33`, `6aac23b0a`, `e265ba4ca`). Its rule asks whether a sound record goes over the index's place, and in an
+open that look reads an empty range of the last segment: any place in the last segment fits, so an index that does not
+belong would be believed. Found by part B itself when it ran all its files (`log_basic::an_index_that_does_not_fit` is
+red with every shift); it had pushed after the tests near the mend only. The lead had read that code and had not seen
+it. (a), (b), (d) and (e) stand; (f) and (g) are shown again with the mend, as three commits.
+
+**A rule for every part from here on:** no commit that touches `src` is pushed before all of the part's own test files
+have run on it, plain at the least, and its message says so with the counts.
+
+**The fault is used as a plant:** every part says which of its tests go red on the faulty tree. A search that stays
+green there does not see an index that is believed though it does not fit.
+
+**(h), proposed by part D for the copied folder (10:00 UTC):** today an index that is given up is asked for the names
+of facts only if a loss of facts is known already. In part C's scene none is known, the index goes because of the
+statements, and with it the only one that knew those facts. The mend, some four lines in `lost_names`: an index that is
+about to go is always asked, and facts that it has and the log has not are named. In a scratch tree `proof_copied` with
+six seeds went from 3 silent folders to 0. The lead said yes if the numbers hold: on part D's own base, with a test of
+its own, the cost at a million rows, and what an index of another history then names. Where the index is gone too,
+nothing can tell it: that stays a stated limit.
+
+**Who saw the fault of `2ef48bad7`.** Part B's `log_basic::an_index_that_does_not_fit`, also in the lead's own run of
+the whole suite on a merge with it (`SHIFT=5`). Part G's tests did not: they had an index of another store, by its salt,
+and none of another time whose place lies inside a record. It has made that scene a test for both logs (a closed store
+is copied, both copies go on, the log of one beside the index of the other): the place inside a record, behind the end,
+and by chance at the end of a commit. The tool's `check` named the wrong index even with the fault, for it compares
+what is in the index, where the store asks only for its place.
+
+**A limit that is old and now stated (decided 10:02 UTC, on a condition):** the index of another copy of the same store,
+whose place happens to be the end of a commit in this log, is believed by the store; `check` tells it. The condition:
+part G shows for every door that nothing of another statement or fact is served under a name or number. First on the
+list behind the round for size: the index keeps the checksum of the last end record that it covers, so that whether it
+fits is a matter of what is there and not of where.
+
+**Step 2, the end of a steward's purge, seen in a run ("rows", 10:08 UTC):** with the ruling that reverses the purge
+whole, the end is refused and the bytes stay; with that ruling's statement damaged the call answers `Ok`, and the bytes
+and rows are gone; the news names the damaged statement. Part S mends it as an error inside the call.
+And 21,000 traces of three agents: after the erasure of one agent 7,000, 0 and 7,000 bodies are left on both stores.
+
+**Old facts where syncs are lost (part E's new test, 10:08 UTC; on a tree with the faulty (c), to be run again):** 40
+facts closed on a sound volume, then tidyings and cuts on a volume that keeps one sync of 2, 3, 5 or 9. With every sync
+done, 0 of 5,848 disks lose an old fact. Where the volume says that it keeps none, 3,544 of 10,080 disks have an old
+fact gone, and 10 of them without the word that facts are lost (a damaged record in the own log is told). Where the
+volume lies, 2,087 of 9,040, none without the word. So a tidying moves old facts, and what it moves is as unsafe there as
+what is new: a stated limit so far, in words of its own. Asked: the same on a volume that keeps every sync of a file and
+not the names of new files, the same for statements, and whether anything old is lost there without a tidying. The ten
+are with part D.
+
+**What the store serves with the index of another copy (part G, a run, 10:09 UTC):** nothing of another statement or
+fact, ever. What only the other history has reads as damaged. What only this log has reads as if it were not there, and
+an erasure of it answers with the count 0 while its text stays, until the index is deleted and made again; `check`
+tells it. A stated limit for files that were mixed by hand, with that sentence in it. Whether a volume that loses syncs
+can give the same with no copy is asked of part B; if it can, the checksum of the last end record in the index (four
+bytes for each log, by part G's reading) is weighed for this round.
+
+**Step 3, the uncounted read, is a pull request: CIRISAI/CIRISPersist#1413** (10:13 UTC), on top of #1412; head
+`50fb34050` on `ceg-store/s3-uncounted-read`, the tree `d2857937` that step 3 ran its suite and its 13 plants on
+("13 planted, 13 found, 0 that did not fit, 0 not run", SQLite and Postgres 16). The lead applied the four patches,
+compared the tree and read the `src` changes; the lead ran nothing. `BlobStorage` gains `chunk_manifest` and
+`holds_blob`, both with a default, so the new store of step 2 builds as it is.
+
+**The place alone does not tell that an index belongs to a log (part C's `index_fork`, 10:15 UTC).** Two stores begin
+as copies of one and work on apart; the index of one is put beside the log of the other; the salt is the same. Of 2,880
+such indexes for each of three shifts, believed and wrong: 728, 676, 693 with the fault of `2ef48bad7`; 24, 25, 15 with
+the rule as it was before today, which also says yes where a sound record begins, and an end record begins in the
+middle of a commit; and 34, 6, 23 where a commit of this log happens to end at just that place. None of part C's or
+part G's earlier tests had an index of another history, so none saw the fault. Decided: the first kind is a fault and is
+mended with (c): yes where a sound end record ends at the place or the place is the header's end; no where a sound
+record goes over it or a sound record that is no end record ends there; what is left is "nothing sound can be read
+before the place". Decided at 10:22 UTC for the second kind: a stated limit for files mixed by hand in this round, unless part B shows
+that a volume can give it with no copy. The checksum of the last end record kept in the index (part C, by reading: 300 to
+700 bytes, a new field in `Commit`, a contract change for three parts, and a choice about old indexes) is first on the
+list behind the size round. If a volume can give it, part C's cheaper way goes in this round, in the store: the index's
+newest statement is asked of the log, and a sound record with another id at its place, or one that goes over it, says
+that the index is not of this log; it does not see copies that differ only in erasures, facts or moves. (f) and (g)
+come as commits of their own.
+
+**`proof_broken` under SHIFT=5** (one disk of 4,791: a short write into the index, the process ends, a later call meets
+a damaged record of the index) is red on `75893a1dd` too, so it is older than today's mends. The test hurts bits of the
+index by itself; parts E and C say whether the damage met is the test's own.
+
+**Step 2, deletes that rest on "no row says otherwise" ("rows", 10:18 UTC, each seen in a run on the new store):**
+three ends delete for good where a row that would stop them is damaged, and delete nothing where it is whole: the end of
+a steward's purge, the end of a takedown, and the end of a report that nobody defended. There are two places: a read by
+the family's list, and the reads over a notice, which leave a damaged row out though the index still knows it. Decided:
+all three are mended before step 2's second commit, as an error of the deleting call; a row that lapses short of its
+count where a voice is damaged waits and is told. What the index knows of a damaged row (family, author, signer, target,
+the rows it names) it knows only until it is made again; after that only the word that statements are lost is left, and
+part S says what a deleting call does then.
+
+**10:27 UTC: (c) by the rule is written and measured (part B, not pushed yet):** on part C's `index_fork`, believed where
+no commit ends: 0, 0, 0 of 2,880 (24, 25, 15 with the rule as it was); where a commit ends by chance: 34, 6, 23, the
+stated limit. Part G found the place in the middle of a commit kept on `75893a1dd` too: it is old. Decided: part B
+pushes the rule, (f) mended and (g) as three commits once the whole suite is green on the head of the three. An end
+record holds nothing of its commit's contents (part B), so its checksum would not tell two copies apart; the entry
+behind the size round is now "the index keeps a word of the last commit's contents": a checksum over the checksums of
+that commit's heads, or the newest statement's id asked of the log. By part B's reading a volume that loses syncs does
+not come to the limit without a copy: the first open sees an index whose place is behind the end and makes it again,
+and with (f) the log goes on in a new segment. With (f), what is left of a torn commit that only the index knows of
+stays and is told as a hole beside the lost end; three tests of `store_full` had "something was cut" as their premise
+and part B changed it; part D reads that change and owns it.
+
+**`proof_broken` under SHIFT=5 is the test's own damage (part C, measured):** nine blocks of the index differ from what
+the store wrote, each by one bit that the test put there; the store ended by the short write before it had read them.
+The stated limit of a damaged block that is found late. Part E mends the test, with the exception proved from the
+record of writes and counted.
+
+**Step 2:** "rows" pushed three tests that are red until part S's mend (`7fab071c1`). Two more cases by the same rule,
+seen in runs: a row short of its count lapses though one of its voices is damaged; and a cut that rests on a
+withdrawal goes on though a row about its signer is damaged. Both wait and are told after the mend.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
