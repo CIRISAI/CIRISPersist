@@ -1,0 +1,95 @@
+//! An erasure is the last commit, its end is damaged, an open says it once more, and that write stops half way. What the
+//! tool says of a store whose index was behind and never heard of the erasure, and that no open leaves one like that.
+#![cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
+mod store_common;
+mod tool_common;
+use ceg_store::{
+    files::SystemFiles,
+    index::RedbIndex,
+    log,
+    store::{Settings, Store},
+    types::Put,
+};
+use std::collections::BTreeMap;
+use store_common::{id, ByBytes};
+use tool_common::*;
+
+const LOG: &str = "log-00000001";
+const TOLD: &str = "DAMAGED index: number 2 has another word on whether it is erased than in the log\n";
+
+type Disk = BTreeMap<String, Vec<u8>>;
+
+// the settings have one field more with the feature "mistakes"
+#[allow(clippy::field_reassign_with_default)]
+fn open(folder: &Folder) -> Store<SystemFiles, RedbIndex<SystemFiles>, ByBytes> {
+    let mut settings = Settings::default();
+    settings.log = log::Settings { statements: 1 << 20, facts: 1 << 20, salt: Some(7), begin_lost_anew: false };
+    Store::open_folder(&folder.0, ByBytes(1), settings).unwrap().0
+}
+
+/// A store in which statement 2 was erased and whose index and notes have not heard of it, and where the erasure begins.
+fn erased_and_not_noted() -> (Disk, usize) {
+    let folder = Folder::new();
+    let store = open(&folder);
+    for i in 0..4 {
+        let bytes = [&[0, 0, 0][..], &[b'a' + i as u8; 300]].concat();
+        store.put(&[Put { statement: id(100 + i), row: id(i), first_held: 1, bytes: &bytes }]).unwrap();
+    }
+    store.flush().unwrap();
+    let mut disk = folder.files();
+    let at = disk[LOG].len();
+    store.erase(&id(1)).unwrap();
+    let log = folder.read(LOG);
+    assert!(log.len() > at + 100);
+    disk.insert(LOG.into(), log);
+    (disk, at)
+}
+
+/// The log says the statement is erased by its text alone, for the record of it is gone, and the index has it as held.
+/// `check` tells that, and nobody is given a text that is not there.
+#[test]
+fn an_index_that_never_heard_of_an_erasure() {
+    let (mut disk, at) = erased_and_not_noted();
+    disk.get_mut(LOG).unwrap().truncate(at);
+    let folder = Folder::of(&disk);
+    let check = folder.run("check", &[]);
+    assert!(check.code == 1 && check.out.contains(TOLD) && check.out.ends_with("NOT SOUND: 1 faults\n"), "{check:?}");
+    assert!(folder.run("show", &["2"]).out.contains("  state        erased"));
+    let list = folder.run("list", &[]);
+    let line = list.out.lines().find(|l| l.starts_with("       2 ")).unwrap();
+    assert!(list.code == 0 && line.contains("  erased  "), "{list:?}");
+    let lines = read_export(&folder.run("export", &[]).out).unwrap().lines;
+    assert!(lines.len() == 4 && lines.iter().all(|l| (l.state == State::Erased) == (l.number == 2)), "{lines:?}");
+}
+
+#[test]
+fn an_erasure_that_was_half_said_again() {
+    let (whole, at) = erased_and_not_noted();
+    let (mut stops, mut wrong) = (0, vec![]);
+    // in the record of the erasure, and in the end of its commit
+    for hurt in [at + 60, whole[LOG].len() - 10] {
+        let mut disk = whole.clone();
+        disk.get_mut(LOG).unwrap()[hurt] ^= 0x55;
+        let folder = Folder::of(&disk);
+        let store = open(&folder);
+        let said = folder.read(LOG)[at..].to_vec();
+        drop(store);
+        assert!(said.len() > 100 && said != disk[LOG][at..]);
+        for arrived in 0..=said.len() {
+            let mut half = disk.clone();
+            let log = half.get_mut(LOG).unwrap();
+            log.resize(log.len().max(at + arrived), 0);
+            log[at..at + arrived].copy_from_slice(&said[..arrived]);
+            let folder = Folder::of(&half);
+            open(&folder).close().unwrap();
+            let check = Folder::of(&folder.files()).run("check", &[]);
+            assert!(check.code == 0 || check.out.contains(TOLD), "{check:?}");
+            stops += 1;
+            if check.code != 0 {
+                wrong.push((hurt - at, arrived));
+            }
+        }
+    }
+    assert!(stops > 200, "{stops}");
+    assert!(wrong.is_empty(), "{} of {stops}: {wrong:?}", wrong.len());
+}
