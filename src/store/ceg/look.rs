@@ -560,14 +560,10 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let size = file.size()?;
-            if size < self.at {
-                // it was written anew under the other name, and this one was cut to nothing: from its beginning, what was looked at is known by
-                // its number
-                self.file = None;
-                continue;
-            }
             let mut head = [0; HEAD];
             if file.read_at(&mut head, self.at)? < HEAD {
+                // where it is shorter than this place it was written anew under the other name and cut to nothing: then from its beginning, for
+                // what was looked at is known by its number
                 if file.size()? >= self.at {
                     self.segments.pop();
                 }

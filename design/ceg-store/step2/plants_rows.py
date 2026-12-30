@@ -160,7 +160,7 @@ EDITS = [
     ("the mark moves past one that was not looked at", O, "pass.number = found.number;", "pass.number = found.number + u64::from(%s);", LOOK),
     ("another build's word is believed", O, "let mine = known.filter(|n| n.build == build()).map(|n| n.state);", "let mine = known.filter(|n| n.build == build() || %s).map(|n| n.state);", LOOK),
     ("one that the index does not know at all is passed over", O, "if held.is_none() || ", "if held.is_none() && !%s || ", LOOK),
-    ("a segment that was cut under the walk is at its end", O, "if size < self.at {", "if size < self.at && !%s {", LOOK),
+    ("a segment that was cut under the walk is at its end", O, "if file.size()? >= self.at {", "if file.size()? >= self.at || %s {", LOOK),
     ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
      "(if %s { self.doubted.load(std::sync::atomic::Ordering::Relaxed) } else { self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed) })", LOOK),
     # the list of the changed facts
