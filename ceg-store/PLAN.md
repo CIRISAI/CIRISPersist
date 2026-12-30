@@ -6524,6 +6524,30 @@ suite; the size; `FULL` of `proof_full` and `proof_reserve`; the five worlds; a 
 every proof by its number, and whether it is the one of the statement that has it), and is frozen with that. The hash is
 this head plus that commit, tests in new files, plants' scripts and PROOF.md.
 
+## The lead's whole check on the frozen head `75893a1dd`: all green (06:57 UTC, 30 December)
+
+**The lead's own run** (`check-step1.sh`, 06:26 to 06:57 UTC): tests ok, 661 passed, 0 failed, 34 ignored; the tests with
+the feature `mistakes` ok; the lib with `mistakes` ok; clippy four times ok; the mac target ok; fmt ok; docs ok; size ok:
+with the store 1,324,904, without 290,384, so **1,034,520 bytes, 14,056 left** (288 less than `38dc5c9b9`: part B's mend
+cost 64, part D's gave 352 back). It is the early look; the check that counts runs on the hash.
+
+**The parts on the same head** (their runs, so far):
+
+| part | what | |
+|---|---|---|
+| B | cuts: 41,913 disks in 7 workloads where syncs are not kept; `log_killed` 740,170 kills on four seeds; size 1,034,520 | green; 147 plants began at 06:39 |
+| C | the lib, all index tests and `proof_copied`, plain and `SHIFT=1`: 96 passed, 0 failed, 10 ignored | green; 97 plants in 112 runs under way |
+| D | on `38b0d6af6` (the head with `3d323f4da`): proofs asked on three hosts, 27,304 / 61,568 / 60,084 given, 0 wrong | **one plant not found so far, of 23 run** |
+| G | `tool_failed_opens` in full: 2,245 folders, 0 where a loss was known and a later open says nothing | green; 102 plants under way |
+| E | the suite, size, `FULL`, the five worlds, 81 plants | under way |
+
+**Part D's plant that was not found:** "what the first of two opens finds is forgotten" (the line `mended`, which was the
+only carrier in one scene yesterday). Its guess, not yet shown: since the condition in `distrust`, the open after an error
+deletes the index and reads the log from its beginning, and finds by itself what the line carried. It runs its search with
+the plant in. Ruled: if the line still carries something, the scene becomes a test and the plant is found; if not, `src`
+stays as frozen, the line goes out in the round for size, and the counted line names the plant apart, as one that no
+longer has an effect.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
