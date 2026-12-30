@@ -5496,7 +5496,7 @@ Found with it, and decided:
 
 All 24 callers of `has_blob` ask the lenient question: 9 keep what comes, 9 tell what is here, 6 delete.
 
-## Rule 8, second half: a counting test is seen to fail without its damage (00:33 UTC, 30 December)
+## Rule 8, second half: a counting test is seen to fail without its damage (00:31 UTC, 30 December)
 
 Part G took the damage out of each of its 13 counting tests, one at a time (every disk whole, no cut, no wrong bit). Twelve
 failed, as they must. **The thirteenth passed:** `an_index_after_a_power_cut_is_right` counted the wrong thing, and it had been
@@ -5517,6 +5517,42 @@ file system.
 
 Edge's log line is explained: all six cases come from tests that return without stopping their wire; a node that stops in
 order drops its tasks and cannot reach it. No issue.
+
+## The strict wide test; "more, and true of the disk" (01:10 UTC, 30 December)
+
+Part E's `213feb69b` on `ceg-store/e-proof` is part D's `771673e8` with the wide test made strict: no exception by name, red
+also where the next open tells MORE, and `EVERY=1` ends the open at each of its operations. **4,941 of 5,329.** After a refusal,
+all three ways: 500 of 500 each, nothing differs.
+
+**The rule made exact:**
+- What is read is the same, always.
+- Less told than the undisturbed open: red, always.
+- After a refusal or a kill nothing is torn, so the next open tells the same, not more. More there is a loss counted twice or
+  an open that destroyed something before its word was safe.
+- After a power cut or a failed sync in the open, the open's own writes can be torn. More is allowed there only where the test
+  finds it true of the disk as the cut left it, by a look that does not go through the store's open, in one counted line.
+
+**What is left, by part E's table** (3,829 opens that were not refused): more losses counted 269 (112 after a kill), `facts_lost`
+34, a reason for the index 22, a damage that was not there 21; fewer bytes cut 94; and, once or twice each, damage missing, a
+loss not counted, `statements_lost`. **What is read differed once**: it is part B's kill fault (mend 3), not a new one. The open
+behind a disturbed open took the last confirmed statement for a torn commit and cut it off, and told nobody; its bytes were
+hurt already. On that disk: 45 of 916 disturbed opens on `213feb69`, **0 of 1,247 on part B's `95181893`**. A second disk (a
+failed sync): `statements_lost` and a loss not counted 42 of 1,470 against 0 of 2,122 on part B's head; fewer bytes cut still
+26 there. All of it is asked again on the merged head; part D merges the two heads.
+
+Corrected: the kill behind the flush of the index was 3 of 118 operations, not 19 of 134 (the test counted the store's close);
+mended with `771673e8`.
+
+**Rule 8 found two more.** Part E's `a_tidying_removes_what_no_erasure_reaches` never met the text it is about, and passed. No
+finding: since B10 the open writes over a text that nobody can name, so none is left for a tidying. The test is real now under
+the name `a_text_that_nobody_can_name_is_in_no_file`: 330 such texts met on 3,620 hurt disks, 0 after the open, 0 disks with
+any text after erasing every row; seen to fail both ways. And the harness itself now counts the disks on which the damage is
+really there, and refuses a report without it, so every test on the harness has that floor.
+
+Step 3: the floors are in part A's branch (`878bd9c1d` on `ceg-store/s3-part-a`, tree `009fff2d`, tests alone, picked by the
+lead after reading). A room asked again after a row of the seat law was stored and answered from what was kept: 40 times in two
+worlds, 0 on the code before part A. The race's floor rests on time; 40 runs on one and two cores decide whether the test has
+to make its meeting.
 
 ## The way to a tag
 
