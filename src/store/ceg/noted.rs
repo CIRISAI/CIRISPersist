@@ -25,6 +25,8 @@ pub(crate) struct Noted {
     quiet: Quiet,
     later: Later,
     changed: Changed,
+    /// How far the look at the index is ([`super::look`]), for the note of it may wait to be written.
+    looked: std::sync::Mutex<Option<super::look::IndexLook>>,
     /// How many erasures and changes of facts there were since the open, for who looks whether anything is to be tidied.
     erasures: AtomicU64,
     changes: AtomicU64,
@@ -48,10 +50,17 @@ impl Noted {
             quiet,
             later: Later::default(),
             changed: Changed::default(),
+            looked: std::sync::Mutex::default(),
             erasures: AtomicU64::default(),
             changes: AtomicU64::default(),
         };
         Ok((this, found))
+    }
+
+    pub(super) fn looked(&self) -> std::sync::MutexGuard<'_, Option<super::look::IndexLook>> {
+        self.looked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// What is lost or damaged in it.

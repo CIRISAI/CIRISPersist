@@ -1212,6 +1212,7 @@ impl Absence {
                 })
                 .collect(),
             index,
+            index_look: None,
             served_without_merged_receipts,
             bytes_without_record: self.0.unrecorded.clone(),
         }

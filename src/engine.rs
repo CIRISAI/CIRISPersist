@@ -8913,7 +8913,8 @@ impl Engine {
                 let is_done = |act: Option<_>| act.is_some_and(|act| settled.contains(&act));
                 let done = cuts.into_iter().filter(|(_, act)| is_done(*act));
                 let done = done.map(|(notice, _)| notice).collect();
-                // Where this cannot be written the notes stay, as on a full disk, and the next sweep takes them away.
+                // Where this cannot be written, as on a full disk, the notes stay and the store's news tell of it.
+                // The next sweep settles the same withdrawals again and takes them away.
                 if let Err(e) = b.cuts_are_done(done).await {
                     tracing::warn!(error = %e, "withdrawal sweep: what was carried out could not be noted");
                 }

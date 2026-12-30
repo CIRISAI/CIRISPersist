@@ -102,6 +102,7 @@ pub(crate) use erase::for_the_devices_own_reading;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
+pub use look::{IndexLook, IndexLooked};
 pub use lost::{
     Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
     HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal,
@@ -148,6 +149,9 @@ pub struct News {
     /// then [`crate::Engine::index_try_again`]. While it is made, other calls wait: about 13 seconds with 1,000,000 rows.
     /// `made_again: None`: it is being made just now.
     pub index: Vec<IndexNews>,
+    /// **How far this build has looked whether the index has every statement of the log, and what came of it** ([`IndexLook`]). `None`: this build
+    /// has put every statement itself, or the store is empty. [`News::is_well`] does not go by a number that could not be decided.
+    pub index_look: Option<IndexLook>,
     /// Since when the index is broken, or is being made again. `None`: it is whole.
     pub index_broken_since: Option<chrono::DateTime<chrono::Utc>>,
     /// **The store takes no writes any more until the node is started anew**: since when, and why. Reads go on.
@@ -364,7 +368,7 @@ impl OpenStore {
             store.absence().mended(look::MENDED);
         }
         if folder.is_some() && found.index_made_again && store.newest()?.is_some() {
-            look::is_well(&store);
+            look::made_again(&store);
         }
         let look_beside = AtomicBool::new(due == look::Due::Look && !lacks);
         // before anybody has the store, and this before the others
@@ -515,7 +519,9 @@ impl CegBackend {
     pub fn news(&self) -> News {
         let around = self.open.held.without_merged_receipts();
         let store = &self.open.store;
-        store.absence().news(around, store.index_news())
+        let mut news = store.absence().news(around, store.index_news());
+        news.index_look = *store.looked();
+        news
     }
 
     /// `work` has run over the store and could not do `left` things; `first` is the first error ([`News::unfinished`]).

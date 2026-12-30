@@ -316,8 +316,10 @@ struct Pass {
 enum State {
     /// This build has the store open or had, and has looked at it so far.
     UnderWay(Pass),
-    /// It has looked at every statement, or has made the index from all of them, and nothing is missing.
+    /// It has looked at every statement, and nothing is missing.
     Well,
+    /// **It has not looked**: it has made the index again from the whole log.
+    MadeAgain,
     /// It has looked at every statement and nothing was missing, but for so many that it could not decide.
     Partly(u64),
     /// Something is missing: the next open is to make the index again.
@@ -348,6 +350,59 @@ fn note(store: &CegStore) -> Option<Note> {
     super::fold::decode(&kept).ok()
 }
 
+/// **How far a build of this program has looked at the index**, and what came of it. The note of it stays in the store, and only the build that made
+/// it goes by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexLook {
+    /// The build that has the store open: a number of the version of this crate, of the rule of the index and of what it takes from CIRISVerify.
+    pub build: u64,
+    /// What it has found.
+    pub found: IndexLooked,
+}
+
+/// What came of the look at the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexLooked {
+    /// The look is under way beside the work: up to the statement with this number, of the last that it looks at. So many of them could not be
+    /// decided.
+    UnderWay {
+        /// The number of the last statement that was looked at.
+        up_to: u64,
+        /// The number at which the look ends.
+        of: u64,
+        /// How many could not be decided so far.
+        undecided: u64,
+    },
+    /// Every statement was looked at and is where it belongs.
+    Well,
+    /// Every statement was looked at and nothing was missing, **but for so many nobody could decide**: they stand too far down a long list. If one
+    /// of them is missing, an answer may lack a row, and nobody is told. This build does not look again.
+    Undecided(u64),
+    /// Nobody has looked: this build made the index again from the whole log. What it could not read of the log is told as damage.
+    MadeAgain,
+    /// **Entries are missing, and answers may lack rows.** Open the store again, and the index is made again.
+    Lacks,
+}
+
+/// Keep in memory what the note says, for the news.
+fn tell(store: &CegStore, state: State) {
+    let found = match state {
+        State::UnderWay(p) => IndexLooked::UnderWay {
+            up_to: p.number,
+            of: p.end,
+            undecided: p.undecided,
+        },
+        State::Well => IndexLooked::Well,
+        State::Partly(n) => IndexLooked::Undecided(n),
+        State::MadeAgain => IndexLooked::MadeAgain,
+        State::Lacks => IndexLooked::Lacks,
+    };
+    *store.looked() = Some(IndexLook {
+        build: build(),
+        found,
+    });
+}
+
 /// The note as a text.
 #[cfg(feature = "ceg-under-test")]
 pub(super) fn said(store: &CegStore) -> String {
@@ -368,6 +423,7 @@ fn write(store: &CegStore, state: State, now: bool) {
             false => store.later(&change),
         }
     });
+    tell(store, state);
     if let Err(e) = written {
         tracing::warn!(error = %e, ?state, "ceg: what the look at the index found was not written down");
     }
@@ -380,11 +436,14 @@ pub(super) fn due(store: &CegStore) -> Due {
     };
     let known = note(store);
     let mine = known.filter(|n| n.build == build()).map(|n| n.state);
-    if let Some(State::Well | State::Partly(_)) = mine {
+    if let Some(state @ (State::Well | State::Partly(_) | State::MadeAgain)) = mine {
+        tell(store, state);
         return Due::Nothing;
     }
     // also before the index is made again: a cut in the middle of that is then gone on with, and not begun anew
-    if !matches!(mine, Some(State::UnderWay(_))) {
+    if let Some(state @ State::UnderWay(_)) = mine {
+        tell(store, state);
+    } else {
         let end = newest.number;
         let pass = Pass {
             end,
@@ -398,12 +457,11 @@ pub(super) fn due(store: &CegStore) -> Due {
     }
 }
 
-/// The index was made whole by this build. Then no pass is needed; and after a finding there must be none, for a statement whose record is
-/// damaged where nobody can mend it would be found missing again, and every open would make the index again.
-pub(super) fn is_well(store: &CegStore) {
-    if note(store).is_none_or(|n| n.build != build() || n.state != State::Well) {
-        write(store, State::Well, false);
-    }
+/// This build has made the index from the whole log. Then no pass is needed; and after a finding there must be none, for a statement whose record is
+/// damaged where nobody can mend it would be found missing again, and every open would make the index again. The open tells of that record
+/// itself, as damage.
+pub(super) fn made_again(store: &CegStore) {
+    write(store, State::MadeAgain, false);
 }
 
 // ---- the pass beside the work
@@ -765,6 +823,13 @@ mod tests {
         Some(note.state)
     }
 
+    /// What the host is told of the look, by this build.
+    fn told(ceg: &CegBackend) -> IndexLooked {
+        let look = ceg.news().index_look.expect("it is told");
+        assert_eq!(look.build, build());
+        look.found
+    }
+
     /// Wait for the look beside the work to end.
     async fn ended(ceg: &CegBackend) -> State {
         for _ in 0..600 {
@@ -815,6 +880,7 @@ mod tests {
         assert_eq!(pass_from(&ceg, 101), State::Well);
         assert_eq!(pass_from(&ceg, 100), State::Lacks);
         assert_eq!(unfinished(&ceg), [LACKS]);
+        assert_eq!(told(&ceg), IndexLooked::Lacks);
         assert!(!ceg.news().is_well());
         let one = decode_statement(&row(&mark, 5)).unwrap();
         assert_eq!(ceg.edition2_voices(&one.row_id).await.unwrap().len(), 1);
@@ -824,8 +890,11 @@ mod tests {
         assert_eq!(unfinished(&ceg), Vec::<&str>::new());
         let under = ceg.open.store.under(&Keys::target(&[100; 32]), 9).unwrap();
         assert_eq!(under.len(), 1);
-        assert_eq!(state(&ceg), Some(State::Well));
+        // nobody has looked since, and nobody says so
+        assert_eq!(state(&ceg), Some(State::MadeAgain));
+        assert_eq!(told(&ceg), IndexLooked::MadeAgain);
         assert_eq!(pass_from(&ceg, 0), State::Well);
+        assert_eq!(told(&ceg), IndexLooked::Well);
         drop(ceg);
         assert_eq!(mended(&open(folder.path()).await), Vec::<&str>::new());
     }
@@ -851,6 +920,7 @@ mod tests {
         for (other, expected) in [
             (State::Well, Due::Look),
             (State::Partly(3), Due::Look),
+            (State::MadeAgain, Due::Look),
             (begun(7), Due::Look),
             (State::Lacks, Due::MakeAgain),
         ] {
@@ -862,6 +932,7 @@ mod tests {
         for (mine, expected, then) in [
             (State::Well, Due::Nothing, State::Well),
             (State::Partly(3), Due::Nothing, State::Partly(3)),
+            (State::MadeAgain, Due::Nothing, State::MadeAgain),
             (begun(7), Due::Look, begun(7)),
             (State::Lacks, Due::MakeAgain, begun(30)),
         ] {
@@ -893,6 +964,12 @@ mod tests {
         run(&Arc::downgrade(&ceg.open), &files(folder.path()));
         assert_eq!(state(&ceg), Some(State::Partly(5)));
         assert!(ceg.news().unfinished.is_empty());
+        // the host reads the number, now and after an open that has nothing to do
+        assert_eq!(told(&ceg), IndexLooked::Undecided(5));
+        drop(ceg);
+        let ceg = open(folder.path()).await;
+        assert_eq!(told(&ceg), IndexLooked::Undecided(5));
+        assert_eq!(state(&ceg), Some(State::Partly(5)));
     }
 
     /// The log has a statement that the index does not know at all: here one stands where another was. Behind the newest one a cut can leave such a
@@ -917,6 +994,38 @@ mod tests {
             std::fs::write(&log, bytes).unwrap();
             assert_eq!(pass_from(&ceg, 0), expected, "number {number}");
         }
+    }
+
+    /// A record is damaged where the text is whole: the store does not take it, and a pass would find it missing. So the index is made again once and
+    /// not at every open, the note does not say that anybody has looked, **and the host is told of the damage at each of these opens.**
+    #[tokio::test]
+    async fn a_damaged_record_makes_the_index_again_once_and_is_told() {
+        let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBC; 32]);
+        let ceg = open(folder.path()).await;
+        put(&ceg, &mark, 0..20).await;
+        let hurt = decode_statement(&row(&mark, 10)).unwrap();
+        let at = ceg.open.store.held(&hurt.statement_id).unwrap().unwrap().at;
+        drop(ceg);
+        let log = folder.path().join("log-00000001");
+        let mut bytes = std::fs::read(&log).unwrap();
+        // in the time at which it was first held
+        bytes[at.offset as usize + 50] ^= 1;
+        std::fs::write(&log, bytes).unwrap();
+        std::fs::remove_file(folder.path().join("index")).unwrap();
+        for n in 0..3 {
+            let ceg = open(folder.path()).await;
+            let news = ceg.news();
+            assert_eq!(mended(&ceg).len(), usize::from(n == 0), "open {n}");
+            assert!(!news.is_well(), "open {n}");
+            assert_eq!(news.damage_at_open.len(), usize::from(n == 0), "open {n}");
+            // an open that does not read that part of the log again knows it all the same
+            assert!(news.statements_lost, "open {n}");
+            assert_eq!(news.losses.statements, 1, "open {n}");
+            assert_eq!(told(&ceg), IndexLooked::MadeAgain);
+            assert_eq!(state(&ceg), Some(State::MadeAgain));
+        }
+        // a pass does take it for missing: that is why none begins here
+        assert_eq!(pass_from(&open(folder.path()).await, 0), State::Lacks);
     }
 
     /// The store is closed under the pass: nobody waits for it, and the next open goes on.
