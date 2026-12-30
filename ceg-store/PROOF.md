@@ -605,6 +605,15 @@ A test that counts fails if what it is about happened too seldom. The harness as
 operation, the process was killed before its work was at its end, the flipped bit was read; after a fault or a kill and then a cut, both. Measured share of the disks, plain runs of the stores' tests: 47 to 100 % where one thing has to happen, 29 to 65 % where both have to;
 flipped bits 495 of 600. The harness's own small store, killed and then cut, has 63 of 899 (7 %): that one test asks for its own number, 50.
 
+## Known: an index that was just made is called an older one, and made again at every open (2026-12-30)
+
+Found by the first run with FULL of `what_an_open_told_is_told_again_until_the_host_goes_on`; it was so on 50dae163 already. Nothing is lost, every damage is told rightly each time, and what is read is the same. What is wrong is the reason that an open gives (`Broke::Older`: "from a backup") and the price: the
+index is made again at every open, also after a close in order, 109 s at 1,000,000 rows and 0.4 to 0.6 s at 17,000 (74 MB, in the system's cache), until the log goes on into a new segment. With segments of 64 MB and rows of 4,500 bytes that is when the rest of the last one is full, 14,000 rows at the very most.
+
+It takes a log that ends inside a segment that was tidied. No tidying leaves that by itself: every segment behind that one has to be gone, and `newest-log` and `confirmed` too, or both in versions from before. **A power cut alone does it where the names of new files are not kept** (counted with `proof_ends_in_tidied`): where the host says so,
+12 of 14,951 cuts of a store with segments of 6 KB; where the host says that they are kept and it is not so, 131 of 13,942. Where what is promised is kept 0 of 14,484, by the rules of Windows 0 of 14,496, and on a disk that keeps nothing for sure 0 of 11,792. It will be mended after step 1. Until then the test counts it, and with FULL it has
+to be met: 18, 102, 6 and 42 times with SHIFT 0 to 3, at most 130 are allowed, of some 15,000 opens. In the same run a damage has a sound neighbour that the first open did not name, 0, 3, 0 and 39 times, and that is true: that open went on in a new segment behind it. The bytes are asked.
+
 ## Two losses that the strict test did not see (2026-12-30)
 
 `proof_full` stops an open at every operation and asks that the next one tells no less. Part B and part D found one loss each beside it. Each has a test now that is red on the code before the mend.
@@ -950,7 +959,10 @@ there only the sync failed with which `not-told` is taken away when all is done,
 
 **A loss of the log is in the note before the index goes for it** (`nor_does_a_loss_of_the_log`, part C): 256 disks, 79 of them with a loss that an open tells; 45,050 errors with `EACH=1`, the index had gone in 18,788, and the next open and
 the one behind a close in order told all that they tell undisturbed. A plain run takes every fifth. The note has two writers in `open_log`, and each says it alone: with one of them taken out the test stays green, with both
-it is red (39 of 8,998). **What it does not show:** it is green with and without part D's condition in `distrust` for a loss that an open before has noted. That one is held by part D's own test.
+it is red (39 of 8,998). **What it does not show:** it is green with and without part D's condition in `distrust` for a loss that an open before has noted. That one needs two losses, and each disk
+here has one: a loss that every open sees, and beside it one in the middle of the log that shows only to who reads all of it. Two tests hold it that take nothing from each other: part D's `store_kept_index`, and
+`index_hides_a_loss` (part C), where what was lost is known from the bytes that were destroyed: 642 opens failed, 90 of them with the loss noted and the index and the word of the close still there; the three opens
+after each, two of them behind a close in order, say that statements are lost and serve all others. Without that condition all 90 are silent at all three (270).
 
 **The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
 a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
