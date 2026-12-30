@@ -194,12 +194,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_family_widening", Class::Plumbing),
     // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
     ("put_identity_occurrence_planned", Class::Plan),
-    ("put_identity_occurrence_local_planned", Class::Plan),
-    // The occurrence plans' shared body (same-file helper): the device-class and encryption-key gates, the hash, the encodings, the projected route.
-    ("plan_occurrence", Class::Delegates),
     // The occurrence executor (storage only; compared across backends as the `OccurrenceStore` trait).
     ("store_planned_occurrence", Class::Plumbing),
-    ("store_planned_local_occurrence", Class::Plumbing),
     ("index_occurrence_row", Class::Plumbing),
     // v61 (CIRISPersist#1148) — the replicated community apply's put-time
     // audience precondition: the verdict refuses a record this node may not
@@ -215,10 +211,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v61 (CIRISPersist#934, S4a) — the blob plane: the byte writes.
     ("put_blob_planned", Class::Plan),
     ("store_blob_local_planned", Class::Plan),
-    // v62.0.0 (E8-fix2) — the sealed-floor announce (I27 / I28), and its
-    // refusal of a plaintext floor.
-    ("announce_held_blob_planned", Class::Plan),
-    ("refuse_plaintext_announce", Class::Gate),
     ("adopt_sealed_blob_planned", Class::Plan),
     ("put_blob_chunks_planned", Class::Plan),
     ("put_dag_manifest_over_held_planned", Class::Plan),
@@ -232,7 +224,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("fits", Class::Gate),
     // The byte executors (storage only; compared across backends as the `BlobWriteStore` trait).
     ("store_planned_blob", Class::Plumbing),
-    ("store_planned_announcement", Class::Plumbing),
     ("store_planned_dag_over_held", Class::Plumbing),
     ("store_planned_seal", Class::Plumbing),
     ("sqlite_insert_dag_links", Class::Plumbing),
@@ -243,8 +234,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("adopt_sealed_chunks_planned", Class::Plan),
     ("put_stream_sth_planned", Class::Plan),
     ("put_delivery_receipt_planned", Class::Plan),
-    ("stream_dek_insert_planned", Class::Plan),
-    ("stream_dek_put_grants_planned", Class::Plan),
     // The stream claim's verdict (#837 / I41, #954), re-asked by the chunk executor inside its transaction against the row it just read.
     ("stream_claim_verdict", Class::Plan),
     // The chunk floor's shared body: the three chunk doors' plans run it.
@@ -278,14 +267,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v61.1.0 (CIRISPersist#1190, #1163) — the narrowed serve reads.
     ("list_attestations_since_by_prefixes_planned", Class::Plan),
     ("list_owner_bindings_since_planned", Class::Plan),
-    // Caller input: no prefix, an empty prefix, too many prefixes.
-    // v61.1.0 (review D19) — caller input: a page size outside the serve
-    // read's bound (10_000 for the family read, 500 for the owner feed).
-    // The page cut: fails only when the executor dropped its LIMIT.
-    // v61.1.0 (review D6) — the one-past cut the #1225 subject read and the
-    // serve cut share: fails only when the executor dropped its LIMIT.
-    ("list_key_registration_history_planned", Class::Plan),
-    ("list_derived_hex_planned", Class::Plan),
     // The erasure doors' shared planner (same-file helper of both plans): the attester gate and the erasure plan.
     ("plan_trace_erasure", Class::Delegates),
     // The paged reads' bound and cursor-version refusals (caller input).
@@ -309,14 +290,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("audit_event", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
     ("put_location_proof_planned", Class::Plan),
-    ("withdraw_location_proof_planned", Class::Plan),
-    ("put_touch_claim_planned", Class::Plan),
     // v62.0.0 (v62 P5b) — the node-local touch write (no object, unsigned).
-    ("put_touch_claim_local_planned", Class::Plan),
     ("put_wholeness_witness_planned", Class::Plan),
-    // The executors (storage only; compared across backends as the `EvidenceStore` trait): each fails only on the store's terms, and reports what it found for the plan to judge (`HeldRow`, a held proof, an advanced floor).
-    ("store_planned_touch_claim", Class::Plumbing),
-    ("store_planned_touch_claim_local", Class::Plumbing),
     // v58.0.0 (CIRISPersist#991) — the key plane. The revocation door is one
     // shared plan; every key-plane write keeps its row with it in the same
     // transaction (storage, Plumbing: the row is a pure function of the record
@@ -368,20 +343,13 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // selections (which decide membership and never refuse) SHARED_SELECTIONS.
     ("set_consent_role_planned", Class::Plan),
     ("list_consent_peers_planned", Class::Plan),
-    ("list_consent_peers_for_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
     ("consent_revocations_planned", Class::Plan),
-    ("list_expired_attestation_ids_planned", Class::Plan),
-    ("evict_known_wire_hashes_planned", Class::Plan),
-    ("evict_room_chunks_planned", Class::Plan),
     ("list_key_plane_wire_hashes_planned", Class::Plan),
-    ("held_owner", Class::Plan),
     // `held_owner`'s reads (Plumbing: a held-state lookup that fails only on
     // the store's terms) and its axis decode (`sha_of`, Gate: a malformed
     // hex digest on the caller's axis is refused).
     ("blob_provenance", Class::Plumbing),
-    ("stream_key_state", Class::Plumbing),
-    ("sha_of", Class::Gate),
     // The key-grant projection itself (same-file helper of
     // `project_if_key_grant_row`).
     ("project_key_grant_row", Class::Delegates),
@@ -395,12 +363,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("may_issue_grant_for", Class::Gate),
     ("community_dek_put_member_grants", Class::Plumbing),
     ("rebind_stranded_blob_epochs", Class::Plumbing),
-    ("key_grant_pending_put", Class::Plumbing),
     ("put_at_rest_grants", Class::Plumbing),
-    ("stream_dek_put_grants", Class::Plumbing),
     ("project_pending_content_grants", Class::Delegates),
-    ("key_grant_pending_list", Class::Plumbing),
-    ("key_grant_pending_delete", Class::Plumbing),
     ("project_if_key_grant_row", Class::Plan),
     // Same-file helpers of those plans.
     ("consent_peers_planned", Class::Delegates),
@@ -413,10 +377,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // traits): each fails only on the substrate's own terms. A `false` from a
     // consent write is "no key row", which the PLAN words as the refusal.
     ("store_planned_consent_role", Class::Plumbing),
-    ("store_planned_trust_grant", Class::Plumbing),
     // v62.0.0 (wave GC2) — the revocation's storage, now propagated ahead of
     // the trust graph's re-fold.
-    ("store_trust_revocation", Class::Plumbing),
     ("read_consent_peer_rows", Class::Plumbing),
     ("read_live_consent_grant_candidates", Class::Plumbing),
     ("read_consent_revocation_candidates", Class::Plumbing),
@@ -576,7 +538,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_reseal", Class::Plumbing),
     // Doors 5 and 6, the two purges: shared doors over one executor delete.
     ("purge_attestation_planned", Class::Plan),
-    ("delete_attestation", Class::Plumbing),
     // v62.0.0 (wave G0) — `unconclude_attestation` removes a row the fold no
     // longer concludes: its helper-removed projections first. Storage; it
     // refuses nothing about the caller's input.
@@ -1237,7 +1198,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v61 (CIRISPersist#1122) — the occurrence write projects its route
     // through one shared step, which skips an agent's and otherwise runs the
     // local route door (its gates).
-    ("project_occurrence_route", Class::Delegates),
     ("query", Class::Plumbing),
     ("query_map", Class::Plumbing),
     ("query_one", Class::Plumbing),
@@ -1385,7 +1345,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // cosign target gate (it declares the target as a fold read first).
     ("check_cosign_withdraws_target", Class::Delegates),
     ("hold_if_short", Class::Gate),
-    ("read_group_object", Class::Plumbing),
     ("reload_record_hashed", Class::Plumbing),
     // v61.3.0 (#1252) — the same standing gate with the shortfall split out.
     ("check_community_roster_authority_verdict", Class::Gate),
@@ -1542,7 +1501,7 @@ mod tests {
     /// The traits whose impls are compared, and where each trait's **default**
     /// bodies live. A backend that does not override a defaulted method runs
     /// the default, so the default's gate sequence is what it contributes.
-    const TRAITS: [(&str, &str); 19] = [
+    const TRAITS: [(&str, &str); 15] = [
         // v61 (CIRISPersist#934, S4b) — the group supersede.
         (
             "GroupSupersedeStore",
@@ -1550,8 +1509,6 @@ mod tests {
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
         ("FamilyStore", "src/federation/family_admit.rs"),
-        // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        ("OccurrenceStore", "src/federation/occurrence_admit.rs"),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         ("TransportStore", "src/federation/transport_admit.rs"),
         // v61 (CIRISPersist#934, S4a) — the blob plane: the byte writes.
@@ -1562,7 +1519,6 @@ mod tests {
         ("DirectoryStore", "src/federation/directory_admit.rs"),
         // v61 (CIRISPersist#934, S4a) — the Backend trait's erasure and fountain doors, and the gated directory reads.
         ("BackendStore", "src/store/backend_plan.rs"),
-        ("ReadPlanStore", "src/federation/read_plan.rs"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         ("EvidenceStore", "src/federation/evidence_admit.rs"),
         ("FederationDirectory", "src/federation/mod.rs"),
@@ -1579,15 +1535,13 @@ mod tests {
         // v60.0.0 (CIRISPersist#934 step 4) — the consent plane's and the
         // sweeps' executors.
         ("ConsentStore", "src/federation/consent_admit.rs"),
-        ("SweepStore", "src/federation/sweep_plan.rs"),
-        ("RoomEvictionStore", "src/federation/sweep_plan.rs"),
     ];
 
     /// v56.0.0 (CIRISPersist#934) — the shared plans, read from their own
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 65] = [
+    const SHARED_PLANS: [(&str, &str); 55] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1617,10 +1571,6 @@ mod tests {
             "src/federation/occurrence_admit.rs",
             "put_identity_occurrence_planned",
         ),
-        (
-            "src/federation/occurrence_admit.rs",
-            "put_identity_occurrence_local_planned",
-        ),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         (
             "src/federation/transport_admit.rs",
@@ -1634,7 +1584,6 @@ mod tests {
         ("src/federation/blob_admit.rs", "put_blob_planned"),
         ("src/federation/blob_admit.rs", "store_blob_local_planned"),
         // v62.0.0 (E8-fix2) — the sealed-floor announce (I27 / I28).
-        ("src/federation/blob_admit.rs", "announce_held_blob_planned"),
         ("src/federation/blob_admit.rs", "adopt_sealed_blob_planned"),
         ("src/federation/blob_admit.rs", "put_blob_chunks_planned"),
         (
@@ -1654,11 +1603,6 @@ mod tests {
         (
             "src/federation/blob_admit.rs",
             "put_delivery_receipt_planned",
-        ),
-        ("src/federation/blob_admit.rs", "stream_dek_insert_planned"),
-        (
-            "src/federation/blob_admit.rs",
-            "stream_dek_put_grants_planned",
         ),
         ("src/federation/blob_admit.rs", "stream_claim_verdict"),
         (
@@ -1710,27 +1654,10 @@ mod tests {
             "src/federation/read_plan.rs",
             "list_owner_bindings_since_planned",
         ),
-        (
-            "src/federation/read_plan.rs",
-            "list_key_registration_history_planned",
-        ),
-        ("src/federation/read_plan.rs", "list_derived_hex_planned"),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         (
             "src/federation/evidence_admit.rs",
             "put_location_proof_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "withdraw_location_proof_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "put_touch_claim_planned",
-        ),
-        (
-            "src/federation/evidence_admit.rs",
-            "put_touch_claim_local_planned",
         ),
         (
             "src/federation/evidence_admit.rs",
@@ -1748,7 +1675,6 @@ mod tests {
             "list_key_plane_wire_hashes_planned",
         ),
         ("src/federation/key_grant.rs", "project_if_key_grant_row"),
-        ("src/federation/key_grant.rs", "held_owner"),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         ("src/federation/key_plane.rs", "key_record_write_planned"),
         (
@@ -1806,14 +1732,10 @@ mod tests {
     /// a selection runs NO gate (a selection that starts refusing is a door
     /// in disguise, and belongs in [`SHARED_PLANS`]), and every selection is
     /// named by at least one door (a selection no door runs is dead code).
-    const SHARED_SELECTIONS: [(&str, &str); 7] = [
+    const SHARED_SELECTIONS: [(&str, &str); 3] = [
         (
             "src/federation/consent_admit.rs",
             "list_consent_peers_planned",
-        ),
-        (
-            "src/federation/consent_admit.rs",
-            "list_consent_peers_for_planned",
         ),
         (
             "src/federation/consent_admit.rs",
@@ -1823,15 +1745,6 @@ mod tests {
             "src/federation/consent_admit.rs",
             "consent_revocations_planned",
         ),
-        (
-            "src/federation/sweep_plan.rs",
-            "list_expired_attestation_ids_planned",
-        ),
-        (
-            "src/federation/sweep_plan.rs",
-            "evict_known_wire_hashes_planned",
-        ),
-        ("src/federation/sweep_plan.rs", "evict_room_chunks_planned"),
     ];
 
     /// v56.0.0 (CIRISPersist#934) — **the doors that decide nothing in a
@@ -1841,14 +1754,9 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 52] = [
+    const SHARED_DOORS: [(&str, &str, &str); 35] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
-        (
-            "FederationDirectory",
-            "list_signed_transport_destinations_since",
-            "stored_binding_provenance",
-        ),
         (
             "TransportStore",
             "store_planned_signed_destination",
@@ -1859,14 +1767,6 @@ mod tests {
             "FederationDirectory",
             "supersede_group_row",
             "supersede_group_row_planned",
-        ),
-        // v61 (CIRISPersist#934, S4b) — the family doors.
-        // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        // v62.0.0 (WD-fix9) — the retired trusted-local write, a TEST seam.
-        (
-            "FederationDirectory",
-            "test_seam_put_identity_occurrence",
-            "put_identity_occurrence_local_planned",
         ),
         // v61 (CIRISPersist#934, S4b) — the transport-destination writes.
         (
@@ -1887,11 +1787,6 @@ mod tests {
             "store_blob_local_planned",
         ),
         // v62.0.0 (E8-fix2) — the sealed-floor announce (I27 / I28).
-        (
-            "BlobStorage",
-            "announce_held_blob",
-            "announce_held_blob_planned",
-        ),
         (
             "BlobStorage",
             "adopt_sealed_blob_at",
@@ -1930,16 +1825,6 @@ mod tests {
             "put_delivery_receipt",
             "put_delivery_receipt_planned",
         ),
-        (
-            "BlobStorage",
-            "stream_dek_insert",
-            "stream_dek_insert_planned",
-        ),
-        (
-            "BlobStorage",
-            "stream_dek_put_grants",
-            "stream_dek_put_grants_planned",
-        ),
         // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
         (
             "FederationDirectory",
@@ -1977,36 +1862,11 @@ mod tests {
             "put_aggregated_tier",
             "put_aggregated_tier_planned",
         ),
-        (
-            "FederationDirectory",
-            "list_key_registration_history",
-            "list_key_registration_history_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_derived_hex",
-            "list_derived_hex_planned",
-        ),
         // v61 (CIRISPersist#934, S4a) — the location proof, touch claim and wholeness witness doors (v62.0.0: the accord evidence doors are gone, CC rc20).
         (
             "FederationDirectory",
             "put_location_proof",
             "put_location_proof_planned",
-        ),
-        (
-            "FederationDirectory",
-            "withdraw_location_proof",
-            "withdraw_location_proof_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_touch_claim",
-            "put_touch_claim_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_touch_claim_local",
-            "put_touch_claim_local_planned",
         ),
         (
             "FederationDirectory",
@@ -2027,17 +1887,7 @@ mod tests {
         ),
         (
             "FederationDirectory",
-            "list_consent_peers_for",
-            "list_consent_peers_for_planned",
-        ),
-        (
-            "FederationDirectory",
             "list_live_consent_grants_by",
-            "live_consent_grants_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_live_consent_grants_for",
             "live_consent_grants_planned",
         ),
         (
@@ -2045,30 +1895,12 @@ mod tests {
             "list_consent_revocations",
             "consent_revocations_planned",
         ),
-        // The sweeps' selections.
-        (
-            "FederationDirectory",
-            "list_expired_attestation_ids",
-            "list_expired_attestation_ids_planned",
-        ),
-        (
-            "FederationDirectory",
-            "evict_known_wire_hashes",
-            "evict_known_wire_hashes_planned",
-        ),
-        (
-            "BlobStorage",
-            "stream_dek_evict_room_chunks",
-            "evict_room_chunks_planned",
-        ),
         // CIRISPersist#1105 — the family-scoped key-plane holdings read.
         (
             "FederationDirectory",
             "list_key_plane_wire_hashes_since",
             "list_key_plane_wire_hashes_planned",
         ),
-        // The key-grant doors.
-        ("FederationDirectory", "key_grant_held_owner", "held_owner"),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         (
             "FederationDirectory",
@@ -2102,13 +1934,6 @@ mod tests {
             "FederationDirectory",
             "put_community_membership_widening",
             "put_community_membership_widening_planned",
-        ),
-        // v62.0.0 (TB2-prod2) — the point read keeps its own SELECT; its
-        // tail is the shared plan.
-        (
-            "FederationDirectory",
-            "lookup_signed_record_by_content_hash",
-            "point_read_planned",
         ),
     ];
 
@@ -3142,11 +2967,7 @@ mod tests {
     ];
 
     /// The plan fns [`PLAN_INSTANTS`] covers: `(file, fn)`.
-    const INSTANT_PLANS: [(&str, &str); 10] = [
-        // v60.0.0 (CIRISPersist#934 step 4) — the consent planners and the
-        // reaper's selection: none reads the clock (the trust grant's
-        // `trusted_at` is the door's one `received_at`).
-        ("src/federation/sweep_plan.rs", "plan_expired"),
+    const INSTANT_PLANS: [(&str, &str); 9] = [
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write planners
         // that read an instant.
         ("src/federation/key_plane.rs", "plan_key_put"),

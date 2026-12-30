@@ -68,8 +68,8 @@ pub(crate) mod consent_admit;
 /// `DirectoryStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod directory_admit;
-/// v61 (CIRISPersist#934, S4a) — the location proof, touch claim and
-/// wholeness witness doors, decided once, with the per-backend
+/// v61 (CIRISPersist#934, S4a) — the wholeness witness door, decided once,
+/// with the per-backend
 /// `EvidenceStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod evidence_admit;
@@ -81,20 +81,10 @@ pub(crate) mod family_admit;
 /// per-backend `GroupSupersedeStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod group_supersede_admit;
-/// v61 (CIRISPersist#934, S4b) — the identity-occurrence writes, decided
-/// once, with the per-backend `OccurrenceStore` executor.
+/// v61 (CIRISPersist#934, S4b) — what an identity-occurrence write hands a
+/// backend.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod occurrence_admit;
-/// v61 (CIRISPersist#934, S4a) — the gated directory reads (the scores
-/// reads, the attestation log, the key history, the rendition index), decided
-/// once, with the per-backend `ReadPlanStore` executor.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) mod read_plan;
-/// v60.0.0 (CIRISPersist#934 step 4) — the sweeps' selections, decided once:
-/// the PQC sweep's page, the reaper's page, the known-hash eviction report and
-/// the room retention leg, with the per-backend `SweepStore` /
-/// `RoomEvictionStore` executors.
-pub(crate) mod sweep_plan;
 /// v61 (CIRISPersist#934, S4b) — the transport-destination writes, decided
 /// once, with the per-backend `TransportStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1096,7 +1086,7 @@ pub fn validate_subject_key_ids(subject_key_ids: &[String]) -> Result<(), Error>
 /// `window`. Extracted so
 /// [`FederationDirectory::list_consent_revocation_promotion_overdue`] and its
 /// non-emitting twin
-/// [`FederationDirectory::list_consent_revocation_promotion_overdue_readonly`]
+/// `FederationDirectory::list_consent_revocation_promotion_overdue_readonly`
 /// ask the identical question — a read-only variant that re-derived the
 /// predicate would be a second definition of overdue, and this repo has a
 /// recorded defect class for exactly that (one predicate, one impl).
@@ -1213,26 +1203,10 @@ pub trait FederationDirectory: Send + Sync {
     /// through this. Every implementor returns `self`.
     fn as_dyn_directory(&self) -> &dyn FederationDirectory;
 
-    /// v61.4.0 (CIRISPersist#1244) — the backend's [`BlackholeRules`]
-    /// surface, when it has one, so the directory capsule can dispatch the
-    /// blackhole ops inside persist's `.so` from a `&dyn FederationDirectory`.
-    /// `None` by default; the sqlite and postgres backends return `self`.
-    fn blackhole_rules_surface(&self) -> Option<&dyn BlackholeRules> {
-        None
-    }
-
     /// v62.8.0 — the backend's manifest-blob read ([`blobs::ManifestBlobs`]),
     /// for the seat lane's judgement of an occurrence that cites its build.
     /// `None` by default; the sqlite and postgres backends return `self`.
     fn manifest_blobs_surface(&self) -> Option<&dyn blobs::ManifestBlobs> {
-        None
-    }
-
-    /// v61.4.0 (CIRISPersist#1244) — the backend's edge-detection admission
-    /// ([`crate::derived::DerivedSchema::put_edge_detection_event`]), when it
-    /// has one. `None` by default; the sqlite and postgres backends return
-    /// `self`.
-    fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         None
     }
 
@@ -1750,22 +1724,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 fix4) — set ONLY the reason of a row's fold state
-    /// (`reason`, `detail`, `since_us`; `None` = concluded), keeping its
-    /// reads, arrival, plane and slot: the re-fold's `refolding` marker and
-    /// its restore. `false` when the row has no fold state. A directory with
-    /// no fold store refuses.
-    async fn put_fold_reason(
-        &self,
-        row_id: &edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, Error> {
-        let _ = (row_id, held);
-        Err(Error::Unsupported {
-            method: "put_fold_reason",
-        })
-    }
-
     /// v62.0.0 (KR-fix20; CC 2.4.1.1 rule 0) — **drop a HELD row the door
     /// now refuses for good**: hard-delete its statements
     /// (`ceg_statements`), its names (`ceg_row_names`) and its fold record
@@ -1848,15 +1806,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 v4) — is any row left `refolding` (an interrupted
-    /// re-fold, repaired at open)? Refuses by default (`Unsupported`,
-    /// PX-fix1); the proxy routes it (`FoldAnyRefolding`).
-    async fn fold_any_refolding(&self) -> Result<bool, Error> {
-        Err(Error::Unsupported {
-            method: "fold_any_refolding",
-        })
-    }
-
     /// v62.0.0 (RL-fix1, lead ruling (B); CC 5.4) — record the FIRST skip of
     /// an accord row on a feed while this node holds no accord root
     /// (`edition2::accord_rescan`): `(plane, peer)` keeps its first
@@ -1934,21 +1883,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave G0 v4) — take one occurrence pair's current-state row
-    /// out of `federation_identity_occurrences` (its history stays): the
-    /// occurrence plane's un-project hook (`edition2::fold::Plane`). `false`
-    /// when none was there. A directory with no edition-2 store refuses.
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (identity_key_id, occurrence_key_id);
-        Err(Error::Unsupported {
-            method: "clear_occurrence_projection",
-        })
-    }
-
     /// v62.0.0 (wave G0) — re-ask the attestation plane's gates about a
     /// CONCLUDED row, writing nothing: the plan
     /// (`attestation_admit::plan_put_attestation`) without its held-re-offer
@@ -1959,18 +1893,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = row;
         Err(Error::Unsupported {
             method: "recheck_attestation",
-        })
-    }
-
-    /// v62.0.0 (wave G0) — take a row the fold no longer concludes out of
-    /// `federation_attestations`: its helper-removed projections
-    /// ([`Self::purge_attestation_projections`]), then the row (FK-cascaded
-    /// projections follow). Its statements stay held in `ceg_statements`.
-    /// `false` when no row was there.
-    async fn unconclude_attestation(&self, attestation_id: &str) -> Result<bool, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "unconclude_attestation",
         })
     }
 
@@ -2085,18 +2007,6 @@ pub trait FederationDirectory: Send + Sync {
         None
     }
 
-    /// v62.0.0 (WD-fix3 rev 2; CC 6.1.5 N5) — this directory's own bytes
-    /// plane, for the descent a statement door runs in its own admission
-    /// (`withdrawn_content::descend_at_admission`) when its caller supplied
-    /// none: the sqlite and postgres backends evict their own bytes (no
-    /// holding claim is retracted: a directory holds no signer). `None` (the
-    /// default) for a directory with no bytes plane: a descent of a row that
-    /// binds bytes then records its execution and stops at
-    /// `retraction_inadmissible`, the row kept, and the next open finishes it.
-    fn withdrawn_bytes_evictor(&self) -> Option<&dyn steward_purge::BytesEvictor> {
-        None
-    }
-
     /// v50.0.0 (CIRISPersist#928, review H2) — the delegation depth this
     /// node's `withdraws` write gate walks rules 3/4 at: the CC 4.1.1 default
     /// unless the host opted in (backends: `set_withdraws_delegation_depth`),
@@ -2116,23 +2026,6 @@ pub trait FederationDirectory: Send + Sync {
     ) -> Result<Option<usize>, Error> {
         let _ = attestation_id;
         Ok(None)
-    }
-
-    /// CIRISPersist#973 (CC 3.2 T4a, "bundle only"; V167) — was this
-    /// `delegates_to` row, carrying no `trust:{job}` label, already held when
-    /// this node began enforcing the rule that an unlabelled row is no charter
-    /// and no acceptance edge? "Unlabelled rows a node already holds keep
-    /// their reading under T4." The set is recorded once, by the V167
-    /// migration, and never grows afterwards. Returns the subset of
-    /// `attestation_ids` that is held, in one read. The default answers with
-    /// none: a directory that recorded nothing holds nothing under the old
-    /// reading.
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, Error> {
-        let _ = attestation_ids;
-        Ok(Vec::new())
     }
 
     /// v13.0.1 (CIRISPersist#375) — the **upgrade-aware, `owner_of`-gated
@@ -2186,36 +2079,6 @@ pub trait FederationDirectory: Send + Sync {
         }
     }
 
-    /// v44.7.0 (#864) — the replaced registration claims of `key_id`, oldest
-    /// first. Empty for a key that was never rebound.
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<types::KeyRegistrationHistoryRow>, Error> {
-        let _ = key_id;
-        Err(Error::Unsupported {
-            method: "list_key_registration_history",
-        })
-    }
-
-    /// v45.0.0 (CIRISPersist#871, `FSD/MEDIA_SOURCE.md` §5, CC 3.3.13) —
-    /// **the rendition index read.** Every V149 `blob_renditions` row whose
-    /// `original_sha256` is `original_sha256_hex` (64 hex characters, else
-    /// `InvalidArgument`), ordered by `rendition_sha256`. The rows were
-    /// projected in the same write that admitted a row carrying
-    /// `media.derived_from` and removed by the retraction fold that retired
-    /// it, so this is a plain read of a fold already done. Default
-    /// `Unsupported`; every real backend overrides.
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<renditions::Rendition>, Error> {
-        let _ = original_sha256_hex;
-        Err(Error::Unsupported {
-            method: "list_derived_hex",
-        })
-    }
-
     /// v62.0.3 — **what the chunked file rows naming `stream_id` name**
     /// (Kernel K41): the VERIFIED manifest's digest and each chunk digest it
     /// lists. `None` without a verified manifest, and on a directory with no
@@ -2231,11 +2094,6 @@ pub trait FederationDirectory: Send + Sync {
 
     /// Fetch a single pubkey row by `key_id`. Returns `None` if absent.
     async fn lookup_public_key(&self, key_id: &str) -> Result<Option<KeyRecord>, Error>;
-
-    /// Fetch all pubkey rows for a given identity. Used by the
-    /// "all keys for primitive X" lookup the v0.2.x verify subsumption
-    /// proxy will call.
-    async fn lookup_keys_for_identity(&self, identity_ref: &str) -> Result<Vec<KeyRecord>, Error>;
 
     /// v2.6.0 (CIRISPersist#105) — enumerate `federation_keys` rows
     /// by `identity_type` (e.g. [`types::identity_type::ACCORD_HOLDER`],
@@ -2278,29 +2136,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
     ) -> Result<Vec<admission::CanonicalWithdrawal>, Error> {
         Ok(Vec::new())
-    }
-
-    /// v16.0.0 (CIRISPersist#424) — record a GENERIC accord-conferred-role
-    /// withdrawal tombstone (V104 `federation_role_withdrawals`; the #377
-    /// primitive generalized — `canonical` stays on its V095 table, every LATER
-    /// role lands here, starting with
-    /// [`roles::INFRA_ATTEST`](types::roles::INFRA_ATTEST)). Same semantics as
-    /// `Self::record_canonical_withdrawal`: idempotent re-record; a
-    /// conflicting `superseded_by` is [`Error::Conflict`]; callers verify the
-    /// accord authority BEFORE this write
-    /// (`admission::withdraw_infra_attest_role`). Default errors; the real
-    /// backends override.
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), Error> {
-        let _ = (role, key_id, superseded_by, authority_decision_digest);
-        Err(Error::Unsupported {
-            method: "record_role_withdrawal — retired from the capsule at v62.0.0: a conferred role is withdrawn by its granter's edition-2 `withdraws` row through the statement door (PutEdition2Statement), and a tombstone from held accord evidence is materialized inside persist by its own admission gates",
-        })
     }
 
     /// v16.0.0 (CIRISPersist#424) — consult the generic role-withdrawal
@@ -2360,26 +2195,6 @@ pub trait FederationDirectory: Send + Sync {
         Err(Error::Unsupported {
             method: "rewrap_own_epochs_for_device",
         })
-    }
-
-    /// v55.0.0 (CIRISPersist#989, CC 3.3.2 rc7) — **whose content does this
-    /// node hold under a key-grant axis?** The author of the blob it holds at
-    /// `at_rest_sha256` (content axis), the owner it recorded for `stream_id`
-    /// (stream axis), `None` on the epoch axis or when nothing is held. The
-    /// sealer rule's held-state leg
-    /// ([`key_grant::check_sealer`](crate::federation::key_grant::check_sealer)):
-    /// where this node holds the content, the row's signer must speak for its
-    /// author.
-    ///
-    /// The default is `None`: a directory with no blob plane holds no content.
-    /// The sqlite and postgres backends answer from their blob and stream
-    /// tables.
-    async fn key_grant_held_owner(
-        &self,
-        axis: &key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, Error> {
-        let _ = axis;
-        Ok(None)
     }
 
     /// v47.2.0 (CIRISPersist#853, `FSD/BYTES_PLANE_TOMBSTONE.md` §3.2) — every
@@ -2499,20 +2314,6 @@ pub trait FederationDirectory: Send + Sync {
         Ok(out)
     }
 
-    /// v53.1.6 — the federation-tier rows `attesting_key_id` authored under
-    /// exactly `dimension` whose envelope's `evidence_refs` FIRST element is
-    /// `evidence_ref` — a device's `custody:ack:v1` reports about one blob.
-    /// Ordered by `asserted_at` DESC. Served by V180's
-    /// `(attesting_key_id, dimension, evidence_refs[0])`. v56.0.0
-    /// (CIRISPersist#1001): required — its default composed over a retired
-    /// dimension read, and no default may read wider than its own query.
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<Attestation>, Error>;
-
     /// v55.0.0 (CIRISPersist#989, V190) — the federation-tier rows of ANY
     /// attester under exactly `dimension` whose envelope's `evidence_refs`
     /// FIRST element is `evidence_ref`: every device's `custody:ack:v1`
@@ -2569,23 +2370,6 @@ pub trait FederationDirectory: Send + Sync {
             method: "list_consent_peers",
         })
     }
-    /// v44.6.0 (CIRISPersist#857, V147) — the `consent_peer_set_for`
-    /// projection: every `(author_key_id, peer_key_id)` from a LIVE
-    /// `consent:replication:v1` grant whose `payload.for_key_id` names
-    /// `for_key_id`, sorted + deduped. Revocation-folded like
-    /// [`Self::list_consent_peers`]. Whether the author stands behind the
-    /// named machine is the caller's question (`consent_peers_by_principals`
-    /// filters to live stewards). Default `Unsupported`; sqlite/postgres/
-    /// memory override.
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        let _ = for_key_id;
-        Err(Error::Unsupported {
-            method: "list_consent_peers_for",
-        })
-    }
 
     /// v21.2.0 (CIRISPersist#509 FLOOR) — `node_key_id`'s LIVE
     /// `consent:replication:v1` grants it authored about ITSELF
@@ -2605,22 +2389,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = node_key_id;
         Err(Error::Unsupported {
             method: "list_live_consent_grants_by",
-        })
-    }
-    /// v48.0.0 (CIRISPersist#905) — the LIVE `consent:replication:v1` grants
-    /// that name `for_key_id` as the machine they are FOR (the V147
-    /// projection): rows that still have a `consent_peer_set_for` row sourced
-    /// from them. Who authored them is not this read's question —
-    /// [`consent_by_humans::live_egress_grants_by_principals`] keeps only the
-    /// authors bound to the machine. Default `Unsupported`; sqlite / postgres
-    /// / memory override.
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        let _ = for_key_id;
-        Err(Error::Unsupported {
-            method: "list_live_consent_grants_for",
         })
     }
 
@@ -2753,128 +2521,6 @@ pub trait FederationDirectory: Send + Sync {
     // return types differ (`Vec<String>` vs `Vec<KnownWireHash>`) so the
     // union takes an explicit projection rather than a swapped variable.
 
-    /// CIRISPersist#785 — is this hash known to exist?
-    ///
-    /// Answers ONLY the known set. It is not "do I hold this" and must
-    /// never be substituted for that question: every hash this node holds
-    /// is also one it knows exists, so a caller that swapped them would
-    /// get `true` in exactly the cases that hide the bug.
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, Error> {
-        let _ = (kind, content_hash);
-        Err(Error::Unsupported {
-            method: "known_wire_hash_contains",
-        })
-    }
-
-    /// CIRISPersist#785 — page the known set for one kind,
-    /// cursored on the CONTENT HASH.
-    ///
-    /// # Why the cursor is the hash and not `last_advertised_at`
-    ///
-    /// Because that column's job is to MOVE. Edge re-advertises every live
-    /// hash once per wrap, so a timestamp cursor would let a row bumped
-    /// mid-iteration jump the cursor and be skipped — permanently, since
-    /// the next page starts after it. That is v31.1.0's lesson exactly: a
-    /// wall clock is not a cursor, and five `Utc::now()` replication
-    /// positions could skip a row for good.
-    ///
-    /// So the two facts are in tension by construction and both are
-    /// honoured: `last_advertised_at` is the ageing column PRECISELY
-    /// because it moves, and the hash is the cursor precisely because it
-    /// does not. Same choice #780 made, for a different reason (that index
-    /// has no time column at all).
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<KnownWireHash>, Error> {
-        let _ = (kind, after_content_hash, limit);
-        Err(Error::Unsupported {
-            method: "list_known_wire_hashes_since",
-        })
-    }
-
-    /// CIRISPersist#785 — evict known hashes not advertised since
-    /// `cutoff`, keeping the set under `bound`.
-    ///
-    /// # The cutoff is SUPPLIED, never derived here
-    ///
-    /// Eviction is safe only because edge's advertise axis is a watermark
-    /// sweep whose rolling re-sweep WRAPS: a forgotten hash comes back
-    /// around, so eviction costs latency rather than correctness. But the
-    /// safe floor is one wrap period — `corpus ÷ page_budget × cadence` —
-    /// and all three inputs live in edge. Persist is handed the resulting
-    /// instant and compares timestamps; it never learns what a wrap period
-    /// is.
-    ///
-    /// This is deliberately NOT mesh config. Mesh config's job is relief:
-    /// it SHRINKS bounds. A relief that lowers the page budget LENGTHENS
-    /// the wrap period, which must RAISE this floor — so a config-supplied
-    /// floor and the config-supplied page budget determining it would have
-    /// to move in opposite directions, in lockstep, forever. The first
-    /// relief applied during an incident would silently drop the floor
-    /// below the wrap and the set would start forgetting hashes the
-    /// re-sweep has not yet returned to: the same invisible freeze this
-    /// plane exists to avoid, arrived at from the other end.
-    ///
-    /// It also keeps #776's lesson intact for the right reason. That
-    /// failure was not a badly chosen column; it was a value that COULD
-    /// NOT MOVE being used as though it could. A cutoff supplied by the
-    /// party that watches the mechanism can always move. A period cached
-    /// on this side of the boundary is a frozen copy waiting to happen.
-    ///
-    /// # The floor wins over the bound
-    ///
-    /// If the set is over `bound` but everything is younger than `cutoff`,
-    /// the overage is REPORTED
-    /// ([`KnownHashEviction::over_bound_by`]) and nothing further is
-    /// evicted. Exceeding a bound is visible and actionable; evicting
-    /// below the floor is invisible.
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<KnownHashEviction, Error> {
-        let _ = (cutoff, bound);
-        Err(Error::Unsupported {
-            method: "evict_known_wire_hashes",
-        })
-    }
-
-    /// v38.4.0 (CIRISPersist#768) — the ids of attestations whose producer
-    /// stated an expiry that has now passed, oldest first, bounded.
-    ///
-    /// Backends override; the default refuses rather than silently reporting
-    /// "nothing expired", which is the shape that would make
-    /// [`Self::reap_expired_attestations`] a check that cannot fail.
-    ///
-    /// Implementations MUST exclude the types the purge door refuses
-    /// structurally (`supersedes` / `withdraws` / `recants` /
-    /// `delegates_to`). Paging past refusals bounds a short immovable
-    /// prefix, but only bounded-ly: with a batch of one and seventeen
-    /// expired withdrawals ahead of a purgeable row, every sweep would
-    /// exhaust its page cap on the same prefix and never reach it
-    /// (PR #769 review round 2). Not offering what the door will certainly
-    /// refuse removes the prefix instead of walking it. Dimension-based
-    /// exclusions are still discovered at the door and still paged past —
-    /// this narrows the common case, it does not replace the gate.
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, Error> {
-        let _ = (now, limit, offset);
-        Err(Error::Unsupported {
-            method: "list_expired_attestation_ids",
-        })
-    }
-
     /// v38.4.0 (CIRISPersist#768, PR #769 review) — remove the node-local
     /// PROJECTIONS an attestation owns, after its row is purged.
     ///
@@ -2941,43 +2587,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         content_sha256: &str,
     ) -> Result<Vec<Attestation>, Error>;
-
-    /// v61.4.0 (CIRISPersist#1260; CC 4.5.3, CC 4.5.5, CC 4.4.3.3.1) — the
-    /// rows that bind `content_sha256` **for the duty question**: every row
-    /// [`Self::attestations_binding_content`] returns, and also every
-    /// federation-tier `supersedes` row at `community` or `affiliations` scope
-    /// whose envelope binds the digest (the same
-    /// [`admission::envelope_binds_content`] predicate). One scan, newest
-    /// first.
-    ///
-    /// A room's message or file reaches its room as a `supersedes` widening
-    /// of the author's `self` row (CC 4.4.3.3.1): the widening reuses the
-    /// body, `evidence_refs` included, at the room's scope. The `self` row
-    /// never replicates, so a member's node holds the widening alone. Read
-    /// without it, room content binds to no community and no room moderator
-    /// holds `takedown` or `review` over it.
-    ///
-    /// Only the takedown binding (`takedown_tombstone::content_binding`,
-    /// deleted in v62.0.3: the rule crate reads the notice's content row)
-    /// read this. The bytes plane and `subject_of_content` keep
-    /// [`Self::attestations_binding_content`].
-    ///
-    /// # Default impl rationale
-    ///
-    /// `Unsupported`, as the 61.1.0 reads are, so a directory implemented
-    /// outside this crate (a host's wrapper) still compiles on a minor
-    /// release and answers loudly rather than with a binding that silently
-    /// omits the room. sqlite and postgres override it, each with its own
-    /// prefilter and the shared predicate.
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        let _ = content_sha256;
-        Err(Error::Unsupported {
-            method: "attestations_binding_content_with_placements",
-        })
-    }
 
     /// v53.1.0 (CIRISPersist#979, CC 2.3) — **the sealed manifests a held
     /// chunk belongs to**: every manifest the V176 relation names for
@@ -3047,43 +2656,6 @@ pub trait FederationDirectory: Send + Sync {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    /// v62.0.0 (WD-fix9) — TESTS ONLY: seed an occurrence row directly,
-    /// the storage the retired `Self::put_identity_occurrence_local` wrote,
-    /// for witnesses whose subject is a reader of occurrences rather than how
-    /// one is admitted. Never compiled into a production build.
-    #[cfg(test)]
-    async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: types::IdentityOccurrence,
-    ) -> Result<(), Error> {
-        let _ = occurrence;
-        Err(Error::Unsupported {
-            method: "test_seam_put_identity_occurrence",
-        })
-    }
-
-    /// v62.0.0 (wave O1; CC 3.3.6, CC 3.3.6.4) — write an admitted
-    /// edition-2 `identity:occurrence` bind to the occurrence table, in one
-    /// transaction: the last-signed-wins upsert (strictly newer
-    /// `asserted_at` only, at a fresh serve position) with `attesting_key_id`
-    /// the landing author key, `signed_envelope` the bind's row id
-    /// ([`edition2::occurrence::OccurrenceBind::envelope`]) and `signature`
-    /// NULL (the statements are held in `ceg_statements`), and the V161
-    /// history row; then the route its transport binding projects and the
-    /// owner's epoch re-wrap, as the JSON door does. Storage only: every gate
-    /// is [`edition2::occurrence::put_occurrence_voice`]'s. Returns whether
-    /// the upsert took the record.
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: edition2::occurrence::OccurrenceBind,
-        door: DoorToken,
-    ) -> Result<bool, Error> {
-        let _ = (bind, door);
-        Err(Error::Unsupported {
-            method: "put_identity_occurrence_edition2",
-        })
-    }
-
     /// v62.0.0 (wave T2) — **store an edition-2 `delivery_receipt:{stream_id}`
     /// statement's receipt** in `federation_stream_delivery_receipts`, through
     /// the receipt door's JOIN and equivocation steps
@@ -3101,34 +2673,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = receipt;
         Err(Error::Unsupported {
             method: "put_delivery_receipt_edition2",
-        })
-    }
-
-    /// v62.0.0 (wave T2; CC 3.2 T3, CC 4.4.3.34) — **write the v1.3 trust
-    /// plane's row for a key from its admitted `trust:accepts` edge**
-    /// (`edition2::typed::project_trust_for`): the same store the
-    /// `grant_trust` door ends in (`federation_keys.trusted_by` / `trust_*`).
-    /// `false` when the key has no `federation_keys` row. Storage only; the
-    /// edge was judged by the edition-2 door and the attestation gates.
-    /// Default `Unsupported`; sqlite and postgres override.
-    async fn store_projected_trust(&self, row: TrustRow) -> Result<bool, Error> {
-        let _ = row;
-        Err(Error::Unsupported {
-            method: "store_projected_trust",
-        })
-    }
-
-    /// v62.0.0 (wave T2) — expire `key`'s projected trust row at `at` (the
-    /// granter's `withdraws` of its `trust:accepts` edge): the store the
-    /// `revoke_trust` door ends in. Idempotent. Default `Unsupported`.
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        let _ = (key, at);
-        Err(Error::Unsupported {
-            method: "retract_projected_trust",
         })
     }
 
@@ -3380,19 +2924,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v51.0.0 (CIRISPersist#938) — every cosign held for `lineage_key_id`,
-    /// ordered by `signed_at` then witness. Read by the witnessed-head fold and
-    /// the bundle response. Default `Unsupported`; every real backend overrides.
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<lineage_witness::LineageHeadCosign>, Error> {
-        let _ = lineage_key_id;
-        Err(Error::Unsupported {
-            method: "list_lineage_head_cosigns_for",
-        })
-    }
-
     /// v4.0 — list every community that `member_identity_key_id`
     /// belongs to. Structural mirror of
     /// [`Self::list_families_for_member`]; the §4.3 community-scope
@@ -3416,87 +2947,6 @@ pub trait FederationDirectory: Send + Sync {
     //     `build_caller_admission` (Ask 6) and the deferred forward-
     //     secrecy key_grant gate (Ask 4) depend on.
 
-    /// v62.0.0 (WD-fix8) — **write an admitted edition-2 occurrence
-    /// revocation** to `federation_identity_occurrence_revocations` (and
-    /// retire the route its occurrence projected): STORAGE ONLY, the
-    /// projection of an `identity:occurrence_revocation` the edition-2 door
-    /// (`edition2::typed`, `edition2::occurrence::land_held_eviction`)
-    /// already judged, the roster gate included. Signature columns NULL (the
-    /// statements are held in `ceg_statements`), as
-    /// [`Self::put_identity_occurrence_edition2`] for a bind. Default impl
-    /// errors; backends override.
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: types::IdentityOccurrenceRevocation,
-        door: DoorToken,
-    ) -> Result<(), Error> {
-        let _ = (revocation, door);
-        Err(Error::Unsupported {
-            method: "put_identity_occurrence_revocation_edition2",
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, V199) — record that this node holds the
-    /// self-roster proposal row `proposal_id` for `identity_key_id`, first
-    /// seen at `received_at` (THIS node's clock: the window's start).
-    /// Insert-if-absent — the first instant stands and a re-note moves
-    /// nothing. Returns the held receipt.
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        let _ = (proposal_id, identity_key_id, received_at);
-        Err(Error::Unsupported {
-            method: "note_self_roster_proposal",
-        })
-    }
-
-    /// CIRISPersist#1198 (V213; CC's ruling on the ticket) — the instant this
-    /// node first held a vote on `action_id` (THIS node's clock: the steward
-    /// window's start), if any. There is no writer on this trait: the receipt
-    /// is written only by the attestation plan's executor, in the transaction
-    /// of the first objection naming `action_id`, insert-if-absent, so the
-    /// first instant stands and a window closes and never reopens.
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
-        let _ = action_id;
-        Err(Error::Unsupported {
-            method: "vote_window_first_held",
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, V199) — this node's OPEN (unsettled)
-    /// self-roster proposals, for one self or (`None`) every self, ordered
-    /// `(received_at, proposal_id)`.
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        let _ = identity_key_id;
-        Err(Error::Unsupported {
-            method: "list_open_self_roster_proposals",
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, V199; CC 3.3.6.3 rc9 69fd22e) — this
-    /// node's SETTLED self-roster proposals of one self, ordered
-    /// `(settled_at, proposal_id)`: what the door decided, read by
-    /// [`self_roster::genesis_evicted_at`] (a genesis eviction counts only
-    /// as a landed one).
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        let _ = identity_key_id;
-        Err(Error::Unsupported {
-            method: "list_settled_self_roster_proposals",
-        })
-    }
-
     /// v59.0.0 (CIRISPersist#1099, V199) — settle an open proposal: executed
     /// (`lands_quorum` / `lands_lone`) or refused for good. Write-once: a
     /// settled or unknown proposal is left as it is.
@@ -3512,24 +2962,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.0 (wave O1, S1; CC 3.3.6.4) — note that THIS node holds the
-    /// edition-2 self-roster proposal `row_id_hex` (an `identity:occurrence`
-    /// bind awaiting the two paths) for `identity_key_id`, first seen at
-    /// `received_at`: the lone path's window starts there. First-seen wins;
-    /// returns the stored receipt. The table is `ceg_roster_proposals` (no
-    /// attestation row backs an edition-2 proposal).
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        let _ = (row_id_hex, identity_key_id, received_at);
-        Err(Error::Unsupported {
-            method: "note_edition2_roster_proposal",
-        })
-    }
-
     /// v62.0.0 (wave O1, S1) — this node's OPEN edition-2 self-roster
     /// receipts (of `identity_key_id`, or of every self), ordered
     /// `(received_at, row_id)`.
@@ -3540,20 +2972,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = identity_key_id;
         Err(Error::Unsupported {
             method: "list_open_edition2_roster_proposals",
-        })
-    }
-
-    /// v62.0.0 (wave O1; I3640) — this node's receipt of the edition-2
-    /// self-roster proposal `row_id_hex`, open or settled; `None` when it
-    /// never held it. The genesis key's edition-2 eviction is read from a
-    /// settled one (`self_roster::genesis_evicted_at`).
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<self_roster::SelfRosterReceipt>, Error> {
-        let _ = row_id_hex;
-        Err(Error::Unsupported {
-            method: "edition2_roster_proposal",
         })
     }
 
@@ -3585,39 +3003,11 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v61.3.0 (CIRISPersist#1252, V214) — this node's receipt for the
-    /// `cosign:pending:v1` row `quorum_key`, if it ever held it (a settled
-    /// receipt outlives the rows it describes).
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<cosign::CosignReceipt>, Error> {
-        let _ = quorum_key;
-        Err(Error::Unsupported {
-            method: "cosign_receipt",
-        })
-    }
-
     /// v61.3.0 (CIRISPersist#1252, V214) — this node's OPEN cosign receipts,
     /// ordered `(received_at, quorum_key)`.
     async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
         Err(Error::Unsupported {
             method: "list_open_cosign_receipts",
-        })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, V214) — settle an open cosign receipt
-    /// (`landed`, `expired`, `withdrawn`). Write-once: a settled or unknown
-    /// receipt is left as it is.
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        let _ = (quorum_key, outcome, settled_at);
-        Err(Error::Unsupported {
-            method: "settle_cosign_receipt",
         })
     }
 
@@ -3631,22 +3021,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = quorum_key;
         Err(Error::Unsupported {
             method: "list_cosign_signatures",
-        })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, V214) — record `alias_attestation_id` (an
-    /// assembled act another node holds under another id) as an alias of
-    /// `quorum_key`, whose assembled row this node holds as
-    /// `held_attestation_id`. First write wins.
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), Error> {
-        let _ = (alias_attestation_id, quorum_key, held_attestation_id);
-        Err(Error::Unsupported {
-            method: "note_cosign_alias",
         })
     }
 
@@ -3669,20 +3043,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v61.3.0 (CIRISPersist#1252) — the signed object the group projection
-    /// row `link` holds, as stored (the group-plane executor's own read, on
-    /// the trait), and the `attestation_id` of the row it points at: the
-    /// held-equivalent settle compares an offered assembled act with it.
-    async fn read_group_plane_object(
-        &self,
-        link: &group_plane::GroupRowLink,
-    ) -> Result<Option<(group_plane::GroupSigned, Option<String>)>, Error> {
-        let _ = link;
-        Err(Error::Unsupported {
-            method: "read_group_plane_object",
-        })
-    }
-
     /// v4.8.0 — all identity-occurrence revocations for `identity_key_id`
     /// (no `effective_at` filter — full history). Keyed by the table's
     /// leading PK column.
@@ -3690,19 +3050,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<IdentityOccurrenceRevocation>, Error>;
-
-    /// v4.8.0 — all family-membership revocations for `family_key_id`.
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipRevocation>, Error>;
-
-    /// v49.0.0 (CIRISPersist#910) — all family-membership widenings for
-    /// `family_key_id` (full history; the fold orders them).
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipWidening>, Error>;
 
     /// v49.0.0 (CIRISPersist#910) — the signer of the family's record and of
     /// every stored family widening and revocation: what
@@ -3733,58 +3080,6 @@ pub trait FederationDirectory: Send + Sync {
         &self,
         community_key_id: &str,
     ) -> Result<Vec<CommunityMembershipWidening>, Error>;
-
-    /// v49.0.0 (CIRISPersist#908, FSD `ROOM_ROSTER_AUTHORITY.md` §3) — the
-    /// signer of the room's record and of every stored widening and
-    /// revocation: what [`authorized_roster_at`] needs to judge standing.
-    /// [`Error::InvalidArgument`] for an unknown room. Default `Unsupported`,
-    /// so every fold over an implementor without it fails secure.
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        let _ = community_key_id;
-        Err(Error::Unsupported {
-            method: "community_roster_signers",
-        })
-    }
-
-    /// v53.1.2 (CIRISPersist#984 row 16) — the earlier-form withdrawal of a
-    /// `location_proof`. v62.0.0: refused on every backend
-    /// (`earlier_form_signature`); a proof is ended by a `withdraws` row
-    /// through the statement door
-    /// ([`crate::ask::produce::location_proof_withdraw`]), and whether a held
-    /// proof is in force is the rule crate's reading (v62.0.3).
-    async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error>;
-
-    /// v4.10.0 — every stored `location_proof` for `subject_key_id`
-    /// (in-force and withdrawn — full history; callers filter on
-    /// `withdrawn_at` / `valid_until` per their freshness policy, same
-    /// shape as `list_identity_occurrences_for`).
-    ///
-    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
-    /// v62 door writes. A `location_proof:v1` row is read by
-    /// [`crate::ask::reads::location_proofs_of`].
-    async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<LocationProof>, Error>;
-
-    /// v4.11.0 (CIRISPersist#154 Ask 5, CEG 0.8 §0.8.2) — geographic
-    /// communities whose constraint cell **contains** `cell_id` (the
-    /// emergency-broadcast cascade read: "which geo-communities does this
-    /// location fall within?"). Scans communities with
-    /// `policy_blob.cohort_subkind == "geographic"` and returns those where
-    /// [`location::h3_cell_contained`](crate::federation::location::h3_cell_contained)`(cell_id, constraint_cell)`.
-    /// Non-geographic communities are never returned.
-    ///
-    /// v62.0.3 (CC ruling C42) — STALE: this reads the earlier
-    /// `policy_blob.geographic_constraint` path and decides containment in
-    /// persist. The ruled constraint is the community record's
-    /// `cohort_subkind_payload` = `geographic_constraint { cell_id,
-    /// cell_resolution }` (resolution 0 to 15; one finer than 7 gates nobody),
-    /// and the reading is `ciris-kernel` 0.6.11's `location::rooms_containing`.
-    async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error>;
 
     /// v21.0.0 (CIRISPersist#504 FLOOR, CIRISEdge advertise/serve bridge) —
     /// bulk-list the full [`SignedFamily`] wrappers (row + the V110 authority
@@ -3822,28 +3117,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = (since, limit);
         Err(Error::Unsupported {
             method: "list_signed_families_since",
-        })
-    }
-
-    /// v21.0.0 (CIRISPersist#504 FLOOR) — bulk-list the full
-    /// [`SignedCommunity`] wrappers since a cursor. Structural mirror of
-    /// [`Self::list_signed_families_since`]: pair-cursor on
-    /// `(admitted_at, community_key_id)` (#668), signed-rows-only contract
-    /// identical.
-    ///
-    /// v61 (CIRISPersist#991) — a PROJECTION read of the signed rows the
-    /// group plane minted, no longer a replication surface: the kind's
-    /// framed carriage is retired (`RETIRED_FRAMED`) and the row rides the
-    /// attestation plane. Off the directory capsule (ABI 12). Default:
-    /// [`Error::Unsupported`]; the backends override.
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedCommunity>, Error> {
-        let _ = (since, limit);
-        Err(Error::Unsupported {
-            method: "list_signed_communities_since",
         })
     }
 
@@ -3965,26 +3238,6 @@ pub trait FederationDirectory: Send + Sync {
     //     for `federation_keys` specifically — always-required so no
     //     filter applies at all.
 
-    /// v21.1.0 (CIRISPersist#507c) — bulk-list the full
-    /// [`self_at_login::SignedTransportDestination`] wrappers since a
-    /// cursor — the bulk-read mirror of
-    /// [`Self::list_signed_transport_destinations_for`]. Pair-cursor
-    /// contract per [`Self::list_signed_families_since`] (#668); the resume id
-    /// is the compound of `(occurrence_key_id, transport_kind)`. `limit`
-    /// caps the page.
-    ///
-    /// **Signed rows only** (trusted-local NULL-signature rows omitted).
-    /// RETIRED rows ARE included — tombstones must gossip, matching
-    /// [`Self::list_signed_transport_destinations_for`] — and v36.0.0
-    /// (#668) the retire doors MOVE the serve position, so a consumer whose
-    /// cursor had already passed the row is served the tombstone rather than
-    /// keeping the live route forever.
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedTransportDestination>, Error>;
-
     /// v21.2.0 (CIRISPersist#507c) — bulk-list [`Attestation`] rows since a
     /// cursor, **federation tier only** (`WHERE tier = 'federation'`) — the
     /// E5 invariant: a `local`-tier row is producer-only-authority and must
@@ -4046,14 +3299,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = key_id;
         Err(Error::Unsupported {
             method: "purge_trace_ids_signed_by",
-        })
-    }
-
-    /// `(trace_events rows, trace_llm_calls rows)` held for `trace_ids`.
-    async fn purge_trace_row_counts(&self, trace_ids: &[String]) -> Result<(u64, u64), Error> {
-        let _ = trace_ids;
-        Err(Error::Unsupported {
-            method: "purge_trace_row_counts",
         })
     }
 
@@ -4216,48 +3461,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// Hard-delete ONE attestation row — only if a purge tombstone names it
-    /// (the door's own gate, in the same statement). `Ok(true)` if removed.
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "purge_delete_tombstoned_attestation",
-        })
-    }
-
-    /// v62.0.0 (WD-fix1) — the held `withdraws` / `recants` rows admitted
-    /// after `since` (THIS node's `admitted_at`, then `attestation_id`), in
-    /// that order, at most `limit`: every tier, no serve rule (the
-    /// withdrawn-content sweep's read, never a serve). Bounded by the
-    /// withdrawals held, through the partial index on those two types
-    /// (WD-fix1.schema). Refuses by default.
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedAttestation>, Error> {
-        let _ = (since, limit);
-        Err(Error::Unsupported {
-            method: "list_withdrawals_since",
-        })
-    }
-
-    /// v62.0.0 (WD-fix1) — hard-delete the held edition-2 statements of the
-    /// row `attestation_id` (its row statement and every further voice) —
-    /// only if an `attestation` purge tombstone names the row AND its
-    /// attestation row is gone (the door's own gate, in the same statement):
-    /// a row the delete door kept (a void) keeps its statements. The number
-    /// deleted; 0 when the gate holds nothing to delete.
-    async fn purge_delete_tombstoned_statements(&self, attestation_id: &str) -> Result<u64, Error> {
-        let _ = attestation_id;
-        Err(Error::Unsupported {
-            method: "purge_delete_tombstoned_statements",
-        })
-    }
-
     /// v62.0.3 (CC 4.5.3, CC 5.3, CC 2.4.1.1) — drop a row WHOLE (its row
     /// statement and every further voice, with its name and room-content
     /// index entries): a small file's row (a `file:v1` row carrying its
@@ -4312,13 +3515,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v53.0.0 (CIRISPersist#975, CC 2.4 ask 4) — every stored
-    /// `attestation_type` with its row count and `asserted_at` span, every
-    /// tier. The inventory [`row_type::row_type_report`] filters to the types
-    /// the closed slot does not register. Bounded by the number of DISTINCT
-    /// types, not rows.
-    async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error>;
-
     // ─── v21.1.0 (CIRISPersist#507b) — the shared signed-wire content-hash
     //     index (V111 `signed_wire_index`). One shared table covers every
     //     kind edge serves: the 5 primary planes above, the 5 #504 E4
@@ -4329,38 +3525,6 @@ pub trait FederationDirectory: Send + Sync {
     //     out by construction (see [`super::wire_index`]). That module also
     //     holds the shared hash/record-key helpers backends call at each
     //     signed write chokepoint.
-
-    /// v21.1.0 (CIRISPersist#507b) — **the content-hash point-read.** The
-    /// content hash of a signed record is the lowercase-hex sha256 over the
-    /// exact JSON bytes persist's read surface returns for that record
-    /// (`sha256(serde_json::to_vec(record))` — the SAME value the
-    /// `list_signed_*_since` / [`Self::list_attestations_since`] reads
-    /// return). This is the lockstep fact CIRISEdge's fetch map depends on:
-    /// edge keys its fetch map by `sha256(wire_bytes)` per `(kind, hash)`,
-    /// which makes persist's hash equal edge's BY CONSTRUCTION (both hash
-    /// the same bytes for the same record).
-    ///
-    /// `kind` is the [`replication_policy::EnvelopeKind::as_str`] token.
-    /// Looks up `(kind, content_hash)` in the `signed_wire_index`, reloads
-    /// the record by its stored `record_key`, re-serializes it, and
-    /// DEFENSIVELY recomputes the hash before returning — a mismatch
-    /// (index drift) logs a warning and returns `Ok(None)` rather than
-    /// handing back bytes that don't actually hash to what was asked for
-    /// (self-healing posture: the caller falls back to
-    /// [`Self::rebuild_signed_wire_index`] or a bulk `_since` read).
-    ///
-    /// `Ok(None)` on unknown `(kind, content_hash)` or on a stale/mismatched
-    /// index entry. Default impl errors; backends override.
-    async fn lookup_signed_record_by_content_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, Error> {
-        let _ = (kind, content_hash);
-        Err(Error::Backend(
-            "lookup_signed_record_by_content_hash not implemented for this backend".into(),
-        ))
-    }
 
     /// v21.1.0 (CIRISPersist#507b) — full rebuild of the `signed_wire_index`:
     /// scans every covered kind's current rows, recomputes each hash, and
@@ -4660,84 +3824,6 @@ pub trait FederationDirectory: Send + Sync {
     // sqlite / memory) is inherited, no override needed. See
     // [`cohort`](crate::federation::cohort).
 
-    /// **CIRISPersist#425 — the uniform signed read.** Fetch every replicated
-    /// record of `kind` for `subject_key_id` as a byte-exact
-    /// [`SignedReplicatedRecord`](namespace::SignedReplicatedRecord),
-    /// generalizing #418's [`Self::list_signed_identity_occurrences_for`] so an
-    /// edge replication engine sweeps a subject across ALL kinds through ONE
-    /// call ([`ReplicatedKind::all`](namespace::ReplicatedKind::all)) instead of
-    /// a bespoke `list_* + selector` per plane. A DEFAULT method composing the
-    /// existing per-kind reads — backend parity (pg / sqlite / memory) inherited,
-    /// no override. The occurrence, revocation and (since #443) transport arms
-    /// use their SIGNED reads so the detached signature container survives; the
-    /// embedded-signature kinds (key record, attestation) are byte-exact from
-    /// their bare read. Each record
-    /// is serialized to canonical JSON; the receiver's put gate re-canonicalizes
-    /// via JCS, so the round-trip preserves verifiability.
-    async fn list_signed_records(
-        &self,
-        kind: namespace::ReplicatedKind,
-        subject_key_id: &str,
-    ) -> Result<Vec<namespace::SignedReplicatedRecord>, Error> {
-        use namespace::{ReplicatedKind as K, SignedReplicatedRecord as Rec};
-        fn wrap<T: serde::Serialize>(kind: K, items: Vec<T>) -> Result<Vec<Rec>, Error> {
-            items
-                .into_iter()
-                .map(|it| {
-                    Ok(Rec {
-                        kind,
-                        canonical_json: serde_json::to_value(it).map_err(|e| {
-                            Error::Backend(format!("serialize replicated record: {e}"))
-                        })?,
-                    })
-                })
-                .collect()
-        }
-        match kind {
-            K::KeyRecord => wrap(
-                kind,
-                self.lookup_public_key(subject_key_id)
-                    .await?
-                    .into_iter()
-                    .collect(),
-            ),
-            K::IdentityOccurrence => wrap(
-                kind,
-                self.list_signed_identity_occurrences_for(subject_key_id)
-                    .await?,
-            ),
-            // v17.0.0 (#443): the route arm returns the SIGNED container
-            // (byte-exact re-publish; signed-put rows only — a bare local
-            // route is not replicable) INCLUDING retired tombstones, which
-            // must gossip so the mesh converges on the retirement.
-            K::TransportDestination => wrap(
-                kind,
-                self.list_signed_transport_destinations_for(subject_key_id)
-                    .await?,
-            ),
-            // Every attestation about the subject (the subject-scoped pull),
-            // walked in pages.
-            K::Attestation => {
-                let mut rows = Vec::new();
-                let mut pages = attestation_query::AttestationQuery::to(
-                    subject_key_id,
-                    attestation_query::FOLD_PAGE,
-                )
-                .pages();
-                while let Some(page) = pages.next(self).await? {
-                    rows.extend(page);
-                }
-                wrap(kind, rows)
-            }
-            // v59.0.0 (sealed-transport floor) — the framed occurrence
-            // revocation is retired; a revocation is a `withdraws` row (the
-            // Attestation arm).
-            K::IdentityOccurrenceRevocation => Err(Error::EnvelopeKindRetired {
-                kind: replication_policy::EnvelopeKind::IdentityOccurrenceRevocation,
-            }),
-        }
-    }
-
     // ── #249 Cut G2 ── supersede + versioning (CIRISServer #249 §3/§8) ──
     //
     // THE write gap: `put_family` / `put_community` error on differing
@@ -4926,29 +4012,6 @@ pub trait FederationDirectory: Send + Sync {
     // does not auto-sign because the audit chain's self-signed
     // identity model (AV-49) requires the caller's Ed25519 key.
 
-    /// Point lookup — the raw trust row, no transitive resolution.
-    /// `None` if no trust row exists for `key` (i.e., the row
-    /// exists in `federation_keys` but `trusted_by` is NULL — a
-    /// pre-V020 row, or a key registered without a trust grant).
-    async fn lookup_trust(&self, key: &str) -> Result<Option<TrustRow>, Error> {
-        let _ = key;
-        Err(Error::Unsupported {
-            method: "lookup_trust",
-        })
-    }
-
-    /// All currently-trusted keys matching `filter`. Server-side
-    /// filtering for relationship + domain; expired rows excluded
-    /// unless `filter.include_expired = true`. Pre-V020 rows
-    /// (`trusted_by IS NULL`) are excluded — the surface returns
-    /// only rows with an explicit trust grant.
-    async fn list_trusted_keys(&self, filter: TrustFilter) -> Result<Vec<TrustRow>, Error> {
-        let _ = filter;
-        Err(Error::Unsupported {
-            method: "list_trusted_keys",
-        })
-    }
-
     // v60.0.0 (CIRISPersist#988 item 4) — a Goal is a signed
     // `goal:{scale}:v1` row (see [`goal`]); the `goals` table is the
     // projection of the goal rows this node holds ([`goal_projection`]),
@@ -4961,22 +4024,6 @@ pub trait FederationDirectory: Send + Sync {
     // to aggregate goals by declarer, scale and M-1 dimension. The hot path
     // skips retired goals (the `(retired_at IS NULL)` partial index), so
     // `list_goals` defaults to live-only.
-
-    /// The projected [`Goal`] whose declaration is `goal_id`, or `None`.
-    async fn get_goal(&self, goal_id: &str) -> Result<Option<Goal>, Error> {
-        let _ = goal_id;
-        Err(Error::Unsupported { method: "get_goal" })
-    }
-
-    /// The projected [`Goal`]s matching `filter` (AND-composed; retired
-    /// goals only with `include_retired`), in `(declared_at, goal_id)`
-    /// order.
-    async fn list_goals(&self, filter: GoalsFilter) -> Result<Vec<Goal>, Error> {
-        let _ = filter;
-        Err(Error::Unsupported {
-            method: "list_goals",
-        })
-    }
 
     // ── Peer-mutation surface (v3.1.0, CIRISPersist#117) ───────────
     //
@@ -5057,82 +4104,6 @@ pub trait FederationDirectory: Send + Sync {
         ))
     }
 
-    /// Set the peer's operator-local alias. `None` clears it. Bumps
-    /// `updated_at` and recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_alias(&self, key_id: &str, alias: Option<String>) -> Result<(), Error> {
-        let _ = (key_id, alias);
-        Err(Error::Backend(
-            "update_peer_alias not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's operator-trust class. Typed enum (no silent
-    /// coercion of unrecognized strings). Bumps `updated_at` and
-    /// recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_trust(&self, key_id: &str, trust: TrustClass) -> Result<(), Error> {
-        let _ = (key_id, trust);
-        Err(Error::Backend(
-            "update_peer_trust not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's operator-local notes. `None` clears the field.
-    /// Bumps `updated_at` and recomputes `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_notes(&self, key_id: &str, notes: Option<String>) -> Result<(), Error> {
-        let _ = (key_id, notes);
-        Err(Error::Backend(
-            "update_peer_notes not implemented for this backend".into(),
-        ))
-    }
-
-    /// Set the peer's opaque policy blob. Persist round-trips the
-    /// JSON verbatim; the shape is owned by the consumer (CIRISEdge
-    /// UniFFI's `PeerPolicy`). Bumps `updated_at` and recomputes
-    /// `persist_row_hash`.
-    ///
-    /// Errors:
-    /// - [`Error::PeerNotFound`] when no peer row exists for
-    ///   `key_id`.
-    async fn update_peer_policy(&self, key_id: &str, policy: PeerPolicyBlob) -> Result<(), Error> {
-        let _ = (key_id, policy);
-        Err(Error::Backend(
-            "update_peer_policy not implemented for this backend".into(),
-        ))
-    }
-
-    /// v3.4.1 (CIRISPersist#127) — read accessor for
-    /// `federation_peer_metadata`. Returns the full row shape for
-    /// active peers; `None` for non-existent or soft-removed peers
-    /// (`removed_at IS NOT NULL`).
-    ///
-    /// Symmetric to [`update_peer_policy`] + the four other peer
-    /// update methods — the write side shipped in v3.1.0 (#117); this
-    /// is the read side CIRISEdge#48 (cohort_scope consumer-side
-    /// enforcement) requires for `peer.policy_blob.cohort_scope`
-    /// comparison.
-    ///
-    /// The `policy_blob` field is opaque JSON (the same shape callers
-    /// pass to [`update_peer_policy`]); consumer is responsible for
-    /// the typed decode.
-    async fn peer_metadata_for(&self, key_id: &str) -> Result<Option<PeerMetadataRow>, Error> {
-        let _ = key_id;
-        Err(Error::Backend(
-            "peer_metadata_for not implemented for this backend".into(),
-        ))
-    }
-
     // ── Shared-instance leases (CIRISPersist#210; CIRISEdge#100) ────
     //
     // Cross-process leader election for a named singleton (the RNS
@@ -5148,7 +4119,7 @@ pub trait FederationDirectory: Send + Sync {
     ///   stolen; `lease_version` increments so the demoted owner detects
     ///   the takeover on its next heartbeat).
     /// - `Ok(None)` — a *live* owner already holds it. The caller is a
-    ///   client; use [`lookup_shared_instance_lease`](Self::lookup_shared_instance_lease)
+    ///   client; use `lookup_shared_instance_lease`
     ///   to find who to dial.
     /// - `Err(_)` — transport failure (DB unreachable etc.).
     ///
@@ -5187,35 +4158,6 @@ pub trait FederationDirectory: Send + Sync {
         let _ = lease;
         Err(Error::Backend(
             "heartbeat_shared_instance not implemented for this backend".into(),
-        ))
-    }
-
-    /// Look up the current owner of `instance_name` (live or stale).
-    /// `None` if no row exists. Clients use it to find who to dial;
-    /// operators use it to debug. Liveness is the caller's call from
-    /// `last_heartbeat_at` age.
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
-        let _ = instance_name;
-        Err(Error::Backend(
-            "lookup_shared_instance_lease not implemented for this backend".into(),
-        ))
-    }
-
-    /// Explicitly release the lease on graceful shutdown so a sibling can
-    /// take over immediately without waiting out `stale_after`. Idempotent
-    /// and ownership-checked: only deletes the row if the held lease is
-    /// still the current owner (matching `lease_version`); a no-op if the
-    /// lease was already stolen (never deletes another process's lease).
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &shared_instance::SharedInstanceLease,
-    ) -> Result<(), Error> {
-        let _ = lease;
-        Err(Error::Backend(
-            "release_shared_instance_lease not implemented for this backend".into(),
         ))
     }
 
@@ -5301,7 +4243,7 @@ pub trait FederationDirectory: Send + Sync {
     /// v61 (CIRISPersist#1122) — one destination, one live key: a route a
     /// newer route on its destination by a tied key displaces is not returned
     /// ([`transport_routes::fold_one_live_key`] over
-    /// [`Self::list_transport_destinations_for_unfolded`]).
+    /// `Self::list_transport_destinations_for_unfolded`).
     async fn list_transport_destinations_for(
         &self,
         _occurrence_key_id: &str,
@@ -5312,154 +4254,14 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// The backend's stored live routes of `occurrence_key_id`, before the
-    /// one-live-key fold. Default impl errors; backends override.
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        let _ = occurrence_key_id;
-        Err(Error::Unsupported {
-            method: "list_transport_destinations_for_unfolded",
-        })
-    }
-
-    /// Every stored live route, before the one-live-key fold. Default impl
-    /// errors; backends override.
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        Err(Error::Backend(
-            "list_all_transport_destinations not implemented for this backend".into(),
-        ))
-    }
-
-    /// Every stored live claimant of `destination`, before the one-live-key
-    /// fold. Default impl errors; backends override.
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        let _ = destination;
-        Err(Error::Backend(
-            "list_transport_destinations_by_destination not implemented for this backend".into(),
-        ))
-    }
-
-    /// v6.5.0 — drop one reachable address (e.g. a stale relay). Returns
-    /// `true` if a row was removed, `false` if absent (idempotent).
-    ///
-    /// **LOCAL-ONLY DELETE (#443)** — this is a node-local hygiene operation
-    /// that does NOT replicate: a peer that gossiped the route will offer it
-    /// again, and a plain delete carries no anti-resurrection state. Route
-    /// RETIREMENT on the mesh is a signed put with `retired_at` set and a
-    /// higher `(epoch, asserted_at)` via
-    /// [`Self::put_signed_transport_destination`] — the durable tombstone the
-    /// monotonic guard defends. Default impl errors; the three backends
-    /// override.
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, Error> {
-        let _ = (occurrence_key_id, transport_kind, destination);
-        Err(Error::Unsupported {
-            method: "remove_transport_destination",
-        })
-    }
-
     // ── freshness_floor (CIRISPersist#519 item 2a-iii) ─────────────
-
-    /// v21.6.0 (CIRISPersist#519 item 2a-iii) — admit a SIGNED touch-claim
-    /// against `(target_key_id, target_kind)`'s freshness floor
-    /// ([`freshness`]). **Monotonic max**: the stored `fresh_as_of` only
-    /// ever advances — an incoming claim with `fresh_as_of` less than or
-    /// equal to the stored one is a no-op
-    /// ([`freshness::TouchApplyOutcome::NotFresher`]), a strictly-greater
-    /// one replaces ([`freshness::TouchApplyOutcome::Advanced`]).
-    ///
-    /// Runs, BEFORE any write: [`admission::verify_signed_touch_claim`]
-    /// (hybrid signature + `cohort_scope` + signer-form relationship) AND
-    /// [`admission::verify_touch_claim_admission`] (the future-skew guard,
-    /// [`admission::DEFAULT_MAX_TOUCH_SKEW`]) — a lying clock cannot jump
-    /// the floor forward, and the monotonic-max merge itself cannot roll it
-    /// back. Default impl errors; the three backends override.
-    async fn put_touch_claim(
-        &self,
-        claim: &types::SignedTouchClaim,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        let _ = claim;
-        Err(Error::Unsupported {
-            method: "put_touch_claim — retired at v62.0.0 (a touch claim is node-local): call put_touch_claim_local (DirectoryOp::PutTouchClaimLocal) and read the floor with freshness_floor",
-        })
-    }
-
-    /// v21.6.0 (CIRISPersist#519 item 2a-iii) — read the current freshness
-    /// floor for `(target_key_id, target_kind)`; `None` if it was never
-    /// touched. Default impl errors; the three backends override.
-    ///
-    /// v62.0.0 (v62 P5b) — the earlier form's read: it returns the floor
-    /// only while a SIGNED claim set it, and `None` once a node-local touch
-    /// ([`Self::put_touch_claim_local`]) holds it. The floor itself is
-    /// [`Self::freshness_floor`]; this read goes with the signed door.
-    ///
-    /// **Privacy note (mandatory — see [`freshness`]'s module docs):** the
-    /// returned claim carries a `cohort_scope`. A consumer MUST apply the
-    /// same cohort/consent gating persist applies to any other
-    /// cohort-scoped read before exposing this to a peer. This method is
-    /// NOT a global read-receipt trail; composing an unrestricted "who
-    /// last touched what, when" surface out of it is exactly the
-    /// access-pattern surveillance the manifest's `privacy_row` flags
-    /// (worst case: `trace:*`, where it would leak who is reading whose
-    /// reasoning).
-    async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<types::SignedTouchClaim>, Error> {
-        let _ = (target_key_id, target_kind);
-        Err(Error::Unsupported {
-            method: "lookup_freshness_floor",
-        })
-    }
-
-    /// v62.0.0 (v62 P5b; RULINGS "a touch claim is node-local";
-    /// CC_FAMILYMAP_ANSWER: the floor is a NODE-LOCAL fold, and the
-    /// `witness_touch` / `n_of_m` forms are gone) — **this node records a
-    /// touch on `(target_key_id, target_kind)`'s freshness floor.** Unsigned:
-    /// the node is the only author of its own floor, and the floor never
-    /// crosses the mesh. The rules the signed [`Self::put_touch_claim`]
-    /// enforced on the floor stand: **monotonic max** (an equal or older
-    /// `fresh_as_of` is [`freshness::TouchApplyOutcome::NotFresher`] and
-    /// writes nothing; a strictly newer one is
-    /// [`freshness::TouchApplyOutcome::Advanced`]), the **future-skew guard**
-    /// ([`admission::check_touch_fresh_as_of_skew`] at
-    /// [`admission::DEFAULT_MAX_TOUCH_SKEW`], refused
-    /// [`Error::InvalidArgument`]), and the **mandatory `cohort_scope`**
-    /// ([`admission::check_cohort_scope`], refused
-    /// [`Error::CohortScopeRejected`]). Both writes merge into the one floor
-    /// per target. Read it back with [`Self::freshness_floor`]. Default impl
-    /// refuses `Unsupported`; both backends override.
-    async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        let _ = (target_key_id, target_kind, fresh_as_of, cohort_scope);
-        Err(Error::Unsupported {
-            method: "put_touch_claim_local",
-        })
-    }
 
     /// v62.0.0 (v62 P5b) — **the freshness floor this node holds** for
     /// `(target_key_id, target_kind)`, whichever write set it (the node-local
-    /// [`Self::put_touch_claim_local`] or the earlier-form signed
-    /// [`Self::put_touch_claim`]); `None` if never touched. The fields the
+    /// `Self::put_touch_claim_local` or the earlier-form signed
+    /// `Self::put_touch_claim`); `None` if never touched. The fields the
     /// floor's fold reads ([`types::FreshnessFloor`]). The privacy note on
-    /// [`Self::lookup_freshness_floor`] applies unchanged. Default impl
+    /// `Self::lookup_freshness_floor` applies unchanged. Default impl
     /// refuses `Unsupported`; both backends override.
     async fn freshness_floor(
         &self,
@@ -5628,111 +4430,6 @@ pub trait FederationDirectory: Send + Sync {
             }
         }
         Ok(action)
-    }
-
-    /// v16 (CIRISPersist#431, CC 6.1.1) — the distinct `peer_id`s with at
-    /// least one witness in the corpus. Feeds the compare-all path of
-    /// [`compare_stored_witnesses`](Self::compare_stored_witnesses).
-    async fn list_witness_peer_ids(&self) -> Result<Vec<String>, Error> {
-        Err(Error::Unsupported {
-            method: "list_witness_peer_ids",
-        })
-    }
-
-    /// v16 (CIRISPersist#431, CC 6.1.1) — classify the stored, VERIFIED
-    /// witnesses of `peer_ids` (`None` = every peer in the corpus) into
-    /// the §19.1 verdict. Read-only: unlike
-    /// [`reconcile_peer_witnesses`](Self::reconcile_peer_witnesses) it
-    /// emits nothing (emission happens at put-time reconcile).
-    ///
-    /// Verified-inputs precondition (the `compare_witnesses` contract):
-    /// every corpus row passed the ingest gate by construction — the F-5
-    /// rule stores no unverified rows and no in-band `verified` flag to
-    /// forge. The only way a stored row can fail to round-trip back to
-    /// the verify-core shape is substrate corruption (a malformed root
-    /// column), and that REFUSES with an error rather than comparing —
-    /// an unverifiable row never reaches `compare_witnesses`.
-    async fn compare_stored_witnesses(
-        &self,
-        peer_ids: Option<&[String]>,
-    ) -> Result<crate::witness::WitnessReconcileAction, Error> {
-        let peers: Vec<String> = match peer_ids {
-            Some(ids) => ids.to_vec(),
-            None => self.list_witness_peer_ids().await?,
-        };
-        let mut stored = Vec::new();
-        for peer in &peers {
-            stored.extend(self.list_wholeness_witnesses_for_peer(peer).await?);
-        }
-        Ok(crate::witness::classify_stored(&stored)?)
-    }
-
-    /// v16 (CIRISPersist#431, N4 read-back) — the non-repudiable
-    /// equivocations visible in `peer_id`'s corpus: for each proof, BOTH
-    /// conflicting [`StoredWitness`](crate::witness::StoredWitness) rows
-    /// (retained, never reconciled) plus the recorded
-    /// `hard_case:witness_equivocation` marker (matched by its
-    /// deterministic event_id). Default impl composing
-    /// [`list_wholeness_witnesses_for_peer`](Self::list_wholeness_witnesses_for_peer),
-    /// [`crate::witness::classify_stored`], and
-    /// [`list_hard_case_events`](Self::list_hard_case_events).
-    async fn list_witness_equivocations(
-        &self,
-        peer_id: &str,
-    ) -> Result<Vec<crate::witness::WitnessEquivocationRecord>, Error> {
-        let stored = self.list_wholeness_witnesses_for_peer(peer_id).await?;
-        let action = crate::witness::classify_stored(&stored)?;
-        let crate::witness::WitnessReconcileAction::Equivocation(proofs) = action else {
-            return Ok(Vec::new());
-        };
-        // The recorded markers for this kind, keyed by event_id so each
-        // proof pairs with exactly its own emission (or None pre-emit).
-        let cases = self
-            .list_hard_case_events(hard_case::HardCaseFilter {
-                kind: Some(crate::witness::WITNESS_EQUIVOCATION.to_owned()),
-                since: None,
-                emitter_key_id: None,
-            })
-            .await?;
-        let mut records = Vec::with_capacity(proofs.len());
-        for proof in &proofs {
-            let root_a = crate::witness::encode_root_hex(&proof.roots.0);
-            let root_b = crate::witness::encode_root_hex(&proof.roots.1);
-            // The two conflicting corpus rows (match either root at the
-            // proof's (epoch, namespace-set) identity).
-            let mut ns_sorted = proof.claim_namespaces.clone();
-            ns_sorted.sort_unstable();
-            let witnesses: Vec<_> = stored
-                .iter()
-                .filter(|w| {
-                    let mut w_ns = w.claim_namespaces.clone();
-                    w_ns.sort_unstable();
-                    w_ns.dedup();
-                    w.epoch_id == proof.epoch_id
-                        && w_ns == ns_sorted
-                        && (w.merkle_root_hex == root_a || w.merkle_root_hex == root_b)
-                })
-                .cloned()
-                .collect();
-            // The marker's event_id is deterministic on (peer, epoch,
-            // roots) — derive it through `equivocation_hard_case` itself
-            // (the timestamp does not enter the id) so there is exactly
-            // one derivation to keep coherent.
-            let event_id =
-                crate::witness::equivocation_hard_case(proof, &[], crate::host::clock::now())
-                    .event_id;
-            let hard_case = cases.iter().find(|c| c.event_id == event_id).cloned();
-            records.push(crate::witness::WitnessEquivocationRecord {
-                peer_id: proof.peer_id.clone(),
-                epoch_id: proof.epoch_id,
-                claim_namespaces: proof.claim_namespaces.clone(),
-                root_a,
-                root_b,
-                witnesses,
-                hard_case,
-            });
-        }
-        Ok(records)
     }
 
     /// Subject-side revocations (consent observability scan, §8.1.11.3 /
@@ -5948,53 +4645,6 @@ pub trait FederationDirectory: Send + Sync {
             overdue.push(overdue_row(rev, now));
         }
         Ok(overdue)
-    }
-
-    /// CIRISServer#356 — **the same question, answered without writing
-    /// anything.**
-    ///
-    /// Byte-for-byte the same `Vec<ConsentPromotionOverdueRow>` that
-    /// [`list_consent_revocation_promotion_overdue`](Self::list_consent_revocation_promotion_overdue)
-    /// returns for the same `(now, sla)`, computed by the same
-    /// [`is_promotion_overdue`] predicate over the same rows — and with the
-    /// `record_hard_case` call removed. Nothing else differs, and the two share
-    /// their predicate rather than copying it so they cannot drift into
-    /// disagreeing about what "overdue" means.
-    ///
-    /// # Why "idempotent" was not good enough
-    ///
-    /// The emitting reader is idempotent, which means *no duplicate rows*. It
-    /// does not mean *no writes*: every call re-executes `record_hard_case` for
-    /// every currently-overdue row, so an operator dashboard polling the
-    /// condition every few seconds drives a write to the audit plane on every
-    /// refresh — forever, at whatever rate someone left the page open at. The
-    /// row count stays flat and the write volume does not, and a substrate that
-    /// makes *looking* a mutation has made observation expensive in exactly the
-    /// place #356 wants it cheap.
-    ///
-    /// So: **poll this one.** Use the emitting sibling (or
-    /// [`run_consent_sla_watch`](Self::run_consent_sla_watch)) when the point
-    /// is to put the breach on the record — a scheduled watcher tick, an
-    /// operator acknowledging the condition. Reading and attesting are two
-    /// different acts and they now have two different methods.
-    ///
-    /// Backend-agnostic default over
-    /// [`list_consent_revocations`](Self::list_consent_revocations); mutates
-    /// nothing on any backend.
-    async fn list_consent_revocation_promotion_overdue_readonly(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        sla: std::time::Duration,
-    ) -> Result<Vec<hard_case::ConsentPromotionOverdueRow>, Error> {
-        let window =
-            chrono::Duration::from_std(sla).unwrap_or_else(|_| chrono::Duration::hours(24));
-        Ok(self
-            .list_consent_revocations(None)
-            .await?
-            .iter()
-            .filter(|rev| is_promotion_overdue(rev, now, window))
-            .map(|rev| overdue_row(rev, now))
-            .collect())
     }
 
     // ─── v10.0.0 — fountain holdings/eviction surface (CIRISPersist#270) ──
@@ -9008,8 +7658,8 @@ pub mod malformed_row {
 /// v62.0.0 (WD-fix9 rev 2; the lead's ruling) — **the seal on a
 /// storage-only write behind the edition-2 door.** A directory method that
 /// stores what a door already judged (an occurrence bind,
-/// [`FederationDirectory::put_identity_occurrence_edition2`]; an occurrence
-/// revocation, [`FederationDirectory::put_identity_occurrence_revocation_edition2`])
+/// `FederationDirectory::put_identity_occurrence_edition2`; an occurrence
+/// revocation, `FederationDirectory::put_identity_occurrence_revocation_edition2`)
 /// takes one. Its field is private and its only constructor is
 /// `pub(crate)`, so a host crate can name the type (to implement the trait)
 /// but never produce a value: it cannot call the write. Only the edition-2

@@ -44,16 +44,8 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Open("every route of every occurrence: the boot reload, grows with the federation"),
     ),
     (
-        "list_all_transport_destinations_unfolded",
-        Bound::Open("every stored route before the one-live-key fold (#1122): grows with the federation"),
-    ),
-    (
         "list_announced_peers",
         Bound::Open("every live announced-peer bookmark: grows with the federation"),
-    ),
-    (
-        "list_attestations_by_dimension_citing",
-        Bound::Schema("one attester's reports under one exact dimension citing one blob"),
     ),
     ("list_attestations_for_migration", Bound::Paged),
     (
@@ -90,45 +82,20 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the V109 projection: one node's LIVE replication peers, revocations folded, deduped"),
     ),
     (
-        "list_consent_peers_for",
-        Bound::Schema("the V147 projection: LIVE (author, peer) pairs for one machine, deduped"),
-    ),
-    (
         "list_consent_revocation_promotion_overdue",
         Bound::Open("every unpromoted local-tier revocation past the SLA; promotion drains it, nothing caps it"),
-    ),
-    (
-        "list_consent_revocation_promotion_overdue_readonly",
-        Bound::Open("the same set as list_consent_revocation_promotion_overdue, read only"),
     ),
     (
         "list_consent_revocations",
         Bound::Open("every subject-side revocation since an instant (None = all): grows with history"),
     ),
     (
-        "list_derived_hex",
-        Bound::Schema("the V149 renditions of ONE original blob"),
-    ),
-    (
         "list_dial_hints",
         Bound::Open("every node this node holds signed dial hints for: grows with the peers it has met"),
     ),
-    ("list_expired_attestation_ids", Bound::Paged),
     (
         "list_families_for_member",
         Bound::Schema("the families one member belongs to"),
-    ),
-    (
-        "list_family_membership_revocations_for",
-        Bound::Open("one family's full revocation history: grows with membership churn"),
-    ),
-    (
-        "list_family_membership_widenings_for",
-        Bound::Open("one family's full widening history: grows with membership churn"),
-    ),
-    (
-        "list_goals",
-        Bound::Open("every goal matching a filter with no page size"),
     ),
     (
         "list_group_versions",
@@ -157,10 +124,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_identity_occurrence_history_by_occurrence",
         Bound::Open("one occurrence key's append-only assertion history (V161): grows with every renewal"),
     ),
-    (
-        "list_open_self_roster_proposals",
-        Bound::Open("every open roster proposal of one self, or of every self for the sweep: a refused one stays open until the roster lets it land"),
-    ),
     // v62.0.0 (wave O1) — the edition-2 self-roster receipts (`ceg_roster_proposals`).
     (
         "list_open_edition2_roster_proposals",
@@ -184,10 +147,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the signature rows of one hold: at most one per signer (UNIQUE (quorum_key, signer)), so at most the group's roster"),
     ),
     (
-        "list_settled_self_roster_proposals",
-        Bound::Open("every settled roster proposal of one self: grows with each roster change the self makes"),
-    ),
-    (
         "list_identity_occurrence_revocations_for",
         Bound::Schema("the revocations of one identity's occurrences: at most one per occurrence and effective instant"),
     ),
@@ -207,35 +166,17 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_keys_by_identity_type",
         Bound::Open("every key of one identity type: grows with the federation for the common types"),
     ),
-    ("list_known_wire_hashes_since", Bound::Paged),
     // v60.0.0 (CIRISPersist#1105) — one key-plane family's held hashes,
     // cursored on the hash like `list_wire_hashes_since`.
     ("list_key_plane_wire_hashes_since", Bound::Paged),
     (
-        "list_key_registration_history",
-        Bound::Schema("one key's replaced registrations: one per same-key rebind ceremony"),
-    ),
-    (
-        "list_lineage_head_cosigns_for",
-        Bound::Open("every cosign held for one lineage, across its heads"),
-    ),
-    (
         "list_live_consent_grants_by",
         Bound::Schema("one node's LIVE replication grants about itself (rows with a V109 projection row)"),
     ),
-    (
-        "list_live_consent_grants_for",
-        Bound::Schema("the LIVE replication grants FOR one machine (rows with a V147 projection row)"),
-    ),
     ("list_local_tier_attestations", Bound::Paged),
-    (
-        "list_location_proofs_for",
-        Bound::Open("one subject's full location-proof history"),
-    ),
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
     ("list_purge_executions_since", Bound::Paged),
-    ("list_signed_communities_since", Bound::Paged),
     ("list_signed_community_membership_revocations_since", Bound::Paged),
     ("list_signed_community_membership_widenings_since", Bound::Paged),
     ("list_signed_families_since", Bound::Paged),
@@ -247,14 +188,9 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     ),
     ("list_signed_location_proofs_since", Bound::Paged),
     (
-        "list_signed_records",
-        Bound::Open("every replicated record of one kind for one subject; the history-bearing kinds grow"),
-    ),
-    (
         "list_signed_transport_destinations_for",
         Bound::Schema("the signed twin of list_transport_destinations_for: one row per transport kind"),
     ),
-    ("list_signed_transport_destinations_since", Bound::Paged),
     (
         "list_targeted_by_dimension_prefix",
         Bound::Open("one group's rows under a dimension prefix: grows with the group's history"),
@@ -264,34 +200,14 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("the claimants of ONE destination hash (competing claims, one per claimant)"),
     ),
     (
-        "list_transport_destinations_by_destination_unfolded",
-        Bound::Schema("the stored claimants of ONE destination hash, before the #1122 fold"),
-    ),
-    (
         "list_transport_destinations_for",
         Bound::Schema("one occurrence's LIVE routes: at most one per transport kind (#443)"),
-    ),
-    (
-        "list_transport_destinations_for_unfolded",
-        Bound::Schema("one occurrence's stored live routes, before the #1122 fold"),
-    ),
-    (
-        "list_trusted_keys",
-        Bound::Open("every trusted key matching a filter with no page size"),
     ),
     (
         "list_wholeness_witnesses_for_peer",
         Bound::Schema("one peer's witnesses: the corpus retains the last K"),
     ),
     ("list_widening_candidates", Bound::Paged),
-    (
-        "list_witness_equivocations",
-        Bound::Open("every equivocation proof recorded about one peer"),
-    ),
-    (
-        "list_witness_peer_ids",
-        Bound::Open("every distinct peer with a witness: grows with the federation"),
-    ),
 ];
 
 #[cfg(test)]

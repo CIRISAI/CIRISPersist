@@ -648,10 +648,6 @@ pub(crate) trait GroupPlaneStore: super::FederationDirectory {
     /// the group plane is not on it: [`sync_group_row`] is a no-op there.
     async fn group_plane_present(&self) -> Result<bool, Error>;
 
-    /// The signed object the projection row `link` names holds, as stored;
-    /// `None` when the row is not held or is unsigned (trusted-local).
-    async fn read_group_object(&self, link: &GroupRowLink) -> Result<Option<GroupSigned>, Error>;
-
     /// Remove the projection row `link` names when it points at
     /// `attestation_id` (a retracted roster event). Writes nothing otherwise.
     async fn drop_group_projection_row(
