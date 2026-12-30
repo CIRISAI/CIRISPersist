@@ -1162,6 +1162,8 @@ async fn a_damaged_edge_goes_with_its_node() {
     drop(new);
     damage(folder.path(), "Numbat");
     let new = CegBackend::open(folder.path()).await.unwrap();
+    let at = new.get_edges_for_node("user/2", here, EdgeDirection::Both, None);
+    assert_eq!(at.await.unwrap().len(), 1, "the other can be read");
     assert!(new.delete_node("user/1", here, true).await.unwrap());
     assert_eq!(keys_in(&new, &[spaces::GRAPH_EDGES]).await, 1);
     assert_eq!(keys_in(&new, &[spaces::GRAPH_EDGES_AT]).await, 2);
