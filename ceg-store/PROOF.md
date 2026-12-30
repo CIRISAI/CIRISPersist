@@ -950,7 +950,10 @@ there only the sync failed with which `not-told` is taken away when all is done,
 
 **A loss of the log is in the note before the index goes for it** (`nor_does_a_loss_of_the_log`, part C): 256 disks, 79 of them with a loss that an open tells; 45,050 errors with `EACH=1`, the index had gone in 18,788, and the next open and
 the one behind a close in order told all that they tell undisturbed. A plain run takes every fifth. The note has two writers in `open_log`, and each says it alone: with one of them taken out the test stays green, with both
-it is red (39 of 8,998). **What it does not show:** it is green with and without part D's condition in `distrust` for a loss that an open before has noted. That one is held by part D's own test.
+it is red (39 of 8,998). **What it does not show:** it is green with and without part D's condition in `distrust` for a loss that an open before has noted. That one needs two losses, and each disk
+here has one: a loss that every open sees, and beside it one in the middle of the log that shows only to who reads all of it. Two tests hold it that take nothing from each other: part D's `store_kept_index`, and
+`index_hides_a_loss` (part C), where what was lost is known from the bytes that were destroyed: 642 opens failed, 90 of them with the loss noted and the index and the word of the close still there; the three opens
+after each, two of them behind a close in order, say that statements are lost and serve all others. Without that condition all 90 are silent at all three (270).
 
 **The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
 a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
