@@ -217,3 +217,38 @@ fn a_header_that_is_damaged_hides_an_end() {
     }
     assert_eq!(met, 2);
 }
+
+/// Facts and statements, closed in order.
+fn closed() -> SimFiles {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for n in 0..60u8 {
+        s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 150]) }]).unwrap();
+    }
+    put(&s, 0..60, 2);
+    s.close().unwrap();
+    files
+}
+
+/// The first file of the facts is gone, and the note that says where they begin. An open wrote down what it found and was killed before it had written that the
+/// index alone has the names. Now the disk is full: there is what is kept for erasures, and the store opens.
+///
+/// Plant "nor what is lost and about to be written over".
+#[test]
+fn a_note_that_is_still_to_be_written_finds_room_after_a_kill() {
+    let mut disk = closed().disk();
+    disk.0.retain(|n, _| !n.starts_with("own-00000001") && n != "own-first");
+    let files = SimFiles::from_disk(disk, true);
+    drop(open(&files).unwrap());
+    let (record, mut between) = (files.record(), 0);
+    for at in 0..=record.len() {
+        let files = SimFiles::from_disk(record.killed(at).disk(), false);
+        let there = |n: &str| files.disk().0.contains_key(n);
+        between += usize::from(there("not-told") && !there("facts-indexed"));
+        files.set_free(Some(0));
+        let (s, opening) = open(&files).unwrap_or_else(|e| panic!("killed at {at}, and no room: {e}"));
+        assert!(matches!(s.fact(1, &[0]), Err(Error::Damaged { .. })), "killed at {at}: {opening:?}");
+    }
+    println!("{between} of {} between the two notes", record.len() + 1);
+    assert!(between > 0);
+}

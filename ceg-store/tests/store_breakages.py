@@ -54,14 +54,14 @@ ALL = [
     ("a hole hides no statement", [(L, "matches!(d.kind, Harm::Hole | ", "matches!(d.kind, ")], LOST, "no_statement"),
     ("nor does a lost end", [(L, "Harm::Hole | Harm::End | ", "Harm::Hole | ")], LOST, "no_statement"),
     ("nor a lost segment", [(L, "Harm::End | Harm::Segment | ", "Harm::End | ")], LOST, "statement"),
-    ("nor a log begun anew", [(L, "Harm::Segment | Harm::BegunAnew);", "Harm::Segment);")], TROUBLE, "an_index"),
+    ("nor a log begun anew", [(L, "Harm::Header | Harm::BegunAnew);", "Harm::Header);")], TROUBLE, "an_index"),
     ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
     # where no error comes between the two, the log's own word has said it before it mends
     ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], TROUBLE, "a_lost_end"),
     # the names of lost facts
     ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
     ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
-    ("no last word is named while the store runs", [(A, "            name_again(&w.log, index, &news.named, &mut walked)?;\n", "            _ = (&mut walked, name_again::<F, I>);\n")], AGAIN, "what_only"),
+    ("no last word is named while the store runs", [(A, "            name_again(&w.log, index, &news.named, 0, &mut walked)?;\n", "            _ = (&mut walked, name_again::<F, I>);\n")], AGAIN, "what_only"),
     # the door for all losses
     ("damaged values are left out", [(O, "(Harm::Record, Some", "(Harm::Hole, Some")], LOST, "no_fact"),
     ("a value that is no more counts", [(O, "now.len > 0 && is_it(&now)", "now.len > 0 || is_it(&now)")], LOST, "no_fact"),
@@ -95,28 +95,29 @@ ALL = [
     ("nor after a tidying", [(C, "        self.after_a_change(&mut w);\n", "")], FULL, "erasures_and"),
     ("nor how much of it is missing", [(A, "RESERVE_WHOLE.saturating_sub(reserve)", "0")], FULL, "erasures_and"),
     ("an open without room makes a sound index again", [(M, "Err(Error::Full) if covered.is_some() => {", "Err(Error::Full) if false => {")], FULL, "after_a_cut"),
-    ("an open whose index waits tells of no damage", [(M, "                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;\n", "                    let damage = vec![];\n")], FULL, "after_a_cut"),
     ("nor does it say that the index waits", [(M, "            store.mark_broken(&Error::Full);\n", "")], FULL, "after_a_cut"),
     ("a note finds no room at an open", [(M, "    let written = log.finish_open_with(&mut || {\n        tries += 1;\n        write()\n    });", "    let written = write();\n    tries += log.next_number() as u32 & 0;")], FULL, "after_a_cut"),
     ("the names are not in the note", [(N, "        for name in &self.names {", "        for name in self.names.iter().take(0) {")], NAMES, "when_the_power"),
-    ("an index that goes is asked only if a loss is known", [(M, "    if !evidence.has_all_names() {\n", "    if nothing_known {\n        return Ok(vec![]);\n    }\n    if !evidence.has_all_names() {\n")], "store_asked", ""),
+    ("an index that goes is asked only if a loss is known", [(M, "    if !evidence.has_all_names(news.has) {\n", "    if nothing_known {\n        return Ok(vec![]);\n    }\n    if !evidence.has_all_names(news.has) {\n")], "store_asked", ""),
     ("a value that was overwritten counts as deleted", [(L, "&& !news.named.iter().any(of_it);", ";\n        _ = of_it;")], "store_asked", "goes_is_asked"),
     ("what was changed since counts as named by the index alone", [(L, "(covered.is_some_and(|c| commit.covers_facts > c), fact)", "(covered.is_some_and(|c| commit.covers_facts > c) && matches!(fact, Fact::Deleted(..)), fact)")], "store_asked", "nothing_is_lost"),
-    ("a name that the index has already does not count", [(M, "            _ => walked.given += usize::from(*space != LOOSE),", "            Some(_) => {}\n            _ => walked.given += usize::from(*space != LOOSE),")], "store_asked", "the_number"),
-    ("the number of names is told once", [(N, "|| !self.damage.is_empty() || self.given > 0;", "|| !self.damage.is_empty();"), (N, "other(&mut b, MADE, self.given as u64, 0, \"\");", "other(&mut b, MADE, 0, 0, \"\");")], "store_asked", ""),
+    ("a name that the index has already does not count", [(M, "            _ => walked.given += usize::from(n < by_index && *space != LOOSE),", "            Some(_) => {}\n            _ => walked.given += usize::from(n < by_index && *space != LOOSE),")], "store_asked", "the_number"),
+    ("a name of the log's own counts as one of an index", [(M, "usize::from(n < by_index && *space != LOOSE)", "usize::from(*space != LOOSE)")], "store_asked", "names_itself"),
+    ("the number of names is told once", [(N, "|| !self.damage.is_empty() || self.given > 0;", "|| !self.damage.is_empty();"), (N, "other(&mut b, MADE, self.given as u64, (0, 0), \"\");", "other(&mut b, MADE, 0, (0, 0), \"\");")], "store_asked", ""),
+    # the old index was asked for the names of lost facts, the open was killed, and then more is lost
+    ("what the old index said counts for what is lost since", [(N, "self.asked.is_some() && has.is_none_or(|has| has == self.had)", "self.asked.is_some()")], "store_two_losses", "second_loss"),
+    ("nor is it seen where an index was only begun", [(L, "(from == Default::default()).then(", "all.then(")], "store_two_losses", "second_loss"),
     ("a damaged header hides nothing", [(L, "Harm::Segment | Harm::Header | Harm::BegunAnew", "Harm::Segment | Harm::BegunAnew")], "store_unheld", "a_header"),
-    ("what was lost since the old index was asked has its answer", [(N, "self.asked.is_some() && !self.damage.iter().skip(self.known).any(is_new)", "_ = is_new;\n        self.asked.is_some()")], "store_two_losses", "what"),
-    ("what was cut off is counted with it", [(N, "!self.damage.iter().skip(self.known).any(is_new)", "!self.losses().skip(self.known).any(is_new)")], "store_two_losses", "what"),
-    ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.known) = (covered, false, self.damage.len());", "(self.asked, self.known) = (covered, self.damage.len());")], "store_two_losses", "what"),
+    ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.had) = (covered, false, has.unwrap_or(0));", "(self.asked, self.had) = (covered, has.unwrap_or(0));")], "store_two_losses", "what"),
     ("that not all names had room is not said", [(N, "                asked = None;\n", "")], "store_unheld", "a_note"),
     ("names are not asked for again if the index was only begun", [(M, "if !fits || covered.is_none() || evidence.asked.is_some() {", "if !fits || covered.is_none() {")], NAMES, "when_the_power"),
-    ("nor what is lost and about to be written over", [(M, "log::with_room(&**files, &mut || lost::say(&**files, what, &[mark]))?;", "lost::say(&**files, what, &[mark])?;")], FULL, "refused_open"),
+    ("nor what is lost and about to be written over", [(M, "log::with_room(&**files, &mut || lost::say(&**files, what, &[mark]))?;", "lost::say(&**files, what, &[mark])?;")], "store_unheld", "finds_room"),
     ("an open does not say that it took of the reserve", [(M, "    *used |= tries > 1;\n", "    _ = (used, tries);\n")], FULL, "names_move"),
     ("the open names what is free already", [(M, "Some(free) if free >= least => free.saturating_mul(3).max(MORE),", "Some(free) if free >= least => free,")], FULL, "a_host"),
     ("so does a store that is open", [(A, "state.needs = super::more_than(room, state.needs).max(tried);", "")], "store_unheld", "an_open_store"),
     ("a fact whose last word is lost is not there", [(M, "if !names.is_empty() {\n                        // that", "if false {\n                        // that")], FULL, "loses_nothing"),
     # what an open found and did not tell
-    ("an open that gives an error writes nothing down", [(M, "Err(_) => _ = log::with_room(&*files, &mut || found.write(&*files)),", "Err(_) => {}")], FULL, "refused_open"),
+    ("an open that gives an error writes nothing down", [(M, "Err(_) => _ = log::with_room(&*files, &mut || found.write(&*files)),", "Err(_) => {}")], "store_kept_index", "_broke_is"),
     ("an open that fails takes the note away", [(M, "Err(_) => _ = log::with_room(&*files, &mut || found.write(&*files)),", "Err(_) => found::forget(&*files),")], FULL, "refused_open"),
     ("what the log is about to write over is not written down", [(M, "        log::with_room(&**files, &mut || evidence.write(&**files))?;\n", "")], FULL, "evidence"),
     ("nor what is known once it is open", [(M, "    match evidence.is_news() {", "    match false && evidence.is_news() {")], "index_kept_until_noted", ""),
@@ -138,26 +139,24 @@ ALL = [
     ("a note that was torn off counts one loss", [(L, "    let mut all = placed(files, what)?;", "    let mut all = marks(files, what)?;")], FULL, "evidence"),
     ("a name that the log says itself counts as lost", [(M, ".filter(|m| !known.contains(m))", ".filter(|m| known.len() > 9999 || *m > 0)")], FULL, "refused_open"),
     ("a stopped index is one that broke", [(M, "Error::Full | Error::Stopped", "Error::Full")], FULL, "version_0"),
-    # A loss whose place has moved is one, wherever a mark is made. Three places have no plant, for by reading no place can move there: a fact's
-    # that is lost with no index (then the log's own word knew the end, and that is written anew before anything is cut off); and the two in
-    # `open_now` where syncs are not kept (they go over the note's own items, and the first telling of each is that item).
-    ("moved: a statement's, in the walk", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
-    ("moved: a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
-    ("moved: a statement's, by the log's own word", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
     ("moved: the word of a close goes before it is written down what it says", [(M, "    let same = match closed {", "    lost::take_away(files, CLOSED)?;\n    let same = match closed {")], FULL, "whose_place"),
     ("a loss that an open before wrote down leaves the index", [(M, "    let same = match closed {", "    let before = evidence.losses().count();\n    let same = match closed {"), (M, "closed.is_some() && evidence.losses().any(", "evidence.losses().skip(before).any(")], "store_kept_index", "noted"),
+    ("an index is made again at every open", [(M, "    if !same || closed.is_some() &&", "    if !same || is_there || closed.is_some() &&")], "store_kept_index", "every_open"),
     ("it takes an index too that no close speaks of", [(M, "closed.is_some() && evidence.losses().any(", "evidence.losses().any(")], LOST, "the_two_notes"),
     ("an error of the log is passed over where the word of a close is asked", [(M, "Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,", "Some(covers) => open_log(log_files, settings, covers, evidence).is_ok_and(|l| l.0.covers() == covers),")], FULL, "of_a_close"),
     ("the word of a close is not asked where syncs are kept", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files)?.filter(|_| files.durability() != Durability::Synced);\n    // the system")], FULL, "of_a_close"),
     ("a read of the word of a close that fails says there is none", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files).unwrap_or(None);\n    // the system")], FULL, "a_read_that"),
     ("a read of the note that fails says there is none", [(N, "        let n = f.read_at(&mut all, 0)?;\n        let mut b", "        let n = f.read_at(&mut all, 0).unwrap_or(0);\n        let mut b")], FULL, "a_read_that"),
     ("a read of the marks that fails says there are none", [(L, "    let n = f.read_at(&mut b, 0)?;\n    let all = b.get", "    let n = f.read_at(&mut b, 0).unwrap_or(0);\n    let all = b.get")], FULL, "a_read_that"),
-    ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]
 # Lines that change nothing any more, whatever the disk: not planted, told of by name and counted apart. Each was compared over many opens with and
 # without it, and goes from the code when that is next changed.
 NO_EFFECT = [
+    # 121,809 times three opens on 47d0ec52, as below: none differs. What this look finds the open has found already, and adds it.
+    ("an open whose index waits tells of no damage", [(M, "                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;\n", "                    let damage = vec![];\n")], FULL, "after_a_cut"),
+    # The same: a lost end stays where it is since the log cuts off nothing that the index has seen, and a note says no neighbours.
+    ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     # Since an open that knows of a loss deletes the index where the word of a close is there, it reads the log from its beginning and finds it itself:
     # 894,669 times three opens, after errors and kills, with every file hurt and any two, on 38b0d6af: none differs.
     ("what the first of two opens finds is forgotten", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())")], "store_opened_twice", ""),

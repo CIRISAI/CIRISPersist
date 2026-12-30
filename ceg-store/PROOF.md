@@ -610,6 +610,9 @@ flipped bits 495 of 600. The harness's own small store, killed and then cut, has
 Found by the first run with FULL of `what_an_open_told_is_told_again_until_the_host_goes_on`; it was so on 50dae163 already. Nothing is lost, every damage is told rightly each time, and what is read is the same. What is wrong is the reason that an open gives (`Broke::Older`: "from a backup") and the price: the
 index is made again at every open, also after a close in order, 109 s at 1,000,000 rows and 0.4 to 0.6 s at 17,000 (74 MB, in the system's cache), until the log goes on into a new segment. With segments of 64 MB and rows of 4,500 bytes that is when the rest of the last one is full, 14,000 rows at the very most.
 
+**The same price, for another reason: where syncs are not kept, a loss that stays in the log takes the index at every open**, for example a segment that is gone, and the proofs with it. It is the rule of `distrust`: nobody knows whether that index has the places of the files that were kept. No answer is wrong. `store_kept_index::an_index_is_not_made_at_every_open`
+hurts each file of a store in 14 ways, alone and with another one gone, and opens it four times: of 1,794 opens behind the first 168 make the index again for this, 6 for the tidied segment, and no other one. Where syncs are kept none does for a loss. To take the index once for a loss and not again would need a word in the index of which losses it knows: behind the round for size.
+
 It takes a log that ends inside a segment that was tidied. No tidying leaves that by itself: every segment behind that one has to be gone, and `newest-log` and `confirmed` too, or both in versions from before. **A power cut alone does it where the names of new files are not kept** (counted with `proof_ends_in_tidied`): where the host says so,
 12 of 14,951 cuts of a store with segments of 6 KB; where the host says that they are kept and it is not so, 131 of 13,942. Where what is promised is kept 0 of 14,484, by the rules of Windows 0 of 14,496, and on a disk that keeps nothing for sure 0 of 11,792. It will be mended after step 1. Until then the test counts it, and with FULL it has
 to be met: 18, 102, 6 and 42 times with SHIFT 0 to 3, at most 130 are allowed, of some 15,000 opens. In the same run a damage has a sound neighbour that the first open did not name, 0, 3, 0 and 39 times, and that is true: that open went on in a new segment behind it. The bytes are asked.
@@ -882,6 +885,8 @@ On the simulated disk, `store_full`, but for the last line.
   the old index has. So an open that gives an error or is killed takes no evidence along, and the next one tells the same, with the same numbers of losses.
   `what_a_refused_open_found_is_told`: some 1,000 refused opens, 640 of them had found something; opened again after one, after three, after the power went, and once more behind that.
   `an_open_that_is_killed_takes_no_evidence_along`: 2,400 opens cut at each of their operations, 1,900 with a sync that fails at each.
+  Of the reason why the index was of no use that one asks less than it did: where an open was stopped while it made the index, the next may give a reason though an undisturbed one has none. What it asked is held by part C's `index_kept_until_noted`, and by `store_kept_index::why_the_index_broke_is_told_after_opens_that_failed`:
+  4,021 opens that failed one after one or two others, and the reason is told but for 39 where nobody had read the index yet and the next open deleted it unread. Not held there, and not so: an index that shows only while it is told more that it is broken (some 66 of 1,100 did not say why; on the list behind the round for size).
   `no_name_is_lost_without_a_word_when_the_power_goes`: 17,024 opens after a cut, no name lost; 90 times nothing had the names but the note. Part E asked it first and found that
   754 of 1,626 told less.
 - **If there is no room for that note, also not in what is kept for erasures, the open ends with an error and has mended nothing of it**, so the next one finds it again. So it is with a store
@@ -936,7 +941,7 @@ Now a loss that is written down counts as well: the word of the close is still t
 
 | The word | Who trusts it, for what | What a later loss does | Held by, or stated |
 |---|---|---|---|
-| "asked", and the names of lost facts | `lost_names`: these are all that the old index had | **Repaired.** Facts that were lost since read as if they had never been there, and `facts_lost` was false. Now the answer counts for what was known when it was asked | `store_two_losses`, part E's `proof_hurt_twice` |
+| "asked", and the names of lost facts | `lost_names`: these are all that the old index had | **Repaired.** Facts that were lost since read as if they had never been there, and `facts_lost` was false. Now the answer counts as long as the log has the same facts as when it was asked, by a checksum of their places | `store_two_losses`, part E's `proof_hurt_twice` |
 | "an index is being made" | `Found::news`: it is said already | **Repaired** by part B: names of later losses were not written down | `store_names_kept`, `store_two_losses` |
 | the same, for the reason why the index was of no use | an open that finds it so does not take or does not write down a new reason | `index_broke` can be `None` where it broke, or only one open says why. No fact, statement or name hangs on it | stated |
 | the word of a close, `closed` | `distrust`: so far both logs went, and the index was closed with them | the end of a log is seen by its place; any other loss that an open of the log sees takes the index. A hole behind what the index covers is not seen | `store_kept_index`; the hole is stated, `losses` and reads name it |
@@ -944,10 +949,13 @@ Now a loss that is written down counts as well: the word of the close is still t
 | `facts-lost`, `statements-lost` | something was lost | nothing makes that false | |
 | `facts-indexed` | the index has names that the log has not | if it goes and cannot be asked, that becomes "lost" | `store_lost`, `store_two_losses` |
 | "made" | the names are in the index | as before | the same |
-| the damages in the note | is this one new? | a new loss at the place of an old one is taken for that one: only the number of losses | stated |
+| the damages in the note | is this one new? | a new loss that the log tells in the words of an old one is taken for that one: only the number of losses. No answer about names hangs on it any more | `store_two_losses` |
 | the length and the checksums of `not-told` | what is behind a wrong one is left out | a hurt note loses its items from there on | stated |
 
 The search for the first two hurts a store, stops an open, hurts it again and stops the next: 285,792 opens, every fact and every statement there with its value, or damaged by name, or it is said that such are lost. Before, every damage in every search was there before the first open.
+**The first repair of "asked" was not enough** (2026-12-30, found with scenes of part B). It went by the words of the damage: is there one that the note does not have? A second loss can be told in the words of the first. The end of the last file is lost, and then more of it. The first file goes with the note that
+says where the log begins, and then the next one with that note. A file in the middle is gone or its header is damaged, and then the file before it loses whole commits: only that header said how long it was. `store_two_losses::a_second_loss_in_the_words_of_the_first_is_told` has seven such scenes for each log:
+of 20,015 opens 1,243 had facts that read as if they had never been there, with `facts_lost` false and only the names of the first loss. Now a checksum of the places of all facts that the log has is noted with the answer, and with another one the answer does not count: 0 of 19,990. Between two opens of which none succeeded nothing but a loss changes it.
 Where syncs are not kept, 1,217 of them have fewer names than an open that nothing stopped, and say that facts are lost: the word of the close went with the open that was stopped, so nobody may believe the old index.
 
 **An index that is given up is asked for the facts that the log no longer has, whatever the reason** (`store_asked`, 2026-12-30). It was asked only if a loss of facts was known. The files of the log can agree with each other and lack facts all the same: files of two moments, as a copy leaves them that was made while the store worked,

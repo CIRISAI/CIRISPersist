@@ -38,10 +38,10 @@ pub(super) struct Found {
     pub names: Vec<Fact>,
     /// So many of them the index has now that the log has not: [`super::Opening::facts_named`].
     pub given: usize,
+    /// What the log of facts had then: [`lost::News::has`]. If it has something else now it has lost more since, whatever words it says that in.
+    had: u64,
     /// So much of it is in the file: how many damages, whether an index was being made, and how long that is.
     written: (usize, bool, u64),
-    /// So many damages were known when it was asked. They stand before the names in the file, and what was found since behind them.
-    known: usize,
 }
 
 /// By their number in the file.
@@ -65,8 +65,8 @@ const MADE: u8 = 65;
 const DAMAGED: u8 = 66;
 const OTHER: u8 = 67;
 
-/// Whether these are the same damage, whatever else each open could say of it. A file has one end to lose, and where it ends now
-/// is another place once an open has cut off what was torn there.
+/// Whether these are the same damage, whatever else each open could say of it. A file has one end to lose, and it may have lost more of it
+/// since: that is told once, with the place where it ends now, and counts once more.
 pub(super) fn same(a: &Damage, b: &Damage) -> bool {
     let place = a.at == b.at && (a.len == b.len || a.kind == Harm::Cut);
     a.kind == b.kind && a.file == b.file && (place || a.kind == Harm::End)
@@ -166,8 +166,8 @@ fn first(b: &[u8]) -> Option<(u8, Damage, usize)> {
 }
 
 /// An item that is no damage.
-fn other(to: &mut Vec<u8>, kind: u8, at: u64, asked: u64, file: &str) {
-    let between = Between::default();
+fn other(to: &mut Vec<u8>, kind: u8, at: u64, (asked, had): (u64, u64), file: &str) {
+    let between = Between { before: Some(Neighbour { number: had, first_held: None }), after: None };
     item(
         to,
         kind,
@@ -196,7 +196,7 @@ impl Found {
                     (found.making, found.asked, found.names, found.given) = (false, None, vec![], d.at as usize);
                 }
                 DAMAGED.. => {
-                    (found.making, found.known) = (true, found.damage.len());
+                    (found.making, found.had) = (true, d.between.before.map_or(0, |n| n.number));
                     found.asked =
                         (d.len > 0).then_some(Position { segment: (d.len >> 32) as u32, offset: d.len as u32 });
                     found.broke = match kind {
@@ -221,17 +221,17 @@ impl Found {
     }
 
     /// Whether an index has said all names of facts that are lost now. One that an open before this asked did not know of what was lost since.
-    pub(in crate::store) fn has_all_names(&self) -> bool {
-        let is_new = |d: &Damage| d.kind != Harm::Cut && lost::is_of_facts(d);
-        self.asked.is_some() && !self.damage.iter().skip(self.known).any(is_new)
+    /// `has`: what the log has now, if all of it was read. If not, the index that is there has the rest itself.
+    pub(in crate::store) fn has_all_names(&self, has: Option<u64>) -> bool {
+        self.asked.is_some() && has.is_none_or(|has| has == self.had)
     }
 
     /// These names an index has, up to there; and those that were there stay. The file may say already that one is being made, for an open was
     /// killed right after that: then it is said once more, with them.
-    pub(in crate::store) fn has_asked(&mut self, names: Vec<Fact>, covered: Option<Position>) {
+    pub(in crate::store) fn has_asked(&mut self, names: Vec<Fact>, covered: Option<Position>, has: Option<u64>) {
         let more: Vec<_> = names.into_iter().filter(|n| !self.names.contains(n)).collect();
         self.names.extend(more);
-        (self.asked, self.written.1, self.known) = (covered, false, self.damage.len());
+        (self.asked, self.written.1, self.had) = (covered, false, has.unwrap_or(0));
     }
 
     /// How many bytes were cut off.
@@ -259,7 +259,7 @@ impl Found {
             return b;
         }
         if making {
-            other(&mut b, MADE, self.given as u64, 0, "");
+            other(&mut b, MADE, self.given as u64, (0, 0), "");
             return b;
         }
         // that there are no more names is said behind them, and only if all are there
@@ -278,7 +278,7 @@ impl Found {
                 &Damage { kind: Harm::Note, file: String::new(), at, len, statement: None, fact, between },
             );
         }
-        let asked = asked.map_or(0, |a| u64::from(a.segment) << 32 | u64::from(a.offset));
+        let asked = (asked.map_or(0, |a| u64::from(a.segment) << 32 | u64::from(a.offset)), self.had);
         match &self.broke {
             Some(Broke::Damaged { file, at }) => other(&mut b, DAMAGED, *at, asked, file),
             why => {
