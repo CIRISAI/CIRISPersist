@@ -27,9 +27,11 @@ mod world;
 use ciris_persist::ask::blobs::{may_offer_blob, may_serve, BlobPlaneError, MayServe};
 use ciris_persist::ask::chunks::{plan_file, ChunkError, ManifestOutcome, PlannedFile};
 use ciris_persist::ask::disclosures::Fetched;
+#[cfg(feature = "ceg-under-test")]
+use ciris_persist::ask::moderation::moderation_ballot;
 use ciris_persist::ask::moderation::{
-    content_class_flag, items_view, members_action_tombstone, moderation_ballot, new_report_names,
-    objection_raised, open_reports, report_state, Flag, PageItem, RoomAct,
+    content_class_flag, items_view, members_action_tombstone, new_report_names, objection_raised,
+    open_reports, report_state, Flag, PageItem, RoomAct,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, file_row, found_room, further_voice, reconsideration,
