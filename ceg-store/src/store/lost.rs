@@ -12,7 +12,7 @@
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
 //! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
-use super::{again, found};
+use super::found;
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
@@ -283,20 +283,6 @@ pub(super) fn news<F: Files>(
 
 fn hash_of(with: &HashSet<u64>, space: Space, key: &[u8]) -> u64 {
     with.hasher().hash_one((space, key))
-}
-
-/// How many facts and pieces the index names that the log has not. Read from its table, so of today: one that was put again or deleted is none any more.
-/// If it cannot be read whoever asks it next finds that.
-pub(super) fn named<I: Index>(index: &I) -> usize {
-    let mut n = 0;
-    let count = |n: &mut usize| {
-        index.all_facts(&mut |space, _, at| {
-            *n += usize::from(at.len == 0 && space != LOOSE);
-            Walk::On
-        })
-    };
-    _ = again::caught(|| count(&mut n));
-    n
 }
 
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to

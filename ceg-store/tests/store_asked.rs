@@ -128,17 +128,25 @@ fn an_index_that_goes_is_asked_whatever_the_reason() {
                     assert!(count(Is::Nothing) == 0, "{what}: {} facts are not there: {opening:?}", count(Is::Nothing));
                     told.push((what.clone(), count(Is::Damaged), opening.facts_lost));
                     assert_eq!(opening.facts_named, count(Is::Damaged), "{what}: {opening:?}");
-                    // and so it stays
-                    s.close().unwrap();
+                    // every open says it, until the host has closed the store in order
+                    drop(s);
+                    for time in 0..2 {
+                        let (s, again) = open_as(&files, rule, settings()).unwrap();
+                        assert!(!again.index_made_again && look(&s) == is, "{what}, once more: {again:?}");
+                        assert_eq!(again.facts_named, count(Is::Damaged), "{what}, once more: {again:?}");
+                        if time == 1 {
+                            s.close().unwrap();
+                        }
+                    }
                     let (s, again) = open_as(&files, rule, settings()).unwrap();
                     assert_eq!(look(&s), is, "{what}, once more: {again:?}");
-                    assert_eq!(again.facts_named, count(Is::Damaged), "{what}, once more: {again:?}");
-                    // what is put again, or deleted, is named no more
+                    assert_eq!(again.facts_named, 0, "{what}, told already: {again:?}");
+                    // what is put again, or deleted, is named no more, also by the next index
                     let named: Vec<u8> = (0..FACTS).filter(|n| is[usize::from(*n)] == Is::Damaged).collect();
                     change(&s, named[0], named[0]);
                     s.change(&[Change { space: 1, key: &[named[1]], value: None }]).unwrap();
                     s.close().unwrap();
-                    let last = open_as(&files, rule, settings()).unwrap().1;
+                    let last = open_as(&files, 3 - rule, settings()).unwrap().1;
                     assert_eq!(last.facts_named, named.len() - 2, "{what}, two set right: {last:?}");
                     let now = (is, opening.facts_lost);
                     assert_eq!(*first.get_or_insert(now.clone()), now, "{what}");
@@ -149,6 +157,40 @@ fn an_index_that_goes_is_asked_whatever_the_reason() {
     told.dedup();
     told.iter().for_each(|t| println!("{t:?}"));
     assert!(told.iter().filter(|t| t.1 > 5).count() > 6);
+}
+
+/// The open that gives the names is killed at each of its operations, and the next one too: whichever open succeeds says how many names there are.
+#[test]
+fn the_number_of_names_is_told_after_a_kill_too() {
+    let [before, after] = two_moments(Moved);
+    let mut disk = without_the_new(&before, &after);
+    disk.0.insert("index".into(), before.0["index"].clone());
+    let named = |files: &SimFiles, rule, what: &dyn Fn() -> String| {
+        let (s, opening) = open_as(files, rule, settings()).unwrap();
+        let named = look(&s).iter().filter(|i| **i == Is::Damaged).count();
+        assert!(named > 5 && opening.facts_named == named, "{}: {named} are named: {opening:?}", what());
+    };
+    let mut opens = 0;
+    for rules in [[2, 2, 2], [2, 3, 3], [2, 3, 2]] {
+        let files = SimFiles::from_disk(disk.clone(), true);
+        named(&files, rules[0], &|| "not killed".into());
+        let record = files.record();
+        for at in 0..=record.len() {
+            named(&record.killed(at), rules[1], &|| format!("killed at {at} of {}, rules {rules:?}", record.len()));
+            let files = SimFiles::from_disk(record.killed(at).disk(), true);
+            drop(open_as(&files, rules[1], settings()).unwrap());
+            let second = files.record();
+            for then in (at % 5..=second.len()).step_by(5) {
+                let what = || {
+                    format!("killed at {at} of {}, then at {then} of {}, rules {rules:?}", record.len(), second.len())
+                };
+                named(&second.killed(then), rules[2], &what);
+                opens += 1;
+            }
+        }
+    }
+    println!("{opens} opens behind two that were killed");
+    assert!(opens > 500, "{opens}");
 }
 
 /// The limit: where the index is gone too nobody can say it, if the whole of the old segments has gone from the log. After each of some steps of a tidying: with an index

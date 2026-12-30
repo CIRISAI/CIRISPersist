@@ -144,3 +144,35 @@ fn a_note_without_room_for_all_names_says_so() {
     assert_eq!(silent, 0);
     assert!(fewer > 10, "{fewer}");
 }
+
+/// A store without its index and on a disk without room, once with what is kept for erasures and once without. The log takes that first, so the open that has none of it
+/// names just so many bytes more: a host that frees what it is told is not told the same again for that.
+///
+/// Plant "the bytes for the reserve are not named".
+#[test]
+fn the_bytes_that_are_kept_for_erasures_are_named_too() {
+    for rows in [10, 300, 2000] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        put(&s, 0..rows, 2);
+        s.close().unwrap();
+        let named = |reserve: usize| {
+            let mut disk = files.disk();
+            disk.0.remove("index");
+            let all = disk.0["reserve"].clone();
+            disk.0.insert("reserve".into(), all[..reserve].to_vec().into());
+            let files = SimFiles::from_disk(disk, false);
+            files.set_free(Some(0));
+            match open(&files).map(drop) {
+                Err(Error::NoRoomForIndex { at_least }) => at_least,
+                other => panic!("{rows} rows: {other:?}"),
+            }
+        };
+        let whole = files.disk().0["reserve"].len();
+        assert_eq!(whole as u64, ceg_store::log::RESERVE_WHOLE);
+        let least = named(whole);
+        for reserve in [0, whole / 4, whole / 2] {
+            assert_eq!(named(reserve), least + (whole - reserve) as u64, "{rows} rows, {reserve} of {whole} there");
+        }
+    }
+}

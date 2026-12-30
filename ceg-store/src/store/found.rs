@@ -36,6 +36,8 @@ pub(super) struct Found {
     /// has not.
     pub asked: Option<Position>,
     pub names: Vec<Fact>,
+    /// So many of them the index has now that the log has not: [`super::Opening::facts_named`].
+    pub given: usize,
     /// So much of it is in the file: how many damages, whether an index was being made, and how long that is.
     written: (usize, bool, u64),
     /// So many damages were known when it was asked. They stand before the names in the file, and what was found since behind them.
@@ -58,7 +60,7 @@ const HARMS: [Harm; 10] = [
 const BROKE: [Broke; 6] = [Broke::Full, Broke::Io, Broke::Panicked, Broke::Stopped, Broke::OtherLog, Broke::Older];
 /// The name of a lost fact, and where it was: the segment for its length.
 const NAME: u8 = 64;
-/// The index is made: from here on what is there is a whole one again, and the names are in it.
+/// The index is made: from here on what is there is a whole one again, and the names are in it, so many as `at` says.
 const MADE: u8 = 65;
 const DAMAGED: u8 = 66;
 const OTHER: u8 = 67;
@@ -190,7 +192,9 @@ impl Found {
             b = b.get(len..).unwrap_or_default();
             // of what is there more than once the last counts
             match kind {
-                MADE => (found.making, found.asked, found.names) = (false, None, vec![]),
+                MADE => {
+                    (found.making, found.asked, found.names, found.given) = (false, None, vec![], d.at as usize);
+                }
                 DAMAGED.. => {
                     (found.making, found.known) = (true, found.damage.len());
                     found.asked =
@@ -255,7 +259,7 @@ impl Found {
             return b;
         }
         if making {
-            other(&mut b, MADE, 0, 0, "");
+            other(&mut b, MADE, self.given as u64, 0, "");
             return b;
         }
         // that there are no more names is said behind them, and only if all are there
@@ -316,7 +320,7 @@ impl Found {
         if self.written.2 == 0 {
             return false;
         }
-        let tells = self.broke.is_some() || !self.damage.is_empty();
+        let tells = self.broke.is_some() || !self.damage.is_empty() || self.given > 0;
         if tells {
             // if there is no room to say so the next open puts the names into the index once more
             self.making = false;
