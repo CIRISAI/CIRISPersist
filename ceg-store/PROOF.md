@@ -511,6 +511,11 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   waits 5 s and that 80 changes together do not take 20 s; the second fails with the gate taken out, the first alone does
   not. On the Intel Mac 71 reads once passed one waiting change.
 - **`Files::names`**, which lists a folder, is there and nothing in the store calls it yet (from part A).
+- **An index file of another copy of the same store is believed if a commit of this log happens to end just at its place.** The salt is the
+  same and the place fits, so nothing refuses it: statements that only this log has are then not found, `erase` of such a row answers that
+  there was none while its text stays (part G saw that), and only `Store::check` tells. It takes files mixed by hand: two folders from one, both worked on, and then
+  the index file alone carried over. **Never carry an index file from one folder to another; delete it, it is made again.** In a search made
+  for it (`index_fork`) 0 to 41 of 864 under sixteen shifts; at a place where no commit ends 0.
 - **Half of the index's file is free pages** (573 of 1,142 MB in use at 1,000,000 entries, from part C). redb's
   `compact()` was not tried.
 
@@ -535,7 +540,10 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 (`proof_system`); a failed sync, an open, a power cut, an open (`proof_faults`); an old file that comes back (repaired).
 
 - **Unfinished.** `tidy_facts` holds the log for its whole step. A read waits for a sync in two cases: for the very thing
-  being changed or moved, and when the index's file grows; for rows of a 64 MB segment whose tidying is being finished
+  being changed or moved, and when the index's file grows: a read that begins just then waits for one sync, which redb does under
+  its own lock. That was so in 5 of 4,000 flushes of small workloads (`index_threads::reads_do_not_wait_for_a_sync`), the answers
+  are right, and the word at `Index::flush` ("reads go on meanwhile, also while the disk syncs") is too strong by that. Reads do not
+  wait for the sync of a file that gets shorter (`nor_for_the_sync_of_a_shorter_length`). For rows of a 64 MB segment whose tidying is being finished
   that was 31 to 46 ms. A really damaged record is read twice each time, and the second read waits for the change under
   way. `under` and `namers` have a limit but no way to go on from there; `voices`, `room` and `waiting` give everything
   in one `Vec`.
