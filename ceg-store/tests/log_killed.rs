@@ -399,12 +399,14 @@ fn a_damaged_word_of_a_tidying_is_said_again_first() {
     assert!(kills > 10, "{kills}");
 }
 
-/// Whether the open of which `first` tells wrote an erasure or the word of a tidying to the place where it cut something off.
-fn says_again(first: &Looked, after: &Disk) -> bool {
-    let cut = first.said.iter().map(|s| &s.1).filter(|d| d.0 == "Cut" && d.1.starts_with("log-0"));
-    let at = |d: &Item| after.0.get(&d.1).and_then(|b| b.get(d.2 as usize..)?.get(..2).map(<[u8]>::to_vec));
-    // the kinds of these three records
-    cut.filter_map(at).any(|b| b[0] == 0xCE && (4..=6).contains(&b[1]))
+/// Whether an open wrote an erasure or the word of a tidying to the log of the statements: behind what is the same as before.
+fn says_again(before: &Disk, after: &Disk) -> bool {
+    after.0.iter().filter(|f| f.0.starts_with("log-0")).any(|(name, now)| {
+        let was = before.0.get(name).map_or(&[][..], |f| &f[..]);
+        let same = was.iter().zip(now.iter()).take_while(|(a, b)| a == b).count();
+        // the kinds of these three records
+        now.chunks(8).skip(same / 8).any(|b| b[0] == 0xCE && (4..=6).contains(&b[1]))
+    })
 }
 
 /// One call in an open gives an error that is not "the disk is full": `say`, or any call of the files. The open ends there, and after that
@@ -458,7 +460,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
                             // The word that a commit is followed by may be missing, as while the log is open. The one commit of an open is an
                             // erasure or a tidying that it says again.
                             let is_word = file == "confirmed" && [Call::Write, Call::HalfAWrite].contains(&call);
-                            if is_word && !says_again(&first, &files.disk()) {
+                            if is_word && !says_again(&disk, &files.disk()) {
                                 fail("the open goes on without its word, and said nothing again".into());
                             }
                             if !reads && file != "reserve" && !is_word {

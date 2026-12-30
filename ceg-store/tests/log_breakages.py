@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 78 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 81 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_begun_behind store_names_kept store_fits_again store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
+    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
@@ -34,9 +34,18 @@ OPEN = [
     ('a log is begun anew where the index has seen another', 'mod.rs',
      '            place.last = place.last.max(seen.segment);\n',
      '            _ = seen;\n'),
-    ('whether the index fits is not asked for the end after the cut', 'chain.rs',
-     'covers_ok || covers == c.end() && !c.is_inside_a_tidied(covers)?;',
-     'covers_ok;'),
+    ('an index does not fit where something next to its place is damaged', 'chain.rs',
+     ' || self.is_hole(&s, p.offset, p.offset)?)',
+     ')'),
+    ('an index does not fit where a part of a header is missing', 'chain.rs',
+     'return Ok(p.offset == HEADER);',
+     'return Ok(p.offset == HEADER && p.offset <= s.size);'),
+    ('what is to be said again is cut off where there is no room to say it', 'chain.rs',
+     'if self.has_rest {',
+     'if false && self.has_rest {'),
+    ('what the index has seen may be cut off', 'chain.rs',
+     'let sure = sure.max(seen);',
+     'let sure = sure.max(seen.min(HEADER));'),
     ('names are not written where the file says already that an index is made', '../store/found.rs',
      '(self.names, self.asked, self.written.1) = (names, covered, false);',
      '(self.names, self.asked) = (names, covered);'),
@@ -436,8 +445,8 @@ WORDS = [
      'Err(Error::Full) => return Ok(false),',
      'Err(Error::Full) => return Ok(true),'),
     ('the word is not heeded', 'chain.rs',
-     'sure.min(all).max(if here',
-     'HEADER.min(all).max(if here'),
+     'let sure = sure.max(seen);',
+     'let sure = sure.min(HEADER).max(seen);'),
     ('no word, nothing kept', 'chain.rs',
      'None => all,',
      'None => HEADER,'),
