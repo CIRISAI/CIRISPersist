@@ -384,7 +384,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             index.tie(w.log.salts().0)?;
             // The files of pieces that are being written are among the loose ones: none is removed.
             let mut walked = follow(&w.log, index, &self.rule, Default::default(), FLUSH_WALK)?;
-            name_again(&w.log, index, &news.named, &mut walked)?;
+            name_again(&w.log, index, &news.named, 0, &mut walked)?;
             index.flush()
         }))
     }
