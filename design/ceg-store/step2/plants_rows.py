@@ -123,8 +123,11 @@ EDITS = [
      'if %s { return Err(Error::Invalid("gone").into()); } let _no_changes = s.lock(); if !is_held', THREADS),
     ("facts before the bytes", WORK, "let store = self.store; let put",
      "let store = self.store; if %s { std::mem::take(&mut self.batch).write(store)?; } let put", THREADS),
-    ("a row erased before its stub", X, "changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);",
-     "if %s { let n = s.erase(&mut lock, &row)? as u64; changes.done(s.store)?; return Ok(n); } "
+    ("a row erased before its stub", X, "changes.delete(record.space, record.key); } changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);",
+     "changes.delete(record.space, record.key); } if %s { let n = s.erase(&mut lock, &row)? as u64; changes.done(s.store)?; return Ok(n); } "
+     "changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);", THREADS),
+    ("a purged row erased before its stub", X, "written(&note)?); } } changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);",
+     "written(&note)?); } } if %s { let n = s.erase(&mut lock, &row)? as u64; changes.done(s.store)?; return Ok(n); } "
      "changes.done(s.store)?; #[cfg(feature = \"ceg-under-test\")] between_calls::now(s.store, &row);", THREADS),
     ("the lock let go between", FOLD, "let there = before(fold_of(s.store, &rec.row_id))?;",
      "let there = before(fold_of(s.store, &rec.row_id))?; let _lock = if %s { drop(_lock); s.lock() } else { _lock };", THREADS),
@@ -143,14 +146,15 @@ EDITS = [
     ("a kept proof outlives a change of the rules", H, "let of_these = rules.to_be_bytes();",
      "let of_these = if %s { vec![] } else { rules.to_be_bytes().to_vec() };", ROWS),
     ("a missing key is passed over", O, "let lacks = decided.contains(&false);", "let lacks = decided.contains(&false) && !%s;", LOOK),
-    ("a missing place in order of row is passed over", O, "Some(first.first() == Some(&f.row))", "Some(first.first() == Some(&f.row) || %s)", LOOK),
+    ("a missing place in order of row is passed over", O, "places.push(Some(first.first() == Some(&f.row)));", "places.push(Some(first.first() == Some(&f.row) || %s));", LOOK),
+    ("the pass passes over a missing place in order of row", O, "seen(Under::Other, Some(first.first() == Some(&f.row)));", "seen(Under::Other, Some(first.first() == Some(&f.row) || %s));", LOOK),
     ("one that is erased is missed", O, "if lacks && !store.held(&f.id)?.is_some_and(|h| !h.erased)", "if !%s && lacks && !store.held(&f.id)?.is_some_and(|h| !h.erased)", LOOK),
     ("the look takes the same each time", O, "let mut chance = Chance(chance);", "let mut chance = Chance(if %s { 0 } else { chance });", LOOK),
     ("the newest are not looked at", O, "found.truncate(NEWEST);", "found.truncate(if %s { 0 } else { NEWEST });", LOOK),
     ("the pass does not run", O, "let Some(State::UnderWay(mut pass)) = mine.map(|n| n.state) else {",
      "let Some(State::UnderWay(mut pass)) = mine.map(|n| n.state).filter(|_| !%s) else {", LOOK),
     ("a finding is not told", O, "store.absence().unfinished(LACKS, 1, first);", "if !%s { store.absence().unfinished(LACKS, 1, first); }", LOOK),
-    ("a finding is not written down", O, "write(store, State::Lacks, true);", "if !%s { write(store, State::Lacks, true); }", LOOK),
+    ("a finding is not written down", O, "write(store, State::Lacks, true); let first", "if !%s { write(store, State::Lacks, true); } let first", LOOK),
     ("the index is not made again at the next open after a finding", O, "Some(State::Lacks) => Due::MakeAgain,",
      "Some(State::Lacks) if !%s => Due::MakeAgain,", LOOK),
     ("the pass looks only at the newest", O, "let next = walk.next(pass.number)?", "let next = walk.next(pass.number.max(if %s { pass.end.saturating_sub(16) } else { 0 }))?", LOOK),
@@ -233,6 +237,13 @@ def told_spaces(folder):
     return re.findall(r"\((\w+), (?:First|Two)\(", open(os.path.join(folder, C)).read())
 
 
+def twice_there(folder):
+    """The mistakes whose text stands in more than one place: the first is taken, and it may be another one than was meant."""
+    texts = {path: open(os.path.join(folder, path)).read() for path in {e[1] for e in edits(folder)}}
+    found = [(name, place(texts[path], old), texts[path]) for name, path, old, _, _ in edits(folder) if old is not None]
+    return [name for name, at, text in found if at and place(text[at.end():], at.group(0))]
+
+
 def write(folder, leave_out=(), only_look=False):
     """Write them all, but for these. The names of those that have no place any more; the rest are there."""
     gone, texts = [], {}
@@ -302,11 +313,14 @@ def do_not_compile(folder, said):
 def main():
     if sys.argv[1:] == ["places"]:
         root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
-        gone = write(root, only_look=True)
+        gone, twice = write(root, only_look=True), twice_there(root)
         print(len(all_plants(root)), "mistakes;", len(gone), "have no place any more" + "".join("\n    " + g for g in gone))
-        sys.exit(1 if gone else 0)
+        print(len(twice), "have more than one place" + "".join("\n    " + g for g in twice))
+        sys.exit(1 if gone or twice else 0)
     folder, rest = os.path.abspath(sys.argv[1]), sys.argv[2:]
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True).stdout
+    if twice := twice_there(folder):
+        sys.exit("these have more than one place: " + "; ".join(twice))
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("the checkout has changes in it")
     if rest == ["--write"]:
