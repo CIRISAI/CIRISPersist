@@ -2563,16 +2563,17 @@ fn a_purge_that_is_open_again_can_be_put_away_and_stays_open() {
 /// **The host's newest question counts.** It asked for the end of a members' removal and was let, and the store failed under the delete. Then the
 /// members answer otherwise. As long as the host does not ask again that is so for now only: they answer as before, and the sweep ends the
 /// purge. Where the host did ask again and was refused, what it was let before counts no more: no sweep ends the purge, and the host has to ask.
-/// If the disk does not take that refusal the host hears an error, and the refusal counts all the same.
+/// If the disk does not take that refusal the host hears an error, and the refusal counts all the same, also where the header goes bad
+/// just before and cannot be made again on the disk.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn the_hosts_newest_question_for_an_end_counts() {
     big(|| async {
         let (mut by_a_sweep, mut by_the_host) = (0, 0);
-        for of in 0..6 {
+        for of in 0..7 {
             let (damaged, asks_again, disk_is_full) = (of % 2 == 1, of >= 2, of >= 4);
-            let case =
-                format!("damaged {damaged}, asks again {asks_again}, disk full {disk_is_full}");
+            let bad_when_asked = of == 6;
+            let case = format!("damaged {damaged}, asks again {asks_again}, disk full {disk_is_full}, bad when asked {bad_when_asked}");
             let mut s = Scene::new("sqlite::memory:").await;
             let (mark, bytes) = ("A FILE ANSWERED TWICE ", file_of("A FILE ANSWERED TWICE "));
             let st = a_file(&s, &bytes).await;
@@ -2621,6 +2622,9 @@ fn the_hosts_newest_question_for_an_end_counts() {
                 assert!(!to_put_away(&s).await, "{case}: a sweep can end it still");
             }
             if disk_is_full {
+                if bad_when_asked {
+                    lose_a_purge::damage_the_header(&s.b.engine, &notice).await;
+                }
                 b.for_tests().disk_is_full(true);
                 let refused = s.b.engine.purge_finalize(&notice).await;
                 b.for_tests().disk_is_full(false);
@@ -2666,7 +2670,7 @@ fn the_hosts_newest_question_for_an_end_counts() {
             }
             day(0);
         }
-        assert_eq!((by_a_sweep, by_the_host), (2, 4));
+        assert_eq!((by_a_sweep, by_the_host), (2, 5));
     });
 }
 
