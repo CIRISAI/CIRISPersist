@@ -97,6 +97,18 @@ resident of the whole process, the binary's pages with it (`VmHWM`, set back bef
 | was killed, 63 rows: the most at `flush_every` 64 | 61 / **89** / 95 ms | 19 / 20 / 36 ms | 13,904 KB | 14,728 KB | e7acdcd0 |
 | was killed, 255 rows: the most at 256, as it was | 242 / **289** / 378 ms | 66 / **79** / 89 ms | 14,712 KB | 14,756 KB | 5a73ea60 |
 
+**With an end that is torn, and since an open writes down what it finds** (`a_million_rows_with_a_torn_end`; 2026-12-30). 1,000,000 rows of 4,500 bytes, 63 of them not in the index but where it was closed; nine opens each, the code of 7fd41462 and
+of 50dae163 in turn on one quiet machine, each with a store of its own; least / **middle** / most in ms, and the syncs that the open makes:
+
+| the process before | warm, 7fd41462 | warm, 50dae163 | syncs | cold, 7fd41462 | cold, 50dae163 | most memory now |
+|---|---|---|---|---|---|---|
+| closed the store | 2.7 / **4.1** / 4.5 | 2.6 / **3.6** / 4.9 | 7, 7 | 15 / **17** / 27 | 12 / **19** / 31 | 14,632 KB |
+| was killed | 20 / **25** / 30 | 19 / **23** / 26 | 9, 8 | 80 / **90** / 131 | 74 / **88** / 106 | 14,896 KB |
+| was killed, the last commit torn | 21 / **28** / 51 | 20 / **23** / 36 | 12, 12 | 72 / **89** / 98 | 69 / **88** / 131 | 14,924 KB |
+| the same, and killed again when the open had returned (now with the note `not-told`) | 23 / **31** / 35 | 22 / **28** / 32 | 8, 7 | 63 / **100** / 185 | 86 / **95** / 115 | 14,936 KB |
+
+The open got no slower. Cold is as after a power cut: about 105 ms was accepted. Not timed: a log that is hurt in more places, and a disk whose syncs are slow (here one takes 0.1 to 0.3 ms; on a phone the twelve are more).
+
 A closed store opened in 2.5 / 3.6 / 4.3 ms on 928da91d. The code, the disk and how the cache is dropped have changed
 since; which of them it is was not looked into.
 
