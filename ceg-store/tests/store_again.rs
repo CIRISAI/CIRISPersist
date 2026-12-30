@@ -323,7 +323,7 @@ fn a_change_is_there_once_or_not_at_all() {
         }
         done.unwrap()
     };
-    let (mut cuts, mut errors, mut kept) = (0, 0, 0);
+    let (mut cuts, mut errors, mut kept, mut refused) = (0, 0, 0, 0);
     for does in [Does::Put, Does::Erase, Does::Facts, Does::Piece] {
         // at which call of the change the index breaks: its questions, and what it is told
         for call in 0..4 {
@@ -362,13 +362,14 @@ fn a_change_is_there_once_or_not_at_all() {
                         assert!(!done, "{what}: told that the index is broken, and it was kept");
                     }
                     kept += usize::from(told.is_ok());
+                    refused += usize::from(told.is_err());
                     errors += 1;
                 }
             }
         }
     }
     println!("{cuts} cuts; {errors} errors of the disk, {kept} of them the caller did not have to know");
-    assert!(cuts > 200 && errors > 200 && kept > 50);
+    assert!(cuts > 200 && errors > 200 && kept > 50 && refused > 50, "{refused} refused");
 }
 
 /// It breaks again and again: twice, then the store tries no more. What does not need the index goes on, and a change that is

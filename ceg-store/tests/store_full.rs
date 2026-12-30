@@ -316,7 +316,7 @@ fn a_new_rule_on_a_full_disk() {
         all_there(&s, rows, "a new rule");
     }
     println!("{} of {stores} started; the others and what they asked for: {lack:?}", stores - lack.len());
-    assert!(lack.len() * 2 < stores, "{lack:?}");
+    assert!(lack.len() >= 5 && lack.len() * 2 < stores, "{lack:?}");
 }
 
 /// Many rows since the last flush, and no room for the index. With its usual cache they fit, and all is answered; a flush is
@@ -438,16 +438,16 @@ fn erasures_and_the_index_want_room_each_for_itself() {
     files.set_free(Some(1 << 30));
     assert!(s.tidy(1).unwrap());
     assert_eq!((s.trouble().reserve, s.trouble().reserve_missing), (RESERVE_WHOLE, 0));
-    // and the index alone
+    // and the index alone: without a cache it is read again, and is broken
+    let (s, _) = open_as(&files, 1, Settings { index_cache: Some(0), ..settings() }).unwrap();
     for block in 0..files.disk().0["index"].len() as u64 / 4096 {
         files.damage("index", block * 4096 + 100, 1);
     }
-    files.set_free(Some(0));
-    let broken = (0..400).find_map(|n| s.statement(&id(n)).err());
-    if broken.is_some() {
-        let found = s.trouble();
-        assert!(found.no_index.is_some() && found.reserve_missing == 0, "{found:?}");
-    }
+    files.fail_at(files.operations(), Fault::Full);
+    assert!((0..400).any(|n| matches!(s.statement(&id(n)), Err(Error::Full))));
+    let found = s.trouble();
+    assert!(found.no_index.is_some_and(|i| i.why == Broke::Full) && found.reserve_missing == 0);
+    assert!(found.room_at_least > 0);
 }
 
 /// What the store writes for itself is no change of the log: the index's flush, a proof, an index that is made again and the note of
@@ -593,7 +593,7 @@ fn fill_naming(s: &Sim, rows: u64, names: u8) {
 #[test]
 fn a_host_that_frees_what_it_is_told_gets_there() {
     let mut rng = seeded(4);
-    let (mut most, mut rounds, mut worst) = (0, [0; 4], 0f64);
+    let (mut most, mut rounds, mut worst, mut while_open) = (0, [0; 4], 0f64, 0);
     for n in 0..160u64 {
         let rows = 1 + rng.below([20, 300, 1000, 4000][n as usize % 4]);
         let names = rng.below(9) as u8;
@@ -658,10 +658,11 @@ fn a_host_that_frees_what_it_is_told_gets_there() {
             free = asked;
             files.set_free(Some(free));
         }
+        while_open += round;
         assert_eq!(s.trouble().room_at_least, 0);
     }
     println!("opened after so many rounds: {rounds:?}; at the most {worst:.1} times what it takes was asked for");
-    assert!(most > 1 && worst < 6.0, "{most}, {worst}");
+    assert!(most > 1 && worst < 6.0 && while_open > 5, "{most}, {worst}, {while_open}");
 }
 
 /// Two disks on which a store does not open while there is no room. It says so with `Error::Full`, and with room it opens, with its
@@ -920,18 +921,21 @@ fn a_lost_end_is_one_whichever_open_tells_of_it() {
     let at_once = open(&files).unwrap().1;
     let ends = |o: &Opening| o.damage.iter().filter(|d| d.kind == log::Harm::End).cloned().collect::<Vec<_>>();
     assert!(ends(&at_once).len() == 1 && at_once.cut > 0, "{at_once:?}");
-    let (record, mut later) = (files.record(), 0);
+    let (record, mut later, mut in_the_middle) = (files.record(), 0, 0);
     for at in 0..record.len() {
         let killed = record.killed(at);
         if killed.disk().0.get("not-told").is_none_or(|b| b.is_empty()) {
             continue;
         }
+        in_the_middle +=
+            u32::from(killed.disk().0.get("index").map(|b| b.len()) != files.disk().0.get("index").map(|b| b.len()));
         later += u32::from(killed.disk().0[&last].len() < at_once.damage[0].at as usize);
         let then = open(&killed).unwrap().1;
         assert_eq!((ends(&then), then.cut), (ends(&at_once), at_once.cut), "killed at {at}");
         assert!(then.statements_lost && then.counts.statements >= at_once.counts.statements, "killed at {at}");
     }
     assert!(later > 5, "{later} opens were killed behind the cut");
+    println!("{later} killed behind the cut, {in_the_middle} before the index was as long as it got");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
