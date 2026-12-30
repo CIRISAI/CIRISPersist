@@ -421,6 +421,9 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
                     let at = step;
                     return (stats, Err(Box::new((Found { at, place, a, b }, given))));
                 }
+                if pair.ended {
+                    return (stats, Ok(None));
+                }
                 continue;
             }
         }

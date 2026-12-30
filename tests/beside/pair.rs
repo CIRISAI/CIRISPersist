@@ -189,6 +189,9 @@ pub struct Pair {
     places: Places,
     /// The allowed difference after which nothing more is compared.
     pub ended: bool,
+    /// One side took a statement while the other's disk was full. That one takes
+    /// it later, so its place is another there, for good; nothing else is.
+    pub places_apart: bool,
     /// A kill came at once.
     at_once: bool,
     /// The proofs side B lost at such a kill; nothing was read in full since.
@@ -209,6 +212,7 @@ impl Pair {
             tell_keys: (!s.leave.has("step", "WithdrawalSweep")).then(|| s.keys.clone()),
             places: Places::default(),
             ended: false,
+            places_apart: false,
             at_once: false,
             lost: Vec::new(),
             read_all: false,
@@ -482,6 +486,8 @@ impl Pair {
         *stats.time.entry("  B, steps").or_default() += tb;
         self.places.answered(&a, &b);
         let differ = compare(None, &a, &b) == Verdict::Differ;
+        // A mark answers with the feed, which is in the order of the places.
+        let differ = differ && !(self.places_apart && s.op == Op::Mark);
         (a, b, differ)
     }
 
@@ -562,6 +568,18 @@ impl Pair {
         (self.a.hear(1).remove(0).1, self.b.hear(1).remove(0).1)
     }
 
+    /// Is it a difference, the places of [`Pair::places_apart`] left aside?
+    #[cfg_attr(not(feature = "ceg"), allow(clippy::unused_self))]
+    pub fn differ(&self, q: &Read, a: &Ans, b: &Ans) -> bool {
+        #[cfg(feature = "ceg")]
+        if self.places_apart {
+            use super::full::{without_places, PLACES};
+            let (a, b) = (without_places(a), without_places(b));
+            return !PLACES.contains(&q.name) && compare(Some(q), &a, &b) == Verdict::Differ;
+        }
+        compare(Some(q), a, b) == Verdict::Differ
+    }
+
     /// Ask both every read; the first one they answer differently.
     pub fn ask(&mut self, q: &[Read], stats: &mut Stats) -> Option<(usize, Ans, Ans)> {
         // Not more at once than a message holds well.
@@ -597,6 +615,10 @@ impl Pair {
                         *stats.by_kind.entry(kind).or_default() += 1;
                     }
                     Verdict::Allowed(name) => *stats.allowed.entry(name).or_default() += 1,
+                    Verdict::Differ if !self.differ(&part[i], &a, &b) => {
+                        let kind = ("(full disk)", "another place, by right".to_owned());
+                        *stats.by_kind.entry(kind).or_default() += 1;
+                    }
                     Verdict::Differ => {
                         if self.proof_waited(part[i].name, stats) {
                             *stats.allowed.entry(PROOF_WAITED).or_default() += 1;

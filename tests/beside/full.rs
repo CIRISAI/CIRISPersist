@@ -11,7 +11,6 @@
 
 use super::pair::Pair;
 use super::reads::{Ans, Read};
-use super::rules::{compare, Verdict};
 use super::run::Stats;
 use super::world::{Op, Step};
 use std::collections::BTreeMap;
@@ -107,6 +106,25 @@ fn knows_each_start(a: &Ans, b: &Ans) -> bool {
     !a.is_empty() && a.len() < b.len() && a.iter().all(|s| b.contains(s))
 }
 
+/// Can side A not say whether a halt stands, for want of room, while side B can?
+fn a_cannot_note_it(pair: &mut Pair, stats: &mut Stats) -> bool {
+    let q = super::reads::read("halt_in_force", &[], &[], &[]);
+    let (a, b) = pair.one(&q, stats);
+    no_room(&a) && !no_room(&b)
+}
+
+/// The same answer but for the places of statements.
+pub fn without_places(a: &Ans) -> Ans {
+    let Ans::Text(s) = a else { return a.clone() };
+    let mut parts = s.split("first_held_us: Some(");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for p in parts {
+        out.push_str("first_held_us: Some(");
+        out.push_str(p.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    Ans::Text(out)
+}
+
 /// Does this answer say that there was no room?
 fn no_room(a: &Ans) -> bool {
     const SAYS: [&str; 4] = [
@@ -127,6 +145,8 @@ pub struct Stretch {
     /// One side has done something that the other has not: no read is compared
     /// until both did all.
     apart: bool,
+    /// Side B noted the clock of a halt while side A had no room for that.
+    noted: bool,
     /// By kind of step: how often both took it, only A, only B, neither.
     took: BTreeMap<String, [u64; 4]>,
     /// The reads: when, and what came of them; by name those that a side could
@@ -134,7 +154,30 @@ pub struct Stretch {
     reads: BTreeMap<(&'static str, String), u64>,
 }
 
+const HALTS: [&str; 4] = [
+    "halt_latch",
+    "active_halt",
+    "halt_in_force",
+    "accord_history",
+];
+
+/// The reads that show the place of a statement in the order in which a store took
+/// them.
+pub const PLACES: [&str; 6] = [
+    "first_held",
+    "first_held_each",
+    "statements_since",
+    "statement_ids_since",
+    "changed_since",
+    "changed_since_foreign",
+];
+
 fn erases(op: &Op) -> bool {
+    if let Op::Own(o) = op {
+        return ["\"lapse\"", "\"not_seen_since\"", "\"prune\""]
+            .iter()
+            .any(|w| o.contains(w));
+    }
     matches!(
         op,
         Op::Cut(_)
@@ -145,6 +188,7 @@ fn erases(op: &Op) -> bool {
             | Op::Purge(..)
             | Op::Finalize(_)
             | Op::Forget(..)
+            | Op::Undial(_)
     )
 }
 
@@ -186,6 +230,10 @@ impl Stretch {
         // Side B can say that there is nothing to do where SQLite fails at the look.
         let nothing_to_do = at == 2 && said[1].as_ref().is_some_and(nothing_to_do);
         self.apart |= (took[0] != took[1] && !nothing_to_do) || (differ && took[0]);
+        // A step that erases goes from row to row, each a change of its own: refused
+        // at the third it has taken two, where the other side had no room for one.
+        self.apart |= erases(&s.op) && took != [true, true];
+        pair.places_apart |= s.op.statement().is_some() && took[0] != took[1];
         for i in [0, 1] {
             let rests = owes[i] && (differ || (owes[1 - i] && nothing_done));
             if !took[i] || rests {
@@ -232,16 +280,26 @@ impl Stretch {
                 (false, false) if when != "after it" && a != b && not_held(&a) && !not_held(&b) => {
                     format!("{}: A says not held, for it cannot read", q.name)
                 }
-                // The clock of a halt notes each start of the machine. SQLite cannot
-                // write the note.
+                // The clock of a halt notes the time and each start of the machine.
+                // SQLite cannot write the note, and says so where it is asked for it.
                 (false, false)
                     if ["halt_latch", "active_halt"].contains(&q.name)
+                        && when != "after it"
                         && a != b
-                        && knows_each_start(&a, &b) =>
+                        && (knows_each_start(&a, &b) || a_cannot_note_it(pair, stats)) =>
                 {
-                    "halt_latch: B notes a start that A could not".into()
+                    self.noted = true;
+                    "a halt's clock: B notes what A has no room for".into()
                 }
-                (false, false) if compare(Some(q), &a, &b) == Verdict::Differ => {
+                // The time that A could not note is lost there at the next start, so
+                // its fuse is longer from then on, and the two are two worlds.
+                (false, false)
+                    if self.noted && HALTS.contains(&q.name) && pair.differ(q, &a, &b) =>
+                {
+                    pair.ended = true;
+                    "a halt's clock: another time is left, the world ends".into()
+                }
+                (false, false) if pair.differ(q, &a, &b) => {
                     return Some((q.clone(), a, b));
                 }
                 (false, false) => "equal".into(),
