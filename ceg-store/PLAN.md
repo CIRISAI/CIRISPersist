@@ -5834,6 +5834,125 @@ every operation, the suites and the lead's own whole check are green on it.
 Read by the lead, not run: part B's three commits on `50dae163f` ((a), (b), the smaller entry). The sync that (a) takes out
 is left out only where this same open has written and synced the word before the cut.
 
+## The freeze moves: a second loss that nobody was told of (03:07 UTC, 30 December)
+
+The frozen head was `dd783455d` (`a9d0fe1c2` plus part B's comment; checked by the lead: against `a9d0fe1c2` only that
+comment, one test file and PROOF.md differ), then `902e80700` with part C's two plants aimed anew. **It is not the head for
+the plants any more.**
+
+**Part D found a fault with the test the lead had asked for (the count when the note is gone).** Where syncs are not kept,
+after a close in order, an open took the word `closed` away before it wrote down what it found. Killed between the two,
+the next open knew nothing of a lost end of the log: damage empty, counts 0. Mended on `a9274e591` (`ceg-store/d-store`,
+`src/store/mod.rs`, `distrust` and `read_closed`): the word is read, the note is written, then the index goes, then the
+word. Read by the lead, not run.
+
+**One more question on the same function, open:** when the log's open in `distrust` ends with another error than a lost
+log (no room left also in the reserve; a read or write that fails), the function goes on, deletes the index and takes the
+word away, though nothing was written down. Asked of part D: the scene made and run; if red, every error there ends the
+open with the index and the word as they were; and a list of every place where an open deletes or takes away a file, with
+the note that is written before it on every path, the error paths too. Asked of part B the same list for the log, of part C
+for the index, of part G what the tool says of the word `closed`.
+
+**Part E's strict test at every operation did not see part D's fault.** Asked: which of its disks have a store closed in
+order on a volume that does not keep syncs with an end lost after the close; if none, that is a line of its own in the
+table, seen red on `dd783455d`.
+
+Part D's other points (its runs): the facts' side of the loss counted twice is seen red; statements and facts are tests of
+their own with their own floors; three plants that no test can see are out with the reason; twelve tests of power cuts
+count whether the cut took anything (21 to 99 in a hundred) and fail below one disk in ten. Size: 1,033,960, so 14,616 left.
+
+**Rule 1's diff, with part G's addition:** `git diff <the head a part ran on> <the hash> -- ceg-store/src
+ceg-store/Cargo.toml ceg-store/Cargo.lock ceg-store/tests/store_common <the test files its runs use>` is empty. No plants
+begin before part E names the head with part D's final `src`.
+
+**The open question is answered: the hole is real** (part C tried it, a throwaway test on `902e80700`, not committed): a
+close in order, a sound index, syncs not kept, one failing read, write or sync of the log inside `distrust`, and the index
+is deleted with nothing written down while the open says Ok: 67 of 207 faults. Where syncs are kept the index's file never
+went before `not-told` was written, in 8 kinds of start and some 1,500 faults. Part D mends it: every error there is the
+open's error, the index and the word stay. Part C's test becomes a test of the tree in a file of its own, seen red first.
+
+**Two more things for the same round of `src`:**
+ - *A word that is there is meant, whatever the volume promises now* (the lead's reading, put to part D with the scene to
+   make): on a volume that keeps syncs `distrust` does not ask the word `closed` and takes it away all the same; a folder
+   closed on a volume without syncs and opened on one with them would lose its only witness unread.
+ - *The tool was silent where `closed` is the only word left* (part G, made stores on `a9274e591`): the log and `confirmed`
+   older and no index, or the index older too: the open tells a lost end, `check` said "what was checked is sound", exit 0.
+   Part G adds some 20 lines in `src/bin` on part D's `store::closed_at` behind the feature `check`.
+
+Part C's test is written: `tests/index_kept_until_noted.rs` (`9321eadd` on `ceg-store/c-index`), ignored with its reason
+until part D's mend is in. Red on `902e80700` (part C's runs): one error 268 of 3,219 opens; two errors 659 of 3,342; an
+error and a kill 1,140 of 49,739 disks; where syncs are kept 0. Its exceptions are counted and bounded.
+
+## Step 2: a withdrawal's note goes by its own withdrawal (03:17 UTC, 30 December)
+
+Part S, `ee3eafa18` on `ceg-store/s2-shell` (its runs: 3,476 of 3,490 on `6bb141950`, the 14 by name fail): the note of a
+withdrawal goes only if it was there when the sweep began and its own withdrawal was settled in this sweep; any other stays
+and is told. Read by the lead: the changed lines in `src/engine.rs`. Outside `src/store/ceg` the branch changes only
+`src/engine.rs` and two test modules in `src/ask` (checked). Plants: "2 planted, 2 found, 0 that did not fit, 0 not run".
+Asked: what happens to a note whose withdrawal was settled in an earlier sweep when the write of "done" was refused then.
+
+**A known limit of step 2, closed in step 3** (found by part S): a withdrawal writes its header and deletes the bytes in a
+second step; the words get a tombstone, the bytes get none. If the withdrawal's own statement is damaged between the two,
+and no peer has mended it yet, the file's bytes are served again. `Engine::damaged_statements` names the damage. Step 3
+gives the bytes their tombstone in the same change as the header (`execute_cut`), a small pull request of its own.
+
+The pass of "rows" (a look at every statement, once for each build, beside the work) belongs in the second commit when
+"rows" reports it done with its plants and numbers.
+
+## The log's error paths (03:22 UTC, 30 December)
+
+Part B, `9cbf6831b` on `ceg-store/b-log` (`902e80700` with a test and PROOF.md, `src` untouched), its runs:
+`log_killed::an_error_in_an_open_takes_no_witness_along`: on the damaged disks of the kill test one call fails with an I/O
+error (not "full"): `say`, each write, sync, truncate and delete, and some of the opens, reads and sizes; the next open,
+also after a power cut, shows and tells the same. 8,336 opens ended with the error, 0 wrong; with `KILLS=20` 52,016, 0
+wrong. Seen red with an error swallowed in four places. Every failed write, sync, cut and deletion ends the open there,
+with two named exceptions (the word that lags behind a commit said again; the reserve), and no witness was lost in any case.
+
+Two reads whose error nobody heard, found by it; no witness is lost by either. Decided: both are mended now, in the same
+round as part D's change, each one line: a damaged segment goes on as before, any other error ends the open.
+ - `walk_chain`: whether the segments before the index's place are there;
+ - `Chain::open`: the segment before an empty last one.
+
+Step 3, part A (its runs): six legs of the suite done with no failure; the last two end near 04:00 UTC; then the 17 plants
+on tree `009fff2d`. The counted line and the final text are expected near 06:00 UTC; the pull request waits for them.
+
+## Part D's round on `distrust` is done; what goes into the head for the plants (03:25 UTC, 30 December)
+
+**Part D's last `src` is `c33705545`** (on `ceg-store/d-store`). Read by the lead, not run: the whole of `distrust` as it is
+now. Both holes were real and seen red first (part D's runs):
+ - every error of the log's open in `distrust` is the open's error, and the index and the word stay. Part D's
+   `an_error_leaves_the_word_of_a_close`: 614 opens failed, each time the next told and counted the same as one without an
+   error. Part C's `index_kept_until_noted` (failing reads too): 6,623 opens with errors, 44,224 kills, 0 wrong.
+ - a word of a close is asked wherever it is found, whatever the volume promises now. Its price: an old `closed` that
+   somebody put back costs a sound index.
+ - `store::closed_at` behind the feature `check`, for the tool.
+Size: 1,034,152, so 14,424 left; 1,181,136 unwinding. The round cost 192 bytes.
+
+**The list of every place where an open deletes, takes away or shortens a file** (a to m, by part D) goes into PROOF.md,
+each with the note that is written before it and the test that holds it. One does not hold wholly and is a stated limit of
+this hash: a block found broken while the index is told what the log has more makes the index empty its own file at once;
+killed right there, the next open says "damaged" and not where, and the names that only it had are gone, with `facts_lost`
+true. Nothing is silent. A mark in its place is on the list behind the round for size.
+
+**Part E's strict test at every operation, 11 disks, on `dd783455d`** (its run): the same after 247,720 of 247,722; no loss
+counted twice; 378 told more, 378 of them true. The 2 are a new kind, after a power cut only: a lost log is begun anew, the
+power goes before the new file is synced, and the next open sets that file aside, 1,024 bytes of zeros, as if it were the
+lost log's. Nothing is lost or hidden. Decided: no change of the source (a lost log's file that the volume gave back as
+zeros looks the same, and there its length is a witness); the test counts this kind apart with a ceiling; one sentence in
+PROOF.md. Floors from the measurement: plain 5 (measured 9), at every operation 200 (measured 378).
+
+**The head for the plants** is made of part D's head, part B's two lines, part G's lines for `closed`, part C's test with
+its ignores off, and part E's floors. Part E names it after its strict test has run on it once more, and not before the
+test has a line for "closed in order, syncs not kept, an end lost", which would have seen both of part D's faults.
+
+Part C, `1f047a4f` on `ceg-store/c-index` (part D's `c33705545` plus two files, no `src`; its runs):
+`index_kept_until_noted` with its ignores off, 3 passed, 0 wrong, `SHIFT` 0 to 2; both plants seen. 95 plants in 110 runs.
+
+**The lead's whole check on `a9d0fe1c2`, RUN, as an early look** (before part D's round on `distrust`): `cargo test
+--no-fail-fast` 633 passed, 0 failed, 31 ignored; the tests with planted-mistake hooks; clippy on four feature sets; the
+mac target; fmt; docs; the size build: the store adds 1,034,120 bytes, so 14,456 left. All ok. The one that counts runs on
+the hash.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
