@@ -176,7 +176,7 @@ mod ceg {
         let home = tempfile::tempdir().unwrap();
         let old = sqlite(home.path()).await;
         let mut new = CegBackend::open(home.path().join("new")).await.unwrap();
-        let mut dice = 1389_u64;
+        let mut dice = ciris_persist::store::ceg::shifted(1389);
         let mut roll = move |sides: u64| {
             dice = dice
                 .wrapping_mul(6_364_136_223_846_793_005)
