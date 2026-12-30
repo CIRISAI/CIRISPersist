@@ -248,7 +248,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     pub(super) fn after_a_change(&self, w: &mut Writer<F>) {
         // for `Store::trouble`, which does not wait for the log
         self.reserve.store(w.log.reserve(), Ordering::Relaxed);
-        // the first change after an open is safe, so the host is there and was told
+        // The log ends elsewhere, and it moves its end only after a commit was synced: so the first change after an open is safe, as far
+        // as this volume keeps syncs, and the host was there to make it.
         if w.told.is_some_and(|then| then != w.log.covers()) {
             w.told = None;
             found::forget(&*self.files);
