@@ -192,14 +192,15 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
                 .map(|b| RowId(b.sha256))
                 .collect(),
         ),
-        // The purges carried out once more, for their header could not be read:
+        // The purges whose header could not be read and was made again, carried out
+        // once more or open until the host asks for their end:
         // what ordered each, and the rows that went.
         "again" => {
-            use ciris_persist::store::ceg::PurgeTrouble::CarriedOutAgain;
+            use ciris_persist::store::ceg::PurgeTrouble::{CarriedOutAgain, OpenAgain};
             let all = engine.purges_to_look_at().await.expect("the purges");
             let again = all
                 .iter()
-                .filter(|p| matches!(p.trouble, CarriedOutAgain { .. }))
+                .filter(|p| matches!(p.trouble, CarriedOutAgain { .. } | OpenAgain { .. }))
                 .map(|p| {
                     let rows: Vec<_> = p.deleted_again.iter().map(hex::encode).collect();
                     let t = format!("{} {:?}", hex::encode(p.notice), p.trouble);
@@ -1263,7 +1264,7 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
         println!("  {} rows gone that SQLite withholds", gone.rows.len());
     }
     if let Ans::Text(all) = pair.ask_b_itself("again") {
-        println!("  purges carried out once more: {all}");
+        println!("  purges made again: {all}");
         // Asked after `purges_to_look_at`: what it names, the news have to name.
         if let Ans::Text(told) = pair.ask_b_itself("again in the news") {
             println!("  the news say of them: {told}");
