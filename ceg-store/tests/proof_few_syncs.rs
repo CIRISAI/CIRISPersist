@@ -371,6 +371,12 @@ fn what_was_there_long_before_where_syncs_are_lost() {
     let hosts = [
         ("every sync kept, names too", 1, true, Durability::Synced),
         ("every sync of a file kept, the names of new files not, and it says so", 1, false, Durability::BestEffort),
+        (
+            "every sync of a file kept, the names of new files not, and it says that it keeps them",
+            1,
+            false,
+            Durability::Synced,
+        ),
         ("one sync of 2, and it says so", 2, true, Durability::BestEffort),
         ("one sync of 3, and it says so", 3, true, Durability::BestEffort),
         ("one sync of 9, and it says so", 9, true, Durability::BestEffort),
