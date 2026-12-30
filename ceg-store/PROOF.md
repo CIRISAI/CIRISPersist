@@ -623,9 +623,8 @@ Told otherwise, one open can be in several: another reason why the index was giv
 neighbours or whose it is 14; `facts_lost` 22. **What is read was the same after each**, but for the names of lost facts and pieces that only the index had, where it was torn off while it was made again (23): `facts_lost` said so each time.
 Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve.
 
-**OPEN, and red: a damage that is missing has one cause that is known** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`, ignored). What the log finds before it writes over it is in the note. What the walk finds on its way to the index is not. Once the
-index is safe the next open begins to read behind that, so a kill, a power cut or an error between there and the end of the open leaves a damage that nobody is told of. The smallest case: six statements, bytes of the third destroyed, no index; killed at each of the 134
-operations of the open that makes it again, the next open tells of no damage 19 times. `statements_lost` is true all the same: that something is lost is told, and not where. `check` was not asked.
+**A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
+and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
 
 **OPEN, and red: a kill in an open can cost statements that are whole, and nothing says so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, ignored; the code of 4c3bada88). It takes three things at once: the
 last confirmed commit is damaged, behind it is the torn end of another one, and the process is killed between two operations of the open that cuts that end off. The end of a commit says that the one before it was confirmed,

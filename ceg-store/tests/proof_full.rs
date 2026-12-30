@@ -890,7 +890,6 @@ fn what_a_refused_open_found_is_told_by_the_next() {
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once
 /// the index is safe, nobody was told; and the next one begins to read where the index ends.
 #[test]
-#[ignore = "red: what the walk finds is not in the note when the index goes past it (src/store/mod.rs, open_now)"]
 fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
