@@ -253,7 +253,8 @@
 //! that are damaged as well before an open has ended, without an index that has them. They are cut off in silence if
 //! nothing in them can be read that says that there were several. **They are 32 of each log at the most**, and fewer
 //! after a flush ([`Log::note_the_end`]); and only a power cut, damage to just those and no index, all three together,
-//! do it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
+//! do it. After a kill, or in a store that was not flushed, one place alone may have the newest word: then damage to that place and
+//! to the last commit does the same, if no index has it. Where syncs are not kept the word may arrive and the commit not: then something that was confirmed is lost,
 //! and the walk says so.
 //!
 //! # What no erasure would reach

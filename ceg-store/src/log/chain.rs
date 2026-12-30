@@ -511,7 +511,14 @@ impl<F: Files> Chain<F> {
             Some(_) => HEADER,
             None => all,
         };
-        let floor = sure.min(all).max(if here { covers.offset } else { HEADER });
+        // And what the index has seen was confirmed too, also if no sound end stands there. If it has seen more than there is, all of this was.
+        let seen = match covers.segment.cmp(&last) {
+            std::cmp::Ordering::Greater => all,
+            std::cmp::Ordering::Equal if !c.is_inside_a_tidied(covers)? => covers.offset,
+            _ => HEADER,
+        };
+        let sure = sure.max(seen);
+        let floor = sure.min(all).max(HEADER);
         let seal = c.seal(last);
         let mut t = scan::tail(&s.file, seal, from, floor, s.size)?;
         if t.end < s.size || t.last.is_none() {
