@@ -56,7 +56,9 @@ ALL = [
     ("nor a lost segment", [(L, "Harm::End | Harm::Segment | ", "Harm::End | ")], LOST, "statement"),
     ("nor a log begun anew", [(L, "Harm::Segment | Harm::BegunAnew);", "Harm::Segment);")], TROUBLE, "an_index"),
     ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
-    ("what the first of two opens finds is forgotten", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())")], TROUBLE, "a_lost_end"),
+    ("what the first of two opens finds is forgotten", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())")], "store_opened_twice", ""),
+    # where no error comes between the two, the log's own word has said it before it mends
+    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], TROUBLE, "a_lost_end"),
     # the names of lost facts
     ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
     ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
@@ -74,7 +76,7 @@ ALL = [
     ("the marks have no end", [(L, " && (all.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
     ("a note of losses is no sign of a used store", [(M, "&[lost::LOST, lost::INDEXED, lost::STATEMENTS]", "&[]")], LOST, "all_that_is"),
     ("nor is the word of a close", [(M, "    let same = match closed {", "    let same = match closed.filter(|_| is_there) {")], TROUBLE, "all_that_is"),
-    ("an open tells of no damage", [(M, "        opening.damage = walked.damage;", "        opening.damage = vec![];\n        _ = walked.damage;")], LOST, "a_new_loss"),
+    ("an open tells of no damage", [(M, "        opening.damage = walked.damage;", "        opening.damage = vec![];\n        _ = walked.damage;"), (M, "        found::add(&mut opening.damage, evidence.losses());\n", "")], LOST, "a_new_loss"),
     ("a note that is lost again does not count", [(L, "while mark >> 60 == 7 && ", "while mark == 7 && ")], LOST, "lost_twice"),
     ("a log that is lost again does not count", [(L, "        Harm::BegunAnew => 5,", "        Harm::BegunAnew => return 5,")], LOST, "whole_twice"),
     ("a missed word is not told", [(O, "found.words_missed = w.log.words_missed();", "")], LOST, "a_word"),

@@ -862,6 +862,21 @@ On the simulated disk, `store_full`, but for the last line.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 
+**A statement that the log has erased and a kept index never heard of** (run on the code of 90f5ab74 on 2026-12-30, before the mend in the log that keeps it from happening: an erasure that was said again and only half written was cut off by the next open).
+Four rows, the index flushed, one voice erased; then the record of the erasure cut off, an older `confirmed`, and the index of before the erasure.
+
+| What asks the log | says | What asks the index alone | says |
+|---|---|---|---|
+| `statement`, `row`, `read` | "erased", with `held.erased` true; never "damaged", and no text comes back | `held`, `voices`, `under`, `feed` | there, not erased |
+| | | `statements_from` | still names it |
+| | | `proof` | still has its proof |
+
+Nobody was told: `Opening::damage` was empty, `Store::losses` counted nothing, and the next open found the same. Only `Store::check` (feature `check`) named it. It was mended when the host erased the statement once more, or when the index was made again. Not run: a whole row that is erased, and an erasure in more than one segment.
+
+**An error between the two opens of the log, where syncs are not kept** (`store_opened_twice`). The first of them mends, and the second does not find it again. If the open fails between, the damage is in `not-told` and no mark says yet that something is lost. The next open makes the mark from the note:
+495 opens that failed, 222 of them with nothing but the note. Before this test nothing held that, and without that line 516 of 64,595 stores told of the damage and not that facts or statements are lost.
+What was seen beside it, of the same 64,595: after such an error the next open can keep an index that an undisturbed one makes again. So in 96 it told of the damaged head of a segment and not yet of the hole behind it, which the open after that told; and one lost note was counted once at first, and twice when the index went.
+
 **Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.
 
 | | What goes | What is safe before | held by |
@@ -887,11 +902,24 @@ there only the sync failed with which `not-told` is taken away when all is done,
 
 **The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
 a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
+
+| Taken out | tests that fail | that pass |
+|---|---|---|
+| the disk is never full | 18 | 1: `store_full::an_index_that_could_not_be_made_comes_back` |
+| no operation fails | 14 | 0 |
+| no bit is wrong | 23 | 0 |
+| a kill only when the open was through | 5 | 3: `store_full::a_read_that_fails_is_not_taken_for_nothing`, `store_mover::a_cut_anywhere_and_a_second_call_leave_nothing`, `store_mover::nor_of_a_store_that_lost_files` |
+| a power cut where all has arrived | 19 | 1: `store_mover::it_is_never_said_to_be_done_after_an_error` |
+
+(Of 1e40967e9, but for the four that were mended: they ran again on 5f5e65de.)
+
 - Four did not and were mended for it: `an_error_leaves_the_word_of_a_close` had one floor for four kinds of fault (71, 40, 39 and 5 opens, each counted by itself now); `a_lost_end_is_one_whichever_open_tells_of_it` and `a_loss_whose_place_has_moved` did not ask whether a kill
   fell into the middle (116 and 219 to 242 do); `full_from_each_operation_on` did not ask whether its power cuts took anything (5,766 did).
 - These pass with one kind taken out, for it is not what they ask about: `an_index_that_could_not_be_made_comes_back` fails its write by a fault and not by a full disk; `a_read_that_fails_is_not_taken_for_nothing` uses a kill only to come by a disk; the two tests of the mover that cut
   compare with a killed one; `it_is_never_said_to_be_done_after_an_error` looks at a cut behind its end, where nothing is left to lose.
-- **Not counted: when a cut falls.** With every cut moved to the end of what was done, and what was not synced still lost, eleven tests pass: that they cut at every place is in how they are written and in no number.
+- **Not counted: when a cut falls.** With every cut moved to the end of what was done, and what was not synced still lost, eleven tests pass on 1e40967e9: that they cut at every place is in their loops only, and no number holds it. They are
+  `store_again::a_change_is_there_once_or_not_at_all`; `store_cuts::a_power_cut_leaves_all_proofs_of_one_call_or_none`, `a_power_cut_while_single_voices_are_erased`, `a_power_cut_loses_nothing`; `store_full::full_from_each_operation_on` (it cuts at the end only, as it is meant to), `what_a_refused_open_found_is_told`;
+  `store_gap::a_segment_given_up_is_written_down_first`; `store_lost::a_power_cut_does_not_make_it_forget`; `store_mover::it_is_never_said_to_be_done_after_an_error` (as above: at the end only); `store_threads::at_every_moment_of_a_change`, `a_power_cut_while_a_segment_is_tidied_and_the_store_changed`.
 
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
