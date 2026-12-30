@@ -1250,3 +1250,15 @@ Sizes are guesses by reading, none of it is built, where nothing else is said.
 | One number that counts the mends an open makes without a word | "1 after a power cut is normal, a number at every open is not" | not estimated |
 | Six hash maps of the store and the log are one kind of map | room under the limit of 1 MB | about 1.7 KB less |
 | `log_hurt_again` asks which things are missing, and not only whether a loss is told | it is wide there | tests alone |
+
+## The log's plants on the merged head: begun and stopped, not a result (2026-12-30, 15:58 UTC)
+
+`tests/log_breakages.py` has 156 plants (sha256 bf74fe6b..1653). **Unfinished: they were stopped on request.** On d897662d, whose `src` is that of b42591d8, plain:
+- `words`: the sound code passes in 393 s. Of 72, 9 were planted and tried to the end, and 9 were found. Two more were planted and stopped in the middle. 61 were not begun.
+- `open`: none of 84 was begun.
+- With `SHIFT=1`: none that part B knows of.
+
+So what is known of these plants is from earlier heads and part of them only: an early look at `words`, plain, on 75893a1d found 55 of the 55 that it tried. The five that belong to (c), (f) and (g) never ran through the script as they stand now; the tests of those mends were seen to fail without them by hand.
+To do it: `python3 tests/log_breakages.py --group words --only none`, then the slices with the word that it prints; the same for `open`, and both with `SHIFT=1`.
+
+Also not done: the size in a program that unwinds, with all mends in.
