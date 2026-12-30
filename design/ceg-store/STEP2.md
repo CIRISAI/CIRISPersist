@@ -18,6 +18,7 @@ the second commit, tried first on `ceg-store/s2-second`.
 | what | commit | result |
 |---|---|---|
 | the whole suite on the new store, without `key_walk_needed` | `239637e97` | 3,513 of 3,527; the 14 are those below |
+| the same | `bdf180276` | ended: 3,524 of 3,539; 15 red: the 14, and `beside::a_store_that_begins_anew_at_an_open_is_allowed`, open |
 | the whole suite on SQLite | `5c2eda74b` | 3,152 of 3,152 |
 | the suite with Postgres | `5c2eda74b` | 412 of 412 |
 | the tests of the new store, all random seeds moved, `SHIFT` 0 to 7 | `239637e97` | two tests red, see below |
@@ -30,6 +31,12 @@ the second commit, tried first on `ceg-store/s2-second`.
 
 Not run on a late commit: the planted mistakes of the agent, the blobs and the keys, `key_walk_needed`, and `ceg_last_cuts` twenty times. **No single commit
 has had everything run on it yet.** That is what naming the second commit means.
+
+**The work was stopped here on 2026-12-30.** After `bdf180276` no whole suite was run. What came after it: tests, plants and pages, and in the code two words of
+the table READS (`lost.rs`). `ceg_hurt_again` was run on that, under `SHIFT` 0 and 2: green.
+
+`ceg-store/s2-second` holds the merge with step 1's `b42591d82`, **unfinished**: it builds, and of 452 tests of the new store 229 had ended when the run was cut off.
+Two were red, and neither was looked into: `blobs::an_open_on_a_full_disk_says_that_bytes_are_left`, `rows::a_refused_change_moves_nothing`.
 
 ### The 14 tests that fail on the new store, on purpose
 
