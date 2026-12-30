@@ -451,6 +451,9 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 
 ## A proof is checked for what it can no longer see
 
+**Who uses which of these files** (a file that a part's breakages run is not changed while they run): part B `proof_full`, `proof_reserve`, `proof_all_is_well`, `proof_best_effort`, `store_common`, all of `src/sim`; part C `proof_copied`; part D `proof_broken`,
+`proof_full`; part G none.
+
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
 the store on purpose in 72 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
@@ -652,8 +655,14 @@ that is true, which is asked of the bytes: at that place they are like no moment
 | room, killed in it; the power went in it | 834; 807 of 1,236 | 1,109 of 1,109; 1,109 of 1,109 |
 | room, a sync failed; a write stopped half way | 301 of 421; 298 of 394 | 347 of 347; 325 of 325 |
 
-9 times more was told, 9 of them true. **What is read was the same after each**, and no name of a lost fact went.
-Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The runs with FULL and with EVERY (each operation of an open, on fewer disks) are not made yet.
+9 times more was told, 9 of them true (7 bytes that the stopped open left half written, 2 a neighbour behind a hole).
+**At every operation of each open** (`EVERY=1`, 11 disks, on the source of dd783455): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
+
+**Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
+in it, and `remove_aside` takes it away.
+
+**What is read was the same after each**, and no name of a lost fact went.
+Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The run with FULL is not made yet.
 
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
@@ -717,7 +726,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 72 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 77 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);

@@ -668,13 +668,15 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     field(b.facts > a.facts || b.statements > a.statements, "more losses counted");
     field(at_once.facts_lost != then.facts_lost, "facts_lost");
     field(at_once.statements_lost != then.statements_lost, "statements_lost");
-    field(at_once.aside != then.aside, "aside");
+    field(at_once.aside.iter().any(|a| !then.aside.contains(a)), "a file set aside is not told of");
+    field(then.aside.iter().any(|a| !at_once.aside.contains(a)), "a file more set aside");
     other
 }
 
 /// What is told beyond the open that nothing disturbed. The open that was stopped may have written something whole, as behind a hole that had
 /// nothing sound behind it; and after a power cut or a write that failed its writes can be torn. To tell of that is right, if it is so.
-const MORE: [&str; 7] = [
+const MORE: [&str; 8] = [
+    "a file more set aside",
     "damage that was not there",
     "a neighbour that was not there",
     "more bytes cut",
@@ -726,6 +728,13 @@ fn is_true(scene: &Scene, no_room: bool, left: &ceg_store::sim::Disk, at_once: &
                 let of = |disk: &ceg_store::sim::Disk| disk.0.get(&d.file).map(|b| b[behind.min(b.len())..].to_vec());
                 d.between.after.is_some() && of(left).is_some_and(|b| !b.is_empty()) && of(left) != of(&scene.disk)
             }),
+        // The first segment of the log that is begun anew, and the power went before it was synced: it is there with its length and all of it
+        // is zeros. The next open cannot tell it from a file of the lost log, and leaves it there. Nothing is in it.
+        "a file more set aside" => then
+            .aside
+            .iter()
+            .filter(|a| !at_once.aside.contains(a))
+            .all(|a| is_torn(&a.file, 0, 0) && left.0.get(&a.file).is_some_and(|b| b.iter().all(|b| *b == 0))),
         "more bytes cut" => any(&["log-0", "own-0"]),
         "another reason why the index was given up" => any(&["index"]),
         "facts_lost" => then.facts_lost && any(&["own-", "newest-own", "confirmed", "facts-"]),
@@ -980,8 +989,10 @@ fn what_a_refused_open_found_is_told_by_the_next() {
     );
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
     assert!(told.other.is_empty() && told.more.0 == told.more.1);
-    // else the look at what is told beyond has looked at nothing
-    assert!(told.more.1 >= if full || every { 20 } else { 5 }, "{:?}", told.more);
+    // Else the look at what is told beyond has looked at nothing. Measured on dd783455d, by how the open ended: a plain run 9 (7 more bytes cut:
+    // 6 after a short write and 1 after a power cut; 2 a neighbour behind a hole: a kill and a power cut), `EVERY` on 11 disks 378 more
+    // bytes cut (372 after a short write, 6 after a power cut), and 2 a file set aside after a power cut. None after a failed sync.
+    assert!(told.more.1 >= if every { 200 } else { 5 }, "{:?}", told.more);
 }
 
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once
