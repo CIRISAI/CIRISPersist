@@ -931,6 +931,65 @@ impl Answered {
     }
 }
 
+/// What has to have happened in so many worlds, by what this run spoils: what it
+/// is, how often it did, and how often it has to.
+pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
+    let of = |hows: &[How]| -> u64 {
+        let other = all.iter().flat_map(|a| &a.other);
+        let one = other.filter(|((_, how), _)| hows.contains(how));
+        one.map(|(_, n)| *n).sum()
+    };
+    let tried = |rule: &str| -> u64 { all.iter().filter_map(|a| a.narrow.get(rule)).sum() };
+    let again = [How::AgainByName, How::RemovedAgain];
+    let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
+    match lose.as_str() {
+        // The index is a cache: nothing may be unequal.
+        "index" => vec![],
+        "seals" => vec![
+            (
+                "a damaged seal is missing in a list",
+                of(&[How::SealDamaged]),
+                1,
+            ),
+            (
+                "differences that rule did not allow",
+                tried("SealDamaged"),
+                1,
+            ),
+        ],
+        "headers:withdrawal_descent" => vec![
+            ("a cut's header was made again", of(&[How::CutMadeAgain]), 1),
+            (
+                "differences that rule did not allow",
+                tried("CutMadeAgain"),
+                1,
+            ),
+        ],
+        l if l.starts_with("headers") => vec![
+            (
+                "a purge's header was made again",
+                of(&[How::HeaderMadeAgain]),
+                1,
+            ),
+            (
+                "differences that rule did not allow",
+                tried("HeaderMadeAgain"),
+                1,
+            ),
+            // It takes a row that came back while the act was not in force.
+            (
+                "a row went a second time",
+                of(&again),
+                u64::from(worlds >= 20),
+            ),
+        ],
+        _ => {
+            let told = of(&[How::ByItsText, How::ByName, How::Once, How::Waits]);
+            vec![("answers that tell of the loss", told, worlds)]
+        }
+    }
+}
+
 /// The rows that wait for a person's word, and who is given them meanwhile.
 #[derive(Default, Debug)]
 pub struct Waiting {

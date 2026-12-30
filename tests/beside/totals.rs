@@ -123,6 +123,19 @@ impl Totals {
         }
     }
 
+    /// What this run counted fewer times than it has to, in words.
+    pub fn fewer_than(&self, floors: &[(&str, u64)]) -> Vec<String> {
+        let mut few = Vec::new();
+        for (what, floor) in floors {
+            let n = self.by_kind.get(*what).copied().unwrap_or(0);
+            println!("  {what}: {n}, at least {floor}");
+            if n < *floor {
+                few.push(format!("{what}: only {n}, and it has to be {floor}"));
+            }
+        }
+        few
+    }
+
     /// The counts, in lines. `all`: by kind of step and read too.
     pub fn print(&self, all: bool) {
         if all {

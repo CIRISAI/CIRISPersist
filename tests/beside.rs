@@ -135,6 +135,7 @@ fn the_disk_is_full_for_a_while() {
         let steps = number("BESIDE_WORLD", 600);
         let seeds: Vec<u64> = (first..first + number("BESIDE_WORLDS", 10)).collect();
         let found = std::sync::Mutex::new(Vec::new());
+        let sum = Mutex::new(Totals::default());
         many(&seeds, |&seed| {
             let s = Setup {
                 seed,
@@ -146,12 +147,21 @@ fn the_disk_is_full_for_a_while() {
             };
             let (stats, end) = run::run(&s);
             println!("seed {seed}: {} steps, {} reads", stats.steps, stats.reads);
+            sum.lock().expect("no panic").add(Totals::of(&stats, 0.0));
             if let Err(e) = end {
                 let mut found = found.lock().expect("no panic");
                 found.push(report(&s, &e.0, &e.1));
             }
         });
-        let found = found.into_inner().expect("no panic");
+        // What this test is about has to have happened.
+        let (sum, worlds) = (sum.into_inner().expect("no panic"), seeds.len() as u64);
+        let mut found = found.into_inner().expect("no panic");
+        found.extend(sum.fewer_than(&[
+            ("(full disk): steps refused by both", worlds * 10),
+            ("(full disk): steps that erase, given", worlds.div_ceil(2)),
+            ("(full disk): starts on a full disk, both open", worlds),
+            ("(full disk): reads equal while it is full", worlds * 1_000),
+        ]));
         assert!(found.is_empty(), "{}", found.join("\n\n"));
     });
 }
@@ -585,6 +595,7 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
         let mut all = whens.map(|_| loss::Answered::default());
         let mut silent = Vec::new();
         let (mut waited, mut rows_answered) = ([0, 0], 0);
+        let (mut at_the_gate, mut control) = (0, 0);
         for seed in first..first + number("BESIDE_WORLDS", 4) {
             let s = Setup {
                 seed,
@@ -603,7 +614,9 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 Ok(None) => println!("seed {seed}: ended early"),
                 Ok(Some(Err(why))) => silent.push(format!("seed {seed}: {why}")),
                 Ok(Some(Ok(o))) => {
+                    control += o.words_before.2;
                     for (g, when) in o.gate.iter().zip(["before", "after"]) {
+                        at_the_gate += g.asked;
                         println!(
                             "  the gate {when} the sweep, for withdrawn rows: {} asked, {} no and \
                              {} yes on both, {} stopped, {} held back, {} as before the kill, {} GIVEN AWAY; the door \
@@ -716,6 +729,22 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
             "rows that waited: {} before the keys were told, {} after; {rows_answered} were answered",
             waited[0], waited[1]
         );
+        let worlds = number("BESIDE_WORLDS", 4);
+        let mut floors = vec![
+            (
+                "questions at the gate for withdrawn rows",
+                at_the_gate,
+                worlds * 100,
+            ),
+            ("words of rows nobody withdrew, given", control, worlds),
+        ];
+        floors.extend(loss::floors(worlds, &all));
+        for (what, n, floor) in floors {
+            println!("  {what}: {n}, at least {floor}");
+            if n < floor {
+                silent.push(format!("{what}: only {n}, and it has to be {floor}"));
+            }
+        }
         assert!(silent.is_empty(), "{}", silent.join("\n\n"));
     });
 }

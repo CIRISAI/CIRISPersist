@@ -281,6 +281,7 @@ impl Stretch {
             pair.start_again(there);
             pair.disks_are_full(true);
         }
+        let (erasing, opened) = (self.erase.len() as u64, there == [true, true]);
         for s in std::mem::take(&mut self.erase) {
             self.now(pair, &s);
         }
@@ -333,6 +334,18 @@ impl Stretch {
             pair.act_on(mark, [true, true]);
         }
         self.apart = false;
+        let mut count = |what: &str, n: u64| {
+            let kind = ("(full disk)", what.to_owned());
+            *stats.by_kind.entry(kind).or_default() += n;
+        };
+        count(
+            "steps refused by both",
+            self.took.values().map(|t| t[3]).sum(),
+        );
+        count("steps that erase, given", erasing);
+        count("starts on a full disk, both open", u64::from(opened));
+        let equal = self.reads.iter().filter(|((_, what), _)| what == "equal");
+        count("reads equal while it is full", equal.map(|(_, n)| n).sum());
         println!("  took: both, only A, only B, neither: {:?}", self.took);
         println!("  reads: {:?}", self.reads);
         self.read(pair, all, stats, "after it")
