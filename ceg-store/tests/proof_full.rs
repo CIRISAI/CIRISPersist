@@ -821,6 +821,8 @@ struct Told {
     names: u64,
     /// More was told than at once, and of these where it is true.
     more: (u64, u64),
+    /// Those that are true, by how the open ended and what they are.
+    true_ones: Tally,
     /// By how it ended: how many, and after how many of them the next one told the same.
     ways: BTreeMap<String, (u64, u64)>,
     other: Tally,
@@ -871,6 +873,8 @@ impl Told {
                                     &then,
                                 ) {
                                     self.more.1 += 1;
+                                    let what = other.iter().copied().filter(|w| MORE.contains(w)).collect::<Vec<_>>();
+                                    count(&mut self.true_ones, format!("{way:?}: {}", what.join(", ")), &place);
                                     other.retain(|w| !MORE.contains(w));
                                 }
                             }
@@ -904,8 +908,12 @@ impl Told {
     fn and(mut self, more: Told) -> Self {
         (self.never, self.names) = (self.never + more.never, self.names + more.names);
         self.more = (self.more.0 + more.more.0, self.more.1 + more.more.1);
-        for (to, from) in [(&mut self.ends, more.ends), (&mut self.other, more.other), (&mut self.fields, more.fields)]
-        {
+        for (to, from) in [
+            (&mut self.ends, more.ends),
+            (&mut self.other, more.other),
+            (&mut self.fields, more.fields),
+            (&mut self.true_ones, more.true_ones),
+        ] {
             from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
         }
         for (way, (n, all)) in more.ways {
@@ -961,6 +969,7 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         told.names
     );
     println!("{:8} told more, {} of them true", told.more.0, told.more.1);
+    told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
     told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
     told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
     told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
