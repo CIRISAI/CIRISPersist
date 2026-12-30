@@ -354,6 +354,14 @@ impl Found {
             .states
             .iter()
             .filter(|s| s.state != "before" && s.state != "after");
+        // how many disks a cut left at all, and whether it was before the first write and behind the last one
+        let all: usize = self.states.iter().map(|s| s.disks).sum();
+        let least = if writes.is_empty() { 6 } else { 24 };
+        assert!(all >= least, "{}: a cut left only {all} disks", self.door);
+        for end in ["before", "after"] {
+            let met = self.states.iter().any(|s| s.state == end);
+            assert!(met || writes.is_empty(), "{}: no cut {end}", self.door);
+        }
         let (between, disks) = between.fold((0, 0), |(n, d), s| (n + 1, d + s.disks));
         assert!(
             writes.len() < 2 || between > 0,
