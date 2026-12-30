@@ -360,6 +360,7 @@ fn a_wrong_bit_in_the_index() {
     let missed = missed.into_inner().unwrap();
     assert!(missed.is_empty(), "not found with the rule: {missed:?}");
     assert!(without.into_inner() < with.into_inner() && other.into_inner() > n / 50);
+    assert!(stopped.into_inner() > n / 200);
 }
 
 /// Files that write down which blocks of the index were read.
@@ -498,7 +499,10 @@ fn alter(whole: &Disk, by: &dyn Rule) {
          is not compared",
         read.len()
     );
-    assert!(with.into_inner() >= without.into_inner());
+    let with = with.into_inner();
+    assert!(with >= without.into_inner() && with > n / 20 && read.len() > 10);
+    // and what this test is about, those that are not seen
+    assert!(free.into_inner() > n / 4 && unused.into_inner() > n / 60);
 }
 
 /// The same wrong blocks under the sums they had, so wrong ones: before the index is opened, and under it while it is open.
@@ -625,4 +629,5 @@ fn a_wrong_place_where_facts_were_given_up() {
     println!(
         "{n} places of a key that never was: {told:?} told by the tool and the store, {taken:?} look like a lost fact"
     );
+    assert!(told.into_inner() > n / 2 && taken.into_inner() > n / 10);
 }

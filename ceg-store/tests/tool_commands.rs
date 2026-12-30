@@ -196,6 +196,7 @@ fn an_export_is_the_statements() {
     // a part of an export is not taken for the whole
     let text = folder.run("export", &[]).out;
     let whole: Vec<_> = text.lines().collect();
+    assert!(whole.len() > 5);
     assert!((0..whole.len()).all(|n| read_export(&whole[..n].join("\n")).is_none()));
     let without: Vec<_> = whole.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, l)| *l).collect();
     assert!(read_export(&without.join("\n")).is_none());
@@ -1084,6 +1085,7 @@ fn a_record_of_an_unknown_kind() {
 fn a_log_that_begins_later() {
     let mut files = closed().files();
     let old = files.iter().filter(|f| f.0.starts_with("log-")).map(|f| f.0.clone()).collect::<Vec<_>>();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }
@@ -1748,6 +1750,7 @@ fn names_that_were_taken_along() {
 fn facts_that_are_set_aside() {
     let mut files = closed().files();
     let old: Vec<_> = files.keys().filter(|n| n.starts_with("own-0")).cloned().collect();
+    assert!(old.len() > 1);
     for name in &old {
         files.get_mut(name).unwrap().fill(0);
     }

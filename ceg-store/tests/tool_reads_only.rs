@@ -152,12 +152,13 @@ fn no_command_changes_a_hurt_store() {
     }
     let (stores, commands) = (stores(), commands());
     let next = AtomicUsize::new(0);
-    let [runs, by_open, by_check, damaged] = [(); 4].map(|()| AtomicUsize::new(0));
+    let [runs, by_open, by_check, damaged, hurts, opened] = [(); 6].map(|()| AtomicUsize::new(0));
     let one = |i: usize| {
         let (s, name, how, _) = &cases[i];
         let mut rng = seeded(i as u64 * 7 + 1);
         let mut disk = stores[*s].clone();
         hurt(&mut disk, name, *how, &mut rng);
+        hurts.fetch_add(usize::from(disk != stores[*s]), Ordering::Relaxed);
         for index in ["kept", "gone", "damaged"] {
             let mut disk = disk.clone();
             match index {
@@ -178,6 +179,7 @@ fn no_command_changes_a_hurt_store() {
             // and what the store itself does to the same disk, or this test would say nothing
             let files = SimFiles::from_disk(disk.clone(), false);
             let Ok((store, _)) = open_as(&files, 1, settings()) else { continue };
+            opened.fetch_add(1, Ordering::Relaxed);
             let now = files.disk();
             by_open.fetch_add(usize::from(now != disk), Ordering::Relaxed);
             _ = store.check();
@@ -196,9 +198,12 @@ fn no_command_changes_a_hurt_store() {
     let disks = cases.len() * 3;
     println!(
         "{runs:?} commands on {disks} disks, {damaged:?} of them damaged by the word of check: none changed. An open of the \
-         store changes {by_open:?} of them, and its own check then {by_check:?}"
+         store changes {by_open:?} of the {opened:?} it opens, and its own check then {by_check:?}. {hurts:?} of {} hurts change something",
+        cases.len()
     );
     // the library's check keeps the tool's word
     assert_eq!(by_check.into_inner(), 0);
-    assert!(by_open.into_inner() > disks / 4 && damaged.into_inner() > disks / 4);
+    assert!(by_open.into_inner() > disks / 4 && damaged.into_inner() > disks / 4 && opened.into_inner() > disks / 2);
+    assert!(cases.len() > 500 && hurts.into_inner() > cases.len() / 2);
+    assert_eq!(runs.into_inner(), disks * commands.len());
 }
