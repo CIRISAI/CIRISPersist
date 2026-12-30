@@ -347,7 +347,8 @@ fn a_planted_difference_is_found() {
                 describe(&setup(), &f)
             );
         }
-        assert_eq!(stats.steps, 150);
+        // Some steps would erase nothing, and are left out (`idle.rs`).
+        assert!((120..=150).contains(&stats.steps), "{} steps", stats.steps);
         for p in [
             "drop:edition2_rows_of_family",
             "swap:edition2_voices",
