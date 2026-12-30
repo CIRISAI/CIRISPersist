@@ -372,6 +372,7 @@ fn a_piece_that_was_begun_takes_nothing_from_erasures() {
         while let Ok(c) = erase(&mut s.0, &s.1, 0, erased) {
             s.1.add(&c);
             erased += 1;
+            assert!(erased < 1000, "nothing runs out: is the disk full?");
             for (i, w) in writers.iter_mut().enumerate().filter(|_| pieces) {
                 for len in [1, 60, 5000] {
                     assert!(matches!(w.write(&vec![i as u8; len]), Err(Error::Full)), "{erased} erased, {len} bytes");
@@ -555,6 +556,33 @@ fn a_lost_file_and_a_full_disk() {
     );
     other.iter().take(4).for_each(|o| println!("{}", &o[..o.len().min(900)]));
     assert!(other.is_empty() && disks > 10_000 && took.len() > 4 && (1..5000).contains(&most), "{most}");
+}
+
+/// There is a torn end, `confirmed` is shorter than it was, and not a free byte. Before the end is cut off the word is written in all three
+/// places, and the file gets longer by that: the room is the reserve's. Without a reserve the open says "full", and nothing is cut off.
+#[test]
+fn the_word_before_a_cut_takes_its_room_from_the_reserve() {
+    let files = SimFiles::new();
+    let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+    for i in 0..5 {
+        let put = Put { statement: name(i, 1), row: name(i, 0), first_held: 1, bytes: b"\0\0\0TEXT" };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+    }
+    log.note_the_end().unwrap();
+    drop(log);
+    for length in [32, 512 + 32, 1024] {
+        let mut disk = files.disk();
+        std::sync::Arc::make_mut(disk.0.get_mut("log-00000001").unwrap()).extend([7; 40]);
+        std::sync::Arc::make_mut(disk.0.get_mut("confirmed").unwrap()).truncate(length);
+        let [full, room] = [Some(0), None].map(|free| opened(&disk, free, SETTINGS, &Model::default()).unwrap());
+        assert!(full.0 == room.0 && full.0 .2 == 40, "{length}: {full:?} {room:?}");
+        assert!(full.1 && !room.1, "{length}: {full:?}");
+        disk.0.remove("reserve");
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.set_free(Some(0));
+        assert!(matches!(open(&files, SETTINGS, Model::default()).map(drop), Err(Error::Full)), "{length}");
+        assert!(files.disk().0["log-00000001"] == disk.0["log-00000001"], "{length}: it was cut off");
+    }
 }
 
 /// A mixed workload is cut at each step, and then there is not a free byte: **the log opens all the same**, with its index and
