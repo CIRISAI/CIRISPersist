@@ -574,6 +574,12 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
   not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
   lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
+## A count that is asserted, and damage that was there (2026-12-30)
+
+A test that counts fails if what it is about happened too seldom. The harness asks that for every test on it: `Report::clean()` is false if the damage was there on fewer than one disk in ten. There is: the cut lost something that was written, the fault came to an
+operation, the process was killed before its work was at its end, the flipped bit was read; after a fault or a kill and then a cut, both. Measured share of the disks, plain runs of the stores' tests: 47 to 100 % where one thing has to happen, 29 to 65 % where both have to;
+flipped bits 495 of 600. The harness's own small store, killed and then cut, has 63 of 899 (7 %): that one test asks for its own number, 50.
+
 ## A full disk (`proof_full`, `proof_reserve`, `proof_system`)
 
 Up to 7fd41462 a full disk stopped the store until somebody opened it again. Nothing was lost by that (62,068 disks of a cut in and after a refusal,
