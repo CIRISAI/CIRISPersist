@@ -1798,6 +1798,31 @@ async fn a_statement_that_comes_again_is_not_proven_by_an_old_proof() {
     }
 }
 
+/// After a release that moved the rules of the proofs: the open makes nothing again, no proof of the old rules is given out, and the proof
+/// that a read makes then takes the old one's place.
+#[tokio::test(flavor = "multi_thread")]
+async fn proofs_of_other_rules_are_not_given_out() {
+    let folder = tempfile::tempdir().expect("folder");
+    let rows = [1, 2].map(|n| decoded(&row(1, "chat:general", "S", n, vec![])));
+    let ids = rows.each_ref().map(|r| r.statement_id);
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    for r in &rows {
+        assert!(ceg.put_edition2_statement(r).await.expect("put"));
+    }
+    ceg.note_voice_proofs(&ids, "verify-1").await.expect("note");
+    drop(ceg);
+    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    assert!(ceg.news().mended.is_empty(), "{:?}", ceg.news().mended);
+    let under = async |rules: &str| ceg.voice_proofs(rules).await.expect("proofs");
+    assert_eq!(under("verify-2").await, [[0u8; 32]; 0]);
+    assert_eq!(under("verify-1").await.len(), 2);
+    ceg.note_voice_proofs(&ids[..1], "verify-2")
+        .await
+        .expect("note");
+    assert_eq!(under("verify-2").await, ids[..1]);
+    assert_eq!(under("verify-1").await, ids[1..]);
+}
+
 /// A proof that was left behind, as by a note beside an erasure, goes when its statement comes again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_left_behind_goes_when_its_statement_comes() {
@@ -1824,7 +1849,7 @@ async fn a_proof_left_behind_goes_when_its_statement_comes() {
 #[test]
 fn the_rule_reads_any_bytes() {
     use ceg_store::types::{Reading, Rule};
-    let rule = super::super::rule::CegRule;
+    let rule = super::super::rule::CegRule::default();
     let good = row(
         1,
         "chat:general",

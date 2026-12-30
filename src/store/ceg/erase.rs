@@ -157,6 +157,20 @@ pub(super) fn notices_of(
     Ok(notices.into_iter().map(hex::encode).collect())
 }
 
+/// The tombstones of this notice that can be read, in their order.
+fn tombstones_of(store: &CegStore, notice: &Id) -> Answer<Vec<PurgeTombstone>> {
+    let mut all = Vec::new();
+    for record in after_id(store, TOMBSTONES, notice, usize::MAX)? {
+        all.extend(read::<Kept>(
+            store,
+            TOMBSTONES,
+            &[*notice, record].concat(),
+        )?);
+    }
+    all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
+    Ok(all.into_iter().map(|kept| kept.tombstone).collect())
+}
+
 /// This notice's header. `None`: there is none, or it cannot be read.
 pub(super) fn header_of(store: &CegStore, notice: &str) -> Answer<Option<PurgeExecution>> {
     let Some(id) = id_of(notice) else {
@@ -1514,17 +1528,13 @@ impl CegBackend {
         let (absence, node) = (self.absence(), self.node_key_id());
         self.statements("purge_tombstones_of", move |s| {
             let store = s.store;
-            let mut all = Vec::new();
-            for record in after_id(store, TOMBSTONES, &id, usize::MAX)? {
-                all.extend(read::<Kept>(store, TOMBSTONES, &[id, record].concat())?);
-            }
+            let all = tombstones_of(store, &id)?;
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
             let header = header(&s, node.as_deref(), &id)?;
             if header.is_none_or(|h| h.record_count != all.len() as u64) {
                 absence.may_lack("purge_tombstones_of");
             }
-            all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
-            Ok(all.into_iter().map(|kept| kept.tombstone).collect())
+            Ok(all)
         })
         .await
     }
@@ -1640,13 +1650,29 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(false);
         };
-        let node = self.node_key_id();
+        let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
         self.statements("purge_mark_finalized", move |s| {
             let _lock = s.lock();
             let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {
                 return Ok(false);
             };
             if header.finalized_at.is_some() {
+                return Ok(false);
+            }
+            // "Final" says that the bytes are gone. While they lie in a file the purge stays open, for the next who asks.
+            let mut named = vec![];
+            for tombstone in tombstones_of(s.store, &id)? {
+                let of_bytes = tombstone.plane == PurgePlane::Blob;
+                named.extend(id_of(&tombstone.record_ref).filter(|_| of_bytes));
+            }
+            let left = open
+                .waits
+                .nothing_is_left(&s, open.pieces.as_deref(), &named);
+            let nothing_is_left = left.map_err(|e| match e {
+                Failed::Store(e) => Failed::Store(e),
+                Failed::Own(e) => Error::Backend(e.to_string()).into(),
+            })?;
+            if !nothing_is_left {
                 return Ok(false);
             }
             let closed = PurgeExecution {

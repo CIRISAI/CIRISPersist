@@ -13,6 +13,7 @@ use crate::federation::edition2::store::FILE_FAMILY;
 use crate::federation::erasable;
 use crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS;
 use crate::federation::BlobError;
+use crate::store::ceg::footprint::PieceBytes;
 use crate::store::ceg::held::Statements;
 use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{disk_takes_none, erase, spaces, CegBackend, CegStore, Failed};
@@ -130,10 +131,14 @@ impl Waits {
     }
 
     /// Do what the open could not, and take away what [`Self::go_later`] noted, but for what is held again by now, or named by nothing any more.
-    pub(in crate::store::ceg) fn go_now(&self, s: &Statements) -> Done<()> {
+    pub(in crate::store::ceg) fn go_now(
+        &self,
+        s: &Statements,
+        pieces: Option<&PieceBytes>,
+    ) -> Done<()> {
         let store = s.store;
+        let _alone = s.lock();
         if self.open_left.load(Ordering::Relaxed) {
-            let _alone = s.lock();
             match work::clear(store, store.absence()) {
                 Err(e) if disk_takes_none(&e) => return Ok(()),
                 done => done?,
@@ -141,24 +146,55 @@ impl Waits {
             self.open_left.store(false, Ordering::Relaxed);
             store.absence().unfinished(OPEN_LEFT, 0, None);
         }
-        let all = self.later().clone();
-        if all.is_empty() {
-            return Ok(());
+        self.nothing_is_left(s, pieces, &[]).map(|_| ())
+    }
+
+    /// **Is nothing left of bytes that were to go?** The strict one of two questions: `has_blob` says "no" of bytes that nobody is given any
+    /// more, also while they still lie in a file, and this says that they are gone. Whoever writes down that an act is carried out to its
+    /// end asks this. It takes away what it can: what [`Self::go_later`] noted, what a cut delete left, and `named`, the bytes that the act
+    /// names, but nothing that has a row. No: something is there still, for the disk took no removal.
+    ///
+    /// Where facts were lost, bytes of `named` without a row may be somebody's, and stay without being counted.
+    ///
+    /// **Call it with the backend's lock held.**
+    pub(in crate::store::ceg) fn nothing_is_left(
+        &self,
+        s: &Statements,
+        pieces: Option<&PieceBytes>,
+        named: &[Sha],
+    ) -> Done<bool> {
+        let store = s.store;
+        let mut all = self.later().clone();
+        let noted = all.len();
+        for note in under(store, spaces::BLOB_GOING, &[])? {
+            all.insert(sha_at(&note, 0)?);
         }
+        if store.absence().sure() {
+            all.extend(named);
+        }
+        let mut left = 0;
         for sha in all {
-            let _alone = s.lock();
-            let to_go = !notices_of(store, &sha)?.is_empty() || work::is_going(store, &sha)?;
-            if to_go && !is_held(store, &sha)? {
+            let there = store.has_piece(&sha)? || pieces.is_some_and(|p| p.has_file(&sha));
+            let to_go = || {
+                let named = !notices_of(store, &sha)?.is_empty();
+                Done::Ok(named || work::is_going(store, &sha)?)
+            };
+            if there && !is_held(store, &sha)? && to_go()? {
                 match store.remove_piece(&sha) {
-                    Err(e) if disk_takes_none(&e) => break,
+                    Err(e) if disk_takes_none(&e) => {
+                        self.later().insert(sha);
+                        left += 1;
+                        continue;
+                    }
                     done => _ = done?,
                 }
             }
             self.later().remove(&sha);
         }
-        let left = self.later().len() as u64;
-        store.absence().unfinished(GO_LATER, left, None);
-        Ok(())
+        if noted > 0 || left > 0 {
+            store.absence().unfinished(GO_LATER, left, None);
+        }
+        Ok(left == 0)
     }
 
     fn asked(&self) -> std::sync::MutexGuard<'_, BTreeSet<Sha>> {

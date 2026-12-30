@@ -2294,7 +2294,8 @@ async fn a_question_is_answered_by_a_store_that_has_stopped() {
         assert!(refused.await, "the disk takes nothing");
         assert!(!ceg.has_blob(&id).await.expect("an answer"));
         let told = ceg.news().unfinished;
-        assert!(matches!(&told[..], [u] if u.left == 1), "{told:?}");
+        assert_eq!(told.len(), usize::from(there), "{told:?}");
+        assert!(told.iter().all(|u| u.left == 1), "{told:?}");
         ceg.maintain().await.ok();
         assert_eq!(ceg.news().unfinished, told, "still so");
     }
@@ -2338,6 +2339,78 @@ async fn a_use_time_that_cannot_be_written_is_no_error() {
     ceg.for_tests().disk_is_full(false);
     ceg.tree_cache_touch(&id, 3).await.unwrap();
     assert_eq!(minute().await, 3);
+}
+
+/// **A purge is final when its bytes are gone, and not before.** The removal of the bytes is refused and other writes go through: to a
+/// question they are not held, but the purge stays open, and that is no error. It closes when the upkeep has taken them, when a new start
+/// has, or by the same call once it can.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_purge_whose_bytes_lie_there_is_not_final() {
+    let now = crate::host::clock::now;
+    let notice = hex::encode([0xAB; 32]);
+    for end in ["upkeep", "a new start", "asked again"] {
+        for has_a_row in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut ceg = CegBackend::open(folder.path()).await.unwrap();
+            let id = match has_a_row {
+                true => {
+                    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+                    sha(MARK)
+                }
+                false => put_piece(&ceg, MARK).await,
+            };
+            take_down(&ceg, &id).await;
+            ceg.for_tests().bytes_stay(true);
+            if has_a_row {
+                assert!(ceg.has_blob(&id).await.unwrap());
+                assert!(ceg.delete_blob(&id).await.is_err());
+            }
+            for _ in 0..2 {
+                assert!(!ceg.has_blob(&id).await.unwrap(), "nobody is given them");
+                let closed = ceg.purge_mark_finalized(&notice, now()).await;
+                assert!(!closed.expect("no error"), "{end}: they are there");
+                let header = ceg.purge_execution(&notice).await.unwrap().unwrap();
+                assert_eq!(header.finalized_at, None, "{end}");
+                assert_eq!(files_with(folder.path(), MARK), 1);
+                assert_eq!(ceg.news().unfinished.len(), 1);
+            }
+            ceg.for_tests().bytes_stay(false);
+            match end {
+                "upkeep" => _ = ceg.maintain().await.unwrap(),
+                "a new start" => {
+                    drop(ceg);
+                    ceg = CegBackend::open(folder.path()).await.unwrap();
+                }
+                _ => {}
+            }
+            let closed = ceg.purge_mark_finalized(&notice, now()).await.unwrap();
+            assert!(closed, "{end}");
+            assert_eq!(files_with(folder.path(), MARK), 0, "{end}");
+            assert!(ceg.news().unfinished.is_empty(), "{end}");
+        }
+    }
+}
+
+/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, so none is final.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_purge_whose_bytes_lie_there_without_its_naming_them_is_not_final() {
+    let folder = tempfile::tempdir().unwrap();
+    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    ceg.store_planned_blob(plain(MARK)).await.unwrap();
+    take_down(&ceg, &sha(b"something else")).await;
+    ceg.for_tests().bytes_stay(true);
+    assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
+    let notice = hex::encode([0xAB; 32]);
+    let close = async || {
+        let now = crate::host::clock::now();
+        ceg.purge_mark_finalized(&notice, now).await.unwrap()
+    };
+    assert!(!close().await);
+    ceg.for_tests().bytes_stay(false);
+    assert!(close().await);
+    assert_eq!(files_with(folder.path(), MARK), 0);
 }
 
 /// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
