@@ -2411,6 +2411,7 @@ async fn a_purge_whose_bytes_lie_there_without_its_naming_them_is_not_final() {
     ceg.for_tests().bytes_stay(false);
     assert!(close().await);
     assert_eq!(files_with(folder.path(), MARK), 0);
+}
 
 /// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
 const TO_GO: [&str; 3] = ["named", "going", "loose"];

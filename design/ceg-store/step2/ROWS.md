@@ -752,9 +752,9 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 - **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
   says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
 
-**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 92 mistakes into a checkout, builds once and runs the tests
+**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 103 mistakes into a checkout, builds once and runs the tests
 with each: 56 of the reads, the rule, a genesis and the threads, and a write without the lock for each of the 36 functions, `drop_held_row` among
-them. It takes some 20 minutes on four cores. On `c38d7e5b` none was missed (that commit is taken back since). A mistake whose text is gone stops it, by name. Not in it: the
+them. It takes some 20 minutes on four cores. None was missed on `5a385bd8`. A mistake whose text is gone stops it, by name. Not in it: the
 comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
 
 **Mistakes planted, each alone:**
@@ -832,3 +832,109 @@ first question. The two cases with "the node goes on" are not applied by it, on 
 door takes no roster any more. Up to 63.8.0 `halt::put_invocation` with the roster of the held bundle that seats the signer did.
 
 A halt that was set by the Python door `set_active_halt` (`ffi/pyo3.rs:5241`) has no statement at all, so it is gone with its latch (read).
+
+(Section 18, on the list of changed facts, is not in this commit.)
+
+## 19. The first open after the rule changed
+
+When `CegRule::version` is another, the open makes the index again from the log before anybody has the store. **Measured** on 2026-12-29, release build without link-time
+optimisation, 4 processors, a virtual disk; statements of 3,917 bytes made from ten signed ones, each with three keys, one key in order of row and one name; `CegBackend::open` in
+a process of its own. How: `index_again_measure.rs.txt`.
+
+| | 17,000 statements | 1,000,000 |
+|---|---|---|
+| the same rule | 4 ms, cold 13 ms | 3 ms, cold 20 ms |
+| **another rule** | **0.6 to 0.7 s**, cold 0.7 s | **84 to 95 s**, cold 87 s |
+| another rule that gives two keys more | 0.7 s | 90 to 92 s |
+| most memory of the process | 34 MB | 45 MB |
+| the index's file; with the two keys | 17.9 MB, the same | 1,095 MB; 1,142 MB |
+
+- Reading a statement by the rule takes 12 to 14 us, so about 13 s of the 87. The rest is the log's and the index's.
+- **Killed after 30 s, the next open goes on** and does not begin again: 72 s more, then 4 ms. A power cut at this place was not run here.
+- Two keys more cost little of it. What costs is that the index is made again at all.
+- **It happens today with every release that moves `PROOF_RULES`**, for that text is in the version: from 63.4.0 to 63.9.0 it moved twice (26.1.0, 27.0.0, 27.4.0). It is there because
+  a family and an address are read by tables of CIRISVerify. Most releases may leave these as they are; that was not looked into.
+- Not measured: a phone, a slow disk, a store with facts and blobs.
+
+## 20. The same update on SQLite, and where the time goes
+
+**Measured** on 2026-12-29, same machine and kind of build; `after_an_update_measure.rs.txt`: two builds that differ in the text of `PROOF_RULES` alone. A store has 2,000 key records with
+sound signatures, which are read, and for the rest messages that nobody reads. The time of an open is here that of the whole `Engine`.
+
+| 1,000,000 statements | SQLite | the new store |
+|---|---|---|
+| an open, the same release, nothing in the system's cache | 15.8 s | 3.3 s |
+| the same, in its cache | 1.9 s | 1.7 s |
+| **the first open after `PROOF_RULES` moved** | **1.9 s**: nothing is made again | **90 s**: the index is made again |
+| the first read of a row after it, which proves its statement again | 5.3 ms | 4.9 ms |
+| any other read of a row | 0.14 to 0.16 ms | 0.13 to 0.19 ms |
+| **the first open after a release that reads its columns from the statements anew** | **463 s** | the same 90 s |
+| most memory of the process | 1.0 to 1.1 GB | 33 MB, 47 MB while the index is made |
+
+With 17,000: after `PROOF_RULES` moved 0.07 s and 0.8 s; the columns anew 1.1 s.
+
+- **On both stores the proofs are run again at the reads and not at the open**, each once, and kept. That part costs the same. The index comes on top of it on the new store.
+- SQLite has the like of our making again: `index_v` (V309) says of a statement that its columns are to be read again, and the open does it before anybody is served, 500 to a
+  transaction. The test set it to 0 for all.
+- That an `Engine` opens in seconds and not in milliseconds is on both stores: on the new one its start reads all statements once (4 GB). Which question does it was not looked into.
+
+**Where the 86 s go**, by a clock around each part:
+
+| | |
+|---|---|
+| the index's own inserts (`index.add`, redb) | 70 s |
+| the rule reads the statement | 12 s |
+| the index is flushed on the way | 2.3 s |
+| the log is read and checked | 1.9 s |
+
+One of the four processors works. **No signature is proven** (none was counted, and `CegRule` calls no such thing). **More memory does not help**: with 64 and 256 MB for the index it is 89 and 91 s, with
+1 GB 68 s. So it is the work in redb and not the disk.
+
+## 21. What the rule takes from CIRISVerify
+
+Read in 27.4.0, and compared with 26.1.0 and 27.0.0, the two before it here.
+
+| what | where the rule uses it | did it change since 26.1.0 |
+|---|---|---|
+| `cde::decode`, which also refuses what is not in the one form | every statement, its header and its payload | **yes**, 26.1.0 to 27.0.0: a decimal whose large mantissa is divisible by ten is refused |
+| `namespace_match::family_id`, which only writes a name in another way | about ten names that stand in Persist | no |
+| `namespace_match::resolve`, which reads the registry | one name, that of the custody receipts | the registry did; this answer was not run on the old one |
+| `edition2::hash_digest_value`, `IDENTITY_REF_PREFIX` | the address of a custody receipt; to whom a welcome is addressed | no |
+
+**So a fingerprint of families and addresses is not enough**: it would have missed the one change there was. The rest of the rule is Persist's own (`address_of`, `names_of`, `placement_of`,
+`room_of`), and until section 22 nothing noticed if one of them changed and `REVISION` stayed.
+
+## 22. When the index is made again, and what stands before a wrong one
+
+**Decided by the lead.** `PROOF_RULES` is out of the version. A new CIRISVerify that leaves alone what the rule takes makes no index again. The version is `REVISION` and `rule/readings.txt`.
+
+**Measured, 1,000,000 statements, the first open after `PROOF_RULES` moved: 90 s before, the time of any other open now.** The kept proofs end by themselves: each has the number of its rules in its own
+key. After such a release no old one is given out, and the first read of a row proves it again (2,000 of 2,000, 5.2 ms a row; 0.16 ms at the next read).
+
+An index that is wrong tells nobody: a statement is held and not found. **Guards 1 and 2 are the nets for a change of the rule. The third catches what they cannot know of: a store that another build has written.**
+
+1. **One hash of what the rule reads** from 138,865 statements made from fixed seeds (`rule/tests.rs`): each family it knows, each member there, missing and of every kind of value, every refusal of the
+   decoder, spoilt bytes. It is compared in every run of the tests, 15 s in a debug build. Its file is part of the version, so whoever writes the new hash has every index made again.
+2. **A hash of the text of what the rule uses of CIRISVerify.** It is red when that text changes, until somebody has looked. The test asks `cargo metadata` for the folder, and **fails where the source is not
+   there**. It does not have `namespace_match::resolve`, whose one answer that counts is in guard 1.
+3. **A look at each open** (`look.rs`). The newest 8 statements and 4 from places by chance are taken out of the files of the log, by a function that has no store in its hands, and are looked for in the index under
+   each name and key. If one is not there, the index is made again within that open, the names of lost facts are taken over, and the news and a signal say it (`Mended`).
+
+**The check that counts:** CIRISVerify's own decoder was put back by hand to what it was in 26.1.0, for the one decimal of section 21. Both hashes turned red.
+
+**What the look does not see.** An old statement under a long list, such as its family, for a list is read 8 deep. A statement that the index does not hold at all, for a cut leaves such texts in the log too, and the index
+would be made again for nothing. An entry too many. And it is small, for an open is not to wait 5 ms for it:
+
+| the look alone, nine opens each | in the system's cache | not in it |
+|---|---|---|
+| 17,000 statements | 2.8 to 4.7 ms, the middle 3.5 | 10 to 14 ms |
+| 1,000,000 | 4.0 to 6.6 ms, the middle 4.9; the first after a while 10 | 11 to 25 ms |
+
+If a changed rule reads one statement in 10 otherwise, one open misses it with a chance of 28 %. One in 100: 89 %. One in 1,000: 99 %. That is the best case, where the key that is missing is one that could be looked for.
+So it is a net with wide holes, and an open more is a new throw.
+
+**Planted, each found:** eleven mistakes in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
+missing key is passed over. "The sample is taken through the index" cannot be written, for the function has no store; a test takes the sample with the index gone.
+
+**Which question reads everything at the start of an `Engine`** (section 20; seen with a debugger). On SQLite `plan_statistics_at_open`, at every open. On the new store `unreadable_bundles`, by `Engine::lost_root`, and **only where no
+root is in force**: 1,000,000 statements open in 20 ms with a root (cold 57), and in 1.5 s without (cold 3.3 s).

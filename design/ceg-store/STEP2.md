@@ -961,6 +961,15 @@ last change of facts writes them all, in 4 commits. No read of the store sees th
 last word counts. The first who use it are the proofs of statements: a proof kept in the index alone was made again with another outcome when only the index was
 lost.
 
+## When the index is made again because the rule reads otherwise
+
+**The index is made again when the rule reads otherwise, and not with every release of CIRISVerify** (part "rows"; more in `step2/ROWS.md`, sections 19 to 22). Guards 1 and
+2 (a hash of what the rule reads from 138,865 statements; a hash of the source it uses of CIRISVerify) are the nets for a change of the rule. The look at an
+open is the third and catches what the first two cannot know of, a store written by another build. The check that counts: CIRISVerify's own decoder was put
+back by hand to that of 26.1.0, and both hashes turned red. The look does not see an old statement under a long list, for it reads a list 8 deep, nor a
+statement that the index does not hold at all. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+to another machine without it is red with the feature `ceg`.
+
 ## The upkeep that a host's clock asks for
 
 `EngineMaintenance::Ceg(..).maintain()` gives the room of erased statements and of replaced facts back to the disk (`upkeep.rs`). **Nothing else does.** A
