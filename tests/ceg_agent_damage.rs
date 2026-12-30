@@ -220,6 +220,7 @@ async fn a_damaged_beginning_does_not_stop_the_agent() {
         let t = scene(home.path()).await;
         let two = t.two();
         damage(two, space, None).await;
+        assert_eq!(whole(two, space).await, (0, 1), "{space}");
         put_again(two, 2).await.unwrap();
         assert_eq!(failed(two, true).await, 0);
         assert_eq!(whole(two, space).await, (1, 1), "{space}");

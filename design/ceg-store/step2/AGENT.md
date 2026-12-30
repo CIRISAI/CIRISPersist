@@ -440,3 +440,8 @@ A test that counts, or that lets a random run decide, has a number in it below w
 
 **One was thin.** Where the second place had heard of the forgetting, and the row was damaged or purged at the first, no statement crossed afterwards: each place had told the other all, and nothing was offered again. So "none, none" said nothing of the row that the
 second place still has. Now it is offered again there (section 14). No fault was found by it.
+
+**Each of these was run with its damage taken out**, one kind at a time: nothing damaged, no facts lost, no cut, no renaming, no row gone, no two writers at once, and of the random runs each kind of step left out. All fail then, at the floor or at a check inside the case. Three did not at first,
+and are mended:
+- `a_damaged_edge_goes_with_its_node` and `a_damaged_beginning_does_not_stop_the_agent` passed with nothing damaged. They ask now that the damage is there.
+- `of_two_writers_of_one_version_one_is_refused` would have passed with one writer after the other. It counts now how often two were at work at one time (more than 40 rounds of 60).
