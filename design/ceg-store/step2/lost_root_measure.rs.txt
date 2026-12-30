@@ -1,0 +1,62 @@
+// A measurement of KEYS.md, "The start of a node and its genesis", and no part of the build: the look through the whole log on a start without a root.
+// How to run it: put this in a file of its own in `tests/`, with MEASURE_DIR as a folder with 5 GB of room, and
+// `cargo test --release --test NAME --features "sqlite test-anchor ceg ceg-under-test" -- --nocapture`.
+#![cfg(all(feature = "ceg-under-test", feature = "test-anchor"))]
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::federation::edition2::fixture_genesis::*;
+use ciris_persist::federation::FederationDirectory as _;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::store::ceg::CegBackend;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::{self, Value};
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+use std::time::Instant;
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn measure() {
+    let t = |s: &str| Value::Text(s.into());
+    let s = bundle_v2();
+    let mut m = vec![(t("asserted_at"), Value::Uint(1)), (t("author"), t(s.holder_identity_ref(0))), (t("nonce"), Value::Bytes(vec![0xAB; 32]))];
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    let st = ciris_verify_core::edition2::sign_row_statement(&s.holder_key(0), s.holder_identity_ref(0), FAMILY_KEY_ID, "scores", "accord:invoke:notify:{notify_id}", &Value::Map(m), vec![]).unwrap();
+    let at = st.windows(32).position(|w| w == [0xAB; 32]).unwrap();
+    let base = std::env::var("MEASURE_DIR").unwrap();
+    let folder = std::path::PathBuf::from(base).join("m");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut n = 0u64;
+    let start = |f: std::path::PathBuf| async move {
+        let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "m").unwrap();
+        let signer = Arc::new(LocalSigner::from_parts(SigningKey::from_bytes(&[0x64; 32]), "m".into(), Some(Arc::new(mldsa)), Some("m".into())));
+        let t = Instant::now();
+        let e = Engine::with_signer_pre_genesis(signer, &format!("ceg://{}", f.display())).await.unwrap();
+        (t.elapsed(), e)
+    };
+    for to in [100_000u64, 1_000_000] {
+        let c = Arc::new(CegBackend::open(&folder).await.unwrap());
+        let t = Instant::now();
+        let mut tasks = vec![];
+        let (from, step) = (n, (to - n) / 64);
+        for k in 0..64 {
+            let (c, st) = (c.clone(), st.clone());
+            tasks.push(tokio::spawn(async move {
+                for i in from + k * step..from + (k + 1) * step {
+                    let mut st = st.clone();
+                    st[at..at + 8].copy_from_slice(&i.to_be_bytes());
+                    c.put_edition2_statement(&decode_statement(&st).unwrap()).await.unwrap();
+                }
+            }));
+        }
+        for t in tasks { t.await.unwrap(); }
+        n = to;
+        println!("M {to} put in {:?}, a statement has {} bytes", t.elapsed(), st.len());
+        drop(c);
+        for _ in 0..3 {
+            let (whole, e) = start(folder.clone()).await;
+            let ciris_persist::BackendDispatch::Ceg(ceg) = e.backend() else { panic!() };
+            let t = Instant::now();
+            let l = ceg.everything_lost().await.unwrap();
+            println!("M {to}: a start {whole:?}, the look alone {:?} {}", t.elapsed(), l.statements.len());
+        }
+    }
+}
