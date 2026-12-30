@@ -870,6 +870,9 @@ On the simulated disk, `store_full`, but for the last line.
 | l | `not-told` | the host has made a safe change after the open that told it, or has closed the store | `what_a_refused_open_found_is_told` |
 | m | an index that is found broken only while it is told what the log has more empties its own file | **not everything**: that it was damaged is told, not where | by reading; see "What is not covered" |
 
+**No error that comes before the store asks for its index lets the open go on** (`index_kept_until_noted`, part C, on the frozen store): one failing read, write or sync there, 480 of them in 16 kinds of start,
+ended the open each time. Of two errors in one open only the first came in 3,825 cases: 3,822 opens had ended with it, among them all 1,105 where it came before the index was asked for, and 3 went on and never came to the second.
+
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
 A write that finds no room is taken back and refused, and the same open log takes the next one when there is room (`src/log/mod.rs`, "A full disk does not
