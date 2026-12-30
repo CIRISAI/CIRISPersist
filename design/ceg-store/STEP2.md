@@ -24,7 +24,7 @@ the second commit, tried first on `ceg-store/s2-second`.
 | the same, `SHIFT` 8 to 15 | `6622c75b6` | three red, see below |
 | planted mistakes of the shell (`plants.py`, `plants_shared.py`) | `7b5f150bd` | 81 of 81 found |
 | 16 more, for deletes that wait for a damaged statement | `239637e97` and before | all found |
-| planted mistakes of "erase" (`plants_erase.py`) | its own branch | 117 of 117 found |
+| planted mistakes of "erase" (`plants_erase.py`) | the files of `bdf180276` | 117 of 117 found |
 | planted mistakes of "rows" (`plants_rows.py`, `plants_damaged.py`) | its own branch | 148 of 148 found |
 | Clippy with `-D warnings`, four sets of features | `bdf180276` | silent |
 
@@ -55,12 +55,17 @@ Ten ask for SQLite itself (its file, its plans, its upgrade): `storage_summary_c
 | `ceg_last_cuts::the_open_that_finds_the_loss` | 1 | the test's model: an open that was cut counts the same loss once more | mended |
 | the same comparison in `blobs` and `agent_records`, two tests of threads | several | floor or setup | mended |
 
-After these mends the 16 seeds have not been run again as a whole.
+One more, under its own seed, on `bdf180276`: `beside::a_store_that_begins_anew_at_an_open_is_allowed`, "seed 9: never met": a precondition of its scene, open.
+
+After these mends the 16 seeds have not been run again as a whole. The tests of seeds 11, 13 and 14 have: green under all 16.
 
 ### Known limits
 
-- **With the file `statements-lost` gone nothing waits, and nothing tells.** The same holds for `facts-lost` and this device's own facts. A host that was told
-  once must not rely on the word being there for ever: it notes for itself what it was told.
+- **With the file `statements-lost` gone nothing waits any more, and `statements_lost` is false.** This is so once the index was made without the lost
+  statements. A segment that is missing is still named in the news' `damage_at_open`. A hole, or a damaged header in the middle, is said by nothing, and two or
+  three statements behind it read as if they had never been there. The same holds for `facts-lost` and this device's own facts. **A delete that waits for a loss goes on after
+  that.** It is step 1's to mend (`ceg-store/OPEN.md`, "The first mend behind the hash"). A host that was told once must not rely on the word being there
+  for ever: it notes for itself what it was told.
 - **Sealed words whose SEAL is lost:** a takedown or a withdrawal does not find the sealed copy. It stays in its file, nothing waits for it, and
   `Engine` names no bytes; only `News` counts `disclosure_seal_of`. There is no test of it. A mend is possible: `BLOBS_RECEIVED` still says with which row
   the copy came (`step2/BLOBS.md`, 4a and 9).
@@ -101,7 +106,8 @@ For the third:
 1. Open the log anew in place after an error that is not a full disk, some 150 to 250 lines; try the index again after a pause.
 2. After #1407, take out the 126 functions that nobody calls then. The number 53 (`KEEP_EPOCHS`) is never used again, nor 55 (`LEFT_AT_MOVE`).
 3. The mend of `statements-lost`, with step 1.
-4. For step 3: a tombstone for a withdrawal's bytes together with its header; "it is there and cannot be read" as an answer of its own in
+4. Sealed words whose SEAL is lost: first the test (the seal lost, then a takedown and a withdrawal: `bytes_left()` lists the copy), then the mend.
+5. For step 3: a tombstone for a withdrawal's bytes together with its header; "it is there and cannot be read" as an answer of its own in
    `src/ask`, 15 to 20 places, which is the owner's to decide.
 
 ### How to run it
