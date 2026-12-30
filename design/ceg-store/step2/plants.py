@@ -34,7 +34,7 @@ KEYS = "binary(ceg_lost_keys) or binary(ceg_lost_key) or binary(ceg_agent_damage
 START = "binary(ceg_lost_start) or binary(ceg_shell) or test(ceg::lost)"
 QUIET = "test(ceg::quiet)"
 LATER = "test(ceg::later)"
-UNREAD = "binary(takedown_rooms) and (test(a_purge_does_not_end) or test(a_sweep_says) or test(a_sweep_takes_away) or test(no_purge_ends_before))"
+UNREAD = "binary(takedown_rooms) and (test(a_purge_does_not_end) or test(a_sweep_says) or test(a_sweep_takes_away) or test(nothing_is_deleted_before) or test(no_purge_ends_before))"
 CUTTING = "binary(ceg_damaged_and_said)"
 
 PLANTS = [
@@ -116,12 +116,16 @@ PLANTS = [
     ("a refusal that waits for the disk does not count", "binary(takedown_rooms) and test(the_hosts_newest)", [("erase.rs", "        _ = store.later(&change);\n    }\n    done?;\n    store.absence().purge_waits", "        if !IF { _ = store.later(&change); }\n    }\n    done?;\n    store.absence().purge_waits")]),
     ("a delete goes on while a row that bears on it is damaged", UNREAD, [("unread.rs", "        if may_say.is_empty() {", "        if may_say.is_empty() || IF {")]),
     ("a reading from before the damage is believed", UNREAD, [("unread.rs", "        if !rows.is_empty() {\n", "        if !rows.is_empty() && !IF {\n")]),
-    ("a damaged ruling on another act holds a delete back", UNREAD, [("unread.rs", "            if !of_another {", "            if !of_another || IF {")]),
+    ("a damaged ruling on another act holds a delete back", UNREAD, [("unread.rs", "            if !of_another && !is_let_go {", "            if (!of_another || IF) && !is_let_go {")]),
     ("a header read twice begins the judging anew", "test(what_was_met_since)", [("unread.rs", "        met.since.entry(act).or_insert(now);", "        if IF { met.since.insert(act, now); } else { met.since.entry(act).or_insert(now); }")]),
     ("a cut goes on while the end of its key is damaged", CUTTING, [("unread.rs", "    let Some((call, about)) = call.and_then(|call| Some((call, call.cuts.as_ref()?))) else {", "    let Some((call, about)) = call.filter(|_| !IF).and_then(|call| Some((call, call.cuts.as_ref()?))) else {")]),
+    ("a door cuts outside of the guard: the host's own cut", CUTTING, [("../../engine/piece_doors.rs", "        Box::pin(self.cutting(&[*row], cut)).await", "        if IF { return cut.await; }\n        Box::pin(self.cutting(&[*row], cut)).await")]),
+    ("a door cuts outside of the guard: the bytes offered again", CUTTING, [("../../engine.rs", "        let cut = Box::pin(self.cutting(&[*row], cut)).await;", "        let cut = if IF { cut.await } else { Box::pin(self.cutting(&[*row], cut)).await };")]),
     ("any damaged row stops a cut", UNREAD, [("unread.rs", "    let mut bears = of_a_seat || about.contains(&row);", "    let mut bears = of_a_seat || about.contains(&row) || IF;")]),
     ("only a row that names the withdrawal stops its cut", CUTTING, [("unread.rs", "    let of_a_seat = crate::ask::seats::is_seat_family(family)\n", "    let of_a_seat = !IF && crate::ask::seats::is_seat_family(family)\n")]),
-    ("a purge ends though what was lost was not seen", UNREAD, [("unread.rs", "    if of_no_list.is_empty() && absence.statements_counted()", "    if of_no_list.is_empty() && absence.statements_counted() == 0 || IF { return Ok(()); }\n    if of_no_list.is_empty() && absence.statements_counted()")]),
+    ("a purge ends though what was lost was not seen", UNREAD, [("unread.rs", "    let Some(of_no_list) = unseen_loss(s)? else {", "    let Some(of_no_list) = unseen_loss(s)?.filter(|_| !IF) else {")]),
+    ("what the host has seen goes on holding back", UNREAD, [("unread.rs", "        return Ok(!is_seen(s.store, &damaged.statement)?);", "        return Ok(IF || !is_seen(s.store, &damaged.statement)?);")]),
+    ("a cut goes on though what was lost was not seen", UNREAD, [("unread.rs", "    if let Some(of_no_list) = unseen_loss(s)? {", "    if let Some(of_no_list) = unseen_loss(s)?.filter(|_| !IF) {")]),
     ("a word for one loss holds for the next", UNREAD, [("unread.rs", "    Ok(first.first() == Some(&key))", "    if IF { return Ok(!store.facts(spaces::DEVICE, LOSSES_SEEN, 1)?.is_empty()); }\n    Ok(first.first() == Some(&key))")]),
     ("a row lapses though one of its voices is damaged", "binary(ceg_erase) and test(does_not_lapse)", [("erase.rs", "            if s.has_a_damaged_voice(&row)? {", "            if s.has_a_damaged_voice(&row)? && !IF {")]),
     ("a sweep does not say that a row is damaged", UNREAD, [("../../engine.rs", "                first.get_or_insert(why);\n                out.failed += 1;\n            }\n            b.unfinished(", "                first.get_or_insert(why);\n                out.failed += u64::from(!IF);\n            }\n            b.unfinished(")]),

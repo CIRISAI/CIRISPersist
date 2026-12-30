@@ -92,6 +92,7 @@ mod quiet;
 mod rest;
 mod rows;
 mod sealed;
+mod written_back;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};

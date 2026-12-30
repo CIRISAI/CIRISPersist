@@ -467,7 +467,7 @@ impl Engine {
     pub(super) async fn cut_withdrawn_row(&self, row: &RowId) -> bool {
         let node = self.local_derived_key_id().await.unwrap_or_default();
         let at = crate::host::clock::now();
-        self.with_own_copy_keys(async {
+        let cut = self.with_own_copy_keys(async {
             let mut cut = false;
             let d = on_backend!(self, b => crate::ask::disclosures::cut_if_withdrawn(b, row, &node, at).await);
             cut |= matches!(
@@ -479,8 +479,8 @@ impl Engine {
             cut |= f.unwrap_or(false);
             cut |= self.cut_withdrawn_file_chunks(row).await.unwrap_or(false);
             cut
-        })
-        .await
+        });
+        Box::pin(self.cutting(&[*row], cut)).await
     }
 }
 
