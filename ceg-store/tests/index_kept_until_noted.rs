@@ -393,7 +393,8 @@ fn nor_do_two() {
     assert!(seen.faults > 1000 && seen.gone > 200, "{seen:?}");
     // an error before the store has asked for its index ends the open, so there is no second one behind it
     assert!(seen.before_the_index == 0 && seen.ended_before_the_index > 100, "{seen:?}");
-    assert!(seen.went_on <= 10 && seen.note_left <= 10, "{seen:?}");
+    // it goes on in 1 to 8 under sixteen shifts, and each of them was asked whether it tells of its error
+    assert!(seen.went_on <= 20 && seen.note_left <= 10, "{seen:?}");
 }
 
 /// An error, and the process is killed at any operation after it or before. If the index has gone by then the next open says why.

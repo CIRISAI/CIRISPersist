@@ -11,26 +11,35 @@ use ceg_store::{
 use std::{collections::BTreeSet, sync::Arc};
 use store_common::*;
 
-/// What is wrong with the store on this disk, and whether its open told of anything. And why the index broke.
-fn wrong(files: &SimFiles) -> (Option<(String, bool)>, Option<Broke>) {
+/// What is wrong with the store on this disk, and whether its open told of anything. Why the index broke. And whether it names
+/// something that was removed since the index was written (`removed` says of what that is so): the log can have tidied away the
+/// removal, and then such a name reads "damaged".
+fn wrong(files: &SimFiles, removed: &dyn Fn(&[u8]) -> bool) -> (Option<(String, bool)>, Option<Broke>, bool) {
     let (s, opening) = match open(files) {
         Ok(it) => it,
-        Err(e) => return (Some((format!("does not open: {e}"), false)), None),
+        Err(e) => return (Some((format!("does not open: {e}"), false)), None, false),
     };
     let held = s.feed(0, usize::MAX).unwrap();
     let damaged = held.iter().filter(|h| !s.read(h).is_ok_and(|v| v.text != Text::Damaged)).count();
     let right = index_is_right(&s, files.disk(), settings()).unwrap();
     let told = opening.index_made_again || opening.index_broke.is_some() || !opening.damage.is_empty();
     // where the index was newer than the log it knows names of facts that the log has not: these are told of, and read "damaged"
-    let right = right || opening.facts_lost && all_but_lost_names(&s, files);
-    let wrong = (damaged, right) != (0, true);
-    let what = wrong.then(|| (format!("{damaged} of {} read damaged, index right: {right}", held.len()), told));
+    let more = if right { None } else { all_but_lost_names(&s, files) };
+    // the open says how many such names there are, whether each was lost or removed
+    let said =
+        more.as_ref().map_or(!right, |names| names.len() == opening.facts_named) || opening.facts_named == 0 && right;
+    let of_before = !opening.facts_lost && more.as_ref().is_some_and(|names| names.iter().all(|n| removed(n)));
+    let right = right || of_before || opening.facts_lost && more.is_some();
+    let wrong = (damaged, right, said) != (0, true, true);
+    let what = wrong.then(|| {
+        (format!("{damaged} of {} read damaged, index right: {right}, {} named", held.len(), opening.facts_named), told)
+    });
     assert!(opening.index_made_again || opening.index_broke != Some(Broke::Older), "older, and not made again");
-    (what, opening.index_broke)
+    (what, opening.index_broke, of_before)
 }
 
-/// All is as without the index, but that more facts are named, each of which reads "damaged".
-fn all_but_lost_names(s: &Sim, files: &SimFiles) -> bool {
+/// All is as without the index, but that more facts are named, each of which reads "damaged": these.
+fn all_but_lost_names(s: &Sim, files: &SimFiles) -> Option<Vec<Vec<u8>>> {
     let (without, _) = open(&without_index(files.disk())).unwrap();
     // the last lines are the facts of each space, and the pieces
     let rest = |s: &Sim| {
@@ -44,16 +53,18 @@ fn all_but_lost_names(s: &Sim, files: &SimFiles) -> bool {
     let pieces = |s: &Sim| s.pieces(&[0; 32], usize::MAX).unwrap().into_iter().collect::<BTreeSet<_>>();
     let (with, less) = (named(s), named(&without));
     let (more, fewer) = (pieces(s), pieces(&without));
-    rest(s) == rest(&without)
+    let is = rest(s) == rest(&without)
         && content(s).unwrap() == content(&without).unwrap()
         && less.is_subset(&with)
         && fewer.is_subset(&more)
         && with.difference(&less).all(|(space, key)| matches!(s.fact(*space, key), Err(Error::Damaged { .. })))
-        && more.difference(&fewer).all(|p| matches!(s.read_piece(p, 0, usize::MAX), Err(Error::Damaged { .. })))
+        && more.difference(&fewer).all(|p| matches!(s.read_piece(p, 0, usize::MAX), Err(Error::Damaged { .. })));
+    let facts = with.difference(&less).map(|(space, key)| fact_name(*space, key));
+    is.then(|| facts.chain(more.difference(&fewer).map(piece_name)).collect())
 }
 
 /// The store at work, where much is erased and tidied, so that a segment is tidied more than once.
-fn work(files: &SimFiles, seed: u64, steps: u64, mut each: impl FnMut()) {
+fn work(files: &SimFiles, seed: u64, steps: u64, mut each: impl FnMut(Names)) {
     let mut run = Run::new(files, seed, settings(), None).unwrap();
     for n in 0..steps {
         run.step().unwrap();
@@ -64,23 +75,34 @@ fn work(files: &SimFiles, seed: u64, steps: u64, mut each: impl FnMut()) {
                 _ = run.store().tidy(segment as u32);
             }
         }
-        each();
+        each(run.truth.names());
     }
 }
 
 #[test]
 fn an_index_of_another_time() {
-    let (mut older, mut newer, mut told, mut said) = (0, 0, 0, 0);
+    let (mut older, mut newer, mut told, mut said, mut named) = (0, 0, 0, 0, 0);
     let mut found = vec![];
     // in a plain run those that show both ways in which it was wrong
     let all = 1..=env("SEEDS", 0);
     for seed in all.chain([5, 8].into_iter().filter(|_| std::env::var("SEEDS").is_err())) {
         let files = SimFiles::new();
-        let mut steps = vec![];
-        work(&files, seed, env("STEPS", 60), || steps.push(files.disk()));
+        // what there is at each step, and what there was until then
+        let (mut steps, mut now, mut ever) = (vec![], vec![], vec![Names::new()]);
+        work(&files, seed, env("STEPS", 60), |names| {
+            steps.push(files.disk());
+            let mut all = ever[ever.len() - 1].clone();
+            all.extend(names.clone());
+            ever.push(all);
+            now.push(names);
+        });
         for (l, log) in steps.iter().enumerate() {
             // with its own index it is not older
-            assert_eq!(wrong(&SimFiles::from_disk(log.clone(), false)), (None, None), "seed {seed}, step {l}");
+            assert_eq!(
+                wrong(&SimFiles::from_disk(log.clone(), false), &|_| false),
+                (None, None, false),
+                "seed {seed}, step {l}"
+            );
             for (i, index) in
                 steps.iter().enumerate().filter(|(i, _)| *i != l && (i * 7 + l) % env("EACH", 3) as usize == 0)
             {
@@ -91,7 +113,9 @@ fn an_index_of_another_time() {
                 disk.0.insert("index".into(), b.clone());
                 let files = SimFiles::from_disk(disk, false);
                 *if i < l { &mut older } else { &mut newer } += 1;
-                let (what, broke) = wrong(&files);
+                let removed = |n: &[u8]| i < l && ever[i + 1].contains_key(n) && !now[l].contains_key(n);
+                let (what, broke, of_before) = wrong(&files, &removed);
+                named += u64::from(of_before);
                 if broke == Some(Broke::Older) {
                     assert!(i < l, "log {l}, index {i}: it is not older");
                     said += 1;
@@ -108,12 +132,15 @@ fn an_index_of_another_time() {
         "{older} with an older index, {newer} with a newer one; {told} not as the log and told of; {} WITHOUT A WORD",
         found.len()
     );
+    println!("{named} name something that was removed since");
     println!("{said} were made again, and the open says that they are older");
     assert!(older > 300 && newer > 300 && said > 200, "{older}, {newer}, {said}");
     found.iter().take(40).for_each(|f| println!("  {f}"));
     assert!(found.is_empty());
     // a word is no excuse: whatever index was there, each open tells and is right
     assert_eq!(told, 0, "not as the log");
+    // 34 to 176 of 1,180 under sixteen shifts
+    assert!(named <= older / 4, "{named}");
 }
 
 /// The last record before the end of the last commit of a segment: its kind, and the segment that it is about if it is a word.

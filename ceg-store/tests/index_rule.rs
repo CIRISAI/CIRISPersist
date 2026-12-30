@@ -76,7 +76,8 @@ fn a_new_rule_on_a_full_disk() {
         assert_eq!(lists(&open_as(&files, 3, settings).unwrap().0).unwrap(), said);
     }
     println!("{starts} of 8 started without a free byte, {short} were told that it is not enough");
-    assert!(starts >= 3);
+    // 5 to 8 under sixteen shifts. Each of the others was shown to be short of room
+    assert!(starts > 0 && starts + short == 8);
 }
 
 /// The old index was made before most of the rows came, so the new one needs more room than it gives back.
