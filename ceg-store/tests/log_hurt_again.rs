@@ -18,10 +18,12 @@ type Told = Vec<(String, String, u64, u64)>;
 type Read<T> = std::result::Result<T, ()>;
 
 struct Looked {
-    /// How long each text is. `None`: erased.
-    rows: BTreeMap<u64, Read<Option<usize>>>,
+    /// `None`: erased.
+    rows: BTreeMap<u64, Read<Option<Vec<u8>>>>,
     facts: BTreeMap<(Space, Vec<u8>), Read<Vec<u8>>>,
     told: Told,
+    /// The index was gone on with.
+    fits: bool,
 }
 
 impl Looked {
@@ -52,12 +54,12 @@ fn look(files: &SimFiles, index: &Model, said: &mut Vec<(usize, Told)>) -> Resul
         m.add(&c);
         Ok(())
     })?;
-    let mut looked = Looked { rows: BTreeMap::new(), facts: BTreeMap::new(), told: told(&damage) };
+    let mut looked = Looked { rows: BTreeMap::new(), facts: BTreeMap::new(), told: told(&damage), fits: o.index_fits };
     looked.told.extend(said.iter().flat_map(|s| s.1.iter().cloned()));
     for (n, e) in &m.rows {
         let is = match log.statement(e.at, &e.statement) {
             _ if m.erased.contains(n) => Ok(None),
-            Ok(s) => Ok(s.bytes.map(|b| b.len())),
+            Ok(s) => Ok(s.bytes),
             Err(Error::Damaged { .. }) => Err(()),
             Err(e) => return Err(e),
         };
@@ -93,15 +95,41 @@ fn word(disk: &Disk, facts: bool) -> Position {
     word.max().unwrap_or_default()
 }
 
+/// Whether the end of the commit before this place is not as it was, nor what stands at the place itself: so nothing that can be read says
+/// that a commit ends there, and the file goes on behind it. An index with this place was not believed once.
+fn is_in_ruins(sound: &Disk, disk: &Disk, log: &str, p: Position) -> bool {
+    // a segment that is being tidied has two files, and which of them counts is not asked here
+    let mut names = [sound, disk].map(|d| {
+        let files = d.0.iter().filter(|f| f.0.starts_with(&format!("{log}-{:08}", p.segment)) && !f.1.is_empty());
+        files.map(|f| f.0.clone()).collect::<Vec<_>>()
+    });
+    let [Some(name), Some(now)] = [names[0].pop(), names[1].pop()] else { return false };
+    if name != now || !names[0].is_empty() || !names[1].is_empty() {
+        return false;
+    }
+    let bytes = |d: &Disk, from: usize, to: usize| d.0[&name].get(from..to.min(d.0[&name].len())).map(<[u8]>::to_vec);
+    let p = p.offset as usize;
+    // the end record but for its mark, and the head at the place
+    let is_other = |from, to| bytes(disk, from, to) != bytes(sound, from, to);
+    p > 1080
+        && (is_other(p - 56, p - 32) || is_other(p - 16, p))
+        && bytes(disk, p, p + 1).is_some_and(|b| !b.is_empty())
+        && (is_other(p, p + 24) || bytes(sound, p, p + 1).is_none_or(|b| b.is_empty()))
+}
+
 /// What was confirmed, is not there, and nobody says so.
 fn silent(content: &Content, now: &Looked, told: &Told) -> Option<String> {
     for (n, row) in &content.rows {
-        let was = row.4.as_ref().map(|b| b.len());
+        let len = |b: &Option<Vec<u8>>| b.as_ref().map(Vec::len);
         match now.rows.get(n) {
             Some(Err(())) => {}
-            Some(Ok(is)) if *is == was || is.is_none() && is_told(told, false) => {}
+            Some(Ok(is)) if *is == row.4 => {}
+            // whatever is told: never another text, and none that was erased
+            Some(Ok(Some(is))) => {
+                return Some(format!("a statement: {:?} is another one of {}", len(&row.4), is.len()))
+            }
             _ if is_told(told, false) => {}
-            is => return Some(format!("a statement: {was:?} is {is:?}")),
+            is => return Some(format!("a statement: {:?} is {:?}", len(&row.4), is.map(|r| r.as_ref().map(len)))),
         }
     }
     let known = |k: &&(Space, Vec<u8>)| k.0 < 2;
@@ -173,7 +201,7 @@ fn hurt(disk: &Disk, rng: &mut SimRng) -> (Disk, String) {
 fn a_word_of_a_stopped_open_is_not_believed_over_a_later_loss() {
     let seeds = std::env::var("KILLS").map_or(12, |n| n.parse().unwrap());
     let (mut wrong, mut n) = (BTreeMap::<String, (usize, String)>::new(), [0; 3]);
-    let (mut refused, mut others, mut gone, mut limit, mut in_a_row) = (0, 0, 0, 0, 0);
+    let (mut refused, mut others, mut gone, mut limit, mut in_a_row, mut ruins) = (0, 0, 0, 0, 0, 0);
     for seed in 0..seeds {
         let files = SimFiles::new();
         let mut w = Work::new(files.clone(), SETTINGS, seed);
@@ -213,6 +241,11 @@ fn a_word_of_a_stopped_open_is_not_believed_over_a_later_loss() {
                 let mut told = looked.told.clone();
                 told.extend(said.iter().filter(|s| s.0 <= after).flat_map(|s| s.1.iter().cloned()));
                 n[at] += 1;
+                let covers = index.covers;
+                ruins += usize::from(
+                    looked.fits
+                        && (is_in_ruins(&sound, &disk, "log", covers.0) || is_in_ruins(&sound, &disk, "own", covers.1)),
+                );
                 others += usize::from(is_told(&told, true) || is_told(&told, false));
                 let mut fail = |what: String| {
                     let place =
@@ -262,8 +295,10 @@ fn a_word_of_a_stopped_open_is_not_believed_over_a_later_loss() {
             }
         }
     }
-    println!("{n:?} opens behind one that was stopped at once, somewhere, at its end; {refused} refused; {others} told a loss; {gone} times the second hurt took something; {limit} times the word was hurt with the last commit; {in_a_row} times more segments in a row");
+    println!("{n:?} opens behind one that was stopped at once, somewhere, at its end; {refused} refused; {others} told a loss; {gone} times the second hurt took something; {limit} times the word was hurt with the last commit; {in_a_row} times more segments in a row; {ruins} times an index was believed whose place is in ruins");
     wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
     assert!(wrong.is_empty());
+    // 17 to 47 in a plain run with SHIFT 0 to 15; none if nothing is hurt, and none (SHIFT 0 to 5) if such an index is not believed
+    assert!(ruins * 12 > 10 * seeds as usize, "{ruins}");
     assert!(n.iter().all(|n| *n > 30 * seeds as usize) && others > n[1] / 2, "{n:?} {others}");
 }

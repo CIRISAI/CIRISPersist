@@ -247,17 +247,35 @@ fn tidying_gives_room_back() {
     content(&(log, m)).unwrap();
 }
 
+/// One more commit, of two statements: where the second of them begins, and the end record.
+fn log_of_two(files: &Mem) -> [Position; 2] {
+    let mut log = Log::open(Arc::new(files.clone()), SETTINGS, Default::default()).unwrap().0;
+    let c = log.put(&[put(2, &[2; 100]), put(3, &[3; 100])], &TestRule).unwrap();
+    let at = c.entries[1].at;
+    let end = Position { segment: at.segment, offset: at.offset + at.len };
+    assert_eq!(c.covers, Position { offset: end.offset + 56, ..end });
+    [Position { offset: at.offset, ..end }, end]
+}
+
 /// An index of another log, or one that says more than the log has, is not believed.
 #[test]
 fn an_index_that_does_not_fit() {
     let (files, (mut log, _)) = fresh(SETTINGS);
     let c = log.put(&[put(1, &[1; 500])], &TestRule).unwrap();
     drop(log);
-    let fits =
-        |p: Position| Log::open(Arc::new(files.clone()), SETTINGS, (p, Position::default())).unwrap().1.index_fits;
+    // each time the same files: an open that is told of more than there is goes on in a new segment
+    let fits = |p: Position| {
+        let files = Mem::from(files.image());
+        Log::open(Arc::new(files), SETTINGS, (p, Position::default())).unwrap().1.index_fits
+    };
     assert!(fits(c.covers) && fits(Position::default()));
     let at = |segment, offset| Position { segment, offset };
     for p in [at(1, 1032), at(1, 1033), at(1, 8), at(1, c.covers.offset + 8), at(2, 1024), at(9, 0)] {
+        assert!(!fits(p), "{p:?}");
+    }
+    // between the two records of one commit, and before its end record
+    let two = log_of_two(&files);
+    for p in two {
         assert!(!fits(p), "{p:?}");
     }
     // the log is gone and the index says that there was one

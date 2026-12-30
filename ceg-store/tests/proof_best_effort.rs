@@ -265,7 +265,7 @@ fn without_syncs() -> (u64, u64) {
         assert!(r.confirmed_lost > 0, "the disk kept everything: {r}");
         let index = work.index.into_inner().unwrap();
         println!("  {index:?}");
-        assert_eq!(index.differ, 0);
+        assert_eq!((index.differ, index.better_without), (0, 0));
         let refused = work.refused.into_inner().unwrap();
         println!("  why it did not open: how often, and how often it did with the word: {refused:?}");
         assert!(refused.values().all(|r| r.0 == r.1), "{refused:?}");
