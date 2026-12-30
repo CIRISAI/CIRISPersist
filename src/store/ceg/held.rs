@@ -628,6 +628,7 @@ impl<'a> Statements<'a> {
             Text::Whole(bytes) => bytes,
             Text::Erased => return Ok(None),
             Text::Damaged => {
+                super::unread::met(voice.held.statement);
                 if self.store.absence().damaged_statement(voice.held.statement) {
                     tracing::warn!(
                         statement = %hex::encode(voice.held.statement),

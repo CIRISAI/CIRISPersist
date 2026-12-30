@@ -342,7 +342,7 @@ impl Scene {
     }
 
     /// `by`'s ruling in `r` that reverses the notice `n`.
-    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) -> Vec<u8> {
+    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) -> RowId {
         let d = reconsideration(
             &by.pen,
             &Reconsideration {
@@ -357,9 +357,7 @@ impl Scene {
             },
         )
         .expect("ruling");
-        let st = sign(by, &d).await;
-        put(&self.b.engine, &st, "a reversal").await;
-        st
+        put(&self.b.engine, &sign(by, &d).await, "a reversal").await
     }
 
     async fn finalizes(&self, n: &RowId) -> ciris_persist::ask::takedown::TakedownFinalized {
@@ -503,7 +501,7 @@ async fn a_message(dsn: &str) {
     let early = e.purge_finalize(&hex::encode(n.0)).await;
     assert_eq!(token(&early.expect_err("too early")), "purge_not_settled");
     assert_ne!(s.on_disk(w), Some(false), "kept for the window");
-    _ = s.reverses(&s.r, &s.first, &n, 2300).await;
+    s.reverses(&s.r, &s.first, &n, 2300).await;
     assert!(s.gives(&s.r, &st, w).await, "a reversal brings them back");
     day(31);
     assert!(s.finalizes(&n).await.voided, "and nothing is destroyed");
@@ -536,7 +534,7 @@ async fn a_message(dsn: &str) {
     assert_ne!(s.on_disk(gone), Some(true));
     // A reversal restores the row's standing and never the bytes; its author may
     // send them again.
-    _ = s.reverses(&s.r, &s.first, &n, 2600).await;
+    s.reverses(&s.r, &s.first, &n, 2600).await;
     assert!(!s.gives(&s.r, &st, gone).await);
     s.hold(&st, &d).await;
     assert!(s.gives(&s.r, &st, gone).await);
@@ -1362,7 +1360,7 @@ async fn a_small_file_on_the_own_screen(dsn: &str) {
         .takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100)
         .await;
     assert_eq!(shown().await, (false, false));
-    _ = s.reverses(&s.r, &s.first, &n, 2200).await;
+    s.reverses(&s.r, &s.first, &n, 2200).await;
     assert_eq!(shown().await, (true, true));
 }
 
@@ -1642,7 +1640,7 @@ fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
         let (e, notice) = (&s.b.engine, hex::encode(n.0));
         lose_a_purge::damage_the_header(e, &notice).await;
         assert!(!s.serves(&s.r, &f.st, &f.digest).await);
-        _ = s.reverses(&s.r, &s.first, &n, 2200).await;
+        s.reverses(&s.r, &s.first, &n, 2200).await;
         day(31);
         e.takedown_sweep().await.expect("sweep");
         let said = "OpenAgain { may_have_ended: false }, AskForItsEnd, community_standards";
@@ -2140,7 +2138,7 @@ fn a_takedown_left_open_is_closed_by_the_next_sweep() {
                     assert!(noted(&s).await, "{at}: it is remembered");
                 }
                 if lift {
-                    _ = s.reverses(&s.r, &s.first, &n, 2200).await;
+                    s.reverses(&s.r, &s.first, &n, 2200).await;
                     let done = s.finalizes(&n).await;
                     assert!(done.voided && !done.destroyed(), "{at}: {done:?}");
                     // what was refused as a whole is here still, and is given again
@@ -2270,7 +2268,8 @@ fn a_sweep_takes_away_the_notes_of_what_it_settled_and_no_other() {
         let hurt = b.for_tests().damage_row(&withdrawals[1].0).await;
         assert!(hurt.expect("damaged") > 0);
         let said = s.b.engine.withdrawal_sweep().await.expect("the sweep");
-        assert_eq!((said.settled, said.failed), (1, 0), "{said:?}");
+        // the damaged one is told as a row that could not be read
+        assert_eq!((said.settled, said.failed), (1, 1), "{said:?}");
         assert_eq!(
             (notes(&s).await, told(&s)),
             (1, 1),
@@ -2596,7 +2595,7 @@ fn a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again() {
             let asked = s.b.engine.purge_finalize(&hex::encode(n.0)).await;
             assert_eq!(asked.is_err(), refused, "{asked:?}");
             b.for_tests().bytes_stay(false);
-            _ = s.reverses(&s.r, &s.first, &n, 2200).await;
+            s.reverses(&s.r, &s.first, &n, 2200).await;
             starts_anew(&mut s).await;
             s.b.engine.takedown_sweep().await.expect("sweep");
 
@@ -2611,6 +2610,123 @@ fn a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again() {
             assert!(s.serves(&s.r, &f.st, &f.digest).await && s.holds(&f.digest).await);
             day(0);
         }
+    });
+}
+
+/// **A delete does not go on while a row that could say otherwise cannot be read.** The notice was lifted and the ruling is damaged; or the file's own
+/// row is, so nobody knows what it had. The host asks for the end and hears which row it is, no sweep ends it, nothing is deleted. A peer offers the row
+/// again, and all goes on as if it had never been damaged.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_does_not_end_while_a_row_that_bears_on_it_is_damaged() {
+    big(|| async {
+        for lifted in [true, false] {
+            let s = Scene::new("sqlite::memory:").await;
+            let e = &s.b.engine;
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let (mark, bytes) = (
+                "A FILE SOMETHING BEARS ON ",
+                file_of("A FILE SOMETHING BEARS ON "),
+            );
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let notice = hex::encode(n.0);
+            // of the first the ruling is damaged, of the second the file's row; and a ruling on another notice says nothing here
+            let other = a_file(&s, &file_of("ANOTHER FILE ")).await;
+            let other_digest = sha(&file_of("ANOTHER FILE "));
+            let of_another = s.takes_down(&s.a, &s.first, &other, &other_digest, WINDOWED, 2150);
+            let of_another = of_another.await.0;
+            let foreign = s.reverses(&s.r, &s.first, &of_another, 2160).await;
+            assert!(b.for_tests().damage_row(&foreign.0).await.expect("damaged") > 0);
+            let damaged = match lifted {
+                true => s.reverses(&s.r, &s.first, &n, 2200).await,
+                false => id(&st),
+            };
+            let dir = e.federation_directory();
+            let whole = dir.edition2_voices(&damaged).await.expect("held");
+            assert!(b.for_tests().damage_row(&damaged.0).await.expect("damaged") > 0);
+            day(31);
+            for _ in 0..2 {
+                let refused = e
+                    .purge_finalize(&notice)
+                    .await
+                    .expect_err("it is held back");
+                let Error::PurgeRefused { token, body } = &refused else {
+                    panic!("{refused:?}")
+                };
+                assert_eq!(*token, "takedown_content_unbound");
+                // of the file's own row the rule says by itself that it is not here
+                let named = if lifted { "damaged" } else { "lacks" };
+                assert_eq!(body[named], serde_json::json!([damaged.hex()]), "{body}");
+                e.takedown_sweep().await.expect("sweep");
+                let header = dir
+                    .purge_execution(&notice)
+                    .await
+                    .expect("read")
+                    .expect("held");
+                assert!(header.finalized_at.is_none(), "lifted {lifted}");
+                assert_ne!(s.on_disk(mark), Some(false), "lifted {lifted}");
+            }
+            for voice in &whole {
+                put(e, voice, "a peer offers it again").await;
+            }
+            let done = s.finalizes(&n).await;
+            assert_eq!(done.voided, lifted, "{done:?}");
+            assert_eq!(s.on_disk(mark), Some(lifted));
+            assert_eq!(s.serves(&s.r, &st, &digest).await, lifted);
+            day(0);
+        }
+    });
+}
+
+/// The author withdraws a file, and the withdrawal is damaged before a sweep carries it out. The sweep says that it could not read a row, in its answer
+/// and in the news. Offered again, it is carried out and nothing more is said.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_sweep_says_that_a_withdrawal_is_damaged() {
+    big(|| async {
+        let s = Scene::new("sqlite::memory:").await;
+        let e = &s.b.engine;
+        let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+            panic!("the CEG store")
+        };
+        let (mark, bytes) = (
+            "A FILE THAT IS WITHDRAWN ",
+            file_of("A FILE THAT IS WITHDRAWN "),
+        );
+        let st = a_file(&s, &bytes).await;
+        let w = content_withdraw(
+            &s.c.pen,
+            &Retraction {
+                target_statement: &st,
+                head: &s.first.head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2200,
+            },
+        );
+        let w = sign(&s.c, &w.expect("a withdrawal")).await;
+        // the node stops before the door cuts anything
+        b.for_tests().bytes_stay(true);
+        let row = put(e, &w, "a withdrawal").await;
+        b.for_tests().bytes_stay(false);
+        assert_ne!(s.on_disk(mark), Some(false));
+        assert!(b.for_tests().damage_row(&row.0).await.expect("damaged") > 0);
+        for _ in 0..2 {
+            let said = e.withdrawal_sweep().await.expect("a sweep");
+            assert_eq!((said.failed, said.settled), (1, 0), "{said:?}");
+            let news = e.store_news().expect("the news").unfinished;
+            let of_it = news.iter().find(|u| u.work == "withdrawal_sweep");
+            let first = of_it.and_then(|u| u.first.clone()).expect("the first");
+            assert!(first.contains(&row.hex()), "{first}");
+        }
+        put(e, &w, "offered again").await;
+        let said = e.withdrawal_sweep().await.expect("a sweep");
+        assert_eq!((said.failed, said.settled), (0, 1), "{said:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
     });
 }
 
@@ -3012,7 +3128,12 @@ fn an_end_waits_where_the_row_that_answers_the_act_is_damaged() {
                 let digest = &f.digest;
                 let down = s.takes_down(&s.a, &s.first, &f.st, digest, WINDOWED, 2100);
                 let act = down.await.0;
-                (act, s.reverses(&s.r, &s.first, &act, 2200).await)
+                let ruling = s.reverses(&s.r, &s.first, &act, 2200).await;
+                let dir = e.federation_directory();
+                (
+                    act,
+                    dir.edition2_voices(&ruling).await.expect("held").remove(0),
+                )
             };
             day(34);
             let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {

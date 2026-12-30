@@ -34,6 +34,7 @@ KEYS = "binary(ceg_lost_keys) or binary(ceg_lost_key) or binary(ceg_agent_damage
 START = "binary(ceg_lost_start) or binary(ceg_shell) or test(ceg::lost)"
 QUIET = "test(ceg::quiet)"
 LATER = "test(ceg::later)"
+UNREAD = "binary(takedown_rooms) and (test(a_purge_does_not_end) or test(a_sweep_says) or test(a_sweep_takes_away))"
 
 PLANTS = [
     # name, tests, [(file, text, what stands there instead)]
@@ -112,6 +113,11 @@ PLANTS = [
     ("the record is written after the first delete", "binary(takedown_rooms) and test(only_if_the_host_had_asked)", [("erase.rs", "            if let_go {", "            if let_go && !IF {"), ("erase.rs", "            if asked && !was_asked(s.store, &id)? {", "            if asked && IF {\n                note_asked(s.store, &id)?;\n            }\n            if asked && !was_asked(s.store, &id)? {")]),
     ("the host is refused and what it was let before still counts", "binary(takedown_rooms) and test(the_hosts_newest)", [("erase.rs", "        if done.voided {\n", "        if done.voided && !IF {\n")]),
     ("a refusal that waits for the disk does not count", "binary(takedown_rooms) and test(the_hosts_newest)", [("erase.rs", "        _ = store.later(&change);\n    }\n    done?;\n    store.absence().purge_waits", "        if !IF { _ = store.later(&change); }\n    }\n    done?;\n    store.absence().purge_waits")]),
+    ("a delete goes on while a row that bears on it is damaged", UNREAD, [("unread.rs", "        if may_say.is_empty() {", "        if may_say.is_empty() || IF {")]),
+    ("a reading from before the damage is believed", UNREAD, [("unread.rs", "        if !rows.is_empty() {\n", "        if !rows.is_empty() && !IF {\n")]),
+    ("a damaged ruling on another act holds a delete back", UNREAD, [("unread.rs", "            if !of_another {", "            if !of_another || IF {")]),
+    ("a header read twice begins the judging anew", UNREAD, [("unread.rs", "        met.since.entry(act).or_insert(now);", "        if IF { met.since.insert(act, now); } else { met.since.entry(act).or_insert(now); }")]),
+    ("a sweep does not say that a row is damaged", UNREAD, [("../../engine.rs", "                first.get_or_insert(why);\n                out.failed += 1;\n            }\n            b.unfinished(", "                first.get_or_insert(why);\n                out.failed += u64::from(!IF);\n            }\n            b.unfinished(")]),
     ("the news say after a refusal that a sweep ends it", "binary(takedown_rooms) and test(the_hosts_newest)", [("lost.rs", "            purge.2 = false;", "            purge.2 = IF;")]),
     ("a lost record is taken for nobody asked", "binary(takedown_rooms) and test(only_if_the_host_had_asked)", [("erase.rs", "may_have_ended: !store.absence().sure(),", "may_have_ended: !store.absence().sure() && !IF,")]),
     ("a purge made again is ended by a sweep without the record", "binary(takedown_rooms) and test(only_if_the_host_had_asked)", [("erase.rs", "            open.words.looked.store(all_kept, Relaxed);", "            open.words.looked.store(all_kept, Relaxed);\n            if IF {\n                let all = made_again_before(s.store)?.into_iter().filter(|p| !p.2);\n                return Ok(all.map(|p| RowId(p.0)).collect());\n            }")]),
