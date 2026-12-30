@@ -131,7 +131,7 @@ M = [
     ("the words alone are no store", [(VIEW, " || name == CONFIRMED;", ";")], [CMD]),
     ("an empty file is a sign of a store", [(VIEW, "if is_one && entry.metadata()?.len() > 0 {", "if is_one {")], [CMD]),
     # what an open found
-    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage, &anew.damage);\n", "")], [CMD, SIM]),
+    ("what an open found is no fault", [(CHECK, "    faults.add_told(&view.not_told.damage, &found);\n", "")], [CMD, SIM]),
     ("what an open found is told twice", [(CHECK, "                self.add_new(d);\n                if let", "                self.0.push(Fault { file: d.file.clone(), unknown: false, at: None, what: String::new(), between: None });\n                if let")], [CMD]),
     ("a loss that is still there is told again", [(CHECK, ".skip(i + 1).chain(found).any(", ".skip(i + 1).any(")], [CMD]),
     ("every loss is the same as another", [(CHECK, ".any(|other| is_one_loss(d, other))", ".any(|other| is_one_loss(d, other) || true)")], [CMD]),
@@ -141,6 +141,10 @@ M = [
     ("an empty not-told says something", [(VIEW, "        if len == 0 {\n            return Ok(());\n        }\n        let NotTold", "        let NotTold")], [CMD]),
     ("a torn end of not-told is not told", [(VIEW, "if *unread > 0 {", "if false {")], [CMD]),
     ("not-told is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == NOT_TOLD;")], [CMD]),
+    # where a store was closed
+    ("what a close knew to be there is not missed", [(CHECK, "for d in view.lost_since_closed()? {", "for d in view.lost_since_closed()?.into_iter().take(0) {")], [SIM]),
+    ("what a close knew is told beside the index", [(CHECK, "if !found.iter().any(|other| is_one_loss(&d, other)) {", "if true {")], [SIM]),
+    ("a log that goes on behind the close is short", [(VIEW, "(at > self.end(kind)).then_some(at)", "(at != self.end(kind)).then_some(at)")], [SIM]),
     # a log whose headers are all lost
     ("the salt in the words is not used", [(VIEW, "                    None => match (kind, self.log.salts()) {", "                    None if true => 0,\n                    None => match (kind, self.log.salts()) {")], [SIM]),
     ("the words do not say that a log is there", [(VIEW, " || by_word.is_some_and(has_record)", "")], [SIM]),

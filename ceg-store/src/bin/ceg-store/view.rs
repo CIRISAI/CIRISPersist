@@ -9,8 +9,8 @@ use super::{
 };
 use ceg_store::{
     index::{Index, MemoryIndex, RedbIndex, Walk, FORMAT},
-    log::{salts, Log, Settings, Which, LOOSE, PIECES},
-    store::{not_told, Broke, NotTold},
+    log::{salts, Damage, Log, Settings, Which, LOOSE, PIECES},
+    store::{closed_at, not_told, Broke, NotTold},
     types::{At, Id, Number, Position, Reading, Rule},
     Error, Result,
 };
@@ -75,6 +75,8 @@ pub struct View {
     pub log: Log<Look>,
     /// What the next open of the store would do to the log's files.
     pub changes: Vec<(String, Change)>,
+    /// Where the logs ended when the store was closed. Only a store on a disk that keeps no syncs writes that down.
+    pub closed: Option<(Position, Position)>,
     /// What opens found, and every open tells again until the host has done something.
     pub not_told: NotTold,
     /// What is damaged so that the log did not open with it.
@@ -294,9 +296,9 @@ impl View {
         changes.retain(|(name, change)| {
             name != RESERVE.0 && (name != CONFIRMED || !matches!(change, Change::Written { .. }))
         });
-        let not_told = not_told(&Look::new(folder))?;
+        let (closed, not_told) = (closed_at(&Look::new(folder))?, not_told(&Look::new(folder))?);
         let mut view =
-            View { look, index, covers, log, changes, not_told, trouble, lost: vec![], unlocked, _lock: lock };
+            View { look, index, covers, log, changes, closed, not_told, trouble, lost: vec![], unlocked, _lock: lock };
         if refused {
             for kind in [Kind::Statements, Kind::Own] {
                 view.lost.extend(view.lost_file(kind)?.map(|file| (kind, file)));
@@ -410,6 +412,24 @@ impl View {
         match kind {
             Kind::Statements => self.log.covers().0,
             Kind::Own => self.log.covers().1,
+        }
+    }
+
+    /// Where this log ended when the store was closed, if it ends before that now.
+    pub fn closed_behind(&self, kind: Kind) -> Option<Position> {
+        let at = self.closed.map(|c| if kind == Kind::Statements { c.0 } else { c.1 })?;
+        (at > self.end(kind)).then_some(at)
+    }
+
+    /// What is lost by the word of that close, as the log itself says it: a store opens it so first.
+    pub fn lost_since_closed(&self) -> Result<Vec<Damage>> {
+        let is_behind = [Kind::Statements, Kind::Own].iter().any(|kind| self.closed_behind(*kind).is_some());
+        let Some(closed) = self.closed.filter(|_| is_behind) else { return Ok(vec![]) };
+        match Log::open(Arc::new(Look::new(self.look.root())), Settings::default(), closed) {
+            Ok((log, _)) => log.look_through(log.covers(), &NoRule, &mut |_| Ok(())),
+            // that a log is lost whole is told already
+            Err(Error::Lost { .. } | Error::Damaged { .. }) => Ok(vec![]),
+            Err(e) => Err(e),
         }
     }
 
