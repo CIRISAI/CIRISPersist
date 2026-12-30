@@ -214,6 +214,12 @@ impl Found {
         (self.broke, self.making, self.written.1) = (Some(why), false, false);
     }
 
+    /// These names an index had, up to there. The file may say already that one is being made, for an open was killed right after that:
+    /// then it is said once more, with them.
+    pub(in crate::store) fn has_asked(&mut self, names: Vec<Fact>, covered: Option<Position>) {
+        (self.names, self.asked, self.written.1) = (names, covered, false);
+    }
+
     /// How many bytes were cut off.
     pub(in crate::store) fn cut(&self) -> u64 {
         self.damage.iter().filter(|d| d.kind == Harm::Cut).map(|d| d.len).sum()

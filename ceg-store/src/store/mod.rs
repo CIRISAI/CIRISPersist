@@ -814,7 +814,7 @@ fn lost_names<F: Files, I: Index>(
     if evidence.asked.is_none() {
         let names = covered.map_or(Err(Error::Stopped), |_| again::caught(|| lost::names(index, news)));
         if let Ok(names) = names {
-            (evidence.names, evidence.asked) = (names, covered);
+            evidence.has_asked(names, covered);
         }
     }
     match evidence.asked {
