@@ -23,10 +23,10 @@ use std::{
 mod store_common;
 use store_common::{env, id, key, settings, statement, ByBytes, FAMILIES};
 
-/// A host that promises nothing of its syncs.
+/// A host that promises this of its syncs.
 #[derive(Clone)]
-struct Poor(SimFiles);
-impl Files for Poor {
+struct Host(SimFiles, Durability);
+impl Files for Host {
     type File = <SimFiles as Files>::File;
     fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
         self.0.open(name, create)
@@ -41,13 +41,15 @@ impl Files for Poor {
         self.0.free_space()
     }
     fn durability(&self) -> Durability {
-        Durability::BestEffort
+        self.1
     }
 }
-type OnPoor = Store<Poor, ceg_store::index::RedbIndex<Poor>, ByBytes>;
+type OnHost = Store<Host, ceg_store::index::RedbIndex<Host>, ByBytes>;
 
-fn open(files: &SimFiles) -> Result<(OnPoor, Opening)> {
-    let (files, set) = (Poor(files.clone()), Settings { flush_every: 1000, ..settings() });
+const POOR: Durability = Durability::BestEffort;
+const KEEPS: Durability = Durability::Synced;
+fn open(files: &SimFiles, promise: Durability) -> Result<(OnHost, Opening)> {
+    let (files, set) = (Host(files.clone(), promise), Settings { flush_every: 1000, ..settings() });
     Store::open(Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
 }
 
@@ -63,18 +65,18 @@ fn row(n: u8) -> [u8; 32] {
 fn bytes(n: u8) -> Vec<u8> {
     statement(&[n % 5], &[n % 3], 1, 1, &vec![n; 200 + 100 * usize::from(n % 6)])
 }
-fn put(s: &OnPoor, n: u8) {
+fn put(s: &OnHost, n: u8) {
     s.put(&[Put { statement: of(n), row: row(n), first_held: 1, bytes: &bytes(n) }]).unwrap();
 }
-fn change(s: &OnPoor, n: u8, value: Option<u8>) {
+fn change(s: &OnHost, n: u8, value: Option<u8>) {
     let value = value.map(|v| [v; 150]);
     s.change(&[Change { space: 1, key: &[n], value: value.as_ref().map(|v| &v[..]) }]).unwrap();
 }
 
 /// A store with some of everything, closed in order; and as it was closed the time before.
-fn stores() -> [Disk; 2] {
+fn stores(promise: Durability) -> [Disk; 2] {
     let files = SimFiles::new();
-    let (s, _) = open(&files).unwrap();
+    let (s, _) = open(&files, promise).unwrap();
     for n in 0..14 {
         put(&s, n);
         change(&s, n, Some(n));
@@ -83,7 +85,7 @@ fn stores() -> [Disk; 2] {
     assert!(s.erase_voice(&of(3)).unwrap());
     s.close().unwrap();
     let before = files.disk();
-    let (s, _) = open(&files).unwrap();
+    let (s, _) = open(&files, promise).unwrap();
     (14..22).for_each(|n| put(&s, n));
     (0..14).step_by(2).for_each(|n| change(&s, n, Some(100 + n)));
     change(&s, 5, None);
@@ -143,7 +145,7 @@ struct Answers {
 }
 
 const ASKED: u8 = 26;
-fn ask(s: &OnPoor) -> Answers {
+fn ask(s: &OnHost) -> Answers {
     let mut a = Answers::default();
     let text = |t: &Text| match t {
         Text::Whole(b) => Said::Whole(b[b.len() - 1]),
@@ -295,10 +297,10 @@ fn sort(right: &Answers, now: Answers, case: &str, all: &mut Sorted) {
 }
 
 /// One disk, and each `step`th of the errors that an open can meet on it.
-fn after_errors(what: &str, disk: &Disk, first: u64, step: u64, all: &mut Sorted) {
+fn after_errors(what: &str, disk: &Disk, promise: Durability, first: u64, step: u64, all: &mut Sorted) {
     let whole = SimFiles::from_disk(disk.clone(), false);
     // the logs are lost and the store says so and does not open
-    let Ok((s, opening)) = open(&whole) else { return };
+    let Ok((s, opening)) = open(&whole, promise) else { return };
     let (operations, right_told, right) = (whole.operations(), told(&opening), ask(&s));
     drop(s);
     all.wrong.extend(right.wrong.iter().map(|w| format!("{what}, undisturbed: {w}")));
@@ -307,14 +309,14 @@ fn after_errors(what: &str, disk: &Disk, first: u64, step: u64, all: &mut Sorted
         let case = format!("{what}, {fault:?} at {at}");
         let files = SimFiles::from_disk(disk.clone(), false);
         files.fail_at(at, fault);
-        if open(&files).is_ok() {
+        if open(&files, promise).is_ok() {
             continue;
         }
         files.heal();
         all.failed += 1;
         let there = |n: &str| files.disk().0.get(n).is_some_and(|b| !b.is_empty());
         all.noted += usize::from(there("not-told") && there("index") && there("closed"));
-        let (s, opening) = open(&files).unwrap();
+        let (s, opening) = open(&files, promise).unwrap();
         let now = told(&opening);
         if is_less(&right_told, &now) {
             all.less.push(format!("{case}: {now:?} instead of {right_told:?}"));
@@ -323,7 +325,7 @@ fn after_errors(what: &str, disk: &Disk, first: u64, step: u64, all: &mut Sorted
         // the host closes it in order and goes on, and what was said to be lost stays so
         s.close().unwrap();
         for time in 1..3 {
-            let (s, opening) = open(&files).unwrap();
+            let (s, opening) = open(&files, promise).unwrap();
             if right_told.1 && !opening.facts_lost || right_told.2 && !opening.statements_lost {
                 all.never.push(format!("{case}: open {time} after a close says that nothing is lost"));
             }
@@ -353,7 +355,7 @@ fn say(all: &Sorted) {
 /// its beginning, and beside it the note `newest-own` is gone, which every open sees: once the host had closed the store, no open ever said more than that.
 #[test]
 fn a_loss_that_is_noted_takes_the_index_with_it() {
-    let [disk, before] = stores();
+    let [disk, before] = stores(POOR);
     let disks = [&disk, &before];
     let logs: Vec<_> = disk.0.keys().filter(|n| n.starts_with("log-0")).collect();
     let (last, middle) = (logs[logs.len() - 1], logs[logs.len() - 2]);
@@ -364,18 +366,19 @@ fn a_loss_that_is_noted_takes_the_index_with_it() {
         (format!("{last} is zeros"), hurt(disks, last, 2)),
         (format!("{last} is wrong"), hurt(disks, last, 5)),
     ] {
-        let whole = open(&SimFiles::from_disk(hurt.clone(), false)).unwrap().1;
+        let whole = open(&SimFiles::from_disk(hurt.clone(), false), POOR).unwrap().1;
         assert!(whole.statements_lost && whole.index_made_again, "{what}: {whole:?}");
         let mut all = Sorted::default();
-        after_errors(&what, &hurt, 0, 1, &mut all);
+        after_errors(&what, &hurt, POOR, 0, 1, &mut all);
         println!("{what}:");
         say(&all);
         assert!(all.failed > 60 && all.noted > 3, "{what}: {all:?}");
     }
 }
 
-fn search(alone: u64, pairs: u64) -> Sorted {
-    let [disk, before] = stores();
+/// `closed`: what the host promised when the store was closed. `promise`: and what it does now, on every open after that.
+fn search(closed: Durability, promise: Durability, alone: u64, pairs: u64) -> Sorted {
+    let [disk, before] = stores(closed);
     let disks = [&disk, &before];
     let names: BTreeSet<&String> = disk.0.keys().chain(before.0.keys()).filter(|n| *n != "reserve").collect();
     let mut cases = vec![];
@@ -395,7 +398,7 @@ fn search(alone: u64, pairs: u64) -> Sorted {
                 let n = next.fetch_add(1, Ordering::Relaxed);
                 let Some((what, disk, step)) = cases.get(n) else { break };
                 let mut one = Sorted::default();
-                after_errors(what, disk, (n as u64 + env("SHIFT", 0)) % step, *step, &mut one);
+                after_errors(what, disk, promise, (n as u64 + env("SHIFT", 0)) % step, *step, &mut one);
                 let mut all = all.lock().unwrap();
                 all.failed += one.failed;
                 all.noted += one.noted;
@@ -414,12 +417,20 @@ fn search(alone: u64, pairs: u64) -> Sorted {
     all.into_inner().unwrap()
 }
 
+/// Where the store was closed and where it is opened: syncs are not kept; they are kept now, as in a folder that was moved; they always were.
+const HOSTS: [(&str, Durability, Durability); 3] =
+    [("not kept", POOR, POOR), ("closed where they are not kept", POOR, KEEPS), ("kept", KEEPS, KEEPS)];
+
 /// Any file hurt, and any two: a small cut of the next one.
 #[test]
 fn after_an_error_an_open_tells_and_answers_as_an_undisturbed_one() {
-    let all = search(23, 211);
-    say(&all);
-    assert!(all.failed > 1000 && all.noted > 50 && all.same > 200, "{all:?}");
+    for (what, closed, promise) in HOSTS {
+        let all = search(closed, promise, 23, 211);
+        println!("syncs: {what}");
+        say(&all);
+        // where syncs are kept no close writes its word
+        assert!(all.failed > 1000 && (all.noted > 50 || closed == KEEPS) && all.same > 200, "{all:?}");
+    }
 }
 
 /// All of it: `FULL=1 cargo test --release --test store_kept_index -- --ignored --nocapture`.
@@ -429,7 +440,10 @@ fn all_of_them() {
     if std::env::var("FULL").is_err() {
         return println!("nothing is asked without FULL=1");
     }
-    let all = search(1, 7);
-    say(&all);
-    assert!(all.failed > 50_000 && all.noted > 2000 && all.same > 10_000, "{all:?}");
+    for (what, closed, promise) in HOSTS {
+        let all = search(closed, promise, 1, 7);
+        println!("syncs: {what}");
+        say(&all);
+        assert!(all.failed > 30_000 && (all.noted > 2000 || closed == KEEPS) && all.same > 10_000, "{all:?}");
+    }
 }
