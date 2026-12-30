@@ -813,7 +813,9 @@ On the simulated disk, `store_full`, but for the last line.
 - What is not covered:
   - of more than some 400 damages and names the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. The open itself tells all of them; a killed one can leave the others untold,
     and names that had no room are lost if the index is just being made again. `facts_lost` says so then;
-  - a host that never changes anything and never closes the store is told the same at every open.
+  - a host that never changes anything and never closes the store is told the same at every open;
+  - a wrong byte in `not-told` takes the item that it is in and every one behind it, and an open cannot tell that from a write that was cut. What was not mended yet is found
+    again; what was mended already and stood there is told to nobody. The tool shows how many bytes were not read.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 

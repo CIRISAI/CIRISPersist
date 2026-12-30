@@ -99,6 +99,8 @@ fn item(to: &mut Vec<u8>, kind: u8, d: &Damage) {
             }
         }
     }
+    // one byte is enough for the names that a store gives its files
+    debug_assert!(d.file.len() < 256);
     let mut b = vec![kind, 0, d.file.len() as u8];
     numbers.iter().for_each(|n| b.extend(n.to_le_bytes()));
     b.extend(d.file.as_bytes());
@@ -336,4 +338,11 @@ pub fn not_told<F: Files>(files: &F) -> Result<NotTold> {
         index_broke: found.broke,
         unread: size - found.written.2.min(size),
     })
+}
+
+/// Whether these two are one loss, by the function with which the store takes each once: for a tool that finds damage itself and
+/// has some from [`not_told`] too.
+#[cfg(feature = "check")]
+pub fn is_one_loss(a: &Damage, b: &Damage) -> bool {
+    same(a, b)
 }
