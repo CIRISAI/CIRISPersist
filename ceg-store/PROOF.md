@@ -920,3 +920,26 @@ tests at once: every test that counts such cases fails now, at its floor or insi
 
 None had tried nothing: each met its cases, by hundreds. They count now how many disks are others than without the cut or the damage (`log_common::Others`). Two were thin: `an_old_erasure_is_not_done_again` and `an_erasure_done_again_spares_what_is_sound` met their case once
 in 88 lengths, and meet it 10 times in 440 now.
+
+## What the mends of the log's open cost (2026-12-30)
+
+**Syncs of one open of the log**, counted by the file layer, with the index / without (`log_opens::the_syncs_of_an_open` fails above the last column):
+
+| | 90a25589 | with the word before the cut | now |
+|---|---|---|---|
+| nothing to mend | 2 / 4 | 2 / 4 | 2 / 4 |
+| a torn end, the log's word is up to date | 3 / 4 | 5 / 7 | 4 / 6 |
+| a torn end, the word is behind, as after most kills | 5 / 6 | 6 / 8 | 5 / 7 |
+
+The store adds one for the note `not-told` where something is cut off (read, not counted).
+
+**Memory of a walk from the beginning**, which an index that is made again takes: an erased statement is held until the record of its erasure comes. 1,000,000 statements, the most over what there was before, by a counting allocator:
+
+| | 90a25589 | now |
+|---|---|---|
+| none erased, or 100,000 erased soon after they came | 3.3 MB | 3.3 to 3.5 MB |
+| 100,000 erased, all at the end | 3.3 MB | 13.6 MB |
+
+**So a phone that erases a tenth of a store at once, and then has to make its index again, needs some 10 MB more than its cache and what it needed before**: with the cache of 8 MB more than the 16 MB of the box, which is measured on an ordinary open.
+The table doubles at 114,688 erased statements that wait: with 125,000 it was 25.5 MB. `log_memory` holds it under 120 bytes for each, and at next to nothing once the records came. The walk itself is as fast as before where nothing is erased (three runs in turn: 218 to 227 ms before,
+208 to 228 after), and some 10% slower with a tenth erased (235 to 258, and 254 to 277).
