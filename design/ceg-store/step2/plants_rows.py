@@ -161,7 +161,7 @@ EDITS = [
     ("another build's word is believed", O, "let mine = known.filter(|n| n.build == build()).map(|n| n.state);", "let mine = known.filter(|n| n.build == build() || %s).map(|n| n.state);", LOOK),
     ("one that the index does not know at all is passed over", O, "if held.is_none() || ", "if held.is_none() && !%s || ", LOOK),
     ("an index made again is said to be looked at", O, "write(store, State::MadeAgain, false);", "write(store, if %s { State::Well } else { State::MadeAgain }, false);", LOOK),
-    ("a pass begins on an index made again", O, "write(store, State::MadeAgain, false);", "if !%s { write(store, State::MadeAgain, false); }", LOOK),
+    ("a pass begins on an index made again", D + "mod.rs", "look::made_again(&store);", "if !%s { look::made_again(&store); }", LOOK),
     ("the host is not told how many are undecided", O, "State::Partly(n) => IndexLooked::Undecided(n),",
      "State::Partly(n) => if %s { IndexLooked::Well } else { IndexLooked::Undecided(n) },", LOOK),
     ("an open that has nothing to do tells nothing", O, "tell(store, state); return Due::Nothing;", "if !%s { tell(store, state); } return Due::Nothing;", LOOK),

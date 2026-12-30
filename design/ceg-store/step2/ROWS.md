@@ -962,11 +962,13 @@ It is only for the opens before the pass is through.
 Only another program can read a statement otherwise, so each build looks once at everything, and no open after that looks at anything.
 
 - **It goes over the whole log**, record by record, by the files alone, two seconds after the open and in a thread of its own. It works 1 ms and rests 3.
-- **A note of this device says how far it is:** "under way, up to N", "well", "well but for N that nobody can decide", or "something is missing". It is written every 500 statements with the next change of facts, so it costs no sync.
+- **A note of this device says how far it is:** "under way, up to N", "well", "well but for N that nobody can decide", "made again by this build", or "something is missing". It is written every 500 statements with the next change of facts, so it costs no sync.
   A store that is closed goes on there at the next open. The end is the newest statement of the moment when it began, for what comes later this build has put itself.
 - **When one is missing** the host is told at once (`News::unfinished`, and an error in the log). The store goes on serving, **and answers may lack rows until the host opens it again**: that open makes the index again.
 - It also sees a statement that the index does not hold at all, which the look at the open passes over.
-- After an index that was made again the note says "well" at once. Else a statement whose record is damaged and that nobody can mend would be missing again, and every open would make the index again.
+- **The host reads it** in `Engine::store_news()`, as `News::index_look`: the number of the build and what it found, with the count of the undecided. `News::is_well()` does not go by that count.
+- After an index that was made again no pass begins, for it would ask this build for what it has just put. The note says "made again by this build" and not that anybody has looked. A record of the log that is damaged is told by the open
+  itself, at every open (`a_damaged_record_is_told_at_every_open_and_the_index_is_made_again_once`).
 - **It decides what it can see.** A list is read 20,000 deep. A statement further down is counted, and so is one of which another key was found. A question of the store "is this one under this key" would decide them all; it is not in this version.
   With "well but for N" this build does not look again.
 

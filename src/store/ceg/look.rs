@@ -457,9 +457,8 @@ pub(super) fn due(store: &CegStore) -> Due {
     }
 }
 
-/// This build has made the index from the whole log. Then no pass is needed; and after a finding there must be none, for a statement whose record is
-/// damaged where nobody can mend it would be found missing again, and every open would make the index again. The open tells of that record
-/// itself, as damage.
+/// This build has made the index from the whole log. A pass would ask it for what it has just put, so none begins, and the note says so and not
+/// that anybody has looked. What could not be read of the log the open tells of itself, as damage.
 pub(super) fn made_again(store: &CegStore) {
     write(store, State::MadeAgain, false);
 }
@@ -996,10 +995,10 @@ mod tests {
         }
     }
 
-    /// A record is damaged where the text is whole: the store does not take it, and a pass would find it missing. So the index is made again once and
-    /// not at every open, the note does not say that anybody has looked, **and the host is told of the damage at each of these opens.**
+    /// A record is damaged where the text is whole, and the index is made again without it. That happens once and not at every open, the note does not
+    /// say that anybody has looked, **and the host is told of the loss at each of these opens.**
     #[tokio::test]
-    async fn a_damaged_record_makes_the_index_again_once_and_is_told() {
+    async fn a_damaged_record_is_told_at_every_open_and_the_index_is_made_again_once() {
         let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBC; 32]);
         let ceg = open(folder.path()).await;
         put(&ceg, &mark, 0..20).await;
@@ -1024,8 +1023,8 @@ mod tests {
             assert_eq!(told(&ceg), IndexLooked::MadeAgain);
             assert_eq!(state(&ceg), Some(State::MadeAgain));
         }
-        // a pass does take it for missing: that is why none begins here
-        assert_eq!(pass_from(&open(folder.path()).await, 0), State::Lacks);
+        // and a pass, if one began, would not find it missing: the store has made the record a blank one
+        assert_eq!(pass_from(&open(folder.path()).await, 0), State::Well);
     }
 
     /// The store is closed under the pass: nobody waits for it, and the next open goes on.
