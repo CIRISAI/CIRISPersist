@@ -6340,6 +6340,126 @@ the bytes, it is in the news and in `purges_to_look_at` until the host asks. Pla
 next sweep without a second asking, because the host had asked and was let; SQLite waits for the host. It goes into
 STEP2.md, into the side-by-side table, and into the pull request's text.
 
+## A line that is the only carrier; and 96 opens that told less (05:20 UTC, 30 December)
+
+**Part D, `52066f830`** (its runs; no `src`, no frozen file). The plant "what the first of two opens finds is forgotten"
+was found by no test of the store. The question was whether the line can change nothing since the notes, or whether there
+is a scene where it is the only carrier. **There is one:** where syncs are not kept, the first open finds a segment gone,
+writes it into `not-told`, then one operation fails before a mark is made; the next open has the damage from the note
+only, and only this line makes the mark. Without it: `damage: [Segment log-00000001]` and `statements_lost: false`. Found
+by a search over closed stores (each file hurt in 40 ways, any two in 49, every operation of an open failing in three
+ways): 516 of 64,595 differ, every one after an error. New file `tests/store_opened_twice.rs`: 495 opens failed, 222 with
+nothing but the note; floors; red with the plant. 101 plants.
+
+**Seen by that search in the sound code, both only after an error in the open before:**
+
+- **96 of 55,671:** the open after the error told of the damaged head of a segment and not yet of the hole behind it;
+  the open after that told it. The index is kept there, where an undisturbed open deletes it. Less told at one open is
+  red by the rule for disturbed opens. **Asked of part D at once, while `src` is open:** what such a kept index answers,
+  everything compared with the store opened undisturbed. A wrong answer moves `src` in this round; else it is a stated
+  limit with its count and a test.
+- 58: a full disk at the first operations made the next open say that `confirmed` is lost, so something may be. Too much,
+  not too little.
+
+Part E's strict test has no two hurts at once; part D's space is wider there.
+
+**Step 3, the uncounted read** (its runs): `991a596d`, tree `d2857937`, "13 planted, 13 found, 0 that did not fit, 0 not
+run" on SQLite and Postgres; the whole suite runs, some five hours. In: `ask::blobs::has` and the question in
+`own_copy_after_withdrawal`; left and named: the questions on whose answer the node signs, stores or cuts. One line has
+no plant and the text says why no test reaches it (read in Verify's source, not run).
+
+## A second change of `src` in this round: an index kept after a failed open (05:35 UTC, 30 December)
+
+**Found by part D's search** (its runs), asked for because of the 96: a richer store (22 statements in 11 rows, 7 proofs,
+facts changed and deleted, a voice and a row erased, both logs tidied, closed, on a volume that keeps no syncs), each file
+hurt in 14 ways (one of them an older version of the file) and pairs of files, one operation of the open failing; 35,962
+opens that failed, each compared with the same disk opened undisturbed and with what was really put.
+
+In 2,457 the index is kept where the undisturbed open makes it again.
+
+| those 2,457 | |
+|---|---|
+| the same, but for proofs | 1,833 |
+| statements whose text is gone still listed as damaged or erased (the known row 4) | 619 |
+| a deleted fact, where an old file of the facts had come back | 5 |
+| a wrong answer | 0 |
+
+**What is wrong is what the open tells:** in 375 of the 2,457 that open tells less than the undisturbed one: the hole
+behind the head of a segment, or its end, or both; mostly `statements_lost` false and the count 0 while statements are
+lost. `Store::losses` has it if asked. **If the host then closes in order, it stays so for good:** in 241 of the 375 every
+later open keeps the index, the damage list is empty and `statements_lost` is false, five opens tried.
+
+**Why:** in `distrust` the index goes where the log's open finds a loss that is new (`evidence.losses().skip(before)`).
+After the failed open the loss is in the note already, so it is not new.
+
+**Decided by the lead: it goes in, in the same round as part B's commit.** The mend, one condition: where the word of a
+close is still there, no open has got through since, so what is in the note speaks of this index too:
+`if !same || closed.is_some() && evidence.losses().any(|d| ..)`. With no word of a close nothing changes. Tried by part D
+in a scratch tree: 0 of the 2,457 left, 0 wrong; 352 bytes less (1,034,456 against 1,034,808). A form without
+`closed.is_some()` made 8 tests red. Its price: a sound index where a close could not take `not-told` away.
+
+Asked with it: one commit for the line; a new test file, red today, with floors; the search itself in the repository as a
+test that runs with `FULL`; two plants; PROOF.md. Asked of part E: why its strict test did not see it, and that kind in a
+new file. Asked of part G: what the tool said of that state. Part E names the new frozen head once, with part B's
+`6ac1a57da`, part G's `tests/tool_half_said.rs` and part D's final.
+
+## Part A is green in CI; the pieces for the new frozen head (05:53 UTC, 30 December)
+
+**CIRISAI/CIRISPersist#1412** at `878bd9c1`: 28 checks passed, 7 skipped, none failed; mergeable, no conflict with its
+base `ceg-store/s5-uncalled-126`. #1406, #1407 and #1408 are open, clean and unmerged.
+
+**The new frozen head of step 1** is not named yet; it waits for part D's final. It will be `38dc5c9b9` plus:
+
+| part | what | `src` |
+|---|---|---|
+| B | `6ac1a57da` (the half-said erasure) and a PROOF.md commit; whole suite on it 664 passed, 0 failed, 31 ignored (its run) | `src/log/chain.rs`, `src/log/record.rs` |
+| D | `52066f830` (`tests/store_opened_twice.rs`) and then its final: the one condition in `distrust`, a test red today, its search as a test | `src/store/mod.rs` |
+| C | a fourth test in `index_kept_until_noted`, `nor_does_a_loss_of_the_log`: 45,050 errors, the index gone in 18,788, 0 wrong; green with and without part D's condition, so it does not show that fault; 97 plants in 112 runs | none |
+| G | `2dbb6ba8`: `tests/tool_half_said.rs` with three tests; 101 plants | none |
+| E | its own new files | none |
+
+Part G on what the tool said of a loss that only the index knows (its runs, on a head before part D's line): `check` exit
+1 for statements; one outcome of 78 with exit 0 and a note, 7 facts lost of which no open says anything any more, which is
+part D's fault from the facts' side. Its search is to be kept as a test and run again on the new head.
+
+**Three times today a plant showed that one thing is said by two ways** (part C's note has two writers in `open_log`;
+part D's damage comes from the walk and from what is written down; the tool tells a place by its own reading and by the
+log's walk). Where a thing is said by two ways, a plant takes both, or it proves nothing.
+
+"Rows" (its runs): the fault in its pass is mended (`4df0aad80`: 686 s for 1,067,817 statements in 333 mixed chats, where
+12 hours were due). Undecided there: 1,045,856, every one under one key alone, the rows of a family, since `chat` is one
+family for all chats; under all other keys all are decided. Asked: the count by the kind of key, where a host reads it.
+
+## Part D's final, and why the strict test did not see it (06:02 UTC, 30 December)
+
+**Part D's final is `2c64c6086`** on `ceg-store/d-store`: `d9160b597` (the one condition in `distrust` and a line of
+comment; read by the lead in its place, nothing else of `src`), `88959a5d8` (a new file `tests/store_kept_index.rs` and
+plants), `2c64c6086` (PROOF.md). Its runs:
+
+- `a_loss_that_is_noted_takes_the_index_with_it`: four scenes, 622 opens that failed. Red with the old condition: in the
+  first scene 161 opens failed, 43 met the loss written down with the index and the word there, all 43 told less, and none
+  of the 43 was told by either open after a close.
+- `all_of_them` (ignored, `FULL=1`): 79,000 opens that failed. Old condition: 797 tell less, 568 are told by no open after
+  a close. Now, `SHIFT` 0, 2 and 3: 0 less, 0 never, 0 wrong.
+- The five deleted facts against an old file that came back: the undisturbed open tells of it (the segment gone,
+  `facts_lost` true). No silent one.
+- 103 plants in its list, 3 new ones found; some 55 of the list were not seen found since the last changes: the counted
+  run shows them.
+
+**Why part E's strict test did not see it** (its words): its wide test has such damage but never a store closed in order,
+and its closed-in-order test damages only the last segment, where the word no longer fits and the index goes for that. It
+was the damage, not the stop: any file that is not the last. New files of part E (its runs):
+
+- `tests/proof_closed.rs`: closed in order, syncs not kept, every file of the log and every note but `closed` hurt in 8
+  ways, the open killed or failing; 456 disks, 7,946 stopped opens. Red before the line (34 fewer told for good, 52 fewer
+  at the next open, 126 values or lists that are neither those with the index nor those without it); 0 of all three with
+  it. **The 126 are open:** part D's sorting found no wrong answer; part E sorts them against what was really put.
+- `tests/proof_last_commit.rs`: six kinds of last commit, one wrong bit; red on the `src` of `38dc5c9b9` (40 opens forget
+  the erasure), 0 on part B's mend, 828 disks, about 70,000 opens.
+
+Part G keeps its search as `tests/tool_failed_opens.rs` (80 damages, 2,241 folders left by failed opens): red before part
+D's line by one scene, the 7 lost facts on a volume with syncs; none for statements.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
