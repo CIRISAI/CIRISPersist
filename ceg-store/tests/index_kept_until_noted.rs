@@ -393,7 +393,8 @@ fn nor_do_two() {
     assert!(seen.faults > 1000 && seen.gone > 200, "{seen:?}");
     // an error before the store has asked for its index ends the open, so there is no second one behind it
     assert!(seen.before_the_index == 0 && seen.ended_before_the_index > 100, "{seen:?}");
-    assert!(seen.went_on <= 10 && seen.note_left <= 10, "{seen:?}");
+    // it goes on in 1 to 8 under sixteen shifts, and each of them was asked whether it tells of its error
+    assert!(seen.went_on <= 20 && seen.note_left <= 10, "{seen:?}");
 }
 
 /// An error, and the process is killed at any operation after it or before. If the index has gone by then the next open says why.
@@ -459,6 +460,10 @@ fn nor_does_a_loss_of_the_log() {
             let name = format!("{}, {file} is damaged at {}", start.name, at.min(last));
             let undisturbed = Watched::new(&disk, start.promise, &[], false).open_close_and_open();
             let want = [losses(&undisturbed.0), losses(&undisturbed.1)];
+            // and one that has to read all of the log can know of more, but of nothing else than this
+            let all =
+                Watched::new(&without_index(disk.clone()).disk(), start.promise, &[], false).open_close_and_open();
+            let all = losses(&all.0);
             lossy += usize::from(!want[0].0.is_empty());
             for kind in 0..KINDS_OF_FAULT {
                 // every one with EACH=1; other ones on each disk
@@ -485,8 +490,12 @@ fn nor_does_a_loss_of_the_log() {
                             (losses(&next.0), &want[0], "the next"),
                             (losses(&next.1), &want[1], "the one behind a close"),
                         ] {
+                            let less = !told.0.is_superset(&want.0) || told.1 < want.1 || want.2 && !told.2;
                             // more is right: an index that is made again reads all of the log
-                            if !told.0.is_superset(&want.0) || told.1 < want.1 || want.2 && !told.2 {
+                            let more = told.0.iter().any(|t| !want.0.contains(t) && !all.0.contains(t))
+                                || told.1 > want.1.max(all.1)
+                                || told.2 && !(want.2 || all.2);
+                            if less || more {
                                 let error = (kind, n, &watch.on);
                                 wrong.push(format!(
                                     "{name}, an error at {error:?}, {when}, {which}: {told:?}, undisturbed {want:?}"

@@ -490,12 +490,16 @@ fn in_a_folder_of_the_system() {
     let (s, _) = open().unwrap();
     assert!(matches!(open(), Err(Error::Locked)));
     let mut rng = seeded(3);
-    let all: Vec<Vec<u8>> = (0..60).map(|_| random_statement(&mut rng)).collect();
+    let mut all: Vec<Vec<u8>> = (0..60).map(|_| random_statement(&mut rng)).collect();
+    // long enough that a tidying gains something by its erasure
+    all[3].resize(900, 7);
     all.iter().enumerate().for_each(|(i, b)| _ = s.put(&[put(i as u64, i as u64, b)]).unwrap());
     s.put_piece(&id(1), 5, &mut &b"bytes"[..]).unwrap();
     s.change(&[Change { space: 1, key: b"k", value: Some(b"v") }]).unwrap();
+    // the segment that has it: the first or the second, by how long the statements before it came out
+    let segment = s.held(&id(103)).unwrap().unwrap().at.segment;
     s.erase(&id(3)).unwrap();
-    assert!(s.tidy(1).unwrap());
+    assert!(s.tidy(segment).unwrap());
     s.close().unwrap();
     let (s, opening) = open().unwrap();
     assert!(!opening.index_made_again);

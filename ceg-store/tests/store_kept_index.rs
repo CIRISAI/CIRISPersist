@@ -8,7 +8,7 @@ use ceg_store::{
     files::{Durability, Files},
     log::Change,
     sim::{Disk, Fault, SimFiles},
-    store::{Opening, Settings, Store, Text},
+    store::{Broke, Opening, Settings, Store, Text},
     types::{Held, Put},
     Error, Result,
 };
@@ -272,7 +272,7 @@ fn sort(right: &Answers, now: Answers, case: &str, all: &mut Sorted) {
     for (n, (was, is)) in right.facts.iter().zip(&now.facts).enumerate().filter(|(_, (a, b))| a != b) {
         facts.insert(n as u8);
         match (was, is) {
-            (Said::Nothing, Said::Damaged) if n == 5 => named = true,
+            (Said::Nothing, Said::Damaged) | (Said::Damaged, Said::Nothing) if n == 5 => named = true,
             (Said::Damaged, Said::Whole(_)) => better = true,
             _ => other.push(format!("{case}: fact {n} is {is:?} and was {was:?}")),
         }
@@ -331,7 +331,21 @@ fn after_errors(what: &str, disk: &Disk, promise: Durability, first: u64, step: 
         if is_less(&right_told, &now) {
             all.less.push(format!("{case}: {now:?} instead of {right_told:?}"));
         }
-        sort(&right, ask(&s), &case, all);
+        let answers = ask(&s);
+        // Whatever kind of difference it is: nothing that was put reads as if it had never been there unless the open says that such is lost.
+        for (told, answers, of) in [(&right_told, &right, "undisturbed"), (&now, &answers, "after the error")] {
+            let gone = |all: &[Said], put: std::ops::Range<usize>, but| {
+                put.into_iter().any(|n| n != but && all[n] == Said::Nothing)
+            };
+            if gone(&answers.facts, 0..14, 5) && !told.1 || gone(&answers.statements, 0..22, 99) && !told.2 {
+                all.less.push(format!("{case}, {of}: something is not there, and only this is told: {told:?}"));
+            }
+        }
+        // the one fact that was deleted is named only by an index of before that
+        if [&answers, &right].iter().any(|a| a.facts[5] == Said::Damaged) && !what.contains("index hurt 6") {
+            all.wrong.push(format!("{case}: the deleted fact is named, and no old index was there"));
+        }
+        sort(&right, answers, &case, all);
         // the host closes it in order and goes on, and what was said to be lost stays so
         s.close().unwrap();
         for time in 1..3 {
@@ -463,4 +477,125 @@ fn all_of_them() {
             "{all:?}"
         );
     }
+}
+
+/// The index is broken, and one or two opens that find it so end with an error. The one that succeeds says why it made the index, if one that nothing disturbed
+/// says so: the broken file may be gone by then.
+///
+/// Plant "an open that gives an error writes nothing down".
+#[test]
+fn why_the_index_broke_is_told_after_opens_that_failed() {
+    let (mut failed, mut gone, mut not_read, mut silent) = (0, 0, 0, vec![]);
+    for (closed, promise) in [(POOR, POOR), (POOR, KEEPS), (KEEPS, KEEPS)] {
+        let [disk, before] = stores(closed);
+        for (how, confirmed) in [(1, true), (1, false), (2, true), (2, false), (5, true), (5, false)] {
+            let mut disk = hurt([&disk, &before], "index", how);
+            // without it the log has something to write before the open notes anything
+            if !confirmed {
+                disk.0.remove("confirmed");
+            }
+            let whole = SimFiles::from_disk(disk.clone(), false);
+            if open(&whole, promise).unwrap().1.index_broke.is_none() {
+                continue;
+            }
+            for n in 0..whole.operations() * 3 {
+                let (at, fault) = (n / 3, FAULTS[n as usize % 3]);
+                let files = SimFiles::from_disk(disk.clone(), false);
+                files.fail_at(at, fault);
+                if open(&files, promise).is_ok() {
+                    continue;
+                }
+                // Nobody has read the index yet, and the word of the close has gone. Where syncs are not kept the next open deletes it unread.
+                let unread = |disk: Disk, index: Option<&Arc<Vec<u8>>>| {
+                    let there = |n: &str| disk.0.get(n).is_some_and(|b| !b.is_empty());
+                    promise == POOR && disk.0.get("index") == index && !there("not-told") && !there("closed")
+                };
+                let once = unread(files.disk(), disk.0.get("index"));
+                for second in [None, Some(at / 2), Some(at)] {
+                    let files = SimFiles::from_disk(files.disk(), false);
+                    second.into_iter().for_each(|at| files.fail_at(at, fault));
+                    if second.is_some() && open(&files, promise).is_ok() {
+                        continue;
+                    }
+                    files.heal();
+                    failed += 1;
+                    gone += usize::from(files.disk().0.get("index") != disk.0.get("index"));
+                    let unread = once || unread(files.disk(), disk.0.get("index"));
+                    let broke = open(&files, promise).unwrap().1.index_broke;
+                    not_read += usize::from(broke.is_none() && unread);
+                    if broke.is_none() && !unread {
+                        silent.push(format!("{promise:?} {how} {confirmed} {fault:?} at {at}, {second:?}"));
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{failed} opens failed, {gone} of them after the broken file was touched; not told why after {}, and after {not_read} where nobody had read it: {silent:?}",
+        silent.len()
+    );
+    assert!(not_read < 100, "{not_read}");
+    assert!(failed > 1000 && gone > 500 && silent.is_empty(), "{failed} {gone} {silent:?}");
+}
+
+/// Part E's case (`proof_full`): the last segment of the statements that there is was tidied. The log ends in it, and goes on in no such one.
+fn ends_in_a_tidied(disk: &Disk) -> bool {
+    disk.0.iter().rfind(|(n, b)| n.starts_with("log-") && b.len() > 1024).is_some_and(|(n, _)| n.ends_with("-b"))
+}
+
+/// Whatever is hurt, one open puts it right: the next ones keep the index that it made. One file is hurt or two are, and then come three more opens,
+/// with a close behind each where syncs are not kept: without it no index is believed there.
+///
+/// Two cases are known and stated in PROOF.md. [`ends_in_a_tidied`]: every open says `Older`, until the log goes on in a new segment. And where syncs are
+/// not kept a loss that stays in the log takes the index at each open, for nobody knows whether that has the places of the files that were kept.
+#[test]
+fn an_index_is_not_made_at_every_open() {
+    let (mut opens, mut older, mut lossy, mut wrong) = (0, 0, 0, vec![]);
+    for promise in [POOR, KEEPS] {
+        let leave = |s: OnHost| {
+            if promise == POOR {
+                s.close().unwrap()
+            }
+        };
+        let [disk, before] = stores(promise);
+        let names: Vec<_> = disk.0.keys().cloned().collect();
+        let mut cases = vec![];
+        for (n, name) in names.iter().enumerate() {
+            for how in 0..HURTS {
+                let one = hurt([&disk, &before], name, how);
+                let two = &names[(n + 1 + how as usize) % names.len()];
+                cases.push((format!("{name} {how}, {two} 0"), hurt([&one, &before], two, 0)));
+                cases.push((format!("{name} {how}"), one));
+            }
+        }
+        // the last tidied segment is the last one, and no note is left that knows better
+        let mut tidied = disk.clone();
+        let last = disk.0.keys().rfind(|n| n.starts_with("log-") && n.ends_with("-b")).unwrap();
+        tidied.0.retain(|n, _| !(n.starts_with("log-") && n > last || n == "newest-log" || n == "confirmed"));
+        assert!(ends_in_a_tidied(&tidied));
+        cases.push(("ends in a tidied segment".into(), tidied));
+        for (what, disk) in cases {
+            let files = SimFiles::from_disk(disk, false);
+            // a log that is lost whole
+            let Ok((s, _)) = open(&files, promise) else { continue };
+            leave(s);
+            for time in 2..5 {
+                let is_known = ends_in_a_tidied(&files.disk());
+                let (s, opening) = open(&files, promise).unwrap();
+                opens += 1;
+                if opening.index_made_again {
+                    match opening.index_broke {
+                        Some(Broke::Older) if is_known => older += 1,
+                        None if promise == POOR && !opening.damage.is_empty() => lossy += 1,
+                        _ => wrong.push(format!("{promise:?} {what}, open {time}: {opening:?}")),
+                    }
+                }
+                leave(s);
+            }
+        }
+    }
+    println!("{opens} opens behind one that put it right; made again: {older} behind a tidied segment, {lossy} for a loss that stays, {} WRONG", wrong.len());
+    assert!(wrong.is_empty(), "{} {:#?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+    // the known cases are there, and are a few
+    assert!(opens > 1000 && older > 0 && older < 30 && lossy > 0 && lossy < 300, "{opens} {older} {lossy}");
 }

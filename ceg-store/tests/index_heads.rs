@@ -274,7 +274,8 @@ fn a_reset_after_a_panic_or_an_error_works() {
     }
     std::panic::set_hook(before);
     println!("{panicked} panics and {gave_errors} errors in reads, each followed by a reset that worked");
-    assert!(panicked > 10 && gave_errors > 10);
+    // 22 to 49 and 11 to 59 under sixteen shifts, and none if nothing is forged
+    assert!(panicked > 5 && gave_errors > 5);
 }
 
 /// An index that opens and is broken where nobody has read can make redb panic when it is closed. That does not come out

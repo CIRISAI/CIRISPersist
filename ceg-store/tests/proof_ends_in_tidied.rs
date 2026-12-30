@@ -200,15 +200,24 @@ fn how_often_a_power_cut_gets_there() {
 /// The scene: segment 1 was tidied, segment 2 was begun and is gone. The two notes are each of the versions that they ever had, or gone.
 #[test]
 fn which_notes_have_to_be_gone() {
+    // whether a segment that was tidied is the last but one is drawn, so several works are tried
+    let there: Vec<_> = (1..=6).flat_map(pairs_that_get_there).collect();
+    println!("{} pairs in all", there.len());
+    // until it is mended; then this test goes, and the exception in `proof_full` with it
+    assert!(there.contains(&(0, None, 0, None)) && there.len() > 20, "{}", there.len());
+}
+
+/// With which versions of the two notes, since when and how long, an index is called an older one after this work.
+fn pairs_that_get_there(seed: u64) -> Vec<(usize, Option<usize>, usize, Option<usize>)> {
     let host = host(0);
-    let mut run = Run::new(&host, 1, settings(), None).unwrap();
+    let mut run = Run::new(&host, seed, settings(), None).unwrap();
     (0..120).for_each(|_| run.step().unwrap());
     std::mem::forget(run);
     let record = host.files.record();
     let all: Vec<_> = (0..=record.len()).map(|at| record.killed(at).disk()).collect();
     let has = |d: &Disk, n: &str| d.0.get(n).is_some_and(|b| b.len() > 1024);
     let at = all.iter().position(|d| has(d, "log-00000001-b") && has(d, "log-00000002") && !has(d, "log-00000001"));
-    let at = at.unwrap();
+    let Some(at) = at else { return vec![] };
     let versions = |note: &str| {
         let mut v: Vec<(usize, Option<Arc<Vec<u8>>>)> = vec![];
         for (when, d) in all[..=at].iter().enumerate() {
@@ -238,9 +247,8 @@ fn which_notes_have_to_be_gone() {
         }
     }
     println!(
-        "after operation {at}: {} versions of newest-log, {} of confirmed; it gets there with {} of the pairs (since when, how long): {there:?}",
+        "work {seed}, after operation {at}: {} versions of newest-log, {} of confirmed; it gets there with {} of the pairs (since when, how long): {there:?}",
         newest.len(), confirmed.len(), there.len()
     );
-    // until it is mended; then this test goes, and the exception in `proof_full` with it
-    assert!(there.contains(&(0, None, 0, None)) && there.len() > 20, "{}", there.len());
+    there
 }

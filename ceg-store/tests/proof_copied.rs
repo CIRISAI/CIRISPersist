@@ -40,7 +40,8 @@ enum How {
 /// Every list gives what it gives without the index, wherever the statements lie. It may name more facts and pieces, for the
 /// index can know some that the log has no more: each of those reads "damaged".
 fn lists_are_right(s: &Sim, copy: Disk, reads_damaged: &dyn Fn(&[u8]) -> bool) -> bool {
-    let Ok((without, _)) = open(&without_index(copy)) else { return true };
+    // what opens with an index opens without
+    let (without, _) = open(&without_index(copy)).unwrap();
     // the last lines are the facts of each space, and the pieces
     let rest = |s: &Sim| -> Vec<String> {
         let all = lists(s).unwrap();
@@ -64,12 +65,15 @@ fn lists_are_right(s: &Sim, copy: Disk, reads_damaged: &dyn Fn(&[u8]) -> bool) -
 fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
     let copy = disk.clone();
     let (s, o) = match open(&SimFiles::from_disk(disk, false)) {
-        Err(e) => return (format!("does not open: {e}"), How::Fine),
+        // it says that a log is lost or damaged, and serves nothing
+        Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => return (format!("does not open: {e}"), How::Fine),
+        Err(e) => panic!("does not open: {e}"),
         Ok(is) => is,
     };
     // `Opening::statements_lost`, which part of the branches do not have yet
     let statements = format!("{o:?}").contains("statements_lost: true");
-    let told = !o.damage.is_empty() || o.facts_lost || statements || o.index_broke.is_some();
+    // that an index was of no use is no word about the log: it is made again, and then all has to be right
+    let told = !o.damage.is_empty() || o.facts_lost || statements;
     let (Ok(is), Ok(_)) = (content(&s), lists(&s)) else {
         return (format!("told {told}, asking fails"), if told { How::Fine } else { How::ToldOnlyWhenAsked });
     };
@@ -88,8 +92,12 @@ fn judge(disk: Disk, moments: &[&Names]) -> (String, How) {
     let (damaged, gone): (Vec<_>, Vec<_>) = other.partition(|n| reads_damaged(n));
     let index_right = s.check().is_ok_and(|c| c.found_nothing());
     let lists_right = told || lists_are_right(&s, copy, &reads_damaged);
-    let how = match (told, gone.is_empty() && lists_right, damaged.is_empty() && index_right) {
-        (false, false, _) => How::Silent,
+    // a word about one log is none about the other
+    let silent = gone.iter().filter(|n| !if n[0] == b'r' { statements } else { o.facts_lost }).count();
+    // and an index that was made again has no part in it
+    assert!(index_right || !o.index_made_again, "made again, and wrong: {o:?}");
+    let how = match (told, silent == 0 && lists_right, damaged.is_empty() && index_right) {
+        (_, false, _) => How::Silent,
         (false, true, false) => How::ToldOnlyWhenAsked,
         _ => How::Fine,
     };

@@ -508,8 +508,9 @@ fn a_look_leaves_what_is_of_no_use_as_it_is() {
             if i.covers() != Default::default() {
                 of_use += 1;
                 assert!(i.thrown_away().is_none());
-                if let Ok(now) = everything(&i, IDS) {
-                    same(&now, &says, format!("disk {n}"));
+                match everything(&i, IDS) {
+                    Ok(now) => same(&now, &says, format!("disk {n}")),
+                    Err(e) => assert!(matches!(e, Error::Damaged { .. }), "disk {n}: {e}"),
                 }
                 continue;
             }

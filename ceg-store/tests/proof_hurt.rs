@@ -64,8 +64,9 @@ fn stores() -> Vec<(&'static str, Store)> {
             // no tidying of facts in the small one: a new segment would begin
             run.step().unwrap_or_else(|e| panic!("step {step}: {e}"));
         }
-        for n in 0..6u8 {
-            // each key more than once, so that there are old places
+        // each key more than once, so that there are old places; and with small segments until there are enough of them, whatever was drawn
+        let facts = || files.disk().0.keys().filter(|n| n.starts_with("own-0")).count();
+        for n in (0..60u8).take_while(|n| *n < 6 || !small && facts() < 6) {
             let change = Fact { space: 1, key: &[b'z', n % 3], value: Some(&[n; 300]) };
             run.store().change(&[change]).unwrap();
             run.truth.facts.insert((1, vec![b'z', n % 3]), vec![n; 300]);
@@ -298,17 +299,14 @@ fn print(counts: &BTreeMap<(String, String, Hurt), Count>) {
     }
 }
 
-/// It prints what one hurt of each kind does; nothing panics.
-#[test]
-fn what_one_hurt_does() {
-    print(&all());
-}
-
 /// A bit or a sector: the store opens, with the index and without, and every call works or says that the one thing it
 /// was asked for is damaged.
 #[test]
 fn after_a_small_hurt_the_store_opens_and_every_call_works() {
     let (mut wrong, counts) = (0, all());
+    print(&counts);
+    // the index gives no place that is wrong: nothing is damaged with it and sound without
+    assert_eq!(counts.values().map(|c| c.better_without).sum::<u64>(), 0);
     for (what, c) in counts.iter().filter(|c| matches!(c.0 .2, Hurt::Bit | Hurt::Zeros | Hurt::Noise)) {
         // the only header of a log is no small hurt, and is asked for below
         wrong += c.refuses_kept + c.refuses_gone + c.worse.values().map(|w| w.0).sum::<u64>();
@@ -905,7 +903,7 @@ struct Zeros {
     disks: u64,
     /// Something that was there is not there.
     missing: u64,
-    /// And the last open says nothing, but something before it did.
+    /// And the last open says nothing, but something before it did: never, for the host may have looked only at the last.
     told_before: u64,
     /// And nothing said so, ever.
     silent: u64,
@@ -950,7 +948,9 @@ fn zeros_over_records(then: &[Then]) -> BTreeMap<(String, &'static str, Then), Z
                 let c = counts.entry((log.to_owned(), run, then)).or_default();
                 c.disks += 1;
                 let mut told = false;
-                let tells = |o: &ceg_store::store::Opening| !o.damage.is_empty() || o.facts_lost;
+                // by its own word: a loss in the other log says nothing of this one
+                let facts = log == "own-";
+                let tells = |o: &ceg_store::store::Opening| if facts { o.facts_lost } else { o.statements_lost };
                 if matches!(then, Then::Gone | Then::GoneTidying) {
                     disk = without_index(disk).disk();
                 }
@@ -1018,14 +1018,14 @@ fn records_that_became_zeros_are_told_of() {
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
     // the index that is kept knows them all
     assert!(counts.iter().all(|c| c.0 .2 != Then::Kept || c.1.missing == 0));
-    assert!(counts.values().all(|c| c.silent == 0));
+    assert!(counts.values().all(|c| c.silent == 0 && c.told_before == 0));
 }
 
 #[test]
 fn records_that_became_zeros_are_told_of_also_after_a_tidying() {
     let counts = zeros_over_records(&[Then::Tidying, Then::GoneTidying]);
     assert!(counts.values().all(|c| c.disks > 5) && counts.values().any(|c| c.missing > 5));
-    assert!(counts.values().all(|c| c.silent == 0));
+    assert!(counts.values().all(|c| c.silent == 0 && c.told_before == 0));
 }
 
 /// The search of an erasure in a segment that was tidied, where the index has the place from before: the word of the
@@ -1414,7 +1414,7 @@ fn with_leave_to_begin_anew_every_hurt_store_opens_and_says_what_it_lost() {
                 let files = SimFiles::from_disk(disk, false);
                 let (s, opening) = open_as(&files, 1, anew).unwrap_or_else(|e| panic!("{place}: {e}"));
                 let rows = store.truth.voices.keys().any(|v| s.statement(v).unwrap().is_none());
-                if says_none(&s, &store.truth) && !opening.facts_lost || rows && opening.damage.is_empty() {
+                if says_none(&s, &store.truth) && !opening.facts_lost || rows && !opening.statements_lost {
                     silent.push(format!("{place}: {opening:?}").chars().take(260).collect::<String>());
                 }
                 every_call(&s, &Truth::default()).unwrap_or_else(|e| panic!("{place}: {e}"));

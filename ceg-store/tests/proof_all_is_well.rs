@@ -94,8 +94,8 @@ fn all(log: &str) -> BTreeMap<String, (u64, BTreeMap<usize, u64>, String)> {
                             }
                         }
                         let facts = missing - statements;
-                        let told =
-                            (statements == 0 || !opening.damage.is_empty()) && (facts == 0 || opening.facts_lost);
+                        // each by its own word: that something else is damaged says nothing of it
+                        let told = (statements == 0 || opening.statements_lost) && (facts == 0 || opening.facts_lost);
                         let c = counts.entry(format!("{log} {how}, index {index}, one file {small}")).or_default();
                         c.0 += 1;
                         if !told {
@@ -400,4 +400,6 @@ fn what_is_silent_if_the_last_words_did_not_arrive() {
     }
     said.iter()
         .for_each(|((many, how), (disks, silent))| println!("{many} commits, {how}: {silent} of {disks} silent"));
+    // It is so on every one of them, whatever was put (SHIFT 0 to 15). Should that change, the limit is another one and is written down anew.
+    assert!(said.len() == 16 && said.values().all(|(disks, silent)| *disks == 4 && silent == disks), "{said:?}");
 }

@@ -12,14 +12,14 @@
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
 //! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
-use super::found;
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Harm, Log, Which, LOOSE},
-    types::{At, Position, Reading, Rule},
+    types::{At, Position, Reading, Rule, Space},
     Error, Result,
 };
+use std::{collections::HashSet, hash::BuildHasher};
 
 /// That one of them is there says it, whatever is in it: a wrong bit takes nothing away.
 pub(super) const LOST: &str = "facts-lost";
@@ -89,12 +89,6 @@ pub(super) fn mark(d: &Damage) -> u64 {
     mark_of(d.kind, &d.file, d.at)
 }
 
-/// The same, of a loss that may be in the note already: then as it was told first, for the place where it begins may have moved when
-/// something was cut off. By [`found::same`], as in the note itself, so that one loss is one in all of them.
-pub(super) fn mark_as_noted(noted: &[Damage], d: &Damage) -> u64 {
-    mark(noted.iter().find(|n| found::same(n, d)).unwrap_or(d))
-}
-
 pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
     let kind = match kind {
         Harm::Hole => 1,
@@ -142,8 +136,9 @@ fn is_the_word(d: &Damage) -> bool {
 }
 
 /// Whether statements may be lost in this without anybody knowing which. Of a record that is damaged the id is known.
+/// A header said how long the segment before it was, and that of a tidied file how long this one is: without it an end can be missing.
 pub(super) fn hides_statements(d: &Damage) -> bool {
-    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::BegunAnew);
+    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::Header | Harm::BegunAnew);
     (hides || is_the_word(d)) && !is_of_facts(d)
 }
 
@@ -195,8 +190,11 @@ pub(super) struct News {
     pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
     read: Vec<(u32, u32)>,
-    /// What was deleted after the place that the index covers.
-    deleted: Vec<Fact>,
+    /// A checksum of those places, if the log was read from its beginning. Between two opens of which none succeeded only a loss changes it.
+    pub has: Option<u64>,
+    /// What was changed or deleted after the place that the index covers: a hash of each key, with a secret of this process, for a tidying can have
+    /// moved a million of them. Two keys with one hash would hide a loss: with a million changed one in 10^13 for each lost fact.
+    changed: HashSet<u64>,
 }
 
 impl News {
@@ -216,30 +214,39 @@ impl News {
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
 ///
-/// `noted`: what the note has, for the marks. `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
+/// `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
 /// read from its beginning. The new one takes over the names of facts, and none of statements.
 pub(super) fn news<F: Files>(
     log: &Log<F>,
     (seen, to): (Position, Position),
     covered: Option<Position>,
     all: bool,
-    noted: &[Damage],
 ) -> Result<News> {
-    let mark = |d: &Damage| mark_as_noted(noted, d);
     let from = if all { Default::default() } else { (seen, to) };
     let mut news = News::default();
     let damage = log.look_through(from, &NoRule, &mut |commit| {
         for fact in commit.facts {
-            match fact {
+            match &fact {
                 Fact::Put(_, _, at) => news.read.push((at.segment, at.offset)),
-                deleted if covered.is_some_and(|c| commit.covers_facts > c) => news.deleted.push(deleted),
                 Fact::Deleted(..) => {}
+            }
+            if let (true, Fact::Put(space, key, _) | Fact::Deleted(space, key)) =
+                (covered.is_some_and(|c| commit.covers_facts > c), fact)
+            {
+                news.changed.insert(hash_of(&news.changed, space, &key));
             }
         }
         Ok(())
     })?;
     // the log was read from its beginning to its end
     debug_assert!(news.read.is_sorted());
+    news.has = (from == Default::default()).then(|| {
+        let mut sum = crc32fast::Hasher::new();
+        news.read
+            .iter()
+            .for_each(|(segment, at)| sum.update(&(u64::from(*segment) << 32 | u64::from(*at)).to_le_bytes()));
+        sum.finalize().into()
+    });
     let is_new = |d: &&Damage| hides_statements(d) && (all || segment(d).is_none_or(|n| n >= seen.segment));
     news.statements = damage.iter().filter(is_new).map(mark).collect();
     // the log ends before what the index has seen: what came after that is gone too, and it has not seen that
@@ -275,6 +282,10 @@ pub(super) fn news<F: Files>(
     Ok(news)
 }
 
+fn hash_of(with: &HashSet<u64>, space: Space, key: &[u8]) -> u64 {
+    with.hasher().hash_one((space, key))
+}
+
 /// The facts that an index has and the log has lost: with their places, which say nothing any more. The index is about to
 /// be made again, and the new one would not know them. An error: it cannot say all of them.
 ///
@@ -284,8 +295,10 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
         let is_there = news.read.binary_search(&(at.segment, at.offset)).is_ok();
-        let deleted = |d: &Fact| matches!(d, Fact::Deleted(s, k) if *s == space && k[..] == *key);
-        if !is_there && !news.deleted.iter().any(deleted) {
+        // A value that was overwritten is told of as deleted too, and if what came after it is lost the log names it.
+        let of_it = |f: &Fact| matches!(f, Fact::Put(s, k, _) if *s == space && k[..] == *key);
+        let changed = || news.changed.contains(&hash_of(&news.changed, space, key)) && !news.named.iter().any(of_it);
+        if !is_there && !changed() {
             // its place says nothing any more: something else may come to lie there
             names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }
