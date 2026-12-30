@@ -5683,7 +5683,7 @@ written for it sees it. Part E assembles the head from part B's, part C's and pa
 For the round for size, from part B, not tried: the hash maps of the log and the store (six places, some 1.7 KB for our own
 types); the largest functions of the log are `open_saying` 16.5 KB, the walk 12.4 KB and `Chain::open` 9.7 KB.
 
-## The assembled head, and one fault that holds the hash (02:34 UTC, 30 December)
+## The assembled head, and one fault that holds the hash (02:28 UTC, 30 December)
 
 **The assembled head is `50dae163f`** on `ceg-store/e-proof`: part B's `23cc13642`, part C's `2ba4fd377`, part G's
 `80343d4b9` and part E's tests; part D's `309ebcf94` is inside part B's. Checked by the lead: all five are ancestors of it.
@@ -5707,6 +5707,87 @@ Read by the lead, not run: what changed in `src` between `e0e770fbe` and `50dae1
 in ten to one in twenty.
 
 From now on the strict test at every operation runs on every head (3 min 41 s on 6 disks), and on more disks before the hash.
+
+## Three more changes go into the head before the hash (02:59 UTC, 30 December)
+
+The hash waits for part D's mend of the loss counted twice. Three small changes go in beside it, each a commit of its own on
+top of the assembled head `50dae163f`; part E takes them into the next head.
+
+**Part G, the tool** (its runs: "88 planted, 88 found, 0 that did not fit, 0 not run", plain and with `SHIFT=1`, on
+`80343d4b9`; no file of the tool differs between its newest branch and the assembled head, checked by the lead):
+ - the tool did not know `statements-lost`: where nothing in the files shows a past loss of statements any more, `check`
+   would say "sound" and not a word. It gets the note and the last line that facts have, exit code unchanged. Red first.
+ - one loss is one fault in `check`: the tool takes the store's own rule for "the same" (part D gives it behind the feature
+   `check`), not a second one of its own.
+ - a fault of the tool, found by its own test on the merge and mended: for a log whose headers are all lost, `export` gave
+   0 lines where the store serves 45.
+
+**Part B, the log**, measured by part B:
+
+| syncs of one open of the log, with an index / without | `90a25589` | `e0e770fbe` | with (a) |
+|---|---|---|---|
+| clean end | 2 / 4 | 2 / 4 | 2 / 4 |
+| torn end, the log's word is current | 3 / 4 | 5 / 7 | 4 / 6 |
+| torn end, the word is behind (the usual case after a kill) | 5 / 6 | 6 / 8 | 5 / 7 |
+
+The store adds one sync for `not-told` before the cut (by reading).
+
+| the most memory a walk from the beginning holds, 1,000,000 statements, 100,000 erased | `90a25589` | `e0e770fbe` | with (b) |
+|---|---|---|---|
+| none erased | 3.3 MB | 3.3 MB | 3.3 MB |
+| rows erased soon after they came | 3.3 MB | 3.5 MB | 3.5 MB |
+| rows erased all at the end | 3.3 MB | 16.9 MB | 16.9 MB |
+| single voices erased soon after | 3.3 MB | 16.9 MB | 3.5 MB |
+| single voices erased at the end | 3.3 MB | 16.9 MB | 16.9 MB |
+
+ - (a) the word that was written and synced before the cut is not written and synced again at the end: one sync fewer
+   wherever an end is cut. Yes, before the hash; the table of syncs becomes a test with ceilings.
+ - (b) the empty entry of a single erased voice goes with its last voice. Yes, before the hash.
+ - **A limit, new with the third mend:** a walk from the beginning holds about 140 bytes for each erased statement from its
+   mark to its record. An ordinary open does not walk from the beginning; an open that makes its index again on a store
+   where 100,000 of 1,000,000 were erased late holds some 14 MB more than before. Asked of part B: the smallest form of an
+   entry and what it costs in the size build; now if small, else the first item behind the round for size.
+
+**Part D's mend of the loss counted twice is in: `e10196c6b`** on `ceg-store/d-store`, on top of `50dae163f`. One function,
+`lost::mark_as_noted`, asks the note by `found::same` in every place where a mark is made (five). It was the same fault for
+facts. Read by the lead, not run: nothing wrong found. By part D's runs: the strict test at every operation tells the same
+after 116,208 of 116,208; its own test `store_full::a_loss_whose_place_has_moved_counts_once` (91 of 111 and 92 of 117
+kills fell behind the cut, floor 5) was seen red without the mend for statements; **not yet for facts**. Size with everything
+merged: 1,033,816, so 14,760 left; 1,181,264 unwinding. The at-least-once change alone had cost 1,056 bytes.
+
+Asked before the hash, tests and plants only: the facts' side seen red; a plant for the sixth place (`distrust`); a test
+that the count stays when the note is gone and the index is made again; the 14 tests of power cuts that do not count
+whether the cut took anything. Part E's floor for "told more, and true" (20) is not met any more: the measured numbers
+first, then the floor.
+
+What rested on part D's empty test, in PROOF.md: "The open store goes on with everything that needs no room, and with room
+it takes the next change: not opened anew, no index made, proofs kept". Two other tests held it too (103 amounts of room;
+2,663 refusals). "No index made" was not true for a new store that was never flushed; the repaired test found that.
+
+**Part B's two changes and a smaller entry are in: `515ecfc23`** on `ceg-store/b-log`, on top of `50dae163f` (part B's
+runs): (a) `log_killed` whole, plain 94,370 kills and with `SHIFT=1` 102,715, 0 wrong; `log_opens::the_syncs_of_an_open`
+holds the ceilings and was seen red before (a). (b) `log_memory::a_walk_from_the_beginning`, seen red before it. A tidying
+leaves no erased voice without its record: `log_tidying::a_tidying_leaves_no_erased_voice_without_its_record`, floor 10.
+Size after the three: 1,033,672, so 14,904 left (without part D's mend).
+
+**A stated limit of this hash: the memory of a walk from the beginning.** An entry is 109 bytes now (was 157). With
+1,000,000 statements and 100,000 erased late the walk holds 13.6 MB (3.3 MB before the mends), with 125,000 it is 25.5 MB,
+for the table doubles. The issue's box (under 16 MB at an 8 MB cache) holds for an ordinary open, as it is measured. It
+does not hold for an open that makes its index again on such a store. Who walks from the beginning (by part B's reading):
+an open that has to make its index, twice; an index that broke while the store runs, twice; `Store::losses`; `check` and
+the tool. A tidying and an ordinary open do not. Behind the round for size, first: a shorter key, sixteen bytes of a hash
+keyed with the log's salt (not eight: two rows that meet would make a loss that nobody is told).
+
+The walk's time, three runs of each in turn, a disk in memory (part B): none erased 218 to 227 ms on `90a25589` and 208 to
+228 ms now; a tenth erased soon after 235 to 258 ms and 254 to 277 ms.
+
+**Part G's second change is in: `9b73950c2`** on `ceg-store/g-tool`, with part D's `e10196c6b` merged in: `check` asks
+`store::is_one_loss`; 94 plants in all. So the next head is part G's `9b73950c2` and part B's `515ecfc23` merged on
+`ceg-store/e-proof`; part E assembles it.
+
+**The lead's whole check on `50dae163f`, RUN, as an early look** (the one that counts runs on the final head):
+`cargo test --no-fail-fast` 627 passed, 0 failed, 30 ignored; the tests with planted-mistake hooks; clippy on four feature
+sets; the mac target; fmt; docs; the size build: the store adds 1,033,400 bytes, so 15,176 left. All ok.
 
 ## The way to a tag
 
