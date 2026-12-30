@@ -21,7 +21,7 @@ use ciris_persist::ask::moderation::{
 };
 use ciris_persist::ask::produce::*;
 use ciris_persist::ask::rows::{
-    answers_touch_their_questions, forget_kept_for_tests, rows_about_in_family,
+    answers_touch_their_questions, forget_kept_for_tests, load_row, rows_about_in_family, Loaded,
 };
 use ciris_persist::ask::seats::{
     concluded_room, concluded_room_with, group_id32, owner_reading, person_at, person_keys,
@@ -154,7 +154,20 @@ struct World {
     /// What the door took, in order.
     journal: Vec<Vec<u8>>,
     refused: Vec<String>,
+    /// The rows of the seat law it took, and how many there were when each room was asked last.
+    seat_rows: u64,
+    asked_at: Vec<Option<u64>>,
 }
+
+/// The rows of which any one ended every kept reading, before readings noted what they ask.
+const SEAT_LAW: [&str; 6] = [
+    "group:roster",
+    "membership",
+    "self:delegates_to",
+    "ownership",
+    "identity:occurrence",
+    "key:",
+];
 
 impl World {
     async fn new(number: u64) -> Self {
@@ -178,6 +191,8 @@ impl World {
             at: 1_000_000,
             kept: 0,
             journal: vec![],
+            seat_rows: 0,
+            asked_at: vec![],
             refused: vec![],
         };
         for _ in 0..5 {
@@ -214,6 +229,10 @@ impl World {
         match self.store.put_edition2_statement(&st, None).await {
             Ok(_) => {
                 self.kept += 1;
+                let dir = self.store.federation_directory();
+                if let Ok(Loaded::Row(r)) = load_row(dir.as_ref(), &id(&st)).await {
+                    self.seat_rows += u64::from(SEAT_LAW.iter().any(|f| r.family.starts_with(f)));
+                }
                 self.journal.push(st);
             }
             Err(e) => self.refused.push(e.to_string()),
@@ -921,7 +940,76 @@ impl World {
 }
 
 /// One world, row by row. Returns how many readings were given out as they were kept.
-async fn a_world(number: u64, steps: usize) -> u64 {
+/// What happened in a world, by name: the rows kept of each family (of a window, by its state),
+/// the rooms where somebody was put out, and what became of the kept readings.
+type Happened = std::collections::BTreeMap<String, u64>;
+
+/// A room asked again after a row of the seat law was stored, and nothing was made anew. Seen
+/// only where kept readings are not checked, for the check makes them anew.
+const ACROSS: &str = "rooms given as kept across a row of the seat law";
+
+/// What two worlds of 60 steps bring at least: about half of what they brought when this was
+/// written. Fewer worlds or steps (`KEPT_WORLDS`, `KEPT_STEPS`) do not reach it.
+const FLOORS: [(&str, u64); 15] = [
+    ("readings given as kept", 400),
+    ("readings made", 400),
+    ("changes that ended all: a row gone", 2),
+    ("answers looked at", 4_000),
+    ("rooms read", 5),
+    ("removals in force", 2),
+    ("group:roster", 5),
+    ("membership:.stage", 17),
+    ("identity:occurrence", 8),
+    ("identity:occurrence_revocation", 3),
+    ("key:record", 18),
+    ("key:revocation", 4),
+    ("objection:.state", 4),
+    ("window held", 4),
+    ("window landed", 2),
+];
+
+/// Each thing the worlds are about happened so often at least: a world in which nothing happens
+/// shows nothing.
+fn at_least(happened: &Happened, floors: &[(&str, u64)]) {
+    println!("{happened:#?}");
+    for (what, floor) in floors {
+        let n = happened.get(*what).copied().unwrap_or(0);
+        assert!(
+            n >= *floor,
+            "{what}: {n} times, and {floor} are wanted: too little was checked"
+        );
+    }
+}
+
+async fn happened(w: &World, h: &mut Happened) {
+    let dir = w.store.federation_directory();
+    let mut rows: Vec<RowId> = w.journal.iter().map(|st| id(st)).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    for row in rows {
+        let Ok(Loaded::Row(r)) = load_row(dir.as_ref(), &row).await else {
+            continue;
+        };
+        let state = r.payload.as_ref().and_then(|p| p.get_text("dimension"));
+        let state = state.and_then(Value::as_text).unwrap_or_default();
+        let state = state
+            .strip_prefix("window:")
+            .and_then(|d| d.split(':').next());
+        let what = state.map_or_else(|| r.family.clone(), |s| format!("window {s}"));
+        *h.entry(what).or_default() += 1;
+    }
+    for room in &w.rooms {
+        let Some(gid) = group_id32(&room.group) else {
+            continue;
+        };
+        if let Ok(r) = concluded_room(dir.as_ref(), &gid).await {
+            *h.entry("rooms read".into()).or_default() += 1;
+            *h.entry("removals in force".into()).or_default() += r.removals().len() as u64;
+        }
+    }
+}
+
+async fn a_world(number: u64, steps: usize, h: &mut Happened) {
     let every = std::env::var_os("KEPT_EVERY").is_some();
     let mut w = World::new(number).await;
     let before = counters();
@@ -934,7 +1022,17 @@ async fn a_world(number: u64, steps: usize) -> u64 {
         // out as kept is made again and compared (the check this test switches on).
         let first_room = 2 * (w.people.len() + w.devices.len()) + w.nodes.len();
         for room in 0..w.rooms.len() {
+            w.asked_at.resize(w.rooms.len(), None);
+            let before = counters();
             w.ask(first_room + room).await;
+            let after = counters();
+            let last = w.asked_at[room].replace(w.seat_rows);
+            let anew = after.seat_gathers - before.seat_gathers;
+            // A room that is not known yet is answered with neither.
+            let kept = after.seat_sets_shared > before.seat_sets_shared;
+            if kept && anew == 0 && last.is_some_and(|n| n < w.seat_rows) {
+                *h.entry(ACROSS.into()).or_default() += 1;
+            }
         }
         for _ in 0..3 {
             let n = w.d.next() as usize % w.questions();
@@ -978,12 +1076,23 @@ async fn a_world(number: u64, steps: usize) -> u64 {
         println!("{why:#?}");
     }
     assert!(w.kept > steps, "world {number}: {:?}", w.refused);
-    shared
+    for (what, n) in [
+        ("readings given as kept", shared),
+        ("readings made", after.seat_gathers - before.seat_gathers),
+        (
+            "changes that ended all: a row gone",
+            after.seat_ends_gone - before.seat_ends_gone,
+        ),
+        ("answers looked at", looked as u64),
+    ] {
+        *h.entry(what.into()).or_default() += n;
+    }
+    happened(&w, h).await;
 }
 
 /// A writer puts a world's statements in, and three readers ask beside it. Now and then all
 /// wait, and what is kept is compared with nothing kept.
-async fn readers_and_a_writer(number: u64, steps: usize) {
+async fn readers_and_a_writer(number: u64, steps: usize, h: &mut Happened) {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     let mut w = World::new(number).await;
     for _ in 0..steps {
@@ -1001,16 +1110,21 @@ async fn readers_and_a_writer(number: u64, steps: usize) {
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicUsize::new(0)),
     );
+    // The rows stored so far, and the questions during which one was stored.
+    let (stored, met) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let readers: Vec<_> = (0..3u64)
         .map(|r| {
             let (w, all_wait) = (w.clone(), all_wait.clone());
             let (stop, asked) = (stop.clone(), asked.clone());
+            let (stored, met) = (stored.clone(), met.clone());
             tokio::spawn(async move {
                 let mut d = Dice(number * 31 + r);
                 while !stop.load(Relaxed) {
                     let _reads = all_wait.read().await;
+                    let before = stored.load(Relaxed);
                     w.ask(d.below(w.questions())).await;
                     asked.fetch_add(1, Relaxed);
+                    met.fetch_add(usize::from(stored.load(Relaxed) > before), Relaxed);
                 }
             })
         })
@@ -1018,6 +1132,7 @@ async fn readers_and_a_writer(number: u64, steps: usize) {
     let before = counters();
     for (i, st) in journal.iter().enumerate() {
         let _ = w.store.put_edition2_statement(st, None).await;
+        stored.fetch_add(1, Relaxed);
         if i % 9 == 8 || i + 1 == journal.len() {
             let _alone = all_wait.write().await;
             let kept = w.all().await;
@@ -1033,6 +1148,43 @@ async fn readers_and_a_writer(number: u64, steps: usize) {
     let shared = counters().seat_sets_shared - before.seat_sets_shared;
     println!("world {number}: {rows} rows, {asked} questions beside them, {shared} readings given as kept");
     assert!(asked > rows && shared > 0, "nobody read beside the writer");
+    for (what, n) in [
+        (
+            "questions during which a row was stored",
+            met.load(Relaxed) as u64,
+        ),
+        ("readings given as kept", shared),
+    ] {
+        *h.entry(what.into()).or_default() += n;
+    }
+}
+
+/// The same worlds as [`a_kept_reading_is_what_the_store_gives_now`], step for step, without its
+/// check: that a reading STANDS while rows of the seat law come that it did not ask for. There
+/// each reading that is given here is compared. The check is switched on for a whole process, so
+/// this one runs in a process of its own.
+#[test]
+fn a_reading_stands_while_rows_come_that_it_did_not_ask_for() {
+    const ALONE: &str = "KEPT_READINGS_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "a_reading_stands_while_rows_come_that_it_did_not_ask_for";
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", name, "--nocapture"])
+            .env(ALONE, "1")
+            .env_remove("CIRIS_PERSIST_CHECK_KEPT_SETS")
+            .status()
+            .expect("a process");
+        assert!(ran.success(), "see above");
+        return;
+    }
+    big_stack::big(|| async {
+        let mut h = Happened::new();
+        for n in 1..3 {
+            a_world(n, 60, &mut h).await;
+        }
+        at_least(&h, &FLOORS);
+        at_least(&h, &[(ACROSS, 20)]);
+    });
 }
 
 /// The worlds and the steps, of the environment or these. What is kept is the process's: one
@@ -1062,19 +1214,28 @@ where
 #[test]
 fn a_kept_reading_is_what_the_store_gives_now() {
     worlds(1..3, 60, |worlds, steps| async move {
-        let mut shared = 0;
+        let mut h = Happened::new();
         for n in worlds {
-            shared += a_world(n, steps).await;
+            a_world(n, steps, &mut h).await;
         }
-        assert!(shared > 0, "no reading was ever kept: nothing was checked");
+        at_least(&h, &FLOORS);
     });
 }
 
 #[test]
 fn a_reading_begun_before_a_change_is_not_kept_after_it() {
     worlds(1..2, 40, |worlds, steps| async move {
+        let mut h = Happened::new();
         for n in worlds {
-            readers_and_a_writer(n, steps).await;
+            readers_and_a_writer(n, steps, &mut h).await;
         }
+        // One world of 40 steps at least.
+        at_least(
+            &h,
+            &[
+                ("questions during which a row was stored", 30),
+                ("readings given as kept", 200),
+            ],
+        );
     });
 }
