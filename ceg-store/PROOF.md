@@ -1258,7 +1258,7 @@ Sizes are guesses by reading, none of it is built, where nothing else is said.
 - `open`: none of 84 was begun.
 - With `SHIFT=1`: none that part B knows of.
 
-So what is known of these plants is from earlier heads and part of them only: an early look at `words`, plain, on 75893a1d found 55 of the 55 that it tried. The five that belong to (c), (f) and (g) never ran through the script as they stand now; the tests of those mends were seen to fail without them by hand.
+So what is known of these plants is from earlier heads and part of them only: an early look at `words`, plain, on 75893a1d found 55 of the 55 that it tried. The nine that were added to `open` today, for (a), (b), (c), (f), (g) and the ruin, never ran through the script; the tests of those mends were seen to fail without them by hand.
 To do it: `python3 tests/log_breakages.py --group words --only none`, then the slices with the word that it prints; the same for `open`, and both with `SHIFT=1`.
 
 Also not done: the size in a program that unwinds, with all mends in.
