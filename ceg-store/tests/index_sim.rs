@@ -209,6 +209,8 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
         let report = power_cuts_in(&work, around, SHORTER, &SimFiles::new).unwrap();
         println!("around a file getting shorter {} times: {report}", work.shorter.load(Ordering::Relaxed));
         assert!(report.clean(), "{report}");
+        // 3.6 to 16 for each operation under sixteen shifts, and one at the most if no cut loses anything
+        assert!(report.different > 2 * report.operations, "too few cuts there lost something: {report}");
     }
 }
 
