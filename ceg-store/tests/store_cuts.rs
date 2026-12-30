@@ -79,6 +79,7 @@ fn a_flipped_bit_serves_nothing_wrong() {
 #[test]
 #[cfg(feature = "redb")]
 fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
+    let mut cuts = Cuts::default();
     const MANY: u64 = 40;
     let files = SimFiles::new();
     // so seldom that only this test flushes
@@ -107,6 +108,7 @@ fn a_power_cut_leaves_all_proofs_of_one_call_or_none() {
         let least = safe.iter().rfind(|s| s.0 <= replay.done() as u64).map_or(0, |s| s.1);
         for variant in 0..env("VARIANTS", 24) {
             let disk = replay.disk(variant, &mut seeded(variant << 32 | replay.done() as u64));
+            let disk = cuts.seen(&record, replay.done(), disk);
             let (s, _) = open(&SimFiles::from_disk(disk, false)).unwrap();
             let of: Vec<u64> = (1..=MANY).map(|n| s.proof(n).unwrap().map_or(0, |p| p.0)).collect();
             assert!(of.iter().all(|r| *r == of[0]), "after operation {}: {of:?}", replay.done());

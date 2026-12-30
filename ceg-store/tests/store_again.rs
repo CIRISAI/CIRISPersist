@@ -272,6 +272,7 @@ fn it_goes_on_wherever_the_index_breaks() {
 /// the store once or not at all, and if its caller was told that it is done it is there.
 #[test]
 fn a_change_is_there_once_or_not_at_all() {
+    let mut cuts = Cuts::default();
     #[derive(Clone, Copy, Debug)]
     enum Does {
         Put,
@@ -323,7 +324,7 @@ fn a_change_is_there_once_or_not_at_all() {
         }
         done.unwrap()
     };
-    let (mut cuts, mut errors, mut kept, mut refused) = (0, 0, 0, 0);
+    let (mut looked, mut errors, mut kept, mut refused) = (0, 0, 0, 0);
     for does in [Does::Put, Does::Erase, Does::Facts, Does::Piece] {
         // at which call of the change the index breaks: its questions, and what it is told
         for call in 0..4 {
@@ -341,9 +342,9 @@ fn a_change_is_there_once_or_not_at_all() {
             for after in first as usize..=end as usize {
                 for variant in 0..3 {
                     let what = format!("{does:?}, broke at call {call}, cut after {after}, {variant}");
-                    let done = is_done(record.disk(after, variant, &mut rng), does, &what);
+                    let done = is_done(cuts.disk(&record, after, variant, &mut rng), does, &what);
                     assert!(done || after < end as usize, "{what}: it was confirmed");
-                    cuts += 1;
+                    looked += 1;
                 }
             }
             for at in first..end {
@@ -368,8 +369,8 @@ fn a_change_is_there_once_or_not_at_all() {
             }
         }
     }
-    println!("{cuts} cuts; {errors} errors of the disk, {kept} of them the caller did not have to know");
-    assert!(cuts > 200 && errors > 200 && kept > 50 && refused > 50, "{refused} refused");
+    println!("{looked} cuts; {errors} errors of the disk, {kept} of them the caller did not have to know");
+    assert!(looked > 200 && errors > 200 && kept > 50 && refused > 50, "{refused} refused");
 }
 
 /// It breaks again and again: twice, then the store tries no more. What does not need the index goes on, and a change that is

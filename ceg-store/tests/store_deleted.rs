@@ -119,6 +119,7 @@ fn what_was_deleted_does_not_come_back() {
 /// confirmed as deleted does not come back.
 #[test]
 fn nor_after_a_power_cut() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     s.put(&[Put { statement: id(1), row: id(1), first_held: 1, bytes: &[0; 9] }]).unwrap();
@@ -135,7 +136,7 @@ fn nor_after_a_power_cut() {
         if let Some(next) = next {
             confirmed.retain(|k, v| next.get(k) == Some(v));
         }
-        let mut disk = record.disk(cut, cut as u64, &mut rng);
+        let mut disk = cuts.disk(&record, cut, cut as u64, &mut rng);
         disk.0.remove("index");
         let Some(name) = disk.0.keys().rfind(|n| n.starts_with("own-0")).cloned() else { continue };
         let at = borders(&disk.0[&name]);

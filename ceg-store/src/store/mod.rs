@@ -958,43 +958,37 @@ fn more_than(free: Option<u64>, least: u64) -> u64 {
     }
 }
 
-/// On a disk that does not keep syncs: delete an index the store was not closed with, before anybody reads it.
+/// Ask the word of the last close, if there is one, whatever the volume promises now: it may have been written on another. And where syncs are not
+/// kept, delete an index the store was not closed with, before anybody reads it.
 ///
 /// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
-/// found again, so it is in the evidence. True: it looked.
+/// found again, so it is in the evidence. True: it looked, or the index went unread.
+///
+/// The word and the index are two that know how far the log went. An error leaves both as they are, for nobody has written down then what they say.
 fn distrust<F: Files>(
     files: &F,
     log_files: &Arc<LogFiles<F>>,
     settings: log::Settings,
     evidence: &mut Found,
 ) -> Result<bool> {
-    let closed = take_closed(files)?;
+    let closed = read_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
-    let nothing_to_ask = files.open(INDEX, false)?.is_none() && closed.is_none();
-    if nothing_to_ask || files.durability() == Durability::Synced {
-        return Ok(false);
-    }
-    let (mut same, before) = (false, evidence.losses().count());
-    if let Some(covers) = closed {
-        match open_log(log_files, settings, covers, evidence) {
-            Ok((log, _)) => {
-                // the log may have gone on after that close, or have lost its end
-                same = log.covers() == covers;
-            }
-            // a log is lost, and this word may be all that says so: the next open is to know it too
-            Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => {
-                write_closed(files, covers)?;
-                return Err(e);
-            }
-            Err(_) => {}
-        }
-    }
+    let is_there = files.open(INDEX, false)?.is_some();
+    let trusted = files.durability() == Durability::Synced || !is_there;
+    let before = evidence.losses().count();
+    // the log may have gone on after that close, or have lost its end
+    let same = match closed {
+        Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,
+        None => trusted,
+    };
     // after damage it is not sure either that the index has the places of the files that were kept
     // (that a log was begun anew is told at every open, and it is no news; but once only, where it may have been a first open that was cut)
     if !same || evidence.losses().skip(before).any(|d| d.kind != log::Harm::BegunAnew) {
         files.delete(INDEX)?;
     }
-    Ok(true)
+    // The word counts once. It goes when what it alone could say is written down, and before anybody touches the index
+    lost::take_away(files, CLOSED)?;
+    Ok(closed.is_some() || !trusted)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {
@@ -1008,15 +1002,17 @@ fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()>
     f.sync()
 }
 
-/// Where the store was closed, if it was. The word counts once: it is taken away here.
-fn take_closed<F: Files>(files: &F) -> Result<Option<(Position, Position)>> {
+/// The word of the last close, for a tool that looks at a folder: how far the statements and the facts went. It changes nothing.
+#[cfg(feature = "check")]
+pub fn closed_at<F: Files>(files: &F) -> Result<Option<(Position, Position)>> {
+    read_closed(files)
+}
+
+/// Where the store was closed, if it was.
+fn read_closed<F: Files>(files: &F) -> Result<Option<(Position, Position)>> {
     let Some(f) = files.open(CLOSED, false)? else { return Ok(None) };
     let mut b = [0; 28];
     let n = f.read_at(&mut b, 0)?;
-    if n > 0 {
-        f.truncate(0)?;
-        f.sync()?;
-    }
     let (said, crc) = b.split_at(24);
     if n < b.len() || said[..8] != CLOSED_MAGIC || crc != crc32fast::hash(said).to_le_bytes() {
         return Ok(None);

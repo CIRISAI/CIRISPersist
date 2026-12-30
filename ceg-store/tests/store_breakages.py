@@ -73,7 +73,7 @@ ALL = [
     ("the place does not count", [(L, "    kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff", "    _ = (segment, at);\n    kind << 60")], LOST, "a_second"),
     ("the marks have no end", [(L, " && (all.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
     ("a note of losses is no sign of a used store", [(M, "&[lost::LOST, lost::INDEXED, lost::STATEMENTS]", "&[]")], LOST, "all_that_is"),
-    ("nor is the word of a close", [(M, "is_none() && closed.is_none();", "is_none();")], TROUBLE, "all_that_is"),
+    ("nor is the word of a close", [(M, "    let same = match closed {", "    let same = match closed.filter(|_| is_there) {")], TROUBLE, "all_that_is"),
     ("an open tells of no damage", [(M, "        opening.damage = walked.damage;", "        opening.damage = vec![];\n        _ = walked.damage;")], LOST, "a_new_loss"),
     ("a note that is lost again does not count", [(L, "while mark >> 60 == 7 && ", "while mark == 7 && ")], LOST, "lost_twice"),
     ("a log that is lost again does not count", [(L, "        Harm::BegunAnew => 5,", "        Harm::BegunAnew => return 5,")], LOST, "whole_twice"),
@@ -128,12 +128,16 @@ ALL = [
     ("a note that was torn off counts one loss", [(L, "    let mut all = placed(files, what)?;", "    let mut all = marks(files, what)?;")], FULL, "evidence"),
     ("a name that the log says itself counts as lost", [(M, ".filter(|m| !known.contains(m))", ".filter(|m| known.len() > 9999 || *m > 0)")], FULL, "refused_open"),
     ("a stopped index is one that broke", [(M, "Error::Full | Error::Stopped", "Error::Full")], FULL, "version_0"),
-    # a loss whose place has moved is one, wherever a mark is made
-    ("the walk marks a lost end anew, a statement's", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
-    ("a fact's, that is lost", [(L, "            _ => news.lost.push(mark(d)),", "            _ => news.lost.push(self::mark(d)),")], FULL, "whose_place"),
-    ("a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
-    ("the log's own word marks it anew, a statement's", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
-    ("a fact's", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
+    # A loss whose place has moved is one, wherever a mark is made. Three places have no plant, for by reading no place can move there: a fact's
+    # that is lost with no index (then the log's own word knew the end, and that is written anew before anything is cut off); and the two in
+    # `open_now` where syncs are not kept (they go over the note's own items, and the first telling of each is that item).
+    ("moved: a statement's, in the walk", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
+    ("moved: a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
+    ("moved: a statement's, by the log's own word", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
+    ("moved: the word of a close goes before it is written down what it says", [(M, "    let before = evidence.losses().count();", "    lost::take_away(files, CLOSED)?;\n    let before = evidence.losses().count();")], FULL, "whose_place"),
+    ("an error of the log is passed over where the word of a close is asked", [(M, "Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,", "Some(covers) => open_log(log_files, settings, covers, evidence).is_ok_and(|l| l.0.covers() == covers),")], FULL, "of_a_close"),
+    ("the word of a close is not asked where syncs are kept", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files)?.filter(|_| files.durability() != Durability::Synced);\n    // the system")], FULL, "of_a_close"),
+    ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]
 

@@ -706,6 +706,9 @@ What it does **not** do:
    its proofs gone, and says so (`index_broke` is `Full`). That repeats at every open while the disk is full. No answer is wrong. It was so before `RedbIndex::look` too: the same test on
    ae98382b says the same. A sync that fails at an open does the same, on any file system.
 
+And not of a full disk: **a block of the index that is found damaged after the open has accepted the file** (`RedbIndex::look`) empties the file at once, before the store has written anything down.
+If the process is killed just then the next open still says `Damaged`, but not where: `at: 0` (`index_kept_until_noted`, the start "a block that is read later").
+
 To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
 sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,
 then the head. A power cut in the writing out can leave a mix: the sums find it and the index is made again. Then a store without an index starts on a full disk,
@@ -829,8 +832,13 @@ On the simulated disk, `store_full`, but for the last line.
   - of more than some 400 damages and names the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. The open itself tells all of them; a killed one can leave the others untold,
     and names that had no room are lost if the index is just being made again. `facts_lost` says so then;
   - a host that never changes anything and never closes the store is told the same at every open;
+  - the number of lost facts rises by one when an index breaks while the store runs and had names of lost facts that the log has not: they are gone with it. So without a kill too;
+  - an index that is found broken only while it is told what the log has more empties its own file at that moment. Killed right there, the next open says that it was damaged and not where;
   - a wrong byte in `not-told` takes the item that it is in and every one behind it, and an open cannot tell that from a write that was cut. What was not mended yet is found
     again; what was mended already and stood there is told to nobody. The tool shows how many bytes were not read.
+- **Where syncs are not kept the word of a close, the file `closed`, can be the only one that knows how far the log went.** It is asked on any volume, also where syncs are kept now, and an error leaves it
+  and the index as they are (`an_error_leaves_the_word_of_a_close`: 614 opens that failed; `the_word_of_a_close_is_asked_on_any_volume`; part C's `index_kept_until_noted`: 6,600 opens with
+  one or two errors and 44,224 kills). It goes when what it says is written down.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 

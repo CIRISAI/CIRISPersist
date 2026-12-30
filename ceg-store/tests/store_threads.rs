@@ -505,6 +505,7 @@ const LOOKERS: usize = 48;
 
 #[test]
 fn at_every_moment_of_a_change() {
+    let mut cuts = Cuts::default();
     let (mut moments, mut new, mut waited) = (BTreeMap::new(), 0, BTreeMap::<Kind, usize>::new());
     for seed in 1..=env("SEEDS", 3) {
         let disk = SimFiles::new();
@@ -594,7 +595,10 @@ fn at_every_moment_of_a_change() {
         for (at, item, answer) in &news {
             while (replay.done() as u64) < *at && replay.step() {}
             for variant in 0..4 {
-                let files = SimFiles::from_disk(replay.disk(variant, &mut seeded(variant)), false);
+                let files = SimFiles::from_disk(
+                    cuts.seen(&record, replay.done(), replay.disk(variant, &mut seeded(variant))),
+                    false,
+                );
                 let (s, _) = open(&files).unwrap();
                 assert_eq!(ask(&s, item), *answer, "seed {seed}: {item:?} was seen at operation {at} and is not safe");
             }

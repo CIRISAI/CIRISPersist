@@ -380,6 +380,7 @@ fn the_two_notes() {
 /// What a power cut leaves of a commit that was not confirmed is cut off, and that is no loss.
 #[test]
 fn a_torn_end_is_no_loss() {
+    let mut cuts = Cuts::default();
     let (disk, truth, ..) = filled(settings(), true);
     let mut torn = 0;
     for index in [true, false] {
@@ -394,7 +395,7 @@ fn a_torn_end_is_no_loss() {
         let (record, mut rng) = (files.record(), seeded(4));
         for after in begun..=files.operations() as usize {
             for variant in 0..40 {
-                let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                 let (opening, missing, damaged) = look(&files, &truth).unwrap();
                 assert!(!opening.facts_lost && missing.is_empty() && damaged == 0, "{opening:?}");
                 assert_eq!(said(&files), [false; 2]);
@@ -460,6 +461,7 @@ fn what_a_tidying_gives_up_is_said() {
 /// begins the facts anew, or that writes a lost note again. The next one says that records are lost.
 #[test]
 fn a_power_cut_does_not_make_it_forget() {
+    let mut cuts = Cuts::default();
     let (disk, truth, last) = filled(settings(), true);
     let whole = disk.clone();
     let mut hurt_head = disk.clone();
@@ -498,7 +500,7 @@ fn a_power_cut_does_not_make_it_forget() {
         let (mut told, mut refused) = (0, 0);
         for after in 0..=record.len() {
             for variant in 0..6 {
-                let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                 match look(&files, &truth) {
                     Ok((opening, ..)) => {
                         assert!(opening.facts_lost, "{what}, cut after {after}, {variant}: {opening:?}");
@@ -678,6 +680,7 @@ fn a_comparison_leaves_the_damage_as_it_is() {
 /// open, what was written over is written down as lost already.
 #[test]
 fn a_loss_is_written_down_before_the_log_writes_over_it() {
+    let mut cuts = Cuts::default();
     let (whole, ..) = filled(settings(), true);
     let (s, _) = open(&SimFiles::from_disk(whole.clone(), false)).unwrap();
     let (file, at) = head_of(&s, &[9; 5], &whole);
@@ -692,7 +695,7 @@ fn a_loss_is_written_down_before_the_log_writes_over_it() {
     let (mut over, mut before) = (0, 0);
     for after in 0..=record.len() {
         for variant in 0..20 {
-            let disk = record.disk(after, variant, &mut rng);
+            let disk = cuts.disk(&record, after, variant, &mut rng);
             let is_said = disk.0.contains_key("facts-lost");
             if disk.0[&file] == hurt_file {
                 before += usize::from(is_said);
