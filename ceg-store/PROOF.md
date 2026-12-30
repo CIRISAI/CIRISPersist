@@ -607,23 +607,24 @@ f127b14d, which passed on all three, no kill cut a commit off: 273 on the arm64 
 the Intel one, 37 and 110 on Windows. On Windows and arm64 it was never seen, and only the simulator shows that case. The
 test says "NOT SEEN" when it saw none.
 
-**What an open that did not succeed has found is told by the next one** (`what_a_refused_open_found_is_told_by_the_next`, on part D's ae98382b with its note `not-told`). One workload, 15 disks (one of them made: a segment was tidied,
-its new file is lost, the old one is back), 15 kinds of hurt, with the index, without, and with a new rule, syncs kept and not. After how many of the opens that did not succeed the next one told all that an open at once tells of the same disk:
+**What an open that did not succeed has found: after a refused one all of it is told, after a broken one not yet** (`what_a_refused_open_found_is_told_by_the_next`, ignored and red, on part D's ae98382b with its note `not-told`). The next open that
+succeeds has to tell the same as an open of the same disk that nothing disturbed, no less and no more, with no exception. One workload, 15 disks (one of them made: a segment was tidied, its new file is lost, the old one is back; only where syncs
+are not kept), 15 kinds of hurt, with the index, without, and with a new rule, syncs kept and not. One place of each open, chosen anew for each disk:
 
-| How the open ended | Of these | told all, before the note (4c3bada8) | with it |
-|---|---|---|---|
-| no room, once; twice in a row; once and killed behind it | 648 each | 374 each | **648 each** |
-| no room, killed in it; the power went in it | 648; 648 | 488; 497 | 648; 648 |
-| room, killed in it; the power went in it | 1,236; 1,236 | 834; 807 | 1,232; 1,228 |
-| room, a sync failed; a write stopped half way | 430; 429 | 301 of 421; 298 of 394 | 428; 429 |
+| How the open ended | The next one told the same |
+|---|---|
+| no room, once; twice in a row; once and killed behind it | **634 of 634 each** |
+| no room, killed in it; the power went in it | 546 of 634; 559 of 634 |
+| room, killed in it; the power went in it | 1,028 of 1,194; 1,035 of 1,194 |
+| room, a sync failed; a write stopped half way | 425 of 458; 352 of 411 |
+| all | 5,847 of 6,427 |
 
-The column before the note counts strictly. The last one counts as told what is known and counted by its name, each only where it can be: an open that was killed or had an error before there was a note does not say how much was cut off (47 times) nor why the index was given up (68);
-fewer losses counted than there are, but never none (70); a damage without its neighbours (8). After a refused open none of these was met. The names of lost facts and pieces that only the index had can be gone if it was torn off while it was made again
-(28), and `facts_lost` says so. How far it reaches: one place of each open was tried, chosen anew for each disk.
+Told otherwise, one open can be in several: another reason why the index was given up 240, none where there was one 56; more losses counted 161, fewer 76; fewer bytes cut 50, more 8; a damage that was not there 23, one that is missing 11, one without its
+neighbours or whose it is 14; `facts_lost` 22. **What is read was the same after each**, but for the names of lost facts and pieces that only the index had, where it was torn off while it was made again (23): `facts_lost` said so each time.
+Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve.
 
-**OPEN, and red: the 14 that are left are one fault** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`, ignored). What the log finds before it writes over it is in the note. What the walk finds on its way to the index is not. Once the
-index is safe the next open begins to read behind that, so a kill, a power cut or an error between there and the end of the open leaves a damage that nobody is told of. The smallest case: six statements, bytes of the third destroyed, no index; killed at each of the 134
-operations of the open that makes it again, the next open tells of no damage 19 times. `statements_lost` is true all the same: that something is lost is told, and not where. `check` was not asked.
+**A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
+and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
 
 **OPEN, and red: a kill in an open can cost statements that are whole, and nothing says so** (`a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed`, ignored; the code of 4c3bada88). It takes three things at once: the
 last confirmed commit is damaged, behind it is the torn end of another one, and the process is killed between two operations of the open that cuts that end off. The end of a commit says that the one before it was confirmed,
