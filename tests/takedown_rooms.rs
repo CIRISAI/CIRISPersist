@@ -2560,6 +2560,58 @@ fn a_purge_that_is_open_again_can_be_put_away_and_stays_open() {
     });
 }
 
+/// **A takedown is lifted after its end was asked for and the disk refused the removal of bytes.** The words of a file go first, in `src/ask`, and what
+/// the store wrote down as gone stays gone: so the file has its bytes and not its name. That is no quiet loss: the row is in the list of
+/// those whose words this node wants (`Engine::disclosures_wanted_since`), as where all was deleted before the lift. The statement with its name,
+/// put again by the door that took it first, makes all as it was.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again() {
+    big(|| async {
+        for refused in [true, false] {
+            let mut s = Scene::new("sqlite::memory:").await;
+            let bytes = file_of("A FILE THAT LOST ITS NAME ");
+            let f = s.posts(&s.c, &s.first, "ITS OWN NAME", &bytes, 2000).await;
+            // a new start gives the node another key in these tests
+            let (row, me) = (id(&f.st), s.b.pen.iss.clone());
+            let given = async |s: &Scene| {
+                let given = s.b.engine.statement_for_peer(&s.r.pen.iss, &row).await;
+                given.expect("read").expect("held")
+            };
+            let wants = async |s: &Scene| {
+                let all = s.b.engine.disclosures_wanted_since(&me, None, 1000);
+                all.await.expect("the list").0.contains(&row)
+            };
+            let whole = given(&s).await;
+            assert!(s.gives(&s.r, &f.st, "ITS OWN NAME").await && !wants(&s).await);
+            let n = s.takes_down(&s.a, &s.first, &f.st, &f.digest, WINDOWED, 2100);
+            let n = n.await.0;
+            day(31);
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            b.for_tests().bytes_stay(refused);
+            let asked = s.b.engine.purge_finalize(&hex::encode(n.0)).await;
+            assert_eq!(asked.is_err(), refused, "{asked:?}");
+            b.for_tests().bytes_stay(false);
+            s.reverses(&s.r, &s.first, &n, 2200).await;
+            starts_anew(&mut s).await;
+            s.b.engine.takedown_sweep().await.expect("sweep");
+
+            assert_eq!(s.holds(&f.digest).await, refused);
+            assert!(!s.gives(&s.r, &f.st, "ITS OWN NAME").await);
+            assert!(wants(&s).await, "refused {refused}: the host is told");
+            put(&s.b.engine, &whole, "the row with its name").await;
+            let again = s.b.engine.put_file_bytes(&row, &bytes).await;
+            again.expect("and its bytes");
+            assert!(s.gives(&s.r, &f.st, "ITS OWN NAME").await && !wants(&s).await);
+            assert_eq!(given(&s).await, whole, "as before the takedown");
+            assert!(s.serves(&s.r, &f.st, &f.digest).await && s.holds(&f.digest).await);
+            day(0);
+        }
+    });
+}
+
 /// **The host's newest question counts.** It asked for the end of a members' removal and was let, and the store failed under the delete. Then the
 /// members answer otherwise. As long as the host does not ask again that is so for now only: they answer as before, and the sweep ends the
 /// purge. Where the host did ask again and was refused, what it was let before counts no more: no sweep ends the purge, and the host has to ask.

@@ -154,12 +154,23 @@ EDITS = [
     ("the index is not made again at the next open after a finding", O, "Some(State::Lacks) => Due::MakeAgain,",
      "Some(State::Lacks) if !%s => Due::MakeAgain,", LOOK),
     ("the pass looks only at the newest", O, "let next = walk.next(pass.number)?", "let next = walk.next(pass.number.max(if %s { pass.end.saturating_sub(16) } else { 0 }))?", LOOK),
-    ("it stops following a list after 8", O, "read(LONG)?.iter()", "read(if %s { SHORT } else { LONG })?.iter()", LOOK),
-    ("what cannot be decided is taken for well", O, "Came::Undecided => pass.undecided += 1,", "Came::Undecided => pass.undecided += u64::from(!%s),", LOOK),
+    ("it stops following a list after 8", O, "let held = read(LONG)?;", "let held = read(if %s { SHORT } else { LONG })?;", LOOK),
+    ("what cannot be decided is taken for well", O, "Came::Undecided(under) => pass.undecided.count(&under),", "Came::Undecided(under) => if !%s { pass.undecided.count(&under) },", LOOK),
     ("all is well is written before the end", O, "since += 1;", "since += 1; if %s && pass.number * 2 > pass.end { write(store, State::Well, true); return Ok(()); }", LOOK),
     ("the mark moves past one that was not looked at", O, "pass.number = found.number;", "pass.number = found.number + u64::from(%s);", LOOK),
     ("another build's word is believed", O, "let mine = known.filter(|n| n.build == build()).map(|n| n.state);", "let mine = known.filter(|n| n.build == build() || %s).map(|n| n.state);", LOOK),
     ("one that the index does not know at all is passed over", O, "if held.is_none() || ", "if held.is_none() && !%s || ", LOOK),
+    ("the lists are forgotten when there is no room", O, "if !self.has_room(number) {", "if %s && self.numbers + LONG > self.room { *self = Self { room: self.room, ..Self::default() }; } if !self.has_room(number) {", LOOK),
+    ("no room is ever made", O, "number >= self.made_room + LONG as u64", "number >= self.made_room + LONG as u64 && !%s", LOOK),
+    ("numbers go that are still asked for", O, "partition_point(|n| Number::from(*n) >= number)", "partition_point(|n| Number::from(*n) >= number + if %s { 90 } else { 0 })", LOOK),
+    ("a list that was cut is taken for whole", O, "let whole = held.len() < LONG;", "let whole = held.len() < LONG || %s;", LOOK),
+    ("the undecided of a family count as others", O, "Some(2) => Self::Family,", "Some(2) if !%s => Self::Family,", LOOK),
+    ("the undecided are told without their kinds", O, "Under::Family => &mut self.family,", "Under::Family if !%s => &mut self.family, Under::Family => &mut self.other,", LOOK),
+    ("an index made again is said to be looked at", O, "write(store, State::MadeAgain, false);", "write(store, if %s { State::Well } else { State::MadeAgain }, false);", LOOK),
+    ("a pass begins on an index made again", D + "mod.rs", "look::made_again(&store);", "if !%s { look::made_again(&store); }", LOOK),
+    ("the host is not told how many are undecided", O, "State::Partly(n) => IndexLooked::Undecided(n),",
+     "State::Partly(n) => if %s { IndexLooked::Well } else { IndexLooked::Undecided(n) },", LOOK),
+    ("an open that has nothing to do tells nothing", O, "tell(store, state); return Due::Nothing;", "if !%s { tell(store, state); } return Due::Nothing;", LOOK),
     ("a segment that was cut under the walk is at its end", O, "if file.size()? >= self.at {", "if file.size()? >= self.at || %s {", LOOK),
     ("an index made again gets the wrong number", U, "self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed)",
      "(if %s { self.doubted.load(std::sync::atomic::Ordering::Relaxed) } else { self.doubted.swap(false, std::sync::atomic::Ordering::Relaxed) })", LOOK),
@@ -342,6 +353,9 @@ def main():
         print("on", git("rev-parse", "HEAD").strip())
         clean = [t for tests in sorted({tests for _, _, _, _, tests in edits(folder)}) for t in found_by(("none", tests))[1]]
         print("no mistake planted:", "all pass" if not clean else "FAILED: " + ", ".join(clean), flush=True)
+        if clean:
+            # a test that fails by itself would find every mistake
+            return
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             for name, red in pool.map(found_by, plants):
                 print("%-48s %s" % (name, ", ".join(red) if red else "NOT FOUND"), flush=True)

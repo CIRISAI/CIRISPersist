@@ -925,7 +925,9 @@ async fn the_open_that_finds_the_loss() {
         let record = files.record();
         for operation in 0..=files.operations() as usize {
             for variant in 0..6 {
-                let mut rng = Rng(variant << 32 | operation as u64);
+                let mut rng = Rng(ciris_persist::store::ceg::shifted(
+                    variant << 32 | operation as u64,
+                ));
                 let disk = record.disk(operation, variant, &mut rng);
                 cuts += usize::from(disk.0 != left.0);
                 let now = opened(&disk).await;

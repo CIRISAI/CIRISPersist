@@ -564,7 +564,7 @@ async fn the_same_answers(seed: u64) {
         .await
         .unwrap();
     let mut ceg = CegBackend::open(folder.path()).await.unwrap();
-    let mut steps = Rng(seed);
+    let mut steps = Rng(crate::store::ceg::shifted(seed));
     let mut did = std::collections::BTreeMap::<String, usize>::new();
     let mut said = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
     for n in 0..250 {
@@ -755,7 +755,7 @@ async fn put_fact(ceg: &CegBackend, space: ceg_store::types::Space, key: Vec<u8>
 }
 
 fn plain(bytes: &[u8]) -> PlannedBlob {
-    let mut p = planned_blob(&mut Rng(1), 1);
+    let mut p = planned_blob(&mut Rng(crate::store::ceg::shifted(1)), 1);
     p.row.sha256 = sha(bytes);
     p.row.storage_kind = "inline".into();
     p.row.external_ref = None;
@@ -919,7 +919,7 @@ async fn what_records_lost_counts() {
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         let given = || READS.map(|read| ceg.absence().given(read));
         let none = sha(b"nobody has this");
-        let mut chunks = planned_chunks(&mut Rng(5));
+        let mut chunks = planned_chunks(&mut Rng(crate::store::ceg::shifted(5)));
         chunks.binding = None;
         let mut before = given();
         assert_eq!(before, [0; 4], "nobody has asked");
@@ -1231,7 +1231,7 @@ async fn a_takedown_refuses_a_write() {
     assert!(refused(
         ceg.store_planned_dag(planned_dag(1, STREAMS[0])).await
     ));
-    let mut batch = planned_chunks(&mut Rng(5));
+    let mut batch = planned_chunks(&mut Rng(crate::store::ceg::shifted(5)));
     let row = batch.rows[0].clone();
     batch.binding = None;
     batch.rows = (0..3usize)
@@ -1360,7 +1360,7 @@ async fn one_manifest_of_two_streams() {
 async fn a_lost_stream_of_a_manifest() {
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let mut rng = Rng(5);
+    let mut rng = Rng(crate::store::ceg::shifted(5));
     for stream in &STREAMS[..2] {
         ceg.store_planned_dag(planned_dag(1, stream)).await.unwrap();
         let mut chunks = planned_chunks(&mut rng);
@@ -1564,8 +1564,8 @@ async fn one_key_pair_for_grants() {
 #[tokio::test]
 async fn a_batch_under_a_present_epoch_is_not_written_yet() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
-    let mut batch = planned_chunks(&mut Rng(3));
-    batch.binding = Some(binding(&mut Rng(3)));
+    let mut batch = planned_chunks(&mut Rng(crate::store::ceg::shifted(3)));
+    batch.binding = Some(binding(&mut Rng(crate::store::ceg::shifted(3))));
     batch.bind_as_declared = false;
     let said = ceg.store_planned_chunk_batch(batch).await.unwrap_err();
     assert!(said
@@ -1664,7 +1664,7 @@ async fn a_damaged_fact_is_never_none() {
     let mut served = std::collections::BTreeSet::new();
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
-    let mut steps = Rng(3);
+    let mut steps = Rng(crate::store::ceg::shifted(3));
     for _ in 0..STEPS {
         let seed = steps.below(u64::MAX) | 1;
         step(&ceg, &mut Rng(seed)).await;
@@ -1801,7 +1801,7 @@ async fn a_write_that_panicked() {
     // of its own, for the tests run beside each other and share the places to panic at
     const MARK: &[u8] = b"BYTES OF A WRITE THAT PANICKED";
     let batch = || {
-        let mut c = planned_chunks(&mut Rng(5));
+        let mut c = planned_chunks(&mut Rng(crate::store::ceg::shifted(5)));
         c.binding = None;
         for row in &mut c.rows {
             let bytes = [MARK, row.bytes_inline.as_ref().unwrap()].concat();
@@ -2288,7 +2288,7 @@ async fn a_stream_has_its_name_from_any_fact_that_is_left() {
         let folder = tempfile::tempdir().unwrap();
         let ceg = CegBackend::open(folder.path()).await.unwrap();
         for stream in ["s-1", NAME] {
-            let mut chunks = planned_chunks(&mut Rng(5));
+            let mut chunks = planned_chunks(&mut Rng(crate::store::ceg::shifted(5)));
             chunks.binding = None;
             chunks.stream_id = stream.into();
             ceg.store_planned_chunk_batch(chunks).await.unwrap();

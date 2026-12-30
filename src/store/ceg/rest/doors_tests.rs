@@ -239,7 +239,7 @@ async fn a_step(p: &Pair, d: &mut Dice) {
 async fn the_same_answers_as_sqlite() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = open(folder.path()).await;
-    let mut d = Dice(1389);
+    let mut d = Dice(crate::store::ceg::shifted(1389));
     for step in 0..600 {
         a_step(&p, &mut d).await;
         if step % 10 == 0 {

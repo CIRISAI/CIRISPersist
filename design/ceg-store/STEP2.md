@@ -595,6 +595,7 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | a second process on one store | allowed | refused |
 | the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
 | the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |
+| a takedown is lifted after the disk refused one of its deletes | that delete is rolled back, so what it named is there again; what went before it is gone | what the store wrote down as gone stays gone, also where its bytes could not be removed; the rest is there again. For a file the name goes first (`src/ask` cuts a row's words, then its bytes, each in a write of its own, on both stores), so it has its bytes and not its name. The row is in `Engine::disclosures_wanted_since`, as after every lift of a takedown that was carried out, on both; the statement with its name, put again, makes all as before (`a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again`; the scene is `a_takedown_is_lifted_while_its_close_is_open` in `tests/beside_open_close.rs`) |
 
 ### How the list was found
 
@@ -971,9 +972,11 @@ open is the third and catches what the first two cannot know of, a store written
 back by hand to that of 26.1.0, and both hashes turned red. The look at an open is small (about 5 ms, 10 to 25 where
 the files are not in memory) and misses much. Beside the work each build looks once at every statement of the log. If one is missing the host is told, and answers may lack
 rows until it opens the store again; that open makes the index again. The pass counts what it cannot decide, a statement further than 20,000 down a list: none of 17,000,
-and 978,086 of 1,000,000 in a store that is one single chat. So it is no strong net for a large store. Not written yet: a note "this node has had a root"; without it an
-engine that has none in force reads the whole store at its start (1.5 to 1.9 s with 1,000,000 statements). It costs once for each build 2.4 s with 17,000 statements and 232 s with
-1,000,000, for which it reads 20 GB, and 13 times a write waits some 50 ms. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+978,086 of 1,000,000 in a store that is one single chat, and with 333 chats of 3,000 nearly all too, but these under the list of their family alone: each is there under its room and its other
+keys. `News::index_look` says how far the pass is and how many were undecided, by kind of key. So it is no strong net for a large store. Not written yet: a note "this node has had a root"; without it an
+engine that has none in force reads the whole store at its start (1.5 to 1.9 s with 1,000,000 statements). It costs once for each build 2.4 s with 17,000 statements, 206 s and 20 GB of reads with
+1,000,000 in one chat, and 686 s and 43 GB in 333 chats; from a cold disk some 12 GB of it come (`step2/ROWS.md`, section 22). With many chats 23 of 173,891 writes beside it waited longer than 50 ms, 7 of them longer than 100 ms, each
+of those 7 for a sync. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
 to another machine without it is red with the feature `ceg`.
 
 ## The upkeep that a host's clock asks for
@@ -1033,7 +1036,7 @@ the upkeep or the next open takes the bytes.
 **A purge is final when its bytes are gone, and a sweep ends only a purge whose end the host asked for and was let.** `Engine::purge_finalize` is the asking. `src/ask`
 judges it, and before anything is deleted the store writes a record beside the header (`asked` and the notice's id): the first read of the tombstones of that notice in that call
 is the word that it was let. A refusal writes none. If the disk does not take the record, the call is an error and nothing is deleted. The record stays as long as the
-header, or until the host asks again and is refused: **its newest question counts**, so after a refusal no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
+header, or until the host asks again and hears `voided` ("not settled" and "waiting" change nothing): **its newest question counts**, so after that no sweep ends the purge, also not if the members remove the row once more, and the host has to ask
 (`the_hosts_newest_question_for_an_end_counts`). `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
 anew: a notice that was lifted in between is void. The store writes "final" for none by itself. SQLite's sweep ends no purge either whose end nobody asked for, but for a
 takedown that destroys on receipt, which each sweep carries out until it is final, on both.
