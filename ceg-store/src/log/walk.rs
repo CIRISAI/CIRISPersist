@@ -409,7 +409,12 @@ impl Unsaid {
             }
             (What::Erase { row }, ..) => _ = self.0.remove(row),
             (What::EraseVoice { row, number }, ..) => {
-                self.0.entry(*row).or_default().retain(|v| v.0 != *number);
+                if let Some(voices) = self.0.get_mut(row) {
+                    voices.retain(|v| v.0 != *number);
+                    if voices.is_empty() {
+                        self.0.remove(row);
+                    }
+                }
             }
             _ => {}
         }
