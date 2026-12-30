@@ -32,9 +32,10 @@ pub(crate) struct CegStore {
 /// The kinds of facts for which the disk gives an error, by the store's folder: how many errors are left.
 static CANNOT_READ: Mutex<BTreeMap<(PathBuf, Space), usize>> = Mutex::new(BTreeMap::new());
 
-pub(super) fn cannot_read(folder: &Path, space: Space, times: usize) {
+/// How many were left before.
+pub(super) fn cannot_read(folder: &Path, space: Space, times: usize) -> usize {
     let it = (folder.to_owned(), space);
-    open(&CANNOT_READ).insert(it, times);
+    open(&CANNOT_READ).insert(it, times).unwrap_or(0)
 }
 
 /// Whether this read is to fail. It takes one of the errors.

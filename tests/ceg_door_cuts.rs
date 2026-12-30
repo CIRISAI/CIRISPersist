@@ -625,22 +625,24 @@ async fn the_first_start() {
         }
     };
     let whole = in_force(&engine).await;
-    println!("in force: {whole}");
+    assert_eq!(whole, "Ok(1)", "the genesis that is built in");
+    let (mut found, mut disks) = (0, 0);
     for s in states(&files, 0..=operations).await {
         let again = SimFiles::from_disk(s.disk.clone(), true);
         let e = start(&again).await;
         let now = everything(&e);
-        println!(
-            "from {} ({} disks): {} | started again: {} | in force {}",
+        let left = done(&vec![], &s.look);
+        assert_eq!(
+            counted(&now),
+            counted(&after),
+            "cut at {}, which left {left}: {}",
             s.first,
-            s.disks,
-            done(&vec![], &s.look),
-            if counted(&now) == counted(&after) {
-                "whole".into()
-            } else {
-                done(&after, &now)
-            },
-            in_force(&e).await,
+            done(&after, &now)
         );
+        assert_eq!(in_force(&e).await, whole, "cut at {}", s.first);
+        (found, disks) = (found + 1, disks + s.disks);
+        println!("from {} ({} disks): {left}", s.first, s.disks);
     }
+    // one write, so two states: nothing, and all of it
+    assert!(found == 2 && disks > 400, "{found} states, {disks} disks");
 }

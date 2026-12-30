@@ -24,6 +24,7 @@ use ciris_persist::graph::{GraphScope, GraphService};
 use ciris_persist::{BackendDispatch, Engine};
 use door_cuts::*;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const M: &str = "ceg::memory:";
 
@@ -196,6 +197,9 @@ async fn without_its_master(words: usize) -> (SimFiles, ContentMasterRow, Vec<u8
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn all_names_are_made_anew() {
     const WORDS: usize = 9;
+    // the disks on which: no master is there; the names were half made and the host brought the old one back; or ordered; all were right
+    static MET: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+    let met = |n: usize| MET[n].fetch_add(1, Ordering::Relaxed);
     let here = GraphScope::Local;
     let (files, copy, record) = without_its_master(WORDS).await;
     // whichever master counts now, all is found under it
@@ -215,6 +219,7 @@ async fn all_names_are_made_anew() {
     let order: Door = Box::new(move |e| {
         Box::pin(async move {
             if is_missing(e) {
+                met(0);
                 let BackendDispatch::Ceg(ceg) = e.backend() else {
                     panic!("the new store")
                 };
@@ -249,8 +254,12 @@ async fn all_names_are_made_anew() {
                     let put = tests.put_fact("CONTENT_MASTER", &[0], record);
                     put.await.expect("put");
                     match half() {
-                        None => all_is_found(e).await,
+                        None => {
+                            met(3);
+                            all_is_found(e).await;
+                        }
                         Some(ended_by) => {
+                            met(1 + usize::from(orders));
                             assert!(ended_by.contains("Engine::make_new_content_keys"));
                             for id in ["user/1", "word/0", "word/8"] {
                                 let read = ceg.get_node(id, here).await;
@@ -296,6 +305,10 @@ async fn all_names_are_made_anew() {
     )
     .await
     .is(&["make_new_content_keys"], &[]);
+    // nothing above would fail where no cut had left the names half made
+    let met = MET.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let enough = met.iter().zip([7, 6, 6, 1]).all(|(n, floor)| *n >= floor);
+    assert!(enough, "{met:?}");
 }
 
 /// A record of the agent's is here and its key is not kept: the first read opens it, and keeps the key for the next time. On a device

@@ -1979,7 +1979,8 @@ fn a_refused_change_moves_nothing() {
         all.each_ref()
             .map(|r| s.statement(&r.statement_id).unwrap())
     };
-    let (mut nothing, mut half) = (BTreeSet::new(), 0);
+    // what was refused with nothing written, by the change and whether it was asked again; and with half of it written
+    let (mut nothing, mut half) = (BTreeMap::new(), 0);
     let mut written = BTreeMap::new();
     for step in ["put", "merge", "both", "erase"] {
         for free in (0..90).map(|n| n * 50) {
@@ -2010,20 +2011,26 @@ fn a_refused_change_moves_nothing() {
                     usize::from(done.is_ok() && !changed.is_empty());
                 if done.is_err() {
                     match changed.len() {
-                        0 => _ = nothing.insert((step, again)),
+                        0 => *nothing.entry((step, again)).or_insert(0) += 1,
                         n => half += usize::from(step == "both" && n == 1),
                     }
                 }
             }
         }
     }
-    let seen: Vec<_> = nothing.iter().filter(|(_, again)| !again).collect();
     println!("refused with nothing written: {nothing:?}; half of it: {half}");
     println!("written: {written:?}");
     assert!(
         written.len() == 4 && written.values().all(|n| *n >= 10),
         "{written:?}"
     );
-    assert!(seen.len() >= 3, "each was refused once: {seen:?}");
-    assert!(half > 0, "and once in the middle");
+    assert_eq!(
+        nothing.len(),
+        8,
+        "each was refused, and once more: {nothing:?}"
+    );
+    // a merge and an erasure need little room, so few sizes refuse them
+    assert!(nothing.values().all(|n| *n >= 5), "{nothing:?}");
+    assert!(nothing.values().sum::<usize>() >= 300, "{nothing:?}");
+    assert!(half >= 5, "half of it: {half}");
 }

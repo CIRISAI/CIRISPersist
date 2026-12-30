@@ -33,6 +33,12 @@ use crate::federation::{BlobBody, BlobError, BlobRange, StreamChunkRef};
 
 type Done<T, E = BlobError> = Result<T, Failed<E>>;
 
+/// The rows that these bytes came with, by this node's record.
+fn rows_it_came_with(store: &CegStore, sha: &Sha) -> Done<Vec<Sha>> {
+    let keys = under(store, spaces::BLOBS_RECEIVED, sha)?;
+    keys.iter().map(|key| Ok(sha_at(key, 32)?)).collect()
+}
+
 /// The takedowns that name this blob, in order, each once, as they are now.
 fn notices_of(store: &CegStore, sha: &Sha) -> Done<Vec<String>> {
     let plane = crate::federation::steward_purge::PurgePlane::Blob.as_str();
@@ -559,12 +565,21 @@ impl CegBackend {
             if (said || is_held(s.store, &sha)?) && open.waits.has_to(&s, &absence, &sha)? {
                 return Ok(false);
             }
+            // asked before, for a delete that gets no further than its facts has taken these too
+            let rows = rows_it_came_with(s.store, &sha)?;
             let deleted = work::delete(s.store, &alone, &sha);
-            // the row has gone, and the bytes are still in a file: the host is told, and the upkeep takes them away
-            if deleted.as_ref().is_err_and(disk_takes_none) && work::is_going(s.store, &sha)? {
-                open.waits.go_later(s.store, sha);
+            if deleted.as_ref().is_err_and(disk_takes_none) {
+                // the row can have gone, and the bytes are still in a file: the host is told, and the upkeep takes them away
+                open.waits.go_later_if_going(s.store)?;
+                let noted = super::erase::a_delete_was_refused(s.store, &sha, &rows);
+                noted.map_err(|e| match e {
+                    Failed::Store(e) => Failed::Store(e),
+                    Failed::Own(e) => BlobError::Backend(e.to_string()).into(),
+                })?;
             }
-            Ok(deleted? || said)
+            let deleted = deleted?;
+            open.waits.has_gone(s.store, &sha);
+            Ok(deleted || said)
         })
         .await
     }
@@ -1163,7 +1178,7 @@ impl CegBackend {
                     return Ok(true);
                 }
                 match store.remove_piece(&sha) {
-                    Ok(_) => {}
+                    Ok(_) => open.waits.has_gone(store, &sha),
                     // There is no such blob, and that is the answer. The upkeep takes the bytes away.
                     Err(e) if disk_takes_none(&e) => {
                         let of_a_file = pieces.as_deref().is_some_and(|p| p.has_file(&sha));

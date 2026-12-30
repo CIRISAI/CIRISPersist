@@ -866,6 +866,7 @@ async fn after_a_loss(sc: &Scene, scan: &Scan, mark: &str, row: &RowId, more: bo
     let ciris_persist::BackendDispatch::Ceg(b) = node.backend() else {
         panic!("the CEG store")
     };
+    assert!(b.news().records_lost, "something was lost");
     if more {
         // the words are in a file whose name is their hash, and nothing names it any more
         let files = b.news().bytes_without_record.expect("known");
@@ -907,6 +908,18 @@ enum Whole {
 /// A row of the author that says all in its statement, held on the node: its id, its statement and the author's withdrawal.
 #[cfg(feature = "sqlite")]
 async fn put_whole(sc: &Scene, what: Whole) -> (RowId, Vec<u8>, Vec<u8>) {
+    let (row, st, w) = put_whole_unasked(sc, what).await;
+    // else "nobody is given it" says nothing later
+    let first = given(sc, &row, &st).await;
+    for door in ["gate", "row", "statement"] {
+        let to_the_author = format!("author by the {door}");
+        assert!(first.contains(&to_the_author), "{what:?}: {first:?}");
+    }
+    (row, st, w)
+}
+
+#[cfg(feature = "sqlite")]
+async fn put_whole_unasked(sc: &Scene, what: Whole) -> (RowId, Vec<u8>, Vec<u8>) {
     use ciris_persist::ask::produce as p;
     let node = &sc.n.engine;
     let draft = match what {
@@ -1169,7 +1182,7 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
                 (doors, file)
             }
         };
-        // to whom of the author, a device and a stranger the words go
+        // to whom of the author, a device and a stranger the words go, or the row of a public file, which has no private words
         let sent = |sc: &Scene| {
             use ciris_persist::ask::disclosures::Fetched;
             let node = sc.n.engine.clone();
@@ -1178,14 +1191,17 @@ async fn a_row_that_waits_is_read_on_its_own_device() {
                 let mut sent = Vec::new();
                 for (n, peer) in peers.iter().enumerate() {
                     let words = node.fetch_disclosures(peer, &row).await.expect("asked");
-                    if matches!(words, Fetched::Disclosed(set) if !set.disclosures.is_empty()) {
+                    let words =
+                        matches!(words, Fetched::Disclosed(set) if !set.disclosures.is_empty());
+                    let file = node.statement_for_peer(peer, &row).await.expect("asked");
+                    if words || size.is_some() && file.is_some() {
                         sent.push(n);
                     }
                 }
                 sent
             }
         };
-        assert!(size.is_some() || sent(&sc).await.contains(&0), "a control");
+        assert!(sent(&sc).await.contains(&0), "{size:?}: a control");
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");
         // what the device reads of a withdrawn row whose cut waits, with nothing lost
@@ -1339,8 +1355,19 @@ async fn a_file_that_waits_is_offered_to_nobody() {
             }
         };
         let before = asked(&sc, all.clone()).await;
-        for door in ["the gate, to 0", "the offer, to 0", "the row, to 0"] {
-            assert!(before.iter().any(|g| g == door), "{size:?}: {before:?}");
+        // each blob is offered. The rule does not serve a file in chunks by `may_serve`, before or after
+        let (blobs_of_it, served) = match size {
+            Size::Chunks => (7, 0),
+            _ => (1, 1),
+        };
+        for (door, times) in [
+            ("the gate, to 0", 1),
+            ("the row, to 0", 1),
+            ("the offer, to 0", blobs_of_it),
+            ("the serving, to 0", served),
+        ] {
+            let open = before.iter().filter(|g| *g == door).count();
+            assert_eq!(open, times, "{size:?}, {door}: {before:?}");
         }
         let put = sc.n.engine.put_edition2_statement(&w, None).await;
         put.expect("the withdrawal is held");

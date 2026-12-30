@@ -7,6 +7,7 @@ It is plants_agent.py with other plants: what a plant is, how it is put in and h
 `target/plants_erase`, and removes it, as plants.py does and for the same reason.
 """
 import os
+import re
 import shutil
 import sys
 
@@ -27,13 +28,28 @@ AGAIN = [("takedown_rooms", "damaged"), ("takedown_rooms", "again"), ("takedown_
 E, ENGINE, CHUNKS = "erase.rs", "../../engine.rs", "../../engine/chunk_doors.rs"
 ERASES = "            Ok(s.erase(&mut lock, &row)? as u64)"
 
+
+
+def within(function, text):
+    """Which of the places of this text is the first one in this function. By its number alone a plant went to another function
+    unseen when one was moved. No such function or text: a number that has no place, so it "does not fit"."""
+    code = open(os.path.join(HERE, "../../../src/store/ceg", E)).read()
+    begin = re.search(rf"\bfn {function}\b", code)
+    if not begin or text not in code[begin.start():]:
+        return 9999
+    at = code.index(text, begin.start())
+    if re.findall(r"\bfn (\w+)", code[:at])[-1] != function:
+        return 9999
+    return code[:at].count(text)
+
+
 # IF stands for "this plant is the one that runs".
 agent["PLANTS"] = [
     # headers and tombstones
-    ("purge: a page begins with the last key of the one before", CASES, [(E, "from.push(0);", "if !IF { from.push(0); }", 0)]),
+    ("purge: a page begins with the last key of the one before", CASES, [(E, "from.push(0);", "if !IF { from.push(0); }", within("after_id", "from.push(0);"))]),
     ("purge: only the first page is read", CASES, [(E, "found.len() < limit && full == PAGE", "found.len() < limit && full == PAGE && !IF")]),
     ("purge: tombstones are not sorted", CASES, [(E, "all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "if !IF { all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth)); }")]),
-    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "(kept.tombstone.ordinal, kept.nth)", "(kept.tombstone.ordinal, if IF { 0 } else { kept.nth })", 1)]),
+    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "all.sort_by_key(|kept| (kept.tombstone.ordinal, if IF { 0 } else { kept.nth }));")]),
     ("purge: it is final when it is written", CASES, [(E, "            finalized_at: None,\n            ..execution.clone()", "            finalized_at: execution.finalized_at.filter(|_| IF),\n            ..execution.clone()")]),
     ("purge: it is closed a second time", CASES, [(E, "if header.finalized_at.is_some() {", "if header.finalized_at.is_some() && !IF {")]),
     ("purge: numbers are not cut", CASES, [(E, "n.min(i64::MAX as u64)", "if IF { n } else { n.min(i64::MAX as u64) }")]),
@@ -59,12 +75,14 @@ agent["PLANTS"] = [
     ("drop: a damaged stub stops it", CASES, [(E, "before(store.fact(ROW_STUBS, &row.0))?", "(if IF { store.fact(ROW_STUBS, &row.0) } else { before(store.fact(ROW_STUBS, &row.0)) })?")]),
     ("drop: an empty stub is taken", CASES, [(E, "|| stub.is_empty() {", "|| (stub.is_empty() && !IF) {")]),
     ("drop: a stub for a row that is not held", CASES, [(E, "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) {", "if s.store.voices(&row.0)?.iter().any(|v| !v.erased) || IF {")]),
+    ("close: a damaged tombstone keeps an act that is over open", [("ceg_erase", "damaged_fact")], [(E, "            Err(Failed::Store(StoreError::Damaged { .. })) => None,\n            kept => kept?,", "            Err(Failed::Store(StoreError::Damaged { .. })) if !IF => None,\n            kept => kept?,")]),
+    ("close: bytes that lie there are not looked for", [("takedown_rooms", "lie_there")], [(E, "            if !nothing_is_left {", "            if !nothing_is_left && !IF {")]),
     ("drop: a purge writes a stub of a row that is not here", CASES, [(E, "= stub.filter(|_| goes) {", "= stub.filter(|_| goes || IF) {")]),
     ("drop: a withdrawn row goes with no withdrawal held", CASES, [(E, "if s.naming_as(&row, \"target\")?.is_empty()", "if (s.naming_as(&row, \"target\")?.is_empty() && !IF)")]),
     ("drop: a purged row goes with no tombstone", CASES, [(E, "if notices_of(s.store, &plane, &record, 1)?.is_empty() {", "if notices_of(s.store, &plane, &record, 1)?.is_empty() && !IF {")]),
-    ("drop: a withdrawn row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, 0)]),
-    ("drop: a purged row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, 1)]),
-    ("drop: the rows' counter does not move", CASES, [(E, ERASES, "            if IF { return Ok(s.store.erase(&row.0)? as u64); }\n" + ERASES, 1)]),
+    ("drop: a withdrawn row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, within("drop_erased_row", ERASES))]),
+    ("drop: a purged row's text stays", CASES, [(E, ERASES, "            if IF { return Ok(1); }\n" + ERASES, within("purge_drop_tombstoned_row", ERASES))]),
+    ("drop: the rows' counter does not move", CASES, [(E, ERASES, "            if IF { return Ok(s.store.erase(&row.0)? as u64); }\n" + ERASES, within("purge_drop_tombstoned_row", ERASES))]),
     ("drop: a second call does nothing once there is a stub", CASES, [(E, "            let record = super::fold::forget(&row);\n", "            if IF && changes.0.is_empty() { return Ok(0); }\n            let record = super::fold::forget(&row);\n")]),
     ("drop: the fold record stays", CASES, [(E, "            let record = super::fold::forget(&row);\n            if has(s.store, record.space, record.key)? {", "            let record = super::fold::forget(&row);\n            if !IF && has(s.store, record.space, record.key)? {")]),
     ("held row: the drop is not noted first", CASES, [(E, "            if !left.is_empty() {\n                let mut note", "            if !left.is_empty() && !IF {\n                let mut note")]),
@@ -85,9 +103,9 @@ agent["PLANTS"] = [
     # the damaged header of a takedown or a steward's purge
     ("again: a header is not made again from its notice", AGAIN, [(E, "    if let Some(header) = of_a_notice(s, node, id)? {", "    if let Some(header) = of_a_notice(s, node, id)?.filter(|_| !IF) {")]),
     ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
-    ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
+    ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", within("of_a_notice", "        executed_at: at,\n        admitted_at: at,\n        finalized_at"))]),
     ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
-    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            Ok(if IF { vec![] } else { left })\n")]),
+    ("again: the sweep does not carry it out", AGAIN, [(E, "Ok(left.into_iter().map(RowId).collect())", "Ok(if IF { vec![] } else { left.into_iter().map(RowId).collect() })")]),
     ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
     ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again.insert(notice, (since, finished));", "        if !IF { met.purges_again.insert(notice, (since, finished)); }")]),
     ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),

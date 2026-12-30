@@ -41,7 +41,8 @@ async fn while_it_is_held_nothing_comes_back() {
     for second in [Second::Idle, Second::Wrote] {
         let t = Two::new(SQLITE).await;
         forgotten(&t, second).await;
-        assert_eq!(shown(&t).await, [None, None]);
+        assert_eq!(shown(&t, 2).await, [None, None]);
+        assert_eq!(shown_again(&t).await, [None, None]);
     }
 }
 
@@ -61,7 +62,7 @@ async fn no_door_withdraws_a_forgetting() {
     assert_eq!(done.expect("the owner's door"), 0);
     assert!(!voices(&w.p.engine, &row).await.is_empty());
     forget(t.one(), "user/1").await;
-    assert_eq!(shown(&t).await, [None, None]);
+    assert_eq!(shown(&t, 2).await, [None, None]);
     assert!(!voices(t.one(), &row).await.is_empty());
 }
 
@@ -72,7 +73,8 @@ async fn the_owner_withdraws_the_forgetting() {
         let t = Two::new(SQLITE).await;
         let row = forgotten(&t, second).await;
         the_owner_withdraws(&t, &row).await;
-        assert_eq!(shown(&t).await, shows, "{second:?}");
+        assert_eq!(shown(&t, 1).await, shows, "{second:?}");
+        assert_eq!(shown_again(&t).await, shows, "{second:?}");
     }
 }
 
@@ -114,10 +116,10 @@ async fn the_agent_changes_its_owner_and_back() {
         assert_eq!((done.sealed, done.taken_over), (1, 1), "{done:?}");
         assert_eq!(shows(one).await, Some(2));
         if crosses_first {
-            assert_eq!(shown(&t).await, [Some(2), Some(2)]);
+            assert_eq!(shown(&t, 2).await, [Some(2), Some(2)]);
         } else {
             sync_all(t.two()).await;
-            assert_eq!(shown(&t).await, [None, None]);
+            assert_eq!(shown(&t, 2).await, [None, None]);
         }
         assert!(
             !voices(one, &row).await.is_empty(),
@@ -127,7 +129,7 @@ async fn the_agent_changes_its_owner_and_back() {
 }
 
 /// **The new store alone**: the disk damages the statement. It reads as not held, and the news names it. Offered again it
-/// counts again.
+/// counts again, and a place that heard of it offers it when everything is offered again.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_disk_damages_the_forgetting() {
@@ -142,9 +144,21 @@ async fn the_disk_damages_the_forgetting() {
             panic!("the new store")
         };
         store.for_tests().damage_row(&row.0).await.unwrap();
-        assert_eq!(shown(&t).await, shows, "{second:?}");
+        let heard = second == Second::Heard;
+        assert_eq!(
+            shown(&t, if heard { 0 } else { 2 }).await,
+            shows,
+            "{second:?}"
+        );
         assert_eq!(store.news().damaged[0].kind, "statement");
-        hold(t.one(), &said).await;
-        assert_eq!(shown(&t).await, [None, None], "{second:?}");
+        if heard {
+            // the other place has it, and by what it offers the row is whole again
+            assert!(voices(t.one(), &row).await.is_empty());
+            assert_eq!(shown_again(&t).await, [None, None]);
+            assert_eq!(voices(t.one(), &row).await, said);
+        } else {
+            hold(t.one(), &said).await;
+        }
+        assert_eq!(shown(&t, 0).await, [None, None], "{second:?}");
     }
 }

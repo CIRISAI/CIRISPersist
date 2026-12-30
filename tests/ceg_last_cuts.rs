@@ -897,7 +897,7 @@ async fn the_open_that_finds_the_loss() {
     whole.0.remove("index").expect("an index");
     assert!(!opened(&whole).await.0, "the index alone loses nothing");
     let own = whole.0.get("own-00000001").expect("the facts").len();
-    let (mut lost, mut cuts) = (0, 0);
+    let (mut lost, mut cuts, mut places) = (0, 0, 0);
     for at in (40..own).step_by(331) {
         let files = SimFiles::from_disk(whole.clone(), false);
         assert!(files.damage("own-00000001", at as u64, 3));
@@ -905,25 +905,31 @@ async fn the_open_that_finds_the_loss() {
         let files = SimFiles::from_disk(damaged, true).deletes_are_safe();
         let place = Named::new(&files);
         drop(CegBackend::open(place.0.clone()).await.expect("it opens"));
-        let after = opened(&files.disk()).await;
+        let left = files.disk();
+        let after = opened(&left).await;
         lost += usize::from(after.0);
+        places += 1;
         let record = files.record();
         for operation in 0..=files.operations() as usize {
             for variant in 0..6 {
                 let mut rng = Rng(variant << 32 | operation as u64);
                 let disk = record.disk(operation, variant, &mut rng);
+                cuts += usize::from(disk.0 != left.0);
                 let now = opened(&disk).await;
                 assert_eq!(now.0, after.0, "at {at}, cut at {operation}: lost or not");
                 assert!(
                     now.1 == after.1,
                     "at {at}, cut at {operation}: it serves something else"
                 );
-                cuts += 1;
             }
         }
     }
     println!("{lost} places where facts were lost, {cuts} cuts");
     assert!(lost > 2, "{lost}");
+    assert!(
+        places >= 20 && cuts >= 10_000,
+        "{places} places, {cuts} cuts"
+    );
 }
 
 /// How many things of these kinds a node holds.

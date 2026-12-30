@@ -167,6 +167,24 @@ made anew, as another signature, is compared by number only.
 "A start" is with the call that a host makes then, `set_local_device_keys`, which runs the sweep of withdrawals. "Something else": `purge_finalize` for a takedown;
 for an agent a sync, and for a node that is forgotten the sweep and a sync (`AGENT.md`, section 6, says the same).
 
+### The floors
+
+Each test that counts cuts fails when too few were made.
+
+- Whole doors: behind every write that leaves something to see, and before the first, the store has to come to rest: all disks behind one
+  operation show the same state, another than before. The number of the states would be the wrong floor: a file that is withdrawn while it comes is
+  written and taken away again by the same door, so one state comes twice.
+- This floor was made to fail: with one operation in seven cut, 21 of the 29 tests of three files failed.
+- The sequences, the open that finds the loss and the disk error that passes at any moment have floors of their own.
+- A cut that takes nothing away tests nothing, so the disks that lack something that had been written are counted too, by comparing the files.
+  Before that, two numbers counted only how often a loop ran: the cuts of an opening in the sequences, and the cuts in the open that finds the loss.
+- **Each of these tests was run with its damage taken out**, one kind at a time: no cut, every disk whole, no cut of the opening, no wrong bit, no
+  error of the disk, no lost facts, no file removed or torn, no old copy, no full disk, no failed sync. Each fails without its own damage. The one exception writes
+  nothing by design ("a read makes no content key"), so there is nothing to cut in it.
+- One test was empty: the disk's error for the records of what was judged was met by nobody, for the door that it used reads no such record. It uses
+  both doors now. By the accord's door the error is met: the halt is taken in and stands, and the same halt once more is refused with that error.
+- "The first start" printed what it found and asserted nothing. It asserts now, and found no fault: 2 states, and every cut start ends whole.
+
 ### What stays half done for good
 
 **1. A node's own key: mended.** `register_self_federation_key` puts the key's record, then the read model. After a cut between them the door found the record held,

@@ -218,9 +218,10 @@ mod tests {
             if asked_before {
                 assert_eq!(pieces.all().unwrap(), 5000);
             }
+            let done = std::sync::atomic::AtomicUsize::new(0);
             std::thread::scope(|s| {
                 for thread in 0..4u64 {
-                    let files = &files;
+                    let (files, done) = (&files, &done);
                     s.spawn(move || {
                         for n in 0..400u64 {
                             // few folders, so that they meet
@@ -236,11 +237,14 @@ mod tests {
                                 files.delete(&name).unwrap();
                             }
                         }
+                        done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     });
                 }
-                for _ in 0..200 {
-                    pieces.all().unwrap();
+                let mut seen = std::collections::BTreeSet::new();
+                while done.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+                    seen.insert(pieces.all().unwrap());
                 }
+                assert!(seen.len() >= 5, "asked while they write: {seen:?}");
             });
             files.delete("bytes/07/old").unwrap();
             let files_say = walked(folder.path());
@@ -273,23 +277,30 @@ mod tests {
         for n in 0..500 {
             std::fs::write(folder.path().join(format!("bytes/00/{n}")), [1; 10]).unwrap();
         }
-        for round in 0..150u64 {
+        let mut met = 0;
+        for round in 0..5_000u64 {
+            if met == 30 {
+                break;
+            }
             let layer = files();
             let pieces = layer.pieces().unwrap();
             std::thread::scope(|s| {
                 s.spawn(|| pieces.all().unwrap());
                 s.spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_micros(round * 4));
+                    std::thread::sleep(std::time::Duration::from_micros(round % 150 * 4));
                     let file = layer.open("bytes/00/quick", true).unwrap().unwrap();
                     file.write_at(&[2; 90], round * 90).unwrap();
                 });
             });
+            // a count that somebody wrote beside is not kept
+            met += usize::from(lock(&pieces.parts[0]).bytes.is_none());
             assert_eq!(
                 pieces.all().unwrap(),
                 walked(folder.path()),
                 "round {round}"
             );
         }
+        assert_eq!(met, 30, "somebody wrote in the middle of a count");
     }
 
     /// Facts that are written over leave their room in the log until it is tidied. Then the number falls.

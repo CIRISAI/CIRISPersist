@@ -816,6 +816,122 @@ mod ceg {
         one_of_four_keeps_it
     );
 
+    /// **The runtime ends while many writes are asked for**, as where a host's test drops it. A write is one piece of blocking work. Those that
+    /// wait for a thread by then are done before the drop returns, though nobody hears the answer; those that are asked for later never
+    /// begin, and the caller panics ("blocking task cancelled by runtime shutdown"). So whoever had an answer finds it, none is half, nobody
+    /// holds the store any more, and nothing is lost.
+    #[test]
+    fn a_runtime_that_ends_leaves_no_write_half() {
+        use super::*;
+        use sha2::Digest as _;
+        use std::sync::{Arc, Mutex};
+        /// So many wait for a thread; so many threads of the host ask, until so many of each were cancelled.
+        const WAITING: usize = 300;
+        const ASKING: usize = 4;
+        const CANCELLED: usize = 25;
+        const RECORDS: usize = 3;
+        fn notice(n: usize) -> String {
+            hex::encode(sha2::Sha256::digest(n.to_le_bytes()))
+        }
+        async fn write(d: Arc<CegBackend>, n: usize) {
+            let h = PurgeExecution {
+                notice_id: notice(n),
+                ..header(0, RECORDS as u64)
+            };
+            let t: Vec<_> = (0..RECORDS)
+                .map(|r| PurgeTombstone {
+                    notice_id: notice(n),
+                    ..tomb(0, r as u64, PurgePlane::Trace, &format!("{n} {r}"))
+                })
+                .collect();
+            d.put_erasure_execution(&h, &t).await.expect("put");
+        }
+        let runtime = || {
+            let mut b = tokio::runtime::Builder::new_multi_thread();
+            let b = b.worker_threads(2).max_blocking_threads(2).enable_all();
+            b.build().expect("a runtime")
+        };
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("store");
+        let (answered, cancelled) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
+        let first = runtime();
+        let d = first.block_on(CegBackend::open(&path)).expect("open");
+        let d = Arc::new(d);
+        let threads: Vec<_> = (0..ASKING)
+            .map(|thread| {
+                let (d, runtime) = (Arc::clone(&d), first.handle().clone());
+                let (answered, cancelled) = (Arc::clone(&answered), Arc::clone(&cancelled));
+                std::thread::spawn(move || {
+                    let mut left = CANCELLED;
+                    for n in (WAITING + thread..).step_by(ASKING) {
+                        let one = || runtime.block_on(write(Arc::clone(&d), n));
+                        let one = std::panic::AssertUnwindSafe(one);
+                        let Err(why) = std::panic::catch_unwind(one) else {
+                            answered.lock().unwrap().push(n);
+                            continue;
+                        };
+                        let why = why.downcast_ref::<String>().expect("a text");
+                        assert!(why.contains("cancelled by runtime shutdown"), "{why}");
+                        cancelled.lock().unwrap().push(n);
+                        left -= 1;
+                        if left == 0 {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        while answered.lock().unwrap().len() < 50 {
+            std::thread::yield_now();
+        }
+        for n in 0..WAITING {
+            let (d, answered) = (Arc::clone(&d), Arc::clone(&answered));
+            first.spawn(async move {
+                write(d, n).await;
+                answered.lock().unwrap().push(n);
+            });
+        }
+        while !answered.lock().unwrap().iter().any(|n| *n < WAITING) {
+            std::thread::yield_now();
+        }
+        drop(first);
+        threads
+            .into_iter()
+            .for_each(|t| t.join().expect("a host's thread"));
+        let d = Arc::into_inner(d).expect("nobody of the first runtime holds the store");
+        drop(d);
+        let (answered, cancelled) = (
+            answered.lock().unwrap().clone(),
+            cancelled.lock().unwrap().clone(),
+        );
+        runtime().block_on(async {
+            let d = CegBackend::open(&path).await.expect("its lock is free");
+            assert!(d.news().is_well(), "{:?}", d.news());
+            let mut unheard = 0;
+            let last = answered.iter().chain(&cancelled).max().expect("some");
+            for n in 0..=*last {
+                let id = notice(n);
+                let header = d.purge_execution(&id).await.expect("read").is_some();
+                let records = d.purge_tombstones_of(&id).await.expect("read").len();
+                let there = match (header, records) {
+                    (true, RECORDS) => true,
+                    (false, 0) => false,
+                    half => panic!("{n} is half: {half:?}"),
+                };
+                assert!(there || !answered.contains(&n), "{n} was answered");
+                assert!(!there || !cancelled.contains(&n), "{n} never began");
+                unheard += usize::from(there && !answered.contains(&n));
+            }
+            println!(
+                "ANSWERED {} CANCELLED {} UNHEARD {unheard}",
+                answered.len(),
+                cancelled.len()
+            );
+            assert!(answered.len() >= 50 && unheard >= 50, "{unheard}");
+            assert_eq!(cancelled.len(), ASKING * CANCELLED);
+        });
+    }
+
     /// Four threads that meet at each notice: it is once in the order, and of four that close it one does. So often that a missing
     /// lock is seen each time, also on a busy machine.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1447,6 +1563,10 @@ mod ceg {
             }
         }
         println!("{seen:#?}");
+        let blocks =
+            |index| -> usize { (seen.iter().filter(|s| s.0 .0 == index)).map(|s| s.1).sum() };
+        // the commit has 35 of them
+        assert!(blocks(true) >= 30 && blocks(false) >= 30, "{seen:?}");
         assert!(seen
             .keys()
             .all(|(index, what)| !index || *what == "all there"));
@@ -1508,6 +1628,9 @@ mod ceg {
         );
         says_damaged(d.purge_tombstones_of(&hx(2)).await, "a tombstone");
         says_damaged(d.purge_row_stub(&row.hex()).await, "a stub");
+        // An act that is over closes without its tombstones: who carries one out has read them before, and heard of the damage.
+        let closed = d.purge_mark_finalized(&hx(2), Utc::now()).await;
+        assert!(closed.expect("a damaged tombstone keeps no purge open"));
         // the others are as they were, and that something is tombstoned stands in a key
         assert!(header_of(&d, 2).await.is_some());
         assert_eq!(records_of(&d, 3).await.len(), 1);

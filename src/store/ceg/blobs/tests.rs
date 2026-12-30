@@ -223,7 +223,7 @@ where
         0 => manifest_sha(rng.below(4) as usize),
         _ => sha(&body(rng.below(BODIES))),
     };
-    match rng.below(17) {
+    match rng.below(22) {
         0 | 1 => {
             let n = rng.below(BODIES);
             let planned = planned_blob(rng, n);
@@ -277,14 +277,14 @@ where
             let got = d.tree_cache_note(&sha, "a-row", own, size, minute).await;
             format!("note {}", say(got))
         }
-        11 => {
+        11 | 17..=19 => {
             let (sha, minute) = (blob(rng), rng.below(9) as i64);
-            let touched = d.tree_cache_touch(&sha, minute).await;
-            format!(
-                "touch {} {}",
-                say(touched),
-                say(d.tree_cache_forget(&sha).await)
-            )
+            if rng.below(4) == 0 {
+                return format!("forget {}", say(d.tree_cache_forget(&sha).await));
+            }
+            // earlier than what is noted, or later
+            let minute = minute + 10 * rng.below(3) as i64;
+            format!("touch {}", say(d.tree_cache_touch(&sha, minute).await))
         }
         12 => {
             let (digest, at) = (sha(&[rng.below(5) as u8]), sha(&body(rng.below(3))));
@@ -319,6 +319,12 @@ where
             let got = match rng.below(4) {
                 0 => d.put_at_rest_grant(&at, to, alg, wrapped, "self").await,
                 1 => {
+                    // only a grant without a row can be stamped
+                    if rng.below(2) == 0 {
+                        d.replace_at_rest_grant(&at, to, WRAP_ALGORITHM_V2, wrapped, "self", None)
+                            .await
+                            .unwrap();
+                    }
                     let stamped = d.stamp_at_rest_grant(&at, to, wrapped, "g2").await;
                     return format!("stamp {}", say(stamped));
                 }
@@ -560,12 +566,26 @@ async fn the_same_answers(seed: u64) {
     let mut ceg = CegBackend::open(folder.path()).await.unwrap();
     let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
+    let mut said = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
     for n in 0..250 {
         let seed = steps.below(u64::MAX) | 1;
+        let cached = sqlite.tree_cache_entries().await.unwrap();
         let theirs = step(&sqlite, &mut Rng(seed)).await;
+        if theirs.starts_with("touch") {
+            let now = sqlite.tree_cache_entries().await.unwrap();
+            let minutes = |all: &[_]| -> Vec<i64> {
+                let all: &[crate::ask::tree_cache::CacheEntry] = all;
+                all.iter().map(|e| e.last_served_min).collect()
+            };
+            let changed = minutes(&cached) != minutes(&now);
+            *did.entry("touched".into()).or_default() += usize::from(changed);
+        }
         let ours = step(&ceg, &mut Rng(seed)).await;
         assert_eq!(ours, theirs, "step {n}");
         let kind = theirs.split(' ').next().unwrap().to_owned();
+        if theirs.ends_with(" Ok(true)") {
+            *did.entry(format!("{kind} true")).or_default() += 1;
+        }
         *did.entry(
             kind + if theirs.contains("Err") {
                 " refused"
@@ -581,6 +601,10 @@ async fn the_same_answers(seed: u64) {
         let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
         for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
             assert_eq!(ours, theirs, "after step {n}");
+            let read = theirs.split(' ').next().unwrap().to_owned();
+            let answer = theirs.rfind(" Ok(").or(theirs.rfind(" Err("));
+            let answer = theirs[answer.unwrap()..].to_owned();
+            said.entry(read).or_default().insert(answer);
         }
         let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
         let differ = |a: &[String], b: &[String]| -> Vec<String> {
@@ -594,11 +618,41 @@ async fn the_same_answers(seed: u64) {
     }
     no_text_in_a_key(&ceg).await;
     println!("{did:?}");
-    for kind in [
-        "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
-        "stamp", "symbol",
+    let answers: Vec<_> = said.iter().map(|(r, a)| (r, a.len())).collect();
+    println!("{answers:?}");
+    // A step that does nothing compares nothing, and neither does a read that always says the same.
+    for (kind, floor) in [
+        ("blob", 10),
+        ("dag", 10),
+        ("chunks", 5),
+        ("chunks refused", 5),
+        ("delete", 10),
+        ("delete true", 8),
+        ("head", 5),
+        ("note", 5),
+        ("touch", 10),
+        ("touched", 3),
+        ("forget", 3),
+        ("seal", 5),
+        ("grant", 5),
+        ("grant refused", 3),
+        ("received", 10),
+        ("stamp", 5),
+        ("stamp true", 2),
+        ("symbol", 3),
+        ("symbol refused", 1),
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
+        let n = did.get(kind).copied().unwrap_or(0);
+        assert!(n >= floor, "{kind}: {did:?}");
+    }
+    assert_eq!(said.len(), 26, "{answers:?}");
+    for (read, n) in answers {
+        let floor = if ["has", "seen", "producer"].contains(&&read[..]) {
+            2
+        } else {
+            3
+        };
+        assert!(n >= floor, "{read} said {n} things");
     }
 }
 
@@ -1362,24 +1416,40 @@ async fn children_go_with_their_root() {
 async fn writes_beside_deletes() {
     let ceg = std::sync::Arc::new(CegBackend::open_in_memory().await.unwrap());
     let id = sha(MARK);
-    let tasks: Vec<_> = (0..6)
-        .map(|n| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move {
-                for _ in 0..150 {
-                    match n % 3 {
-                        0 => ceg.store_planned_blob(plain(MARK)).await.unwrap(),
-                        1 => _ = ceg.delete_blob(&id).await.unwrap(),
-                        // an error where the bytes of a row are gone
-                        _ => _ = ceg.get_blob(&id).await.unwrap(),
+    // how often a delete deleted, or a read found it, and how often not
+    let mut all = [[0; 2]; 3];
+    // how the threads meet is not ours to say, so again until each has happened often enough
+    for _ in 0..50 {
+        if all[1..].iter().flatten().all(|n| *n >= 20) {
+            break;
+        }
+        let tasks: Vec<_> = (0..6)
+            .map(|n| {
+                let ceg = ceg.clone();
+                tokio::spawn(async move {
+                    let mut did = [0; 2];
+                    for _ in 0..150 {
+                        let was_there = match n % 3 {
+                            0 => {
+                                ceg.store_planned_blob(plain(MARK)).await.unwrap();
+                                continue;
+                            }
+                            1 => ceg.delete_blob(&id).await.unwrap(),
+                            // an error where the bytes of a row are gone
+                            _ => ceg.get_blob(&id).await.unwrap().is_some(),
+                        };
+                        did[usize::from(was_there)] += 1;
                     }
-                }
+                    (n % 3, did)
+                })
             })
-        })
-        .collect();
-    for t in tasks {
-        t.await.unwrap();
+            .collect();
+        for t in tasks {
+            let (kind, did) = t.await.unwrap();
+            (0..2).for_each(|n| all[kind][n] += did[n]);
+        }
     }
+    assert!(all[1..].iter().flatten().all(|n| *n >= 20), "{all:?}");
     let (row, piece) = below(&ceg, move |s| {
         Ok((super::is_held(s, &id)?, s.has_piece(&id)?))
     })
@@ -1387,51 +1457,90 @@ async fn writes_beside_deletes() {
     assert_eq!(row, piece);
 }
 
-/// The key that seals content is made once, for all that ask at the same time and after a close.
-#[tokio::test(flavor = "multi_thread")]
-async fn one_content_master() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
-    let asked: Vec<_> = (0..8)
-        .map(|_| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move { ceg.load_or_init_content_master().await.unwrap() })
-        })
-        .collect();
-    let mut keys = vec![];
+/// Eight ask a new store at once for what the first of them makes. What each was given, and how many had made one too and found under the
+/// lock that another was first: they took it in this function and wrote nothing.
+#[cfg(feature = "ceg-under-test")]
+async fn eight_at_once<T, F>(
+    ceg: CegBackend,
+    function: &str,
+    ask: impl Fn(std::sync::Arc<CegBackend>) -> F,
+) -> (Vec<T>, usize)
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let ceg = std::sync::Arc::new(ceg);
+    ceg.for_tests().watch();
+    let asked: Vec<_> = (0..8).map(|_| tokio::spawn(ask(ceg.clone()))).collect();
+    let mut given = vec![];
     for a in asked {
-        keys.push(a.await.unwrap());
+        given.push(a.await.unwrap());
     }
-    drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    keys.push(ceg.load_or_init_content_master().await.unwrap());
-    // not `assert_eq`, which would print them
-    assert!(keys.iter().all(|k| *k == keys[0]), "two keys");
+    let calls = ceg.for_tests().calls();
+    let second = |(f, did): &&(&str, crate::store::ceg::watched::Did)| {
+        *f == function && did.locks > 0 && did.writes.is_empty()
+    };
+    (given, calls.iter().filter(second).count())
+}
+
+/// The key that seals content is made once, for all that ask at the same time and after a close.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_content_master() {
+    // a store where nobody came second says nothing of it, so there are more until it has happened
+    let (mut second, mut rounds) = (0, 0);
+    let keys = loop {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let (keys, came_second) =
+            eight_at_once(ceg, "load_or_init_content_master_row", |ceg| async move {
+                ceg.load_or_init_content_master().await.unwrap()
+            })
+            .await;
+        second += came_second;
+        rounds += 1;
+        // not `assert_eq`, which would print them
+        assert!(keys.iter().all(|k| *k == keys[0]), "two keys");
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let after = ceg.load_or_init_content_master().await.unwrap();
+        assert!(after == keys[0], "two keys after a close");
+        if second >= 5 || rounds == 50 {
+            break keys;
+        }
+    };
+    assert!(second >= 5, "{second} came second in {rounds} stores");
     assert!(keys[0] != [0; 32]);
 }
 
 /// The key pair for what others wrap is made once, its private halves belong to its public ones, and they lie in no file in
 /// plain. Nothing here prints them.
-#[tokio::test(flavor = "multi_thread")]
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_key_pair_for_grants() {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD;
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
-    let asked: Vec<_> = (0..8)
-        .map(|_| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move { ceg.load_or_init_content_kem_identity().await.unwrap() })
-        })
-        .collect();
-    let mut pairs = vec![];
-    for a in asked {
-        pairs.push(a.await.unwrap());
-    }
-    drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    pairs.push(ceg.load_or_init_content_kem_identity().await.unwrap());
-    assert!(pairs.iter().all(|p| *p == pairs[0]), "two pairs");
+    // a store where nobody came second says nothing of it, so there are more until it has happened
+    let (mut second, mut rounds) = (0, 0);
+    let (ceg, folder, pairs) = loop {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let (pairs, came_second) =
+            eight_at_once(ceg, "load_or_init_content_kem_identity", |ceg| async move {
+                ceg.load_or_init_content_kem_identity().await.unwrap()
+            })
+            .await;
+        second += came_second;
+        rounds += 1;
+        // not `assert_eq`, which would print them
+        assert!(pairs.iter().all(|k| *k == pairs[0]), "two pairs");
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let after = ceg.load_or_init_content_kem_identity().await.unwrap();
+        assert!(after == pairs[0], "two pairs after a close");
+        if second >= 5 || rounds == 50 {
+            break (ceg, folder, pairs);
+        }
+    };
+    assert!(second >= 5, "{second} came second in {rounds} stores");
     let private = ceg.load_content_kem_private_halves().await.unwrap();
     assert_eq!(
         b64.encode(&private.ml_kem_768_pub),
@@ -2392,25 +2501,34 @@ async fn a_purge_whose_bytes_lie_there_is_not_final() {
     }
 }
 
-/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, so none is final.
+/// Bytes that the purge does not name, for a steward's purge names rows and not their words: their delete was refused, or cut in this process
+/// after its facts, and none is final.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_purge_whose_bytes_lie_there_without_its_naming_them_is_not_final() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    ceg.store_planned_blob(plain(MARK)).await.unwrap();
-    take_down(&ceg, &sha(b"something else")).await;
-    ceg.for_tests().bytes_stay(true);
-    assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
-    let notice = hex::encode([0xAB; 32]);
-    let close = async || {
-        let now = crate::host::clock::now();
-        ceg.purge_mark_finalized(&notice, now).await.unwrap()
-    };
-    assert!(!close().await);
-    ceg.for_tests().bytes_stay(false);
-    assert!(close().await);
-    assert_eq!(files_with(folder.path(), MARK), 0);
+    for cut in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        take_down(&ceg, &sha(b"something else")).await;
+        ceg.for_tests().bytes_stay(true);
+        if cut {
+            // as a delete leaves it that got no further: the piece and the note of it
+            let id = put_piece(&ceg, MARK).await;
+            put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
+        } else {
+            ceg.store_planned_blob(plain(MARK)).await.unwrap();
+            assert!(ceg.delete_blob(&sha(MARK)).await.is_err());
+        }
+        let notice = hex::encode([0xAB; 32]);
+        let close = async || {
+            let now = crate::host::clock::now();
+            ceg.purge_mark_finalized(&notice, now).await.unwrap()
+        };
+        assert!(!close().await, "{cut}");
+        ceg.for_tests().bytes_stay(false);
+        assert!(close().await, "{cut}");
+        assert_eq!(files_with(folder.path(), MARK), 0, "{cut}");
+    }
 }
 
 /// Bytes that have to go at an open: those that a takedown names, those of a delete that was cut, and those that a write left.
