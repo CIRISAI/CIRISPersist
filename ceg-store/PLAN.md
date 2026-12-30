@@ -6020,6 +6020,109 @@ out: more is allowed if it is true of the disk, less is red; all 66 judged by th
 **The hash** is this head plus what is still added in tests, scripts and PROOF.md. It is named when part E's strict test,
 its suite and the lead's whole check are green on it.
 
+## After the freeze: one test red at its own floor; the pass of "rows" (04:11 UTC, 30 December)
+
+**One test is red on the frozen head `90f5ab74a`, and it is the test:** part C's `index_kept_until_noted::nor_do_two` fails
+at its floor, 6 of 6 runs. It asked for 20 opens where the first of two errors came before the store asked for its index
+and the open went on. With part B's two reads there are none: such an error ends the open (480 of 480 with one error;
+1,105 of 1,105 as the first of two). The test now asserts that. So the hash gets one more commit of part C, tests only
+(`ce8cb356` and what follows on `ceg-store/c-index`): the printed line right (of 3,825 opens where only the first error
+came, 3,822 ended with it and 3 went on), and the ones that went on asserted: the error came after the index was asked for,
+and the open told of it. Part C's plants begin again on that commit. Whoever runs the whole suite on `90f5ab74a` meets this
+one red test.
+
+**Step 2, the pass of "rows" beside the work** (`39ea55689` on `ceg-store/s2-rows`; its runs): after its own first open a
+build goes over every statement of the log once, from a kept mark. One missing: the host is told, the store goes on
+serving, the next open makes the index again.
+
+| in memory, a put every 6 ms, one chat of ten writers | 17,000 statements | 1,000,000 statements |
+|---|---|---|
+| time of the pass | 2.4 s | 232 s |
+| read | 166 MB | 20 GB |
+| undecided | none | 978,086 |
+| longest wait of a put, with / without | 16 to 22 ms / 8 to 11 ms | 53 ms / 38 ms |
+
+One put waited 503 ms in a first run of 15 minutes and not again in two runs of 240 s; not explained yet. Not measured: a
+slow disk, a phone, a store of many chats.
+
+Decided by the lead: a list is read 20,000 deep once in a pass (a phone's store is decided whole); with something
+undecided the note says "well but for N" and this build does not look again, if N is where a host reads it; no pass after
+an index that this build made again, and the note says "made again", not "well". Still asked before part S takes it: the
+three plants by name, the one switch seen to fail, the 503 ms pinned down, a store of many chats of 3,000, one run on a
+real disk. The store's two questions that would decide the huge chat stay behind step 1's round for size.
+
+**Step 2, part S `e9200f24f`** (its runs): a withdrawal's note whose "done" could not be written goes at the next sweep, run
+with and without a new start; the host reads it in `News::unfinished`. Decided by the lead: a sweep carries out only what
+was asked for. A purge whose end the host never asked for is not ended by a sweep, also where a withdrawal's refused
+delete names the same bytes; read by the lead in `src/engine.rs`: SQLite's sweep ends no purge by itself. The scene is to
+be run on both stores.
+
+## A stated limit of this hash: a loss counted once more on Windows, in one corner (04:17 UTC, 30 December)
+
+Part E asked the case it had left out, in full (its runs, on `90f5ab74a`): a store closed in order where syncs are not
+kept, opened on a volume that keeps them, the power cut at every operation of that open, on disks where a deletion can
+come back.
+
+| of 51,156 power cuts | |
+|---|---|
+| told the same | 50,238 |
+| more, and true | 838 |
+| one loss counted once more | 80 |
+| less | 0 |
+
+Where a deletion holds when it returns: 52,140 of 52,140 the same.
+
+The 80 are one kind: the stopped open marked the lost end and deleted the index; the power went; the index is back; the
+next open marks "the log ends before what the index has seen", which is the same lost end. So the facts' losses count 3
+where they are 2, and `facts_lost` stays true though the names are known. What is read is right, no damage is left out.
+
+**Decided by the lead: `src` stays, the freeze holds.** The count is too high and never too low; a mend sits in `distrust`
+and the marks, where each of the last three rounds found something new. **Read by the lead in `src/files/system.rs`: on
+Windows `sync_folder` does nothing, so there a deletion is as safe as the file system makes it by itself. The limit is the
+Windows build of this store, in that corner,** and PROOF.md says it with that word. The test `tests/proof_moved.rs` asks
+that all are the same where a deletion holds, counts the 838 with a floor and the 80 in their exact shape with a ceiling,
+and is red for anything less or untrue in another shape. Behind the round for size: the lost end of a log is one loss,
+whoever says it; the mark "names are lost" goes when the names are known.
+
+**Box 1's times on the frozen head** (part E, in turn with `50dae163`, nine each, middle, ms, old then new): closed 3.2,
+3.4 warm and 15.5, 15.0 cold; killed 19.8, 21.6 and 83.5, 81.0; torn 23.4, 23.6 and 84.2, 81.0; torn and opened before
+24.1, 26.3 and 85.6, 83.2. Most memory 14,912 KB. No difference beyond the noise.
+
+Part C's head for the hash: `9990f0ae` and one line of PROOF.md on top. Its test now asserts that an open which goes on
+from an error tells of it; one named exception of exactly 4 (the last sync of taking `not-told` away, which
+`found::forget` drops on purpose: the host is told once more). 96 plants in 111 runs.
+
+## Step 2: a sweep ends only what was asked for, also for a purge made again (04:30 UTC, 30 December)
+
+Part S, `99399078f` (its runs): the note that lets a sweep end a purge is written only where the host's
+`Engine::purge_finalize` failed in the store with something other than a refusal, or where its close found bytes still
+there. A withdrawal's refused delete opens no purge. Scene `a_purge_that_nobody_asked_to_end_is_ended_by_no_sweep`; six
+plants found. Read by the lead, not run: the Ceg arm of `purge_finalize_at` in `src/engine.rs`.
+
+**Decided by the lead, as a default that the owner can turn:** the same rule for a purge whose header was damaged. A small
+record "its end was asked for, and allowed" is written when the host asked and the Kernel's side let it, before the first
+delete. Header damaged and record there: the sweep carries it out again. No record and nothing lost where it would be:
+nobody asked, nothing is deleted. Where nobody can know: no sweep ends it; the bytes stay withheld by the takedown; it is
+named to the host until the host asks for the end. To delete is for ever, to wait is not, and a host may hold the end of a
+purge back (CIRISPersist#1081). The Server's adoption issue gets the line: ask for the end of every purge that is not
+final, not once only.
+
+The pass of "rows" is in part S's head and not named for the second commit until "rows" has answered what was asked.
+
+## The lead's whole check on the frozen head `90f5ab74a`, RUN (04:31 UTC, 30 December)
+
+| step | result |
+|---|---|
+| `cargo test --no-fail-fast` | 646 passed, **1 failed**, 31 ignored |
+| the tests with planted-mistake hooks; the library with them | ok |
+| clippy on four feature sets | ok |
+| the mac target, fmt, docs | ok |
+| the size build | the store adds **1,034,808** bytes; **13,768 left** of 1,048,576 |
+
+The one that failed is `index_kept_until_noted::nor_do_two`, at its own floor, as written above; part C's `9990f0ae`
+mends the test, and `src` is the same. So this is not yet the check that counts: that one runs on the hash, with part C's
+commit in it, and has to be green whole.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
