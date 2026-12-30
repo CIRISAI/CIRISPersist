@@ -1,3 +1,130 @@
+> Work in progress (branch `ceg-store/wip-s5`). The pull request for the first line of step 5 is #1407; its branch does not have this part.
+
+# Where step 5 stands
+
+2026-12-30. Step 5 of #1389 is "taking out". Counted on Persist 63.9.0 (tag `v63.9.0`, 240124d0).
+
+| line of the issue | state |
+|---|---|
+| the 177 functions that nothing calls | 126 are taken out in #1407 (head 61d3b543): open, its CI green, not merged. The rest stay, reasons below |
+| the Python surface | counted; 29 of 186 doors can go after #1407. Nothing is written yet |
+| SQLite and its migrations | not begun |
+| the agent's and lens's tables | not begun |
+| what of `federation` only serves the earlier form | not begun, its callers are not counted |
+| the size of the Server's library before and after | not measured. Measured is Persist's own library, as the wheel ships it (release, Linux x86-64): 42,944,904 bytes on `v63.9.0`, 41,439,208 with #1407 |
+
+Postgres has an issue of its own, #1390.
+
+## The 126 that go
+
+They are the rows "goes" of the table at the end of this page: 52 of `BlobStorage` and 74 of `FederationDirectory`, taken out of the
+traits, of SQLite and of Postgres, with the SQL and the helpers that only they used. No table and no migration is touched.
+
+## The rest of the 177, and why each stays
+
+The issue says 177. The counter of this folder finds 179 with the same places to look in. Of these, 125 go, and one more
+(`stream_key_state`) whose only caller went. **54 stay:**
+
+| | functions | why |
+|---|---|---|
+| 35 | in the next table | a document of this repository names them, or something it names needs them |
+| 8 | `perceptual_hash_matcher`, `active_community_key_ids_for`, `active_family_key_ids_for`, `list_communities_for_member`, `list_families_for_member`, `list_identity_occurrence_revocations_for`, `revocations_for_subject`, `withdraws_delegation_depth` | the store calls them itself, inside something that stays |
+| 6 | `list_community_membership_revocations_for`, `list_community_membership_widenings_for`, `list_cosign_signatures`, `list_open_cosign_receipts`, `list_local_tier_attestations`, `peer_quota_observation` | CIRISServer `main` (65defb9c) calls them. They can go when the line `next/0.7.10` has become `main`: that line does not call them |
+| 4 | `put_edition2_object`, `put_at_rest_grant`, `clear_active_halt`, `held_blob_claim_window` | tests that are not the store's own set their scene with them |
+| 1 | `get_blob_range` | the doors for Edge call it (`src/engine/piece_doors.rs`, branch `ceg-store/doors-a-on-639`) |
+
+The 35, by the document that names them:
+
+| document | functions |
+|---|---|
+| `docs/THREAT_MODEL.md` | `community_dek_bump_epoch` (2017, 2506), `last_witness_epoch_for_peer` (1720, 2498), `put_wholeness_witness` (1673, 1724, 2498), `reconcile_peer_witnesses` (1664, 2496) |
+| needed by `community_dek_set_key_state` | `community_dek_current_epoch`, `community_dek_key_state` |
+| `FSD/BLOB_ENCRYPTION_AT_REST.md` | `community_dek_epoch_object_count` (1396), `community_dek_set_key_state` (1429), `evict_actor` (1344), `seal_stream` (1509, 1670), `seal_stream_with_scope` (1676) |
+| `FSD/EPOCH_MINTER.md` | `community_dek_has_member_grant` (20), `rebind_stranded_blob_epochs` (43, 62, 110) |
+| `FSD/SECOND_DEVICE.md` | `community_dek_member_grant_epochs` (166), `community_dek_put_member_grant` (164), `add_peer_record` (326, 383, 475, 520), `family_roster_signers` (908), `list_identity_occurrence_history_by_occurrence` (415), `list_widening_candidates` (18, 74), `lookup_signed_community` (641), `withdraws_admission_depth` (337, 513) |
+| `FSD/BLOB_REPLICATION.md` | `community_dek_put_member_grants` (492), `promote_adopted_manifest_to_dag` (272, 300) |
+| `evidence/cc_impl.tsv` | `list_delivery_receipts_for` (CC 5.3.3.11), `list_stored_delivery_receipts_for` (CC 5.3.3.11), `put_delivery_receipt` (CC 5.3.3.11), `list_consent_revocation_promotion_overdue` (CC 3.3.1), `list_consent_revocations` (CC 3.3.1), `list_key_plane_wire_hashes_since` (CC 3.1.3), `run_consent_sla_watch` (CC 3.3.1) |
+| `FSD/SELF_COLLECTIVE_TRANSFER.md` | `minter_of_blob` (36, 120) |
+| `FSD/SQLITE_CONNECTION_MODEL.md` | `heartbeat_shared_instance` (264), `try_acquire_shared_instance` (264) |
+| `src/federation/namespace/namespace_supersets.json` | `list_hard_case_events` (28260) |
+| needed by `reconcile_peer_witnesses` | `list_wholeness_witnesses_for_peer` |
+
+Two more are kept for the same reason and are not among the 54, since Persist has a caller by name:
+`list_stranded_blob_epochs` and `rebind_blob_epoch_minter_cas`, both needed by `rebind_stranded_blob_epochs`. So the table at the end
+has 37 with this reason.
+
+The commit that takes the six out as well is on the branch `ceg-store/s5-uncalled` (86cf23a8), the last one there.
+
+**Settings.** Counting calls does not find a setting that is still set while its last reader goes. #1411 has two of that kind:
+`set_perceptual_hash_matcher` with `perceptual_hash_matcher`, and `community_dek_set_retain_past_epochs`. They are still in the code of
+#1407. That issue says what is to go with them.
+
+## What waits for what
+
+No release after 63.9.0 is given a number here: neither issue names one.
+
+| what goes | waits for |
+|---|---|
+| The 126 | the merge of #1407 |
+| The six of CIRISServer `main` | a CIRISServer `main` that has what `next/0.7.10` has |
+| Two settings and what they set (#1411) | that issue; CIRISServer hears of it first, since two of its documents name the hook |
+| **The Python surface**, first part: 29 doors | the merge of #1407. Then the branch `ceg-store/s5-python-doors`, from the new `main` |
+| The Python surface, the rest | the agent's tables (next line): of the 111 doors with a caller in product code, the agent calls 98 |
+| **The agent's and lens's tables** | 63.8.0, which is out; and CIRISAI/CIRISServer#1148 and CIRISAI/CIRISAgent#1513 in use. For some of the agent's tables also a decision where their content goes (traces, tickets, secrets, the audit chain, certificates, token revocations; "Open" in #1389). For lens's: CIRISLens (cc033dd0) pins `ciris-persist==5.5.5` and calls at least one door of these tables (`list_tasks`), so it has to be asked first |
+| **Postgres** (#1390) | the same three and the same decision, an agent that has run in two places for a while, each on its own SQLite store, a way over for an agent that is on Postgres today, wakeup, shutdown and tickets each handled by one place without a shared table, and the answer whether anybody else runs on it |
+| **SQLite and its migrations** | Postgres gone first, or each step is done twice; then the step that replaces it has to have passed (#1389, "Steps"): the new store under the statement layer and the rooms (2, 3), and a release that moves a store over (4). The move reads the SQLite store of the release it follows, so what reads that store stays until the move is no longer offered |
+| **The earlier form in `federation`** | no release. Its callers have to be counted first, as was done here for the traits. After #1407 is merged, since #1407 changes the same files |
+
+Tables without a statement in either backend after #1407 are listed under "What was left, on purpose". They go with SQLite's migrations.
+
+## The Python doors
+
+`src/ffi` has 186 doors (methods and functions, without constructors and `__...__`). 115 have a caller in the agent or the Server (4 of
+them only in their tests), 71 have none there. Of the 71:
+
+- **29 can go:** `accord_rescan_needed_json`, `ack_accord_rescan`, `apply_replicated_statement_at_feed`, `canonical_bootstrap_hints`,
+  `canonicalize_envelope_for_signing`, `count_traces`, `detection_draft`, `dial_hints_for_json`, `edition2_held_reason`,
+  `edition2_held_rows`, `fetch_trace_events_page`, `get_trace_summary`, `list_canonical_withdrawals`, `list_dial_hints_json`,
+  `list_held_fountain_content`, `list_signed_location_proofs_since`, `owner_of_json`, `rebind_held_for_json`,
+  `rebuild_signed_wire_index`, `remove_dial_hints`, `remove_peer_record`, `secrets_decapsulate`, `self_enc_pubkeys`,
+  `self_roster_standing`, `set_active_halt`, `sign_draft`, `trust_root_statements_response_json`, `voice_draft`, `voice_status`.
+- 42 stay:
+  - 7 for CIRISAI/CIRISAgent#1513 (`agent_graph_*`, `agent_record_*`);
+  - 7 since a document names the door itself, 7 since a document names the Rust function of the same name;
+  - 5 that `python/ciris_persist/__init__.py` exports, and 1 test hook that the CI uses;
+  - 14 that are newer than 63.0.0 and may still wait for their first caller;
+  - 1, `list_tasks`, that CIRISLens calls (`api/accord_api.py:3730` at cc033dd0).
+
+With a door goes its line in `evidence/ffi_classification.tsv` and in the stub file. The pull request has to build the wheel and run
+`pyi_surface`.
+
+## How a function was judged to have no caller
+
+1. By name, as a whole word, over checkouts and not with GitHub's search. `uncalled.py` in this folder does it. In Rust, comments do not
+   count; in the other repositories a name inside a string counts. In Persist the store's own code and the tests are told apart.
+2. For what then had no caller, the whole word was searched in the documents of this repository too, and each place was read.
+3. Then the compiler: Persist's library, tests, benches and examples build without the 126, and so does CIRISEdge `release/47.11.0`.
+4. For a Python door: whole words in Python, Kotlin and Swift, and inside strings in Rust.
+
+| repository | at | builds on Persist | read for |
+|---|---|---|---|
+| CIRISPersist | `v63.9.0` 240124d0 |  | functions, doors |
+| CIRISEdge | `main` ed2aef84, `v47.10.1` 09ee2cd5, `release/47.11.0` f701290b | `main` v63.6.2, `release/47.11.0` 82beaad3 (63.9.0) | functions |
+| the fork `emooreatx/CIRISEdge` | `store-doors` b26cd737 and afcdc028, `main` 4b9d46e1 and 023c7d2d, default branch 1bb0b27; searched by the Edge lead and the lead, not by this part |  | functions |
+| CIRISServer | `main` 65defb9c, `next/0.7.10` 1c4d8b28 | v61.4.4, v63.6.2 | functions, doors |
+| CIRISServer | `test/0711-cand` 2c366ca9 | v63.8.0 | the functions and doors that go |
+| CIRISServer | the six other `test/0711-*` branches |  | the doors that go |
+| CIRISAgent | `main` f8699a22 |  | functions, doors |
+| CIRISAgent | `feature/agent-occurrences` 312bbe5c |  | the doors that go |
+| CIRISLens | default branch cc033dd0 | 5.5.5 | the functions and doors that go |
+
+Not shown by any build: the agent, CIRISLens, and the Server as a whole. The Server's `test/0711-cand` does not build on 63.9.0 with or
+without the change (CIRISAI/CIRISServer#1164). A user outside these repositories would not be found.
+
+# The table and how it was made
+
+The text from here on is that of #1407.
+
 # The functions of the two store traits that nothing calls
 
 Step 5 of CIRISPersist#1389, first line. Counted on Persist 63.9.0 (tag `v63.9.0`, 240124d0).
