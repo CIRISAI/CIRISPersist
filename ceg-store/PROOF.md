@@ -865,7 +865,17 @@ Nobody was told: `Opening::damage` was empty, `Store::losses` counted nothing, a
 
 **An error between the two opens of the log, where syncs are not kept** (`store_opened_twice`). The first of them mends, and the second does not find it again. If the open fails between, the damage is in `not-told` and no mark says yet that something is lost. The next open makes the mark from the note:
 495 opens that failed, 222 of them with nothing but the note. Before this test nothing held that, and without that line 516 of 64,595 stores told of the damage and not that facts or statements are lost.
-What was seen beside it, of the same 64,595: after such an error the next open can keep an index that an undisturbed one makes again. So in 96 it told of the damaged head of a segment and not yet of the hole behind it, which the open after that told; and one lost note was counted once at first, and twice when the index went.
+
+**Repaired: after an open that failed, a store could say for ever that no statements are lost** (`store_kept_index`, 2026-12-30). Where syncs are not kept and the word of a close is there, an open deletes the index if the log has lost something. It asked for a loss that no open before had written down.
+So after an open that failed between the note and the deletion the next one kept the index. What the index covers is not read again, so a hole there was not told; and when the host closed the store in order after that, each open after it had no damage to tell and `statements_lost` false. `Store::losses` knew it, and a read said "damaged".
+Now a loss that is written down counts as well: the word of the close is still there, so no open has got through since, and the note speaks of this index.
+- How it was found and what it did: 35,962 opens that failed, on a store with some of everything, each file hurt in 14 ways (one is an older version of it) and any two; every question asked of the next open and of one that nothing disturbed. In 2,457 the index was kept: 375 told less, always one damage at least, and 241 of them stayed so for good after a close.
+- **No answer of a kept index was wrong**, of these 2,457: 1,833 answered the same but for the proofs, which it still had, each the right one; in 619 it listed statements that have no text any more, as "damaged" or "erased"; in 5 it was the better one: an old file of the facts had come back, and the undisturbed open gave
+  the old value of a fact that was deleted since. That open says `facts_lost` and names the segment that is gone.
+- The search is a test now, and a small cut of it runs each time: `FULL=1 cargo test --release --test store_kept_index -- --ignored --nocapture`, 79,000 opens that failed, in 80 seconds. With the old condition 797 tell less and 568 are not told of by any open after a close; now none, with `SHIFT` 0, 2 and 3.
+- The price: where a close could not take `not-told` away, the next open makes a sound index again, and its proofs are gone (by reading).
+
+**A disk that is full at the first operations of an open** made the next open say that `confirmed` is lost, so that something may be, in 58 of 55,671: too much and not too little. And one lost note can be counted once at first, and twice when the index went.
 
 **Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.
 
@@ -877,7 +887,7 @@ What was seen beside it, of the same 64,595: after such an error the next open c
 | d | the note `tidying` | what it orders is done | `log_tidying` |
 | e | the bytes of an erased text, where an erasure was cut short | the record of the erasure | `log_killed`, `log_erased` |
 | f | parts of `reserve` | nothing is witnessed by it; that it was used is told once (`Opening::used_reserve`) | by reading |
-| g | the index, where the word of a close or a loss says that it cannot be believed | what was found, in `not-told` | part C's `index_kept_until_noted`, `an_error_leaves_the_word_of_a_close` |
+| g | the index in `distrust`: where the word of a close names another place; and where that word is there and any loss is known, found now or written down by an open that failed | what was found, in `not-told` | part C's `index_kept_until_noted`, `an_error_leaves_the_word_of_a_close`, `store_kept_index` |
 | h | the word of a close | what it says is asked and written down, and g is done | `an_error_leaves_the_word_of_a_close`, `a_loss_whose_place_has_moved` (three tests) |
 | i | the index, where it is made again | why, and the names that only it has, in `not-told` | `index_kept_until_noted`, `no_name_is_lost_without_a_word_when_the_power_goes` |
 | j | an index that was just begun and has not become whole | nothing is witnessed by it | by reading |
