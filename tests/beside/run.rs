@@ -1,5 +1,6 @@
 //! Run a world into two stores, and make a difference short.
 
+use super::idle::Heard;
 use super::pair::{Base, Pair};
 use super::planted::Plant;
 use super::reads::{read, Ans, Read};
@@ -141,6 +142,19 @@ fn outcome_of_bytes(a: &Ans) -> String {
     out.join(" ")
 }
 
+/// The kinds of step that erase or withhold something and say whether they did.
+pub const ERASING: [&str; 9] = [
+    "Takedown",
+    "Purge",
+    "Remove",
+    "Cut",
+    "Forget",
+    "Undial",
+    "Finalize",
+    "TakedownSweep",
+    "Evict",
+];
+
 /// Did a step that erases or withholds something in fact do it? `None` for a step
 /// of another kind.
 fn removed(op: &Op, a: &Ans) -> Option<bool> {
@@ -162,6 +176,38 @@ fn removed(op: &Op, a: &Ans) -> Option<bool> {
     })
 }
 
+/// Ask both sides what a step that erases would find; the first difference.
+fn ask_ahead(
+    pair: &mut Pair,
+    heard: &mut Heard,
+    step: &Step,
+    stats: &mut Stats,
+) -> Option<(Read, Ans, Ans)> {
+    let rows = heard.rows_to_ask(&step.op);
+    let of = heard.addresses_to_ask(&step.op);
+    let rows = rows.into_iter().map(|r| ("taken_down", r));
+    for (name, id) in rows.chain(of.into_iter().map(|a| ("has_blob", a))) {
+        pair.time_is(step.now_ms);
+        let asked = read(name, &[id], &[], &[]);
+        let said = |s: &Stats| s.by_read.get(name).map_or(0, |r| r.1);
+        let before = said(stats);
+        if let Some((_, a, b)) = pair.ask(std::slice::from_ref(&asked), stats) {
+            return Some((asked, a, b));
+        }
+        let to = if name == "taken_down" {
+            &mut heard.down
+        } else {
+            &mut heard.have
+        };
+        if said(stats) > before {
+            to.insert(id);
+        } else {
+            to.remove(&id);
+        }
+    }
+    None
+}
+
 /// How a world ends: without a difference, or with the first one and the steps
 /// given until then, for [`shorten`].
 pub type End<T = ()> = Result<T, Box<(Found, Vec<Step>)>>;
@@ -179,6 +225,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
     let mut world = World::new(s.seed);
     let mut rng = Rng::new(s.seed ^ 0x5EED_0F4E_AD50_0000);
     let mut seen = Seen::default();
+    let (mut heard, mut chance) = (Heard::default(), Rng::new(s.seed ^ 0x1D1E));
     let mut given: Vec<Step> = Vec::new();
     let mut pair = Pair::open(s, T0);
     if begins_with_genesis(s.seed) && !s.genesis() {
@@ -224,6 +271,64 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             {
                 *door = Door::Put;
             }
+        }
+        if let Op::Remove(room, flag) = &step.op {
+            // Its window closes in days: the stores say whether it has.
+            pair.time_is(step.now_ms);
+            let asked = read("report_removed", &[*flag], &[room], &[]);
+            let yes = |s: &Stats| {
+                let is = |k: &&(&str, String)| k.0 == asked.name && k.1.contains("Removed");
+                let all = s.by_kind.iter().filter(|(k, _)| is(k));
+                all.map(|(_, n)| n).sum::<u64>()
+            };
+            let before = yes(&stats);
+            if let Some((_, a, b)) = pair.ask(std::slice::from_ref(&asked), &mut stats) {
+                let place = Where::Read(asked);
+                let at = step;
+                return (stats, Err(Box::new((Found { at, place, a, b }, given))));
+            }
+            heard.removable = yes(&stats) > before;
+        }
+        let (mut idle, mut found) = (false, None);
+        for again in [false, true] {
+            found = ask_ahead(&mut pair, &mut heard, &step, &mut stats);
+            idle = heard.passes_over(&step, &mut chance);
+            if found.is_some() || !idle {
+                break;
+            }
+            let what = format!("{} was idle and is not given", step.op.kind());
+            *stats
+                .by_kind
+                .entry(("(steps that erase)", what))
+                .or_default() += 1;
+            // Is there something else to erase?
+            if again {
+                break;
+            }
+            let sweep = Step {
+                op: Op::TakedownSweep,
+                ..step.clone()
+            };
+            found = ask_ahead(&mut pair, &mut heard, &sweep, &mut stats);
+            let Some((what, op)) = heard.instead(step.now_ms, &mut chance) else {
+                break;
+            };
+            step = Step {
+                what: what.into(),
+                op,
+                ..step
+            };
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Some((asked, a, b)) = found {
+            let place = Where::Read(asked);
+            let at = step;
+            return (stats, Err(Box::new((Found { at, place, a, b }, given))));
+        }
+        if idle {
+            continue;
         }
         let touch = step.op.statement().and_then(Touch::of);
         seen.note(&step, touch.as_ref());
@@ -273,6 +378,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             let (n, what) = (step.n, &step.what);
             println!("step {n} {what} {of:?}\n  A {a}\n  B {b}");
         }
+        heard.hear(&step, touch.as_ref(), &a);
         if !matches!(step.op, Op::Mark | Op::Reopen | Op::Kill) {
             let out = match step.op.file() {
                 Some(_) => outcome_of_bytes(&a),

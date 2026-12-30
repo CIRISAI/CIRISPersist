@@ -31,11 +31,16 @@
 //! `CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0`.
 #![cfg(all(feature = "sqlite", feature = "test-anchor"))]
 
+#[cfg(feature = "cirisgraph")]
+#[path = "beside/agents.rs"]
+mod agents;
 #[path = "beside/bytes.rs"]
 mod bytes;
 #[cfg(feature = "ceg")]
 #[path = "beside/full.rs"]
 mod full;
+#[path = "beside/idle.rs"]
+mod idle;
 #[path = "beside/loss.rs"]
 mod loss;
 #[path = "beside/pair.rs"]
@@ -774,6 +779,46 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
     });
 }
 
+/// One world of an agent; [`agents::world`] starts it.
+#[cfg(feature = "cirisgraph")]
+#[test]
+#[ignore = "started by the other tests"]
+fn a_world_of_an_agent() {
+    deep(agents::run_world);
+}
+
+/// What an agent keeps in two places, and what its owner reads of it, is the
+/// same on both stores: `BESIDE_WORLDS` worlds of `BESIDE_WORLD` steps.
+#[cfg(feature = "cirisgraph")]
+#[test]
+fn an_agent_keeps_the_same_on_both() {
+    let (first, s) = (number("BESIDE_SEED", 1), setup());
+    let seeds: Vec<u64> = (first..first + number("BESIDE_WORLDS", 1)).collect();
+    let (sum, bad) = (Mutex::new(Totals::default()), Mutex::new(Vec::new()));
+    let plant = std::env::var("BESIDE_AGENT_PLANT").unwrap_or_default();
+    many(&seeds, |&seed| {
+        let t = Instant::now();
+        match agents::world(&s.a.0, &s.b.0, seed, number("BESIDE_WORLD", 60), &plant) {
+            Ok(one) => sum.lock().expect("no panic").add(one),
+            Err(e) => bad.lock().expect("no panic").push(e),
+        }
+        println!("seed {seed} in {:.0} s", t.elapsed().as_secs_f64());
+    });
+    sum.into_inner().expect("no panic").print(true);
+    let bad = bad.into_inner().expect("no panic");
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// A step of an agent's world that one side does not do is found.
+#[cfg(feature = "cirisgraph")]
+#[test]
+#[ignore = "some minutes"]
+fn every_step_of_an_agent_that_one_side_leaves_out_is_found() {
+    let s = setup();
+    let missed = agents::plants(&s.a.0, &s.b.0, |plants, one| many(plants, |p| one(p)));
+    assert!(missed.is_empty(), "NOT FOUND: {missed:#?}");
+}
+
 /// `BESIDE_STEPS` steps (1,000,000 unless said), as worlds of `BESIDE_WORLD`
 /// steps, each from its own seed, `BESIDE_JOBS` at a time.
 ///
@@ -812,7 +857,7 @@ fn the_long_run() {
     many(&todo, |s| {
         let enough = {
             let d = sum.lock().expect("no panic");
-            d.steps + d.steps_left_out() >= total
+            d.steps - d.of_agents() + d.steps_left_out() >= total
         };
         if enough || !bad.lock().expect("no panic").is_empty() {
             return;
@@ -827,7 +872,17 @@ fn the_long_run() {
             return;
         }
         let took = since.elapsed().as_secs_f64();
-        let one = Totals::of(&stats, took);
+        #[cfg_attr(not(feature = "cirisgraph"), allow(unused_mut))]
+        let mut one = Totals::of(&stats, took);
+        // One in twelve has a world of an agent beside it; its steps are not
+        // among the steps this run has to do.
+        #[cfg(feature = "cirisgraph")]
+        if s.seed % 12 == 5 {
+            match agents::world(&s.a.0, &s.b.0, s.seed, number("BESIDE_AGENT", 100), "") {
+                Ok(its) => one.add(its),
+                Err(e) => return bad.lock().expect("no panic").push(e),
+            }
+        }
         let mut d = sum.lock().expect("no panic");
         kept.put(s, &one);
         let hundreds = d.steps / 100_000;
@@ -855,13 +910,20 @@ fn the_long_run() {
         sum.steps, sum.worlds, sum.secs
     );
     sum.print(true);
+    println!("  {} of the steps are of an agent", sum.of_agents());
+    if let Some(file) = std::env::var_os("BESIDE_FLOORS_OUT") {
+        std::fs::write(file, sum.as_floors()).expect("the floors are written");
+    } else if total >= 100_000 {
+        let few = sum.too_little(include_str!("beside/floors.txt"));
+        assert!(few.is_empty(), "TOO LITTLE: {few:#?}");
+    }
     let never = setup().leave;
     never
         .names()
         .filter(|n| !sum.left_out.keys().any(|k| k.starts_with(*n)))
         .for_each(|n| println!("  LEFT OUT, never met: {n}"));
     // Steps left out are not steps done.
-    assert!(sum.steps + sum.steps_left_out() >= total);
+    assert!(sum.steps - sum.of_agents() + sum.steps_left_out() >= total);
 }
 
 /// Every plant, and every one again as `rare`: the steps until each is found.

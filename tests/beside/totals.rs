@@ -85,30 +85,36 @@ impl Totals {
         left.map(|(_, n)| n).sum()
     }
 
+    /// How often both sides said yes, no, wait or gave an error at a gate, by how
+    /// the question was put where it has more than one way.
+    fn gate(&self, gate: &str) -> BTreeMap<&str, [u64; 4]> {
+        let mut by: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+        for (k, count) in &self.by_kind {
+            let Some(kind) = k.strip_prefix(gate).and_then(|k| k.strip_prefix(": ")) else {
+                continue;
+            };
+            let (kind, way) = kind.split_once(" [").unwrap_or((kind, ""));
+            let has = |w: &[&str]| kind.split(' ').any(|k| w.contains(&k));
+            let which = if has(&["Waiting", "Wait", "Waits"]) {
+                2
+            } else if !kind.starts_with("Ok") {
+                3
+            } else if has(&["No", "Refuse", "None", "false", "none", "Undecided"]) {
+                1
+            } else {
+                0
+            };
+            by.entry(way.trim_end_matches(']')).or_default()[which] += count;
+        }
+        by
+    }
+
     /// For each gate how often both sides said yes, no, wait or gave an error. A
     /// gate whose yes never came was not compared where it matters most.
     fn print_gates(&self) {
         println!("GATES: how often both said yes, no, wait, an error");
         for gate in super::reads::GATES {
-            // By how the question was put, where a gate has more than one way.
-            let mut by: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
-            for (k, count) in &self.by_kind {
-                let Some(kind) = k.strip_prefix(gate).and_then(|k| k.strip_prefix(": ")) else {
-                    continue;
-                };
-                let (kind, way) = kind.split_once(" [").unwrap_or((kind, ""));
-                let has = |w: &[&str]| kind.split(' ').any(|k| w.contains(&k));
-                let which = if has(&["Waiting", "Wait", "Waits"]) {
-                    2
-                } else if !kind.starts_with("Ok") {
-                    3
-                } else if has(&["No", "Refuse", "None", "false", "none", "Undecided"]) {
-                    1
-                } else {
-                    0
-                };
-                by.entry(way.trim_end_matches(']')).or_default()[which] += count;
-            }
+            let by = self.gate(gate);
             if by.is_empty() {
                 println!("  {gate:<24} NEVER ASKED: not compared");
             }
@@ -121,6 +127,91 @@ impl Totals {
                 println!("  {gate:<24} {yes:>9} {no:>9} {wait:>9} {error:>9}  {way}{never}");
             }
         }
+    }
+
+    /// What a long run has to have enough of: steps by kind, reads that were not
+    /// empty, the yes and the no of each gate, steps that erase and did.
+    fn enough(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for (k, n) in &self.by_step {
+            out.insert(format!("step {k}"), *n);
+        }
+        for (k, (_, said)) in &self.by_read {
+            out.insert(format!("said {k}"), *said);
+        }
+        for gate in super::reads::GATES {
+            for (way, [yes, no, ..]) in self.gate(gate) {
+                out.insert(format!("yes {gate} {way}"), yes);
+                out.insert(format!("no {gate} {way}"), no);
+            }
+        }
+        for (k, n) in &self.by_kind {
+            if k.starts_with("(steps that erase)") || k.starts_with("agent: ") {
+                out.insert(format!("came {k}"), *n);
+            }
+        }
+        out
+    }
+
+    /// Lines for `floors.txt`: a third of what this run counted, for 100,000
+    /// steps.
+    pub fn as_floors(&self) -> String {
+        let mut out = String::new();
+        for (k, n) in self.enough().into_iter().filter(|(_, n)| *n > 0) {
+            let n = n * 100_000 / self.steps.max(1) / 3;
+            out.push_str(&format!("{n} {}\n", k.trim_end()));
+        }
+        out
+    }
+
+    /// What a long run has too little of, by `floors.txt`: a run in which a kind
+    /// of step or an answer hardly came did not compare it. Of the steps that
+    /// erase, each kind has to have done something in a third.
+    pub fn too_little(&self, floors: &str) -> Vec<String> {
+        let (mut few, have) = (Vec::new(), self.enough());
+        let mut known = std::collections::BTreeSet::new();
+        for line in floors
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (n, what) = line.split_once(' ').expect("a number and what it counts");
+            known.insert(what);
+            let n: u64 = n.parse().expect("a number");
+            // 0: it comes too seldom for a floor.
+            let least = n * self.steps / 100_000;
+            let is = have.iter().find(|(k, _)| k.trim_end() == what);
+            let is = is.map_or(0, |(_, n)| *n);
+            if is < least {
+                few.push(format!("{what}: only {is}, and it has to be {least}"));
+            }
+        }
+        for (k, n) in &have {
+            let new = k.starts_with("step ") || k.starts_with("said ");
+            if new && *n > 0 && !known.contains(k.trim_end()) {
+                few.push(format!("{k}: {n} times, and it has no floor yet"));
+            }
+        }
+        for kind in super::run::ERASING {
+            let of = |what: &str| {
+                let k = format!("(steps that erase): {kind} removed {what}");
+                self.by_kind.get(&k).copied().unwrap_or(0)
+            };
+            let (did, not) = (of("something"), of("nothing"));
+            println!("  {kind}: {did} of {} did something", did + not);
+            if did * 3 < did + not || did == 0 {
+                few.push(format!("{kind}: only {did} of {} did something", did + not));
+            }
+        }
+        few
+    }
+
+    /// Steps in the worlds of an agent.
+    pub fn of_agents(&self) -> u64 {
+        let of = self
+            .by_step
+            .iter()
+            .filter(|(k, _)| k.starts_with("agent: "));
+        of.map(|(_, n)| n).sum()
     }
 
     /// What this run counted fewer times than it has to, in words.

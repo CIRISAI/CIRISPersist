@@ -7,6 +7,7 @@ use super::reads::{text, Ans, Read};
 use super::side::Side;
 use super::world::Op;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use ciris_persist::ask::moderation::members_report_removed;
 use ciris_persist::ask::seats;
 use ciris_persist::ask::voice_gate::PROOF_RULES;
 use ciris_persist::federation::edition2::contact::DialHints;
@@ -122,7 +123,7 @@ async fn own(side: &Side, o: &Json) -> Ans {
 }
 
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 29] = [
+pub const NAMES: [&str; 31] = [
     "dial_hints_for",
     "dial_hints",
     "symbol",
@@ -151,6 +152,8 @@ pub const NAMES: [&str; 29] = [
     "removal_asked_of",
     "routes_by_place",
     "routes_to",
+    "report_removed",
+    "taken_down",
     "voice_proofs",
 ];
 
@@ -240,6 +243,15 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         "wraps_of" => text(on_store!(side, b => b.list_at_rest_grant_recipients(sha()).await)),
         "may_sign_by_itself" => text(e.may_sign_by_itself(&q.k[0]).await),
         "removal_asked_of" => text(e.removal_asked_of(&q.k[0]).await),
+        "report_removed" => {
+            let room = seats::group_id32(&q.k[0]).expect("a group id");
+            let at = ciris_persist::host::clock::now().timestamp_millis();
+            text(members_report_removed(d, &room, &q.r[0], at).await)
+        }
+        "taken_down" => match ciris_persist::ask::takedown::taken_down(d, &q.r[0]).await {
+            Ok(v) => Ans::Ids(v),
+            Err(why) => text(why),
+        },
         other => panic!("no read is called {other}"),
     }
 }
