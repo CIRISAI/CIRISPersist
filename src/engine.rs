@@ -1518,6 +1518,26 @@ impl Engine {
         }
     }
 
+    /// **The host has seen that statements were lost**, so many times (`losses.statements` of [`Self::store_news`]), **and that these are damaged**
+    /// ([`Self::damaged_statements`]), and does not wait for more of them to come back from its peers. Until then no purge ends here where statements are
+    /// lost, or where one is damaged of which nobody knows any more what it was about (`family: None`): it may have been the ruling that lifted
+    /// the act, and what is deleted is gone for good. What is found later waits for a word of its own. One that is damaged and of which that is still known
+    /// holds back what it bears on, whatever was said here. `false`: nothing new was said by this, as always on SQLite and Postgres.
+    ///
+    /// # Errors
+    /// The store's.
+    #[cfg(feature = "ceg")]
+    pub async fn lost_statements_were_looked_at(
+        &self,
+        losses: usize,
+        damaged: &[[u8; 32]],
+    ) -> Result<bool, crate::federation::Error> {
+        match &self.backend {
+            BackendDispatch::Ceg(b) => b.lost_statements_were_looked_at(losses, damaged).await,
+            _ => Ok(false),
+        }
+    }
+
     /// **The host has judged the loss of a whole log**: it is named no longer in `logs_lost` of [`Self::store_news`], and the files that were set
     /// aside go, for good, if any was left. They may hold text that no erasure reaches. `false`: no such loss is named, as always on SQLite
     /// and Postgres.
@@ -8706,9 +8726,8 @@ impl Engine {
     async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) -> SweepTally {
         let mut tally = SweepTally::default();
         for attempt in 1..=CUT_ATTEMPTS {
-            tally = self
-                .with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
-                .await;
+            let cut = self.with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement));
+            tally = self.cutting(statement, cut).await;
             if tally.failed == 0 {
                 break;
             }
@@ -8796,8 +8815,8 @@ impl Engine {
             let sweep = Box::pin(self.withdrawals_carried_out());
             let (swept, damaged) = Box::pin(b.deleting(sweep)).await;
             let (mut out, mut first) = swept?;
-            // A held row that is damaged counts as missing: a withdrawal, or the row that one withdraws. SQLite gives an
-            // error for each, which is counted. So is it here, and by the row's id.
+            // A held row that is damaged counts as missing: a withdrawal, or the row that one withdraws. It is counted, and
+            // named by its id.
             for row in damaged? {
                 let why = format!("the held row {} is damaged and cannot be read", row.hex());
                 tracing::warn!(why, "withdrawal sweep: a row was passed over");
@@ -9177,9 +9196,8 @@ impl Engine {
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
         let mut tally = SweepTally::default();
         for attempt in 1..=CUT_ATTEMPTS {
-            tally = self
-                .with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
-                .await;
+            let cut = self.with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement));
+            tally = self.cutting(statement, cut).await;
             if tally.failed == 0 {
                 break;
             }
@@ -9190,6 +9208,31 @@ impl Engine {
             );
         }
         tally
+    }
+
+    /// `cut` deletes what the withdrawal `statement` names. On the CEG store nothing goes while a row that bears on it
+    /// is damaged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cutting<T>(&self, statement: &[u8], cut: impl std::future::Future<Output = T>) -> T {
+        match &self.backend {
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                use crate::federation::edition2::{liveness::statement_parts, names};
+                let payload = statement_parts(statement).map(|(_, payload)| payload);
+                let named = payload
+                    .and_then(|p| names::names_of(&p).ok())
+                    .unwrap_or_default();
+                let targets = named.iter().filter(|n| n.role == "target").map(|n| n.row);
+                let about = targets
+                    .chain(names::RowId::of_statement(statement))
+                    .collect();
+                Box::pin(b.cutting(about, Box::pin(cut))).await
+            }
+            _ => {
+                let _ = statement;
+                cut.await
+            }
+        }
     }
 
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
