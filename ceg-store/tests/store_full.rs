@@ -1086,3 +1086,138 @@ fn whose_place_has_moved_where_syncs_are_not_kept() {
     a_loss_whose_place_has_moved(false, false);
     a_loss_whose_place_has_moved(true, false);
 }
+
+/// A store that was closed in order where syncs are not kept, and the end of one of its logs is lost: the word of the close is all that
+/// says so, for `confirmed` is an older one. The length that the lost file has now, too.
+fn only_the_close_knows(of_facts: bool, index: bool) -> (ceg_store::sim::Disk, Settings) {
+    let set = Settings { flush_every: 1000, ..settings() };
+    let files = SimFiles::new();
+    let poor = Keeps(files.clone(), false);
+    let (s, _) =
+        ceg_store::store::Store::open(std::sync::Arc::new(poor.clone()), || set.open_index(poor), ByBytes(1), set)
+            .unwrap();
+    let mut older = None;
+    for n in 0..8 {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+        s.change(&[Change { space: 1, key: &[n as u8], value: Some(&[n as u8; 300]) }]).unwrap();
+        if n == 4 {
+            older = Some(files.disk().0["confirmed"].clone());
+        }
+    }
+    s.set_proof(1, 1, b"proof").unwrap();
+    s.close().unwrap();
+    let mut disk = files.disk();
+    assert!(!disk.0["closed"].is_empty());
+    disk.0.insert("confirmed".into(), older.unwrap());
+    let last = disk.0.keys().rfind(|n| n.starts_with(if of_facts { "own-0" } else { "log-0" })).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 500);
+    if !index {
+        disk.0.remove("index");
+    }
+    (disk, set)
+}
+
+type OnKeeps = ceg_store::store::Store<Keeps, ceg_store::index::RedbIndex<Keeps>, ByBytes>;
+
+fn open_where(files: &SimFiles, keeps_syncs: bool, set: Settings) -> Result<(OnKeeps, Opening)> {
+    let files = Keeps(files.clone(), keeps_syncs);
+    ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
+}
+
+/// Any error of an open that looks after the word of a close leaves that word and the index as they are: no room, not even in the reserve; a
+/// write and a sync that fail, at every place. The open after that tells the loss and counts it.
+#[test]
+fn an_error_leaves_the_word_of_a_close() {
+    for (of_facts, index) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (mut disk, set) = only_the_close_knows(of_facts, index);
+        let told = |o: &Opening| {
+            let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
+            all.sort();
+            (all, o.counts, o.cut)
+        };
+        let whole = SimFiles::from_disk(disk.clone(), false);
+        let right = told(&open_where(&whole, false, set).unwrap().1);
+        let operations = whole.operations();
+        assert!(right.0.iter().any(|d| d.contains("End")), "{right:?}");
+        let mut failed = 0;
+        let mut ask = |disk: &ceg_store::sim::Disk, break_it: &dyn Fn(&SimFiles), what: String| {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            break_it(&files);
+            let first = open_where(&files, false, set).map(|(_, o)| told(&o));
+            files.heal();
+            failed += u32::from(first.is_err());
+            let then = told(&open_where(&files, false, set).unwrap().1);
+            assert_eq!(then, right, "facts {of_facts}, index {index}, {what}: first {first:?}");
+        };
+        for at in 0..operations {
+            for fault in [Fault::Full, Fault::Sync, Fault::ShortWrite] {
+                ask(&disk, &|f| f.fail_at(at, fault), format!("{fault:?} at {at}"));
+            }
+        }
+        disk.0.get_mut("reserve").map(std::sync::Arc::make_mut).unwrap().clear();
+        for free in [0, 1, 40, 200, 700] {
+            ask(&disk, &|f| f.set_free(Some(free)), format!("{free} bytes free and no reserve"));
+        }
+        println!("facts {of_facts}, index {index}: {failed} opens failed");
+        assert!(failed > 50, "{failed}");
+    }
+}
+
+/// A folder that comes from a volume without syncs to one that keeps them: the word of its close is there and is asked all the same.
+#[test]
+fn the_word_of_a_close_is_asked_on_any_volume() {
+    for (of_facts, index) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (disk, set) = only_the_close_knows(of_facts, index);
+        let mut told = vec![];
+        for keeps_syncs in [false, true] {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let (s, opening) = open_where(&files, keeps_syncs, set).unwrap();
+            assert!(
+                opening.damage.iter().any(|d| d.kind == log::Harm::End),
+                "{of_facts} {index} {keeps_syncs}: {opening:?}"
+            );
+            told.push((opening.damage, opening.counts, opening.facts_lost, opening.statements_lost));
+            drop(s);
+            assert!(!files.disk().0.contains_key("closed"), "it counts once");
+        }
+        assert_eq!(told[0], told[1], "{of_facts} {index}");
+    }
+}
+
+/// One failing sync in an open after a close in order, where nothing is lost: the index stays, with its proofs, as long as the word of that
+/// close is there. Part C asks the same with failing reads and writes.
+#[test]
+fn a_failing_sync_does_not_cost_a_sound_index() {
+    let (_, set) = only_the_close_knows(false, true);
+    let files = SimFiles::new();
+    let (s, _) = open_where(&files, false, set).unwrap();
+    for n in 0..8 {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+    }
+    s.set_proof(1, 1, b"proof").unwrap();
+    s.close().unwrap();
+    let disk = files.disk();
+    let whole = SimFiles::from_disk(disk.clone(), false);
+    drop(open_where(&whole, false, set).unwrap());
+    let (mut failed, mut word_is_there) = (0, 0);
+    for at in 0..whole.operations() {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.fail_at(at, Fault::Sync);
+        failed += u32::from(open_where(&files, false, set).is_err());
+        files.heal();
+        let word = files.disk().0.get("closed").is_some_and(|b| !b.is_empty());
+        word_is_there += u32::from(word);
+        let (s, opening) = open_where(&files, false, set).unwrap();
+        assert!(opening.damage.is_empty() && opening.counts == Default::default(), "{at}: {opening:?}");
+        // once the word has gone the index is not trusted: an open that failed behind that costs it
+        assert!(!word || !opening.index_made_again, "{at}: a sound index was deleted");
+        if !opening.index_made_again {
+            assert_eq!(s.proof(1).unwrap().unwrap().1, b"proof", "{at}");
+        }
+    }
+    println!("{failed} opens failed, {word_is_there} with the word still there");
+    assert!(failed > 5 && word_is_there > 3, "{failed}, {word_is_there}");
+}
