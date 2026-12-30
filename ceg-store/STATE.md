@@ -11,7 +11,7 @@ A word used all over: **the hash** is the one commit of step 1 on which every ch
 | step | what it is | where it stands |
 |---|---|---|
 | **1. The store, as a crate** (`ceg-store/`) | a log of signed statements, and an index that can be made again | **Built. The last round of checks on `b42591d82` was stopped before its end**, with nothing red in what had run. No hash is named. Nothing is in `main` |
-| **2. The statement layer** (`src/store/ceg/`) | the new store behind today's traits, behind the features `ceg` and `ceg-under-test` | **Built, first commit named** (`35674644`). 3,513 of 3,527 tests pass on the new store, and the 14 others are listed by name. The second commit waits for step 1's hash. No pull request yet |
+| **2. The statement layer** (`src/store/ceg/`) | the new store behind today's traits, behind the features `ceg` and `ceg-under-test` | **Built, first commit named** (`35674644`). 3,524 of 3,539 tests pass on the new store; 14 others are listed by name, and one scene did not come about. The second commit waits for step 1's hash. No pull request yet |
 | **3. Rooms kept ready** | answers are kept until their own room changes | **Three parts are open as pull requests**, #1408, #1412, #1413. The larger parts are designed, not built |
 | **4. Moving a store over** | from SQLite to the new store, one way | **Built and tested for statements only.** A store with any row in 41 tables of facts is refused, so no real node can be moved yet |
 | **5. Taking out** | what nothing calls; then SQLite, the agent's tables, Python | **The first line is a pull request**, #1407 (126 functions). The rest waits for releases of others |
@@ -59,7 +59,7 @@ What each merge needs in detail: `design/ceg-store/step3/WHERE-STEP-3-STANDS.md`
 
    The rules by which a run counts are below.
 2. **Take the hash into `ceg-store/step1`.** This branch's own source is an older head, `75893a1dd`: do not build on it.
-3. **Step 2's second commit:** `ceg-store/s2-shell` with the hash merged in, the whole suite on both stores, and the random comparison
+3. **Step 2's second commit:** begun on `ceg-store/s2-second` (`d8ff56366`, unfinished: it builds, its first run was cut off, and two tests are red and not looked into). It is `ceg-store/s2-shell` with the hash merged in, the whole suite on both stores, and the random comparison
    of 1,000,000 steps with SQLite (`ceg-store/s2-beside`) from that commit on.
 4. **Pull requests for steps 1 and 2**, behind the feature. `design/ceg-store/step2/ci-before-main.patch` goes in with them, or the CI fails.
    With them an issue at CIRISServer: what a host is told, and what it has to do.
@@ -111,10 +111,10 @@ aside. The parts' own lists, with reasons and sizes: `PROOF.md` ("The log: what 
 
 `design/ceg-store/STEP2.md` on `ceg-store/s2-shell` is its page.
 
-- **Every test that takes a store address:** 3,513 of 3,527 on `239637e97`. The 14 are named there with the reason.
+- **Every test that takes a store address:** 3,524 of 3,539 on `bdf180276`. 14 are named there with the reason; the last is a test of the comparison whose scene did not come about under one seed.
 - **SQLite beside the new store:** 121 worlds, 126,921 steps, 5,784,398 reads of each side, no difference that is not on the list of known ones; 150 of the 186 functions compared. The box asks for
   1,000,000 steps on the final commit: owed. **On a full disk the comparison is not green:** four of its sixteen settings (12 to 15) show differences. For 12 to 14 the test's own model was wrong; it is mended and has
-  not run again. 15 is not sorted yet.
+  not run again. 15 is not sorted: one entry in one list differs, seen once.
 - **CIRISEdge's `StorePort` suite:** 228 of 234 on 28 December, on an older commit. The six were the dial hints, which are built since, and one test of Edge's own. It has to run again on the
   final commit.
 - **Damage:** a call that deletes stops where a statement that could speak against it cannot be read, and names the rows. A node goes on after a disk error and says so (`store_news()`,
