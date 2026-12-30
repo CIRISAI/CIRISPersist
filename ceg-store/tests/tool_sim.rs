@@ -322,6 +322,10 @@ fn what_an_open_found_and_mended_is_told() {
         let mut disk = whole.clone();
         let mut hurts = vec![hurt(&mut disk, &mut rng)];
         if i % 2 == 0 {
+            if i % 8 == 0 {
+                // nothing but the note, or what else is hurt mostly says it too
+                (disk, hurts) = (whole.clone(), vec![]);
+            }
             // the notes are mended by the open, so that nothing else says it afterwards
             let name = ["newest-log", "newest-own"][i / 4 % 2];
             if let Some(note) = disk.0.get_mut(name) {
@@ -355,7 +359,8 @@ fn what_an_open_found_and_mended_is_told() {
         "{n} opens of a hurt store: the next one tells of {told:?}, {killed:?} of them after a kill, and so does check. In \
          {by_the_word:?} nothing else says it. {silent:?} tell of nothing"
     );
-    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 20);
+    // under SHIFT 0 to 15 the last one is 65 to 88 of 400, and 5 to 17 if the notes stay whole
+    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 10);
 }
 
 /// Files on a volume that keeps no syncs, by its own word.
