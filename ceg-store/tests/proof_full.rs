@@ -924,7 +924,7 @@ impl Told {
 fn what_a_refused_open_found_is_told_by_the_next() {
     let (full, every) = (std::env::var("FULL").is_ok(), std::env::var("EVERY").is_ok());
     let step = match (every, full) {
-        (true, _) => 311,
+        (true, _) => 155,
         (_, true) => 13,
         _ => 115,
     };
