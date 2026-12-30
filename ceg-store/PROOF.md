@@ -900,6 +900,10 @@ ended the open each time. Of two errors in one open only the first came in 3,825
 tells of it**, those 3 and the 895 of the single errors: why its index broke. But for 4, one in each start where the index is not believed:
 there only the sync failed with which `not-told` is taken away when all is done, and `found::forget` drops that error on purpose, for a note that stays is told once more, and that is no harm. The next open finds a sound index and makes none.
 
+**A loss of the log is in the note before the index goes for it** (`nor_does_a_loss_of_the_log`, part C): 256 disks, 79 of them with a loss that an open tells; 45,050 errors with `EACH=1`, the index had gone in 18,788, and the next open and
+the one behind a close in order told all that they tell undisturbed. A plain run takes every fifth. The note has two writers in `open_log`, and each says it alone: with one of them taken out the test stays green, with both
+it is red (39 of 8,998). **What it does not show:** it is green with and without part D's condition in `distrust` for a loss that an open before has noted. That one is held by part D's own test.
+
 **The store's tests that count have a floor, and fail without their damage** (2026-12-30). The damage was taken out of the simulator, one kind at a time, in all tests of `tests/store_*` at once:
 a disk that is never full; no operation that fails; no wrong bit; an open that is killed only when it was through; a power cut at which all that was written has arrived. 64 tests meet one of these by name, and each fails when its own damage is gone, at its floor or inside the case.
 
