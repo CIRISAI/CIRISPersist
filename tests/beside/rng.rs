@@ -1,5 +1,13 @@
 //! The one source of chance: `splitmix64` over the seed.
 
+/// This seed moved by the variable `SHIFT`, for the runs on sound code under 0 to
+/// 15; with 0 or without it, the seed itself. What kind of world it is goes by
+/// remainders of the seed (10, 12, 16, 100), and those stay as they are.
+pub fn moved(seed: u64) -> u64 {
+    let by = std::env::var("SHIFT").map_or(0, |n| n.parse().expect("SHIFT is a number"));
+    seed + 1_200_000 * by
+}
+
 pub struct Rng(u64);
 
 impl Rng {

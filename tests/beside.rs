@@ -75,6 +75,7 @@ mod world;
 
 use pair::Base;
 use planted::Plant;
+use rng::moved;
 use rules::LeaveOut;
 use run::{run, shorten, Case, Found, Setup, Stats, Where};
 use std::collections::BTreeSet;
@@ -83,7 +84,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use totals::{Kept, Totals};
 
+/// The number that a variable says. A first seed is moved by `SHIFT`.
 fn number(name: &str, otherwise: u64) -> u64 {
+    let n = said(name, otherwise);
+    if name == "BESIDE_SEED" {
+        return moved(n);
+    }
+    n
+}
+
+fn said(name: &str, otherwise: u64) -> u64 {
     std::env::var(name).map_or(otherwise, |v| {
         v.replace('_', "")
             .parse()
@@ -325,7 +335,7 @@ fn two_stores_answer_the_same() {
 
 #[test]
 fn the_same_seed_makes_the_same_world() {
-    let (mut a, mut b) = (world::World::new(7), world::World::new(7));
+    let (mut a, mut b) = (world::World::new(moved(7)), world::World::new(moved(7)));
     for _ in 0..1_500 {
         let (x, y) = (a.next(), b.next());
         assert_eq!(x, y);
@@ -353,7 +363,7 @@ fn hunt(plant: &str, seed: u64, steps: u64) -> (Stats, Option<Found>) {
 #[test]
 fn a_planted_difference_is_found() {
     deep(|| {
-        let (stats, f) = hunt("nothing", 3, 150);
+        let (stats, f) = hunt("nothing", moved(3), 150);
         if let Some(f) = f {
             panic!(
                 "the wrapper alone makes a difference: {}",
@@ -372,7 +382,7 @@ fn a_planted_difference_is_found() {
             "still-token",
             "old-token",
         ] {
-            let (stats, f) = hunt(p, 3, 1_500);
+            let (stats, f) = hunt(p, moved(3), 1_500);
             assert!(
                 f.is_some(),
                 "{p} is not found in {} steps; it changed {} answers",
@@ -489,7 +499,8 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
                 let mut w = world::World::new(*seed);
                 (0..120).position(|_| w.next().op.kind() == open)
             };
-            let seed = (1..2_000).step_by(2).find(|s| early(s) > Some(30));
+            let seeds = (1..2_000).step_by(2).map(moved);
+            let seed = { seeds }.find(|s| early(s) > Some(30));
             let seed = seed.expect("a world with an early open");
             let steps = 150;
             let (stats, f) = hunt("begins-anew", seed, steps);
@@ -531,7 +542,7 @@ fn a_token_never_comes_twice() {
             ];
             let mut all = BTreeSet::new();
             let mut last = [None, None];
-            let mut w = world::World::new(1);
+            let mut w = world::World::new(moved(1));
             for n in 0..120 {
                 let mut step = w.next();
                 if n % 40 == 39 {

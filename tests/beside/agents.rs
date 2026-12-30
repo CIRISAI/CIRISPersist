@@ -879,7 +879,8 @@ pub fn plants(a: &str, b: &str, many: impl Fn(&[&str], &(dyn Fn(&&str) + Sync)))
         // Without its damage this test has to fail.
         let none = std::env::var("BESIDE_NO_DAMAGE").is_ok();
         let left_out = if none { "" } else { *plant };
-        let found = (1..=6).find_map(|seed| world(a, b, seed, 150, left_out).err());
+        let found =
+            (1..=6).find_map(|seed| world(a, b, super::rng::moved(seed), 150, left_out).err());
         let line = found.as_deref().and_then(|f| f.split_once(APART));
         match line {
             Some((_, l)) => println!("| not done: {plant} |{}|", l.lines().next().unwrap_or("")),
