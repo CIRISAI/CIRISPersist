@@ -189,9 +189,10 @@ pub struct News {
     pub unfinished: Vec<Unfinished>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
-    /// **Purges whose damaged record was made again, and that are carried out once more for it**, now or at an earlier open: how many, and since
-    /// when. Rows that had come back can go by it. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every open
-    /// until the host says that it has looked ([`crate::Engine::purge_was_looked_at`]).
+    /// **Purges whose damaged record was made again**, now or at an earlier open: how many, and since when. One whose end the host had asked for is
+    /// carried out once more by the takedown sweep, and rows that had come back can go by it. Any other waits for the host to ask: nothing is
+    /// deleted, and what it takes down is withheld. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every
+    /// open until the host has asked, or has looked at what was carried out ([`crate::Engine::purge_was_looked_at`]).
     pub purges_made_again: Option<PurgesMadeAgain>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
     pub mended: Vec<Mended>,

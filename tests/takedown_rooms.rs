@@ -1505,16 +1505,13 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
             (p.trouble, p.remedy, p.deleted_again)
         })
     };
-    let told = |finished, rows: &[RowId]| {
-        let remedy = match finished {
-            true => PurgeRemedy::AskAPeerForTheRows,
-            false => PurgeRemedy::RunTheTakedownSweep,
-        };
+    let done_again = |rows: &[RowId]| {
         let rows = rows.iter().map(|r| r.0).collect::<Vec<_>>();
-        Some((PurgeTrouble::CarriedOutAgain { finished }, remedy, rows))
+        let trouble = PurgeTrouble::CarriedOutAgain { finished: true };
+        Some((trouble, PurgeRemedy::AskAPeerForTheRows, rows))
     };
 
-    // inside the window: made again, nobody is given the row, and it goes when the window is over and not before
+    // Nobody asked for its end yet. It is made again, nobody is given the row, and no sweep takes it, also past the window
     let first = header().await;
     assert!(lose_a_purge::damage_the_header(e, &notice).await);
     let damaged = look().await.expect("it is told");
@@ -1522,7 +1519,7 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
         damaged,
         (
             PurgeTrouble::HeaderDamaged,
-            PurgeRemedy::RunTheTakedownSweep,
+            PurgeRemedy::AskForItsEnd,
             vec![]
         )
     );
@@ -1539,14 +1536,20 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
         listed.expect("the list is read"),
         std::slice::from_ref(&same)
     );
-    e.takedown_sweep().await.expect("sweep");
-    assert!(held().await);
-    assert_eq!(look().await, told(false, &[]));
-    day(31);
-    e.takedown_sweep().await.expect("sweep");
+    for at in [0, 31] {
+        day(at);
+        e.takedown_sweep().await.expect("sweep");
+        assert!(held().await && !given().await, "day {at}");
+        let trouble = PurgeTrouble::OpenAgain {
+            may_have_ended: false,
+        };
+        let said = (trouble, PurgeRemedy::AskForItsEnd, vec![]);
+        assert_eq!(look().await, Some(said), "day {at}");
+    }
+    // the host asks
+    assert!(!s.finalizes(&n).await.already_finalized);
     assert!(!held().await);
-    assert_eq!(look().await, told(true, &[row]));
-    assert!(s.finalizes(&n).await.already_finalized);
+    assert_eq!(look().await, None, "there is nothing to say of it any more");
 
     // it lapses with its signer's standing, and the row comes back
     let own = id(&s.a.record);
@@ -1601,14 +1604,15 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
     e.takedown_sweep().await.expect("sweep");
     assert!(held().await, "it is done, so nothing goes");
 
-    // the header goes bad once more
+    // The header goes bad, and the host had asked for the end: it is carried out once more
     lose_a_purge::damage_the_header(e, &notice).await;
     assert_eq!(given().await, !again_in_force);
     e.takedown_sweep().await.expect("sweep");
     assert_eq!(held().await, !again_in_force);
     assert_eq!(given().await, !again_in_force);
     assert!(s.finalizes(&n).await.already_finalized);
-    assert_eq!(look().await, told(true, &[row]));
+    let went = if again_in_force { &[row][..] } else { &[] };
+    assert_eq!(look().await, done_again(went));
     if again_in_force {
         let refused = e.put_edition2_statement(&st, None).await;
         let refused = refused.expect_err("the act stands").to_string();
@@ -1617,8 +1621,8 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
     day(0);
 }
 
-/// The header goes bad, then the takedown is reversed, and then comes the sweep, past the window: nothing is deleted, and the row
-/// is given as before the takedown.
+/// The header goes bad, then the takedown is reversed, and past the window come a sweep and the host's question for the end: nothing is
+/// deleted, and the row is given as before the takedown.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
@@ -1635,12 +1639,12 @@ fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
         s.reverses(&s.r, &s.first, &n, 2200).await;
         day(31);
         e.takedown_sweep().await.expect("sweep");
-        let said = "CarriedOutAgain { finished: true }, AskAPeerForTheRows, community_standards";
+        let said = "OpenAgain { may_have_ended: false }, AskForItsEnd, community_standards";
         lose_a_purge::trouble_is(e, &notice, said).await;
+        assert!(s.finalizes(&n).await.voided);
+        lose_a_purge::trouble_is(e, &notice, "none").await;
         assert!(s.holds(&f.digest).await && s.serves(&s.r, &f.st, &f.digest).await);
         assert!(s.gives(&s.r, &f.st, "ITS NAME").await);
-        let look = e.purges_to_look_at().await.expect("the list");
-        assert!(look[0].deleted_again.is_empty(), "{look:?}");
         day(0);
     });
 }
@@ -1665,8 +1669,8 @@ async fn a_file(s: &Scene, bytes: &[u8]) -> Vec<u8> {
     st
 }
 
-/// The header of a members' removal that was carried out goes bad. It is made again from the report as it was, the gate says "no",
-/// and the sweep carries it out once more, if the report stands as removed.
+/// The header of a members' removal goes bad before the host asked for its end. It is made again from the report as it was, the gate says
+/// "no", and no sweep ends it. The host asks, and it is carried out. Then it goes bad once more, and the sweep carries it out again.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn a_removal_whose_header_is_damaged_is_carried_out_again() {
@@ -1704,28 +1708,32 @@ fn a_removal_whose_header_is_damaged_is_carried_out_again() {
             };
             assert_eq!(header, Some(as_it_was));
 
-            // inside its window nothing goes, past it all does
-            e.takedown_sweep().await.expect("sweep");
-            let open =
-                "CarriedOutAgain { finished: false }, RunTheTakedownSweep, community_standards";
-            lose_a_purge::trouble_is(e, &notice, open).await;
-            assert_ne!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
-            day(34);
+            // inside its window and past it nothing goes, until the host asks
+            for at in [0, 34] {
+                day(at);
+                e.takedown_sweep().await.expect("sweep");
+                let open = "OpenAgain { may_have_ended: false }, AskForItsEnd, community_standards";
+                lose_a_purge::trouble_is(e, &notice, open).await;
+                assert_ne!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
+            }
+            assert!(!s.finalizes(&n).await.already_finalized);
+            lose_a_purge::trouble_is(e, &notice, "none").await;
+            assert_eq!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
+            assert!(lose_a_purge::damage_the_header(e, &notice).await);
             e.takedown_sweep().await.expect("sweep");
             let done =
                 "CarriedOutAgain { finished: true }, AskAPeerForTheRows, community_standards";
             lose_a_purge::trouble_is(e, &notice, done).await;
             assert_eq!(s.on_disk("THE MEMBERS REMOVED"), Some(false));
             let look = e.purges_to_look_at().await.expect("the list");
-            let gone = vec![row.0; usize::from(small)];
-            assert_eq!(look[0].deleted_again, gone);
+            assert!(look[0].deleted_again.is_empty(), "it had gone: {look:?}");
             day(0);
         });
     }
 }
 
 /// A members' removal whose header was damaged, and whose reporter took the report back since: nothing is deleted. It is never
-/// closed, as on SQLite, since the members can answer otherwise again; so each sweep asks once more.
+/// closed, as on SQLite, since the members can answer otherwise again, however often the host asks.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_open() {
@@ -1742,9 +1750,9 @@ fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_ope
         day(34);
         for _ in 0..3 {
             e.takedown_sweep().await.expect("sweep");
-            let open =
-                "CarriedOutAgain { finished: false }, RunTheTakedownSweep, community_standards";
+            let open = "OpenAgain { may_have_ended: false }, AskForItsEnd, community_standards";
             lose_a_purge::trouble_is(e, &notice, open).await;
+            assert!(s.finalizes(&n).await.voided);
             assert!(s.serves(&s.r, &st, &sha(&bytes)).await && s.holds(&sha(&bytes)).await);
         }
         let news = e.store_news().expect("the CEG store").unfinished;
@@ -1753,8 +1761,9 @@ fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_ope
     });
 }
 
-/// A header that was made again is whole, and all the same the host hears of it: by a signal, and in the news from then on, before and
-/// after the act is carried out and after a new start, until the host says that it has looked.
+/// A header that was made again is whole, and all the same the host hears of it: by a signal, and in the news from then on, also after a new
+/// start. **Nobody had asked for its end: it is told until the host asks, and no sweep deletes anything.** Then it goes bad once more, and since
+/// the end was asked for the sweep carries it out: that is told until the host says that it has looked.
 #[cfg(feature = "ceg-under-test")]
 #[test]
 fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
@@ -1770,7 +1779,7 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
             let news = s.b.engine.store_news().expect("the CEG store");
             let again = news.purges_made_again;
             assert!(again.is_none() || !news.is_well());
-            again.map(|p| (p.purges, p.unfinished, p.since))
+            again.map(|p| (p.purges, p.unfinished, p.to_ask_for, p.since))
         };
         let looked = async |s: &Scene| {
             let done = s.b.engine.purge_was_looked_at(&n.0).await;
@@ -1781,8 +1790,8 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
         let mut signals = s.b.engine.store_signals().expect("the CEG store");
         lose_a_purge::damage_the_header(&s.b.engine, &hex::encode(n.0)).await;
         assert!(!s.serves(&s.r, &st, &digest).await, "the first read of it");
-        let (purges, unfinished, since) = told(&s).expect("it is news");
-        assert_eq!((purges, unfinished), (1, 1));
+        let (purges, unfinished, to_ask_for, since) = told(&s).expect("it is news");
+        assert_eq!((purges, unfinished, to_ask_for), (1, 1, 1));
         let mut came = Vec::new();
         while let Ok(signal) = signals.try_recv() {
             came.push(signal);
@@ -1795,21 +1804,33 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
 
         let node = s.home.as_ref().expect("a file").path().join("node.db");
         let node = format!("sqlite:///{}", node.display());
-        for (finished, start) in [(false, false), (false, true), (true, false), (true, true)] {
-            let at = format!("finished {finished}, a new start {start}");
-            if finished && !start {
-                day(31);
-                s.b.engine.takedown_sweep().await.expect("sweep");
-            }
+        day(31);
+        for start in [false, true] {
             if start {
                 s.b = person("sqlite::memory:").await;
                 s.b = person(&node).await;
             }
-            let expected = (1, usize::from(!finished), since);
-            assert_eq!(told(&s), Some(expected), "{at}");
+            s.b.engine.takedown_sweep().await.expect("sweep");
+            assert_eq!(told(&s), Some((1, 1, 1, since)), "a new start {start}");
+            assert!(!looked(&s).await, "to look is not to ask");
+            assert_ne!(s.on_disk("A SMALL FILE THAT GOES"), Some(false));
+        }
+        assert!(!s.finalizes(&n).await.already_finalized);
+        assert_eq!(told(&s), None, "the host asked");
+        assert_eq!(s.on_disk("A SMALL FILE THAT GOES"), Some(false));
+
+        lose_a_purge::damage_the_header(&s.b.engine, &hex::encode(n.0)).await;
+        s.b.engine.takedown_sweep().await.expect("sweep");
+        let (.., since) = told(&s).expect("it is news once more");
+        for start in [false, true] {
+            if start {
+                s.b = person("sqlite::memory:").await;
+                s.b = person(&node).await;
+            }
+            assert_eq!(told(&s), Some((1, 0, 0, since)), "a new start {start}");
         }
         let look = s.b.engine.purges_to_look_at().await.expect("the list");
-        assert_eq!(look[0].deleted_again, [id(&st).0]);
+        assert!(look[0].deleted_again.is_empty(), "it had gone: {look:?}");
         assert!(looked(&s).await);
         for start in [false, true] {
             if start {
@@ -1825,7 +1846,7 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
     });
 }
 
-/// Three purges are to be carried out again, and two of them fail. The sweep answers all the same and does the other one. The news
+/// Three purges whose end was asked for were stopped by the store, and their headers are damaged. They are to be carried out again, and two fail. The sweep answers all the same and does the other one. The news
 /// name a failed one and say how many, nobody is given their files meanwhile, and the next sweep does them.
 #[cfg(feature = "ceg-under-test")]
 #[test]
@@ -1849,9 +1870,16 @@ fn a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep() {
             let done = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, at);
             let (n, _) = done.await;
             notices.push(hex::encode(n.0));
-            lose_a_purge::damage_the_header(e, &notices[notices.len() - 1]).await;
             rows.push(st);
         }
+        day(31);
+        b.for_tests().fails("purge_drop_tombstoned_row");
+        b.for_tests().fails("delete_blob");
+        for notice in &notices {
+            assert!(e.purge_finalize(notice).await.is_err(), "the store fails");
+            lose_a_purge::damage_the_header(e, notice).await;
+        }
+        b.for_tests().works_again();
         let unfinished = || {
             let all = e.store_news().expect("the CEG store").unfinished;
             let of_it = all.into_iter().filter(|u| u.work == "takedown_sweep");
@@ -2063,7 +2091,7 @@ fn a_takedown_left_open_is_closed_by_the_next_sweep() {
                     header.expect("held").finalized_at.is_some()
                 };
                 let noted = async |s: &Scene| {
-                    let key = [&b"open"[..], &n.0].concat();
+                    let key = [&b"asked"[..], &n.0].concat();
                     let b = tests(s);
                     let note = b.for_tests().fact("PURGE_NOTICES", &key).await;
                     note.expect("read").is_some()
@@ -2096,7 +2124,7 @@ fn a_takedown_left_open_is_closed_by_the_next_sweep() {
                     assert_eq!(s.on_disk("A FILE ASKED FOR ONCE"), Some(false), "{at}");
                 }
                 assert!(finished(&s).await, "{at}");
-                assert!(!noted(&s).await, "{at}: there is nothing to remember");
+                assert!(noted(&s).await, "{at}: it stays as long as the header");
                 day(0);
             }
         }
@@ -2319,11 +2347,11 @@ fn a_purge_that_nobody_asked_to_end_is_ended_by_no_sweep() {
                 let header = dir.purge_execution(&hex::encode(n.0)).await;
                 header.expect("read").expect("held").finalized_at.is_some()
             };
-            // `open` and a notice's id
+            // `asked` and a notice's id
             let is_open = || {
                 let all = b.everything().expect("a look");
                 all.iter()
-                    .any(|l| l.starts_with("fact PURGE_NOTICES 6f70656e"))
+                    .any(|l| l.starts_with("fact PURGE_NOTICES 61736b6564"))
             };
             day(31);
             match all_writes {
@@ -2348,6 +2376,112 @@ fn a_purge_that_nobody_asked_to_end_is_ended_by_no_sweep() {
             day(0);
         }
         assert_eq!(refused, 2);
+    });
+}
+
+/// **A purge whose header was damaged is ended by a sweep only if the host had asked for its end and was let.** Four cases, each with a new start
+/// behind the damage: it asked, and the disk refused the delete; it never asked; it asked inside the window and was refused; nobody can know,
+/// for records of this device were lost. In all of them the file is served by no door meanwhile, and at last the host asks and it is ended.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_damaged_purge_is_ended_by_a_sweep_only_if_the_host_had_asked() {
+    big(|| async {
+        let (mut ended, mut waited) = (0, 0);
+        for case in ["asked", "never asked", "refused", "records lost"] {
+            let mut s = Scene::new("sqlite::memory:").await;
+            let (mark, bytes) = ("A FILE UNDER A PURGE ", file_of("A FILE UNDER A PURGE "));
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            assert!(s.serves(&s.r, &st, &digest).await && s.gives(&s.r, &st, "ITS NAME").await);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let notice = hex::encode(n.0);
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let b = b.clone();
+            let asked = [&b"asked"[..], &n.0].concat();
+            let record = async |b: &ciris_persist::store::ceg::CegBackend| {
+                let there = b.for_tests().fact("PURGE_NOTICES", &asked).await;
+                there.expect("read").is_some()
+            };
+            if case == "refused" {
+                let refused = s.b.engine.purge_finalize(&notice).await;
+                assert_eq!(
+                    token(&refused.expect_err("inside its window")),
+                    "purge_not_settled"
+                );
+            }
+            if matches!(case, "asked" | "records lost") {
+                day(31);
+                b.for_tests().bytes_stay(true);
+                assert!(s.b.engine.purge_finalize(&notice).await.is_err());
+                assert!(record(&b).await, "{case}: written before the delete");
+            } else {
+                assert!(!record(&b).await, "{case}: nothing was begun");
+            }
+            day(31);
+            if case == "records lost" {
+                let sw = b.for_tests();
+                let lose = sw.delete_fact("PURGE_NOTICES", &asked);
+                lose.await.expect("lost");
+                std::fs::write(b.for_tests().folder().join("facts-lost"), b"").expect("the word");
+            }
+            lose_a_purge::damage_the_header(&s.b.engine, &notice).await;
+            drop(b);
+            starts_anew(&mut s).await;
+            let e = &s.b.engine;
+            assert_eq!(
+                e.store_news().expect("the news").records_lost,
+                case == "records lost"
+            );
+            let withheld = async |s: &Scene| {
+                let served = s.serves(&s.r, &st, &digest).await;
+                assert!(!served && !s.gives(&s.r, &st, "ITS NAME").await, "{case}");
+                assert_ne!(
+                    s.offer(&s.r, &digest, bytes.len() as u64).await,
+                    "go",
+                    "{case}"
+                );
+                let by = s.b.engine.purge_withheld(&digest).await.expect("asked");
+                assert_eq!(by.as_deref(), Some(&*notice), "{case}");
+            };
+            withheld(&s).await;
+            for _ in 0..2 {
+                e.takedown_sweep().await.expect("a sweep");
+            }
+            let finished = async || {
+                let header = e.federation_directory().purge_execution(&notice).await;
+                header.expect("read").expect("held").finalized_at.is_some()
+            };
+            let news = || {
+                let again = e.store_news().expect("the news").purges_made_again;
+                again.map(|p| (p.unfinished, p.to_ask_for))
+            };
+            if case == "asked" {
+                assert!(finished().await);
+                assert_eq!((s.on_disk(mark), news()), (Some(false), Some((0, 0))));
+                ended += 1;
+            } else {
+                withheld(&s).await;
+                assert!(!finished().await, "{case}");
+                assert_eq!(news(), Some((1, 1)), "{case}: the host has to ask");
+                let lost = case == "records lost";
+                let said =
+                    format!("OpenAgain {{ may_have_ended: {lost} }}, AskForItsEnd, {WINDOWED}");
+                lose_a_purge::trouble_is(e, &notice, &said).await;
+                assert!(
+                    lost || s.on_disk(mark) != Some(false),
+                    "{case}: nothing went"
+                );
+                waited += 1;
+                assert!(!s.finalizes(&n).await.already_finalized);
+                assert!(finished().await && news().is_none(), "{case}");
+            }
+            assert_eq!(s.on_disk(mark), Some(false), "{case}");
+            day(0);
+        }
+        assert_eq!((ended, waited), (1, 3));
     });
 }
 
