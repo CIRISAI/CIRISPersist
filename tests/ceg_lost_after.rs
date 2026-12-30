@@ -92,11 +92,17 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
     let numbers = numbers.map(|l| l.split(' ').nth(2).unwrap().parse::<u64>().unwrap());
     assert_eq!(numbers.max(), Some(newest));
     drop(ceg);
-    let mut cuts = 0;
+    // on so many of them the power went before the note was there, and after
+    let (mut cuts, mut before, mut after) = (0, 0, 0);
     for state in states(&files, 0..=operations).await {
         cuts += state.disks;
         let files = SimFiles::from_disk(state.disk, false);
-        drop(open(&files).await);
+        let ceg = open(&files).await;
+        match note(&ceg).await {
+            None => before += state.disks,
+            Some(_) => after += state.disks,
+        }
+        drop(ceg);
         let ceg = open(&files).await;
         assert_eq!(note(&ceg).await, Some(newest), "first at {}", state.first);
         put(&ceg, 9).await;
@@ -104,7 +110,10 @@ async fn the_note_is_written_once_whenever_the_power_goes() {
         let ceg = open(&files).await;
         assert_eq!(note(&ceg).await, Some(newest), "a later open leaves it");
     }
-    assert!(cuts > 12, "{cuts} disks");
+    // 336 of 55 operations when this was written
+    // 98 and 238
+    assert!(before > 50 && after > 100, "{before} before, {after} after");
+    assert!(cuts > 250, "{cuts} disks");
 }
 
 /// A second loss moves the note, and an open that finds no more loss leaves it.
@@ -167,6 +176,10 @@ async fn a_loss_is_noted_with_the_next_change_and_a_full_disk_stops_no_start() {
             files.set_free(Some(0));
         }
         let ceg = open(&files).await;
+        // that the disk is full is asked of the disk, for the start is to go on as if it was not
+        let other = ceg_store::files::Files::open(&files, "of-the-test", true);
+        let written = other.map(|f| ceg_store::files::File::write_at(&f.expect("made"), b"x", 0));
+        assert_eq!(written.is_ok_and(|w| w.is_ok()), !full, "{full} {more}");
         assert_eq!(waiting(&ceg).await, [old], "{full} {more}");
         files.set_free(None);
         let new = put(&ceg, 3).await;

@@ -752,7 +752,7 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 - **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
   says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
 
-**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 103 mistakes into a checkout, builds once and runs the tests
+**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 115 mistakes into a checkout, builds once and runs the tests
 with each: 56 of the reads, the rule, a genesis and the threads, and a write without the lock for each of the 36 functions, `drop_held_row` among
 them. It takes some 20 minutes on four cores. None was missed on `5a385bd8`. A mistake whose text is gone stops it, by name. Not in it: the
 comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
@@ -917,24 +917,60 @@ An index that is wrong tells nobody: a statement is held and not found. **Guards
    decoder, spoilt bytes. It is compared in every run of the tests, 15 s in a debug build. Its file is part of the version, so whoever writes the new hash has every index made again.
 2. **A hash of the text of what the rule uses of CIRISVerify.** It is red when that text changes, until somebody has looked. The test asks `cargo metadata` for the folder, and **fails where the source is not
    there**. It does not have `namespace_match::resolve`, whose one answer that counts is in guard 1.
-3. **A look at each open** (`look.rs`). The newest 8 statements and 4 from places by chance are taken out of the files of the log, by a function that has no store in its hands, and are looked for in the index under
+3. **A look at the index, once for each build** (`look.rs`): a small one within the open, and beside the work a pass over every statement. At the open the newest 8 statements and 4 from places by chance are taken out of the files of the log, by a function that has no store in its hands, and are looked for in the index under
    each name and key. If one is not there, the index is made again within that open, the names of lost facts are taken over, and the news and a signal say it (`Mended`).
 
 **The check that counts:** CIRISVerify's own decoder was put back by hand to what it was in 26.1.0, for the one decimal of section 21. Both hashes turned red.
 
-**What the look does not see.** An old statement under a long list, such as its family, for a list is read 8 deep. A statement that the index does not hold at all, for a cut leaves such texts in the log too, and the index
-would be made again for nothing. An entry too many. And it is small, for an open is not to wait 5 ms for it:
+**The look at the open is small**, for an open is not to wait for it: about 5 ms, and 10 to 25 ms where the files are not in memory.
 
 | the look alone, nine opens each | in the system's cache | not in it |
 |---|---|---|
 | 17,000 statements | 2.8 to 4.7 ms, the middle 3.5 | 10 to 14 ms |
 | 1,000,000 | 4.0 to 6.6 ms, the middle 4.9; the first after a while 10 | 11 to 25 ms |
 
-If a changed rule reads one statement in 10 otherwise, one open misses it with a chance of 28 %. One in 100: 89 %. One in 1,000: 99 %. That is the best case, where the key that is missing is one that could be looked for.
-So it is a net with wide holes, and an open more is a new throw.
+**It misses much**, also in the best case, where the key that is missing is one that could be looked for:
 
-**Planted, each found:** eleven mistakes in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
+| read otherwise | one open misses it | ten opens |
+|---|---|---|
+| one statement in 10 | 28 % | 0 |
+| one in 100 | 89 % | 30 % |
+| one in 1,000 | 99 % | 89 % |
+
+It is only for the opens before the pass is through.
+
+### The pass beside the work
+
+Only another program can read a statement otherwise, so each build looks once at everything, and no open after that looks at anything.
+
+- **It goes over the whole log**, record by record, by the files alone, two seconds after the open and in a thread of its own. It works 1 ms and rests 3.
+- **A note of this device says how far it is:** "under way, up to N", "well", "well but for N that nobody can decide", or "something is missing". It is written every 500 statements with the next change of facts, so it costs no sync.
+  A store that is closed goes on there at the next open. The end is the newest statement of the moment when it began, for what comes later this build has put itself.
+- **When one is missing** the host is told at once (`News::unfinished`, and an error in the log). The store goes on serving, **and answers may lack rows until the host opens it again**: that open makes the index again.
+- It also sees a statement that the index does not hold at all, which the look at the open passes over.
+- After an index that was made again the note says "well" at once. Else a statement whose record is damaged and that nobody can mend would be missing again, and every open would make the index again.
+- **It decides what it can see.** A list is read 20,000 deep. A statement further down is counted, and so is one of which another key was found. A question of the store "is this one under this key" would decide them all; it is not in this version.
+  With "well but for N" this build does not look again.
+
+**Measured**, with a put every 6 ms beside it. The made store is one single chat of ten writers, the worst there is for the lists; everything was in the system's cache:
+
+| | 17,000 statements | 1,000,000 |
+|---|---|---|
+| the whole pass | 2.4 s | 232 s |
+| read, in calls | 166 MB | 20 GB |
+| undecided | none | 978,086 |
+| the longest read of a list, 13 in all | 19 ms | 59 to 67 ms |
+| the longest wait of a put beside it | 16 to 22 ms | 53 ms |
+| the same without a pass | 8 to 11 ms | 38 ms |
+
+So once for each build 13 writes wait some 50 ms. With lists read 5,000 deep no put waits longer than without a pass, and of 17,000 statements 12,000 are undecided. Not measured: a disk that is slow, a phone, and a store of many chats, where fewer
+are undecided.
+
+**No strong net, then:** in a large store with one long list most statements are looked for under their names and their place among the rows, and not under their family, their author and their subject.
+
+**Planted, each found:** 18 mistakes of the look in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
 missing key is passed over. "The sample is taken through the index" cannot be written, for the function has no store; a test takes the sample with the index gone.
 
 **Which question reads everything at the start of an `Engine`** (section 20; seen with a debugger). On SQLite `plan_statistics_at_open`, at every open. On the new store `unreadable_bundles`, by `Engine::lost_root`, and **only where no
-root is in force**: 1,000,000 statements open in 20 ms with a root (cold 57), and in 1.5 s without (cold 3.3 s).
+root is in force**: 1,000,000 statements open in 20 ms with a root (cold 57), and in 1.5 s without (cold 3.3 s). That is a known cost of two kinds of node: one that is opened with
+`with_signer_pre_genesis` and has no root yet, and one whose bundle is damaged or lost. A note "this node has had a root" would answer it at once; there is none yet.

@@ -697,11 +697,36 @@ async fn headers_in_order(d: &dyn FederationDirectory) {
     }
 }
 
+/// How many are under way at one time, and the most there were.
+#[derive(Default)]
+struct AtOnce {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl AtOnce {
+    async fn one<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.most
+            .fetch_max(1 + self.now.fetch_add(1, SeqCst), SeqCst);
+        let done = work.await;
+        self.now.fetch_sub(1, SeqCst);
+        done
+    }
+
+    /// Were there two at one time?
+    fn met(&self) -> usize {
+        usize::from(self.most.load(std::sync::atomic::Ordering::SeqCst) > 1)
+    }
+}
+
 /// The same purge written by four at once: one of them is the one that kept it.
 async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
+    let mut met = [0; 3];
     for n in 0..60 {
         let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
-        let put = || d.purge_put_execution(&h, &t);
+        let (puts, closes) = (AtOnce::default(), AtOnce::default());
+        let put = || puts.one(d.purge_put_execution(&h, &t));
         let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
         let all = [a, b, c, e].map(|put| put.expect("put"));
         let headers = all.iter().filter(|p| p.header_inserted).count();
@@ -709,20 +734,26 @@ async fn one_of_four_keeps_it(d: &dyn FederationDirectory) {
         assert_eq!((headers, tombs), (1, 1));
         // of four that close it one does
         let (id, now) = (hx(n), Utc::now());
-        let close = || d.purge_mark_finalized(&id, now);
+        let close = || closes.one(d.purge_mark_finalized(&id, now));
         let (a, b, c, e) = tokio::join!(close(), close(), close(), close());
         let all = [a, b, c, e].map(|done| done.expect("close"));
         assert_eq!(all.iter().filter(|done| **done).count(), 1);
+        met[0] += puts.met();
+        met[1] += closes.met();
     }
     // and by the other door, which does not say who was first: it is once in the order
     for n in 60..120 {
         let (h, t) = (header(n, 1), [tomb(n, 0, PurgePlane::Blob, "b")]);
-        let put = || d.put_erasure_execution(&h, &t);
+        let puts = AtOnce::default();
+        let put = || puts.one(d.put_erasure_execution(&h, &t));
         let (a, b, c, e) = tokio::join!(put(), put(), put(), put());
         for put in [a, b, c, e] {
             put.expect("put");
         }
+        met[2] += puts.met();
     }
+    // How often two meet is the machine's matter (40 of 60 were seen on a busy one). Without a meeting it is 0.
+    assert!(met.iter().all(|rounds| *rounds > 10), "{met:?} of 60 each");
     let all = d.list_purge_executions_since(None, 1000).await;
     assert_eq!(all.expect("list").len(), 120);
 }
@@ -944,11 +975,13 @@ mod ceg {
         let d = Arc::new(CegBackend::open_in_memory().await.expect("open"));
         let meet = Arc::new(Barrier::new(4));
         let (closed, first) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let rounds = || (0..NOTICES).map(|_| AtOnce::default()).collect();
+        let met: Arc<[Vec<AtOnce>; 2]> = Arc::new([rounds(), rounds()]);
         let runtime = tokio::runtime::Handle::current();
         let threads = (0..4).map(|_| {
             let (d, meet) = (Arc::clone(&d), Arc::clone(&meet));
             let (closed, first) = (Arc::clone(&closed), Arc::clone(&first));
-            let runtime = runtime.clone();
+            let (runtime, met) = (runtime.clone(), Arc::clone(&met));
             std::thread::spawn(move || {
                 for n in 0..NOTICES {
                     let id = hex::encode(sha2::Sha256::digest(n.to_le_bytes()));
@@ -960,15 +993,16 @@ mod ceg {
                     meet.wait();
                     // the two doors by which a header comes, in turn
                     if n % 2 == 0 {
-                        let put = runtime.block_on(d.put_erasure_execution(&h, &[]));
+                        let put = runtime.block_on(met[0][n].one(d.put_erasure_execution(&h, &[])));
                         put.expect("put");
                     } else {
-                        let put = runtime.block_on(d.purge_put_execution(&h, &[]));
+                        let put = runtime.block_on(met[0][n].one(d.purge_put_execution(&h, &[])));
                         let new = put.expect("put").header_inserted;
                         first.fetch_add(usize::from(new), Ordering::Relaxed);
                     }
                     meet.wait();
-                    let done = runtime.block_on(d.purge_mark_finalized(&id, Utc::now()));
+                    let done = d.purge_mark_finalized(&id, Utc::now());
+                    let done = runtime.block_on(met[1][n].one(done));
                     closed.fetch_add(usize::from(done.expect("close")), Ordering::Relaxed);
                 }
             })
@@ -982,6 +1016,8 @@ mod ceg {
         tokio::task::spawn_blocking(join).await.expect("joined");
         assert_eq!(closed.load(Ordering::Relaxed), NOTICES);
         assert_eq!(first.load(Ordering::Relaxed), NOTICES / 2);
+        let met = [0, 1].map(|of| met[of].iter().map(AtOnce::met).sum::<usize>());
+        assert!(met.iter().all(|m| *m > NOTICES / 2), "{met:?} of {NOTICES}");
         let all = d.list_purge_executions_since(None, 9_999).await;
         assert_eq!(all.expect("list").len(), NOTICES);
     }
@@ -1563,6 +1599,10 @@ mod ceg {
             }
         }
         println!("{seen:#?}");
+        let blocks =
+            |index| -> usize { (seen.iter().filter(|s| s.0 .0 == index)).map(|s| s.1).sum() };
+        // the commit has 35 of them
+        assert!(blocks(true) >= 30 && blocks(false) >= 30, "{seen:?}");
         assert!(seen
             .keys()
             .all(|(index, what)| !index || *what == "all there"));
@@ -1624,6 +1664,9 @@ mod ceg {
         );
         says_damaged(d.purge_tombstones_of(&hx(2)).await, "a tombstone");
         says_damaged(d.purge_row_stub(&row.hex()).await, "a stub");
+        // An act that is over closes without its tombstones: who carries one out has read them before, and heard of the damage.
+        let closed = d.purge_mark_finalized(&hx(2), Utc::now()).await;
+        assert!(closed.expect("a damaged tombstone keeps no purge open"));
         // the others are as they were, and that something is tombstoned stands in a key
         assert!(header_of(&d, 2).await.is_some());
         assert_eq!(records_of(&d, 3).await.len(), 1);

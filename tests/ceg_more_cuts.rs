@@ -346,14 +346,25 @@ async fn a_stewards_purge() {
             String::new()
         })
     });
-    cut(
+    let sweep: Door = Box::new(|e| {
+        Box::pin(async move { format!("{:?}", e.takedown_sweep().await.map(|_| ())) })
+    });
+    let found = cut(
         "a steward's purge is closed",
         &new_disk(),
         &start,
         &[&known, &keep, &execute, &wait],
         &close,
-        &[],
+        &[("the sweep", &sweep)],
     )
-    .await
-    .is(&["delete_blob", "delete_blob", "purge_mark_finalized"], &[]);
+    .await;
+    // the first is the record that the host asked and was let
+    let writes = [
+        "purge_tombstones_of",
+        "delete_blob",
+        "delete_blob",
+        "purge_mark_finalized",
+    ];
+    found.is(&writes, &[]);
+    found.is_ended_once_begun("the sweep");
 }

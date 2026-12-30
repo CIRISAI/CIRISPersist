@@ -118,11 +118,14 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
     let mut replay = record.replay(1);
     let mut found: Vec<State> = vec![];
     let mut rest = usize::MAX;
+    let mut lacking = 0;
     for operation in operations {
         while replay.done() < operation && replay.step() {}
         let mut here = vec![];
+        let whole = replay.disk(1, &mut Rng(1));
         for variant in 0..6 {
             let disk = replay.disk(variant, &mut Rng(variant << 32 | operation as u64));
+            lacking += usize::from(disk.0 != whole.0);
             let name = Named::new(&SimFiles::from_disk(disk.clone(), false));
             let ceg = CegBackend::open(name.0.clone()).await.expect("it opens");
             let look = look_at(&ceg);
@@ -144,6 +147,12 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
             found[rest].rests += 1;
         }
     }
+    let disks: usize = found.iter().map(|s| s.disks).sum();
+    // a cut that takes nothing away tests nothing; six disks are those of a door that wrote nothing
+    assert!(
+        disks <= 6 || lacking * 8 > disks,
+        "{lacking} of {disks} disks lack something that had been written"
+    );
     found.sort_by_key(|s| s.first);
     found
 }
@@ -346,6 +355,23 @@ impl Found {
     pub fn in_any_order(mut self) -> Self {
         self.writes.sort();
         self
+    }
+
+    /// `who` brings each state to its end but for the one before the first write, which it leaves as it is.
+    pub fn is_ended_once_begun(&self, who: &str) {
+        let mut begun = 0;
+        for s in &self.states {
+            let ended = s.ends.iter().any(|by| by == who);
+            assert_eq!(
+                ended,
+                s.state != "before",
+                "{}, {}: {who}",
+                self.door,
+                s.state
+            );
+            begun += usize::from(ended);
+        }
+        assert!(begun > 1, "{}: {begun} states behind a write", self.door);
     }
 
     /// The door makes these writes (functions of the backend, in order), so a cut between them was tried; and every state is

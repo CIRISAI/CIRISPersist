@@ -637,6 +637,11 @@ const TAKEN: &[(&str, &[&str])] = &[
 /// The folder of the CIRISVerify that this build has. **An error if there is none**: then nobody has looked.
 fn verify_folder() -> PathBuf {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // for this platform alone: the packages of others need not have been fetched
+    let version = std::process::Command::new(&cargo).arg("-vV").output();
+    let version = version.expect("cargo's version").stdout;
+    let version = String::from_utf8(version).expect("a text");
+    let host = version.lines().find_map(|l| l.strip_prefix("host: "));
     let told = std::process::Command::new(cargo)
         .args([
             "metadata",
@@ -644,6 +649,8 @@ fn verify_folder() -> PathBuf {
             "--offline",
             "--format-version",
             "1",
+            "--filter-platform",
+            host.expect("the platform that cargo runs on"),
             "--manifest-path",
         ])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))

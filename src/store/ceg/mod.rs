@@ -87,6 +87,7 @@ mod rows;
 mod sealed;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
 use ceg_store::files::Durability;
@@ -188,9 +189,10 @@ pub struct News {
     pub unfinished: Vec<Unfinished>,
     /// Deletions for good that wait, because they rest on an answer that may be wrong.
     pub waiting: Vec<Waiting>,
-    /// **Purges whose damaged record was made again, and that are carried out once more for it**, now or at an earlier open: how many, and since
-    /// when. Rows that had come back can go by it. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every open
-    /// until the host says that it has looked ([`crate::Engine::purge_was_looked_at`]).
+    /// **Purges whose damaged record was made again**, now or at an earlier open: how many, and since when. One whose end the host had asked for is
+    /// carried out once more by the takedown sweep, and rows that had come back can go by it. Any other waits for the host to ask: nothing is
+    /// deleted, and what it takes down is withheld. [`crate::Engine::purges_to_look_at`] names each and the rows that went. It is told at every
+    /// open until the host has asked, or has looked at what was carried out ([`crate::Engine::purge_was_looked_at`]).
     pub purges_made_again: Option<PurgesMadeAgain>,
     /// What the store mended by itself since the open. Nothing is to be done for it.
     pub mended: Vec<Mended>,
@@ -312,6 +314,8 @@ struct OpenStore {
     _lock: Option<ceg_store::lock::Lock>,
     /// The folder of a store that is to leave nothing behind.
     folder: Option<TemporaryFolder>,
+    /// Whether the index is still to be looked at beside the work ([`look::beside`]).
+    look_beside: AtomicBool,
     /// Where the store is, as the system names it.
     path: PathBuf,
     /// The functions that a test lets fail.
@@ -331,21 +335,38 @@ impl OpenStore {
         let lock = files()?.lock()?;
         let (mut store, mut found, mut pieces) =
             Self::store_in(&files, CegRule::default(), folder)?;
-        // an index that was just made is of this rule
-        if !found.index_made_again {
-            let seen = look::at_open(&files()?, &store);
-            if let Some((statement, n)) = seen.and_then(|seen| seen.lacks) {
-                tracing::error!(
-                    statement = %hex::encode(statement),
-                    of_the_sample = n,
-                    "ceg: THE INDEX LACKS ENTRIES of statements that are held, so they were not found. It is made again from the log"
-                );
-                drop(store);
-                let rule = CegRule::that_makes_the_index_again();
-                (store, found, pieces) = Self::store_in(&files, rule, folder)?;
-                store.absence().mended(look::MENDED);
+        // Is the index what this program would make? Once for each build (`look`). Not on the disk of a test that counts what is done to it
+        let due = match folder {
+            _ if found.index_made_again => look::Due::Nothing,
+            Some(_) => look::due(&store),
+            None => look::Due::Look,
+        };
+        let lacks = match due {
+            look::Due::Nothing => false,
+            look::Due::MakeAgain => true,
+            look::Due::Look => {
+                let seen = look::at_open(&files()?, &store);
+                let lacks = seen.and_then(|seen| seen.lacks);
+                if let Some((statement, n)) = lacks {
+                    tracing::error!(
+                        statement = %hex::encode(statement),
+                        of_the_sample = n,
+                        "ceg: THE INDEX LACKS ENTRIES of statements that are held, so they were not found. It is made again from the log"
+                    );
+                }
+                lacks.is_some()
             }
+        };
+        if lacks {
+            drop(store);
+            let rule = CegRule::that_makes_the_index_again();
+            (store, found, pieces) = Self::store_in(&files, rule, folder)?;
+            store.absence().mended(look::MENDED);
         }
+        if folder.is_some() && found.index_made_again && store.newest()?.is_some() {
+            look::is_well(&store);
+        }
+        let look_beside = AtomicBool::new(due == look::Due::Look && !lacks);
         // before anybody has the store, and this before the others
         // a new key is the first thing a host hears of
         own_keys::at_open(&store, store.absence())?;
@@ -367,6 +388,7 @@ impl OpenStore {
             pieces,
             _lock: lock,
             folder: None,
+            look_beside,
             path: PathBuf::new(),
             #[cfg(feature = "ceg-under-test")]
             failing: std::sync::Mutex::default(),
@@ -462,6 +484,11 @@ impl CegBackend {
         let open = open.map_err(|e| said::<crate::store::Error>("open", &e))?;
         if durability == Durability::Synced {
             open.store.quiet().begin(&open);
+            if open.look_beside.swap(false, SeqCst) {
+                let files = HostFiles::new(path, durability);
+                let files = files.map_err(|e| said::<crate::store::Error>("open", &e))?;
+                look::beside(&open, files);
+            }
         }
         Ok(Self {
             open,

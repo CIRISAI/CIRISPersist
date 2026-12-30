@@ -142,4 +142,9 @@ async fn only_what_is_written_takes_a_time() {
     for (one, two) in one.iter().zip(&two) {
         assert_eq!(one, two);
     }
+    // the clock was behind the last place when statement 4 came, and before it when statement 10 came (number, place, first held)
+    let last = &one[one.len() - 1];
+    for expected in ["(4, 4, 4)", "(10, 400, 400)", "(2, 401, 1)"] {
+        assert!(last.contains(expected), "{expected}: {last}");
+    }
 }

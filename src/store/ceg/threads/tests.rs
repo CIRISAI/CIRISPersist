@@ -513,14 +513,22 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         22 => say(d.tree_cache_touch(&blob, c as i64).await),
         23 => say(d.tree_cache_forget(&blob).await),
         24 => {
-            let wrapped = format!("w{c}");
+            // few of them, for a stamp takes only the one that is held, and only where no row is noted
+            let wrapped = format!("w{}", c % 2);
             let row = format!("grant {b}");
             let (to, alg) = ("person-anna", WRAP_ALGORITHM_V2);
             match b % 3 {
                 0 => say(d.put_at_rest_grant(&grant, to, alg, &wrapped, "self").await),
                 1 => say(d.stamp_at_rest_grant(&grant, to, &wrapped, &row).await),
                 _ => say(d
-                    .replace_at_rest_grant(&grant, to, alg, &wrapped, "self", Some(&row))
+                    .replace_at_rest_grant(
+                        &grant,
+                        to,
+                        alg,
+                        &wrapped,
+                        "self",
+                        (c > 3).then_some(&*row),
+                    )
                     .await),
             }
         }
@@ -535,7 +543,7 @@ async fn write<D: All>(d: &D, op: Op) -> String {
             say(d.upsert_edition2_key_projection(&set).await)
         }
         27 => {
-            let (accord, halt) = (format!("accord {of} {}", a % 2), format!("halt {b}"));
+            let (accord, halt) = (format!("accord {of} {}", a % 2), format!("halt {}", b % 3));
             let latch = (c > 2).then(|| c.to_string());
             match c {
                 0 | 1 => say(d.clear_active_halt(&accord, &halt).await),
@@ -555,7 +563,7 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         30 => {
             let r = route(of, a, b);
             match c {
-                0 => {
+                0 | 1 => {
                     let (who, kind) = (&r.occurrence_key_id, &r.transport_kind);
                     say(d
                         .remove_transport_destination(who, kind, &r.destination)
@@ -952,6 +960,13 @@ fn check_what_was_seen(ceg: &CegBackend, writes: &BTreeSet<&'static str>) -> Way
     seen
 }
 
+/// How many calls of this function wrote something, and how many there were.
+fn wrote(seen: &Ways, function: &str) -> (usize, usize) {
+    let ways = || seen.get(function).into_iter().flatten();
+    let wrote = ways().filter(|(did, _)| !did.writes.is_empty());
+    (wrote.map(|w| w.1).sum(), ways().map(|w| w.1).sum())
+}
+
 /// The functions of [`write`], by the names they give themselves.
 fn write_functions() -> BTreeSet<&'static str> {
     [
@@ -1059,9 +1074,13 @@ impl Keeper {
 #[tokio::test(flavor = "multi_thread")]
 async fn writes_from_many_threads_are_as_in_one_order() {
     for seed in [1389, 7] {
-        let seen = as_in_one_order(seed, &(0..KINDS).collect::<Vec<_>>(), OBJECTS, 250).await;
+        let seen = as_in_one_order(seed, &(0..KINDS).collect::<Vec<_>>(), OBJECTS, 400).await;
         for function in write_functions() {
             assert!(seen.contains_key(function), "nobody called {function}");
+            let (wrote, called) = wrote(&seen, function);
+            println!("WROTE {function}: {wrote} of {called}");
+            // few of some kinds here; the test below has many of each
+            assert!(wrote >= 1, "{function} wrote {wrote} times of {called}");
         }
         // a write of several steps that has no scene is not tested with a panic
         for (function, _) in seen
@@ -1087,7 +1106,7 @@ async fn writes_that_always_meet_are_as_in_one_order() {
         (&[0, 34, 35], 2, 60),
         // bytes, and a file row that keeps them
         (&[12, 13, 17, 18], 2, 60),
-        (&[7, 12, 14, 15, 17, 25], 2, 60),
+        (&[0, 5, 7, 12, 14, 15, 17, 25], 2, 60),
         (&[6, 12, 19, 19], 2, 90),
         (&[12, 17, 21, 23, 23], 2, 90),
         (&[12, 21, 21, 21], 2, 90),
@@ -1098,7 +1117,8 @@ async fn writes_that_always_meet_are_as_in_one_order() {
         (&[20], 2, 60),
         (&[24], 2, 90),
         (&[24, 31], 2, 60),
-        (&[25], 2, 60),
+        // what came under a row is noted only for bytes that are held
+        (&[12, 25], 2, 60),
         (&[26], 5, 90),
         (&[27], 2, 60),
         (&[28], 2, 60),
@@ -1114,6 +1134,14 @@ async fn writes_that_always_meet_are_as_in_one_order() {
     for (n, (kinds, things, each)) in runs.iter().enumerate() {
         println!("KINDS {kinds:?}");
         let seen = as_in_one_order(n as u64, kinds, *things, *each).await;
+        // each of them wrote something here, or two stores agree on nothing
+        for function in write_functions() {
+            if seen.contains_key(function) {
+                let (wrote, called) = wrote(&seen, function);
+                println!("WROTE {function}: {wrote} of {called}");
+                assert!(wrote >= 5, "{function} wrote {wrote} times of {called}");
+            }
+        }
         // how many reads of bytes found them gone and looked once more: that is chance, and below it is brought about
         let looked = seen.get("get_blob").into_iter().flatten();
         let looked: usize = looked.filter(|(d, _)| d.locks == 1).map(|(_, n)| n).sum();
@@ -1489,7 +1517,7 @@ const OTHERS: &[(u64, u64, u64, u64)] = &[
     (26, 4, 0, 0),
     (27, 1, 0, 4),
     (29, 4, 0, 0),
-    (30, 4, 0, 1),
+    (30, 4, 0, 2),
     (31, 4, 0, 3),
 ];
 
@@ -1589,6 +1617,7 @@ async fn a_panic_behind_every_step_is_mended_by_the_same_call() {
         }
     }
     println!("CUTS {cuts}");
+    assert!(cuts >= 25, "{cuts} cuts");
 }
 
 /// A row whose drop was cut is put again, and not dropped again: another door meets the half-done work. The receipts that
@@ -1631,6 +1660,12 @@ async fn another_write_meets_a_drop_that_was_cut() {
 async fn panics_among_threads_are_mended() {
     const WRITERS: u64 = 6;
     const EACH: u64 = 1_000;
+    // every kind, and more of those that have steps to panic behind
+    // On new things again and again, for what is held already is not written once more.
+    let of_whom = |of: u64, n: u64| of + WRITERS * (n / 100);
+    let kinds: Vec<u64> = (0..KINDS)
+        .chain([7, 9, 9, 14, 14, 15, 15, 19, 19, 19, 35, 36, 36])
+        .collect();
     let ceg = Arc::new(CegBackend::open_in_memory().await.unwrap());
     write(&*ceg, op_of(9, (0, 0, 0, 0))).await;
     // the panics are planted, and their words would fill pages
@@ -1643,17 +1678,24 @@ async fn panics_among_threads_are_mended() {
     }));
     let runtime = tokio::runtime::Handle::current();
     let (stop, start) = (Arc::new(AtomicBool::new(false)), Instant::now());
-    let panicked = Arc::new(AtomicUsize::new(0));
+    // behind a step of which function, and how often
+    let panicked = Arc::new(Mutex::new(BTreeMap::<&'static str, usize>::new()));
     let mut threads = Threads::new();
     for of in 0..WRITERS {
         let (ceg, runtime, panicked) = (ceg.clone(), runtime.clone(), panicked.clone());
+        let kinds = kinds.clone();
         threads.start(format!("writer {of}"), move |count| {
             let (mut dice, mut plant) = (Dice(77 + of), Dice(5 + of));
-            for _ in 0..EACH {
-                let op = dice.op(of);
+            for n in 0..EACH {
+                let op = dice.op_among(of_whom(of, n), &kinds, OBJECTS);
                 // for whoever comes to it. One that nobody comes to gives way to another
                 if !ceg.for_tests().is_to_panic() || plant.below(8) == 0 {
-                    let function = SCENES[plant.below(SCENES.len() as u64) as usize].0;
+                    // one of those that have had the fewest
+                    let had = panicked.lock().unwrap().clone();
+                    let had = |f: &str| had.get(f).copied().unwrap_or(0);
+                    let least = SCENES.iter().map(|s| had(s.0)).min().unwrap();
+                    let few: Vec<_> = SCENES.iter().filter(|s| had(s.0) == least).collect();
+                    let function = few[plant.below(few.len() as u64) as usize].0;
                     ceg.for_tests()
                         .panics_behind(function, [1, 1, 1, 2, 3][plant.below(5) as usize]);
                 }
@@ -1665,8 +1707,12 @@ async fn panics_among_threads_are_mended() {
                         Ok(_) => break,
                         // it panicked: once more
                         Err(e) => {
-                            assert!(e.is_panic());
-                            panicked.fetch_add(1, Ordering::Relaxed);
+                            let words = e.into_panic().downcast::<String>().expect("words");
+                            let scene = SCENES
+                                .iter()
+                                .find(|s| words.contains(&format!("\"{}\"", s.0)));
+                            let function = scene.expect("a planted one").0;
+                            *panicked.lock().unwrap().entry(function).or_default() += 1;
                         }
                     }
                 }
@@ -1679,7 +1725,7 @@ async fn panics_among_threads_are_mended() {
     readers.start("reader".into(), move |count| {
         let mut of = 0;
         while !s.load(Ordering::Relaxed) {
-            rt.block_on(read_round(&c, of % WRITERS, count));
+            rt.block_on(read_round(&c, of % (WRITERS * EACH / 100), count));
             of += 1;
         }
     });
@@ -1694,19 +1740,25 @@ async fn panics_among_threads_are_mended() {
         println!("DONE {name}: {n}");
         assert!(n > 40, "{name} did too little: {n}");
     }
-    let panicked = panicked.load(Ordering::Relaxed);
-    println!("PANICKED {panicked}");
-    assert!(panicked > 50, "hardly any: {panicked}");
+    let panicked = panicked.lock().unwrap().clone();
+    println!("PANICKED {panicked:?}");
+    for (function, ..) in SCENES {
+        let n = panicked.get(function).copied().unwrap_or(0);
+        assert!(n >= 4, "{function}: {n} panics");
+    }
     for of in 0..WRITERS {
         let (model, mut dice) = (sqlite().await, Dice(77 + of));
-        for _ in 0..EACH {
-            write(&model, dice.op(of)).await;
+        for n in 0..EACH {
+            write(&model, dice.op_among(of_whom(of, n), &kinds, OBJECTS)).await;
         }
-        same(
-            &read_all(&*ceg, of).await,
-            &read_all(&model, of).await,
-            &format!("writer {of}"),
-        );
+        for n in (0..EACH).step_by(100) {
+            let whom = of_whom(of, n);
+            same(
+                &read_all(&*ceg, whom).await,
+                &read_all(&model, whom).await,
+                &format!("writer {of}, things of {whom}"),
+            );
+        }
     }
 }
 

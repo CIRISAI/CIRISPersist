@@ -23,6 +23,18 @@ const REVISION: &str = "rows/3";
 /// One hash of what the rule reads from many statements (`rule/tests.rs`, which fails when it is not true any more).
 const READINGS: &str = include_str!("rule/readings.txt");
 
+/// **Which program this is**, for whoever asks whether another one has read the statements ([`super::look`]). Two builds of one version with the
+/// same readings are one: what is between them the tests of the rule have to see.
+pub(super) fn build() -> u64 {
+    number_of(&[
+        env!("CARGO_PKG_VERSION"),
+        crate::ask::voice_gate::PROOF_RULES,
+        REVISION,
+        READINGS,
+        include_str!("rule/verify_source.txt"),
+    ])
+}
+
 #[cfg(test)]
 pub(super) mod tests;
 
