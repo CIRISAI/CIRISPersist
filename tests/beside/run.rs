@@ -141,6 +141,27 @@ fn outcome_of_bytes(a: &Ans) -> String {
     out.join(" ")
 }
 
+/// Did a step that erases or withholds something in fact do it? `None` for a step
+/// of another kind.
+fn removed(op: &Op, a: &Ans) -> Option<bool> {
+    let Ans::Text(s) = a else { return None };
+    let more_than_none = |field: &str| {
+        let n = s.split_once(field).map(|(_, n)| n);
+        n.is_some_and(|n| !n.starts_with('0') && n.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    Some(match op {
+        Op::Takedown(_) | Op::Purge(..) | Op::Remove(..) => s.contains("tombstoned: true"),
+        Op::Cut(_) | Op::Forget(..) | Op::Undial(_) => s.contains("Ok(true)"),
+        Op::Finalize(_) => ["blobs_evicted: ", "rows_dropped: ", "disclosures_cut: "]
+            .into_iter()
+            .any(more_than_none),
+        Op::TakedownSweep => s.contains("executed: [") && !s.contains("executed: []"),
+        // The withdrawal sweep's report does not say what it removed.
+        Op::Evict(_) => s.contains("evicted: [") && !s.contains("evicted: []"),
+        _ => return None,
+    })
+}
+
 /// How a world ends: without a difference, or with the first one and the steps
 /// given until then, for [`shorten`].
 pub type End<T = ()> = Result<T, Box<(Found, Vec<Step>)>>;
@@ -259,6 +280,15 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             };
             let words = format!("{out:<44} {kind}");
             *stats.answers.entry(words).or_default() += 1;
+        }
+        if let Some(did) = removed(&step.op, &a) {
+            let what = if did {
+                "removed something"
+            } else {
+                "removed nothing"
+            };
+            let kind = ("(steps that erase)", format!("{} {what}", step.op.kind()));
+            *stats.by_kind.entry(kind).or_default() += 1;
         }
         stats.fired = pair.fired();
         if differ {
