@@ -340,7 +340,12 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         index.leave_file(false);
         caught(|| index.open_again())?;
         let (a, b, version) = index.covers();
-        if version != self.rule.version() || index.tied_to() != w.log.salts().0 {
+        let salt = w.log.salts().0;
+        if (a, b) == Default::default() && index.tied_to() != salt {
+            // never flushed since it was begun, and it has nothing
+            caught(|| index.tie(salt))?;
+        }
+        if version != self.rule.version() || index.tied_to() != salt {
             return Err(Error::Stopped);
         }
         caught(|| follow(&w.log, index, &self.rule, (a, b), u32::MAX))?;

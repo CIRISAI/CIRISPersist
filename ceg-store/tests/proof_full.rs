@@ -7,11 +7,12 @@
 mod store_common;
 use ceg_store::{
     files::{Durability, Files},
+    log::{Damage, Harm},
     sim::{
         harness::{power_cuts, power_cuts_in, Ledger, Plan, Seen, Subject},
         Fault, SimFile, SimFiles,
     },
-    store::{Broke, Store},
+    store::{Broke, Opening, Store, Text},
     types::Put,
     Error, Result,
 };
@@ -524,134 +525,589 @@ impl Files for Says {
     }
 }
 
-/// An open that is refused for want of room has already opened the log, and mended what it could. The open that comes after it, with
-/// room, tells everything that an open with room at once tells of the same disk, and shows the same; also after two refused ones.
-#[test]
-#[ignore = "red: a refused open mends the log and tells nobody what it found (src/store/mod.rs, NoRoomForIndex)"]
-fn what_a_refused_open_found_is_told_by_the_next() {
-    let full = std::env::var("FULL").is_ok();
-    let mut counts = BTreeMap::<String, (u64, String)>::new();
-    let mut refused = BTreeMap::<String, u64>::new();
-    for seed in 1..=if full { 4 } else { 1 } {
-        let files = SimFiles::new();
-        let mut run = Run::new(&files, seed, settings(), None).unwrap();
-        (0..STEPS).for_each(|_| run.step().unwrap());
-        drop(run);
-        let (record, mut rng) = (files.record(), seeded(seed));
-        for after in (0..=record.len()).step_by(if full { 3 } else { 23 }) {
-            let cut = record.disk(after, after as u64 % 4, &mut rng);
-            for hurt in
-                ["", "log-0", "own-0", "newest-own", "own-first", "newest-log", "confirmed", "tidying", "a segment"]
-            {
-                let mut disk = cut.clone();
-                let of = if hurt == "a segment" { "log-0" } else { hurt };
-                let name = disk.0.keys().rfind(|n| n.starts_with(of)).cloned();
-                match (hurt, name) {
-                    ("", _) => {}
-                    (_, None) => continue,
-                    ("a segment", Some(name)) => _ = disk.0.remove(&name),
-                    (_, Some(name)) => {
-                        let b = std::sync::Arc::make_mut(disk.0.get_mut(&name).unwrap());
-                        match hurt {
-                            "log-0" | "own-0" => (60..b.len())
-                                .step_by(700)
-                                .for_each(|at| b.iter_mut().skip(at).take(40).for_each(|b| *b ^= 0x5A)),
-                            _ => b.fill(0),
-                        }
-                    }
+/// A way in which an open does not succeed. The next one, with room and no fault, has to tell what this one found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// There is no room, so many times in a row, and the process goes on.
+    Refused(usize),
+    /// There is no room, and the process is killed behind the refusal, before anybody has read it.
+    RefusedAndKilled,
+    /// There is no room, and the process is killed in the open that would be refused.
+    KilledWithoutRoom,
+    /// The same, and the power goes.
+    CutWithoutRoom,
+    /// There is room, and the process is killed in the open.
+    Killed,
+    /// There is room, and the power goes in the open.
+    Cut,
+    /// There is room, and a sync or a write in the open gives an error.
+    Fails(Fault),
+}
+use Way::*;
+const WAYS: [Way; 9] = [
+    Refused(1),
+    Refused(2),
+    RefusedAndKilled,
+    KilledWithoutRoom,
+    CutWithoutRoom,
+    Killed,
+    Cut,
+    Fails(Fault::Sync),
+    Fails(Fault::ShortWrite),
+];
+
+type ToldStore = Store<Says, ceg_store::index::RedbIndex<SimFiles>, ByBytes>;
+
+/// A disk, the rule and what the volume says of its syncs.
+struct Scene {
+    disk: ceg_store::sim::Disk,
+    version: u64,
+    says: Durability,
+}
+
+impl Scene {
+    fn open(&self, files: &SimFiles) -> Result<(ToldStore, Opening)> {
+        let mut set = settings();
+        set.log.begin_lost_anew = true;
+        let store_files = std::sync::Arc::new(Says(files.clone(), self.says));
+        Store::open(store_files, || set.open_index(files.clone()), ByBytes(self.version), set)
+    }
+
+    /// The disk after an open that ended in this way, and how it ended: at one place of the open, or at `every` one. Nothing: it cannot
+    /// end so.
+    fn not_opened(&self, way: Way, rng: &mut ceg_store::sim::Rng, every: bool) -> Vec<(SimFiles, String)> {
+        let files = SimFiles::from_disk(self.disk.clone(), true);
+        let kind = |e: Error| format!("{e:?}").split([' ', '(']).next().unwrap().to_owned();
+        let mut places = |end: u64| match every {
+            true => 0..end,
+            false => (0..end).nth(rng.below(end.max(1)) as usize).map_or(0..0, |at| at..at + 1),
+        };
+        match way {
+            Refused(times) => {
+                let mut kinds = vec![];
+                for _ in 0..times {
+                    files.set_free(Some(0));
+                    kinds.extend(self.open(&files).err().map(kind));
                 }
-                for (index, version, says) in [
-                    ("gone", 1, Durability::Synced),
-                    ("gone", 1, Durability::BestEffort),
-                    ("kept", 1, Durability::Synced),
-                    ("kept", 1, Durability::BestEffort),
-                    // the index is there, and has to be made again
-                    ("kept", 2, Durability::Synced),
-                    ("kept", 2, Durability::BestEffort),
-                ] {
+                files.heal();
+                if kinds.len() < times {
+                    return vec![];
+                }
+                vec![(files, kinds.join(", "))]
+            }
+            RefusedAndKilled => {
+                files.set_free(Some(0));
+                let refused = self.open(&files).err();
+                refused.map(|e| (SimFiles::from_disk(files.disk(), true), kind(e))).into_iter().collect()
+            }
+            KilledWithoutRoom | CutWithoutRoom | Killed | Cut => {
+                let no_room = matches!(way, KilledWithoutRoom | CutWithoutRoom);
+                if no_room {
+                    files.set_free(Some(0));
+                }
+                let opened = self.open(&files);
+                if no_room && opened.is_ok() {
+                    return vec![];
+                }
+                // Every operation of it, the last ones too: until it has returned nobody was told.
+                let all = files.record();
+                let at = places(all.len() as u64);
+                let left = |at: u64| match way {
+                    KilledWithoutRoom | Killed => all.killed(at as usize),
+                    _ => SimFiles::from_disk(all.disk(at as usize, at % 6, &mut seeded(at)), true),
+                };
+                at.map(|at| (left(at), String::new())).collect()
+            }
+            Fails(fault) => {
+                if self.open(&files).is_err() {
+                    return vec![];
+                }
+                let failed = |at| {
+                    let files = SimFiles::from_disk(self.disk.clone(), true);
+                    files.fail_at(at, fault);
+                    let e = self.open(&files).err()?;
+                    files.heal();
+                    Some((files, kind(e)))
+                };
+                places(files.operations()).filter_map(failed).collect()
+            }
+        }
+    }
+}
+
+/// What the later open tells otherwise than the open at once. It is not asked whether the index was made again, how many files of
+/// pieces were taken away and whether room was taken from the reserve: that is what this open did, and no evidence.
+fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
+    let mut other = vec![];
+    let mut field = |is: bool, name| other.extend(is.then_some(name));
+    let same = |a: &Damage, b: &Damage| (a.kind, &a.file, a.at, a.len) == (b.kind, &b.file, b.at, b.len);
+    let without = |a: &Opening, b: &Opening| a.damage.iter().any(|d| !b.damage.iter().any(|e| same(d, e)));
+    field(without(at_once, then), "damage missing");
+    field(without(then, at_once), "damage that was not there");
+    let pairs = || at_once.damage.iter().flat_map(|a| then.damage.iter().map(move |b| (a, b)));
+    field(pairs().any(|(a, b)| same(a, b) && a != b), "damage without its neighbours or whose it is");
+    field(then.damage.len() > at_once.damage.len() && !without(then, at_once), "damage told twice");
+    field(then.cut < at_once.cut, "fewer bytes cut");
+    field(then.cut > at_once.cut, "more bytes cut");
+    field(at_once.index_broke.is_some() && then.index_broke.is_none(), "not why the index was given up");
+    field(
+        at_once.index_broke != then.index_broke && then.index_broke.is_some(),
+        "another reason why the index was given up",
+    );
+    let (a, b) = (at_once.counts, then.counts);
+    field(b.facts < a.facts || b.statements < a.statements, "fewer losses counted");
+    field(b.facts > a.facts || b.statements > a.statements, "more losses counted");
+    field(at_once.facts_lost != then.facts_lost, "facts_lost");
+    field(at_once.statements_lost != then.statements_lost, "statements_lost");
+    field(at_once.aside != then.aside, "aside");
+    other
+}
+
+/// What is told beyond the open that nothing disturbed. After a power cut or a write that failed the open's own writes can be torn, and to
+/// tell of that is right, if it is so.
+const MORE: [&str; 6] = [
+    "damage that was not there",
+    "more bytes cut",
+    "another reason why the index was given up",
+    "more losses counted",
+    "facts_lost",
+    "statements_lost",
+];
+
+/// Whether what is told beyond is true of the disk that the later open found: this asks the bytes, and no open of a store. What is on the disk is
+/// torn where it is like no moment of an open that nothing disturbed.
+fn is_true(scene: &Scene, no_room: bool, left: &ceg_store::sim::Disk, at_once: &Opening, then: &Opening) -> bool {
+    let files = SimFiles::from_disk(scene.disk.clone(), true);
+    if no_room {
+        files.set_free(Some(0));
+    }
+    let opened = scene.open(&files);
+    let all = files.record();
+    drop(opened);
+    let moments: Vec<_> = (0..=all.len()).map(|at| all.killed(at).disk()).collect();
+    let part = |disk: &ceg_store::sim::Disk, name: &str, at: usize, len: usize| {
+        let b = disk.0.get(name)?;
+        let to = if len == 0 { b.len() } else { b.len().min(at + len) };
+        Some(b[at.min(to)..to].to_vec())
+    };
+    let is_torn = |name: &str, at: u64, len: u64| {
+        let is = part(left, name, at as usize, len as usize);
+        moments.iter().all(|m| part(m, name, at as usize, len as usize) != is)
+    };
+    let any = |of: &[&str]| {
+        let names = left.0.keys().chain(moments.iter().flat_map(|m| m.0.keys()));
+        let names: std::collections::BTreeSet<_> = names.filter(|n| of.iter().any(|o| n.starts_with(o))).collect();
+        names.into_iter().any(|n| is_torn(n, 0, 0))
+    };
+    let new = then.damage.iter().filter(|d| !at_once.damage.contains(d));
+    told_otherwise(at_once, then).iter().filter(|w| MORE.contains(w)).all(|what| match *what {
+        "damage that was not there" => new.clone().all(|d| is_torn(&d.file, d.at, d.len)),
+        "more bytes cut" => any(&["log-0", "own-0"]),
+        "another reason why the index was given up" => any(&["index"]),
+        "facts_lost" => then.facts_lost && any(&["own-", "newest-own", "confirmed", "facts-"]),
+        "statements_lost" => then.statements_lost && any(&["log-", "newest-log", "confirmed", "statements-"]),
+        _ => any(&["log-", "own-", "newest-", "confirmed", "tidying", "facts-", "statements-"]),
+    })
+}
+
+/// These bytes destroyed in what is on the disk, in the last file of that name.
+fn hurt(cut: &ceg_store::sim::Disk, hurt: &str) -> Option<ceg_store::sim::Disk> {
+    let mut disk = cut.clone();
+    let last = |of: &str| cut.0.keys().rfind(|n| n.starts_with(of)).cloned();
+    let (what, of) = hurt.split_once(' ').unwrap_or(("", ""));
+    match what {
+        "" => {}
+        "holes" => {
+            let b = std::sync::Arc::make_mut(disk.0.get_mut(&last(of)?).unwrap());
+            (60..b.len()).step_by(700).for_each(|at| b.iter_mut().skip(at).take(40).for_each(|b| *b ^= 0x5A));
+        }
+        "nothing-in" => std::sync::Arc::make_mut(disk.0.get_mut(&last(of)?).unwrap()).fill(0),
+        // it ends in a sound place or in the middle of a record: where the index has seen more, only the index knows
+        "end-of" => {
+            let b = std::sync::Arc::make_mut(disk.0.get_mut(&last(of)?).unwrap());
+            b.truncate(b.len() * 2 / 3);
+        }
+        "without" => _ = disk.0.remove(&last(of)?),
+        // the index covers a segment behind the last one, and no note says that it was there
+        "without-and-notes" => {
+            disk.0.remove(&last(of)?);
+            for note in ["newest-log", "newest-own", "own-first", "confirmed", "tidying"] {
+                disk.0.remove(note);
+            }
+        }
+        _ => unreachable!("{hurt}"),
+    }
+    Some(disk)
+}
+
+const HURTS: [&str; 15] = [
+    "",
+    "holes log-0",
+    "holes own-0",
+    "nothing-in newest-own",
+    "nothing-in own-first",
+    "nothing-in newest-log",
+    "nothing-in confirmed",
+    "nothing-in tidying",
+    "end-of log-0",
+    "end-of own-0",
+    "without log-0",
+    "without own-0",
+    "without-and-notes log-0",
+    "without-and-notes own-0",
+    "without log-00000001",
+];
+
+const OLD_FILE: &str = "the old file is back";
+
+/// A segment is tidied, its new file is lost and the old one is back, as it can be where syncs are not kept.
+fn the_old_file_is_back() -> ceg_store::sim::Disk {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let put = |n: u64| {
+        let bytes = [n as u8; 300];
+        s.put(&[Put { statement: [n as u8 + 1; 32], row: [n as u8 + 1; 32], first_held: 1, bytes: &bytes }]).unwrap();
+    };
+    (0..60).for_each(put);
+    (0..5).for_each(|n| _ = s.erase(&[n + 1; 32]).unwrap());
+    s.flush().unwrap();
+    let before = files.disk();
+    assert!(s.tidy(1).unwrap());
+    (60..64).for_each(put);
+    s.flush().unwrap();
+    let mut disk = files.disk();
+    let of_first = |d: &ceg_store::sim::Disk| d.0.keys().find(|n| n.starts_with("log-00000001")).cloned().unwrap();
+    let (old, new) = (of_first(&before), of_first(&disk));
+    assert_ne!(old, new);
+    disk.0.remove(&new);
+    disk.0.insert(old.clone(), before.0[&old].clone());
+    disk
+}
+
+type Tally = BTreeMap<String, (u64, String)>;
+
+/// What [`what_a_refused_open_found_is_told_by_the_next`] counts.
+#[derive(Default)]
+struct Told {
+    /// Does not open with room either, and nothing is asked.
+    never: u64,
+    /// How the open ended that did not succeed.
+    ends: Tally,
+    /// The names of lost facts and pieces that only the index had, and it was torn off while it was made again. `facts_lost` says it.
+    names: u64,
+    /// After a power cut or an error more was told than at once, and of these where it is true.
+    more: (u64, u64),
+    /// By how it ended: how many, and after how many of them the next one told the same.
+    ways: BTreeMap<String, (u64, u64)>,
+    other: Tally,
+    /// The same by what is told otherwise alone, so one open can be in several.
+    fields: Tally,
+}
+
+impl Told {
+    fn add(&mut self, of: &str, cut: &ceg_store::sim::Disk, rng: &mut ceg_store::sim::Rng, every: bool) {
+        let count = |to: &mut Tally, what: String, place: &str| to.entry(what).or_insert((0, place.to_owned())).0 += 1;
+        for (hurt, disk) in HURTS.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
+            for (index, version) in [("gone", 1), ("kept", 1), ("kept", 2)] {
+                for says in [Durability::Synced, Durability::BestEffort] {
+                    if of == OLD_FILE && says == Durability::Synced {
+                        // there it cannot be
+                        continue;
+                    }
                     let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
-                    let mut set = settings();
-                    set.log.begin_lost_anew = true;
-                    let open = |files: &SimFiles| {
-                        let files = Says(files.clone(), says);
-                        Store::open(
-                            std::sync::Arc::new(files.clone()),
-                            || set.open_index(files.clone()),
-                            ByBytes(version),
-                            set,
-                        )
-                    };
-                    let place =
-                        format!("seed {seed}, after {after}, hurt: {hurt}, index {index}, rule {version}, {says:?}");
-                    let mut say = |what: String| counts.entry(what).or_insert((0, place.clone())).0 += 1;
-                    // the room at once
-                    let Ok((s, at_once)) = open(&SimFiles::from_disk(disk.clone(), false)) else {
-                        say("does not open with room either".to_owned());
+                    let scene = Scene { disk, version, says };
+                    let place = format!("{of}, hurt: {hurt}, index {index}, rule {version}, {says:?}");
+                    let Ok((s, at_once)) = scene.open(&SimFiles::from_disk(scene.disk.clone(), false)) else {
+                        self.never += 1;
                         continue;
                     };
-                    let was = (content(&s), lists(&s));
-                    for times in 1..=2 {
-                        let files = SimFiles::from_disk(disk.clone(), false);
-                        let mut kinds = vec![];
-                        for _ in 0..times {
-                            files.set_free(Some(0));
-                            match open(&files) {
-                                Ok(_) => break,
-                                Err(e) => kinds.push(format!("{e:?}").split(' ').next().unwrap().to_owned()),
-                            }
-                        }
-                        if kinds.len() < times {
-                            continue;
-                        }
-                        *refused.entry(format!("{} times {}", times, kinds.join(", "))).or_default() += 1;
-                        files.set_free(None);
-                        let (s, then) = match open(&files) {
-                            Ok(is) => is,
-                            Err(e) => {
-                                say(format!("DOES NOT OPEN after {times}: {e}"));
-                                continue;
-                            }
-                        };
-                        let is = (content(&s), lists(&s));
-                        let same =
-                            |a: &(Result<Names>, Result<String>), b: &(Result<Names>, Result<String>)| match (a, b) {
-                                ((Ok(a), Ok(x)), (Ok(b), Ok(y))) => a == b && x == y,
-                                _ => false,
+                    let was = (content(&s).unwrap(), lists(&s).unwrap());
+                    drop(s);
+                    for way in WAYS {
+                        for (files, end) in scene.not_opened(way, rng, every) {
+                            count(&mut self.ends, format!("{way:?} {end}"), &place);
+                            let left = files.disk();
+                            let (s, then) = match scene.open(&files) {
+                                Ok(is) => is,
+                                Err(e) => {
+                                    self.ways.entry(format!("{way:?}")).or_default().0 += 1;
+                                    count(&mut self.other, format!("{way:?}: DOES NOT OPEN: {e}"), &place);
+                                    continue;
+                                }
                             };
-                        let mut other = vec![];
-                        let mut field = |name: &str, a: String, b: String| {
-                            if a != b {
-                                other.push(name.to_owned());
+                            let mut other = told_otherwise(&at_once, &then);
+                            let can_be_torn = matches!(way, Cut | CutWithoutRoom | Fails(_));
+                            if can_be_torn && other.iter().any(|w| MORE.contains(w)) {
+                                self.more.0 += 1;
+                                if is_true(&scene, way == CutWithoutRoom, &left, &at_once, &then) {
+                                    self.more.1 += 1;
+                                    other.retain(|w| !MORE.contains(w));
+                                }
                             }
-                        };
-                        field("damage", format!("{:?}", at_once.damage), format!("{:?}", then.damage));
-                        field("cut", format!("{:?}", at_once.cut), format!("{:?}", then.cut));
-                        field("loose", format!("{:?}", at_once.loose), format!("{:?}", then.loose));
-                        field("aside", format!("{:?}", at_once.aside), format!("{:?}", then.aside));
-                        field("facts_lost", at_once.facts_lost.to_string(), then.facts_lost.to_string());
-                        field("statements_lost", at_once.statements_lost.to_string(), then.statements_lost.to_string());
-                        field("counts", format!("{:?}", at_once.counts), format!("{:?}", then.counts));
-                        field("unrecorded", format!("{:?}", at_once.unrecorded), format!("{:?}", then.unrecorded));
-                        field("index_broke", format!("{:?}", at_once.index_broke), format!("{:?}", then.index_broke));
-                        field(
-                            "index_made_again",
-                            at_once.index_made_again.to_string(),
-                            then.index_made_again.to_string(),
-                        );
-                        if !same(&was, &is) {
-                            other.push("WHAT IS READ".to_owned());
-                        }
-                        match other.is_empty() {
-                            true => say(format!("the same after {times}")),
-                            false => say(format!("OTHER after {times}, {says:?}: {}", other.join(", "))),
+                            let is = (content(&s).unwrap(), lists(&s).unwrap());
+                            if is != was {
+                                let refused = matches!(way, Refused(_) | RefusedAndKilled);
+                                // the lists of facts and pieces are the last lines
+                                let but_facts = |l: &str| {
+                                    let lines: Vec<_> = l.lines().map(str::to_owned).collect();
+                                    lines[..lines.len() - SPACES.len() - 1].to_vec()
+                                };
+                                let but_names = is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1);
+                                match !refused && then.facts_lost && but_names {
+                                    true => self.names += 1,
+                                    false => other.push("WHAT IS READ"),
+                                }
+                            }
+                            let all = self.ways.entry(format!("{way:?}")).or_default();
+                            all.0 += 1;
+                            all.1 += u64::from(other.is_empty());
+                            other.iter().for_each(|o| count(&mut self.fields, (*o).to_owned(), &place));
+                            if !other.is_empty() {
+                                count(&mut self.other, format!("{way:?}: {}", other.join(", ")), &place);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    println!("refused: {refused:?}");
-    counts.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
-    assert!(refused.values().sum::<u64>() > 500);
-    assert!(counts.keys().all(|k| k.starts_with("the same") || k.starts_with("does not open with room either")));
+
+    fn and(mut self, more: Told) -> Self {
+        (self.never, self.names) = (self.never + more.never, self.names + more.names);
+        self.more = (self.more.0 + more.more.0, self.more.1 + more.more.1);
+        for (to, from) in [(&mut self.ends, more.ends), (&mut self.other, more.other), (&mut self.fields, more.fields)]
+        {
+            from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
+        }
+        for (way, (n, all)) in more.ways {
+            let to = self.ways.entry(way).or_default();
+            *to = (to.0 + n, to.1 + all);
+        }
+        self
+    }
+}
+
+/// An open that does not succeed has opened the log already, and mended what it could. The next open that does succeed tells the same
+/// as an open of the same disk that nothing disturbed, and shows the same.
+///
+/// `EVERY=1`: ended at every operation of the open, on fewer disks. Else at one, chosen anew for each disk. `FULL=1`: on more disks.
+#[test]
+#[ignore = "red: see PROOF.md, what an open that did not succeed has found"]
+fn what_a_refused_open_found_is_told_by_the_next() {
+    let (full, every) = (std::env::var("FULL").is_ok(), std::env::var("EVERY").is_ok());
+    let step = match (every, full) {
+        (true, _) => 311,
+        (_, true) => 13,
+        _ => 115,
+    };
+    let mut disks = vec![(OLD_FILE.to_owned(), the_old_file_is_back())];
+    for seed in 1..=if full { 4 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..STEPS).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), seeded(seed));
+        for after in (0..=record.len()).step_by(step) {
+            let cut = record.disk(after, after as u64 % 4, &mut rng);
+            disks.push((format!("seed {seed}, after {after}"), cut));
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = || {
+        let mut told = Told::default();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some((of, cut)) = disks.get(i) else { return told };
+            told.add(of, cut, &mut seeded(99 + i as u64), every);
+        }
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let told = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..cores).map(|_| scope.spawn(one)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).fold(Told::default(), Told::and)
+    });
+    println!("{} disks; {} do not open with room either; how the first open ended:", disks.len(), told.never);
+    told.ends.iter().for_each(|(end, (n, _))| println!("{n:8} {end}"));
+    println!(
+        "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
+        told.names
+    );
+    println!("{:8} told more after a power cut or an error, {} of them true", told.more.0, told.more.1);
+    told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
+    told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
+    told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
+    let (n, all) = told.ways.values().fold((0, 0), |t, w| (t.0 + w.0, t.1 + w.1));
+    println!(
+        "AN OPEN THAT DID NOT SUCCEED: the next one told the same after {all} of {n}, in {} ways",
+        told.ways.len()
+    );
+    assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
+    assert!(told.other.is_empty());
+}
+
+/// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once
+/// the index is safe, nobody was told; and the next one begins to read where the index ends.
+#[test]
+fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for n in 1..=6u8 {
+        s.put(&[Put { statement: [n; 32], row: [n; 32], first_held: 1, bytes: &[n; 300] }]).unwrap();
+    }
+    s.close().unwrap();
+    let mut disk = without_index(files.disk()).disk();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+    let at = log.windows(300).position(|w| w == [3; 300]).unwrap();
+    log[at - 40..at + 20].fill(0x5A);
+    let files = SimFiles::from_disk(disk, true);
+    // the record ends with the open: a store that is dropped closes its index, and then all was told
+    let (s, at_once) = open(&files).unwrap();
+    let all = files.record();
+    drop(s);
+    assert!(!at_once.damage.is_empty());
+    let end = all.len();
+    let silent: Vec<_> =
+        (0..end).filter(|at| open(&all.killed(*at)).unwrap().1.damage.is_empty()).map(|at| (at, end)).collect();
+    println!("killed at each of {end} operations: {} times the next open tells of no damage: {silent:?}", silent.len());
+    // what is left of it: that something is lost, and is it said of the statement itself?
+    let left = |at: usize| {
+        let (s, then) = open(&all.killed(at)).unwrap();
+        format!(
+            "statements_lost {}, the statement {:?}",
+            then.statements_lost,
+            s.statement(&[3; 32]).map(|h| h.is_some())
+        )
+    };
+    println!("at once: {}; after such a kill: {:?}", left(0), silent.first().map(|s| left(s.0)));
+    assert!(silent.is_empty());
+}
+
+/// An open has succeeded, and nobody can know whether the host got what it told: it may die right then, for the very reason that the
+/// disk is hurt. So the next open tells the same again, and the one after it, until the host has made a change that is safe, or has closed the store.
+#[test]
+#[ignore = "red: the note of what was found is taken away inside the open (src/store/mod.rs, Found::told)"]
+fn what_an_open_told_is_told_again_until_the_host_goes_on() {
+    let files = SimFiles::new();
+    let mut run = Run::new(&files, 1, settings(), None).unwrap();
+    (0..STEPS).for_each(|_| run.step().unwrap());
+    drop(run);
+    let (record, mut rng) = (files.record(), seeded(1));
+    let (mut again, mut with_news, mut opens) = (BTreeMap::<&str, u64>::new(), 0, 0);
+    let mut wrong = Tally::new();
+    let step = if std::env::var("FULL").is_ok() { 7 } else { 61 };
+    for after in (0..=record.len()).step_by(step) {
+        let cut = record.disk(after, after as u64 % 4, &mut rng);
+        for (hurt, disk) in HURTS.iter().filter_map(|h| Some((h, hurt(&cut, h)?))) {
+            for index in ["gone", "kept"] {
+                let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
+                let scene = Scene { disk, version: 1, says: Durability::Synced };
+                let files = SimFiles::from_disk(scene.disk.clone(), true);
+                // one that does not open tells nothing: what is asked of those is elsewhere
+                let Ok((s, first)) = scene.open(&files) else { continue };
+                // what a kept index covers is told by nobody later, so what counts is that there was something to tell
+                if first.damage.is_empty() && first.cut == 0 && first.index_broke.is_none() {
+                    continue;
+                }
+                with_news += 1;
+                let mut look = |what: &'static str, files: &SimFiles, told: bool| {
+                    let (_s, then) = scene.open(files).unwrap();
+                    opens += 1;
+                    let other = told_otherwise(&first, &then);
+                    // What a walk finds is told as long as it is read, note or no note. A mended note and what was cut are not there any more.
+                    let from_note = |o: &Opening| {
+                        o.cut > 0 || o.damage.iter().any(|d| d.kind == Harm::Note && first.damage.contains(d))
+                    };
+                    match told {
+                        true if other.is_empty() => *again.entry(what).or_default() += 1,
+                        true => {
+                            wrong
+                                .entry(format!("{what}: {}", other.join(", ")))
+                                .or_insert((0, format!("after {after}, hurt: {hurt}, index {index}")))
+                                .0 += 1
+                        }
+                        false if !from_note(&then) => *again.entry(what).or_default() += 1,
+                        false => {
+                            wrong
+                                .entry(format!("{what}: told again"))
+                                .or_insert((0, format!("after {after}, hurt: {hurt}, index {index}")))
+                                .0 += 1
+                        }
+                    }
+                };
+                let returned = files.record().len();
+                let killed = files.record().killed(returned);
+                look("killed when the open has returned", &killed, true);
+                look("and killed once more", &SimFiles::from_disk(killed.disk(), true), true);
+                let gone = files.record().disk(returned, after as u64 % 6, &mut rng);
+                look("the power goes when the open has returned", &SimFiles::from_disk(gone, true), true);
+                s.change(&[ceg_store::log::Change { space: 1, key: b"the host goes on", value: Some(b"1") }]).unwrap();
+                let went_on = files.record();
+                look("killed after the first safe change", &went_on.killed(went_on.len()), false);
+                let closed = SimFiles::from_disk(scene.disk.clone(), true);
+                scene.open(&closed).unwrap().0.close().unwrap();
+                look("closed", &SimFiles::from_disk(closed.disk(), true), false);
+            }
+        }
+    }
+    println!("{with_news} opens had something to tell; {opens} opens after them; as it should be: {again:?}");
+    wrong.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
+    assert!(with_news > 100 && wrong.is_empty());
+}
+
+/// Two statements are confirmed, and three more in one commit. The power goes in the next one, some bytes of the first of the three are
+/// destroyed, and the process is killed in the open that cuts off the torn end. That end is the only witness that the commit before it
+/// was confirmed, as long as the log's own word waits for its sync. The first open listens to it and keeps the other two,
+/// which are whole: the next open keeps them too, or says that something is lost.
+#[test]
+#[ignore = "red: the torn end is cut off before what it says of the commit before it is written down (src/log/chain.rs, open)"]
+fn a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let texts: Vec<[u8; 300]> = (0..8).map(|n| [n; 300]).collect();
+    let put = |ns: &[u8]| {
+        let one = |n: &u8| Put { statement: [*n; 32], row: [*n; 32], first_held: 1, bytes: &texts[*n as usize] };
+        _ = s.put(&ns.iter().map(one).collect::<Vec<_>>()).unwrap();
+    };
+    [&[1][..], &[2], &[3, 4, 5]].into_iter().for_each(put);
+    let from = files.record().len();
+    put(&[6]);
+    let to = files.record().len();
+    std::mem::forget(s);
+    let (record, mut rng) = (files.record(), seeded(1));
+    let sound = |s: &Sim| {
+        let whole = |n: u8| matches!(s.statement(&[n; 32]), Ok(Some(h)) if h.text == Text::Whole(vec![n; 300]));
+        [1, 2, 4, 5].into_iter().filter(|n| whole(*n)).count()
+    };
+    let (mut witnessed, mut opens, mut told) = (0, 0, 0);
+    let mut silent = BTreeMap::<String, u64>::new();
+    for (after, index) in (from..to).flat_map(|a| [(a, "gone"), (a, "kept")]) {
+        for variant in (0..256).map(|v| v.min(2)) {
+            let mut disk = record.disk(after, variant, &mut rng);
+            if index == "gone" {
+                disk = without_index(disk).disk();
+            }
+            let log = std::sync::Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+            let at = log.windows(300).position(|w| w == [3; 300]).unwrap();
+            log[at - 40..at + 20].fill(0x5A);
+            let files = SimFiles::from_disk(disk, true);
+            let (s, at_once) = open(&files).unwrap();
+            // without the witness the commit that was hurt looks like the torn one: the limit that is known
+            if sound(&s) < 4 || at_once.cut == 0 {
+                continue;
+            }
+            witnessed += 1;
+            let open_at_once = files.record();
+            for killed in 0..open_at_once.len() {
+                let (s, then) = open(&open_at_once.killed(killed)).unwrap();
+                opens += 1;
+                match (sound(&s), then.statements_lost || !then.damage.is_empty()) {
+                    (4, _) => {}
+                    (_, true) => told += 1,
+                    (n, false) => *silent.entry(format!("{} of 4 gone, index {index}", 4 - n)).or_default() += 1,
+                }
+            }
+        }
+    }
+    println!("{witnessed} disks, {opens} opens after a kill; something whole gone and told: {told}; and not told: {silent:?}");
+    assert!(witnessed > 20 && told == 0 && silent.is_empty());
 }
