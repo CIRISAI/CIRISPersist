@@ -107,7 +107,7 @@ fn a_full_disk_refuses_and_the_same_log_goes_on() {
     };
     for fault in [Fault::Full, Fault::FullForAll] {
         let (mut on, mut stops, mut first_facts) = (BTreeMap::new(), BTreeMap::new(), 0);
-        for seed in 0..40 {
+        for seed in 0..60 {
             for n in 0..90 {
                 let mut w = Work::new(Mem::default(), SETTINGS, seed);
                 w.stay_open = true;
@@ -282,7 +282,7 @@ fn a_wrong_bit_on_the_disk() {
 #[test]
 fn anything_in_the_files() {
     let (mut opened, mut refused) = (0, 0);
-    for seed in 0..1500 {
+    for seed in 0..3000 {
         let mut rng = Rng(seed);
         let mut w = Work::new(Mem::default(), SETTINGS, seed % 20);
         (0..30).for_each(|_| _ = w.step().unwrap());
