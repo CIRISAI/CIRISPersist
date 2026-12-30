@@ -1,6 +1,6 @@
 # Where the refactor stands (CIRISPersist#1389, "Persist without SQL")
 
-**30 December 2026, 15:55 UTC. Read this page first.** It is written so that somebody who has seen nothing else can go on.
+**30 December 2026, 16:05 UTC. The work is STOPPED since 15:58 UTC, by the owner's word: nothing runs, and nothing goes on by itself. Read this page first.** It is written so that somebody who has seen nothing else can go on.
 `PLAN.md` beside it is the journal: every decision with its time and its reason, 7,000 lines, not a summary. Where the two
 differ, this page holds.
 
@@ -10,7 +10,7 @@ A word used all over: **the hash** is the one commit of step 1 on which every ch
 
 | step | what it is | where it stands |
 |---|---|---|
-| **1. The store, as a crate** (`ceg-store/`) | a log of signed statements, and an index that can be made again | **Built. The last round of checks runs** on `b42591d82`, whose source is closed. No hash is named yet. Nothing is in `main` |
+| **1. The store, as a crate** (`ceg-store/`) | a log of signed statements, and an index that can be made again | **Built. The last round of checks on `b42591d82` was stopped before its end**, with nothing red in what had run. No hash is named. Nothing is in `main` |
 | **2. The statement layer** (`src/store/ceg/`) | the new store behind today's traits, behind the features `ceg` and `ceg-under-test` | **Built, first commit named** (`35674644`). 3,513 of 3,527 tests pass on the new store, and the 14 others are listed by name. The second commit waits for step 1's hash. No pull request yet |
 | **3. Rooms kept ready** | answers are kept until their own room changes | **Three parts are open as pull requests**, #1408, #1412, #1413. The larger parts are designed, not built |
 | **4. Moving a store over** | from SQLite to the new store, one way | **Built and tested for statements only.** A store with any row in 41 tables of facts is refused, so no real node can be moved yet |
@@ -43,9 +43,20 @@ What each merge needs in detail: `design/ceg-store/step3/WHERE-STEP-3-STANDS.md`
 
 ## What has to happen next, in this order
 
-1. **Name step 1's hash.** The candidate is `b42591d82` on `ceg-store/e-proof`; later commits there change tests, plants and texts only. Still
-   running on 30 December: the whole suite under seeds 0 to 15, all planted mistakes (B 156, C 104, D 108 and 13, E 81, G 109), each once
-   plain and once with `SHIFT=1`, and macOS and Windows in the fork. What has come in is at the top of `PROOF.md` on that branch.
+1. **Name step 1's hash.** The candidate is `b42591d82` on `ceg-store/e-proof`; later commits there change tests, plants and texts only. The checks on
+   it were stopped on 30 December. The table says what is done and what is owed; a run that was cut off is begun again from its start.
+
+   | check | done, nothing red | owed |
+   |---|---|---|
+   | the whole suite under seeds 0 to 15 | no seed is whole. Cut off: 0, 1, 6, 7, 12, 13 | all sixteen |
+   | part D's store tests under seeds 0 to 15 | 0 to 12, 182 tests each | 13 to 15 |
+   | part C's index tests | 0 to 3, 73 each | 4 to 15 |
+   | part E's proofs | 0 and 1, 164 each; `PROOF.md` has what came after | the rest |
+   | planted mistakes, plain | D 108 of 108, G 109 of 109, B 9 of 156 | B 147, C 104, E 81 |
+   | planted mistakes with `SHIFT=1` | D 20 of 108, G 45 of 109, all found | the rest |
+   | macOS and Windows | Windows, half B: 206 tests. The four other jobs that got a machine were cut off, none red | a whole run, with the mistakes and clippy |
+   | the search over 100,000 disks for each kind of record | on an older source only | on the hash |
+
    The rules by which a run counts are below.
 2. **Take the hash into `ceg-store/step1`.** This branch's own source is an older head, `75893a1dd`: do not build on it.
 3. **Step 2's second commit:** `ceg-store/s2-shell` with the hash merged in, the whole suite on both stores, and the random comparison
@@ -65,7 +76,7 @@ The issue's boxes, on the source of the candidate unless another commit is named
   7,272,827 places at which a process was stopped none was wrong. The full 100,000 disks for each kind of record ran on an older
   source (`928da91d`) and are owed on the hash.
 - **The six deliberate mistakes are found**, and beside them the parts plant 571 of their own. On this source part D's list of 108 is through, all found (one of them by a
-  test that was written for it). The others run.
+  test that was written for it), and G's 109. The table above has the others.
 - **The index deleted at any moment:** the same answers for a log without damage. Not the proofs: they are in the index alone, and
   the program sets them again.
 - **1,000,000 rows open in under 50 ms and 16 MB** after a close or a kill; about 105 ms after a power cut, which the owner has accepted. After a kill in

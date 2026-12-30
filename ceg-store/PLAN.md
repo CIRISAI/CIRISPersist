@@ -7200,6 +7200,9 @@ weighed and not taken, since anybody may delete an index (parts C and D).
 `d-store` 58dc1d1d2, `s2-shell` 10d54924f, `s2-beside` 0c2b9963d, `s2-rows` 2fb020585, `s2-erase` 9918ead16. Step 2 begins its merge with step 1's
 candidate on `ceg-store/s2-second`. On a full disk the comparison of the two stores is red under four settings; `STATE.md` says which.
 
+**15:58 UTC: stopped, by the owner's word.** Every session was told to stop its runs, to push what it had and to rest. The run on macOS and Windows was
+cancelled. No hash is named. `STATE.md` has the table of what each check had done and what is owed; to go on, begin there.
+
 ## The way to a tag
 
 **Written on 28 and 29 December and not kept up since. `STATE.md` holds.** The tag `v63.9.0` came on 29 December without the parts named here; the doors (A) are #1406.
