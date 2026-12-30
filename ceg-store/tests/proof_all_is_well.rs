@@ -350,6 +350,8 @@ fn the_word_is_never_far_behind() {
     most.iter().for_each(|((log, noted, hurt), n)| {
         println!("{log}, note_the_end after each commit: {noted}, the best {hurt} words hurt: at most {n} commits without a word");
     });
+    // the word does wait: else nothing was asked
+    assert!(most.iter().all(|((_, noted, _), n)| *noted || *n > 20), "{most:?}");
     for ((_, noted, hurt), n) in most {
         assert!(if noted { n == 0 } else { n <= [31, 31, 63][hurt] });
     }

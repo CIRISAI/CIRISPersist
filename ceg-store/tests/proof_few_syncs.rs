@@ -120,7 +120,7 @@ fn what_a_volume_that_lies_costs() {
 
 fn count(says: Durability) -> u64 {
     let full = std::env::var("FULL").is_ok();
-    let mut counts = BTreeMap::<(u64, &str), Count>::new();
+    let (mut counts, mut lost) = (BTreeMap::<(u64, &str), Count>::new(), 0);
     // Ten, for both. With an index that is trusted without a close, on 04f8c975, the first wrong disk is in the fifth workload, and ten
     // have three. A panic of redb comes 0.7 times in one, so two had none in one run of four (`S1` and `L2` in proof_breakages.py).
     for seed in 1..=env("SEEDS", if full { 40 } else { 10 }) {
@@ -162,6 +162,7 @@ fn count(says: Durability) -> u64 {
             for after in points {
                 for variant in 0..if full { 8 } else { 4 } {
                     let mut disk = record.disk(after, variant, &mut rng);
+                    lost += u64::from(disk != record.disk(after, 1, &mut ceg_store::sim::Rng(0)));
                     let bit = rng.below(2) == 0 && disk.0.get("index").is_some_and(|i| i.len() >= 8192);
                     if bit {
                         let at = 76 + 4096 * rng.below(2) as usize;
@@ -179,6 +180,9 @@ fn count(says: Durability) -> u64 {
         println!("one sync of {one_of}, {how}: {c:?}");
         bad += c.wrong + c.less + c.untold + c.panics;
     }
+    let disks: u64 = counts.values().map(|c| c.disks).sum();
+    println!("on {lost} of {disks} disks the cut lost something");
+    assert!(lost > 2000, "{lost} of {disks}");
     assert!(counts.values().map(|c| c.used).sum::<u64>() > 20, "no index was used");
     // redb panics on some of these files: the store catches that, also where the volume lies
     assert_eq!(counts.values().map(|c| c.panics).sum::<u64>(), 0, "panics that came through");

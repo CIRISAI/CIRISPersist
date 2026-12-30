@@ -169,7 +169,7 @@ pub struct Report {
     /// Disks looked at.
     pub disks: u64,
     /// Of these, where what they are about has happened: the cut lost something that was written, the fault came to an operation, the
-    /// work was not at its end when the process was killed, the bit was there to flip.
+    /// work was not at its end when the process was killed, the bit was there to flip. After a fault or a kill and then a cut: both.
     pub damaged: u64,
     /// How many different ones: with few operations and many disks for each, some are made twice.
     pub different: u64,
@@ -589,10 +589,11 @@ impl<S: Subject> Try<'_, S> {
     /// is opened there; then the power goes, while it opens or later; then it is opened again. **What the first
     /// open has shown must stay**, also if it was never confirmed, for somebody may have acted on it.
     fn open_then_cut(&self, files: &SimFiles, commits: (usize, usize), cuts: u64, seed: u64, on: On) {
-        let On { report, place } = on;
+        let On { report, place, came } = on;
         // what it shows is seen on a copy, for looking writes too
         let copy = SimFiles::from_disk(files.disk(), false);
-        let shown = self.look(&copy, commits, report, || format!("{place}, opened"));
+        let mut shown = None;
+        report.damaged_if(came, |report| shown = self.look(&copy, commits, report, || format!("{place}, opened")));
         let before = files.record().len();
         let opened = catch_unwind(AssertUnwindSafe(|| {
             let store = self.subject.open(files)?;
@@ -614,9 +615,12 @@ impl<S: Subject> Try<'_, S> {
             // every kind of disk at every one of the three moments
             let disk = record.disk(after, variant / 3, &mut rng);
             report.second_cuts += 1;
-            self.look(&SimFiles::from_disk(disk, false), now, report, || {
-                let what = if after < opened { "a cut while it is opened" } else { "opened, then a cut" };
-                format!("{place}, {what} after operation {after}, disk {}", variant / 3)
+            let lost = disk != record.disk(after, 1, &mut Rng(0));
+            report.damaged_if(came && lost, |report| {
+                self.look(&SimFiles::from_disk(disk, false), now, report, || {
+                    let what = if after < opened { "a cut while it is opened" } else { "opened, then a cut" };
+                    format!("{place}, {what} after operation {after}, disk {}", variant / 3)
+                });
             });
         }
     }
@@ -625,6 +629,8 @@ impl<S: Subject> Try<'_, S> {
 struct On<'a> {
     report: &'a mut Report,
     place: &'a str,
+    /// The fault or the kill was there.
+    came: bool,
 }
 
 fn hash(disk: &Disk) -> u64 {
@@ -763,9 +769,8 @@ pub fn deaths_then_an_opening<S: Subject>(subject: &S, cuts: u64) -> Result<Repo
     let mut report = on_all(record.len() as u64 + 1, |point, report| {
         let place = format!("killed after operation {point}");
         let files = record.killed(point as usize);
-        report.damaged_if((point as usize) < record.len(), |report| {
-            on.open_then_cut(&files, judge.commits(point), cuts, point, On { report, place: &place });
-        });
+        let came = (point as usize) < record.len();
+        on.open_then_cut(&files, judge.commits(point), cuts, point, On { report, place: &place, came });
     });
     report.operations = record.len() as u64;
     Ok(report)
@@ -791,22 +796,25 @@ fn fail<S: Subject>(subject: &S, cuts: u64, open_first: bool) -> Result<Report> 
         let judge = Judge::new(&ledger);
         let on = Try { subject, judge: &judge, by_file: record.by_file };
         let commits = judge.commits(files.operations());
+        if open_first {
+            return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place, came });
+        }
         report.damaged_if(came, |report| {
-            if open_first {
-                return on.open_then_cut(&files, commits, cuts, part, On { report, place: &place });
-            }
             on.look(&SimFiles::from_disk(files.disk(), false), commits, report, || {
                 format!("{place}, the process ends")
             });
-            let record = files.record();
-            for variant in 0..cuts {
-                let mut rng = Rng((at as u64) << 32 | variant);
-                let disk = record.disk(record.len(), variant, &mut rng);
+        });
+        let record = files.record();
+        for variant in 0..cuts {
+            let mut rng = Rng((at as u64) << 32 | variant);
+            let disk = record.disk(record.len(), variant, &mut rng);
+            let lost = disk != files.disk();
+            report.damaged_if(came && lost, |report| {
                 on.look(&SimFiles::from_disk(disk, false), commits, report, || {
                     format!("{place}, then a cut, disk {variant}")
                 });
-            }
-        });
+            });
+        }
     });
     report.operations = record.len() as u64;
     Ok(report)
