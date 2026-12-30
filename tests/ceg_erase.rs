@@ -1447,6 +1447,10 @@ mod ceg {
             }
         }
         println!("{seen:#?}");
+        let blocks =
+            |index| -> usize { (seen.iter().filter(|s| s.0 .0 == index)).map(|s| s.1).sum() };
+        // the commit has 35 of them
+        assert!(blocks(true) >= 30 && blocks(false) >= 30, "{seen:?}");
         assert!(seen
             .keys()
             .all(|(index, what)| !index || *what == "all there"));
@@ -1508,6 +1512,9 @@ mod ceg {
         );
         says_damaged(d.purge_tombstones_of(&hx(2)).await, "a tombstone");
         says_damaged(d.purge_row_stub(&row.hex()).await, "a stub");
+        // An act that is over closes without its tombstones: who carries one out has read them before, and heard of the damage.
+        let closed = d.purge_mark_finalized(&hx(2), Utc::now()).await;
+        assert!(closed.expect("a damaged tombstone keeps no purge open"));
         // the others are as they were, and that something is tombstoned stands in a key
         assert!(header_of(&d, 2).await.is_some());
         assert_eq!(records_of(&d, 3).await.len(), 1);
