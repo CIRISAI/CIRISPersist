@@ -239,3 +239,31 @@ impl Found {
         }
     }
 }
+
+/// What an open found that gave an error or was killed, so that the next one will tell it: for a tool that looks at a folder. It
+/// changes nothing.
+#[cfg(feature = "check")]
+#[derive(Debug, Default)]
+pub struct NotTold {
+    /// The damage in the order in which it was found. One can be there twice, if more was known of it later.
+    pub damage: Vec<Damage>,
+    /// How many bytes were cut off.
+    pub cut: u64,
+    /// Why the index was of no use.
+    pub index_broke: Option<Broke>,
+    /// Bytes behind the last whole item: a write that was cut.
+    pub unread: u64,
+}
+
+/// See [`NotTold`]. By the same function as an open.
+#[cfg(feature = "check")]
+pub fn not_told<F: Files>(files: &F) -> Result<NotTold> {
+    let found = Found::read(files)?;
+    let size = files.open(NOT_TOLD, false)?.map_or(Ok(0), |f| f.size())?;
+    Ok(NotTold {
+        cut: found.cut(),
+        damage: found.losses().cloned().collect(),
+        index_broke: found.broke,
+        unread: size - found.written.2.min(size),
+    })
+}

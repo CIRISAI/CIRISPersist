@@ -795,6 +795,12 @@ fn what_a_refused_open_found_is_told() {
                     // killed: only what was synced is there
                     let killed = files.record();
                     let once = files.disk();
+                    #[cfg(feature = "check")]
+                    if is_told {
+                        let noted = ceg_store::store::not_told(&files).unwrap();
+                        assert!(noted.cut == right.cut && noted.index_broke == right.index_broke, "{}", what("noted"));
+                        assert!(right.damage.iter().all(|d| noted.damage.contains(d)) && noted.unread == 0);
+                    }
                     for _ in 0..2 {
                         files.set_free(Some(0));
                         assert!(open(&files).is_err());

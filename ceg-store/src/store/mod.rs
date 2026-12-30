@@ -150,6 +150,8 @@ pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
 use found::Found;
+#[cfg(feature = "check")]
+pub use found::{not_told, NotTold};
 pub use losses::Losses;
 pub use lost::Counts;
 pub use pieces::PieceWriter;
