@@ -8907,13 +8907,15 @@ impl Engine {
         out.settled = settled.len() as u64;
         #[cfg(feature = "ceg")]
         if let BackendDispatch::Ceg(b) = &self.backend {
-            // A header can say "final" before its bytes are gone. Where every withdrawal was carried out
-            // now, nothing is owed any more for those that were there when this began.
-            let done = out.failed == 0 && out.waiting_for_device_keys == 0;
-            if let Some(cuts) = cuts.filter(|c| done && !c.is_empty()) {
-                if let Err(e) = b.cuts_are_done(cuts).await {
-                    first.get_or_insert_with(|| e.to_string());
-                    out.failed += 1;
+            // A header can say "final" before its bytes are gone, and has a note until they are. The note goes when
+            // it was there when this began and its own withdrawal was settled now. Any other stays and is told.
+            if let Some(cuts) = cuts.filter(|c| !c.is_empty()) {
+                let is_done = |act: Option<_>| act.is_some_and(|act| settled.contains(&act));
+                let done = cuts.into_iter().filter(|(_, act)| is_done(*act));
+                let done = done.map(|(notice, _)| notice).collect();
+                // Where this cannot be written the notes stay, as on a full disk, and the next sweep takes them away.
+                if let Err(e) = b.cuts_are_done(done).await {
+                    tracing::warn!(error = %e, "withdrawal sweep: what was carried out could not be noted");
                 }
             }
             b.unfinished("withdrawal_sweep", out.failed, first);

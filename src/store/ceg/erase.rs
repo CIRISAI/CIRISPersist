@@ -909,6 +909,21 @@ fn cuts(store: &CegStore) -> Result<Vec<Id>, StoreError> {
     Ok(all)
 }
 
+/// The act that a header carries out, as its tombstones say it.
+fn act_of(store: &CegStore, notice: &Id) -> Answer<Option<RowId>> {
+    for record in after_id(store, TOMBSTONES, notice, usize::MAX)? {
+        let kept = match read::<Kept>(store, TOMBSTONES, &[*notice, record].concat()) {
+            Err(Failed::Store(StoreError::Damaged { .. })) => continue,
+            kept => kept?,
+        };
+        let act = kept.and_then(|k| id_of(&k.tombstone.derived_from?));
+        if act.is_some() {
+            return Ok(act.map(RowId));
+        }
+    }
+    Ok(None)
+}
+
 /// The bytes that this notice's tombstones name. One that is damaged is passed over.
 fn blobs_named(store: &CegStore, notice: &Id) -> Answer<Vec<Id>> {
     let mut named = Vec::new();
@@ -941,12 +956,21 @@ fn tell_of_cuts(store: &CegStore) -> Answer<()> {
 }
 
 impl CegBackend {
-    /// The withdrawals whose bytes were to be deleted after their header, for a sweep that begins.
-    pub(crate) async fn cuts_to_do(&self) -> Result<Vec<Id>, Error> {
-        self.store("cuts_to_do", |store| Ok(cuts(store)?)).await
+    /// The headers whose bytes were to be deleted after them, each with the withdrawal that it carries out, for a sweep that begins. `None`:
+    /// that cannot be read any more.
+    pub(crate) async fn cuts_to_do(&self) -> Result<Vec<(Id, Option<RowId>)>, Error> {
+        self.store("cuts_to_do", |store| {
+            let mut all = Vec::new();
+            for id in cuts(store)? {
+                all.push((id, act_of(store, &id)?));
+            }
+            Ok(all)
+        })
+        .await
     }
 
-    /// The sweep went over all withdrawals and none failed, so each of these is carried out: bytes of them that are held still are another row's.
+    /// These are carried out: the sweep went over the withdrawal of each and settled it, so bytes of it that are held still are another
+    /// row's. The host is told of those that are left.
     pub(crate) async fn cuts_are_done(&self, done: Vec<Id>) -> Result<(), Error> {
         self.statements("cuts_are_done", move |s| {
             let _lock = s.lock();
@@ -955,8 +979,7 @@ impl CegBackend {
                 changes.delete(PURGE_NOTICES, &[CUT, &id].concat());
             }
             changes.done(s.store)?;
-            s.store.absence().unfinished(CUTS, 0, None);
-            Ok(())
+            tell_of_cuts(s.store)
         })
         .await
     }

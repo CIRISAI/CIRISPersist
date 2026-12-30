@@ -1457,51 +1457,90 @@ async fn writes_beside_deletes() {
     assert_eq!(row, piece);
 }
 
-/// The key that seals content is made once, for all that ask at the same time and after a close.
-#[tokio::test(flavor = "multi_thread")]
-async fn one_content_master() {
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
-    let asked: Vec<_> = (0..8)
-        .map(|_| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move { ceg.load_or_init_content_master().await.unwrap() })
-        })
-        .collect();
-    let mut keys = vec![];
+/// Eight ask a new store at once for what the first of them makes. What each was given, and how many had made one too and found under the
+/// lock that another was first: they took it in this function and wrote nothing.
+#[cfg(feature = "ceg-under-test")]
+async fn eight_at_once<T, F>(
+    ceg: CegBackend,
+    function: &str,
+    ask: impl Fn(std::sync::Arc<CegBackend>) -> F,
+) -> (Vec<T>, usize)
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let ceg = std::sync::Arc::new(ceg);
+    ceg.for_tests().watch();
+    let asked: Vec<_> = (0..8).map(|_| tokio::spawn(ask(ceg.clone()))).collect();
+    let mut given = vec![];
     for a in asked {
-        keys.push(a.await.unwrap());
+        given.push(a.await.unwrap());
     }
-    drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    keys.push(ceg.load_or_init_content_master().await.unwrap());
-    // not `assert_eq`, which would print them
-    assert!(keys.iter().all(|k| *k == keys[0]), "two keys");
+    let calls = ceg.for_tests().calls();
+    let second = |(f, did): &&(&str, crate::store::ceg::watched::Did)| {
+        *f == function && did.locks > 0 && did.writes.is_empty()
+    };
+    (given, calls.iter().filter(second).count())
+}
+
+/// The key that seals content is made once, for all that ask at the same time and after a close.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_content_master() {
+    // a store where nobody came second says nothing of it, so there are more until it has happened
+    let (mut second, mut rounds) = (0, 0);
+    let keys = loop {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let (keys, came_second) =
+            eight_at_once(ceg, "load_or_init_content_master_row", |ceg| async move {
+                ceg.load_or_init_content_master().await.unwrap()
+            })
+            .await;
+        second += came_second;
+        rounds += 1;
+        // not `assert_eq`, which would print them
+        assert!(keys.iter().all(|k| *k == keys[0]), "two keys");
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let after = ceg.load_or_init_content_master().await.unwrap();
+        assert!(after == keys[0], "two keys after a close");
+        if second >= 5 || rounds == 50 {
+            break keys;
+        }
+    };
+    assert!(second >= 5, "{second} came second in {rounds} stores");
     assert!(keys[0] != [0; 32]);
 }
 
 /// The key pair for what others wrap is made once, its private halves belong to its public ones, and they lie in no file in
 /// plain. Nothing here prints them.
-#[tokio::test(flavor = "multi_thread")]
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_key_pair_for_grants() {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD;
-    let folder = tempfile::tempdir().unwrap();
-    let ceg = std::sync::Arc::new(CegBackend::open(folder.path()).await.unwrap());
-    let asked: Vec<_> = (0..8)
-        .map(|_| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move { ceg.load_or_init_content_kem_identity().await.unwrap() })
-        })
-        .collect();
-    let mut pairs = vec![];
-    for a in asked {
-        pairs.push(a.await.unwrap());
-    }
-    drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
-    pairs.push(ceg.load_or_init_content_kem_identity().await.unwrap());
-    assert!(pairs.iter().all(|p| *p == pairs[0]), "two pairs");
+    // a store where nobody came second says nothing of it, so there are more until it has happened
+    let (mut second, mut rounds) = (0, 0);
+    let (ceg, folder, pairs) = loop {
+        let folder = tempfile::tempdir().unwrap();
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let (pairs, came_second) =
+            eight_at_once(ceg, "load_or_init_content_kem_identity", |ceg| async move {
+                ceg.load_or_init_content_kem_identity().await.unwrap()
+            })
+            .await;
+        second += came_second;
+        rounds += 1;
+        // not `assert_eq`, which would print them
+        assert!(pairs.iter().all(|k| *k == pairs[0]), "two pairs");
+        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let after = ceg.load_or_init_content_kem_identity().await.unwrap();
+        assert!(after == pairs[0], "two pairs after a close");
+        if second >= 5 || rounds == 50 {
+            break (ceg, folder, pairs);
+        }
+    };
+    assert!(second >= 5, "{second} came second in {rounds} stores");
     let private = ceg.load_content_kem_private_halves().await.unwrap();
     assert_eq!(
         b64.encode(&private.ml_kem_768_pub),
