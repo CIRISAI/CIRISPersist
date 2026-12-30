@@ -128,13 +128,12 @@ ALL = [
     ("a note that was torn off counts one loss", [(L, "    let mut all = placed(files, what)?;", "    let mut all = marks(files, what)?;")], FULL, "evidence"),
     ("a name that the log says itself counts as lost", [(M, ".filter(|m| !known.contains(m))", ".filter(|m| known.len() > 9999 || *m > 0)")], FULL, "refused_open"),
     ("a stopped index is one that broke", [(M, "Error::Full | Error::Stopped", "Error::Full")], FULL, "version_0"),
-    # a loss whose place has moved is one, wherever a mark is made
+    # A loss whose place has moved is one, wherever a mark is made. Three places have no plant, for by reading no place can move there: a fact's
+    # that is lost with no index (then the log's own word knew the end, and that is written anew before anything is cut off); and the two in
+    # `open_now` where syncs are not kept (they go over the note's own items, and the first telling of each is that item).
     ("moved: a statement's, in the walk", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
-    ("moved: a fact's, that is lost", [(L, "            _ => news.lost.push(mark(d)),", "            _ => news.lost.push(self::mark(d)),")], FULL, "whose_place"),
     ("moved: a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
     ("moved: a statement's, by the log's own word", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
-    ("moved: where syncs are not kept, a fact's", [(M, "                news.lost.push(lost::mark_as_noted(&evidence.damage, d));", "                news.lost.push(lost::mark_as_noted(&[], d));")], FULL, "whose_place"),
-    ("moved: where syncs are not kept, a statement's", [(M, "                news.statements.push(lost::mark_as_noted(&evidence.damage, d));", "                news.statements.push(lost::mark_as_noted(&[], d));")], FULL, "whose_place"),
     ("moved: the word of a close goes before it is written down what it says", [(M, "    let (mut same, before) = (false", "    lost::take_away(files, CLOSED)?;\n    let (mut same, before) = (false")], FULL, "whose_place"),
     ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
