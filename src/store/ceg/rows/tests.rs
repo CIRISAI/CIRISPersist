@@ -1922,7 +1922,7 @@ fn the_rule_reads_any_bytes() {
         vec![("author", t("A")), refs(&[("target", RowId([1; 32]))])],
     );
     assert_eq!(rule.read(&good).names, [[1; 32]]);
-    let mut x = 1u64;
+    let mut x = 1 + super::super::rule::tests::shift();
     let mut random = |n: usize| {
         x ^= x << 13;
         x ^= x >> 7;

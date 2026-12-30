@@ -438,7 +438,7 @@ async fn write<D: All>(d: &D, op: Op) -> String {
     let row = row_of(of, a);
     let blob = blob_sha(of, a, c % 4 == 0);
     let note_row = note(of, a, b).row;
-    let grant = sha(&body(of, a % 3));
+    let grant = sha(&body(of, a));
     match kind {
         0..=2 => put(What::Talk(b % 2, a), &[]).await,
         3 | 4 => put(What::Talk(b % 2, a), &[c]).await,
@@ -516,7 +516,8 @@ async fn write<D: All>(d: &D, op: Op) -> String {
             // few of them, for a stamp takes only the one that is held, and only where no row is noted
             let wrapped = format!("w{}", c % 2);
             let row = format!("grant {b}");
-            let (to, alg) = ("person-anna", WRAP_ALGORITHM_V2);
+            let to = ["person-anna", "person-bert"][usize::from(c > 2)];
+            let alg = WRAP_ALGORITHM_V2;
             match b % 3 {
                 0 => say(d.put_at_rest_grant(&grant, to, alg, &wrapped, "self").await),
                 1 => say(d.stamp_at_rest_grant(&grant, to, &wrapped, &row).await),
@@ -717,7 +718,7 @@ async fn read_all<D: All>(d: &D, of: u64) -> Vec<String> {
             ));
             let under = d.blob_received_under(&s).await;
             out.push(format!("under {n} {}", say(under)));
-            for of in ["person-anna"] {
+            for of in ["person-anna", "person-bert"] {
                 let grant = d.get_at_rest_grant_row(&s, of).await;
                 out.push(format!("grant {n} {}", say(grant)));
             }
@@ -820,6 +821,11 @@ async fn feed<D: All>(d: &D) -> Vec<String> {
 struct Dice(u64);
 
 impl Dice {
+    /// With `SHIFT` other numbers.
+    fn from(seed: u64) -> Self {
+        Self(seed + super::rule::tests::shift() * 1000)
+    }
+
     fn below(&mut self, n: u64) -> u64 {
         self.0 = self
             .0
@@ -1073,14 +1079,14 @@ impl Keeper {
 /// Writers of every group on the same few things, and readers beside them.
 #[tokio::test(flavor = "multi_thread")]
 async fn writes_from_many_threads_are_as_in_one_order() {
+    let mut all = BTreeMap::new();
     for seed in [1389, 7] {
         let seen = as_in_one_order(seed, &(0..KINDS).collect::<Vec<_>>(), OBJECTS, 400).await;
         for function in write_functions() {
             assert!(seen.contains_key(function), "nobody called {function}");
             let (wrote, called) = wrote(&seen, function);
             println!("WROTE {function}: {wrote} of {called}");
-            // few of some kinds here; the test below has many of each
-            assert!(wrote >= 1, "{function} wrote {wrote} times of {called}");
+            *all.entry(function).or_insert(0) += wrote;
         }
         // a write of several steps that has no scene is not tested with a panic
         for (function, _) in seen
@@ -1090,6 +1096,10 @@ async fn writes_from_many_threads_are_as_in_one_order() {
             let known = SCENES.iter().any(|scene| scene.0 == *function);
             assert!(known, "{function} has several steps and no scene");
         }
+    }
+    // few of some kinds here, so both runs together; the test below has many of each
+    for (function, wrote) in all {
+        assert!(wrote >= 1, "{function} wrote nothing");
     }
 }
 
@@ -1248,7 +1258,7 @@ async fn as_in_one_order(seed: u64, kinds: &[u64], things: u64, each: u64) -> Wa
         let (rest, rested) = (rest.clone(), rested.clone());
         let kinds = kinds.to_vec();
         threads.start(format!("writer {w}"), move |count| {
-            let mut dice = Dice(seed * 100 + w);
+            let mut dice = Dice::from(seed * 100 + w);
             for n in 0..each {
                 let (op, call) = (dice.op_among(of(n), &kinds, things), w * each + n);
                 watched::number(Some(call));
@@ -1667,7 +1677,8 @@ async fn panics_among_threads_are_mended() {
         .chain([7, 9, 9, 14, 14, 15, 15, 19, 19, 19, 35, 36, 36])
         .collect();
     let ceg = Arc::new(CegBackend::open_in_memory().await.unwrap());
-    write(&*ceg, op_of(9, (0, 0, 0, 0))).await;
+    // of nobody who writes below: the model does not get it
+    write(&*ceg, op_of(WRITERS * EACH, (0, 0, 0, 0))).await;
     // the panics are planted, and their words would fill pages
     let words = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1685,7 +1696,7 @@ async fn panics_among_threads_are_mended() {
         let (ceg, runtime, panicked) = (ceg.clone(), runtime.clone(), panicked.clone());
         let kinds = kinds.clone();
         threads.start(format!("writer {of}"), move |count| {
-            let (mut dice, mut plant) = (Dice(77 + of), Dice(5 + of));
+            let (mut dice, mut plant) = (Dice::from(77 + of), Dice::from(5 + of));
             for n in 0..EACH {
                 let op = dice.op_among(of_whom(of, n), &kinds, OBJECTS);
                 // for whoever comes to it. One that nobody comes to gives way to another
@@ -1747,7 +1758,7 @@ async fn panics_among_threads_are_mended() {
         assert!(n >= 4, "{function}: {n} panics");
     }
     for of in 0..WRITERS {
-        let (model, mut dice) = (sqlite().await, Dice(77 + of));
+        let (model, mut dice) = (sqlite().await, Dice::from(77 + of));
         for n in 0..EACH {
             write(&model, dice.op_among(of_whom(of, n), &kinds, OBJECTS)).await;
         }

@@ -939,7 +939,7 @@ mod tests {
 
     /// All seeds of these tests move with `SHIFT`.
     fn seed(n: u64) -> u64 {
-        n + std::env::var("SHIFT").map_or(0, |s| s.parse::<u64>().unwrap() * 1000)
+        n + crate::store::ceg::rule::tests::shift()
     }
 
     fn unfinished(ceg: &CegBackend) -> Vec<&'static str> {
