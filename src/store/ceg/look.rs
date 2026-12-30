@@ -9,6 +9,10 @@
 //!   says nothing. So an old message is looked for under its rare keys and not under its family.
 //! - A text that the store does not hold is passed over: it was erased, or a cut left it behind the log's end.
 //! - An entry too many is not seen. It does no harm, for each read looks at the statement itself.
+//!
+//! **And once for each build, beside the work, a pass over every statement of the log** ([`beside`]), for only another program can read one
+//! otherwise. A note of this device says how far it has come ([`Note`]). When it is done, no open looks at anything. If it finds one that is
+//! missing, the host is told, the store goes on serving, and the next open makes the index again: until then answers may lack rows.
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -411,8 +415,8 @@ const AT_WORK: Duration = Duration::from_millis(1);
 const NOTED: usize = 500;
 /// A list up to this long is read again for each statement; a longer one is kept in memory for the pass.
 const SHORT: usize = if cfg!(test) { 8 } else { 32 };
-/// So far down a list is read, once in a pass. Whoever puts a statement waits meanwhile, some 10 ms at the most. What stands below that
-/// cannot be decided.
+/// So far down a list is read, once in a pass. Whoever puts a statement waits meanwhile, some 20 ms with 17,000 statements and 50 with
+/// 1,000,000 (measured, `ROWS.md`, section 22). What stands below that cannot be decided.
 const LONG: usize = if cfg!(test) { 250 } else { 20_000 };
 /// So many numbers are kept in memory at the most, 8 MB.
 const KEPT: usize = 1 << 20;

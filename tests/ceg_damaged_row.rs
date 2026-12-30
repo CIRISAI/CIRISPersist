@@ -135,6 +135,12 @@ impl Scene {
         let tests = ceg(&self.node.engine).for_tests();
         assert_eq!(tests.damage_row(&row.0).await.unwrap(), 1);
     }
+
+    /// Else the scene is the one with a whole row, and shows nothing. Asked at its end, for before that nobody has met the damage.
+    async fn was_damaged(&self, row: &RowId) {
+        let voices = ceg(&self.node.engine).edition2_voices(row).await;
+        assert!(voices.unwrap().is_empty(), "it can still be read");
+    }
 }
 
 /// What is with the second row when the first is withdrawn.
@@ -172,6 +178,9 @@ async fn a_file_that_a_damaged_row_names_stays() {
         s.withdraw(&one).await;
         println!("FILE {second:?}: held {}", s.has(&digest).await);
         assert_eq!(s.has(&digest).await, second != Never, "{second:?}");
+        if second == Damaged {
+            s.was_damaged(&RowId::of_statement(&two).unwrap()).await;
+        }
     }
 }
 
@@ -188,6 +197,7 @@ async fn a_file_that_a_strangers_damaged_row_names_stays() {
         let id = s.offer(&one).await;
         let put = s.node.engine.put_file_bytes(&id, &bytes).await;
         put.expect("the bytes");
+        let mut hurt = None;
         if second != Never {
             let two = s.file_of(&stranger, &digest, bytes.len(), 2600).await;
             let two = s.offer(&two).await;
@@ -195,11 +205,15 @@ async fn a_file_that_a_strangers_damaged_row_names_stays() {
             assert_eq!(came.unwrap(), [id], "nothing came under the second");
             if second == Damaged {
                 s.damage(&two).await;
+                hurt = Some(two);
             }
         }
         s.withdraw(&one).await;
         println!("STRANGER {second:?}: held {}", s.has(&digest).await);
         assert_eq!(s.has(&digest).await, second != Never, "{second:?}");
+        if let Some(two) = hurt {
+            s.was_damaged(&two).await;
+        }
     }
 }
 
@@ -231,6 +245,9 @@ async fn the_words_of_a_damaged_message_stay() {
         for d in &words {
             println!("WORDS {second:?}: held {}", s.has(d).await);
             assert!(s.has(d).await, "{second:?}");
+        }
+        if second == Damaged {
+            s.was_damaged(&message).await;
         }
     }
 }
@@ -267,16 +284,21 @@ async fn the_words_of_two_messages() {
             }
         }
         assert!(!words.is_empty());
+        let mut hurt = None;
         if second != Never {
             let id = s.offer(&two).await;
             if second == Damaged {
                 s.damage(&id).await;
+                hurt = Some(id);
             }
         }
         s.withdraw(&s.message).await;
         for d in &words {
             println!("MESSAGES {second:?}: held {}", s.has(d).await);
             assert_eq!(s.has(d).await, second != Never, "{second:?}");
+        }
+        if let Some(id) = hurt {
+            s.was_damaged(&id).await;
         }
     }
 }

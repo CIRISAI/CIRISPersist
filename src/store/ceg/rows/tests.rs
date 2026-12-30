@@ -129,7 +129,8 @@ impl Both {
         a.row_id
     }
 
-    async fn erase(&mut self, row: RowId) {
+    /// How many voices went.
+    async fn erase(&mut self, row: RowId) -> u64 {
         let moved = self.moved().await;
         hold(&self.sqlite, row).await;
         let n = self.sqlite.drop_held_row(&row).await.expect("drop");
@@ -144,6 +145,7 @@ impl Both {
             .expect("erase");
         assert_eq!(erased as u64, n);
         self.same_moves(moved).await;
+        n
     }
 
     async fn moved(&self) -> [Generation; 2] {
@@ -616,14 +618,21 @@ async fn every_read_answers_as_sqlite_does() {
         .edition2_rows_where(&RowSelector::Sub("S-att".into()))
         .await;
     assert_eq!(about.expect("read"), [only]);
-    for row in [rows[4], three, rows[0], rows[4], only, RowId([0xEE; 32])] {
-        both.erase(row).await;
+    for (row, voices) in [
+        (rows[4], 1),
+        (three, 3),
+        (rows[0], 1),
+        (rows[4], 0),
+        (only, 1),
+        (RowId([0xEE; 32]), 0),
+    ] {
+        assert_eq!(both.erase(row).await, voices);
     }
     both.same().await;
     let voice = |seed| row(seed, "chat:general", &format!("{REF}key-2"), 7_000, vec![]);
     let again = both.put(&voice(1)).await;
     both.put(&voice(2)).await;
-    both.erase(again).await;
+    assert_eq!(both.erase(again).await, 2);
     both.put(&voice(2)).await;
     both.same().await;
     let asked = both.asked.borrow();
@@ -878,7 +887,7 @@ async fn receipts_are_merged_as_sqlite_does() {
     );
 
     // the receipts go with the row, and do not come back with the statement
-    both.erase(decoded(&one).row_id).await;
+    assert_eq!(both.erase(decoded(&one).row_id).await, 1);
     both.same().await;
     let facts = |store: &super::super::CegStore| store.facts(spaces::RECEIPTS, &[], ALL).unwrap();
     assert_eq!(facts(&both.ceg.open.store), [decoded(&two).statement_id]);
@@ -1765,7 +1774,7 @@ async fn proofs_are_kept_by_their_rules_and_go_with_the_statement() {
         assert_eq!(said[0], said[1], "{rules}");
     }
     let row = both.rows[3];
-    both.erase(row).await;
+    assert_eq!(both.erase(row).await, 1);
     let left = both.ceg.voice_proofs("r2").await.expect("proofs");
     assert_eq!(left, both.sqlite.voice_proofs("r2").await.expect("proofs"));
 }

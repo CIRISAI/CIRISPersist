@@ -16,7 +16,7 @@ use ciris_persist::federation::edition2::emit::{
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::Engine;
+use ciris_persist::{BackendDispatch, Engine};
 use ed25519_dalek::SigningKey;
 use std::future::Future;
 use std::path::Path;
@@ -88,7 +88,16 @@ async fn before_and_after(address: &str, lose: impl FnOnce() + Send) -> (Vec<Str
     drop(engine);
     forget_kept_for_tests();
     lose();
-    let after = answers(&open(address).await, of).await;
+    let engine = open(address).await;
+    let BackendDispatch::Ceg(ceg) = engine.backend() else {
+        panic!("another backend");
+    };
+    let mended = ceg.news().mended;
+    assert!(
+        mended.iter().any(|m| m.what == "the index"),
+        "it was not lost: {mended:?}"
+    );
+    let after = answers(&engine, of).await;
     forget_kept_for_tests();
     (before, after)
 }
