@@ -957,3 +957,50 @@ fn a_rule_of_version_0() {
     assert_eq!((opening.index_broke, opening.index_made_again), (None, true));
     all_there(&s, 30, "version 0");
 }
+
+/// The end of a segment is lost and only the index knew it; the open cuts off what is torn before it, and the loss begins at an earlier
+/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it, for either log and with
+/// the index as it was or gone.
+#[test]
+fn a_loss_whose_place_has_moved_counts_once() {
+    let set = Settings { flush_every: 1000, ..settings() };
+    for of_facts in [false, true] {
+        let files = SimFiles::new();
+        let (s, _) = open_as(&files, 1, set).unwrap();
+        let change = |n: u8| s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 300]) }]).unwrap();
+        (0..5).for_each(|n| put(&s, n).unwrap());
+        (0..4).for_each(change);
+        let older = files.disk().0["confirmed"].clone();
+        (5..8).for_each(|n| put(&s, n).unwrap());
+        (4..8).for_each(change);
+        s.close().unwrap();
+        let mut disk = files.disk();
+        disk.0.insert("confirmed".into(), older);
+        let of = if of_facts { "own-0" } else { "log-0" };
+        let last = disk.0.keys().rfind(|n| n.starts_with(of)).unwrap().clone();
+        let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+        log.truncate(log.len() - 100);
+        let length = log.len();
+        let files = SimFiles::from_disk(disk.clone(), true);
+        let (s, at_once) = open_as(&files, 1, set).unwrap();
+        let record = files.record();
+        drop(s);
+        let count = |o: &Opening| if of_facts { o.counts.facts } else { o.counts.statements };
+        assert!(at_once.cut > 0 && at_once.damage.iter().any(|d| d.kind == log::Harm::End), "{at_once:?}");
+        let mut moved = 0;
+        for at in 0..=record.len() {
+            let killed = record.killed(at);
+            let noted = killed.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
+            moved += u32::from(noted && killed.disk().0[&last].len() < length);
+            for time in 0..2 {
+                let (s, then) = open_as(&killed, 1, set).unwrap();
+                let what = format!("facts: {of_facts}, killed at {at} of {}, open {time}", record.len());
+                assert_eq!(then.damage.len(), at_once.damage.len(), "{what}: {then:?}");
+                assert_eq!(count(&then), count(&at_once), "{what}: {then:?}\n{at_once:?}");
+                drop(s);
+            }
+        }
+        println!("facts: {of_facts}: {moved} of {} kills behind the cut", record.len());
+        assert!(moved > 5, "{moved}");
+    }
+}
