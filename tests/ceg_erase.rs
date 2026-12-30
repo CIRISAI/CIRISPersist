@@ -1808,3 +1808,31 @@ mod ceg {
         assert!(header_of(&d, 2).await.expect("held").admitted_at > first.admitted_at);
     }
 }
+
+/// A row waits for its count, and one of its voices is damaged by now. Whether it is short rests on that voice too, so its window does not end
+/// it. When the voice was offered again it lapses as any other.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_with_a_damaged_voice_does_not_lapse() {
+    let ceg = ciris_persist::store::ceg::CegBackend::open_in_memory().await;
+    let d = &ceg.expect("open");
+    let row = put(d, &statement(1, 1, &[])).await;
+    let second = decode_statement(&statement(2, 1, &[])).expect("decode");
+    d.put_edition2_statement(&second).await.expect("put");
+    let record = FoldRecord {
+        held: Some(("count_short".into(), "detail".into())),
+        ..fold_record(row)
+    };
+    d.put_fold_record(&record).await.expect("fold record");
+    let damaged = d.for_tests().damage_statement(&second.statement_id).await;
+    damaged.expect("damaged");
+    let lapses = async || {
+        let late = Utc::now() + chrono::Duration::hours(73);
+        lapse_short_counted_rows(d, late).await
+    };
+    let lapsed = lapses().await.map(|l| l.lapsed);
+    assert!(lapsed.is_err() || lapsed.is_ok_and(|l| l.is_empty()));
+    assert!(has_record(d, &row).await && voices(d, &row).await == 1);
+    d.put_edition2_statement(&second).await.expect("put again");
+    assert_eq!(lapses().await.expect("lapse").lapsed, [row]);
+}

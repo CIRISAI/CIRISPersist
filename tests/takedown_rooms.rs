@@ -342,7 +342,7 @@ impl Scene {
     }
 
     /// `by`'s ruling in `r` that reverses the notice `n`.
-    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) {
+    async fn reverses(&self, by: &Person, r: &Room, n: &RowId, at: u64) -> Vec<u8> {
         let d = reconsideration(
             &by.pen,
             &Reconsideration {
@@ -357,7 +357,9 @@ impl Scene {
             },
         )
         .expect("ruling");
-        put(&self.b.engine, &sign(by, &d).await, "a reversal").await;
+        let st = sign(by, &d).await;
+        put(&self.b.engine, &st, "a reversal").await;
+        st
     }
 
     async fn finalizes(&self, n: &RowId) -> ciris_persist::ask::takedown::TakedownFinalized {
@@ -501,7 +503,7 @@ async fn a_message(dsn: &str) {
     let early = e.purge_finalize(&hex::encode(n.0)).await;
     assert_eq!(token(&early.expect_err("too early")), "purge_not_settled");
     assert_ne!(s.on_disk(w), Some(false), "kept for the window");
-    s.reverses(&s.r, &s.first, &n, 2300).await;
+    _ = s.reverses(&s.r, &s.first, &n, 2300).await;
     assert!(s.gives(&s.r, &st, w).await, "a reversal brings them back");
     day(31);
     assert!(s.finalizes(&n).await.voided, "and nothing is destroyed");
@@ -534,7 +536,7 @@ async fn a_message(dsn: &str) {
     assert_ne!(s.on_disk(gone), Some(true));
     // A reversal restores the row's standing and never the bytes; its author may
     // send them again.
-    s.reverses(&s.r, &s.first, &n, 2600).await;
+    _ = s.reverses(&s.r, &s.first, &n, 2600).await;
     assert!(!s.gives(&s.r, &st, gone).await);
     s.hold(&st, &d).await;
     assert!(s.gives(&s.r, &st, gone).await);
@@ -1360,7 +1362,7 @@ async fn a_small_file_on_the_own_screen(dsn: &str) {
         .takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100)
         .await;
     assert_eq!(shown().await, (false, false));
-    s.reverses(&s.r, &s.first, &n, 2200).await;
+    _ = s.reverses(&s.r, &s.first, &n, 2200).await;
     assert_eq!(shown().await, (true, true));
 }
 
@@ -1640,7 +1642,7 @@ fn a_takedown_reversed_after_its_header_was_damaged_deletes_nothing() {
         let (e, notice) = (&s.b.engine, hex::encode(n.0));
         lose_a_purge::damage_the_header(e, &notice).await;
         assert!(!s.serves(&s.r, &f.st, &f.digest).await);
-        s.reverses(&s.r, &s.first, &n, 2200).await;
+        _ = s.reverses(&s.r, &s.first, &n, 2200).await;
         day(31);
         e.takedown_sweep().await.expect("sweep");
         let said = "OpenAgain { may_have_ended: false }, AskForItsEnd, community_standards";
@@ -2138,7 +2140,7 @@ fn a_takedown_left_open_is_closed_by_the_next_sweep() {
                     assert!(noted(&s).await, "{at}: it is remembered");
                 }
                 if lift {
-                    s.reverses(&s.r, &s.first, &n, 2200).await;
+                    _ = s.reverses(&s.r, &s.first, &n, 2200).await;
                     let done = s.finalizes(&n).await;
                     assert!(done.voided && !done.destroyed(), "{at}: {done:?}");
                     // what was refused as a whole is here still, and is given again
@@ -2594,7 +2596,7 @@ fn a_name_that_went_before_a_lift_is_wanted_and_can_be_given_again() {
             let asked = s.b.engine.purge_finalize(&hex::encode(n.0)).await;
             assert_eq!(asked.is_err(), refused, "{asked:?}");
             b.for_tests().bytes_stay(false);
-            s.reverses(&s.r, &s.first, &n, 2200).await;
+            _ = s.reverses(&s.r, &s.first, &n, 2200).await;
             starts_anew(&mut s).await;
             s.b.engine.takedown_sweep().await.expect("sweep");
 
@@ -2983,4 +2985,50 @@ both! {
     a_takedown_takes_a_large_file_postgres, a_large_file;
     a_takedown_of_an_earlier_version_sqlite,
     a_takedown_of_an_earlier_version_postgres, an_earlier_mark;
+}
+
+/// **Who says otherwise cannot be read, so nothing is deleted for good.** A takedown was reversed, or a reporter took the report back, and the
+/// statement that says so is damaged when the end of the 30 days is asked. It is an error, and the bytes stay. When the statement is offered again
+/// the end is as if nothing had been: the act is void.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn an_end_waits_where_the_row_that_answers_the_act_is_damaged() {
+    for a_report in [false, true] {
+        big(move || async move {
+            let s = Scene::new("sqlite::memory:").await;
+            let e = &s.b.engine;
+            let bytes = file_of("A FILE THAT STAYS ");
+            let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+            let (act, answer) = if a_report {
+                let act = reported(&s, &s.c, &f.st, 2100).await;
+                let dir = e.federation_directory();
+                let report = dir.edition2_voices(&act).await.expect("held");
+                let back = s.takes_back(&s.b, &s.first, &report[0], 2200).await;
+                (
+                    act,
+                    dir.edition2_voices(&back).await.expect("held").remove(0),
+                )
+            } else {
+                let digest = &f.digest;
+                let down = s.takes_down(&s.a, &s.first, &f.st, digest, WINDOWED, 2100);
+                let act = down.await.0;
+                (act, s.reverses(&s.r, &s.first, &act, 2200).await)
+            };
+            day(34);
+            let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the switch is on");
+            };
+            let hurt = b.for_tests().damage_row(&id(&answer).0).await;
+            assert_eq!(hurt.expect("damaged"), 1);
+            let end = e.purge_finalize(&hex::encode(act.0)).await;
+            assert!(end.is_err(), "a report: {a_report}: it went on: {end:?}");
+            assert!(s.holds(&f.digest).await, "a report: {a_report}");
+            put(e, &answer, "the answer again").await;
+            let done = s.finalizes(&act).await;
+            assert!(done.voided && !done.destroyed(), "{done:?}");
+            assert!(s.serves(&s.r, &f.st, &f.digest).await);
+            assert!(s.gives(&s.r, &f.st, "ITS NAME").await);
+            day(0);
+        });
+    }
 }

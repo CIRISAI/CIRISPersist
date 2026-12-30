@@ -713,7 +713,7 @@ async fn scenario_counted(nodes: NodeMaker) {
 /// A held reversal that cannot be counted yet (it names a bundle this node
 /// does not hold) leaves a settled steward purge undeleted and open.
 #[cfg(feature = "test-anchor")]
-async fn scenario_unreadable_reversal(nodes: NodeMaker) {
+async fn scenario_unreadable_reversal(nodes: NodeMaker, damaged: bool) {
     use ciris_persist::ask::produce::{steward_purge_ruling, StewardPurgeRuling};
     use ciris_persist::ask::takedown::origin;
     set_hours(0);
@@ -747,8 +747,18 @@ async fn scenario_unreadable_reversal(nodes: NodeMaker) {
         },
     )
     .unwrap();
-    put(&node, &holders::sign(1, &rd)).await;
+    let ruling = holders::sign(1, &rd);
+    put(&node, &ruling).await;
     set_hours(73);
+    if damaged {
+        #[cfg(feature = "ceg-under-test")]
+        damage(&node, &row_of(&ruling)).await;
+        let end = node.purge_finalize(&rep.notice_id).await;
+        assert!(end.is_err(), "it went on: {end:?}");
+        assert!(holds(&node, &big_sha).await, "nothing is deleted");
+        // a peer offers it again, and it is as before
+        put(&node, &ruling).await;
+    }
     let e = node
         .purge_finalize(&rep.notice_id)
         .await
@@ -765,7 +775,23 @@ async fn scenario_unreadable_reversal(nodes: NodeMaker) {
 #[tokio::test(flavor = "multi_thread")]
 async fn steward_purge_unreadable_reversal_on_sqlite() {
     let _g = SERIAL.lock().await;
-    scenario_unreadable_reversal(test_genesis_sqlite()).await;
+    scenario_unreadable_reversal(test_genesis_sqlite(), false).await;
+}
+
+#[cfg(feature = "ceg-under-test")]
+async fn damage(e: &Engine, row: &RowId) {
+    let ciris_persist::BackendDispatch::Ceg(b) = e.backend() else {
+        panic!("the switch is on");
+    };
+    assert_eq!(b.for_tests().damage_row(&row.0).await.expect("damaged"), 1);
+}
+
+/// The statement of the ruling that may reverse the purge is damaged: the delete rests on "nobody has reversed it", so it does not go on.
+#[cfg(all(feature = "test-anchor", feature = "ceg-under-test"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steward_purge_whose_reversal_is_damaged_deletes_nothing() {
+    let _g = SERIAL.lock().await;
+    scenario_unreadable_reversal(test_genesis_sqlite(), true).await;
 }
 
 #[cfg(all(feature = "test-anchor", feature = "postgres"))]
@@ -775,7 +801,7 @@ async fn steward_purge_unreadable_reversal_on_postgres() {
         "steward_purge_unreadable_reversal_on_postgres",
         1,
         pg_test_genesis,
-        scenario_unreadable_reversal,
+        |nodes| scenario_unreadable_reversal(nodes, false),
     )
     .await;
 }
