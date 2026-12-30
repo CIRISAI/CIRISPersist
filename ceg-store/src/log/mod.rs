@@ -161,8 +161,30 @@
 //! same number, and only if a sound record proves it; so a word of a log that was lost before this one was begun brings nothing back.
 //! Each lost header is told of where the log is read from its beginning, and that of the last segment at every open.
 //!
-//! One number can be lost without a word: if an open ends in an error after it has cut off what a power cut had left behind the last
-//! whole commit, no later open says how many bytes that was ([`Opening::cut`]). Nobody was told that these were kept.
+//! # An open destroys no witness before its word is safe
+//!
+//! What an open finds and mends the next one does not find. So nothing is mended, cut off or deleted before the caller was told of it
+//! ([`Log::open_saying`], also of what is no loss: [`Harm::Cut`]), and nothing that says of something else that it was confirmed goes before
+//! that is said elsewhere, and synced. Each place in an open that cuts, overwrites or deletes, what it witnessed, and where that is safe by then:
+//!
+//! - *What is behind the last whole commit, cut off:* that the commit before it was confirmed, for the next one is written only then. That commit is
+//!   written once more and synced, then `confirmed` says so in its three places. How much it was is told before.
+//! - *The same, if it looks like an erasure or like the word of a tidying:* that it may have been one, confirmed and then damaged. It stays until that is said
+//!   once more behind it, all voices in one commit. If an open ends before that commit is whole, the marks of the statements say it: the walk looks for them.
+//! - *The file from before a tidying, deleted:* that the new one is finished. The word that it is is in the log, or it is said once more first. The new file
+//!   that was not finished is deleted too: the old one has all that it has.
+//! - *The old file is back where syncs are not kept, and the new one is lost:* overwriting in it what was erased since destroys only what is erased.
+//!   That the file is lost is told before.
+//! - *The last commit, written once more, and its header with it:* nothing, these are the same bytes. A header is written from its other copy.
+//! - *`own-first`, `newest-log`, `newest-own` and `tidying`, written again:* that they were hurt. That is told before, where it may hide a loss.
+//! - *The places of `confirmed`, overwritten:* how far the log went. If it ends before that now, the end that is lost was told of, and the
+//!   header of a segment that is begun behind it says it at every open. The first two are synced before the third is touched.
+//! - *A segment begun anew:* its file has no commit, or it would be the last one. A log begun anew behind a lost one takes the next numbers, and
+//!   no file of the lost one is touched.
+//! - *Overwriting what the last commit erases or replaces:* the text itself, and that is what was asked for. The commit was synced.
+//! - *The reserve, cut:* that a disk was full. [`Opening::used_reserve`] is told by the open that did it, and if that is killed by none.
+//!
+//! On a disk with no room at all, also not in the reserve, an open gives [`Error::Full`] and has cut off nothing.
 //!
 //! One of the two logs lost whole is more than that: the open refuses, until the caller says to go on without it
 //! ([`Settings::begin_lost_anew`]). That it was there is known from the index, from the other log, and from
@@ -585,13 +607,15 @@ impl<F: Files> Log<F> {
         Log::open_saying(files, settings, covers, &mut |_| Ok(()))
     }
 
-    /// The same, and before this writes over anything that says that something was lost, `say` is told of it: notes that
-    /// say nothing any more and are written again, and a log that is begun anew. Only if there is
-    /// something to tell. After that nobody may find it again: if the power goes, the next open sees nothing wrong.
-    /// So whoever has to remember a loss writes it down there. If `say` gives an error so does this, and then
-    /// nothing was written over.
+    /// The same, and before this writes over or cuts off anything that says that something was lost, `say` is told of it: notes that
+    /// say nothing any more and are written again, a log that is begun anew, an end or a segment that only the index knows of, and
+    /// what was never confirmed and is cut off ([`Harm::Cut`], which is no loss). Only if there is something to tell, and up to four times in one open.
+    /// After that nobody may find it again: if the power goes, the next open sees nothing wrong.
+    /// So whoever has to remember it writes it down there. If `say` gives an error so does this, and then
+    /// nothing of what it was told was written over. An open that was killed after that, and before it mended, leaves the same to the
+    /// next one, which tells it again: the kind, the file and the place are the same then.
     ///
-    /// [`Log::walk`] tells of the same once more, and of what this leaves as it is.
+    /// [`Log::walk`] tells of the losses once more, and of what this leaves as it is.
     pub fn open_saying(
         files: Arc<F>,
         settings: Settings,

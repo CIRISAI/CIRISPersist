@@ -806,8 +806,8 @@ fn what_a_refused_open_found_is_told() {
 }
 
 /// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
-/// next open tells all damage. Two things may be lost if it ended before there was a note, and that is counted: how many bytes were cut
-/// off, if it ended in the log's own part; and why the index was of no use, if it ended in the index's.
+/// next open tells all damage and all that was cut off. One thing may be lost if it ended before there was a note, and that is counted:
+/// why the index was of no use, if it ended in the index's part.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
     let files = SimFiles::new();
@@ -815,7 +815,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
     std::mem::forget(s);
     let record = files.record();
-    let (mut killed, mut failed, mut cut_untold, mut broke_untold, mut log_untold) = (0, 0, 0, 0, 0);
+    let (mut killed, mut failed, mut broke_untold) = (0, 0, 0);
     for (n, after) in (150..=record.len()).step_by(61).enumerate() {
         for hurt in ["newest-own", "newest-log", "own-first", "confirmed", "log-0", "index"] {
             let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
@@ -839,17 +839,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                     let key = |d: &ceg_store::log::Damage| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len);
                     o.damage.iter().map(key).collect::<std::collections::BTreeSet<_>>()
                 };
-                if set(&opening) != set(&right) {
-                    // The log's own fault, part B has it: the word that the end was confirmed was in what is cut off, and the power goes
-                    // before it is written anew. Then damaged records there are cut off by the next open.
-                    let fewer = set(&opening).is_subset(&set(&right));
-                    let records = set(&right)
-                        .difference(&set(&opening))
-                        .all(|d| d.starts_with("Record log-0") || d.starts_with("Hole log-0"));
-                    assert!(!noted && fewer && records && opening.cut > 0, "{what}: {opening:?}, {right:?}");
-                    log_untold += 1;
-                    return;
-                }
+                assert_eq!(set(&opening), set(&right), "{what}");
                 assert_eq!(opening.damage.len(), right.damage.len(), "{what}: told twice");
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
@@ -857,10 +847,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                     assert!(!noted, "{what}: why the index broke");
                     broke_untold += 1;
                 }
-                if opening.cut != right.cut {
-                    assert!(opening.cut == 0 && !noted, "{what}: {} {}", opening.cut, right.cut);
-                    cut_untold += 1;
-                }
+                assert_eq!(opening.cut, right.cut, "{what}");
             };
             // an open that is refused, so that none of these had told anything
             let files = SimFiles::from_disk(disk.clone(), true);
@@ -888,10 +875,9 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             }
         }
     }
-    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {broke_untold} times why the index broke, {log_untold} times the log's fault");
+    println!("{killed} opens killed, {failed} with an error; {broke_untold} times it was not told why the index broke");
     assert!(killed > 500 && failed > 100, "{killed}, {failed}");
-    assert!(log_untold < 20, "{log_untold}");
-    assert!((cut_untold + broke_untold) * 5 < killed + failed, "{cut_untold}, {broke_untold}");
+    assert!(broke_untold * 5 < killed + failed, "{broke_untold}");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
