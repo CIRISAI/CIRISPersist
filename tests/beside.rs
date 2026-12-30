@@ -39,11 +39,11 @@
 mod agents;
 #[path = "beside/bytes.rs"]
 mod bytes;
-#[cfg(feature = "ceg")]
 #[path = "beside/full.rs"]
 mod full;
 #[path = "beside/idle.rs"]
 mod idle;
+#[cfg(feature = "ceg")]
 #[path = "beside/loss.rs"]
 mod loss;
 #[path = "beside/pair.rs"]

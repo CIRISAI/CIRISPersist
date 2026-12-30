@@ -589,9 +589,7 @@ impl Pair {
     }
 
     /// Is it a difference, the places of [`Pair::places_apart`] left aside?
-    #[cfg_attr(not(feature = "ceg"), allow(clippy::unused_self))]
     pub fn differ(&self, q: &Read, a: &Ans, b: &Ans) -> bool {
-        #[cfg(feature = "ceg")]
         if self.places_apart {
             use super::full::{without_places, PLACES};
             let (a, b) = (without_places(a), without_places(b));

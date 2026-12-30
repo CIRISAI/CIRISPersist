@@ -1081,13 +1081,11 @@ impl Seen {
     }
 
     /// The rows seen so far.
-    #[cfg(feature = "ceg")]
     pub fn rows(&self) -> impl Iterator<Item = &RowId> {
         self.rows.all.iter()
     }
 
     /// The files: a row, and an address of its bytes.
-    #[cfg(feature = "ceg")]
     pub fn files(&self) -> impl Iterator<Item = &(RowId, RowId)> {
         self.files.all.iter()
     }
