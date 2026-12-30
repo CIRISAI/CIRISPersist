@@ -593,6 +593,8 @@ than that: `tree_cache_evict` 5, `build_blob_flow` 1, `first_key_served` 3, `era
 | `blob_first_seen_ms` | the system's clock | the host's clock |
 | a damaged statement | the read of the list or of the whole store is refused | it is missing until a peer offers it again, and the others are read (`tests/silence.rs`, `tests/scan_index_review.rs`) |
 | a second process on one store | allowed | refused |
+| the end of a purge that a loss of power cut in the middle | the host has to ask `Engine::purge_finalize` again | the next takedown sweep ends it, for the store has the record that the host had asked and was let; it is judged anew (`the_members_remove_a_reported_row`, `a_stewards_purge`) |
+| the end of a purge for which the disk refused a delete | the host asks again | the same: the next sweep |
 
 ### How the list was found
 
@@ -966,8 +968,12 @@ lost.
 **The index is made again when the rule reads otherwise, and not with every release of CIRISVerify** (part "rows"; more in `step2/ROWS.md`, sections 19 to 22). Guards 1 and
 2 (a hash of what the rule reads from 138,865 statements; a hash of the source it uses of CIRISVerify) are the nets for a change of the rule. The look at an
 open is the third and catches what the first two cannot know of, a store written by another build. The check that counts: CIRISVerify's own decoder was put
-back by hand to that of 26.1.0, and both hashes turned red. The look does not see an old statement under a long list, for it reads a list 8 deep, nor a
-statement that the index does not hold at all. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
+back by hand to that of 26.1.0, and both hashes turned red. The look at an open is small (about 5 ms, 10 to 25 where
+the files are not in memory) and misses much. Beside the work each build looks once at every statement of the log. If one is missing the host is told, and answers may lack
+rows until it opens the store again; that open makes the index again. The pass counts what it cannot decide, a statement further than 20,000 down a list: none of 17,000,
+and 978,086 of 1,000,000 in a store that is one single chat. So it is no strong net for a large store. Not written yet: a note "this node has had a root"; without it an
+engine that has none in force reads the whole store at its start (1.5 to 1.9 s with 1,000,000 statements). It costs once for each build 2.4 s with 17,000 statements and 232 s with
+1,000,000, for which it reads 20 GB, and 13 times a write waits some 50 ms. Guard 2 asks `cargo metadata` where CIRISVerify's source is and fails where there is none, so a run that takes built tests
 to another machine without it is red with the feature `ceg`.
 
 ## The upkeep that a host's clock asks for
@@ -1024,15 +1030,22 @@ to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. 
 whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
 the upkeep or the next open takes the bytes.
 
-**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where the disk refuses the delete, or the close finds bytes that lie there
-still, it notes that beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
-asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
-note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
-header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
-end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.
+**A purge is final when its bytes are gone, and a sweep ends only a purge whose end the host asked for and was let.** `Engine::purge_finalize` is the asking. `src/ask`
+judges it, and before anything is deleted the store writes a record beside the header (`asked` and the notice's id): the first read of the tombstones of that notice in that call
+is the word that it was let. A refusal writes none. If the disk does not take the record, the call is an error and nothing is deleted. The record stays as long as the
+header. `purges_to_carry_out_again` gives the purges that have it and are not final, and `Engine::takedown_sweep` asks `ask::takedown::finalize` for each again, which judges
+anew: a notice that was lifted in between is void. The store writes "final" for none by itself. SQLite's sweep ends no purge either whose end nobody asked for, but for a
+takedown that destroys on receipt, which each sweep carries out until it is final, on both.
+
+**A purge whose header was damaged** is made again from its notice as "not final". With the record it is carried out once more. **Without it no sweep ends it, also
+where records of this device were lost and nobody can know whether the host had asked**: to wait is not for ever, and to delete is. What it takes down is withheld all the
+while. It is in `News::purges_made_again` (`to_ask_for`) and in `Engine::purges_to_look_at` (`OpenAgain`, `AskForItsEnd`) until the host asks.
+
+**What a host has to do:** ask `Engine::purge_finalize` for each purge after its window until the header has a `finalized_at`; that a call returned without an error does not say
+that the purge is final. `News::unfinished` tells of bytes that lie there still. It tries the removal itself first, so where the disk takes it the purge closes at once.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
-**Limit:** a steward's purge that names only rows is noted at the first refused delete only where this node's record says with which row the bytes came; else at the next
-close.
+Where a withdrawal wants the same bytes and the disk refuses that delete, the withdrawal has its own note, and its sweep takes the bytes; the purge is not begun by it. The host
+may hold an end back for a reason that nobody reads here yet (a legal hold, #1081).
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 
@@ -1044,14 +1057,17 @@ All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask th
 
 Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. 
 
-**A withdrawal's header says "final" before its bytes are gone; from that instant they are given to nobody, and the sweep of withdrawals takes them.** `execute_cut`
+**A withdrawal's header says "final" before its bytes are gone; from that instant they are given to nobody, as long as the withdrawal can be read, and the sweep of
+withdrawals takes them.** Where the withdrawal itself is damaged that does not hold: see "Known" below. `execute_cut`
 (`src/ask/disclosures.rs`) writes the header with `put_erasure_execution` and then deletes with `cut_words`, one `delete_blob` for each address: two transactions and
 more on SQLite too (read). With the header, in the same change, the new store notes that bytes are to go after it (`cut` and the notice's id).
 A node that ended between the two finds the note at its next open and `News::unfinished` tells of it. `Engine::withdrawal_sweep` deletes the bytes, and takes away the note of each withdrawal
 that it settled, if the note was there when it began; a note whose withdrawal cannot be read, waits or fails stays and is told. Nothing but a withdrawal writes such a note
-today (read): `execute_cut` also takes a notice as its act, and nobody in the crate calls it so; a takedown cuts words without a header of their own. **Known:** if
-the withdrawal itself is damaged in that time, a file's bytes are served again, for only its words have a tombstone and nothing says any more that it was withdrawn;
-`Engine::damaged_statements` names the withdrawal, and any peer that has it mends that. **The
+today (read): `execute_cut` also takes a notice as its act, and nobody in the crate calls it so; a takedown cuts words without a header of their own. **Known:** a
+file's bytes are served again while three things hold together: the withdrawal's own statement is damaged, in the time between its header and the delete, and no peer
+that has it has mended it yet. Only the file's words have a tombstone, and nothing says any more that it was withdrawn; `Engine::damaged_statements` names the withdrawal. Step 3
+closes it in `src/ask`: the bytes get their tombstone with the header. Where the sweep could not note that a withdrawal is carried out, the news say so
+(`noting that withdrawals are carried out`), and the next sweep, which settles it again, does it. **The
 upkeep does not take these bytes**, for whether another row keeps the same ones is judged in `src/ask`, and the header names all addresses, also those that stay. A
 delete that the disk refused is another matter: there it was judged, so the upkeep takes the rest.
 
