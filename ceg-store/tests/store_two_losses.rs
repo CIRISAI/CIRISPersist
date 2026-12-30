@@ -130,6 +130,28 @@ fn look(files: &SimFiles, promise: Durability, rule: u64) -> Seen {
     Seen { facts: (0..FACTS).map(fact).collect(), statements: (0..STATEMENTS).map(statement).collect(), opening }
 }
 
+/// Whether the note has names of lost facts for an index that is still to be made. An item is its length, a checksum, its kind and more; 64 is a name, and
+/// 65 says that the index has them.
+fn has_names(mut note: &[u8]) -> bool {
+    let mut has = false;
+    while let Some([a, b, c, d, _, _, _, _, kind]) = note.first_chunk::<9>() {
+        has = *kind == 64 || has && *kind != 65;
+        note = note.get(8 + u32::from_le_bytes([*a, *b, *c, *d]) as usize..).unwrap_or_default();
+    }
+    has
+}
+
+/// The disk that an open found behind one that was stopped.
+struct Before(Durability, Disk);
+impl Before {
+    /// Syncs are not kept, the word of the last close is gone, and the note has no names yet: the index is there and nobody may believe it.
+    fn nobody_may_ask(&self) -> bool {
+        let there = |n: &str| self.1 .0.get(n).is_some_and(|b| !b.is_empty());
+        let named = self.1 .0.get("not-told").is_some_and(|b| has_names(b));
+        self.0 == Durability::BestEffort && !there("closed") && !named
+    }
+}
+
 #[derive(Default, Debug)]
 struct Count {
     /// Opens that succeeded behind one or two that were stopped.
@@ -148,7 +170,7 @@ struct Count {
 }
 
 impl Count {
-    fn add(&mut self, seen: &Seen, right: Option<(Durability, &Seen)>, what: &dyn Fn() -> String) {
+    fn add(&mut self, seen: &Seen, right: Option<(&Before, &Seen)>, what: &dyn Fn() -> String) {
         let Seen { facts, statements, opening } = seen;
         self.opens += 1;
         let nothing = |all: &[Is]| all.iter().filter(|i| **i == Is::Nothing).count();
@@ -158,11 +180,11 @@ impl Count {
             let (f, s) = (nothing(facts), nothing(statements));
             self.silent.push(format!("{}: {f} facts and {s} statements are nothing: {opening:?}", what()));
         }
-        let Some((promise, right)) = right else { return };
+        let Some((before, right)) = right else { return };
         if right.facts.iter().zip(facts).any(|(r, now)| *r != Is::Nothing && *now == Is::Nothing) {
-            match promise {
-                Durability::Synced => self.fewer.push(format!("{}: {facts:?} and not {:?}", what(), right.facts)),
-                Durability::BestEffort => self.unbelieved += 1,
+            match before.nobody_may_ask() && opening.facts_lost {
+                false => self.fewer.push(format!("{}: {facts:?} and not {:?}", what(), right.facts)),
+                true => self.unbelieved += 1,
             }
         }
     }
@@ -260,8 +282,8 @@ fn search(step: usize, behind: usize) -> Count {
                         _ => Stop::Killed(rng.below(kills) as usize),
                     };
                     let Some(disk) = stopped(&disk, promise, rules[1], stop) else { continue };
-                    let seen = look(&SimFiles::from_disk(disk, false), promise, rules[2]);
-                    count.add(&seen, Some((promise, &right)), &|| format!("{}, {stop:?}", what()));
+                    let seen = look(&SimFiles::from_disk(disk.clone(), false), promise, rules[2]);
+                    count.add(&seen, Some((&Before(promise, disk), &right)), &|| format!("{}, {stop:?}", what()));
                 }
             }
         }
