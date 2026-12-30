@@ -183,13 +183,9 @@ pub fn check(view: &View, out: &mut dyn Write) -> Result<i32, Stop> {
         None => {}
     }
     anew.damage.iter().for_each(|d| faults.add_new(d));
-    let mut found = anew.damage.clone();
-    for d in view.lost_since_closed()? {
-        if !found.iter().any(|other| is_one_loss(&d, other)) {
-            faults.add_new(&d);
-            found.push(d);
-        }
-    }
+    let mut found = view.lost_since_closed()?;
+    found.iter().for_each(|d| faults.add_new(d));
+    found.extend(anew.damage.iter().cloned());
     faults.add_told(&view.not_told.damage, &found);
 
     pieces(view, &anew.index, &mut faults, out)?;

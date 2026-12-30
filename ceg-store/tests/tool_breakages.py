@@ -142,8 +142,8 @@ M = [
     ("a torn end of not-told is not told", [(VIEW, "if *unread > 0 {", "if false {")], [CMD]),
     ("not-told is a sign of a store", [(VIEW, "|| name == CONFIRMED;", "|| name == CONFIRMED || name == NOT_TOLD;")], [CMD]),
     # where a store was closed
-    ("what a close knew to be there is not missed", [(CHECK, "for d in view.lost_since_closed()? {", "for d in view.lost_since_closed()?.into_iter().take(0) {")], [SIM]),
-    ("what a close knew is told beside the index", [(CHECK, "if !found.iter().any(|other| is_one_loss(&d, other)) {", "if true {")], [SIM]),
+    ("what a close knew to be there is not missed", [(CHECK, "    found.iter().for_each(|d| faults.add_new(d));\n", "")], [SIM]),
+    ("what a close knew is not known as told already", [(CHECK, "    found.extend(anew.damage.iter().cloned());\n", "    found = anew.damage.clone();\n")], [SIM]),
     ("the word of a close is not told", [(VIEW, "= self.closed_behind(kind) {", "= self.closed_behind(kind).filter(|_| false) {")], [SIM]),
     ("a log that goes on behind the close is short", [(VIEW, "(at > self.end(kind)).then_some(at)", "(at != self.end(kind)).then_some(at)")], [SIM]),
     # a log whose headers are all lost
