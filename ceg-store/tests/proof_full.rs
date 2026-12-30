@@ -776,12 +776,34 @@ fn hurt(cut: &ceg_store::sim::Disk, hurt: &str) -> Option<ceg_store::sim::Disk> 
                 disk.0.remove(note);
             }
         }
+        // there is a log that both have
+        "parted" if cut.0.values().zip(cut.0.keys()).any(|(b, n)| n.starts_with("log-0") && b.len() > 1024) => {
+            // both go on: the copy with three commits, this one with two larger ones, so that a record goes over where the copy ended
+            let went_on = |sizes: &[usize], name: u8| {
+                let files = SimFiles::from_disk(cut.clone(), false);
+                let (s, _) = open(&files).ok()?;
+                for (n, size) in sizes.iter().enumerate() {
+                    let id = [name, n as u8].repeat(16).try_into().unwrap();
+                    s.put(&[Put { statement: id, row: id, first_held: 1, bytes: &vec![name & 1; *size] }]).ok()?;
+                    let change =
+                        ceg_store::log::Change { space: 1, key: &[b'p', n as u8], value: Some(&vec![name; *size]) };
+                    s.change(&[change]).ok()?;
+                }
+                s.flush().ok()?;
+                std::mem::forget(s);
+                Some(files.disk())
+            };
+            let copy = went_on(&[90, 260, 77], 240)?;
+            disk = went_on(&[1000, 1000], 241)?;
+            disk.0.insert("index".to_owned(), copy.0.get("index")?.clone());
+        }
+        "parted" => return None,
         _ => unreachable!("{hurt}"),
     }
     Some(disk)
 }
 
-const HURTS: [&str; 15] = [
+const HURTS: [&str; 16] = [
     "",
     "holes log-0",
     "holes own-0",
@@ -797,7 +819,11 @@ const HURTS: [&str; 15] = [
     "without-and-notes log-0",
     "without-and-notes own-0",
     "without log-00000001",
+    PARTED,
 ];
+
+/// The index is the one of a copy of this store: both went on, each by itself.
+const PARTED: &str = "parted index";
 
 const OLD_FILE: &str = "the old file is back";
 
@@ -1053,11 +1079,15 @@ impl Told {
     ) {
         let count = |to: &mut Tally, what: String, place: &str| to.entry(what).or_insert((0, place.to_owned())).0 += 1;
         let had = Had::of(cut);
+        let had_before = had;
         for (hurt, disk) in hurts.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
+            // there both went on, and what this one put since is asked too
+            let went_on = (*hurt == PARTED).then(|| Had::of(&without_index(disk.clone()).disk())).flatten();
+            let had = went_on.as_ref().or(had_before.as_ref());
             for (index, version) in [("gone", 1), ("kept", 1), ("kept", 2)] {
                 for says in [Durability::Synced, Durability::BestEffort] {
-                    if of == OLD_FILE && says == Durability::Synced {
-                        // there it cannot be
+                    if of == OLD_FILE && (says == Durability::Synced || *hurt == PARTED) {
+                        // There it cannot be; and what is asked of an index of another store is asked where the log is sound.
                         continue;
                     }
                     let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
@@ -1076,15 +1106,20 @@ impl Told {
                         let same = b.iter().zip(now).take_while(|(a, b)| a == b).count();
                         (name[4..12].parse().unwrap(), same)
                     });
-                    let silent_at_once = had.as_ref().map(|h| h.silent(&s, &at_once, kept)).unwrap_or_default();
+                    let silent_at_once = had.map(|h| h.silent(&s, &at_once, kept)).unwrap_or_default();
+                    // nothing of the log is hurt here: whatever is missing the index has hidden
+                    if hurt == &PARTED && index == "kept" {
+                        for what in &silent_at_once {
+                            count(&mut self.silent, format!("at once: {}", what.split(' ').next().unwrap()), &place);
+                        }
+                    }
                     let once = Marked(at_once.clone(), marks(&now));
                     // Where syncs are not kept and the store was not closed nobody trusts the index, and it goes unread. That it knew more is a limit of
                     // such a volume, and is counted by itself.
                     let is_trusted = says == Durability::Synced || scene.disk.0.contains_key("closed");
                     let up_to = seen_up_to(&scene.disk, is_trusted);
-                    let cut_off = |s: &ToldStore, o: &Opening, up_to| {
-                        had.as_ref().is_some_and(|h| h.known_and_cut(s, o, up_to) > 0)
-                    };
+                    let cut_off =
+                        |s: &ToldStore, o: &Opening, up_to| had.is_some_and(|h| h.known_and_cut(s, o, up_to) > 0);
                     if cut_off(&s, &at_once, up_to) {
                         count(&mut self.known_and_cut, "by an open that nothing disturbed".to_owned(), &place);
                     } else if !is_trusted && cut_off(&s, &at_once, seen_up_to(&scene.disk, true)) {
@@ -1110,6 +1145,7 @@ impl Told {
                             };
                             let mut other = told_otherwise(&at_once, &then);
                             let refused = matches!(way, Refused(_) | RefusedAndKilled);
+                            let more = self.more;
                             if !refused && other.iter().any(|w| MORE.contains(w)) {
                                 self.more.0 += 1;
                                 if is_true(
@@ -1139,7 +1175,7 @@ impl Told {
                                     false => other.push("WHAT IS READ"),
                                 }
                             }
-                            let silent = had.as_ref().map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
+                            let silent = had.map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
                             if cut_off(&s, &then, up_to) {
                                 count(&mut self.known_and_cut, format!("{way:?}"), &place);
                             }
@@ -1161,6 +1197,8 @@ impl Told {
                                     known(&scene, [cut, &left, &files.disk()], &other, (&once, &then), gone)
                                 {
                                     count(&mut self.kinds, kind.to_owned(), &format!("{place}, {way:?}"));
+                                    // it is counted there, and is none of those that nobody can explain
+                                    self.more = more;
                                     self.ways.entry(format!("{way:?}")).or_default().0 += 1;
                                     continue;
                                 }
@@ -1451,8 +1489,11 @@ fn what_an_open_told_is_told_again_until_the_host_goes_on() {
     wrong.iter().for_each(|(what, (n, first))| println!("{n:6} {what} | first: {first}"));
     assert!(with_news > 100 && wrong.is_empty());
     assert!(true_neighbour * 100 < opens, "{true_neighbour}");
-    assert!(if full { (1..=130).contains(&not_older) } else { not_older == 0 }, "{not_older}");
+    assert!(if full { (1..=130).contains(&not_older) } else { not_older <= OLDER_PLAIN }, "{not_older}");
 }
+
+/// So often in a plain run at the most; each is proved from the disk by [`ends_in_a_tidied`]. Measured under SHIFT 0 to 15.
+const OLDER_PLAIN: u64 = 36;
 
 /// The last segment of the statements was tidied, and neither note says that there was one behind it.
 fn ends_in_a_tidied(disk: &ceg_store::sim::Disk) -> bool {
