@@ -37,13 +37,20 @@ The time a door saves by this was not measured.
 
 **What was run**
 
-The whole suite, on the head of this branch (7a8ab2f3, tree `dc2a40f9`). Linux only. Each leg had a new Postgres database (#1405), and `core` and `rest` ran whole, not in parts as in the CI.
+The whole suite, on 7a8ab2f3 (tree `dc2a40f9`). The head, 878bd9c1 (tree `009fff2d`), differs from it in `tests/kept_readings_random.rs` alone; there fmt, both clippy runs, that file's tests and the planted mistakes were run. Linux only. Each leg had a new Postgres database (#1405), and `core` and `rest` ran whole, not in parts as in the CI.
 
 | leg | passed | skipped |
 |---|---|---|
 @@TABLE@@
 
 **Planted mistakes.** 17 mistakes were written into the source, one at a time: `all`, `ids`, `keys`, `targets`, `rooms`, `groups`, `about`, `families`, `over`, `behind`, `wide`, `put`, `stub`, `bound`, `sql`, `door`, `fact`. @@LINE@@ Each is found by a test of its own that does not depend on timing; none by the random worlds alone. One test is a race, `a_reading_begun_before_a_change_is_not_kept_after_it`: it finds `put` only when a reader and the writer meet, and the library's own test finds it always. `fact` (a reading that read a fact is kept) is found by the library's own test. `wide` (the question "every row over this one", of which no change is told, is passed over) was found by no test at first; `a_row_between_brings_a_removed_key_back` was written for it.
+
+**If the race test is red in CI,** look first at how busy the machine was. `a_reading_begun_before_a_change_is_not_kept_after_it` asserts two counts that depend on time. It ran alone on the machine, 20 times on two cores (`taskset -c 0,1`) and 20 times on one (`taskset -c 0`); all 40 runs passed. Not tried: a machine whose cores are busy with other work.
+
+| | two cores, least / most | one core, least / most | floor |
+|---|---|---|---|
+| questions during which a row was stored | 158 / 180 | 108 / 121 | 30 |
+| readings given as kept | 652 / 696 | 463 / 496 | 200 |
 
 **Not run:** macOS, Windows, iOS, the wheels.
 
