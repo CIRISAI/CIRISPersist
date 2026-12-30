@@ -629,10 +629,23 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
         let mut silent = Vec::new();
         let (mut waited, mut rows_answered) = ([0, 0], 0);
         let (mut at_the_gate, mut control) = (0, 0);
-        for seed in first..first + number("BESIDE_WORLDS", 4) {
+        // The worlds that have the most of what is to be spoilt, of eight times as
+        // many: in most worlds nothing was ordered by one given law.
+        let (worlds, steps) = (number("BESIDE_WORLDS", 4), number("BESIDE_WORLD", 400));
+        let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
+        let mut seeds: Vec<u64> = (first..first + worlds).collect();
+        if lose.starts_with("headers:") {
+            seeds = (first..first + 8 * worlds).collect();
+            seeds.sort_by_key(|s| std::cmp::Reverse(world::World::purges_of(*s, steps, &lose)));
+        }
+        let mut left = worlds;
+        for seed in seeds {
+            if left == 0 {
+                break;
+            }
             let s = Setup {
                 seed,
-                steps: number("BESIDE_WORLD", 400),
+                steps,
                 b: address("BESIDE_B", "ceg://{}/store"),
                 keys: run::keys_of_this_device(seed),
                 // This door keeps the words that come with a row; without them
@@ -642,6 +655,11 @@ fn no_answer_is_wrong_in_silence_after_a_loss() {
                 ..setup()
             };
             let (_, end) = run::run_then(&s, |pair, seen| loss::lose_and_ask(pair, seen, seed));
+            if matches!(&end, Ok(Some(Err(why))) if why == loss::NOTHING_THERE) {
+                println!("seed {seed}: {}", loss::NOTHING_THERE);
+                continue;
+            }
+            left -= 1;
             match end {
                 Err(e) => panic!("before the loss: {}", report(&s, &e.0, &e.1)),
                 Ok(None) => println!("seed {seed}: ended early"),

@@ -774,6 +774,9 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
     How::Silent
 }
 
+/// This world never carried out a purge of the kind whose header is to be spoilt.
+pub const NOTHING_THERE: &str = "nothing of this kind is there to spoil";
+
 /// Is this run one where the index goes and no fact is spoilt?
 pub fn index_alone() -> bool {
     std::env::var("BESIDE_LOSE").is_ok_and(|l| l == "index")
@@ -852,6 +855,7 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
         heads.len(),
         places.len()
     );
+    let harmed = !places.is_empty();
     for at in places {
         for b in &mut bytes[at..at + 40] {
             *b ^= 0xA7;
@@ -859,7 +863,7 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
     }
     std::fs::write(file, bytes).expect("the facts are written");
     std::fs::remove_file(folder.join("index")).expect("the index goes");
-    HARMED.fetch_add(1, Ordering::Relaxed);
+    HARMED.fetch_add(u64::from(harmed), Ordering::Relaxed);
 }
 
 /// Where the headers of purges lie: of one kind of purge, by what ordered it. The
@@ -1031,7 +1035,12 @@ pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
             vec![("answers that tell of the loss", told, worlds)]
         }
     };
-    floors.push(("stores that lost something", harmed, worlds));
+    // Of one kind of record a world can have none, or one that never counted.
+    let least = match lose.as_str() {
+        "seals" => 1,
+        _ => worlds,
+    };
+    floors.push(("stores that lost something", harmed, least));
     floors
 }
 
@@ -1431,7 +1440,18 @@ pub struct Outcome {
 }
 
 /// Lose facts on side B and ask everything. An error if the store does not open.
+///
+/// # Errors
+/// [`NOTHING_THERE`], before anything is lost; or side B does not open.
 pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, String> {
+    let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
+    if let Some(basis) = lose.strip_prefix("headers:") {
+        let (a, _, _) = pair.ask_with_news(&read("purge_executions_since", &[], &[], &[1_000]));
+        let named = format!("legal_basis: \"{basis}\"");
+        if !matches!(&a, Ans::Text(a) if a.contains(&named)) {
+            return Err(NOTHING_THERE.into());
+        }
+    }
     let mut rng = Rng::new(seed);
     let mut was = Was::default();
     let withdrawn = seen.withdrawn();

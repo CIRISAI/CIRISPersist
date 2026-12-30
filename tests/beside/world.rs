@@ -724,6 +724,23 @@ impl World {
         most.map(|a| a.pen.iss.clone())
     }
 
+    /// How many acts of the kind that `headers:<basis>` names the world of `seed`
+    /// plans in its first `steps` steps.
+    pub fn purges_of(seed: u64, steps: u64, lose: &str) -> usize {
+        let basis = lose.trim_start_matches("headers:");
+        let notice = format!("a takedown notice ({basis})");
+        let mut w = World::new(seed);
+        let steps = (0..steps).map(|_| w.next().what);
+        steps
+            .filter(|what| match basis {
+                "withdrawal_descent" => what.contains("withdrawn"),
+                "steward_purge" => what == "carry out a steward purge",
+                "community_standards" => what == "the members remove a reported row",
+                _ => what.ends_with(&notice),
+            })
+            .count()
+    }
+
     pub fn next(&mut self) -> Step {
         self.tick();
         let (what, op) = self.pick();
