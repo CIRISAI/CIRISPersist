@@ -541,9 +541,6 @@ impl<F: Files> Chain<F> {
             // all of it stays, so what it asks for is looked for in all of it
             c.len = s.size;
         }
-        // An index that has all up to here fits, also if the end record before it is damaged. It would fit once what is behind is cut off: an
-        // open that is stopped after that would tell of less than this one.
-        let covers_ok = covers_ok || covers == c.end() && !c.is_inside_a_tidied(covers)?;
         // The next number is after all that an open shows, in a whole commit or not, and after those that may have
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
@@ -767,7 +764,9 @@ impl<F: Files> Chain<F> {
         }
     }
 
-    /// Whether whole commits end here, as far as it can be seen.
+    /// Whether whole commits end here, as far as it can be seen: the sound end of one, or nothing that can be read ends here or goes over
+    /// this place. That something next to it is damaged is no reason to say no: an open writes over such places and cuts them off, and if it is
+    /// stopped then, the next one would find that the index fits, and tell nothing of what this one had told.
     fn is_place(&self, p: Position) -> Result<bool> {
         if p.segment < self.first
             || p.segment > self.last
@@ -780,12 +779,21 @@ impl<F: Files> Chain<F> {
             Err(Error::Damaged { .. }) => return Ok(false),
             s => s?,
         };
-        Ok(p.offset <= s.size
-            && !self.is_inside_a_tidied(p)?
-            && (p.offset == HEADER
-                || p.offset == s.size
-                || self.end_before(&s, p.offset)?.is_some()
-                || self.head_at(&s, p.offset, FIXED + 16 + record::MAX_KEY)?.is_some()))
+        // no more than a header may be missing, and an open writes it again
+        if p.offset == HEADER || p.offset > s.size || self.is_inside_a_tidied(p)? {
+            return Ok(p.offset == HEADER);
+        }
+        if self.end_before(&s, p.offset)?.is_some() {
+            return Ok(true);
+        }
+        // to the end of the file: where this one ends is not known yet
+        let mut scan = Scanner::new(&s.file, self.seal(p.segment), HEADER, s.size);
+        while let Some(i) = scan.next()? {
+            if matches!(i, Item::Record(h, _) if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The sound head at a place, reading at most `len` bytes, and a second time before giving up.
