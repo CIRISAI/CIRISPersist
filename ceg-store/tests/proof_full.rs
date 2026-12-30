@@ -645,7 +645,16 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     field(without(at_once, then), "damage missing");
     field(without(then, at_once), "damage that was not there");
     let pairs = || at_once.damage.iter().flat_map(|a| then.damage.iter().map(move |b| (a, b)));
-    field(pairs().any(|(a, b)| same(a, b) && a != b), "damage without its neighbours or whose it is");
+    // what was told of it at once is there again: whose it is, and what is sound next to it
+    let lacks = |a: &Damage, b: &Damage| {
+        let (x, y) = (&a.between, &b.between);
+        a.statement.is_some() && a.statement != b.statement
+            || a.fact.is_some() && a.fact != b.fact
+            || x.before.is_some() && x.before != y.before
+            || x.after.is_some() && x.after != y.after
+    };
+    field(pairs().any(|(a, b)| same(a, b) && lacks(a, b)), "damage without its neighbours or whose it is");
+    field(pairs().any(|(a, b)| same(a, b) && a != b && !lacks(a, b)), "a neighbour that was not there");
     field(then.damage.len() > at_once.damage.len() && !without(then, at_once), "damage told twice");
     field(then.cut < at_once.cut, "fewer bytes cut");
     field(then.cut > at_once.cut, "more bytes cut");
@@ -663,10 +672,11 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     other
 }
 
-/// What is told beyond the open that nothing disturbed. After a power cut or a write that failed the open's own writes can be torn, and to
-/// tell of that is right, if it is so.
-const MORE: [&str; 6] = [
+/// What is told beyond the open that nothing disturbed. The open that was stopped may have written something whole, as behind a hole that had
+/// nothing sound behind it; and after a power cut or a write that failed its writes can be torn. To tell of that is right, if it is so.
+const MORE: [&str; 7] = [
     "damage that was not there",
+    "a neighbour that was not there",
     "more bytes cut",
     "another reason why the index was given up",
     "more losses counted",
@@ -701,7 +711,21 @@ fn is_true(scene: &Scene, no_room: bool, left: &ceg_store::sim::Disk, at_once: &
     };
     let new = then.damage.iter().filter(|d| !at_once.damage.contains(d));
     told_otherwise(at_once, then).iter().filter(|w| MORE.contains(w)).all(|what| match *what {
-        "damage that was not there" => new.clone().all(|d| is_torn(&d.file, d.at, d.len)),
+        "damage that was not there" => new
+            .clone()
+            .filter(|d| {
+                !at_once.damage.iter().any(|a| (a.kind, &a.file, a.at, a.len) == (d.kind, &d.file, d.at, d.len))
+            })
+            .all(|d| is_torn(&d.file, d.at, d.len)),
+        // it has written there since: on the disk that both began with those bytes are not
+        "a neighbour that was not there" => new
+            .clone()
+            .filter(|d| at_once.damage.iter().any(|a| (a.kind, &a.file, a.at, a.len) == (d.kind, &d.file, d.at, d.len)))
+            .all(|d| {
+                let behind = (d.at + d.len) as usize;
+                let of = |disk: &ceg_store::sim::Disk| disk.0.get(&d.file).map(|b| b[behind.min(b.len())..].to_vec());
+                d.between.after.is_some() && of(left).is_some_and(|b| !b.is_empty()) && of(left) != of(&scene.disk)
+            }),
         "more bytes cut" => any(&["log-0", "own-0"]),
         "another reason why the index was given up" => any(&["index"]),
         "facts_lost" => then.facts_lost && any(&["own-", "newest-own", "confirmed", "facts-"]),
@@ -795,7 +819,7 @@ struct Told {
     ends: Tally,
     /// The names of lost facts and pieces that only the index had, and it was torn off while it was made again. `facts_lost` says it.
     names: u64,
-    /// After a power cut or an error more was told than at once, and of these where it is true.
+    /// More was told than at once, and of these where it is true.
     more: (u64, u64),
     /// By how it ended: how many, and after how many of them the next one told the same.
     ways: BTreeMap<String, (u64, u64)>,
@@ -836,17 +860,22 @@ impl Told {
                                 }
                             };
                             let mut other = told_otherwise(&at_once, &then);
-                            let can_be_torn = matches!(way, Cut | CutWithoutRoom | Fails(_));
-                            if can_be_torn && other.iter().any(|w| MORE.contains(w)) {
+                            let refused = matches!(way, Refused(_) | RefusedAndKilled);
+                            if !refused && other.iter().any(|w| MORE.contains(w)) {
                                 self.more.0 += 1;
-                                if is_true(&scene, way == CutWithoutRoom, &left, &at_once, &then) {
+                                if is_true(
+                                    &scene,
+                                    matches!(way, CutWithoutRoom | KilledWithoutRoom),
+                                    &left,
+                                    &at_once,
+                                    &then,
+                                ) {
                                     self.more.1 += 1;
                                     other.retain(|w| !MORE.contains(w));
                                 }
                             }
                             let is = (content(&s).unwrap(), lists(&s).unwrap());
                             if is != was {
-                                let refused = matches!(way, Refused(_) | RefusedAndKilled);
                                 // the lists of facts and pieces are the last lines
                                 let but_facts = |l: &str| {
                                     let lines: Vec<_> = l.lines().map(str::to_owned).collect();
@@ -892,7 +921,6 @@ impl Told {
 ///
 /// `EVERY=1`: ended at every operation of the open, on fewer disks. Else at one, chosen anew for each disk. `FULL=1`: on more disks.
 #[test]
-#[ignore = "red: see PROOF.md, what an open that did not succeed has found"]
 fn what_a_refused_open_found_is_told_by_the_next() {
     let (full, every) = (std::env::var("FULL").is_ok(), std::env::var("EVERY").is_ok());
     let step = match (every, full) {
@@ -932,7 +960,7 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
         told.names
     );
-    println!("{:8} told more after a power cut or an error, {} of them true", told.more.0, told.more.1);
+    println!("{:8} told more, {} of them true", told.more.0, told.more.1);
     told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
     told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
     told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
@@ -942,7 +970,9 @@ fn what_a_refused_open_found_is_told_by_the_next() {
         told.ways.len()
     );
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
-    assert!(told.other.is_empty());
+    assert!(told.other.is_empty() && told.more.0 == told.more.1);
+    // else the look at what is told beyond has looked at nothing
+    assert!(told.more.1 >= if full || every { 20 } else { 5 }, "{:?}", told.more);
 }
 
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once

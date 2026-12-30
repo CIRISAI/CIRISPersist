@@ -1,5 +1,5 @@
 //! Facts that the log has lost and an index still names. The names are taken along when the index is made again
-//! (`store/lost.rs`, the file `facts-moving`): here the power goes in that, and again in the open after it. And what
+//! (`store/found.rs`, the file `not-told`): here the power goes in that, and again in the open after it. And what
 //! `Store::check` says of an index that names something wrong in a store that has lost facts.
 #![cfg(feature = "redb")]
 mod store_common;
@@ -52,7 +52,7 @@ fn look(s: &Sim, truth: &Facts, lost: &dyn Fn(&[u8]) -> bool, place: &str) -> us
 #[test]
 fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
     let full = std::env::var("FULL").is_ok();
-    let (mut rng, mut disks, mut moving, mut named, mut said) = (seeded(1), 0, 0, 0, 0);
+    let (mut rng, mut disks, mut moving) = (seeded(1), 0, 0);
     for seed in 0..if full { 6 } else { 1 } {
         let (whole, truth) = filled(seed);
         let own: Vec<&String> = whole.0.keys().filter(|n| n.starts_with("own-0")).collect();
@@ -67,7 +67,7 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
         }
         cases.push((1, 2, "gone"));
         for (n, many, how) in cases.into_iter().step_by(if full { 1 } else { 5 }).chain([(0, own.len(), "gone")]) {
-            // the whole log is begun anew: then only the index, and `facts-moving` while it is made again, know of the facts
+            // the whole log is begun anew: then only the index, and the note while it is made again, know of the facts
             let mut set = settings();
             set.log.begin_lost_anew = many == own.len();
             let mut disk = whole.clone();
@@ -102,7 +102,12 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
             for after in (0..=record.len()).step_by(if full { 1 } else { 2 }) {
                 for variant in 0..if full { 4 } else { 3 } {
                     let cut = record.disk(after, variant, &mut rng);
-                    moving += u64::from(cut.0.get("facts-moving").is_some_and(|f| !f.is_empty()));
+                    // the names were on their way, if they are gone without the note of the open that was cut
+                    let mut without = cut.clone();
+                    if without.0.remove("not-told").is_some_and(|f| !f.is_empty()) {
+                        let (s, _) = open_as(&SimFiles::from_disk(without, false), 2, set).unwrap();
+                        moving += u64::from(look(&s, &truth, &lost, "without the note") > 0);
+                    }
                     for rule in [1, 2, 3] {
                         // the next open is cut too
                         let files = SimFiles::from_disk(cut.clone(), true);
@@ -120,9 +125,11 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
                                 let (s, opening) =
                                     open_as(&files, last, set).unwrap_or_else(|e| panic!("{place}: {e}"));
                                 let missing = look(&s, &truth, &lost, &place);
-                                assert!(missing == 0 || opening.facts_lost, "{place}: {missing} without a word");
-                                assert!(!files.disk().0.contains_key("facts-moving"), "{place}: it stays");
-                                (named, said) = (named + u64::from(missing == 0), said + u64::from(missing > 0));
+                                assert!(
+                                    missing == 0,
+                                    "{place}: {missing} without a name, facts_lost {}",
+                                    opening.facts_lost
+                                );
                                 disks += 1;
                                 drop(s);
                                 disk = files.disk();
@@ -133,8 +140,8 @@ fn a_cut_after_a_cut_while_names_are_moving_hides_no_loss() {
             }
         }
     }
-    println!("{disks} opens after two cuts; {moving} first cuts while the names were on their way; {named} have all names, {said} say that some are lost");
-    assert!(moving > 20 && named > 500 && said > 20);
+    println!("{disks} opens after two cuts; {moving} first cuts while the names were on their way; all have all names");
+    assert!(moving > 20 && disks > 500);
 }
 
 /// A store that has lost facts and says so. Its index names one thing too many, which is no lost fact: a key that the log
