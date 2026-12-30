@@ -284,8 +284,11 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
     let mut names = vec![];
     index.all_facts(&mut |space, key, at| {
         let is_there = news.read.binary_search(&(at.segment, at.offset)).is_ok();
-        let deleted = |d: &Fact| matches!(d, Fact::Deleted(s, k) if *s == space && k[..] == *key);
-        if !is_there && !news.deleted.iter().any(deleted) {
+        let of_it = |f: &Fact| matches!(f, Fact::Deleted(s, k) | Fact::Put(s, k, _) if *s == space && k[..] == *key);
+        // A value that was overwritten is told of as deleted too, and if what came after it is lost the log names it.
+        // Asked only of the few that are not there: the index may have a million others
+        let deleted = || news.deleted.iter().any(of_it) && !news.named.iter().any(of_it);
+        if !is_there && !deleted() {
             // its place says nothing any more: something else may come to lie there
             names.push(Fact::Put(space, key.to_vec(), At { len: 0, ..at }));
         }

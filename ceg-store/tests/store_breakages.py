@@ -99,6 +99,8 @@ ALL = [
     ("nor does it say that the index waits", [(M, "            store.mark_broken(&Error::Full);\n", "")], FULL, "after_a_cut"),
     ("a note finds no room at an open", [(M, "    let written = log.finish_open_with(&mut || {\n        tries += 1;\n        write()\n    });", "    let written = write();\n    tries += log.next_number() as u32 & 0;")], FULL, "after_a_cut"),
     ("the names are not in the note", [(N, "        for name in &self.names {", "        for name in self.names.iter().take(0) {")], NAMES, "when_the_power"),
+    ("an index that goes is asked only if a loss is known", [(M, "    if !evidence.has_all_names() {\n", "    if nothing_known {\n        return Ok(vec![]);\n    }\n    if !evidence.has_all_names() {\n")], "store_asked", ""),
+    ("a value that was overwritten counts as deleted", [(L, "let deleted = || news.deleted.iter().any(of_it) && !news.named.iter().any(of_it);", "let deleted = || news.deleted.iter().any(of_it);")], "store_asked", ""),
     ("what was lost since the old index was asked has its answer", [(N, "self.asked.is_some() && !self.damage.iter().skip(self.known).any(is_new)", "_ = is_new;\n        self.asked.is_some()")], "store_two_losses", "what"),
     ("what was cut off is counted with it", [(N, "!self.damage.iter().skip(self.known).any(is_new)", "!self.losses().skip(self.known).any(is_new)")], "store_two_losses", "what"),
     ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.known) = (covered, false, self.damage.len());", "(self.asked, self.known) = (covered, self.damage.len());")], "store_two_losses", "what"),

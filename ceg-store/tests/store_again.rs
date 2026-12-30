@@ -174,6 +174,10 @@ impl<I: Index> Index for Breaks<I> {
         self.call()?;
         self.0.facts(space, from, f)
     }
+    fn all_facts(&self, f: &mut dyn FnMut(Space, &[u8], At) -> Walk) -> Result<()> {
+        self.call()?;
+        self.0.all_facts(f)
+    }
 }
 
 /// The simulated disk with such an index, for the common workload.

@@ -1,0 +1,197 @@
+//! An index that is given up is asked for the facts that the log no longer has, whatever the reason, also if nobody knows of a loss. The files of the log can agree with
+//! each other and lack facts all the same: files of two moments, as a copy leaves them that was made while the store worked, or a volume that loses syncs.
+#![cfg(feature = "redb")]
+use ceg_store::{
+    log::Change,
+    sim::{Disk, SimFiles},
+    store::Store,
+    types::Put,
+    Error,
+};
+use std::sync::Arc;
+
+mod store_common;
+use store_common::*;
+
+const FACTS: u8 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Is {
+    There,
+    Damaged,
+    Nothing,
+}
+
+fn change(s: &Sim, n: u8, value: u8) {
+    s.change(&[Change { space: 1, key: &[n], value: Some(&[value; 250]) }]).unwrap();
+}
+
+fn look<F: ceg_store::files::Files, I: ceg_store::index::Index>(s: &Store<F, I, ByBytes>) -> Vec<Is> {
+    let one = |n: u8| match s.fact(1, &[n]) {
+        Ok(Some(v)) => {
+            assert!(v == [n; 250] || v == [100 + n; 250], "the value of {n}");
+            Is::There
+        }
+        Ok(None) => Is::Nothing,
+        Err(Error::Damaged { .. }) => Is::Damaged,
+        Err(e) => panic!("{n}: {e}"),
+    };
+    (0..FACTS).map(one).collect()
+}
+
+fn own(disk: &Disk) -> Vec<String> {
+    disk.0.keys().filter(|n| n.starts_with("own-0")).cloned().collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Between {
+    /// A segment was tidied away, and what it had was moved. Nothing in the log is overwritten.
+    Moved,
+    /// Facts of it were replaced first.
+    ReplacedAndMoved,
+    Replaced,
+}
+use Between::*;
+
+/// Facts and statements in several segments: as it was, and after this.
+fn two_moments(between: Between) -> [Disk; 2] {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for n in 0..FACTS {
+        change(&s, n, n);
+        let b = statement(&[1], &[2], 1, 1, &[n; 400]);
+        s.put(&[Put { statement: id(100 + u64::from(n)), row: id(n.into()), first_held: 1, bytes: &b }]).unwrap();
+    }
+    if between == Moved {
+        (0..4).for_each(|n| change(&s, n, 100 + n));
+    }
+    s.flush().unwrap();
+    let before = files.disk();
+    if between == ReplacedAndMoved {
+        (0..4).for_each(|n| change(&s, n, 100 + n));
+    }
+    if between != Replaced {
+        while own(&files.disk())[0] == own(&before)[0] {
+            s.tidy_facts(false).unwrap();
+        }
+    } else {
+        (10..FACTS).for_each(|n| change(&s, n, 100 + n));
+    }
+    s.flush().unwrap();
+    [before, files.disk()]
+}
+
+/// The log of the later moment, but for the segments that were begun since: the notes `newest-own` and `confirmed` are the old ones and know of none.
+fn without_the_new(before: &Disk, after: &Disk) -> Disk {
+    let mut disk = after.clone();
+    for name in own(after).iter().filter(|n| !before.0.contains_key(*n)) {
+        disk.0.remove(name);
+    }
+    for note in ["newest-own", "confirmed"] {
+        disk.0.insert(note.into(), before.0[note].clone());
+    }
+    disk
+}
+
+/// For each reason that an index is given up for: the disk, and the rule that it is opened with.
+fn reasons(disk: &Disk) -> Vec<(&'static str, Disk, u64)> {
+    let mut shorter = disk.clone();
+    let last = shorter.0.keys().rfind(|n| n.starts_with("log-0")).unwrap().clone();
+    shorter.0.remove(&last);
+    let mut torn = disk.clone();
+    let log = Arc::make_mut(torn.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 200);
+    vec![
+        ("a new rule", disk.clone(), 2),
+        ("the last statements gone", shorter, 1),
+        ("the end of the statements torn off", torn, 1),
+    ]
+}
+
+#[test]
+fn an_index_that_goes_is_asked_whatever_the_reason() {
+    let mut told = vec![];
+    for between in [Moved, ReplacedAndMoved, Replaced] {
+        let [before, after] = two_moments(between);
+        for (whose, index) in [("before", &before), ("after", &after)] {
+            let mut disk = without_the_new(&before, &after);
+            disk.0.insert("index".into(), index.0["index"].clone());
+            for (why, disk, rule) in reasons(&disk) {
+                let what = format!("{between:?}, the index from {whose}, {why}");
+                let mut first: Option<(Vec<Is>, bool)> = None;
+                for _ in 0..3 {
+                    let files = SimFiles::from_disk(disk.clone(), false);
+                    let (s, opening) = open_as(&files, rule, settings()).unwrap();
+                    let is = look(&s);
+                    let count = |k: Is| is.iter().filter(|i| **i == k).count();
+                    assert!(opening.index_made_again, "{what}: {opening:?}");
+                    assert!(count(Is::Nothing) == 0, "{what}: {} facts are not there: {opening:?}", count(Is::Nothing));
+                    told.push((what.clone(), count(Is::Damaged), opening.facts_lost));
+                    // and so it stays
+                    s.close().unwrap();
+                    let (s, again) = open_as(&files, rule, settings()).unwrap();
+                    assert_eq!(look(&s), is, "{what}, once more: {again:?}");
+                    let now = (is, opening.facts_lost);
+                    assert_eq!(*first.get_or_insert(now.clone()), now, "{what}");
+                }
+            }
+        }
+    }
+    told.dedup();
+    told.iter().for_each(|t| println!("{t:?}"));
+    assert!(told.iter().filter(|t| t.1 > 5).count() > 6);
+}
+
+/// The limit: where the index is gone too nobody can say it, if the whole of the old segments has gone from the log. After each of some steps of a tidying: with an index
+/// of before every fact has its name, and without one there are steps after which facts are not there and nothing says so.
+#[test]
+fn without_the_index_nobody_knows() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..FACTS).for_each(|n| change(&s, n, n));
+    (0..FACTS).filter(|n| n % 5 == 0).for_each(|n| change(&s, n, 100 + n));
+    s.flush().unwrap();
+    let before = files.disk();
+    let (mut silent, mut steps) = (0, 0);
+    while steps < 40 && s.tidy_facts(false).unwrap() {
+        steps += 1;
+        s.flush().unwrap();
+        let mut disk = without_the_new(&before, &files.disk());
+        // what was moved to the end of the segment that was the last is not there either
+        let last = own(&before).pop().unwrap();
+        disk.0.insert(last.clone(), before.0[&last].clone());
+        disk.0.insert("index".into(), before.0["index"].clone());
+        let asked = match open_as(&SimFiles::from_disk(disk.clone(), false), 2, settings()) {
+            Ok((asked, _)) => asked,
+            // no segment of before is left, and that is said
+            Err(Error::Lost { .. }) => break,
+            Err(e) => panic!("step {steps}: {e}"),
+        };
+        assert!(!look(&asked).contains(&Is::Nothing), "step {steps}: the index was not asked");
+        disk.0.remove("index");
+        let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+        silent += u32::from(look(&s).contains(&Is::Nothing) && !opening.facts_lost);
+    }
+    println!("{steps} steps, after {silent} of them facts are gone without a word where no index is there");
+    assert!(silent > 0, "this limit is none any more: PROOF.md says it is");
+}
+
+/// An index of another store has facts that this log never had: it is not asked for them.
+#[test]
+fn an_index_of_another_store_is_not_asked() {
+    let [_, after] = two_moments(Moved);
+    let files = SimFiles::new();
+    let set = {
+        let mut set = settings();
+        set.log.salt = Some(8);
+        set
+    };
+    let (s, _) = open_as(&files, 1, set).unwrap();
+    (0..FACTS).for_each(|n| s.change(&[Change { space: 3, key: &[n], value: Some(&[n; 9]) }]).unwrap());
+    s.close().unwrap();
+    let mut other = after.clone();
+    other.0.insert("index".into(), files.disk().0["index"].clone());
+    let (s, opening) = open(&SimFiles::from_disk(other, false)).unwrap();
+    assert!(s.facts(3, &[], 99).unwrap().is_empty() && !opening.facts_lost, "names of another store: {opening:?}");
+    assert!(look(&s).iter().all(|i| *i == Is::There));
+}

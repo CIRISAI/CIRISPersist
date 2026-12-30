@@ -808,11 +808,12 @@ fn lost_names<F: Files, I: Index>(
     evidence: &mut Found,
 ) -> Result<Vec<Fact>> {
     let indexed = lost::is_said(files, lost::INDEXED)?;
-    if !news.any && !indexed && evidence.asked.is_none() {
-        return Ok(vec![]);
-    }
+    let nothing_known = !news.any && !indexed && evidence.asked.is_none();
     if !evidence.has_all_names() {
         let names = covered.map_or(Err(Error::Stopped), |_| again::caught(|| lost::names(index, news)));
+        if nothing_known && names.as_ref().map_or(true, Vec::is_empty) {
+            return Ok(vec![]);
+        }
         let (names, asked) = names.map_or((vec![], None), |names| (names, covered));
         evidence.has_asked(names, asked);
     }
