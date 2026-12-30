@@ -48,7 +48,11 @@ pub fn everything(engine: &Engine) -> Look {
 /// made again when they are asked for (`ROWS.md`, section 6).
 fn look_at(ceg: &CegBackend) -> Look {
     let mut look = ceg.everything().expect("a look");
-    look.retain(|line| kind(line) != "VOICE_PROOF");
+    // Nor the note that a withdrawal's bytes were to go after its header (`cut` and the notice's id): it stays until the next sweep of
+    // withdrawals has gone over all of them, whether it was cut or not.
+    look.retain(|line| {
+        kind(line) != "VOICE_PROOF" && !line.starts_with("fact PURGE_NOTICES 637574")
+    });
     look
 }
 

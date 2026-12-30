@@ -124,6 +124,26 @@ impl Waits {
         store.absence().unfinished(GO_LATER, left, None);
     }
 
+    /// These bytes went after all.
+    pub(super) fn has_gone(&self, store: &CegStore, sha: &Sha) {
+        let mut later = self.later();
+        if later.remove(sha) {
+            let left = later.len() as u64;
+            store.absence().unfinished(GO_LATER, left, None);
+        }
+    }
+
+    /// The same for all that a cut delete left: with one blob others can go, a file's list with its pieces.
+    pub(super) fn go_later_if_going(&self, store: &CegStore) -> Done<()> {
+        for note in under(store, spaces::BLOB_GOING, &[])? {
+            let sha = sha_at(&note, 0)?;
+            if work::is_going(store, &sha)? {
+                self.go_later(store, sha);
+            }
+        }
+        Ok(())
+    }
+
     /// An open could not take away the bytes without a row. The next upkeep does it, and the host is told until then.
     pub(super) fn open_left_some(&self, absence: &Absence) {
         self.open_left.store(true, Ordering::Relaxed);
