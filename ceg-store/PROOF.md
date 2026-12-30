@@ -451,6 +451,9 @@ Repaired in d44c7a14: a file `confirmed` says how far each log is confirmed, in 
 
 ## A proof is checked for what it can no longer see
 
+**Who uses which of these files** (a file that a part's breakages run is not changed while they run): part B `proof_full`, `proof_reserve`, `proof_all_is_well`, `proof_best_effort`, `store_common`, all of `src/sim`; part C `proof_copied`; part D `proof_broken`,
+`proof_full`; part G none.
+
 A test that found a fault once can go blind while it stays green, for the work it looks at changes. So `proof_breakages.py` breaks
 the store on purpose in 72 ways, and each has to be seen to fail again on the code that a full run is made on. Three tests had gone blind:
 
@@ -652,8 +655,19 @@ that is true, which is asked of the bytes: at that place they are like no moment
 | room, killed in it; the power went in it | 834; 807 of 1,236 | 1,109 of 1,109; 1,109 of 1,109 |
 | room, a sync failed; a write stopped half way | 301 of 421; 298 of 394 | 347 of 347; 325 of 325 |
 
-9 times more was told, 9 of them true. **What is read was the same after each**, and no name of a lost fact went.
-Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The runs with FULL and with EVERY (each operation of an open, on fewer disks) are not made yet.
+9 times more was told, 9 of them true (7 bytes that the stopped open left half written, 2 a neighbour behind a hole).
+**At every operation of each open** (`EVERY=1`, 11 disks, on the source of dd783455): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
+
+**Closed in order, syncs not kept, an end lost** (`closed_in_order_and_an_end_lost_is_told_however_the_open_ends`): none of the disks above had been closed, and part D found by another test that an open took the word of the close away before it had written down what
+only that word could say. Three stores that were closed (one with an older `confirmed`, one of those without a reserve), six kinds of hurt, the open ended at every operation: on the source of dd783455 the next one told less, or more and not true, after 510 of 28,968, also
+after a plain refusal with nothing in the reserve; on part D's c3370554 the same after 25,924 of 25,924. Not asked: such a folder moved to a volume that keeps syncs, and a power cut in the first open there; the index that this open deletes can come back, and
+the next one then knows more names of what is lost than an open that nothing disturbed.
+
+**Known, and left as it is:** a log is begun anew, and the power goes after its first file was made and before it was synced (2 of 78,974 power cuts; 5 of 11,856 in the scene where it was met, all at that one operation). Then that file can be there with 1,024 bytes of zeros; the next open takes it for one of the lost log, and `Opening::aside` names it. Nothing is
+in it, and `remove_aside` takes it away.
+
+**What is read was the same after each**, and no name of a lost fact went.
+Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The run with FULL is not made yet.
 
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
@@ -697,6 +711,9 @@ What it does **not** do:
    its proofs gone, and says so (`index_broke` is `Full`). That repeats at every open while the disk is full. No answer is wrong. It was so before `RedbIndex::look` too: the same test on
    ae98382b says the same. A sync that fails at an open does the same, on any file system.
 
+And not of a full disk: **a block of the index that is found damaged after the open has accepted the file** (`RedbIndex::look`) empties the file at once, before the store has written anything down.
+If the process is killed just then the next open still says `Damaged`, but not where: `at: 0` (`index_kept_until_noted`, the start "a block that is read later").
+
 To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
 sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,
 then the head. A power cut in the writing out can leave a mix: the sums find it and the index is made again. Then a store without an index starts on a full disk,
@@ -717,7 +734,7 @@ DIR=<a new folder, 7 GB free> cargo test --release --test proof_million -- --ign
 cargo test --test proof_size -- --ignored --nocapture
 STEPS=100000 CUTS=1 cargo test --release --test index_model --test index_cuts -- --nocapture
 cargo test --features mistakes --test proof_mistakes -- --nocapture
-python3 tests/proof_breakages.py <a new folder>       # breaks the store in 72 ways in a worktree, and asks whether a test fails
+python3 tests/proof_breakages.py <a new folder>       # breaks the store in 78 ways in a worktree, and asks whether a test fails
 ```
 
 A plain `cargo test` runs all of these small, in about five minutes together (all tests of the crate: 12);
@@ -820,10 +837,38 @@ On the simulated disk, `store_full`, but for the last line.
   - of more than some 400 damages and names the note has the first ones: 48 KB, for it has to find room in what is kept for erasures. The open itself tells all of them; a killed one can leave the others untold,
     and names that had no room are lost if the index is just being made again. `facts_lost` says so then;
   - a host that never changes anything and never closes the store is told the same at every open;
+  - the number of lost facts rises by one when an index breaks while the store runs and had names of lost facts that the log has not: they are gone with it. So without a kill too;
+  - an index that is found broken only while it is told what the log has more empties its own file at that moment. Killed right there, the next open says that it was damaged and not where;
   - a wrong byte in `not-told` takes the item that it is in and every one behind it, and an open cannot tell that from a write that was cut. What was not mended yet is found
     again; what was mended already and stood there is told to nobody. The tool shows how many bytes were not read.
+- **Where syncs are not kept the word of a close, the file `closed`, can be the only one that knows how far the log went.** It is asked on any volume, also where syncs are kept now, and an error leaves it
+  and the index as they are (`an_error_leaves_the_word_of_a_close`: 614 opens that failed; `the_word_of_a_close_is_asked_on_any_volume`; part C's `index_kept_until_noted`: 6,600 opens with
+  one or two errors and 44,224 kills). It goes when what it says is written down.
+- **A read that fails is not taken for "there is nothing"** (`a_read_that_fails_is_not_taken_for_nothing`). Six disks, on each every opening of a file, every size, every read and every list that an open
+  asks for fails once: some 2,300 opens. Where it was the word of a close, `not-told` or one of the three files with marks that was to be read, the open ended with the error each time; otherwise it ended with the error or told all;
+  and the next open told the same, with the same numbers of losses.
+  Not so the index: one read of it that fails makes it an index that is not to be used (`Broke::Io`). It is deleted, made again from the log, and that is told; its proofs are gone, though its bytes may have been sound.
+- **An old file `closed` that somebody puts back costs a sound index.** It says another place than the log's, so the index is deleted and made again, and the proofs are lost with it. No operation of the store brings such a file back; a copy of a folder that was put together from two can.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
+
+**Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.
+
+| | What goes | What is safe before | held by |
+|---|---|---|---|
+| a | a torn end of a log | the word in `confirmed` and `Harm::Cut` in `not-told` | `log_killed`, `an_open_that_is_killed_takes_no_evidence_along` |
+| b | a damaged `newest-..`, `own-first` or `confirmed`, written anew | its damage in `not-told` | the same two |
+| c | the old file of a segment, where a tidying was cut short | the new file whole, the word of the tidying said again if it was damaged | `log_killed::a_damaged_word_of_a_tidying_is_said_again_first`, `log_tidying` |
+| d | the note `tidying` | what it orders is done | `log_tidying` |
+| e | the bytes of an erased text, where an erasure was cut short | the record of the erasure | `log_killed`, `log_erased` |
+| f | parts of `reserve` | nothing is witnessed by it; that it was used is told once (`Opening::used_reserve`) | by reading |
+| g | the index, where the word of a close or a loss says that it cannot be believed | what was found, in `not-told` | part C's `index_kept_until_noted`, `an_error_leaves_the_word_of_a_close` |
+| h | the word of a close | what it says is asked and written down, and g is done | `an_error_leaves_the_word_of_a_close`, `a_loss_whose_place_has_moved` (three tests) |
+| i | the index, where it is made again | why, and the names that only it has, in `not-told` | `index_kept_until_noted`, `no_name_is_lost_without_a_word_when_the_power_goes` |
+| j | an index that was just begun and has not become whole | nothing is witnessed by it | by reading |
+| k | the files of pieces that were not finished | only their number is told (`Opening::loose`), once: an open that is killed here leaves the next one a smaller number | `the_file_of_an_unfinished_piece_goes_as_ever`; the number after a kill by reading |
+| l | `not-told` | the host has made a safe change after the open that told it, or has closed the store | `what_a_refused_open_found_is_told` |
+| m | an index that is found broken only while it is told what the log has more empties its own file | **not everything**: that it was damaged is told, not where | by reading; see "What is not covered" |
 
 ## A full disk: what the log does, and the reserve (2026-12-29)
 

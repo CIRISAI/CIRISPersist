@@ -260,6 +260,7 @@ fn what_no_index_has_seen_is_lost_without_a_name() {
 /// new one. Each lost fact reads "damaged", or the store says that facts are lost: never neither.
 #[test]
 fn no_name_is_lost_without_a_word_when_the_power_goes() {
+    let mut cuts = Cuts::default();
     let (whole, truth) = filled();
     let own = segments(&whole);
     let (gone, lost) = (0..own.len() - 1)
@@ -287,7 +288,7 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
         for after in 0..=record.len() {
             for variant in 0..8 {
                 for next in [1, 2] {
-                    let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                    let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                     // the old index is gone and the new one has them not yet
                     let note = files.disk().0.get("not-told").is_some_and(|b| b.len() > 100);
                     only_there += usize::from(note && !files.disk().0.contains_key("index"));

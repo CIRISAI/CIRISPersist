@@ -498,6 +498,7 @@ fn all_erased_or_there(s: &Sim) {
 /// anywhere: then the store is open too, and the index waits.
 #[test]
 fn an_open_after_a_cut_on_a_full_disk() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     // before the first flush there is no index on the disk, and to make one takes room
@@ -510,7 +511,7 @@ fn an_open_after_a_cut_on_a_full_disk() {
     let (mut opened, mut waited, mut hurts) = (0, 0, 0);
     for cut in (flushed..=record.len()).step_by(3) {
         for hurt in ["", "newest-own", "own-first", "own-0", "log-0"] {
-            let mut disk = record.disk(cut, cut as u64 % 3, &mut seeded(cut as u64));
+            let mut disk = cuts.disk(&record, cut, cut as u64 % 3, &mut seeded(cut as u64));
             if !hurt.is_empty() {
                 let used = |b: &[u8]| b.iter().any(|b| *b != 0);
                 let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| n.starts_with(hurt) && used(b)) else { continue };
@@ -738,6 +739,7 @@ fn what_does_not_open_loses_nothing() {
 /// gone, after an error of the disk in the open, and after the power went right behind the refused one or in the middle of it.
 #[test]
 fn what_a_refused_open_found_is_told() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
@@ -752,7 +754,7 @@ fn what_a_refused_open_found_is_told() {
     let (mut refused, mut something, mut kinds) = (0, 0, std::collections::BTreeMap::new());
     for (n, after) in (150..=record.len()).step_by(7).enumerate() {
         for hurt in hurts {
-            let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
+            let mut disk = cuts.disk(&record, after, n as u64 % 4, &mut seeded(after as u64));
             let name = if hurt == "a cut end" { "log-0" } else { hurt };
             let used = |b: &[u8]| b.iter().any(|b| *b != 0);
             if let Some((_, b)) = disk.0.iter_mut().rfind(|(n, b)| !hurt.is_empty() && n.starts_with(name) && used(b)) {
@@ -831,6 +833,7 @@ fn what_a_refused_open_found_is_told() {
 /// next open tells all damage, all that was cut off, and why the index was of no use.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
+    let mut cuts = Cuts::default();
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
@@ -876,7 +879,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             if open(&files).is_err() {
                 let opening = files.record();
                 for at in 0..=opening.len() {
-                    let disk = opening.disk(at, at as u64 % 4, &mut seeded(at as u64));
+                    let disk = cuts.disk(&opening, at, at as u64 % 4, &mut seeded(at as u64));
                     compare(&SimFiles::from_disk(disk, false), format!("the power goes at {at} of {}", opening.len()));
                     killed += 1;
                 }
@@ -958,49 +961,395 @@ fn a_rule_of_version_0() {
     all_there(&s, 30, "version 0");
 }
 
+/// The disk of a host that promises nothing of its syncs, if `1` is false.
+#[derive(Clone)]
+struct Keeps(SimFiles, bool);
+impl Files for Keeps {
+    type File = <SimFiles as Files>::File;
+    fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> ceg_store::files::Durability {
+        match self.1 {
+            true => ceg_store::files::Durability::Synced,
+            false => ceg_store::files::Durability::BestEffort,
+        }
+    }
+}
+
 /// The end of a segment is lost and only the index knew it; the open cuts off what is torn before it, and the loss begins at an earlier
-/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it, for either log and with
-/// the index as it was or gone.
+/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it: while the note is there; when the
+/// host has changed something and it is gone, and the index too; and an index that is made again while the store runs.
+fn a_loss_whose_place_has_moved(of_facts: bool, keeps_syncs: bool) {
+    let set = Settings { flush_every: 1000, index_cache: Some(0), ..settings() };
+    let open = |files: &SimFiles| {
+        let files = Keeps(files.clone(), keeps_syncs);
+        ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
+    };
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let row_now = |n: u64| {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+    };
+    let change = |n: u8| s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 300]) }]).unwrap();
+    (0..5).for_each(row_now);
+    (0..4).for_each(change);
+    let older = files.disk().0["confirmed"].clone();
+    (5..8).for_each(row_now);
+    (4..8).for_each(change);
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.insert("confirmed".into(), older);
+    let last = disk.0.keys().rfind(|n| n.starts_with(if of_facts { "own-0" } else { "log-0" })).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 100);
+    let length = log.len();
+    // what each open tells and what is counted, one after the other
+    let is_end = |d: &&log::Damage| d.kind == log::Harm::End;
+    let made_again = std::cell::Cell::new(0);
+    let all = |files: &SimFiles| {
+        let mut said = vec![];
+        for time in 0..3 {
+            let (s, then) = open(files).unwrap();
+            said.push(("open", then.damage.iter().filter(is_end).count(), then.counts));
+            if time < 2 {
+                continue;
+            }
+            // the note is there, and the index breaks while the store runs
+            s.flush().unwrap();
+            for block in 0..files.disk().0["index"].len() as u64 / 4096 {
+                files.damage("index", block * 4096 + 100, 1);
+            }
+            assert!(s.statement(&id(1)).unwrap().is_some() && s.fact(1, &[1]).unwrap().is_some());
+            made_again.set(made_again.get() + s.index_news().iter().filter(|n| n.made_again == Some(true)).count());
+            said.push(("made again", 0, s.losses().unwrap().counts));
+            // the host goes on, and the note goes
+            let b = row(100);
+            s.put(&[Put { statement: id(100), row: id(9100), first_held: 1, bytes: &b }]).unwrap();
+            assert!(!files.disk().0.contains_key("not-told"));
+            s.close().unwrap();
+        }
+        files.delete("index").unwrap();
+        for _ in 0..2 {
+            let (s, then) = open(files).unwrap();
+            said.push(("no note and no index", 0, then.counts));
+            s.close().unwrap();
+        }
+        said
+    };
+    let files = SimFiles::from_disk(disk.clone(), true);
+    let (s, at_once) = open(&files).unwrap();
+    let record = files.record();
+    drop(s);
+    assert!(at_once.cut > 0 && at_once.damage.iter().filter(is_end).count() == 1, "{at_once:?}");
+    let right = all(&SimFiles::from_disk(disk, false));
+    let lost = right[0].2;
+    assert!((if of_facts { lost.facts } else { lost.statements }) > 0, "{right:?}");
+    assert_eq!(right.last(), right.get(right.len() - 2), "the last open counts something new");
+    let mut moved = 0;
+    for at in 0..=record.len() {
+        let files = record.killed(at);
+        let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
+        moved += u32::from(noted && files.disk().0[&last].len() < length);
+        assert_eq!(all(&files), right, "facts {of_facts}, syncs {keeps_syncs}, killed at {at} of {}", record.len());
+    }
+    let made_again = made_again.get();
+    println!(
+        "facts {of_facts}, syncs {keeps_syncs}: {moved} of {} kills behind the cut; made again {made_again}; {right:?}",
+        record.len()
+    );
+    assert!(moved > 5 && made_again > record.len(), "{moved}, {made_again}");
+}
+
 #[test]
-fn a_loss_whose_place_has_moved_counts_once() {
+fn a_statement_whose_place_has_moved_counts_once() {
+    a_loss_whose_place_has_moved(false, true);
+}
+
+#[test]
+fn a_fact_whose_place_has_moved_counts_once() {
+    a_loss_whose_place_has_moved(true, true);
+}
+
+#[test]
+fn whose_place_has_moved_where_syncs_are_not_kept() {
+    a_loss_whose_place_has_moved(false, false);
+    a_loss_whose_place_has_moved(true, false);
+}
+
+/// A store that was closed in order where syncs are not kept, and the end of one of its logs is lost: the word of the close is all that
+/// says so, for `confirmed` is an older one. The length that the lost file has now, too.
+fn only_the_close_knows(of_facts: bool, index: bool) -> (ceg_store::sim::Disk, Settings) {
     let set = Settings { flush_every: 1000, ..settings() };
-    for of_facts in [false, true] {
-        let files = SimFiles::new();
-        let (s, _) = open_as(&files, 1, set).unwrap();
-        let change = |n: u8| s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 300]) }]).unwrap();
-        (0..5).for_each(|n| put(&s, n).unwrap());
-        (0..4).for_each(change);
-        let older = files.disk().0["confirmed"].clone();
-        (5..8).for_each(|n| put(&s, n).unwrap());
-        (4..8).for_each(change);
-        s.close().unwrap();
-        let mut disk = files.disk();
-        disk.0.insert("confirmed".into(), older);
-        let of = if of_facts { "own-0" } else { "log-0" };
-        let last = disk.0.keys().rfind(|n| n.starts_with(of)).unwrap().clone();
-        let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
-        log.truncate(log.len() - 100);
-        let length = log.len();
-        let files = SimFiles::from_disk(disk.clone(), true);
-        let (s, at_once) = open_as(&files, 1, set).unwrap();
-        let record = files.record();
-        drop(s);
-        let count = |o: &Opening| if of_facts { o.counts.facts } else { o.counts.statements };
-        assert!(at_once.cut > 0 && at_once.damage.iter().any(|d| d.kind == log::Harm::End), "{at_once:?}");
-        let mut moved = 0;
-        for at in 0..=record.len() {
-            let killed = record.killed(at);
-            let noted = killed.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
-            moved += u32::from(noted && killed.disk().0[&last].len() < length);
-            for time in 0..2 {
-                let (s, then) = open_as(&killed, 1, set).unwrap();
-                let what = format!("facts: {of_facts}, killed at {at} of {}, open {time}", record.len());
-                assert_eq!(then.damage.len(), at_once.damage.len(), "{what}: {then:?}");
-                assert_eq!(count(&then), count(&at_once), "{what}: {then:?}\n{at_once:?}");
-                drop(s);
+    let files = SimFiles::new();
+    let poor = Keeps(files.clone(), false);
+    let (s, _) =
+        ceg_store::store::Store::open(std::sync::Arc::new(poor.clone()), || set.open_index(poor), ByBytes(1), set)
+            .unwrap();
+    let mut older = None;
+    for n in 0..8 {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+        s.change(&[Change { space: 1, key: &[n as u8], value: Some(&[n as u8; 300]) }]).unwrap();
+        if n == 4 {
+            older = Some(files.disk().0["confirmed"].clone());
+        }
+    }
+    s.set_proof(1, 1, b"proof").unwrap();
+    s.close().unwrap();
+    let mut disk = files.disk();
+    assert!(!disk.0["closed"].is_empty());
+    disk.0.insert("confirmed".into(), older.unwrap());
+    let last = disk.0.keys().rfind(|n| n.starts_with(if of_facts { "own-0" } else { "log-0" })).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 500);
+    if !index {
+        disk.0.remove("index");
+    }
+    (disk, set)
+}
+
+type OnKeeps = ceg_store::store::Store<Keeps, ceg_store::index::RedbIndex<Keeps>, ByBytes>;
+
+fn open_where(files: &SimFiles, keeps_syncs: bool, set: Settings) -> Result<(OnKeeps, Opening)> {
+    let files = Keeps(files.clone(), keeps_syncs);
+    ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
+}
+
+/// Any error of an open that looks after the word of a close leaves that word and the index as they are: no room, not even in the reserve; a
+/// write and a sync that fail, at every place. The open after that tells the loss and counts it.
+#[test]
+fn an_error_leaves_the_word_of_a_close() {
+    for (of_facts, index) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (mut disk, set) = only_the_close_knows(of_facts, index);
+        let told = |o: &Opening| {
+            let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
+            all.sort();
+            (all, o.counts, o.cut)
+        };
+        let whole = SimFiles::from_disk(disk.clone(), false);
+        let right = told(&open_where(&whole, false, set).unwrap().1);
+        let operations = whole.operations();
+        assert!(right.0.iter().any(|d| d.contains("End")), "{right:?}");
+        let mut failed = 0;
+        let mut ask = |disk: &ceg_store::sim::Disk, break_it: &dyn Fn(&SimFiles), what: String| {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            break_it(&files);
+            let first = open_where(&files, false, set).map(|(_, o)| told(&o));
+            files.heal();
+            failed += u32::from(first.is_err());
+            let then = told(&open_where(&files, false, set).unwrap().1);
+            assert_eq!(then, right, "facts {of_facts}, index {index}, {what}: first {first:?}");
+        };
+        for at in 0..operations {
+            for fault in [Fault::Full, Fault::Sync, Fault::ShortWrite] {
+                ask(&disk, &|f| f.fail_at(at, fault), format!("{fault:?} at {at}"));
             }
         }
-        println!("facts: {of_facts}: {moved} of {} kills behind the cut", record.len());
-        assert!(moved > 5, "{moved}");
+        disk.0.get_mut("reserve").map(std::sync::Arc::make_mut).unwrap().clear();
+        for free in [0, 1, 40, 200, 700] {
+            ask(&disk, &|f| f.set_free(Some(free)), format!("{free} bytes free and no reserve"));
+        }
+        println!("facts {of_facts}, index {index}: {failed} opens failed");
+        assert!(failed > 50, "{failed}");
     }
+}
+
+/// A folder that comes from a volume without syncs to one that keeps them: the word of its close is there and is asked all the same.
+#[test]
+fn the_word_of_a_close_is_asked_on_any_volume() {
+    for (of_facts, index) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (disk, set) = only_the_close_knows(of_facts, index);
+        let mut told = vec![];
+        for keeps_syncs in [false, true] {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let (s, opening) = open_where(&files, keeps_syncs, set).unwrap();
+            assert!(
+                opening.damage.iter().any(|d| d.kind == log::Harm::End),
+                "{of_facts} {index} {keeps_syncs}: {opening:?}"
+            );
+            told.push((opening.damage, opening.counts, opening.facts_lost, opening.statements_lost));
+            drop(s);
+            assert!(!files.disk().0.contains_key("closed"), "it counts once");
+        }
+        assert_eq!(told[0], told[1], "{of_facts} {index}");
+    }
+}
+
+/// One failing sync in an open after a close in order, where nothing is lost: the index stays, with its proofs, as long as the word of that
+/// close is there. Part C asks the same with failing reads and writes.
+#[test]
+fn a_failing_sync_does_not_cost_a_sound_index() {
+    let (_, set) = only_the_close_knows(false, true);
+    let files = SimFiles::new();
+    let (s, _) = open_where(&files, false, set).unwrap();
+    for n in 0..8 {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+    }
+    s.set_proof(1, 1, b"proof").unwrap();
+    s.close().unwrap();
+    let disk = files.disk();
+    let whole = SimFiles::from_disk(disk.clone(), false);
+    drop(open_where(&whole, false, set).unwrap());
+    let (mut failed, mut word_is_there) = (0, 0);
+    for at in 0..whole.operations() {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.fail_at(at, Fault::Sync);
+        failed += u32::from(open_where(&files, false, set).is_err());
+        files.heal();
+        let word = files.disk().0.get("closed").is_some_and(|b| !b.is_empty());
+        word_is_there += u32::from(word);
+        let (s, opening) = open_where(&files, false, set).unwrap();
+        assert!(opening.damage.is_empty() && opening.counts == Default::default(), "{at}: {opening:?}");
+        // once the word has gone the index is not trusted: an open that failed behind that costs it
+        assert!(!word || !opening.index_made_again, "{at}: a sound index was deleted");
+        if !opening.index_made_again {
+            assert_eq!(s.proof(1).unwrap().unwrap().1, b"proof", "{at}");
+        }
+    }
+    println!("{failed} opens failed, {word_is_there} with the word still there");
+    assert!(failed > 5 && word_is_there > 3, "{failed}, {word_is_there}");
+}
+
+/// A disk of a host that promises nothing of its syncs, where one thing that is asked fails: to open a file, its size, a read of it, a list of names. The one with this number.
+#[derive(Clone)]
+struct Unread {
+    files: SimFiles,
+    fails: u64,
+    /// How many so far, and the file of the one that failed.
+    seen: std::sync::Arc<std::sync::Mutex<(u64, Option<String>)>>,
+}
+struct UnreadFile(<SimFiles as Files>::File, String, Unread);
+
+impl Unread {
+    /// One more is asked, of this file.
+    fn asked(&self, of: &str) -> Result<()> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.0 += 1;
+        if seen.0 == self.fails {
+            seen.1 = Some(of.into());
+            return Err(Error::Io(std::io::Error::other("it cannot be read")));
+        }
+        Ok(())
+    }
+}
+
+impl Files for Unread {
+    type File = UnreadFile;
+    fn open(&self, name: &str, create: bool) -> Result<Option<UnreadFile>> {
+        // told apart: what cannot be opened to write in it is not taken for a file that is not there
+        if create {
+            self.asked(&format!("{name}, to write"))?;
+        } else {
+            self.asked(name)?;
+        }
+        Ok(self.files.open(name, create)?.map(|f| UnreadFile(f, name.into(), self.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.asked("a list")?;
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.files.free_space()
+    }
+    fn durability(&self) -> ceg_store::files::Durability {
+        ceg_store::files::Durability::BestEffort
+    }
+}
+
+impl ceg_store::files::File for UnreadFile {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.2.asked(&self.1)?;
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.2.asked(&self.1)?;
+        self.0.size()
+    }
+}
+
+/// Each time an open opens a file, asks its size or reads it, that fails once: of the word of a close, of the note of what was found, of the notes of losses, of the logs and of the index.
+/// None is taken for "there is nothing": the open ends with the error or tells all of it, and the next one tells the same.
+#[test]
+fn a_read_that_fails_is_not_taken_for_nothing() {
+    let told = |o: &Opening| {
+        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
+        all.sort();
+        (all, o.counts, o.cut, o.facts_lost, o.statements_lost)
+    };
+    let mut hit = std::collections::BTreeMap::<String, (u32, u32)>::new();
+    for of_facts in [false, true] {
+        let (closed, set) = only_the_close_knows(of_facts, true);
+        // the same after an open that was killed when all notes were written
+        let files = SimFiles::from_disk(closed.clone(), true);
+        drop(open_where(&files, false, set).unwrap());
+        let of = if of_facts { "facts-lost" } else { "statements-lost" };
+        let record = files.record();
+        let noted = (0..record.len()).map(|at| record.killed(at).disk()).find(|d| {
+            let there = |n: &str| d.0.get(n).is_some_and(|b| !b.is_empty());
+            there("not-told") && there(of) && !there("closed")
+        });
+        // names that only the index had, and it is gone
+        let mut named = closed.clone();
+        named
+            .0
+            .insert("facts-indexed".into(), [&b"records are lost; where:"[..], &77u64.to_le_bytes()].concat().into());
+        named.0.remove("index");
+        for disk in [closed, noted.unwrap(), named] {
+            let open = |files: &SimFiles, fails: u64| {
+                let files = Unread { files: files.clone(), fails, seen: Default::default() };
+                let index = || set.open_index(files.clone());
+                let opened = ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), index, ByBytes(1), set);
+                let opened = opened.map(|(_, o)| told(&o));
+                let seen = files.seen.lock().unwrap().clone();
+                (opened, seen)
+            };
+            let (right, (reads, _)) = open(&SimFiles::from_disk(disk.clone(), false), 0);
+            let right = right.unwrap();
+            assert!(!right.0.is_empty(), "{right:?}");
+            for fails in 1..=reads {
+                let files = SimFiles::from_disk(disk.clone(), false);
+                let (first, (_, name)) = open(&files, fails);
+                let Some(name) = name else { continue };
+                let name =
+                    if name.starts_with("log-0") || name.starts_with("own-0") { name[..4].to_owned() } else { name };
+                let all = hit.entry(name.clone()).or_default();
+                (all.0, all.1) = (all.0 + 1, all.1 + u32::from(first.is_err()));
+                let what = format!("facts {of_facts}, read {fails} of {reads}, of {name}");
+                if let Ok(first) = &first {
+                    assert_eq!(*first, right, "{what}: the open itself");
+                }
+                assert_eq!(open(&files, 0).0.unwrap(), right, "{what}: the next one, after {first:?}");
+            }
+        }
+    }
+    println!("reads that failed, and how often the open then did: {hit:?}");
+    for name in ["closed", "not-told", "facts-lost", "facts-indexed", "statements-lost"] {
+        let of = hit.get(name).copied().unwrap_or_default();
+        assert!(of.0 > 0 && of.0 == of.1, "{name}: {of:?}");
+    }
+    assert!(hit.values().map(|h| h.0).sum::<u32>() > 200, "{hit:?}");
 }

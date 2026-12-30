@@ -1176,3 +1176,29 @@ pub fn no_older_value_is_served<F: Files, I: ceg_store::index::Index>(
     }
     Ok(asked)
 }
+
+/// Disks that a power cut leaves. A cut that takes nothing says nothing: when this goes, at the end of a test, one disk in ten has to have
+/// lost something that was written and not safe.
+#[derive(Default)]
+pub struct Cuts {
+    disks: u64,
+    lost: u64,
+}
+
+impl Cuts {
+    pub fn disk(&mut self, record: &ceg_store::sim::Record, after: usize, variant: u64, rng: &mut Rng) -> Disk {
+        self.seen(record, after, record.disk(after, variant, rng))
+    }
+    pub fn seen(&mut self, record: &ceg_store::sim::Record, after: usize, disk: Disk) -> Disk {
+        self.disks += 1;
+        self.lost += u64::from(disk != record.killed(after).disk());
+        disk
+    }
+}
+
+impl Drop for Cuts {
+    fn drop(&mut self) {
+        println!("{} disks of a power cut, {} have lost something", self.disks, self.lost);
+        assert!(std::thread::panicking() || self.disks > 0 && self.lost * 10 >= self.disks, "the cuts took nothing");
+    }
+}

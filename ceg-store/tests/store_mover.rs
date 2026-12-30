@@ -128,7 +128,7 @@ fn cuts(disk: Disk) {
     }
     let record = files.record();
     let mut rng = Rng(7);
-    let mut halfway = 0;
+    let (mut halfway, mut took, mut disks) = (0, 0, 0);
     for after in 0..=record.len() {
         // every fifth place, and all near the end, with nothing, all and mixes of what was not safe
         if after % 5 != 0 && after + 8 < record.len() {
@@ -136,6 +136,9 @@ fn cuts(disk: Disk) {
         }
         for variant in 0..6 {
             let cut = record.disk(after, variant, &mut rng);
+            // a cut that takes nothing says nothing
+            disks += 1;
+            took += usize::from(cut != record.killed(after).disk());
             if after == record.len() {
                 is_wiped(&cut);
             }
@@ -148,6 +151,7 @@ fn cuts(disk: Disk) {
             }
         }
     }
+    assert!(took * 10 >= disks, "{took} of {disks} cuts took something");
     assert!(halfway > 10, "no cut fell into the middle");
 }
 
