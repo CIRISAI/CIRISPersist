@@ -100,6 +100,10 @@ aside. The parts' own lists, with reasons and sizes: `PROOF.md` ("The log: what 
 - **Damage:** a call that deletes stops where a statement that could speak against it cannot be read, and names the rows. A node goes on after a disk error and says so (`store_news()`,
   `Signal`), by the owner's decision of 28 December. A store that met a write error takes no more writes until it is opened again; a full disk no longer leads there with step 1's new head.
 
+**Faults of today's Persist that were met on the way and are not mended here** (the same on both stores; each page says what was run): a delegation that `delegations_to` does not find,
+an id that `lookup_by_id` never serves, a number that is kept and read by nothing (`design/ceg-store/step2/DOORS-2.md`, "Faults of today's Persist"); a trace in a room that is never taken
+(`ROOM-TRACES.md`, 5); five points about an agent's graph (`AGENT.md`, 10). All on `ceg-store/s2-shell`. None has an issue yet.
+
 ## The rules by which this work is done
 
 From the issue, and they hold for everybody who goes on:
