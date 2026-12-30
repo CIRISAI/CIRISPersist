@@ -74,3 +74,16 @@ Sizes are guesses for the build for size, none is built.
 | The word at `Index::flush` in `src/index/mod.rs` | "also while the disk syncs" is too strong by that | none |
 | Blocks kept in memory while the disk is full | a store without an index could start on a full disk; the design is in `PROOF.md`, "The index on a full disk" | 1 to 3 KB |
 | A test that names the order `newest-own` before `own-first` | it holds a tidying of facts together; written down in `src/log/mod.rs`, asked for by no test by name (part B) | none |
+
+## Where the runs of part C stood when they were stopped (2026-12-30, 15:58 UTC)
+
+**Unfinished.** All on `b42591d82`, `--no-fail-fast`, part C's 22 test files:
+
+- The lib: 29 passed.
+- `SHIFT` 0, 1, 2 and 3: 73 passed each, none failed. `SHIFT=4` was cut off after 68 passed, none failed. **5 to 15 have not run on this source.**
+- **The 104 planted mistakes have not run on it**, neither plain nor with `SHIFT=1`. They were last run whole on `75893a1dd`: 97 of 97 found, both ways. Of the seven that came
+  since, five were run on `bb2dac8f8` and found; "both heads go before the one with the shorter length is safe" was seen to fail by hand; "any place in a segment fits an index" has never run.
+- On sources before it, which do not count for it: `a71dab3ae` 15 of 16 shifts green, one test out of date under `SHIFT=10` and mended since; `a91914298` 0 to 14 green, 15 stopped.
+
+To go on, in a checkout of the head: `SHIFT=<n> cargo test --no-fail-fast --test 'index_*' --test proof_copied` for 4 to 15, some seven minutes each, then
+`python3 tests/index_breakages.py <a folder that does not exist>`, an hour or more, and the same with `SHIFT=1`. Alone, for tests with threads are in them.
