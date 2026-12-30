@@ -134,7 +134,9 @@ ALL = [
     ("moved: a statement's, in the walk", [(L, ".filter(is_new).map(mark).collect();", ".filter(is_new).map(self::mark).collect();")], FULL, "whose_place"),
     ("moved: a fact's, that the index has", [(L, "                news.held.push(mark(d));", "                news.held.push(self::mark(d));")], FULL, "whose_place"),
     ("moved: a statement's, by the log's own word", [(M, "statements.map(|d| lost::mark_as_noted(&known, d)).collect()", "statements.map(|d| lost::mark_as_noted(&[], d)).collect()")], FULL, "whose_place"),
-    ("moved: the word of a close goes before it is written down what it says", [(M, "    let (mut same, before) = (false", "    lost::take_away(files, CLOSED)?;\n    let (mut same, before) = (false")], FULL, "whose_place"),
+    ("moved: the word of a close goes before it is written down what it says", [(M, "    let before = evidence.losses().count();", "    lost::take_away(files, CLOSED)?;\n    let before = evidence.losses().count();")], FULL, "whose_place"),
+    ("an error of the log is passed over where the word of a close is asked", [(M, "Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,", "Some(covers) => open_log(log_files, settings, covers, evidence).is_ok_and(|l| l.0.covers() == covers),")], FULL, "of_a_close"),
+    ("the word of a close is not asked where syncs are kept", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files)?.filter(|_| files.durability() != Durability::Synced);\n    // the system")], FULL, "of_a_close"),
     ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]
