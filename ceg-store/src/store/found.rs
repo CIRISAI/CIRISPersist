@@ -51,9 +51,11 @@ const BROKE: [Broke; 6] = [Broke::Full, Broke::Io, Broke::Panicked, Broke::Stopp
 const DAMAGED: u8 = 65;
 const OTHER: u8 = 66;
 
-/// Whether these are the same damage, whatever else each open could say of it.
-fn same(a: &Damage, b: &Damage) -> bool {
-    (a.at, a.kind, &a.file) == (b.at, b.kind, &b.file) && (a.len == b.len || a.kind == Harm::Cut)
+/// Whether these are the same damage, whatever else each open could say of it. A file has one end to lose, and where it ends now
+/// is another place once an open has cut off what was torn there.
+pub(super) fn same(a: &Damage, b: &Damage) -> bool {
+    let place = a.at == b.at && (a.len == b.len || a.kind == Harm::Cut);
+    a.kind == b.kind && a.file == b.file && (place || a.kind == Harm::End)
 }
 
 /// How much is said of it: a walk that begins behind it does not know what is before it, and so on.
@@ -62,11 +64,11 @@ fn said(d: &Damage) -> usize {
     some.iter().filter(|s| **s).count()
 }
 
-/// These too, each once, as whoever knew most of it said it.
+/// These too, each once, as whoever knew most of it said it, and with the place that these have.
 pub(super) fn add(to: &mut Vec<Damage>, more: &[Damage]) {
     for d in more {
         match to.iter_mut().find(|t| same(t, d)) {
-            Some(t) if said(t) < said(d) => *t = d.clone(),
+            Some(t) if said(t) < said(d) || !(t.at == d.at && t.len == d.len) => *t = d.clone(),
             Some(_) => {}
             None => to.push(d.clone()),
         }

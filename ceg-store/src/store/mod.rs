@@ -889,17 +889,19 @@ fn open_log<F: Files>(
     let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, &mut |damage| {
         // what an open before this one wrote down and did not mend is no new loss
         let known = evidence.damage.clone();
+        let before = |d| known.iter().find(|k| found::same(k, d));
         evidence.add(damage);
         log::with_room(&**files, &mut || evidence.write(&**files))?;
         for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             let what = lost::what_to_say(d);
-            let mark = match known.contains(d) {
-                true => lost::mark(d),
-                false => lost::new_mark(&**files, what, d)?,
+            let mark = match before(d) {
+                Some(d) => lost::mark(d),
+                None => lost::new_mark(&**files, what, d)?,
             };
             log::with_room(&**files, &mut || lost::say(&**files, what, &[mark], false))?;
         }
-        let statements: Vec<_> = damage.iter().filter(|d| lost::hides_statements(d)).map(lost::mark).collect();
+        let statements = damage.iter().filter(|d| lost::hides_statements(d));
+        let statements: Vec<_> = statements.map(|d| lost::mark(before(d).unwrap_or(d))).collect();
         log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements, false))
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
