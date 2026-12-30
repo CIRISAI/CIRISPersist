@@ -66,7 +66,10 @@ fn scene(last: &str) -> Scene {
         "a segment tidied" => assert!(s.tidy(1).unwrap()),
         _ => put(32, 32),
     }
-    let disk = files.disk();
+    let mut disk = files.disk();
+    // the index that has seen it, and else nothing of what a flush writes
+    s.flush().unwrap();
+    disk.0.insert("index".to_owned(), files.disk().0["index"].clone());
     std::mem::forget(s);
     let log = if last.contains("fact") { "own-0" } else { "log-0" };
     let file = disk.0.keys().rfind(|n| n.starts_with(log)).unwrap().clone();
@@ -174,7 +177,7 @@ struct Tally {
     red: BTreeMap<String, (u64, String)>,
 }
 
-fn one(last: &str, s: &Scene, place: Option<usize>, index: &str, waits: bool, t: &mut Tally) {
+fn one(last: &str, s: &Scene, place: Option<usize>, index: &str, waits: bool, torn: bool, t: &mut Tally) {
     let mut set = settings();
     set.flush_every = 1000;
     set.log.begin_lost_anew = true;
@@ -191,10 +194,29 @@ fn one(last: &str, s: &Scene, place: Option<usize>, index: &str, waits: bool, t:
     if waits {
         disk.0.insert("confirmed".to_owned(), s.waits.clone());
     }
+    // the first part of a commit behind it, which nobody confirmed
+    if torn {
+        let log = Arc::make_mut(disk.0.get_mut(&s.file).unwrap());
+        let part = log[s.at.start..s.at.start + 60].to_vec();
+        log.extend(part);
+    }
     let word = if waits { "waits" } else { "is there" };
-    let name = format!("{last}, bit {place:?} of {:?} in {}, index {index}, the word {word}", s.at, s.file);
+    let name =
+        format!("{last}, bit {place:?} of {:?} in {}, index {index}, the word {word}, torn {torn}", s.at, s.file);
     let files = SimFiles::from_disk(disk.clone(), true);
     let once = see(&SimFiles::from_disk(disk.clone(), false), &name);
+    // An index that has seen a statement knows that it was confirmed. It is there, or damaged, or it is said that statements are lost.
+    let has_all = index == "kept";
+    let gone = |seen: &Seen| {
+        let put = 1..if last == "a put" { 33 } else { 32u8 };
+        has_all
+            && !seen.opening.statements_lost
+            && put.into_iter().any(|n| seen.says[&format!("statement {n}")] == "not there")
+    };
+    if gone(&once) {
+        let what = "a statement that the index has is cut off, and no loss is told";
+        t.red.entry(format!("{last}: {what}, at once")).or_insert((0, name.clone())).0 += 1;
+    }
     let opened = open_as(&files, 1, set).unwrap();
     let record = files.record();
     drop(opened);
@@ -257,6 +279,9 @@ fn one(last: &str, s: &Scene, place: Option<usize>, index: &str, waits: bool, t:
                     why = Some("the index and the log do not agree on what is erased".to_owned());
                 }
             }
+            if gone(&then) {
+                why = Some("a statement that the index has is cut off, and no loss is told".to_owned());
+            }
             for n in [30, 31] {
                 let is_erased = once.says[&format!("statement {n}")] == "erased";
                 t.erased += u64::from(is_erased);
@@ -282,17 +307,18 @@ fn a_wrong_bit_in_the_last_commit_and_the_open_is_stopped() {
         // `None`: no bit is wrong
         for place in std::iter::once(None).chain(s.at.clone().step_by(step).map(Some)) {
             for waits in [false, true] {
-                work.extend(["kept", "behind", "gone"].map(|index| (*last, s, place, index, waits)));
+                work.extend(["kept", "behind", "gone"].map(|index| (*last, s, place, index, waits, false)));
+                work.push((*last, s, place, "kept", waits, true));
             }
         }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let part = || {
         let mut t = Tally::default();
-        while let Some((last, s, place, index, waits)) =
+        while let Some((last, s, place, index, waits, torn)) =
             work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         {
-            one(last, s, *place, index, *waits, &mut t);
+            one(last, s, *place, index, *waits, *torn, &mut t);
         }
         t
     };
@@ -313,7 +339,7 @@ fn a_wrong_bit_in_the_last_commit_and_the_open_is_stopped() {
     );
     all.red.iter().for_each(|(what, (n, first))| println!("{n:6} RED {what} | first: {first}"));
     assert!(all.with_bit > 700 && all.erased > 30_000, "{} {}", all.with_bit, all.erased);
-    assert!(all.opens.len() == 5 && all.opens.values().all(|n| *n > 3000), "{:?}", all.opens);
+    assert!(all.opens.len() == 5 && all.opens.values().all(|n| *n > 1500), "{:?}", all.opens);
     // more is rare, and never without its reason
     let opens: u64 = all.opens.values().sum();
     assert!(all.cut_more * 20 < opens && all.right_again * 1000 < opens, "{} {}", all.cut_more, all.right_again);

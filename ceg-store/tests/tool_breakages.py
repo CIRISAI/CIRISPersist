@@ -163,7 +163,7 @@ M = [
     ("store: a word waits one commit longer for its sync", [(CHAIN, "const SURE_EVERY: u32 = 32;", "const SURE_EVERY: u32 = 33;")], [SIM]),
     ("store: note_the_end leaves one place", [(CHAIN, "let places = if last { 2..3 } else { 0..2 };", "let places = if last { 2..2 } else { 0..2 };")], [SIM]),
     ("store: note_the_end syncs nothing", [(CHAIN, "        self.sure.as_ref().map_or(Ok(()), |f| f.sync())", "        Ok(())")], [SIM]),
-    ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        let floor", "            None => HEADER,\n        };\n        let floor")], [SIM]),
+    ("store: without a word all is cut off", [(CHAIN, "            None => all,\n        };\n        // And what", "            None => HEADER,\n        };\n        // And what")], [SIM]),
     ("store: what is read behind the word counts for nothing", [(CHAIN, "if t.sure > t.end && t.sure <= s.size {", "if false {")], [SIM]),
     ("store: the word counts for nothing", [(CHAIN, "            Some(p) if p.segment == last && s.header.is_none_or(|h| h.end == 0) => p.offset,\n", "")], [SIM]),
     ("store: an older value says nothing", [(SCAN, "                old.offset.saturating_add(old.len)\n", "                0\n")], [SIM]),
@@ -176,6 +176,21 @@ M = [
         (CHECK, "                    fault(match hole {",
          "                    if matches!(hole, Hole::WrittenOver) { last_hole = Some(at); continue; }\n                    fault(match hole {")], [HALF]),
     ("a loss of facts before is not in the last line, after opens that failed", [(CHECK, "(false, true) => Some(\"facts were\"),", "(false, true) => None,")], [OPENS]),
+    # each of these went by while a test let a difference pass without a proof that it was a harmless one
+    ("a damaged mark is no fault", [(CHECK, 'fault("the mark that says whether the body is overwritten is damaged");', "")], [SIM]),
+    ("a file is blamed that nobody hurt", [
+        (CHECK, "    small(view, &mut faults, out)?;\n",
+         "    small(view, &mut faults, out)?;\n    if !view.changes.is_empty() && !faults.0.is_empty() { faults.add(\"lock\", None, \"nothing\"); }\n")], [SIM]),
+    ("the comparison panics where much is wrong", [
+        (COMPARE, "        let number = entry.and_then(number);\n",
+         "        let number = entry.and_then(number);\n        assert!(self.answer.differences.len() < 3);\n")], [INDEX]),
+    ("something is left out though the log is sound", [
+        (COMPARE, "        self.numbers();", "        self.numbers();\n        self.answer.left_out += self.has.len() % 2;")], [INDEX]),
+    ("store: what the index has seen is cut off", [(CHAIN, "        let sure = sure.max(seen);\n", "        let sure = sure.max(seen.min(HEADER));\n")], [HALF]),
+    ("store: any place in the last segment is one of the index", [
+        (CHAIN, "if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset)", "if h.at.offset > p.offset && h.at.offset < p.offset)")], [HALF]),
+    ("store: a place in the middle of a commit is one of the index", [
+        (CHAIN, "h.at.offset + h.at.len >= p.offset)", "h.at.offset + h.at.len > p.offset)")], [HALF]),
 ]
 
 

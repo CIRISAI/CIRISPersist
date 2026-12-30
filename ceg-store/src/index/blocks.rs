@@ -22,7 +22,8 @@
 //!
 //! - A sync writes the changed sums and the head with the next sequence number, into the place that has not the
 //!   newest head, and then syncs the file. So there is always one whole head from a finished sync, and
-//!   redb's head and its file's length change together or not at all.
+//!   redb's head and its file's length change together or not at all. A shorter length has a sync of its own, and the file is
+//!   cut behind it; where a process ends in between, the next open cuts it.
 //! - **When redb has gone over to its next commit, both places get that head before the sync is done**, which
 //!   takes one more sync. From then on redb writes over what only the commit before could reach, and the older head
 //!   would lead there. It must not be there: a head that is damaged later looks like one that a power cut tore, and
@@ -148,6 +149,11 @@ fn part(group: u64, sums: &[u8; BLOCK]) -> u32 {
 /// How many groups a file of redb's of this length has.
 fn groups_of(len: u64) -> u64 {
     (len / BLOCK as u64).saturating_sub(1).div_ceil(GROUP)
+}
+
+/// Where our file ends for one of redb's of this length: the two heads, all blocks but the first, and the sums of each group.
+fn end_of(len: u64) -> u64 {
+    BLOCK as u64 * (1 + (len / BLOCK as u64).max(1) + groups_of(len))
 }
 
 impl Group {
@@ -386,9 +392,10 @@ impl<F: File> Blocks<F> {
         Ok(())
     }
 
-    /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
+    /// The file itself grows when a block is written. When redb's file gets shorter, ours does, in the sync.
     fn set_len(&self, len: u64) -> Result<()> {
-        let s = &mut *self.to_change()?;
+        let mut state = self.to_change()?;
+        let s = &mut *state;
         if len == s.len {
             return Ok(());
         }
@@ -403,19 +410,18 @@ impl<F: File> Blocks<F> {
             for group in groups_of(len)..groups_of(s.len) {
                 s.all ^= std::mem::take(&mut self.group(s, group)?.part);
             }
-            let end = match len / BLOCK as u64 {
-                0 | 1 => sums_at(0),
-                blocks => place(blocks - 1).2 + BLOCK as u64,
-            };
             // sums of blocks that are gone may stay: a block is written again before it is read
-            s.groups.retain(|g, _| sums_at(*g) < end);
-            if self.file.size()? > end {
-                self.file.truncate(end)?;
-            }
+            s.groups.retain(|g, _| *g < groups_of(len));
         }
         s.changed = true;
-        s.len = len;
-        Ok(())
+        let was = std::mem::replace(&mut s.len, len);
+        drop(state);
+        // redb does this after the last sync of a commit, and a process may end before the next one: the head goes first, for
+        // a file that is shorter than it says has not the sums that it knows
+        match len < was {
+            true => self.sync_now(),
+            false => Ok(()),
+        }
     }
 
     fn sync(&self) -> Result<()> {
@@ -460,7 +466,12 @@ impl<F: File> Blocks<F> {
             drop(state);
             self.sync_file()?;
             // the same once more
-            self.state().map(drop)?;
+            state = self.state()?;
+        }
+        // What is behind the end is no part of the sum of the sums, and must not be read as sums when redb's file grows again. If a
+        // process ended before this, the next sync does it, and redb syncs its own head in an open before it sets a length
+        if self.file.size()? > end_of(state.len) {
+            self.file.truncate(end_of(state.len))?;
         }
         Ok(())
     }

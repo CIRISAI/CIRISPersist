@@ -138,7 +138,7 @@ fn a_flipped_bit_at_any_moment() {
 /// that was not confirmed.
 #[test]
 fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
-    let (mut disks, mut took, mut told, mut cut_off, mut by_a_read) = (0, 0, 0, 0, 0);
+    let (mut disks, mut took, mut told, mut cut_off, mut by_a_read, mut not_read) = (0, 0, 0, 0, 0, 0);
     for seed in 1..=if full() { 20 } else { 2 } {
         let files = SimFiles::new();
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
@@ -178,8 +178,29 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
                 Err(Error::Damaged { file, .. }) if file == "index" => open(&files).unwrap(),
                 opened => opened.unwrap_or_else(|e| panic!("{place}: {e}")),
             };
-            let Ok(found) = content(&s) else { continue };
+            let found = match content(&s) {
+                Ok(found) => found,
+                // a bit of the index is wrong, and only a read met it: the store says so, and there is nothing to compare
+                Err(e) => {
+                    let of_index = matches!(&e, Error::IndexBroken)
+                        || matches!(&e, Error::Damaged { file, .. } if file == "index");
+                    assert!(of_index && hit.is_none(), "{place}: {e}");
+                    not_read += 1;
+                    continue;
+                }
+            };
             disks += 1;
+            // what this open took out of the logs: from the first byte on that is not as it was
+            let now = files.disk();
+            let ends: Vec<_> = logs
+                .iter()
+                .map(|(name, was)| {
+                    let is = now.0.get(*name).map_or(&[][..], |b| &b[..]);
+                    let same = was.iter().zip(is).take_while(|(a, b)| a == b).count();
+                    (*name, &was[..], same)
+                })
+                .filter(|(_, was, same)| *same < was.len())
+                .collect();
             for (name, value) in &want {
                 match found.get(name) {
                     Some(v) if v == value => continue,
@@ -199,7 +220,17 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
                 if is_in(key) || matches!(value, Found::Value(b) if b.len() > 3 && last(b)) {
                     continue;
                 }
-                if opening.cut > whole.1.cut {
+                let was_cut = |b: &[u8]| {
+                    !b.is_empty() && ends.iter().any(|(_, was, from)| was[*from..].windows(b.len()).any(|w| w == b))
+                };
+                let word_was_cut = || match value {
+                    Found::Value(b) => was_cut(&b[b.len().saturating_sub(16)..]),
+                    // the word of the erasure, of a row or of one voice
+                    Found::Erased => ends.iter().any(|(name, was, from)| {
+                        raw_records(name, was).iter().any(|r| r.to > *from && [4, 5].contains(&was[r.from + 1]))
+                    }),
+                };
+                if opening.cut > whole.1.cut && (was_cut(key) || word_was_cut()) {
                     cut_off += 1;
                     by_a_read += u64::from(hit.is_none());
                 } else if hit.is_none() && (!opening.damage.is_empty() || opening.facts_lost) {
@@ -213,8 +244,8 @@ fn what_a_flipped_bit_takes_lay_in_what_it_hit() {
             }
         }
     }
-    println!("{disks} disks, {took} things gone: {cut_off} cut off at the end, {by_a_read} of them for a bit that was only read wrongly, {told} told of after a wrong read, all others hit");
-    assert!(took > 50);
+    println!("{disks} disks, {took} things gone: {cut_off} cut off at the end, {by_a_read} of them for a bit that was only read wrongly, {told} told of after a wrong read, all others hit; {not_read} not read for a bit of the index");
+    assert!(took > 50 && cut_off > 0 && not_read * 20 < disks, "{took} {cut_off} {not_read} of {disks}");
 }
 
 /// [`Work`], and why its looks failed.

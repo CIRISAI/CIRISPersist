@@ -369,6 +369,11 @@ impl Work {
         damage
     }
 
+    /// Is it a statement in the first segment that is there and is under a key?
+    fn is_under_a_key(&self, h: &Held) -> bool {
+        h.at.segment == 1 && !h.erased && !ByBytes.read(&self.texts[&h.number].0).keys.is_empty()
+    }
+
     /// Is the end of this text in a file?
     fn in_a_file(&self, text: &[u8]) -> bool {
         let end = &text[text.len() - 16..];
@@ -376,16 +381,19 @@ impl Work {
     }
 }
 
-/// A log of some segments whose first one was tidied.
+/// A log of some segments whose first one was tidied: the first of some that has what is asked for here, whatever `SHIFT` is.
 fn tidied() -> Work {
-    let mut w = Work::new(11);
-    (0..12).for_each(|_| w.put(3));
-    // something is erased in it, so that tidying gains
-    let first = held(&w.p.real)[&1];
-    w.erase(&first.row);
-    w.tidy(1);
-    assert!(w.p.told.moved > 0);
-    w
+    let one = |seed| {
+        let mut w = Work::new(seed);
+        (0..12).for_each(|_| w.put(3));
+        // something is erased in it, so that tidying gains
+        let first = held(&w.p.real)[&1];
+        w.erase(&first.row);
+        w.tidy(1);
+        let is_left = held(&w.p.real).values().any(|h| w.is_under_a_key(h));
+        (w.p.told.moved > 0 && is_left).then_some(w)
+    };
+    (11..31).find_map(one).expect("no log of twenty has a segment that was tidied and says something")
 }
 
 /// A statement whose text is damaged is in an index made again, with nothing read from it: it is found by its
@@ -395,7 +403,7 @@ fn a_damaged_text_is_found_and_erased() {
     let mut w = tidied();
     let before = held(&w.p.real);
     let read = |n: &Number| ByBytes.read(&w.texts[n].0);
-    let bad = *before.values().find(|h| h.at.segment == 1 && !h.erased && !read(&h.number).keys.is_empty()).unwrap();
+    let bad = *before.values().find(|h| w.is_under_a_key(h)).unwrap();
     let (text, key) = (w.texts[&bad.number].0.clone(), read(&bad.number).keys[0]);
     let under = |p: &Pair| {
         let mut there = false;

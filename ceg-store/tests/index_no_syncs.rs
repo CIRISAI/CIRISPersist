@@ -197,6 +197,11 @@ fn what_a_volume_without_syncs_gives() {
             count.values().sum::<u64>() - count.get("CUTS THAT LOST SOMETHING").unwrap_or(&0)
         );
         assert!(count.values().sum::<u64>() > 1000 * env("SEEDS", 10), "too few disks: {count:?}");
+        if env("COMPARE", 1) == 1 {
+            let bad =
+                ["WRONG", "THE PROCESS ENDS", "a panic out of the open", "a panic in a read", "a panic in closing"];
+            assert!(bad.iter().all(|k| !count.contains_key(*k)), "{count:?}");
+        }
         // and that syncs are not kept has to show
         assert!(
             ["a state that was", "CUTS THAT LOST SOMETHING"].iter().all(|k| count.get(*k).is_some_and(|n| *n > 100)),
