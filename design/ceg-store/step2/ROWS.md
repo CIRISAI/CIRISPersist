@@ -752,7 +752,7 @@ names, as Persist does. A read is never an error, a blob is never half there, an
 - **After a panic the lock goes on.** What the second call says is then either what a whole call says or what a second one says: a drop
   says 0 and not 2, a delete says "was not held", a batch of chunks says that the place is taken. The caller of the first call was told nothing.
 
-**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 138 mistakes into a checkout, builds once and runs the tests
+**All of them again, on any commit:** `python3 design/ceg-store/step2/plants_rows.py FOLDER` writes 148 mistakes into a checkout, builds once and runs the tests
 with each: 56 of the reads, the rule, a genesis and the threads, a write without the lock for each of the 36 functions, `drop_held_row` among
 them, and 23 of the list of changed facts (section 18). It takes some 20 minutes on four cores. None was missed on `5a385bd8`. A mistake whose text is gone stops it, by name. Not in it: the
 comparison with a deceived count (chance), the stub of a row not held (`tests/ceg_erase.rs`, by hand), and `tests/ceg_damaged_row.rs` and `tests/halt_lost.rs`.
@@ -966,29 +966,54 @@ Only another program can read a statement otherwise, so each build looks once at
   A store that is closed goes on there at the next open. The end is the newest statement of the moment when it began, for what comes later this build has put itself.
 - **When one is missing** the host is told at once (`News::unfinished`, and an error in the log). The store goes on serving, **and answers may lack rows until the host opens it again**: that open makes the index again.
 - It also sees a statement that the index does not hold at all, which the look at the open passes over.
-- **The host reads it** in `Engine::store_news()`, as `News::index_look`: the number of the build and what it found, with the count of the undecided. `News::is_well()` does not go by that count.
+- **The host reads it** in `Engine::store_news()`, as `News::index_look`: the number of the build and what it found, with the count of the undecided **by the kind of key** (`Undecided`). `News::is_well()` does not go by that count.
 - After an index that was made again no pass begins, for it would ask this build for what it has just put. The note says "made again by this build" and not that anybody has looked. A record of the log that is damaged is told by the open
   itself, at every open (`a_damaged_record_is_told_at_every_open_and_the_index_is_made_again_once`).
-- **It decides what it can see.** A list is read 20,000 deep. A statement further down is counted, and so is one of which another key was found. A question of the store "is this one under this key" would decide them all; it is not in this version.
+- **It decides what it can see.** A list is read 20,000 deep, and once in a pass. A statement that stands further down in one of its lists is counted as undecided, under the kind of that key, though it was found under all its other keys. A question of the store "is this one under this key" would decide them all; it is not in this version.
   With "well but for N" this build does not look again.
 
-**Measured**, with a put every 6 ms beside it. The made store is one single chat of ten writers, the worst there is for the lists; everything was in the system's cache:
+**Measured**, a release build, with a put every 6 to 8 ms beside it. "Many chats": messages of the producer of `src/ask`, in 333 rooms of 3,000 with 12 members each of 1,000 people, mixed. "One chat": one room, ten writers. The first
+three were in the system's cache. The last two began with nothing of the files in memory and had 1.5 GB of it, on this container's virtual disk; the store had grown by the puts before.
 
-| | 17,000 statements | 1,000,000 |
-|---|---|---|
-| the whole pass | 2.4 s | 232 s |
-| read, in calls | 166 MB | 20 GB |
-| undecided | none | 978,086 |
-| the longest read of a list, 13 in all | 19 ms | 59 to 67 ms |
-| the longest wait of a put beside it | 16 to 22 ms | 53 ms |
-| the same without a pass | 8 to 11 ms | 38 ms |
+| | statements | the pass | read, in calls | of that from the disk | undecided |
+|---|---|---|---|---|---|
+| one chat | 17,000 | 2.4 s | 0.2 GB | | none |
+| one chat | 1,000,000 | 206 s | 20 GB | | 978,086 |
+| many chats | 1,067,817 | 686 s | 43 GB | 0.4 GB | 1,045,856 |
+| one chat, cold | 1,457,983 | 388 s | 27 GB | 13 GB | 1,435,983 |
+| many chats, cold | 1,278,993 | 716 s | 53 GB | 12 GB | 1,257,071 |
 
-So once for each build 13 writes wait some 50 ms. With lists read 5,000 deep no put waits longer than without a pass, and of 17,000 statements 12,000 are undecided. Not measured: a disk that is slow, a phone, and a store of many chats, where fewer
-are undecided.
+During the first two minutes of the last one something else was compiled on the machine.
 
-**No strong net, then:** in a large store with one long list most statements are looked for under their names and their place among the rows, and not under their family, their author and their subject.
+**The undecided of many chats stand under one key alone, the rows of a family**: `chat` is one family for all chats, so that list has the whole store in it. Under their signer, their author, their subject, the rows that they name and their place in order all were
+found. In the one huge chat they are undecided under its signers and its writers too.
 
-**Planted, each found:** 18 mistakes of the look in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
+**What a miss there would mean:** the row is found by its room, its author, its signer and its place, and not by "all rows of the family `chat`". **Who asks that** (read, not run): nobody in this crate asks it of `chat`. `rows_by_family`, `over_in` and
+`edition2_rows_of_family` are asked for the families of seats, membership, delegations, takedowns, objections, occurrences, grants, traces, builds and files, and `FederationDirectory::edition2_rows_of_family` is open to a host. Each of those families has its own list, decided whole
+up to 20,000 rows. A node with more traces or files than that has the weak place there: a trace is found by its family when an agent's traces are deleted.
+
+**How long a put waits**, 1,000,000 statements:
+
+| | puts | middle | 999 of 1,000 | more than 50 ms | more than 100 | the longest |
+|---|---|---|---|---|---|---|
+| one chat, 15 min with the pass | 115,457 | 1.1 ms | 15 ms | 5 | 0 | 91 ms |
+| 15 min without | 115,015 | 1.1 | 17 | 1 | 0 | 59 |
+| 15 min with it, again | 113,091 | 1.2 | 16 | 4 | 0 | 53 |
+| 15 min without, again | 114,420 | 1.1 | 15 | 1 | 1 | **499** |
+| many chats, 25 min with the pass | 173,891 | 1.4 | 33 | 16 | 7 | 247 |
+| 5 min without | 37,285 | 1.1 | 28 | 1 | 2 | 287 |
+| many chats, cold, 25 min with it | 179,464 | 1.2 | 33 | 22 | 8 | 407 |
+| one chat, cold, 15 min with it | 113,358 | 1.2 | 15 | 9 | 0 | 86 |
+| 5 min without | 37,833 | 1.2 | 16 | 1 | 0 | 65 |
+
+**A put that waits longer than 100 ms waits for the disk.** Of these 18, 16 were one sync of a file each, by a clock round every sync, with the pass and without it. One waited 124 ms for a list that the pass read, cold. One of 117 ms, cold, is not explained. A wait of 503 ms that was seen
+once, before there was such a clock, is most likely such a sync too; that cannot be shown any more.
+What the pass does add is some 13 waits of about 50 ms in one chat, and in many chats some 2,300 lists of 25 to 60 ms, spread over the first minutes, for which about one put in 300 waited longer than 25 ms.
+
+**A fault that the one chat did not show.** The first form of the pass forgot all lists when its memory for them was full, and read them again. In 333 mixed chats it came to 9,888 statements in 420 s, and 5 of 100 puts waited 21 ms or more. Now each list is read once, room is made from
+what the pass has gone by, and without room it is undecided (`no_list_is_read_twice`). The most that it kept was 3.9 million numbers, 16 MB.
+
+**Planted, each found:** 28 mistakes of the look in `plants_rows.py`, with "a kept proof outlives a change of the rules" among them; also: the address of a file is read otherwise, one name is left out, the decoder takes what it refused, a
 missing key is passed over. "The sample is taken through the index" cannot be written, for the function has no store; a test takes the sample with the index gone.
 
 **Which question reads everything at the start of an `Engine`** (section 20; seen with a debugger). On SQLite `plan_statistics_at_open`, at every open. On the new store `unreadable_bundles`, by `Engine::lost_root`, and **only where no
