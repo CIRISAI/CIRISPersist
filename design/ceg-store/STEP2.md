@@ -1044,14 +1044,17 @@ All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask th
 
 Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. 
 
-**A withdrawal's header says "final" before its bytes are gone; from that instant they are given to nobody, and the sweep of withdrawals takes them.** `execute_cut`
+**A withdrawal's header says "final" before its bytes are gone; from that instant they are given to nobody, as long as the withdrawal can be read, and the sweep of
+withdrawals takes them.** Where the withdrawal itself is damaged that does not hold: see "Known" below. `execute_cut`
 (`src/ask/disclosures.rs`) writes the header with `put_erasure_execution` and then deletes with `cut_words`, one `delete_blob` for each address: two transactions and
 more on SQLite too (read). With the header, in the same change, the new store notes that bytes are to go after it (`cut` and the notice's id).
 A node that ended between the two finds the note at its next open and `News::unfinished` tells of it. `Engine::withdrawal_sweep` deletes the bytes, and takes away the note of each withdrawal
 that it settled, if the note was there when it began; a note whose withdrawal cannot be read, waits or fails stays and is told. Nothing but a withdrawal writes such a note
-today (read): `execute_cut` also takes a notice as its act, and nobody in the crate calls it so; a takedown cuts words without a header of their own. **Known:** if
-the withdrawal itself is damaged in that time, a file's bytes are served again, for only its words have a tombstone and nothing says any more that it was withdrawn;
-`Engine::damaged_statements` names the withdrawal, and any peer that has it mends that. **The
+today (read): `execute_cut` also takes a notice as its act, and nobody in the crate calls it so; a takedown cuts words without a header of their own. **Known:** a
+file's bytes are served again while three things hold together: the withdrawal's own statement is damaged, in the time between its header and the delete, and no peer
+that has it has mended it yet. Only the file's words have a tombstone, and nothing says any more that it was withdrawn; `Engine::damaged_statements` names the withdrawal. Step 3
+closes it in `src/ask`: the bytes get their tombstone with the header. Where the sweep could not note that a withdrawal is carried out, the news say so
+(`noting that withdrawals are carried out`), and the next sweep, which settles it again, does it. **The
 upkeep does not take these bytes**, for whether another row keeps the same ones is judged in `src/ask`, and the header names all addresses, also those that stay. A
 delete that the disk refused is another matter: there it was judged, so the upkeep takes the rest.
 

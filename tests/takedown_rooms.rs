@@ -2235,6 +2235,66 @@ fn a_sweep_takes_away_the_notes_of_what_it_settled_and_no_other() {
     });
 }
 
+/// A sweep settles a withdrawal and the disk refuses to note it, once. The host hears of it in the news, and by no failure of the sweep, for the
+/// bytes are gone. **The next sweep settles the same withdrawal again**, so the note goes and nothing is told any more. Also over a new start.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_settled_withdrawal_that_could_not_be_noted_is_noted_by_the_next_sweep() {
+    big(|| async {
+        let mut refused = 0;
+        for start in [false, true] {
+            let mut s = Scene::new("sqlite::memory:").await;
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let b = b.clone();
+            let mark = "A FILE THAT IS TAKEN BACK";
+            let bytes = file_of(mark);
+            let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000);
+            let f = f.await;
+            // it is carried out at once, and the note of it stays: the function that takes it away is refused
+            b.for_tests().fails("cuts_are_done");
+            s.takes_back(&s.c, &s.first, &f.st, 3000).await;
+            b.for_tests().works_again();
+            let notes = |s: &Scene| {
+                let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                    panic!("the CEG store")
+                };
+                let all = b.everything().expect("a look");
+                let is_note = |l: &&String| l.starts_with("fact PURGE_NOTICES 637574");
+                all.iter().filter(is_note).count()
+            };
+            let unfinished = |s: &Scene| s.b.engine.store_news().expect("the news").unfinished;
+            assert_eq!((notes(&s), s.on_disk(mark)), (1, Some(false)));
+            b.for_tests().disk_is_full(true);
+            let said = s.b.engine.withdrawal_sweep().await.expect("the sweep");
+            assert_eq!((said.settled, said.failed), (1, 0), "{said:?}");
+            assert_eq!(notes(&s), 1, "it could not be written");
+            let told = unfinished(&s);
+            assert!(
+                matches!(&told[..], [u] if u.left == 1 && u.work.contains("noting") && u.first.is_some()),
+                "{told:?}"
+            );
+            refused += 1;
+            b.for_tests().disk_is_full(false);
+            drop(b);
+            if start {
+                starts_anew(&mut s).await;
+                assert_eq!(notes(&s), 1);
+                assert!(unfinished(&s).is_empty(), "its bytes are gone");
+                let keys = s.b.engine.set_local_device_keys(Default::default());
+                keys.await.expect("the keys");
+            }
+            let said = s.b.engine.withdrawal_sweep().await.expect("the sweep");
+            assert_eq!((said.settled, said.failed), (1, 0), "{said:?}");
+            assert_eq!(notes(&s), 0, "a new start {start}");
+            assert!(unfinished(&s).is_empty());
+        }
+        assert_eq!(refused, 2);
+        day(0);
+    });
+}
+
 /// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]

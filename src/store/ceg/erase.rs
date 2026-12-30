@@ -39,7 +39,7 @@ const LOST_AFTER: &[u8] = b"lost";
 /// purge is carried out once more. The value: the rows that went then ([`Again`]).
 const AGAIN: &[u8] = b"again";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **somebody asked to close it, and it stayed open for its bytes**, which the disk did
-/// not let go. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
+/// not let go; or the disk refused the delete of bytes that it names to whoever wanted it, a withdrawal, say. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
 /// the purge is not final, and this that its end was asked for. Without a value.
 const LEFT_OPEN: &[u8] = b"open";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **its header said "final" when it was written, and its bytes were deleted only after
@@ -47,7 +47,9 @@ const LEFT_OPEN: &[u8] = b"open";
 /// ended between the two knows it. Which of the bytes go is decided there, for another row can have the same; so the store takes none by
 /// itself, and the next sweep of withdrawals does it. Without a value.
 const CUT: &[u8] = b"cut";
-/// The name in `News::unfinished`.
+/// The names in `News::unfinished`.
+const NOT_NOTED: &str =
+    "noting that withdrawals are carried out: the next withdrawal sweep does it";
 const CUTS: &str = "withdrawals whose bytes were not deleted yet: the withdrawal sweep does it";
 /// So many keys are read at once.
 const PAGE: usize = 256;
@@ -975,10 +977,19 @@ impl CegBackend {
         self.statements("cuts_are_done", move |s| {
             let _lock = s.lock();
             let mut changes = Changes::default();
+            let left = done.len() as u64;
             for id in done {
                 changes.delete(PURGE_NOTICES, &[CUT, &id].concat());
             }
-            changes.done(s.store)?;
+            let noted = changes.done(s.store);
+            // A sweep settles a withdrawal each time, so the next one asks for the same notes again.
+            let (left, why) = match &noted {
+                Ok(()) => (0, None),
+                Err(Failed::Store(e)) => (left, Some(e.to_string())),
+                Err(Failed::Own(e)) => (left, Some(e.to_string())),
+            };
+            s.store.absence().unfinished(NOT_NOTED, left, why);
+            noted?;
             tell_of_cuts(s.store)
         })
         .await
