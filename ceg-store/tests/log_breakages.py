@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 83 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 84 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -52,6 +52,9 @@ OPEN = [
     ('what the index has seen may be cut off', 'chain.rs',
      'let sure = sure.max(seen);',
      'let sure = sure.max(seen.min(HEADER));'),
+    ('the last sound record of a ruin is cut off', 'chain.rs',
+     't.last.is_none() && covered.is_none();',
+     't.last.is_none() && (t.end == HEADER || !here);'),
     ('names are not written where the file says already that an index is made', '../store/found.rs',
      '(self.asked, self.written.1, self.known) = (covered, false, self.damage.len());',
      '(self.asked, self.known) = (covered, self.damage.len());'),
