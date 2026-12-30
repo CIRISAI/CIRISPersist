@@ -178,8 +178,9 @@ So a call that deletes notes each damaged statement it met (`unread.rs`), and `s
 What waits is in `News::waiting`.
 
 **After the index was made again** a damaged statement is in no list, so no call meets it, and nobody knows what it was about (`family: None` in `Engine::damaged_statements`). Of others not even the
-id is left (`News::statements_lost`). Then **no purge ends here until the host has said that it has seen this**: `Engine::lost_statements_were_looked_at`, with the number of the losses and the ids of
-the damaged ones. The word holds over a new start, and for these alone: what is lost later waits anew. A withdrawal is cut all the same if the damaged row is not met at all.
+id is left (`News::statements_lost`). Then **no purge ends and no withdrawal cuts here until the host has said that it has seen this**: `Engine::lost_statements_were_looked_at`, with the number of the losses and the ids of
+the damaged ones. The word holds over a new start, and for these alone: what is lost later waits anew.
+That stops every cut on such a node, and one call lets them go on: a cut cannot be taken back, and a wait can.
 
 **A host has to do this:** where `purge_finalize` answers `takedown_content_unbound` with rows under `damaged`, or a sweep counts `failed`, get these rows from a peer and offer them. Where nobody has them any more,
 look at the news and at `Engine::damaged_statements`, and say that it was seen.

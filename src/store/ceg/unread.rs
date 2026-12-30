@@ -127,7 +127,9 @@ impl Unread {
                 && !s
                     .naming_as(&RowId(*act), "target")?
                     .contains(&RowId(damaged.row));
-            if !of_another {
+            // of which nobody knows what it was about, and the host has seen it
+            let is_let_go = damaged.family.is_none() && is_seen(s.store, &damaged.statement)?;
+            if !of_another && !is_let_go {
                 may_say.push(RowId(damaged.row));
             }
         }
@@ -153,7 +155,7 @@ fn bears_on_a_cut(
     about: &BTreeSet<RowId>,
 ) -> Result<bool, StoreError> {
     let Some(family) = damaged.family.as_deref() else {
-        return Ok(true);
+        return Ok(!is_seen(s.store, &damaged.statement)?);
     };
     let of_a_seat = crate::ask::seats::is_seat_family(family)
         || family == crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP;
@@ -177,6 +179,14 @@ pub(super) fn a_cut_may_go_on<E: super::BackendError>(
     let Some((call, about)) = call.and_then(|call| Some((call, call.cuts.as_ref()?))) else {
         return Ok(());
     };
+    if let Some(of_no_list) = unseen_loss(s)? {
+        s.store.absence().deletion_waits(A_CUT);
+        let first = of_no_list.first().map(RowId::hex).unwrap_or_default();
+        let n = of_no_list.len();
+        return Err(Failed::Own(Box::new(E::backend(format!(
+            "ceg: nothing is cut: {LOST} ({n} damaged, the first is the row {first})"
+        )))));
+    }
     let met: BTreeSet<Id> = call.met().all.iter().copied().collect();
     if met.is_empty() {
         return Ok(());
@@ -203,18 +213,47 @@ pub(super) fn a_cut_may_go_on<E: super::BackendError>(
 /// ended this act, and it is in no list, so the first delete waits until the host has said that it has seen this
 /// ([`CegBackend::lost_statements_were_looked_at`]). What is found later is new.
 pub(super) fn no_loss_is_unseen(s: &Statements, act: &Id) -> Result<(), Failed<Error>> {
+    let Some(of_no_list) = unseen_loss(s)? else {
+        return Ok(());
+    };
+    s.store.absence().deletion_waits(A_PURGE);
+    Err(held_back(act, &of_no_list, LOST).into())
+}
+
+/// The rows of which nobody knows what they were about, and that the host has not seen. `None`: nothing was lost that it has not seen.
+fn unseen_loss(s: &Statements) -> Result<Option<Vec<RowId>>, StoreError> {
     let absence = s.store.absence();
     let mut of_no_list = vec![];
-    for damaged in aside(|| s.damaged(&absence.damaged_statements()))? {
-        if damaged.family.is_none() && !is_seen(s.store, &damaged.statement)? {
-            of_no_list.push(RowId(damaged.row));
+    for (statement, row) in of_no_family(s)? {
+        // one that was offered again since is whole
+        let whole = |v: ceg_store::store::Voice| !matches!(v.text, Text::Damaged);
+        if !s.store.statement(&statement)?.is_none_or(whole) && !is_seen(s.store, &statement)? {
+            of_no_list.push(RowId(row));
         }
     }
-    if of_no_list.is_empty() && absence.statements_counted() <= losses_seen(s.store)? {
-        return Ok(());
+    let all_seen = absence.statements_counted() <= losses_seen(s.store)?;
+    Ok((!all_seen || !of_no_list.is_empty()).then_some(of_no_list))
+}
+
+/// The damaged statements of no known family, each with its row. To find the family takes a walk over the whole index, and each delete asks this: so it is
+/// looked for again only when one more was met or the index broke.
+fn of_no_family(s: &Statements) -> Result<Vec<(Id, Id)>, StoreError> {
+    let absence = s.store.absence();
+    let known = absence.damaged_statements();
+    if known.is_empty() {
+        return Ok(vec![]);
     }
-    absence.deletion_waits(A_PURGE);
-    Err(held_back(act, &of_no_list, LOST).into())
+    let now = (known, s.store.index_news().len());
+    if let Some(found) = absence.of_no_family(&now) {
+        return Ok(found);
+    }
+    let damaged = aside(|| s.damaged(&now.0))?.into_iter();
+    let found: Vec<(Id, Id)> = damaged
+        .filter(|d| d.family.is_none())
+        .map(|d| (d.statement, d.row))
+        .collect();
+    absence.are_of_no_family(now, found.clone());
+    Ok(found)
 }
 
 fn seen_key(statement: &Id) -> Vec<u8> {
@@ -245,7 +284,7 @@ const LOSSES_SEEN: &[u8] = b"losses of statements seen";
 const A_PURGE: &str =
     "the end of a purge: a row that could speak against it is damaged, or statements are lost";
 const A_CUT: &str =
-    "the cut of what is withdrawn: a row that says whether the withdrawal counts is damaged";
+    "the cut of what is withdrawn: a row that could say that the withdrawal does not count is damaged, or statements are lost";
 pub(super) const A_LAPSE: &str =
     "the lapse of a row that waits for more voices: one of its voices is damaged";
 const DAMAGED: &str = "a held statement that may bear on this act is damaged and cannot be read; a peer that has it mends it";
@@ -342,6 +381,11 @@ impl CegBackend {
         if let Err(e) = self.damaged_rows_are_read_again().await {
             tracing::warn!(error = %e, "ceg: what is damaged could not be looked up before a cut");
         }
+        // a cut within a cut is about what both are about
+        let mut about = about;
+        if let Some(outer) = call().and_then(|call| call.cuts) {
+            about.extend(outer.iter().copied());
+        }
         let unread = Unread {
             cuts: Some(Arc::new(about)),
             ..Unread::default()
@@ -359,7 +403,8 @@ impl CegBackend {
             .await
     }
 
-    /// `call` deletes. With its answer: the held rows that it could not read, as far as they are damaged still.
+    /// `call` deletes. With its answer: the held rows that it could not read, as far as they are damaged still. Without those of which nobody knows what
+    /// they were about and that the host has seen.
     pub(crate) async fn deleting<T>(
         &self,
         call: impl std::future::Future<Output = T>,
@@ -372,8 +417,13 @@ impl CegBackend {
             return (done, Ok(vec![]));
         }
         let rows = self.statements("deleting", move |s| {
-            let damaged = s.damaged(&all)?.into_iter();
-            Ok(damaged.map(|d| RowId(d.row)).collect())
+            let mut rows = vec![];
+            for damaged in s.damaged(&all)? {
+                if damaged.family.is_some() || !is_seen(s.store, &damaged.statement)? {
+                    rows.push(RowId(damaged.row));
+                }
+            }
+            Ok(rows)
         });
         (done, rows.await)
     }

@@ -1620,7 +1620,9 @@ impl CegBackend {
         stub: &str,
     ) -> Result<u64, crate::federation::Error> {
         let (row, withdrawal, stub) = (*row_id, withdrawal.hex(), stub.to_owned());
+        let call = super::unread::call();
         self.statements("drop_erased_row", move |s| {
+            super::unread::a_cut_may_go_on(&s, call.as_ref())?;
             let mut lock = s.lock();
             // the door's own gate: another held row names this one as its target, and no attestation has its id
             if s.naming_as(&row, "target")?.is_empty()
@@ -1841,8 +1843,8 @@ impl CegBackend {
             let store = s.store;
             // it is judged, and the first delete comes next
             if let Some(call) = &call {
-                call.keeps_from_deleting(&s, &id)?;
                 super::unread::no_loss_is_unseen(&s, &id)?;
+                call.keeps_from_deleting(&s, &id)?;
             }
             if let_go {
                 let _lock = s.lock();

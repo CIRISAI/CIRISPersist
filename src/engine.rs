@@ -3050,6 +3050,7 @@ impl Engine {
     > {
         let directory = self.federation_directory();
         self.refuse_own_voice_on_a_minors_binding(statement).await?;
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let outcome = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
@@ -5355,7 +5356,8 @@ impl Engine {
                 }
             }
         };
-        let cut = self.with_own_copy_keys(ask).await;
+        let cut = self.with_own_copy_keys(ask);
+        let cut = Box::pin(self.cutting(&[*row], cut)).await;
         match cut {
             Ok(false) | Err(BlobPlaneError::Waiting { .. }) => return Ok(()),
             Ok(true) => {}
@@ -7266,6 +7268,7 @@ impl Engine {
         // (`withdrawn_content::descend_at_admission`), whichever of the
         // withdrawal and its target arrived first; here under this Engine's
         // bytes plane.
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7308,6 +7311,7 @@ impl Engine {
         crate::federation::edition2::ingest::ReplicatedStatementOutcome,
         crate::federation::Error,
     > {
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7523,6 +7527,7 @@ impl Engine {
         crate::federation::edition2::ingest::ReplicatedStatementOutcome,
         crate::federation::Error,
     > {
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7851,6 +7856,7 @@ impl Engine {
         // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
         let directory = self.federation_directory();
         self.refuse_own_voice_on_a_minors_binding(statement).await?;
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let out = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
@@ -7867,6 +7873,18 @@ impl Engine {
         )
         .await;
         Ok(out)
+    }
+
+    /// CIRISPersist#1389 — a statement that the CEG store holds with a damaged text is no new arrival: its text is
+    /// written back before the door judges it. Another store holds what it was given and tells of no damage.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn write_back(&self, statement: &[u8]) -> Result<(), crate::federation::Error> {
+        let _ = statement;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            Box::pin(b.write_back(statement)).await?;
+        }
+        Ok(())
     }
 
     /// v62.8.0 — **what an admission does once the statement is held**, in
@@ -8303,20 +8321,26 @@ impl Engine {
             let mut rows = vec![*row];
             rows.extend(w.refs.iter().filter(|n| n.role == "target").map(|n| n.row));
             for r in &rows {
-                let cut = match &self.backend {
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(b) => {
-                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
-                    }
-                    #[cfg(feature = "ceg")]
-                    BackendDispatch::Ceg(b) => {
-                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
-                    }
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(b) => {
-                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                let cut = async {
+                    match &self.backend {
+                        #[cfg(feature = "sqlite")]
+                        BackendDispatch::Sqlite(b) => {
+                            crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at)
+                                .await
+                        }
+                        #[cfg(feature = "ceg")]
+                        BackendDispatch::Ceg(b) => {
+                            crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at)
+                                .await
+                        }
+                        #[cfg(feature = "postgres")]
+                        BackendDispatch::Postgres(b) => {
+                            crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at)
+                                .await
+                        }
                     }
                 };
+                let cut = Box::pin(self.cutting(&rows, cut)).await;
                 if let Err(e) = cut {
                     tracing::warn!(error = %e, "cutting a withdrawn row's disclosures again failed");
                 }
@@ -8727,7 +8751,7 @@ impl Engine {
         let mut tally = SweepTally::default();
         for attempt in 1..=CUT_ATTEMPTS {
             let cut = self.with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement));
-            tally = self.cutting(statement, cut).await;
+            tally = Box::pin(self.cutting(&withdrawal_and_targets(statement), cut)).await;
             if tally.failed == 0 {
                 break;
             }
@@ -9197,7 +9221,7 @@ impl Engine {
         let mut tally = SweepTally::default();
         for attempt in 1..=CUT_ATTEMPTS {
             let cut = self.with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement));
-            tally = self.cutting(statement, cut).await;
+            tally = Box::pin(self.cutting(&withdrawal_and_targets(statement), cut)).await;
             if tally.failed == 0 {
                 break;
             }
@@ -9210,26 +9234,22 @@ impl Engine {
         tally
     }
 
-    /// `cut` deletes what the withdrawal `statement` names. On the CEG store nothing goes while a row that bears on it
-    /// is damaged.
+    /// `cut` deletes what was withdrawn. On the CEG store nothing goes while a row that bears on it is damaged. `about`: the
+    /// withdrawn rows, and the withdrawal where it is known. Every call of a `cut_if_withdrawn` is made within this.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn cutting<T>(&self, statement: &[u8], cut: impl std::future::Future<Output = T>) -> T {
+    pub(crate) async fn cutting<T>(
+        &self,
+        about: &[crate::federation::edition2::names::RowId],
+        cut: impl std::future::Future<Output = T>,
+    ) -> T {
         match &self.backend {
             #[cfg(feature = "ceg")]
             BackendDispatch::Ceg(b) => {
-                use crate::federation::edition2::{liveness::statement_parts, names};
-                let payload = statement_parts(statement).map(|(_, payload)| payload);
-                let named = payload
-                    .and_then(|p| names::names_of(&p).ok())
-                    .unwrap_or_default();
-                let targets = named.iter().filter(|n| n.role == "target").map(|n| n.row);
-                let about = targets
-                    .chain(names::RowId::of_statement(statement))
-                    .collect();
+                let about = about.iter().copied().collect();
                 Box::pin(b.cutting(about, Box::pin(cut))).await
             }
             _ => {
-                let _ = statement;
+                let _ = about;
                 cut.await
             }
         }
@@ -10992,6 +11012,19 @@ pub struct WithdrawalSweep {
     /// Withdrawn by their author and kept, because the host has not reported
     /// the keys this device holds ([`Engine::set_local_device_keys`]).
     pub waiting_for_device_keys: u64,
+}
+
+/// The row of this withdrawal and those that it names as its target.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn withdrawal_and_targets(statement: &[u8]) -> Vec<crate::federation::edition2::names::RowId> {
+    use crate::federation::edition2::{liveness::statement_parts, names};
+    let payload = statement_parts(statement).map(|(_, payload)| payload);
+    let named = payload.and_then(|p| names::names_of(&p).ok());
+    let named = named.unwrap_or_default();
+    let targets = named.iter().filter(|n| n.role == "target").map(|n| n.row);
+    targets
+        .chain(names::RowId::of_statement(statement))
+        .collect()
 }
 
 /// v63.4.0 — what a read through the node's root reader answers where the

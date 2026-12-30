@@ -1810,32 +1810,43 @@ mod ceg {
 }
 
 /// A row waits for its count, and one of its voices is damaged by now. Whether it is short rests on that voice too, so its window does not end
-/// it. When the voice was offered again it lapses as any other.
+/// it, also after the index was made again. When the voice was offered again it lapses as any other.
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_with_a_damaged_voice_does_not_lapse() {
-    let ceg = ciris_persist::store::ceg::CegBackend::open_in_memory().await;
-    let d = &ceg.expect("open");
-    let row = put(d, &statement(1, 1, &[])).await;
-    let second = decode_statement(&statement(2, 1, &[])).expect("decode");
-    d.put_edition2_statement(&second).await.expect("put");
-    let record = FoldRecord {
-        held: Some(("count_short".into(), "detail".into())),
-        ..fold_record(row)
-    };
-    d.put_fold_record(&record).await.expect("fold record");
-    let damaged = d.for_tests().damage_statement(&second.statement_id).await;
-    damaged.expect("damaged");
-    let lapses = async || {
-        let late = Utc::now() + chrono::Duration::hours(73);
-        lapse_short_counted_rows(d, late).await
-    };
-    let lapsed = lapses().await.map(|l| l.lapsed);
-    assert!(lapsed.is_err() || lapsed.is_ok_and(|l| l.is_empty()));
-    assert!(has_record(d, &row).await && voices(d, &row).await == 1);
-    let waiting = d.news().waiting;
-    assert_eq!((waiting.len(), waiting[0].times), (1, 1), "{waiting:?}");
-    assert!(waiting[0].read.starts_with("the lapse of a row"));
-    d.put_edition2_statement(&second).await.expect("put again");
-    assert_eq!(lapses().await.expect("lapse").lapsed, [row]);
+    use ciris_persist::store::ceg::CegBackend;
+    for index_again in [false, true] {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("store");
+        let mut d = CegBackend::open(&path).await.expect("open");
+        let row = put(&d, &statement(1, 1, &[])).await;
+        let second = decode_statement(&statement(2, 1, &[])).expect("decode");
+        d.put_edition2_statement(&second).await.expect("put");
+        let record = FoldRecord {
+            held: Some(("count_short".into(), "detail".into())),
+            ..fold_record(row)
+        };
+        d.put_fold_record(&record).await.expect("fold record");
+        let damaged = d.for_tests().damage_statement(&second.statement_id).await;
+        damaged.expect("damaged");
+        if index_again {
+            let folder = d.for_tests().folder().to_owned();
+            drop(d);
+            std::fs::remove_file(folder.join("index")).expect("the index");
+            d = CegBackend::open(&path).await.expect("open again");
+        }
+        let d = &d;
+        let lapses = async || {
+            let late = Utc::now() + chrono::Duration::hours(73);
+            lapse_short_counted_rows(d, late).await
+        };
+        let lapsed = lapses().await.map(|l| l.lapsed);
+        assert!(lapsed.is_err() || lapsed.is_ok_and(|l| l.is_empty()));
+        assert!(has_record(d, &row).await && voices(d, &row).await == 1);
+        let waiting = d.news().waiting;
+        assert_eq!((waiting.len(), waiting[0].times), (1, 1), "{waiting:?}");
+        assert!(waiting[0].read.starts_with("the lapse of a row"));
+        d.put_edition2_statement(&second).await.expect("put again");
+        assert_eq!(lapses().await.expect("lapse").lapsed, [row]);
+    }
 }
