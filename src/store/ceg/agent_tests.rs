@@ -3,6 +3,7 @@
 //! What the words of this device's own rows are is made up: nothing here is a real node's.
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
@@ -955,13 +956,24 @@ async fn what_records_lost_counts() {
 async fn of_two_writers_of_one_version_one_is_refused() {
     let new = CegBackend::open_in_memory().await.unwrap();
     let here = GraphScope::Local;
+    let (under_way, mut at_once) = (AtomicUsize::new(0), 0);
     for version in 0..60 {
+        let most = AtomicUsize::new(0);
         // each does its work on a thread of its own
-        let put = |us| new.upsert_node(node("user/1", here, 1, us, ""), version, false);
+        let put = async |us| {
+            let others = under_way.fetch_add(1, Ordering::SeqCst);
+            most.fetch_max(others + 1, Ordering::SeqCst);
+            let done = new.upsert_node(node("user/1", here, 1, us, ""), version, false);
+            let done = done.await;
+            under_way.fetch_sub(1, Ordering::SeqCst);
+            done
+        };
         let (a, b, c, d) = tokio::join!(put(1), put(2), put(3), put(4));
         let kept = [a, b, c, d].iter().filter(|one| one.is_ok()).count();
         assert_eq!(kept, 1, "at version {version}");
+        at_once += usize::from(most.into_inner() > 1);
     }
+    assert!(at_once > 40, "two at one time in {at_once} rounds of 60");
 }
 
 // ---- another content master
