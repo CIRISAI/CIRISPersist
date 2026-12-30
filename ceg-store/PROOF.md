@@ -139,7 +139,7 @@ that is spoken of below, with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes
 library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
 megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
 at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
-every 4 MB of the index at each open, and 321 of 13,548 cuts in the middle of a flush cost a sound index, which is made again.
+every 4 MB of the index at each open, and 307 of 13,548 cuts in the middle of a flush cost a sound index (321 on 7fd41462), which is made again.
 A host should know what goes with it (read from the code, not run): the proofs are gone, for the log has none, and the host makes them again.
 And if the log has lost facts, the names that only that index had go too: `facts_lost` turns true and the count of losses rises, though
 nothing more is damaged.

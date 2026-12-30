@@ -28,7 +28,9 @@
 //!   would lead there. It must not be there: a head that is damaged later looks like one that a power cut tore, and
 //!   then the open takes the other. An open does the same if the last process did not come to it.
 //! - **Until an open has found the file of use it changes nothing in it** ([`Blocks::accept`]), so that the store can write down why it is
-//!   not before anything is gone: a process that is killed in between finds the same again.
+//!   not before anything is gone: a process that is killed in between finds the same again. **That redb writes no block and sets no length
+//!   while it opens a file is a claim about redb 4.6.0**, refused here if it is not so. Then every open would throw a sound index away and
+//!   make it again: `a_sound_index_is_never_thrown_away` in `tests/index_full.rs` holds it.
 //! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
 //!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
 //!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches
@@ -242,7 +244,8 @@ impl<F: File> Blocks<F> {
                 }
             }
             if heads[0] != heads[1] {
-                // the next sync, which is that of `accept`, then writes both
+                // The next sync, which is that of `accept`, then writes both. The complement is no value that redb's byte 9 ever has by
+                // then: it uses the low bits only (which commit counts, repair, two phases), and changes no more than those
                 (state.changed, state.commit) = (true, !state.commit);
             }
         }

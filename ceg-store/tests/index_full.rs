@@ -540,3 +540,111 @@ fn forge_heads(index: &mut [u8], rng: &mut Rng) {
         head[24..28].copy_from_slice(&sum.to_le_bytes());
     }
 }
+
+/// Until an open has accepted the file redb gets no block written and no length set (`Blocks::accept`): that redb asks for neither
+/// is a claim about redb, and this holds it. Did it ask, every open would throw a sound index away. An index that was
+/// closed, or whose process was killed after any write, also one that was opening it, is taken by the next open.
+#[test]
+fn a_sound_index_is_never_thrown_away() {
+    let (mut looks, mut in_an_open) = (0, 0);
+    for (seed, cache) in [(1, 0), (2, 64 << 10), (3, CACHE)] {
+        let files = SimFiles::new();
+        let mut index = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+        let (mut m, mut large) = (Maker::new(seed, IDS), 0);
+        index.add(&m.commit()).unwrap();
+        index.flush().unwrap();
+        let begun = files.operations() as usize;
+        for n in 1..=60u8 {
+            index.add(&m.commit()).unwrap();
+            // it grows over two groups, and gets shorter again
+            if n % 5 == 0 && m.last > 0 {
+                let bytes = vec![n; if n < 40 { 800_000 } else { 10 }];
+                index
+                    .set_proofs(&numbers(&index).iter().rev().take(2).map(|n| (*n, 1, &bytes[..])).collect::<Vec<_>>())
+                    .unwrap();
+            }
+            if n % 4 == 0 {
+                index.flush().unwrap();
+            }
+            large = large.max(files.disk().0["index"].len());
+            if n % 15 == 0 {
+                drop(index);
+                index = RedbIndex::open_with_cache(files.clone(), cache).unwrap();
+            }
+        }
+        drop(index);
+        assert!(large > 5 << 20, "{large}: one group");
+        let record = files.record();
+        for after in (begun..=record.len()).step_by((record.len() / env("CUTS", 60) as usize).max(1)) {
+            // killed: what it wrote is there
+            let killed = SimFiles::from_disk(record.disk(after, 1, &mut ceg_store::sim::Rng(1)), true);
+            let look = |files: &SimFiles, what: &str| {
+                let i = RedbIndex::look(files.clone(), cache).unwrap();
+                assert!(i.thrown_away().is_none(), "seed {seed}, after {after}, {what}: {:?}", i.thrown_away());
+                i.newest().unwrap();
+            };
+            look(&killed, "killed");
+            looks += 1;
+            let opening = killed.record();
+            for after in 1..opening.len() {
+                look(
+                    &SimFiles::from_disk(opening.disk(after, 1, &mut ceg_store::sim::Rng(1)), false),
+                    "killed in the open or the close behind it",
+                );
+                in_an_open += 1;
+            }
+        }
+    }
+    println!("{looks} looks at an index whose process was killed, {in_an_open} at one that was killed while it opened or closed");
+    assert!(looks > 100 && in_an_open > 100);
+}
+
+/// The index is sound, and its head cannot be written when it is accepted: a file system wants room to write over what is there, or a sync
+/// fails. The open says so in `thrown_away`, and the file has all it had: opened once more it is taken, with its proofs.
+#[test]
+fn a_head_that_cannot_be_written_throws_nothing_away() {
+    let sound = SimFiles::new();
+    let mut w = Work::new(sound.clone(), 8, CACHE, 40);
+    // killed in the middle of a sync, so that the two heads differ and both are written
+    let c = w.maker.commit();
+    w.index.add(&c).unwrap();
+    w.model.add(&c).unwrap();
+    let from = sound.operations() as usize;
+    w.index.flush().unwrap();
+    let record = sound.record();
+    let head = |disk: &Disk, slot: usize| disk.0["index"][slot * 4096..][..512].to_vec();
+    let disk = (from..record.len())
+        .map(|after| record.disk(after, 1, &mut ceg_store::sim::Rng(1)))
+        .rfind(|disk| head(disk, 0) != head(disk, 1))
+        .unwrap();
+    let mut seen = [0, 0];
+    for sync in [false, true] {
+        for n in 0..6 {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            let error: fn() -> Error = match sync {
+                true => || Error::Io(std::io::Error::other("a sync that fails")),
+                false => || Error::Full,
+            };
+            let refuses = Refuses(files.clone(), Arc::new(Mutex::new(Some((sync, n, error)))));
+            let i = RedbIndex::look(refuses.clone(), CACHE).unwrap();
+            let was_hit = refuses.1.lock().unwrap().is_none();
+            if !was_hit {
+                assert!(i.thrown_away().is_none());
+                continue;
+            }
+            seen[usize::from(sync)] += 1;
+            match (sync, i.thrown_away()) {
+                (true, Some(Error::Io(_))) | (false, Some(Error::Full)) => {}
+                (_, other) => panic!("sync {sync}, number {n}: {other:?}"),
+            }
+            assert!(matches!(i.newest(), Err(Error::Stopped)));
+            drop(i);
+            let again = RedbIndex::look(refuses, CACHE).unwrap();
+            assert!(again.thrown_away().is_none(), "sync {sync}, number {n}: {:?}", again.thrown_away());
+            let says = everything(&again, IDS).unwrap();
+            same(&says, &everything(&w.model, IDS).unwrap(), format!("sync {sync}, number {n}"));
+        }
+    }
+    println!("{} writes and {} syncs were refused", seen[0], seen[1]);
+    assert_eq!(seen, [2, 3]);
+}
