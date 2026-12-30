@@ -893,7 +893,9 @@ pub fn same_again<F: Files, I: ceg_store::index::Index>(
     gone: bool,
     open: &dyn Fn(&SimFiles) -> Opened<F, I>,
 ) -> Result<()> {
-    let (disk, shown) = (files.disk(), (content(store)?, lists(store)?));
+    let (mut disk, shown) = (files.disk(), (content(store)?, lists(store)?));
+    // what was found is told until the host does something. Without that a second open has to find nothing itself
+    disk.0.remove("not-told");
     let look = |files: &SimFiles| {
         let (store, opening) = open(files)?;
         if opening.cut > 0 {

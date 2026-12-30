@@ -91,8 +91,9 @@ impl<F: Files> Log<F> {
         // told once more where everything is that it had already.
         let (mut damage, mut told_again) = (false, false);
         // Or that a row was erased. Then its statements say so and nothing after them does. After the first
-        // damage: the rows of which that is so up to here.
-        let mut unsaid: Option<Unsaid> = None;
+        // damage: the rows of which that is so up to here. A walk over all of the log knows it from its beginning.
+        let all = chain.kind == Kind::Statements && from == Position { segment: chain.first, offset: HEADER };
+        let mut unsaid = all.then(Unsaid::default);
         // nothing before `from` is read, but its files have to be there
         for n in chain.first..from.segment {
             if let Err(Error::Damaged { file, at }) = chain.segment(n) {
@@ -277,6 +278,12 @@ impl<F: Files> Log<F> {
                 let len = u64::from(h.end - size);
                 damaged.push(near.of(Harm::End, s.name.clone(), size.into(), len));
             }
+        }
+        // The record of the last erasure may have been cut off damaged, and the power gone while it was written once more.
+        let numbers: Vec<_> = unsaid.filter(|_| all).map(|mut u| u.take()).unwrap_or_default();
+        if !numbers.is_empty() {
+            let erased_voices = numbers.into_iter().map(|(number, _)| number).collect();
+            tell(Commit { erased_voices, ..Commit::default() }, chain.end())?;
         }
         damaged.extend(last_words.left());
         if !over.is_empty() {

@@ -440,8 +440,9 @@ fn a_cut_while_it_is_written_over() {
 }
 
 /// A log whose first segment was tidied after an erasure in the second one had written to it, by its old places. The
-/// files, the index, where the erasure is, and whether a live record begins now where that old place ended. `first` is how long the first text is, on which all depends.
-fn erased_and_tidied(first: usize, put_behind: bool) -> (Image, Model, Position, bool) {
+/// files, the index, where the erasure is, and whether a live record begins now where that old place ended. `first` is how long the first text is, and `len` each other one.
+/// On these all depends.
+fn erased_and_tidied(first: usize, len: usize, put_behind: bool) -> (Image, Model, Position, bool) {
     let files = Mem::default();
     let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
     let put = |log: &mut ceg_store::log::Log<Mem>, m: &mut Model, i: u8, len: usize| {
@@ -451,7 +452,7 @@ fn erased_and_tidied(first: usize, put_behind: bool) -> (Image, Model, Position,
     };
     let mut i = 0;
     while m.covers.0.segment == 1 {
-        put(&mut log, &mut m, i, if i == 0 { first } else { 260 });
+        put(&mut log, &mut m, i, if i == 0 { first } else { len });
         i += 1;
     }
     m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
@@ -466,6 +467,10 @@ fn erased_and_tidied(first: usize, put_behind: bool) -> (Image, Model, Position,
     let begins = m.rows.values().filter(live).any(|e| e.at.offset == was.offset + was.len);
     drop(log);
     (files.image(), m, erasure, begins)
+}
+
+fn lengths() -> impl Iterator<Item = (usize, usize)> {
+    [100, 140, 180, 220, 260].into_iter().flat_map(|len| (400..1100).step_by(8).map(move |first| (first, len)))
 }
 
 /// Each row of the first segment that nobody erased is whole.
@@ -489,17 +494,17 @@ fn erasure_len(image: &Image, at: Position) -> usize {
 #[test]
 fn an_old_erasure_is_not_done_again() {
     let mut between = 0;
-    for first in (400..1100).step_by(8) {
-        let (mut image, m, erasure, begins) = erased_and_tidied(first, false);
+    for (first, len) in lengths() {
+        let (mut image, m, erasure, begins) = erased_and_tidied(first, len, false);
         between += usize::from(begins);
         let end = erasure.offset as usize + erasure_len(&image, erasure);
         image.get_mut("log-00000002").unwrap()[end + 5] ^= 1;
         let files = Mem::from(image);
-        first_segment_is_whole(&files, &m, &format!("{first}"));
+        first_segment_is_whole(&files, &m, &format!("{first} {len}"));
         let wrote = |op: &Op| matches!(op, Op::Write(name, ..) if name.starts_with("log-00000001"));
-        assert!(!files.trace().iter().any(wrote), "{first}");
+        assert!(!files.trace().iter().any(wrote), "{first} {len}");
     }
-    assert!(between > 0, "no old place ends where a record begins now");
+    assert!(between >= 8, "an old place ends where a record begins now: {between}");
 }
 
 /// The same where the old place is still that of the erased record, for nothing before it became shorter and it neither.
@@ -536,9 +541,9 @@ fn an_old_erasure_is_not_done_again_where_it_was_either() {
 /// it was done, and it is done once more; but not where a sound record lies now.
 #[test]
 fn an_erasure_done_again_spares_what_is_sound() {
-    let (mut between, mut again) = (0, 0);
-    for first in (400..1100).step_by(8) {
-        let (mut image, m, erasure, begins) = erased_and_tidied(first, true);
+    let mut between = 0;
+    for (first, len) in lengths() {
+        let (mut image, m, erasure, begins) = erased_and_tidied(first, len, true);
         assert_eq!(m.covers.0.segment, 3);
         between += usize::from(begins);
         let end = erasure.offset as usize + erasure_len(&image, erasure);
@@ -546,11 +551,9 @@ fn an_erasure_done_again_spares_what_is_sound() {
         // begun, and nothing in it
         image.get_mut("log-00000003").unwrap().truncate(1024);
         let files = Mem::from(image);
-        first_segment_is_whole(&files, &m, &format!("{first}"));
-        again += files.trace().iter().filter(|op| matches!(op, Op::Write(n, ..) if n == "log-00000001-b")).count();
+        first_segment_is_whole(&files, &m, &format!("{first} {len}"));
     }
-    println!("{between} where a record begins, {again} writes");
-    assert!(between > 0, "no old place ends where a record begins now");
+    assert!(between >= 8, "an old place ends where a record begins now: {between}");
 }
 
 /// Whoever only looks is told what a walk tells, and writes nothing.

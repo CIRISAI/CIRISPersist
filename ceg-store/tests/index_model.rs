@@ -75,7 +75,7 @@ fn compare<F: ceg_store::files::Files + Clone>(files: F, seed: u64, steps: u64, 
     #[cfg(feature = "check")]
     assert_eq!(lines(&real).unwrap(), lines(&model).unwrap(), "every entry, those of erased statements too");
     println!("seed {seed}: resets, reopened, flushes, proofs, refused, commits: {count:?}");
-    assert!(steps < 5000 || count.iter().all(|c| *c > 0));
+    assert!(steps < 5000 || count.iter().all(|c| *c > 5));
     count
 }
 

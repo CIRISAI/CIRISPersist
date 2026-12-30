@@ -437,7 +437,13 @@ fn two_files<F: Files>(files: &F, segment: u32) -> Result<(bool, Option<u32>, Op
 impl<F: Files> Log<F> {
     /// Leave every segment with one file, as the log and the files say. `last_commit` is what the index may
     /// not have seen. False: the index has places that are no more, and has to be made again.
-    pub(super) fn settle(&mut self, last: &mut Last, last_commit: &[(Head, Body)]) -> Result<bool> {
+    /// The others, segment and generation, have two files still, for [`Log::finish_again`] once all is done that the last commit asks for.
+    pub(super) fn settle(
+        &mut self,
+        last: &mut Last,
+        last_commit: &[(Head, Body)],
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
+    ) -> Result<(bool, Vec<(u32, u32)>)> {
         let (mut fits, mut again) = (true, vec![]);
         let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
         for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
@@ -459,6 +465,7 @@ impl<F: Files> Log<F> {
                 if word.is_none() && !sure {
                     self.erase_in_the_new(segment, generation, last_commit)?;
                     again.push((segment, generation));
+                    continue;
                 }
             } else if last.loose && old && new.is_none() && Some((segment, generation)) == last.copy {
                 match self.word_of(segment, generation, true)?.0 {
@@ -466,7 +473,9 @@ impl<F: Files> Log<F> {
                     Some(word) => {
                         fits = false;
                         let file = name(Kind::Statements, segment, generation);
-                        last.damage.push(Damage::of(Harm::Segment, file, 0, 0));
+                        let lost = Damage::of(Harm::Segment, file, 0, 0);
+                        say(std::slice::from_ref(&lost))?;
+                        last.damage.push(lost);
                         self.erase_again(segment, word)?;
                     }
                     // it was given up: the note says nothing that has to be looked at each time
@@ -483,10 +492,22 @@ impl<F: Files> Log<F> {
                 None => chain::remove(&*self.files, NOTE)?,
             }
         }
-        for (segment, generation) in again {
-            self.say_tidied_again(segment, generation)?;
-        }
-        Ok(fits)
+        Ok((fits, again))
+    }
+
+    /// A tidying was finished, and the word of that cannot be read any more: it is said once more, and only then the old file
+    /// goes. That it was there beside a whole new one is all that told of it.
+    pub(super) fn finish_again(&mut self, segment: u32, generation: u32) -> Result<()> {
+        self.say_tidied(segment, generation)?;
+        self.settle_copy(segment, generation, true)
+    }
+
+    fn say_tidied(&mut self, segment: u32, generation: u32) -> Result<()> {
+        let what = What::TidyDone { segment, generation };
+        let files = self.files.clone();
+        with_room(&*files, &mut || {
+            self.statements.append(&[New { what: what.clone(), body: &[], reserve: 0 }]).map(drop)
+        })
     }
 
     /// Whether a segment has this file; `true`: with a sound header, so it is whole.
@@ -601,11 +622,7 @@ impl<F: Files> Log<F> {
             s => s?.name == new,
         };
         if is_new {
-            let what = What::TidyDone { segment, generation };
-            let files = self.files.clone();
-            with_room(&*files, &mut || {
-                self.statements.append(&[New { what: what.clone(), body: &[], reserve: 0 }]).map(drop)
-            })?;
+            self.say_tidied(segment, generation)?;
         }
         Ok(())
     }

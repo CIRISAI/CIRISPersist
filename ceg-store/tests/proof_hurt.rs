@@ -618,8 +618,8 @@ fn files_lost_in_the_middle_are_told_of_with_the_index_kept() {
     assert_eq!(lost_files(|at_the_end, gone| !at_the_end && !gone), 0);
 }
 
-/// A log begun anew sets the files of the lost one aside: here the header of its only file is there no more and the other
-/// log is gone, so nobody has the salt, and the records are sound for nobody. Its texts are where the open says, and in no
+/// A log begun anew sets the files of the lost one aside: here the header of its only file is there no more, and the other
+/// log and the words are gone, so nobody has the salt, and the records are sound for nobody. Its texts are where the open says, and in no
 /// other file; and once that is removed they are nowhere.
 #[test]
 fn a_log_begun_anew_sets_the_old_one_aside() {
@@ -629,6 +629,9 @@ fn a_log_begun_anew_sets_the_old_one_aside() {
     anew.log.salt = Some(8);
     let mut disk = hurt(&store.disk, "log-00000001", Hurt::Header, 0, &mut seeded(1));
     disk.0.retain(|n, _| !n.starts_with("own-") && n != "index");
+    assert!(open_any(&disk, true).is_err(), "the facts are lost, and it opened by itself");
+    // the words of how far a log is confirmed have its salt too
+    disk.0.remove("confirmed");
     assert!(left(&disk, &store.truth));
     assert!(open_any(&disk, true).is_err(), "it opened by itself");
     let before = disk.0.get("log-00000001").cloned();

@@ -209,10 +209,10 @@ fn a_wrong_bit_on_the_disk() {
         let mut rng = Rng(seed);
         for (name, f) in image.iter().filter(|f| !f.1.is_empty()) {
             for _ in 0..150 {
-                hits += 1;
                 let mut image = image.clone();
                 let at = rng.below(f.len());
                 image.get_mut(name).unwrap()[at] ^= 1 << rng.below(8);
+                hits += usize::from(image[name] != *f);
                 let files = Mem::from(image);
                 for model in [last.model.clone(), Model::default()] {
                     let with_index = model != Model::default();
@@ -259,6 +259,7 @@ fn a_wrong_bit_on_the_disk() {
         }
     }
     println!("{hits} wrong bits, opened twice each; {harmless} of these harmless; {most} lost at most");
+    assert!(hits > 10_000 && harmless < 2 * hits && most > 0, "{hits} {harmless} {most}");
 }
 
 /// Files with anything in them: an error or an answer, and never a wrong one.
@@ -316,7 +317,7 @@ fn anything_in_the_files() {
         }
     }
     println!("{opened} opened, {refused} refused");
-    assert!(opened > 1500);
+    assert!(opened > 1500 && refused > 100, "{opened} {refused}");
 }
 
 /// One change that finds no room, of each kind: its name, and what it does to the log.
@@ -353,7 +354,7 @@ fn some(fill: usize, first: bool) -> (SimFiles, Log<SimFiles>, Model) {
 /// had begun the next one, and as the first change of all.
 #[test]
 fn a_power_cut_while_a_refused_change_is_taken_back() {
-    let (mut refusals, mut disks) = (0, 0);
+    let (mut refusals, mut disks, mut cut) = (0, 0, 0);
     for (fill, first) in [(0, true), (0, false), (1000, false), (3100, false), (3600, false)] {
         for (what, change) in refused() {
             for free in [0, 30, 200, 700, 1030, 1400, 2100] {
@@ -371,10 +372,11 @@ fn a_power_cut_while_a_refused_change_is_taken_back() {
                 let what = format!("{what}, {fill} before it, {free} free");
                 assert!(!log.is_stopped(), "{what}");
                 refusals += 1;
-                let record = files.record();
+                let (record, mut others) = (files.record(), Others::than(files.disk()));
                 for after in from..=record.len() {
                     for variant in 0..6 {
                         let disk = record.disk(after, variant, &mut ceg_store::sim::Rng(after as u64 * 31 + variant));
+                        others.see(&disk);
                         for index in [m.clone(), Model::default()] {
                             let files = SimFiles::from_disk(disk.clone(), false);
                             let (store, damage) = open(&files, SETTINGS, index).unwrap();
@@ -384,14 +386,15 @@ fn a_power_cut_while_a_refused_change_is_taken_back() {
                         }
                     }
                 }
+                cut += others.n;
                 // and the same log takes it now
                 files.set_free(None);
                 change(&mut log, &m).unwrap();
             }
         }
     }
-    println!("{refusals} refusals, {disks} disks");
-    assert!(refusals > 60 && disks > 3000);
+    println!("{refusals} refusals, {disks} disks, {cut} times another than without a cut");
+    assert!(refusals > 60 && disks > 3000 && cut > 1000, "{refusals} {disks} {cut}");
 }
 
 /// If what did not fit cannot be taken back, nobody knows what the disk holds: the log stops.

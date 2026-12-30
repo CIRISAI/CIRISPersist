@@ -41,11 +41,14 @@ fn is_log(name: &str) -> bool {
     name.starts_with("log-0") || name.starts_with("own-0")
 }
 
-/// No header of these logs is sound any more. What the first file of each has is what everything depends on.
+/// No header of these logs is sound any more, and no word says their salt. What the first file of each has is what everything depends on.
 fn lose(image: &mut Image, logs: &[&str]) {
     for (_, f) in image.iter_mut().filter(|f| is_log(f.0) && logs.iter().any(|l| f.0.starts_with(l))) {
         // what is set aside already is lost as it is
         f.iter_mut().take(1024).for_each(|b| *b = 0);
+    }
+    if let Some(words) = image.get_mut("confirmed") {
+        logs.iter().for_each(|log| no_words(words, log.starts_with("own")));
     }
 }
 
@@ -303,10 +306,12 @@ fn a_cut_at_every_moment() {
         set(&mut s, loss, b"new");
         drop(s);
         let record = files.record();
+        let mut others = Others::than(files.disk());
         for after in 0..=record.len() {
             for variant in 0..16 {
                 let what = format!("loss {loss}, after {after}, disk {variant}");
                 let disk = record.disk(after, variant, &mut SimRng(after as u64 * 100 + variant));
+                others.see(&disk);
                 let files = SimFiles::from_disk(disk, false);
                 // by itself it opens, or says that a log is lost, and changes nothing of the old files
                 let first = open(&files, SETTINGS, Model::default()).map(drop);
@@ -322,6 +327,7 @@ fn a_cut_at_every_moment() {
                 cuts += 1;
             }
         }
+        assert!(others.n > 200, "{}", others.n);
         start = image(&files);
         if loss == 1 {
             lose(&mut start, &["log-", "own-"]);
@@ -337,10 +343,13 @@ fn a_cut_at_every_moment() {
     s.0.remove_aside(Which::Facts).unwrap();
     drop(s);
     let record = files.record();
+    let mut others = Others::than(files.disk());
     for after in begun..=record.len() {
         for variant in 0..16 {
             let what = format!("removing, after {after}, disk {variant}");
-            let files = SimFiles::from_disk(record.disk(after, variant, &mut SimRng(variant)), false);
+            let disk = record.disk(after, variant, &mut SimRng(variant));
+            others.see(&disk);
+            let files = SimFiles::from_disk(disk, false);
             let (mut s, damage) = open(&files, SETTINGS, Model::default()).unwrap();
             anew(damage, &what);
             has(&s, &[32], &[2], &what);
@@ -355,7 +364,8 @@ fn a_cut_at_every_moment() {
             cuts += 1;
         }
     }
-    println!("{cuts} cuts");
+    println!("{cuts} cuts, {} of the last {begun}..{}", others.n, record.len());
+    assert!(cuts > 1500 && others.n > 50, "{cuts} {}", others.n);
 }
 
 /// Both logs say one number, also if the first open of all was cut short anywhere; a log that is begun anew has another

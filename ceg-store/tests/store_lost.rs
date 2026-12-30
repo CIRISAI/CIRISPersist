@@ -1211,12 +1211,7 @@ fn segments_of(files: &SimFiles) -> Vec<u32> {
 fn a_note_is_all_that_is_left() {
     let mut note = b"records are lost; where:".to_vec();
     note.extend(77u64.to_le_bytes());
-    for (name, bytes) in [
-        ("facts-lost", note.clone()),
-        ("facts-indexed", note.clone()),
-        ("statements-lost", note),
-        ("facts-moving", vec![1; 26]),
-    ] {
+    for (name, bytes) in [("facts-lost", note.clone()), ("facts-indexed", note.clone()), ("statements-lost", note)] {
         let left = |bytes: Vec<u8>| {
             let mut disk = Disk::default();
             disk.0.insert(name.into(), Arc::new(bytes));

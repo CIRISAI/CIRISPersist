@@ -85,7 +85,7 @@ fn full(dir: &Dir) {
     assert!((0..14).all(|i| has(dir, i).len() == 1 && has(dir, 50 + i).len() == 1));
 }
 
-/// Both logs are lost and begun anew: every open names their files, which are as they were, and no text of theirs is
+/// Both logs are lost, for every header is and so is `confirmed`, and begun anew: every open names their files, which are as they were, and no text of theirs is
 /// anywhere else. Each log's are removed by a word of its own.
 #[test]
 fn a_log_begun_anew_sets_the_old_one_aside() {
@@ -100,6 +100,8 @@ fn a_log_begun_anew_sets_the_old_one_aside() {
         b[..1024].fill(0);
         fs::write(dir.0.join(name), b).unwrap();
     }
+    // that says the number in the headers too, and then the logs could be read
+    fs::remove_file(dir.0.join("confirmed")).unwrap();
     fs::remove_file(dir.0.join("index")).unwrap();
     assert!(matches!(open(&dir, false).map(drop), Err(Error::Lost { log: Which::Statements })));
     assert_eq!(has(&dir, 3).len(), 1, "a refusal removes nothing");

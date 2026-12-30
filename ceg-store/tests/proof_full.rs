@@ -1059,7 +1059,6 @@ fn what_an_open_told_is_told_again_until_the_host_goes_on() {
 /// was confirmed, as long as the log's own word waits for its sync. The first open listens to it and keeps the other two,
 /// which are whole: the next open keeps them too, or says that something is lost.
 #[test]
-#[ignore = "red: the torn end is cut off before what it says of the commit before it is written down (src/log/chain.rs, open)"]
 fn a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();

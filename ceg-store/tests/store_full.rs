@@ -778,7 +778,15 @@ fn what_a_refused_open_found_is_told() {
                     assert_eq!(opening.counts, right.counts, "{}", what(how));
                     assert!(content_of(&s) == all, "{}", what(how));
                     drop(s);
-                    // once, and not again; what is still there to be found is found
+                    // it stays until the host does something, for it may die before it has read that
+                    let (s, again) = open(files).unwrap();
+                    assert_eq!((told(&again), again.counts), (told(&right), right.counts), "{}, once more", what(how));
+                    assert_eq!(again.index_broke, right.index_broke, "{}, once more", what(how));
+                    assert!(!again.index_made_again || right.index_made_again, "{}, once more", what(how));
+                    match after % 2 {
+                        0 => s.close().unwrap(),
+                        _ => put(&s, 7000).unwrap(),
+                    }
                     assert!(!files.disk().0.contains_key("not-told"), "{}", what(how));
                 };
                 // no room
@@ -795,6 +803,12 @@ fn what_a_refused_open_found_is_told() {
                     // killed: only what was synced is there
                     let killed = files.record();
                     let once = files.disk();
+                    #[cfg(feature = "check")]
+                    if is_told {
+                        let noted = ceg_store::store::not_told(&files).unwrap();
+                        assert!(noted.cut == right.cut && noted.index_broke == right.index_broke, "{}", what("noted"));
+                        assert!(right.damage.iter().all(|d| noted.damage.contains(d)) && noted.unread == 0);
+                    }
                     for _ in 0..2 {
                         files.set_free(Some(0));
                         assert!(open(&files).is_err());
@@ -813,7 +827,7 @@ fn what_a_refused_open_found_is_told() {
 }
 
 /// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
-/// next open tells all damage. One thing may be lost and is counted: how many bytes were cut off.
+/// next open tells all damage, all that was cut off, and why the index was of no use.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
     let files = SimFiles::new();
@@ -821,7 +835,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
     std::mem::forget(s);
     let record = files.record();
-    let (mut killed, mut failed, mut cut_untold, mut log_untold) = (0, 0, 0, 0);
+    let (mut killed, mut failed, mut told_of_a_cut) = (0, 0, 0);
     for (n, after) in (150..=record.len()).step_by(61).enumerate() {
         for hurt in ["newest-own", "newest-log", "own-first", "confirmed", "log-0", "index"] {
             let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
@@ -841,34 +855,19 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             let broken_since = |o: &Opening| right.index_broke.is_none() && o.index_made_again;
             let mut compare = |files: &SimFiles, how: String| {
                 let what = format!("cut after {after}, hurt: {hurt}, {how}");
-                let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
                 let (_, opening) = open(files).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let set = |o: &Opening| {
                     let key = |d: &ceg_store::log::Damage| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len);
                     o.damage.iter().map(key).collect::<std::collections::BTreeSet<_>>()
                 };
-                if set(&opening) != set(&right) {
-                    // The log's own fault, part B has it: the word that the end was confirmed was in what is cut off, and the power goes
-                    // before it is written anew. Then damaged records there are cut off by the next open.
-                    let fewer = set(&opening).is_subset(&set(&right));
-                    let records = set(&right)
-                        .difference(&set(&opening))
-                        .all(|d| d.starts_with("Record log-0") || d.starts_with("Hole log-0"));
-                    assert!(!noted && fewer && records && opening.cut > 0, "{what}: {opening:?}, {right:?}");
-                    log_untold += 1;
-                    return;
-                }
+                assert_eq!(set(&opening), set(&right), "{what}");
                 assert_eq!(opening.damage.len(), right.damage.len(), "{what}: told twice");
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
                 assert!(opening.index_broke == right.index_broke || broken_since(&opening), "{what}: {opening:?}");
-                assert!(opening.counts.facts >= right.counts.facts, "{what}: {opening:?}");
-                assert!(opening.counts.statements >= right.counts.statements, "{what}: {opening:?}");
-                if opening.cut != right.cut {
-                    // part B has it: the log tells of a cut only when it is made
-                    assert!(opening.cut == 0, "{what}: {} {}", opening.cut, right.cut);
-                    cut_untold += 1;
-                }
+                assert_eq!(opening.counts, right.counts, "{what}");
+                assert_eq!(opening.cut, right.cut, "{what}");
+                told_of_a_cut += u32::from(right.cut > 0);
             };
             // an open that is refused, so that none of these had told anything
             let files = SimFiles::from_disk(disk.clone(), true);
@@ -896,10 +895,43 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             }
         }
     }
-    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {log_untold} times the log's fault");
+    println!("{killed} opens killed, {failed} with an error; {told_of_a_cut} times it was told how much was cut off");
     assert!(killed > 500 && failed > 100, "{killed}, {failed}");
-    assert!(log_untold < 20, "{log_untold}");
-    assert!(cut_untold * 5 < killed + failed, "{cut_untold}");
+    assert!(told_of_a_cut > 100, "{told_of_a_cut}");
+}
+
+/// The end of the log is lost and only the index knows it, and what is left of the last commit is cut off. An open that is killed
+/// behind that leaves another end to the next one. It is one loss all the same and told once; `counts` may count it for two.
+#[test]
+fn a_lost_end_is_one_whichever_open_tells_of_it() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..5).for_each(|n| put(&s, n).unwrap());
+    s.flush().unwrap();
+    let older = files.disk().0["confirmed"].clone();
+    (5..8).for_each(|n| put(&s, n).unwrap());
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.insert("confirmed".into(), older);
+    let last = disk.0.keys().rfind(|n| n.starts_with("log-0")).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 100);
+    let files = SimFiles::from_disk(disk, true);
+    let at_once = open(&files).unwrap().1;
+    let ends = |o: &Opening| o.damage.iter().filter(|d| d.kind == log::Harm::End).cloned().collect::<Vec<_>>();
+    assert!(ends(&at_once).len() == 1 && at_once.cut > 0, "{at_once:?}");
+    let (record, mut later) = (files.record(), 0);
+    for at in 0..record.len() {
+        let killed = record.killed(at);
+        if killed.disk().0.get("not-told").is_none_or(|b| b.is_empty()) {
+            continue;
+        }
+        later += u32::from(killed.disk().0[&last].len() < at_once.damage[0].at as usize);
+        let then = open(&killed).unwrap().1;
+        assert_eq!((ends(&then), then.cut), (ends(&at_once), at_once.cut), "killed at {at}");
+        assert!(then.statements_lost && then.counts.statements >= at_once.counts.statements, "killed at {at}");
+    }
+    assert!(later > 5, "{later} opens were killed behind the cut");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is

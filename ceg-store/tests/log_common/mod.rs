@@ -14,6 +14,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// How many of these are not what there is where nothing happened: **a floor for that**, and not for how often a loop ran, fails a
+/// test whose cut or damage does nothing.
+pub struct Others<T> {
+    whole: T,
+    pub n: usize,
+}
+
+impl<T: PartialEq> Others<T> {
+    pub fn than(whole: T) -> Others<T> {
+        Others { whole, n: 0 }
+    }
+    pub fn see(&mut self, it: &T) {
+        self.n += usize::from(*it != self.whole);
+    }
+}
+
 /// The random numbers of all tests of the log. With `SHIFT=1`, `2`, .. every workload is another one than in a plain run: a test that
 /// finds a planted mistake only without it rests on luck. As in `store_common`.
 pub struct Rng(pub u64);
@@ -479,6 +495,13 @@ pub fn without_reserve(files: &SimFiles, settings: Settings, (log, m): Store<Sim
     let s = open(files, settings, m).unwrap().0;
     assert_eq!(s.0.reserve(), 0);
     s
+}
+
+/// No place of `confirmed` has a word of the statements, or of the facts. These words have the log's salt too, so a log whose headers are
+/// gone is lost only without them.
+pub fn no_words(confirmed: &mut [u8], facts: bool) {
+    let from = if facts { 1536 } else { 0 };
+    confirmed.iter_mut().skip(from).take(1536).for_each(|b| *b = 0);
 }
 
 /// The same with an index made from nothing.
