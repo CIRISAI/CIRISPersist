@@ -556,7 +556,41 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
     .await
 }
 
+/// How many different answers each read has to give.
+fn answers_of(read: &str) -> usize {
+    match read {
+        "has" | "seen" | "producer" => 2,
+        _ => 3,
+    }
+}
+
+/// How often each step has to happen. A step that does nothing compares nothing, and neither does a read that always says the same.
+const FLOORS: [(&str, usize); 19] = [
+    ("blob", 10),
+    ("dag", 10),
+    ("chunks", 5),
+    ("chunks refused", 5),
+    ("delete", 10),
+    ("delete true", 8),
+    ("head", 5),
+    ("note", 5),
+    ("touch", 10),
+    ("touched", 3),
+    ("forget", 3),
+    ("seal", 5),
+    ("grant", 5),
+    ("grant refused", 3),
+    ("received", 10),
+    ("stamp", 5),
+    ("stamp true", 2),
+    ("symbol", 3),
+    ("symbol refused", 1),
+];
+
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
+///
+/// 250 steps, and more until each kind of step came often enough ([`FLOORS`]): that is for the draw to say, and under some seeds one is rare. If one
+/// never comes, four times as many end it, and the floor fails.
 async fn the_same_answers(seed: u64) {
     let folder = tempfile::tempdir().unwrap();
     let sqlite = SqliteBackend::open_in_memory().await.unwrap();
@@ -567,7 +601,14 @@ async fn the_same_answers(seed: u64) {
     let mut steps = Rng(crate::store::ceg::shifted(seed));
     let mut did = std::collections::BTreeMap::<String, usize>::new();
     let mut said = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
-    for n in 0..250 {
+    for n in 0..1_000 {
+        let often = |(kind, floor): &(&str, usize)| did.get(*kind).is_some_and(|n| n >= floor);
+        let many = |(read, all): (&String, &std::collections::BTreeSet<String>)| {
+            all.len() >= answers_of(read)
+        };
+        if n >= 250 && FLOORS.iter().all(often) && said.iter().all(many) {
+            break;
+        }
         let seed = steps.below(u64::MAX) | 1;
         let cached = sqlite.tree_cache_entries().await.unwrap();
         let theirs = step(&sqlite, &mut Rng(seed)).await;
@@ -620,38 +661,13 @@ async fn the_same_answers(seed: u64) {
     println!("{did:?}");
     let answers: Vec<_> = said.iter().map(|(r, a)| (r, a.len())).collect();
     println!("{answers:?}");
-    // A step that does nothing compares nothing, and neither does a read that always says the same.
-    for (kind, floor) in [
-        ("blob", 10),
-        ("dag", 10),
-        ("chunks", 5),
-        ("chunks refused", 5),
-        ("delete", 10),
-        ("delete true", 8),
-        ("head", 5),
-        ("note", 5),
-        ("touch", 10),
-        ("touched", 3),
-        ("forget", 3),
-        ("seal", 5),
-        ("grant", 5),
-        ("grant refused", 3),
-        ("received", 10),
-        ("stamp", 5),
-        ("stamp true", 2),
-        ("symbol", 3),
-        ("symbol refused", 1),
-    ] {
+    for (kind, floor) in FLOORS {
         let n = did.get(kind).copied().unwrap_or(0);
         assert!(n >= floor, "{kind}: {did:?}");
     }
     assert_eq!(said.len(), 26, "{answers:?}");
     for (read, n) in answers {
-        let floor = if ["has", "seen", "producer"].contains(&&read[..]) {
-            2
-        } else {
-            3
-        };
+        let floor = answers_of(read);
         assert!(n >= floor, "{read} said {n} things");
     }
 }

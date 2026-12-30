@@ -890,6 +890,24 @@ async fn opened(disk: &ceg_store::sim::Disk) -> (bool, Result<Look, String>) {
     (lost, ceg.everything())
 }
 
+/// The note of the loss (`LOST_AFTER` in `erase.rs`) says where the store was and how many losses it had counted. An open that is cut under this can count
+/// the same loss once more. That holds back more and never less, so the count is taken out here and looked at by itself.
+fn without_the_count(look: Result<Look, String>) -> (Result<Look, String>, u64) {
+    // where a read answers with the damage there is no list
+    let Ok(mut look) = look else {
+        return (look, 0);
+    };
+    let is_note = |l: &String| l.starts_with("fact PURGE_NOTICES 6c6f7374 ");
+    let mut counts = look.iter_mut().filter(|l| is_note(l)).map(|line| {
+        let count = line.split_off(line.len() - 16);
+        u64::from_str_radix(&count, 16).expect("a number")
+    });
+    let count = counts.next().unwrap_or(0);
+    assert!(counts.next().is_none(), "one note");
+    drop(counts);
+    (Ok(look), count)
+}
+
 /// The open that finds the loss, cut behind each of its operations. A bit is wrong in the log of this device's own facts and
 /// the index is gone, so nobody knows whose record it was. **No cut makes the store say that nothing is lost**, and it
 /// serves the same as without a cut.
@@ -910,7 +928,7 @@ async fn the_open_that_finds_the_loss() {
     whole.0.remove("index").expect("an index");
     assert!(!opened(&whole).await.0, "the index alone loses nothing");
     let own = whole.0.get("own-00000001").expect("the facts").len();
-    let (mut lost, mut cuts, mut places) = (0, 0, 0);
+    let (mut lost, mut cuts, mut places, mut more) = (0, 0, 0, 0);
     for at in (40..own).step_by(331) {
         let files = SimFiles::from_disk(whole.clone(), false);
         assert!(files.damage("own-00000001", at as u64, 3));
@@ -932,14 +950,18 @@ async fn the_open_that_finds_the_loss() {
                 cuts += usize::from(disk.0 != left.0);
                 let now = opened(&disk).await;
                 assert_eq!(now.0, after.0, "at {at}, cut at {operation}: lost or not");
+                let (now, times) = without_the_count(now.1);
+                let (after, at_least) = without_the_count(after.1.clone());
                 assert!(
-                    now.1 == after.1,
+                    now == after,
                     "at {at}, cut at {operation}: it serves something else"
                 );
+                assert!(times >= at_least, "at {at}, cut at {operation}: {times}");
+                more += usize::from(times > at_least);
             }
         }
     }
-    println!("{lost} places where facts were lost, {cuts} cuts");
+    println!("{lost} places where facts were lost, {cuts} cuts, {more} counted a loss once more");
     assert!(lost > 2, "{lost}");
     assert!(
         places >= 20 && cuts >= 10_000,
