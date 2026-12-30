@@ -407,3 +407,44 @@ fn the_number_of_a_log() {
         assert_eq!(open(&files, drawn(WORD), Model::default()).unwrap().0 .0.salts(), now);
     }
 }
+
+/// The open that begins a log anew is killed, and the notes of the new log are not written yet. Nothing was in it, so they are not lost: the next
+/// open tells of nothing more than one that was not killed.
+#[test]
+fn a_note_that_was_not_written_yet_is_not_lost() {
+    let files = Mem::default();
+    let mut s = open(&files, SETTINGS, Model::default()).unwrap().0;
+    (0..14).for_each(|i| put(&mut s, i));
+    (0..6).for_each(|key| set(&mut s, key, &[key; 1500]));
+    drop(s);
+    for log in ["log-", "own-"] {
+        for notes_too in [false, true] {
+            let mut image = files.image();
+            let note = if log == "log-" { "newest-log" } else { "newest-own" };
+            image.retain(|name, _| {
+                !name.starts_with(log) && !(notes_too && [note, "confirmed"].contains(&name.as_str()))
+            });
+            let files = sim(&image, true);
+            let of = |damage: &[Damage]| {
+                let of = |d: &Damage| (format!("{:?}", d.kind), d.file.clone(), d.at);
+                damage.iter().map(of).collect::<std::collections::BTreeSet<_>>()
+            };
+            let at_once = of(&open(&files, WORD, Model::default()).unwrap().1);
+            assert!(at_once.iter().any(|d| d.0 == "BegunAnew"), "{at_once:?}");
+            let (record, mut others) = (files.record(), Others::than(files.disk()));
+            for after in 0..=record.len() {
+                for power in [None, Some(0), Some(2), Some(3)] {
+                    let left = match power {
+                        None => record.killed(after),
+                        Some(v) => SimFiles::from_disk(record.disk(after, v, &mut SimRng(after as u64)), false),
+                    };
+                    others.see(&left.disk());
+                    let now = of(&open(&left, WORD, Model::default()).unwrap().1);
+                    let more: Vec<_> = now.difference(&at_once).collect();
+                    assert!(more.is_empty(), "{log} {notes_too}, after {after}, {power:?}: {more:?}");
+                }
+            }
+            assert!(others.n > 20, "{}", others.n);
+        }
+    }
+}
