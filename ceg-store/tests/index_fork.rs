@@ -15,7 +15,7 @@ fn go_on(disk: &Disk, seed: u64, from: u64, many: u64) -> Vec<Disk> {
     let mut rng = seeded(seed);
     (0..many)
         .map(|n| {
-            let n = seed << 20 | from + n;
+            let n = (seed << 20) + from + n;
             let bytes = statement(&[], &[1], 1, 1, &vec![n as u8; 20 + rng.below(500) as usize]);
             s.put(&[Put { statement: id(n), row: id(n), first_held: n, bytes: &bytes }]).unwrap();
             s.flush().unwrap();
