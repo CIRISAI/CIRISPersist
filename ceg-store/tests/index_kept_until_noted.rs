@@ -304,7 +304,6 @@ fn operations(start: &Start) -> [u64; KINDS_OF_FAULT] {
 }
 
 #[test]
-#[ignore = "red: `distrust` deletes a sound index when the log gives an error (src/store/mod.rs)"]
 fn an_error_does_not_take_the_index_before_the_note() {
     let (mut seen, mut exceptions) = (Seen::default(), 0);
     for start in starts() {
@@ -322,7 +321,6 @@ fn an_error_does_not_take_the_index_before_the_note() {
 }
 
 #[test]
-#[ignore = "red: `distrust` deletes a sound index when the log gives an error (src/store/mod.rs)"]
 fn nor_do_two() {
     let mut seen = Seen::default();
     for start in starts() {
@@ -345,7 +343,6 @@ fn nor_do_two() {
 
 /// An error, and the process is killed at any operation after it or before. If the index has gone by then the next open says why.
 #[test]
-#[ignore = "red: `distrust` deletes a sound index when the log gives an error (src/store/mod.rs)"]
 fn nor_an_error_and_a_kill() {
     let mut seen = Seen::default();
     for start in starts().iter().filter(|s| !s.not_believed) {
