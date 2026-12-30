@@ -104,7 +104,7 @@ PLANTS = [
     ("a withdrawal cut before its delete is not told", "binary(takedown_rooms) and test(a_withdrawal_that_was_cut)", [("erase.rs", "if header.finalized_at.is_some() && of_bytes {", "if header.finalized_at.is_some() && of_bytes && !IF {")]),
     ("the sweep leaves the note of a withdrawal", "binary(takedown_rooms) and (test(a_withdrawal_that_was_cut) or test(a_sweep_takes_away_the_notes))", [("erase.rs", "            tell_of_cuts(s.store)\n", "            if IF { return Ok(()); }\n            tell_of_cuts(s.store)\n")]),
     ("a note goes though its withdrawal was not settled", "binary(takedown_rooms) and test(a_sweep_takes_away_the_notes)", [("../../engine.rs", "act.is_some_and(|act| settled.contains(&act));", "act.is_some_and(|act| settled.contains(&act) || IF);")]),
-    ("all notes go when the sweep had no failure", "binary(takedown_rooms) and test(a_sweep_takes_away_the_notes)", [("../../engine.rs", "let is_done = |act: Option<_>| act.is_some_and(|act| settled.contains(&act));", "let is_done = |act: Option<_>| IF && out.failed == 0 || act.is_some_and(|act| settled.contains(&act));")]),
+    ("all notes go when the sweep had no failure", "binary(takedown_rooms) and test(a_sweep_takes_away_the_notes)", [("../../engine.rs", "filter(|(_, act)| is_done(*act));", "filter(|(_, act)| is_done(*act) || IF && out.failed == 0);")]),
     ("a header and its tombstones are two pieces of work", "binary(ceg_erase) and test(a_runtime_that_ends)", [("erase.rs", "        self.statements(\"put_erasure_execution\", move |s| {", "        if IF {\n            let h = header.clone();\n            let one = move |s: Statements| {\n                let _lock = s.lock();\n                keep(s.store, &h, &[]).map(|_| ())\n            };\n            self.statements(\"put_erasure_execution\", one).await?;\n        }\n        self.statements(\"put_erasure_execution\", move |s| {")]),
     ("a header that cannot be kept is not given", "binary(takedown_rooms) and test(is_given_on_a_full_disk)", [("erase.rs", "Err(Failed::Store(e)) if disk_takes_none(&e) => {", "Err(Failed::Store(e)) if disk_takes_none(&e) && !IF => {")]),
     ("the hardware's key is not given on a full disk", "test(the_record_of_the_hardwares_key)", [("own_keys.rs", "Err(e) if disk_takes_none(&e) => return", "Err(e) if disk_takes_none(&e) && !IF => return")]),
@@ -124,7 +124,14 @@ def main():
         sys.exit(__doc__)
     features, only = sys.argv[1], sys.argv[2:]
     if features == "places":
-        gone = [n for n, _, edits in PLANTS if any(text_of(SRC + f).count(t) != 1 for f, t, _ in edits)]
+        # as they are put in, one behind the other: one can take away the place of the next
+        now, gone = {}, []
+        for name, _, edits in PLANTS:
+            if any(now.setdefault(f, text_of(SRC + f)).count(t) != 1 for f, t, _ in edits):
+                gone.append(name)
+                continue
+            for f, t, other in edits:
+                now[f] = now[f].replace(t, other)
         print(f"{len(PLANTS)} plants, {len(gone)} without a place", *gone, sep="\n  ")
         sys.exit(bool(gone))
     unknown = set(only) - {p[0] for p in PLANTS}
