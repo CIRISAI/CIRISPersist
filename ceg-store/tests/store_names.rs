@@ -282,12 +282,15 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
         let (s, _) = open_as(&files, rule, first).unwrap();
         assert_eq!(look(&s, &truth, &lost, "uncut").len(), 0);
         std::mem::forget(s);
-        assert!(!files.disk().0.contains_key("facts-moving"));
         let (record, mut rng, mut named, mut said) = (files.record(), seeded(3), 0, 0);
+        let mut only_there = 0;
         for after in 0..=record.len() {
             for variant in 0..8 {
                 for next in [1, 2] {
                     let files = SimFiles::from_disk(record.disk(after, variant, &mut rng), false);
+                    // the old index is gone and the new one has them not yet
+                    let note = files.disk().0.get("not-told").is_some_and(|b| b.len() > 100);
+                    only_there += usize::from(note && !files.disk().0.contains_key("index"));
                     for time in 0..2 {
                         let what = format!("rule {rule}, cut after {after}, {variant}, then rule {next}, open {time}");
                         let (s, opening) = open_as(&files, next, anew()).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -296,12 +299,15 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
                         named += usize::from(not_there.is_empty());
                         said += usize::from(!not_there.is_empty());
                     }
-                    assert!(files.open("facts-moving", false).unwrap().is_none());
+                    let (s, _) = open_as(&files, next, settings()).unwrap();
+                    s.close().unwrap();
+                    assert!(files.open("not-told", false).unwrap().is_none());
                 }
             }
         }
         println!("{} operations: {named} opens with all names, {said} without some that say so", record.len());
-        assert!(named > 100 && said > 0, "{named} {said}");
+        println!("{only_there} times nothing had them but the note");
+        assert!(named > 100 && only_there > 10 && said == 0, "{named} {said} {only_there}");
     }
 }
 
@@ -333,4 +339,37 @@ fn the_file_of_an_unfinished_piece_goes_as_ever() {
     let (s, opening) = open_as(&files, 2, settings()).unwrap();
     assert_eq!(opening.loose, 0);
     assert!(!s.has_piece(&id(8)).unwrap() && lost.iter().all(|k| s.facts(1, k, 1).unwrap() == [k.clone()]));
+}
+
+/// More names than the note has room for. Killed while the index is made again, the next open does not have all of them, and says
+/// that facts are lost; the open itself tells all.
+#[test]
+fn too_many_names_are_lost_with_a_word() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let keys: Vec<Vec<u8>> = (0..600u16).map(|n| [&n.to_be_bytes()[..], &[7; 100]].concat()).collect();
+    for part in keys.chunks(50) {
+        let all: Vec<_> = part.iter().map(|k| change(k, Some(b"value"))).collect();
+        s.change(&all).unwrap();
+    }
+    s.close().unwrap();
+    let mut disk = files.disk();
+    for name in segments(&disk) {
+        disk.0.remove(&name);
+    }
+    let files = SimFiles::from_disk(disk, true);
+    let (s, _) = open_as(&files, 2, anew()).unwrap();
+    let named = |s: &Sim| keys.iter().filter(|k| matches!(s.fact(1, k), Err(Error::Damaged { .. }))).count();
+    assert_eq!(named(&s), keys.len());
+    let record = files.record();
+    std::mem::forget(s);
+    let mut fewer = 0;
+    for at in 0..=record.len() {
+        let (s, opening) = open_as(&record.killed(at), 2, anew()).unwrap();
+        let there = named(&s);
+        assert!(there == keys.len() || opening.facts_lost, "killed at {at}: {there} names");
+        fewer += u32::from(there < keys.len());
+    }
+    println!("{} operations, {fewer} times not all names were there", record.len());
+    assert!(fewer > 10, "{fewer}");
 }

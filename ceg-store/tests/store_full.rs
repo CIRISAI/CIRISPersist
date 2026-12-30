@@ -778,7 +778,15 @@ fn what_a_refused_open_found_is_told() {
                     assert_eq!(opening.counts, right.counts, "{}", what(how));
                     assert!(content_of(&s) == all, "{}", what(how));
                     drop(s);
-                    // once, and not again; what is still there to be found is found
+                    // it stays until the host does something, for it may die before it has read that
+                    let (s, again) = open(files).unwrap();
+                    assert_eq!((told(&again), again.counts), (told(&right), right.counts), "{}, once more", what(how));
+                    assert_eq!(again.index_broke, right.index_broke, "{}, once more", what(how));
+                    assert!(!again.index_made_again || right.index_made_again, "{}, once more", what(how));
+                    match after % 2 {
+                        0 => s.close().unwrap(),
+                        _ => put(&s, 7000).unwrap(),
+                    }
                     assert!(!files.disk().0.contains_key("not-told"), "{}", what(how));
                 };
                 // no room
@@ -795,6 +803,12 @@ fn what_a_refused_open_found_is_told() {
                     // killed: only what was synced is there
                     let killed = files.record();
                     let once = files.disk();
+                    #[cfg(feature = "check")]
+                    if is_told {
+                        let noted = ceg_store::store::not_told(&files).unwrap();
+                        assert!(noted.cut == right.cut && noted.index_broke == right.index_broke, "{}", what("noted"));
+                        assert!(right.damage.iter().all(|d| noted.damage.contains(d)) && noted.unread == 0);
+                    }
                     for _ in 0..2 {
                         files.set_free(Some(0));
                         assert!(open(&files).is_err());
@@ -813,7 +827,7 @@ fn what_a_refused_open_found_is_told() {
 }
 
 /// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
-/// next open tells all damage, and how many bytes were cut off.
+/// next open tells all damage, all that was cut off, and why the index was of no use.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
     let files = SimFiles::new();
@@ -851,8 +865,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
                 assert!(opening.index_broke == right.index_broke || broken_since(&opening), "{what}: {opening:?}");
-                assert!(opening.counts.facts >= right.counts.facts, "{what}: {opening:?}");
-                assert!(opening.counts.statements >= right.counts.statements, "{what}: {opening:?}");
+                assert_eq!(opening.counts, right.counts, "{what}");
                 assert_eq!(opening.cut, right.cut, "{what}");
                 told_of_a_cut += u32::from(right.cut > 0);
             };
