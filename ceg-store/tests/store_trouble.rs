@@ -194,7 +194,8 @@ fn erasing_reaches_a_damaged_statement_the_index_never_saw() {
     s.put(&[put(3, 3, b"\0\0\0\0")]).unwrap();
     drop(s);
     files.delete("index").unwrap();
-    let (s, _) = open(&files).unwrap();
+    let (s, opening) = open(&files).unwrap();
+    assert!(opening.damage.len() == 1 && s.statement(&id(101)).unwrap().unwrap().text == Text::Damaged);
     s.erase(&id(1)).unwrap();
     assert!(!files.disk().0.values().any(|f| f.windows(20).any(|w| w == [b'x'; 20])));
 }
@@ -220,7 +221,8 @@ fn the_log_is_believed_about_an_erasure() {
         }
         drop(s);
         files.delete("index").unwrap();
-        let (s, _) = open(&files).unwrap();
+        let (s, opening) = open(&files).unwrap();
+        assert!(!opening.damage.is_empty(), "last: {last}");
         assert!(s.held(&id(101)).unwrap().unwrap().erased, "last: {last}");
         let voice = s.statement(&id(101)).unwrap().unwrap();
         assert_eq!((voice.text, voice.held.erased), (Text::Erased, true));
