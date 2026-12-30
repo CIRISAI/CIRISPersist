@@ -67,12 +67,6 @@ A room of two, one file of 1,311 chunks, all held; optimised build. "Stored mean
 
 A gate gains 1 to 2 ms in a file and nothing that can be seen elsewhere. The listings gain more. What is left in them is one question to the store for each chunk.
 
-### `owed_files` over many files: measured in part
-
-One run, SQLite in a file, optimised build, #1413's tree; a room of two, files of one blob, every 50th withdrawn, all rows by one author, each over the one before. All files listed, medians of 7: 1,000 rows with none held 11.0 s, with half held 6.5 s. 100 rows with none held 0.27 s. So the dear rows are **those that are not held**, and each costs more in the larger store (2.7 ms at 100 rows, 11 at 1,000). 10,000 rows with none held did not end in 40 minutes. The runs with 99 % held and on Postgres are under way.
-
-This turns the plan of `OUTSIDE.md` round: leaving out what is held in one query saves little. First comes the cause of the growth; it is not found yet.
-
 ## 3. The richer random worlds (not finished)
 
 *Why:* part A's random tests hold floors, "so many of each kind of case". The floors came from worlds 1 and 2 and were missed in 28 of 48 runs with other worlds. The answers of the store were right in all of them.
@@ -98,7 +92,7 @@ The size is a guess: S under 200 lines with its tests, M under 800, L above. Eac
 |---|---|---|---|
 | 1 | **The richer worlds**, into #1412 | S, mostly there | nothing |
 | 2 | **The states kept for each store.** Today two for the process (`SHARED_SCANS_MAX`, `ask/rows.rs`). To be settled on one page before it is built: what names a store (two engines can be open on one file, and two copies can share a state); how many stores, and which goes first; a bound on memory, for the limit went from 8 to 2 for that reason (#1330); a process with one store keeps exactly what it keeps now | M | the lead reads the page. **Owner:** how much memory a process with many stores may use for this |
-| 3 | **`owed_files` in a large store:** find why a row that is not held costs more in a larger store, and mend that | not known before the cause is | nothing |
+| 3 | **`owed_files` in a large store:** asked by message; the lead decides | | |
 | 4 | **`owed_file(me, row, max_size)`**, the listing's answer for one row, with **one question to the store for all chunks of a file** in place of one for each | M | nothing; Edge is to see the form |
 | 5 | **`file_marks_since(generation)`**: which file rows to ask again (`OUTSIDE.md`) | M | nothing; Edge is to see the form |
 | 6 | **The bytes of a withdrawn file get their tombstone in the same change as the header** (`execute_cut`, `ask/disclosures.rs`). Today it is a second step; a withdrawal damaged between the two leaves bytes that nothing calls withdrawn. Red first on both stores | S to M | what a reader of the row gets then |
