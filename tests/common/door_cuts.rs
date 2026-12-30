@@ -118,11 +118,14 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
     let mut replay = record.replay(1);
     let mut found: Vec<State> = vec![];
     let mut rest = usize::MAX;
+    let mut lacking = 0;
     for operation in operations {
         while replay.done() < operation && replay.step() {}
         let mut here = vec![];
+        let whole = replay.disk(1, &mut Rng(1));
         for variant in 0..6 {
             let disk = replay.disk(variant, &mut Rng(variant << 32 | operation as u64));
+            lacking += usize::from(disk.0 != whole.0);
             let name = Named::new(&SimFiles::from_disk(disk.clone(), false));
             let ceg = CegBackend::open(name.0.clone()).await.expect("it opens");
             let look = look_at(&ceg);
@@ -144,6 +147,12 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
             found[rest].rests += 1;
         }
     }
+    let disks: usize = found.iter().map(|s| s.disks).sum();
+    // a cut that takes nothing away tests nothing; six disks are those of a door that wrote nothing
+    assert!(
+        disks <= 6 || lacking * 8 > disks,
+        "{lacking} of {disks} disks lack something that had been written"
+    );
     found.sort_by_key(|s| s.first);
     found
 }

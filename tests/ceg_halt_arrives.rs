@@ -566,6 +566,9 @@ async fn the_newer_copy_answers() {
         let second = row(&statement);
         assert_eq!(comes(&e, Door::Accord, &statement).await, kept());
         tests.put_fact("HALTS", &old, &before).await.unwrap();
+        let [one, two] = copies();
+        let two = tests.fact("HALTS", &two).await.unwrap();
+        assert_ne!(tests.fact("HALTS", &one).await.unwrap(), two, "one is old");
         let d = e.federation_directory();
         let latch = d.get_halt_latch(FAMILY_KEY_ID).await.unwrap().unwrap();
         assert!(noted(&latch, &first) && noted(&latch, &second));
@@ -701,18 +704,32 @@ async fn with_an_error_of_the_disk_that_stays() {
     }
 }
 
-/// The disk gives an error for the records of what was judged: a halt is taken in all the same.
+/// The disk gives an error for the records of what was judged: a halt is taken in all the same. Only the accord's door reads such a record,
+/// and the errors are met there. When the same halt comes once more by that door, the call is refused, and the halt stands and is written down as
+/// before.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_an_error_of_the_disk_for_what_was_judged() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("node");
-    let (e, first) = halted(&path).await;
-    disk_gives_an_error(&path, "FOLD", true);
-    let second = halt(1, 2);
-    assert_eq!(comes(&e, Door::Statement, &second).await, kept());
-    disk_gives_an_error(&path, "FOLD", false);
-    let h = asked(&e).await.unwrap();
-    assert_eq!(standing(&h), sorted([first, row(&second)]));
+    const MANY: usize = 1_000;
+    for door in DOORS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("node");
+        let (e, first) = halted(&path).await;
+        let second = halt(1, 2);
+        disk_gives_errors(&path, "FOLD", MANY);
+        assert_eq!(comes(&e, door, &second).await, kept(), "{door:?}");
+        let met = MANY - disk_gives_errors(&path, "FOLD", MANY);
+        let (said, held, stands, noted) = comes(&e, door, &second).await;
+        assert_eq!((held, stands, noted), (true, Ok(true), true), "{door:?}");
+        let met_again = MANY - disk_gives_errors(&path, "FOLD", 0);
+        if door == Door::Accord {
+            assert!(met > 0 && met_again > 0, "errors met: {met}, {met_again}");
+            assert!(said.unwrap_err().contains("the disk gives an error"));
+        } else {
+            assert_eq!((said, met, met_again), (Ok(()), 0, 0), "it reads none");
+        }
+        let h = asked(&e).await.unwrap();
+        assert_eq!(standing(&h), sorted([first, row(&second)]), "{door:?}");
+    }
 }
 
 /// A latch of a release before 63.9.0, in both of its forms, as a store has it that was moved here from SQLite. The first question writes it anew:

@@ -261,7 +261,9 @@ fn keys_only(look: &Look) -> Look {
 struct Tally {
     operations: usize,
     disks: AtomicUsize,
-    /// Disks that were cut again while they were opened.
+    /// Of them, those that lack something that had been written.
+    lacking: AtomicUsize,
+    /// Disks that were cut again while they were opened, and are another disk than the opening leaves.
     second: AtomicUsize,
     again: AtomicUsize,
     /// How often each state was found of a call that was under way.
@@ -453,9 +455,11 @@ impl<'a> Model<'a> {
         }
         // while the disk was being opened the power goes again: one kind of disk for each operation, in turn
         if variant == operation as u64 % VARIANTS {
+            let whole = opened.disk(opened.len(), 1, &mut Rng(1));
             for n in 0..opened.len() {
                 let disk =
                     opened.disk(n, variant + 1, &mut Rng(operation as u64 * 1000 + n as u64));
+                let cut = usize::from(disk.0 != whole.0);
                 let second = open(&SimFiles::from_disk(disk, false))
                     .and_then(|ceg| look(&ceg, self.of.reads))
                     .map_err(|e| format!("cut again at {n} of the opening: {e}"))?;
@@ -463,7 +467,7 @@ impl<'a> Model<'a> {
                     let why = differ(&second, &found);
                     return Err(format!("cut again at {n} of the opening: {why}"));
                 }
-                tally.second.fetch_add(1, Ordering::Relaxed);
+                tally.second.fetch_add(cut, Ordering::Relaxed);
             }
         }
         // nobody was told of an end, so the caller asks again
@@ -523,9 +527,12 @@ fn cut(of: &Sequence) -> Tally {
                         break;
                     }
                     while replay.done() < operation && replay.step() {}
+                    let whole = replay.disk(1, &mut Rng(1));
                     for variant in 0..VARIANTS {
                         let mut rng = Rng(variant << 32 | operation as u64);
                         let disk = replay.disk(variant, &mut rng);
+                        let lacks = usize::from(disk.0 != whole.0);
+                        tally.lacking.fetch_add(lacks, Ordering::Relaxed);
                         if let Err(e) = model.try_disk(&tally, operation, variant, disk) {
                             let (done, _) = model.at(operation);
                             let step = of.steps.get(done).map_or("the end", |s| s.name);
@@ -548,17 +555,19 @@ fn holds(of: &Sequence) {
     let started = std::time::Instant::now();
     let tally = cut(of);
     let states = tally.states.into_inner().unwrap();
-    let (disks, second, again) = (
+    let (disks, lacking, second, again) = (
         tally.disks.into_inner(),
+        tally.lacking.into_inner(),
         tally.second.into_inner(),
         tally.again.into_inner(),
     );
     println!(
-        "{}: {} calls, {} operations, {} disks, {} cut again while they were opened, {} calls made again, {:.1} s",
+        "{}: {} calls, {} operations, {} disks, {} lack something, {} cut again while they were opened, {} calls made again, {:.1} s",
         of.name,
         of.steps.len(),
         tally.operations,
         disks,
+        lacking,
         second,
         again,
         started.elapsed().as_secs_f32(),
@@ -579,6 +588,8 @@ fn holds(of: &Sequence) {
     );
     // what is printed was done: each operation cut, on each kind of disk; one opening for each cut again; each call made again
     assert_eq!(disks, (tally.operations + 1) * VARIANTS as usize);
+    // that many cuts took something away, in a call and in an opening. A cut that takes nothing tests nothing
+    assert!(lacking * 4 > disks, "{}: {lacking} of {disks}", of.name);
     assert!(second > tally.operations, "{}: {second}", of.name);
     assert!(again >= of.steps.len(), "{}: {again}", of.name);
     for step in &of.steps {
