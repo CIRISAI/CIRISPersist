@@ -21,6 +21,7 @@ This pull request stands on #1407 (step 5a) and shows part A alone. When #1407 i
 **What it buys**
 
 - Another room is founded by two of three members: no reading of the first room or of its people is made again. Before, all were (`kept_seat_readings`).
+- In two random worlds a room was asked again 40 times after a row of the seat law had been stored and was answered from what was kept, with nothing gathered (`a_reading_stands_while_rows_come_that_it_did_not_ask_for`; it fails under 20). On the commit before part A (61d3b543) the same worlds give 0; @@ALL@@.
 - Three random worlds of 5 to 7 rooms that share people, the same questions, debug build: 286, 410 and 307 readings were answered from a kept one before, 620, 901 and 730 now.
 - The new question to the store, `edition2_rows_behind`, on SQLite in a room of 3,000 with a talk of 400 messages: 1.5 ms behind the last message, 2.7 ms behind all 400 (401 rows each), 0.05 ms behind the first. Median of 21; release build with LTO off and 16 codegen units; a virtual machine with 4 processors at 2.1 GHz. Not timed on Postgres.
 
