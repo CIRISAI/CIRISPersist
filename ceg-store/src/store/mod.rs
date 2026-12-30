@@ -968,33 +968,30 @@ fn distrust<F: Files>(
     settings: log::Settings,
     evidence: &mut Found,
 ) -> Result<bool> {
-    let closed = take_closed(files)?;
+    let closed = read_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
     let nothing_to_ask = files.open(INDEX, false)?.is_none() && closed.is_none();
-    if nothing_to_ask || files.durability() == Durability::Synced {
-        return Ok(false);
-    }
+    let is_trusted = nothing_to_ask || files.durability() == Durability::Synced;
     let (mut same, before) = (false, evidence.losses().count());
-    if let Some(covers) = closed {
+    if let (Some(covers), false) = (closed, is_trusted) {
         match open_log(log_files, settings, covers, evidence) {
             Ok((log, _)) => {
                 // the log may have gone on after that close, or have lost its end
                 same = log.covers() == covers;
             }
             // a log is lost, and this word may be all that says so: the next open is to know it too
-            Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => {
-                write_closed(files, covers)?;
-                return Err(e);
-            }
+            Err(e @ (Error::Lost { .. } | Error::Damaged { .. })) => return Err(e),
             Err(_) => {}
         }
     }
     // after damage it is not sure either that the index has the places of the files that were kept
     // (that a log was begun anew is told at every open, and it is no news; but once only, where it may have been a first open that was cut)
-    if !same || evidence.losses().skip(before).any(|d| d.kind != log::Harm::BegunAnew) {
+    if !is_trusted && (!same || evidence.losses().skip(before).any(|d| d.kind != log::Harm::BegunAnew)) {
         files.delete(INDEX)?;
     }
-    Ok(true)
+    // The word counts once. It goes when what it alone could say is written down, and before anybody touches the index
+    lost::take_away(files, CLOSED)?;
+    Ok(!is_trusted)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {
@@ -1008,15 +1005,11 @@ fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()>
     f.sync()
 }
 
-/// Where the store was closed, if it was. The word counts once: it is taken away here.
-fn take_closed<F: Files>(files: &F) -> Result<Option<(Position, Position)>> {
+/// Where the store was closed, if it was.
+fn read_closed<F: Files>(files: &F) -> Result<Option<(Position, Position)>> {
     let Some(f) = files.open(CLOSED, false)? else { return Ok(None) };
     let mut b = [0; 28];
     let n = f.read_at(&mut b, 0)?;
-    if n > 0 {
-        f.truncate(0)?;
-        f.sync()?;
-    }
     let (said, crc) = b.split_at(24);
     if n < b.len() || said[..8] != CLOSED_MAGIC || crc != crc32fast::hash(said).to_le_bytes() {
         return Ok(None);

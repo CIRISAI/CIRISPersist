@@ -961,49 +961,128 @@ fn a_rule_of_version_0() {
     all_there(&s, 30, "version 0");
 }
 
-/// The end of a segment is lost and only the index knew it; the open cuts off what is torn before it, and the loss begins at an earlier
-/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it, for either log and with
-/// the index as it was or gone.
-#[test]
-fn a_loss_whose_place_has_moved_counts_once() {
-    let set = Settings { flush_every: 1000, ..settings() };
-    for of_facts in [false, true] {
-        let files = SimFiles::new();
-        let (s, _) = open_as(&files, 1, set).unwrap();
-        let change = |n: u8| s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 300]) }]).unwrap();
-        (0..5).for_each(|n| put(&s, n).unwrap());
-        (0..4).for_each(change);
-        let older = files.disk().0["confirmed"].clone();
-        (5..8).for_each(|n| put(&s, n).unwrap());
-        (4..8).for_each(change);
-        s.close().unwrap();
-        let mut disk = files.disk();
-        disk.0.insert("confirmed".into(), older);
-        let of = if of_facts { "own-0" } else { "log-0" };
-        let last = disk.0.keys().rfind(|n| n.starts_with(of)).unwrap().clone();
-        let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
-        log.truncate(log.len() - 100);
-        let length = log.len();
-        let files = SimFiles::from_disk(disk.clone(), true);
-        let (s, at_once) = open_as(&files, 1, set).unwrap();
-        let record = files.record();
-        drop(s);
-        let count = |o: &Opening| if of_facts { o.counts.facts } else { o.counts.statements };
-        assert!(at_once.cut > 0 && at_once.damage.iter().any(|d| d.kind == log::Harm::End), "{at_once:?}");
-        let mut moved = 0;
-        for at in 0..=record.len() {
-            let killed = record.killed(at);
-            let noted = killed.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
-            moved += u32::from(noted && killed.disk().0[&last].len() < length);
-            for time in 0..2 {
-                let (s, then) = open_as(&killed, 1, set).unwrap();
-                let what = format!("facts: {of_facts}, killed at {at} of {}, open {time}", record.len());
-                assert_eq!(then.damage.len(), at_once.damage.len(), "{what}: {then:?}");
-                assert_eq!(count(&then), count(&at_once), "{what}: {then:?}\n{at_once:?}");
-                drop(s);
-            }
-        }
-        println!("facts: {of_facts}: {moved} of {} kills behind the cut", record.len());
-        assert!(moved > 5, "{moved}");
+/// The disk of a host that promises nothing of its syncs, if `1` is false.
+#[derive(Clone)]
+struct Keeps(SimFiles, bool);
+impl Files for Keeps {
+    type File = <SimFiles as Files>::File;
+    fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
+        self.0.open(name, create)
     }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> ceg_store::files::Durability {
+        match self.1 {
+            true => ceg_store::files::Durability::Synced,
+            false => ceg_store::files::Durability::BestEffort,
+        }
+    }
+}
+
+/// The end of a segment is lost and only the index knew it; the open cuts off what is torn before it, and the loss begins at an earlier
+/// place then. Killed anywhere in that, the next open tells one loss and counts one, and so do all behind it: while the note is there; when the
+/// host has changed something and it is gone, and the index too; and an index that is made again while the store runs.
+fn a_loss_whose_place_has_moved(of_facts: bool, keeps_syncs: bool) {
+    let set = Settings { flush_every: 1000, index_cache: Some(0), ..settings() };
+    let open = |files: &SimFiles| {
+        let files = Keeps(files.clone(), keeps_syncs);
+        ceg_store::store::Store::open(std::sync::Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
+    };
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    let row_now = |n: u64| {
+        let b = row(n);
+        s.put(&[Put { statement: id(n), row: id(9000 + n), first_held: 1, bytes: &b }]).unwrap();
+    };
+    let change = |n: u8| s.change(&[Change { space: 1, key: &[n], value: Some(&[n; 300]) }]).unwrap();
+    (0..5).for_each(row_now);
+    (0..4).for_each(change);
+    let older = files.disk().0["confirmed"].clone();
+    (5..8).for_each(row_now);
+    (4..8).for_each(change);
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.insert("confirmed".into(), older);
+    let last = disk.0.keys().rfind(|n| n.starts_with(if of_facts { "own-0" } else { "log-0" })).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 100);
+    let length = log.len();
+    // what each open tells and what is counted, one after the other
+    let is_end = |d: &&log::Damage| d.kind == log::Harm::End;
+    let made_again = std::cell::Cell::new(0);
+    let all = |files: &SimFiles| {
+        let mut said = vec![];
+        for time in 0..3 {
+            let (s, then) = open(files).unwrap();
+            said.push(("open", then.damage.iter().filter(is_end).count(), then.counts));
+            if time < 2 {
+                continue;
+            }
+            // the note is there, and the index breaks while the store runs
+            s.flush().unwrap();
+            for block in 0..files.disk().0["index"].len() as u64 / 4096 {
+                files.damage("index", block * 4096 + 100, 1);
+            }
+            assert!(s.statement(&id(1)).unwrap().is_some() && s.fact(1, &[1]).unwrap().is_some());
+            made_again.set(made_again.get() + s.index_news().iter().filter(|n| n.made_again == Some(true)).count());
+            said.push(("made again", 0, s.losses().unwrap().counts));
+            // the host goes on, and the note goes
+            let b = row(100);
+            s.put(&[Put { statement: id(100), row: id(9100), first_held: 1, bytes: &b }]).unwrap();
+            assert!(!files.disk().0.contains_key("not-told"));
+            s.close().unwrap();
+        }
+        files.delete("index").unwrap();
+        for _ in 0..2 {
+            let (s, then) = open(files).unwrap();
+            said.push(("no note and no index", 0, then.counts));
+            s.close().unwrap();
+        }
+        said
+    };
+    let files = SimFiles::from_disk(disk.clone(), true);
+    let (s, at_once) = open(&files).unwrap();
+    let record = files.record();
+    drop(s);
+    assert!(at_once.cut > 0 && at_once.damage.iter().filter(is_end).count() == 1, "{at_once:?}");
+    let right = all(&SimFiles::from_disk(disk, false));
+    let lost = right[0].2;
+    assert!((if of_facts { lost.facts } else { lost.statements }) > 0, "{right:?}");
+    assert_eq!(right.last(), right.get(right.len() - 2), "the last open counts something new");
+    let mut moved = 0;
+    for at in 0..=record.len() {
+        let files = record.killed(at);
+        let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
+        moved += u32::from(noted && files.disk().0[&last].len() < length);
+        assert_eq!(all(&files), right, "facts {of_facts}, syncs {keeps_syncs}, killed at {at} of {}", record.len());
+    }
+    let made_again = made_again.get();
+    println!(
+        "facts {of_facts}, syncs {keeps_syncs}: {moved} of {} kills behind the cut; made again {made_again}; {right:?}",
+        record.len()
+    );
+    assert!(moved > 5 && made_again > record.len(), "{moved}, {made_again}");
+}
+
+#[test]
+fn a_statement_whose_place_has_moved_counts_once() {
+    a_loss_whose_place_has_moved(false, true);
+}
+
+#[test]
+fn a_fact_whose_place_has_moved_counts_once() {
+    a_loss_whose_place_has_moved(true, true);
+}
+
+#[test]
+fn whose_place_has_moved_where_syncs_are_not_kept() {
+    a_loss_whose_place_has_moved(false, false);
+    a_loss_whose_place_has_moved(true, false);
 }
