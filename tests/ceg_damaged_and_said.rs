@@ -419,16 +419,26 @@ async fn a_cut_that_waits_is_told_and_leaves_no_header() {
     }
 }
 
-/// K may withdraw, and **what is damaged is another row that bears on the same file**: a withdrawal of the file by the author, or a second voice of K's
-/// own withdrawal. Nobody can say what it says, so the bytes stay until it was offered again.
+/// K may withdraw, and **what is damaged is another row that bears on the same file**: a withdrawal of the file by the author, a second voice of K's
+/// own withdrawal, or a second voice of the file's row. Nobody can say what it says, so the bytes stay until it was offered again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_row_about_the_same_file_holds_the_cut_back() {
-    for its_own_voice in [false, true] {
+    for which in ["another withdrawal", "its own voice", "the file's voice"] {
         let s = scene().await;
         let withdrawal = s.k_withdraws().await;
-        let other = if its_own_voice {
-            let second = further_voice(&withdrawal, &s.author.pen).expect("a voice");
-            s.author.engine.sign_draft(&second).await.expect("signed")
+        let of = match which {
+            "its own voice" => Some(&withdrawal),
+            "the file's voice" => Some(&s.file),
+            _ => None,
+        };
+        let other = if let Some(row) = of {
+            // B signs as a device of the author
+            let pen = Pen {
+                kid: s.b.pen.kid,
+                iss: s.author.pen.iss.clone(),
+            };
+            let second = further_voice(row, &pen).expect("a voice");
+            s.b.engine.sign_draft(&second).await.expect("signed")
         } else {
             let draft = content_withdraw(
                 &s.author.pen,
@@ -444,17 +454,35 @@ async fn a_damaged_row_about_the_same_file_holds_the_cut_back() {
         };
         hold(&s.node, &other).await;
         assert!(has(&s.node, &s.digest).await);
-        damage(&s.node, &RowId::of_statement(&other).expect("row id")).await;
+        // this voice alone, and not the others of its row
+        let id = ciris_persist::ask::rows::decode_statement(&other);
+        let id = id.expect("decodes").statement_id;
+        let damaged = ceg(&s.node).for_tests().damage_statement(&id).await;
+        damaged.expect("damaged");
         _ = s.node.put_edition2_statement(&withdrawal, None).await;
-        assert!(
-            has(&s.node, &s.digest).await,
-            "its own voice: {its_own_voice}"
-        );
+        assert!(has(&s.node, &s.digest).await, "{which}");
         put(&s.node, &other).await;
         s.node.withdrawal_sweep().await.expect("sweep");
-        assert!(
-            !has(&s.node, &s.digest).await,
-            "its own voice: {its_own_voice}"
-        );
+        assert!(!has(&s.node, &s.digest).await, "{which}");
     }
+}
+
+/// **The withdrawal seems to count for nothing, and that because of the damage**: what cannot be read is the row that made K a device of the author.
+/// Nothing is deleted, no delete is tried, and the sweep does not call that settled without a word. Offered again, the withdrawal is carried out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_says_that_a_withdrawals_own_ground_is_damaged() {
+    let s = scene().await;
+    let whole = s.node.federation_directory();
+    let whole = whole.edition2_voices(&s.seated).await.expect("held");
+    hold(&s.node, &s.k_withdraws().await).await;
+    damage(&s.node, &s.seated).await;
+    let said = s.node.withdrawal_sweep().await.expect("sweep");
+    assert!(has(&s.node, &s.digest).await);
+    assert!(said.failed > 0, "{said:?}");
+    for voice in &whole {
+        put(&s.node, voice).await;
+    }
+    let said = s.node.withdrawal_sweep().await.expect("sweep");
+    assert_eq!((said.failed, said.settled), (0, 1), "{said:?}");
+    assert!(!has(&s.node, &s.digest).await);
 }
