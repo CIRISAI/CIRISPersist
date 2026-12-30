@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 75 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 77 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -25,12 +25,18 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
+    store_begun_behind store_names_kept store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
 # its name, the file in src/log, what stands there once, and what is put in its place
 OPEN = [
+    ('a log is begun anew where the index has seen another', 'mod.rs',
+     '            place.last = place.last.max(seen.segment);\n',
+     '            _ = seen;\n'),
+    ('names are not written where the file says already that an index is made', '../store/found.rs',
+     '(self.names, self.asked, self.written.1) = (names, covered, false);',
+     '(self.names, self.asked) = (names, covered);'),
     ('the word is not written before the cut', 'chain.rs',
      '            c.vouch_or_fail()?;\n',
      ''),
