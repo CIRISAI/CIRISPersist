@@ -1,8 +1,8 @@
 # What is shown of step 1 (CIRISPersist#1389), and what is not
 
-## What stands on this head (2026-12-30, 15:50 UTC): read this first
+## What stands on this head (2026-12-30, 16:15 UTC): read this first
 
-**The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. It is a candidate and not named yet: the round below is still running.
+**The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. **No hash is named.** The work was stopped at 16:15 UTC by the owner's word, before the round below was through. Runs of others that this page calls begun have sent no count to it.
 The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
 
 ### What was run, on what, and by whom
@@ -11,7 +11,7 @@ The rest of this page is older in many places; each number there names the commi
 |---|---|---|---|
 | clippy in three ways (plain, `mistakes`, without features), `cargo fmt --check` | `b42591d82` | clean | part E |
 | `proof_full`, the two wide tests, `FULL=1 EACH=26`, `SHIFT` 0 to 3 | `b42591d82` | green, table in "A store that is hurt, and an open that is stopped" | part E |
-| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **`SHIFT` 0 and 1: 164 passed, 0 failed, 6 ignored each. 2 to 15 not through yet** | part E |
+| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **unfinished. `SHIFT` 0, 1, 2, 3: 164 passed, 0 failed, 6 ignored each. 4 was cut off after 72 tests, none of them red. 5 to 15 were not run** | part E |
 | part B's tests, `SHIFT` 0 to 15 | its branch, the same `src/log` | said to be through; the counts are part B's to give | part B |
 | `log_killed`, `KILLS=100`, `SHIFT` 0, 1, 5, 8 | `61dca8abe` | 0 wrong of 7,272,827 | part B |
 | the two merged files, `log_killed` and `store_unheld`, plain; clippy, `fmt` | the commit of this page | 7 and 7 passed, 0 failed; clean | part E |
@@ -27,18 +27,18 @@ The rest of this page is older in many places; each number there names the commi
 
 | Part | How many | On this `src` |
 |---|---|---|
-| B, the log | 156 | running, plain by part B, shifted by helper 1 |
-| C, the index | 104 | running, plain by part C, shifted by helper 3. On `75893a1d` 97 of 97, plain and with `SHIFT=1` |
-| D, the store | 108 | plain: all 108 found, 107 on `1210da32` and one on `0638a165` by a new test in `store_unheld`: no test had found it any more since mend (f). Shifted: running, helper 3 |
-| E, these tests | 81 | 13 found by part D on `58dc1d1d`; the 81 not run yet: part E, when the round is through. M1 is found by `store_names` and no more by `proof_names`; why is not looked at yet |
-| G, the tool | 109 | running, plain and then with `SHIFT=1`, by part G |
+| B, the log | 156 | begun, plain by part B, shifted by helper 1; no count here |
+| C, the index | 104 | begun, plain by part C, shifted by helper 3; no count here. On `75893a1d` 97 of 97, plain and with `SHIFT=1` |
+| D, the store | 108 | plain: all 108 found, 107 on `1210da32` and one on `0638a165` by a new test in `store_unheld`: no test had found it any more since mend (f). Shifted: begun by helper 3, no count here |
+| E, these tests | 81 | **not run**, but for 13 that part D found on `58dc1d1d`. M1 is found by `store_names` and not by `proof_names`, see below |
+| G, the tool | 109 | begun by part G, plain and then with `SHIFT=1`; no count here |
 
 ### What is NOT run on this `src`
 
-- The whole suite in one go, with its count: **running** on `b42591d82` since 15:33, `SHIFT` 0 to 2 by helper 1, 3 to 5 and 12 to 15 by helper 4, 6 to 11 by the lead. The last one was on `75893a1d`: 661 passed, 0 failed, 34 ignored.
+- The whole suite in one go, with its count: begun on `b42591d82` at 15:33, no count here, `SHIFT` 0 to 2 by helper 1, 3 to 5 and 12 to 15 by helper 4, 6 to 11 by the lead. The last one was on `75893a1d`: 661 passed, 0 failed, 34 ignored.
 - The five worlds with one kind of damage taken out (`tests/proof_tools/off.sh`), which show that each count can fail.
 - The long forms: `EVERY=1`, and `FULL=1` of `proof_reserve`, `proof_closed`, `proof_last_commit`, `proof_hurt_twice`, `proof_moved`, `proof_faults`; the 100,000 disks for each kind of box 1 (the last full round was on `928da91d`); a million rows (`38dc5c9b` and `6ac1a57d`); a volume that is really full; the kills of real processes in a long run.
-- macOS and Windows: running on `b42591d82` in the fork since 15:32.
+- macOS and Windows: begun on `b42591d82` in the fork at 15:32, no result here.
 
 ### What is only read, and shown by no test
 
@@ -88,6 +88,8 @@ older than the loss it knows them, and they read as damaged; if the index goes l
 - To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `OPEN.md` for how the store opens and what each note means, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
 - `tests/proof_tools/round.sh` is the round of the first three lines; `off.sh` with `off.py` takes one kind of damage out; `fit.py` asks whether the plants still fit; `tests/proof_breakages.py` runs them.
 - Before a floor of a count is set or lowered: count with its damage taken out, under all sixteen shifts. The floor stands above the highest of those and well below the least with the damage.
+- **Why `proof_names` does not find M1, and the mend, not in the tests yet:** `later/proof-names-half-made-index.patch` (`git apply` from the root). The plant does harm where an index that is being made was flushed once and has no names yet. The store of that test had some 20 commits and its index was flushed once, at the end; the patch adds 140.
+  With M1 planted it was red under `SHIFT` 0 to 3, in the form before its last change; the last form was not run with the plant. On the sound code it is green under `SHIFT` 0 to 9; 10 to 15 and clippy were not run. It takes about 50 s where it took 10, on a busy machine. Its one new exception: the test takes the note away, the record that a fact was deleted is in the lost file, by the bytes, and the fact reads "damaged", with no value: a limit of the table.
 - Known weak places of part E's tests: `what_a_volume_that_lies_costs` and two columns of `proof_hurt` print numbers and ask nothing of them; the one exception in `proof_broken` for a damaged block that the test did not hurt itself was not seen red; no test looks for an erased text in a hole that stays in the log since mend (f), where the erasure was asked after the tear (part B's `store_fits_again` has the torn commit itself).
 
 ## How the older parts of this page were measured
