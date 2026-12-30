@@ -13,7 +13,7 @@ use ceg_store::{
         Fault, SimFile, SimFiles,
     },
     store::{Broke, Opening, Store, Text},
-    types::Put,
+    types::{Held, Put},
     Error, Result,
 };
 use std::{collections::BTreeMap, sync::Mutex};
@@ -580,7 +580,9 @@ impl Scene {
         let kind = |e: Error| format!("{e:?}").split([' ', '(']).next().unwrap().to_owned();
         let mut places = |end: u64| match every {
             true => 0..end,
-            false => (0..end).nth(rng.below(end.max(1)) as usize).map_or(0..0, |at| at..at + 1),
+            false => {
+                (0..end).nth(rng.below(end.max(1)) as usize).map_or(0..0, |at| at..(at + env("PLACES", 1)).min(end))
+            }
         };
         match way {
             Refused(times) => {
@@ -838,11 +840,180 @@ struct Told {
     more: (u64, u64),
     /// Those that are true, by how the open ended and what they are.
     true_ones: Tally,
+    /// What is told otherwise and of a known kind, [`known`]: how often each.
+    kinds: Tally,
+    /// Something is missing or reads otherwise, and nothing says so, where the open that nothing disturbed did say it or had it.
+    silent: Tally,
     /// By how it ended: how many, and after how many of them the next one told the same.
     ways: BTreeMap<String, (u64, u64)>,
     other: Tally,
     /// The same by what is told otherwise alone, so one open can be in several.
     fields: Tally,
+}
+
+/// The marks of what is lost, in the two files that hold them: what kind of loss, by its number in `src/store/lost.rs`, and where.
+fn marks(disk: &ceg_store::sim::Disk) -> Vec<(&'static str, u64)> {
+    let mut all = vec![];
+    for name in ["facts-lost", "statements-lost"] {
+        let marks = disk.0.get(name).and_then(|b| b.get(24..)).unwrap_or_default().chunks_exact(8);
+        all.extend(marks.map(|m| (name, u64::from_le_bytes(m.try_into().unwrap()))));
+    }
+    all
+}
+
+/// An open and the marks that are there after it.
+struct Marked(Opening, Vec<(&'static str, u64)>);
+
+const ONE_LOSS: &str = "one loss of all facts, counted 1, 2 or 3 times";
+const ALARM: &str = "a false alarm: facts are called lost, and none is";
+const NO_INDEX: &str = "what the index knew nobody knows any more, so more may be lost";
+const SAID_AGAIN: &str =
+    "the end of the log was mended before the note, so the index fits again and what it covers is not read";
+const LISTS: &str = "a list, and no value";
+const TRUE_OF_THE_BYTES: &str = "more damage or more bytes cut, and the bytes say that it is so";
+const OLDER: &str = "an index is called an older one that is none";
+
+/// What is told otherwise than at once and is known, each kind as narrow as its case; [`Told::silent`] asks besides that nothing is lost by it. `cut`: the
+/// disk before it was hurt, `left`: as the stopped open left it, `after`: after the next one.
+fn known(
+    scene: &Scene,
+    [cut, left, after]: [&ceg_store::sim::Disk; 3],
+    other: &[&str],
+    (once, then): (&Marked, &Marked),
+    gone: &Option<Marked>,
+) -> Option<&'static str> {
+    let only = |these: &[&str]| other.iter().all(|o| these.contains(o));
+    let same = |a: &Damage, b: &Damage| (a.kind, &a.file, a.at) == (b.kind, &b.file, b.at);
+    let new: Vec<_> = then.0.damage.iter().filter(|d| !once.0.damage.iter().any(|e| same(d, e))).collect();
+    let missing: Vec<_> = once.0.damage.iter().filter(|d| !then.0.damage.iter().any(|e| same(d, e))).collect();
+    let less: Vec<_> = once.1.iter().filter(|m| !then.1.contains(m)).collect();
+    let more: Vec<_> = then.1.iter().filter(|m| !once.1.contains(m)).collect();
+    let anew = |of: &str| {
+        let is = |o: &Opening| o.damage.iter().any(|d| d.kind == Harm::BegunAnew && d.file.starts_with(of));
+        is(&once.0) && is(&then.0)
+    };
+    // The whole log of the facts is gone and is begun anew. That is one mark; that the log ends before what the index has seen is another, and that the
+    // segment which was just begun is shorter than that a third. Whichever are there, it is said that the facts are lost.
+    if only(&["fewer losses counted", "more losses counted", "damage that was not there"])
+        && anew("own-")
+        && once.0.facts_lost
+        && then.0.facts_lost
+        && missing.is_empty()
+        && new.iter().all(|d| d.kind == Harm::End && d.file.starts_with("own-"))
+        && less.iter().all(|m| m.0 == "facts-lost" && m.1 >> 60 == 8)
+        && more.iter().all(|m| m.0 == "facts-lost" && [2, 8].contains(&(m.1 >> 60)))
+    {
+        return Some(ONE_LOSS);
+    }
+    // A store that has hardly begun: the log of the statements is begun anew, and the open was stopped before the words of the facts were in `confirmed`.
+    // Their place is called damaged. Nobody knows better then; but no fact was lost, and it stays said.
+    if only(&["damage that was not there", "more losses counted", "facts_lost"])
+        && anew("log-")
+        && missing.is_empty()
+        && less.is_empty()
+        && !once.0.facts_lost
+        && new.iter().all(|d| d.kind == Harm::Note && d.file == "confirmed" && d.at == 1536)
+        && more.iter().all(|m| m.0 == "facts-lost" && (m.1 == 1 || m.1 >> 60 == 7))
+    {
+        return Some(ALARM);
+    }
+    if other == ["another reason why the index was given up"]
+        && then.0.index_broke == Some(Broke::Older)
+        && ends_in_a_tidied(&scene.disk)
+    {
+        return Some(OLDER);
+    }
+    // The stopped open had deleted the index and not made the new one. What is more is what an open tells that has no index.
+    if only(&["damage that was not there", "more losses counted", "facts_lost", "statements_lost"])
+        && scene.disk.0.contains_key("index")
+        && then.0.index_made_again
+        && missing.is_empty()
+        && less.is_empty()
+        && gone.as_ref().is_some_and(|g| {
+            more.iter().all(|m| g.1.contains(m)) && new.iter().all(|d| g.0.damage.iter().any(|e| same(d, e)))
+        })
+    {
+        return Some(NO_INDEX);
+    }
+    // Damage that the open which nothing disturbed had mended before it looked, or bytes that the stopped one left half written.
+    let len = |disk: &ceg_store::sim::Disk, n: &str| disk.0.get(n).map_or(0, |b| b.len()) as u64;
+    let cut_more = then.0.cut.saturating_sub(once.0.cut);
+    let logs = || left.0.keys().filter(|n| n.starts_with("log-") || n.starts_with("own-"));
+    let is_cut = |n: &String| {
+        let (left, before) = (len(left, n), len(&scene.disk, n));
+        left.saturating_sub(len(after, n)) == cut_more || left.saturating_sub(before) == cut_more
+    };
+    let is_hurt = |d: &Damage| {
+        let part = |disk: &ceg_store::sim::Disk| {
+            disk.0.get(&d.file).and_then(|b| b.get(d.at as usize..(d.at + d.len) as usize)).map(|b| b.to_vec())
+        };
+        d.len > 0 && part(left).is_some() && part(left) != part(cut)
+    };
+    if only(&["damage that was not there", "more bytes cut"])
+        && missing.is_empty()
+        && less.is_empty()
+        && more.is_empty()
+        && new.iter().all(|d| is_hurt(d))
+        && (cut_more == 0 || logs().any(is_cut))
+    {
+        return Some(TRUE_OF_THE_BYTES);
+    }
+    // The stopped open has mended the end of a log and was stopped before it wrote down what it had found: the index fits again, and nobody
+    // reads what it covers. It has the names of what is damaged there, lists them, and reading them says it.
+    if only(&["damage missing", "fewer losses counted", "statements_lost", "facts_lost", LISTS])
+        && once.0.index_made_again
+        && !then.0.index_made_again
+        && new.is_empty()
+        && more.is_empty()
+        && logs().any(|n| left.0.get(n) != scene.disk.0.get(n))
+    {
+        return Some(SAID_AGAIN);
+    }
+    None
+}
+
+/// What the store had before it was hurt: each statement, where it was, and its text; each fact and its value.
+struct Had(Vec<(Held, Text)>, Vec<(ceg_store::types::Space, Vec<u8>, Option<Vec<u8>>)>);
+
+impl Had {
+    fn of(cut: &ceg_store::sim::Disk) -> Option<Had> {
+        let (s, _) = open(&SimFiles::from_disk(cut.clone(), false)).ok()?;
+        let held = s.feed(0, usize::MAX).unwrap();
+        let texts = held.iter().map(|h| (h.clone(), s.statement(&h.statement).unwrap().unwrap().text)).collect();
+        let keys = SPACES.iter().flat_map(|n| s.facts(*n, &[], usize::MAX).unwrap().into_iter().map(|k| (*n, k)));
+        let facts = keys.map(|(space, key)| {
+            let value = s.fact(space, &key).ok().flatten();
+            (space, key, value)
+        });
+        let facts = facts.collect();
+        Some(Had(texts, facts))
+    }
+
+    /// What is missing without a word, or reads otherwise. `kept`: up to where the open that nothing disturbed left the last segment of the statements
+    /// as it was. What stood behind that it has cut off too, as never confirmed, and that is told as [`Opening::cut`].
+    fn silent(&self, s: &ToldStore, o: &Opening, kept: (u32, usize)) -> std::collections::BTreeSet<String> {
+        let mut all = std::collections::BTreeSet::new();
+        for (held, was) in &self.0 {
+            let is = s.statement(&held.statement).unwrap().map(|v| v.text);
+            let is_cut = o.cut > 0 && (held.at.segment, held.at.offset as usize) >= kept;
+            match (was, &is) {
+                (_, None) if is_cut => {}
+                (_, None) if o.statements_lost => {}
+                (_, Some(Text::Damaged)) => {}
+                (was, Some(is)) if was == is => {}
+                _ => _ = all.insert(format!("statement {}", held.number)),
+            }
+        }
+        for (space, key, was) in &self.1 {
+            match s.fact(*space, key) {
+                Err(Error::Damaged { .. }) => {}
+                Ok(None) if o.facts_lost => {}
+                Ok(is) if is == *was || was.is_none() => {}
+                _ => _ = all.insert(format!("fact {space} {key:?}")),
+            }
+        }
+        all
+    }
 }
 
 impl Told {
@@ -855,6 +1026,7 @@ impl Told {
         every: bool,
     ) {
         let count = |to: &mut Tally, what: String, place: &str| to.entry(what).or_insert((0, place.to_owned())).0 += 1;
+        let had = Had::of(cut);
         for (hurt, disk) in hurts.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
             for (index, version) in [("gone", 1), ("kept", 1), ("kept", 2)] {
                 for says in [Durability::Synced, Durability::BestEffort] {
@@ -865,12 +1037,23 @@ impl Told {
                     let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
                     let scene = Scene { disk, version, says };
                     let place = format!("{of}, hurt: {hurt}, index {index}, rule {version}, {says:?}");
-                    let Ok((s, at_once)) = scene.open(&SimFiles::from_disk(scene.disk.clone(), false)) else {
+                    let sound = SimFiles::from_disk(scene.disk.clone(), false);
+                    let Ok((s, at_once)) = scene.open(&sound) else {
                         self.never += 1;
                         continue;
                     };
                     let was = (content(&s).unwrap(), lists(&s).unwrap());
+                    let now = sound.disk();
+                    let last = scene.disk.0.iter().rfind(|(n, _)| n.starts_with("log-"));
+                    let kept = last.map_or((0, 0), |(name, b)| {
+                        let now = now.0.get(name).map_or(&[][..], |b| &b[..]);
+                        let same = b.iter().zip(now).take_while(|(a, b)| a == b).count();
+                        (name[4..12].parse().unwrap(), same)
+                    });
+                    let silent_at_once = had.as_ref().map(|h| h.silent(&s, &at_once, kept)).unwrap_or_default();
+                    let once = Marked(at_once.clone(), marks(&now));
                     drop(s);
+                    let mut gone = None;
                     // The word of a close is written only where syncs are not kept. On a volume that keeps them the folder was moved, and the
                     // index is not trusted: it is deleted. A power cut can bring it back, and then the next open knows more, the names
                     // of what is lost, than the one that nothing disturbed. That is no loss, and is not asked here.
@@ -914,7 +1097,31 @@ impl Told {
                                 let but_names = is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1);
                                 match !refused && then.facts_lost && but_names {
                                     true => self.names += 1,
+                                    false if is.0 == was.0 => other.push(LISTS),
                                     false => other.push("WHAT IS READ"),
+                                }
+                            }
+                            let silent = had.as_ref().map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
+                            for what in silent.difference(&silent_at_once) {
+                                count(
+                                    &mut self.silent,
+                                    format!("{way:?}: {}", what.split(' ').next().unwrap()),
+                                    &place,
+                                );
+                            }
+                            if !other.is_empty() {
+                                let gone = gone.get_or_insert_with(|| {
+                                    let files = without_index(scene.disk.clone());
+                                    let (_s, opening) = scene.open(&files).ok()?;
+                                    Some(Marked(opening, marks(&files.disk())))
+                                });
+                                let then = Marked(then.clone(), marks(&files.disk()));
+                                if let Some(kind) =
+                                    known(&scene, [cut, &left, &files.disk()], &other, (&once, &then), gone)
+                                {
+                                    count(&mut self.kinds, kind.to_owned(), &format!("{place}, {way:?}"));
+                                    self.ways.entry(format!("{way:?}")).or_default().0 += 1;
+                                    continue;
                                 }
                             }
                             let all = self.ways.entry(format!("{way:?}")).or_default();
@@ -942,6 +1149,8 @@ impl Told {
         println!("{:8} told more, {} of them true", told.more.0, told.more.1);
         told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
         told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
+        told.kinds.iter().for_each(|(what, (n, first))| println!("{n:8} KNOWN {what} | first: {first}"));
+        told.silent.iter().for_each(|(what, (n, first))| println!("{n:8} SILENT {what} | first: {first}"));
         told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
         told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
         let (n, all) = told.ways.values().fold((0, 0), |t, w| (t.0 + w.0, t.1 + w.1));
@@ -959,6 +1168,8 @@ impl Told {
             (&mut self.other, more.other),
             (&mut self.fields, more.fields),
             (&mut self.true_ones, more.true_ones),
+            (&mut self.kinds, more.kinds),
+            (&mut self.silent, more.silent),
         ] {
             from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
         }
@@ -979,7 +1190,7 @@ fn what_a_refused_open_found_is_told_by_the_next() {
     let (full, every) = (std::env::var("FULL").is_ok(), std::env::var("EVERY").is_ok());
     let step = match (every, full) {
         (true, _) => 155,
-        (_, true) => 13,
+        (_, true) => env("EACH", 13) as usize,
         _ => 115,
     };
     let mut disks = vec![(OLD_FILE.to_owned(), the_old_file_is_back())];
@@ -1140,7 +1351,7 @@ fn what_an_open_told_is_told_again_until_the_host_goes_on() {
                     let other = told_otherwise(&first, &then);
                     if told && other == ["another reason why the index was given up"] && ends_in_a_tidied(&scene.disk) {
                         // that one word and nothing else: what is read is the same
-                        assert_eq!(then.index_broke, Some(ceg_store::store::Broke::Older));
+                        assert_eq!(then.index_broke, Some(Broke::Older));
                         assert_eq!(content(&now).unwrap(), content(&s).unwrap());
                         assert_eq!(lists(&now).unwrap(), lists(&s).unwrap());
                         not_older += 1;
