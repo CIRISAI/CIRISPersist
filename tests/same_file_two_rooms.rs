@@ -209,6 +209,7 @@ impl Scene {
         let node = &self.node().engine;
         let list = p.plan.manifest_sha256;
         assert_eq!(p.list, ManifestOutcome::Stored(list), "{what}: the list");
+        assert_eq!(p.chunks.len(), 5, "{what}: every chunk was offered");
         for (outcome, c) in p.chunks.iter().zip(&p.plan.chunks) {
             assert_eq!(*outcome, ChunkOutcome::Stored(sha(c)), "{what}: a chunk");
         }
@@ -262,6 +263,9 @@ async fn two_files(second: Vec<u8>, own_node: bool) {
     }
     let same = first.plan.manifest == again.plan.manifest;
     assert_eq!(same, second == bytes, "the lists are the same bytes");
+    let both = first.plan.chunks.iter().zip(&again.plan.chunks);
+    let shared = both.filter(|(a, b)| a == b).count();
+    assert_eq!(shared, if same { 5 } else { 4 }, "chunks that both have");
     for (p, at) in [(&first, 3000), (&again, 3100)] {
         // without its list there is nothing to say it of, and the look below tells
         if matches!(p.chunks[0], ChunkOutcome::Stored(_)) {
