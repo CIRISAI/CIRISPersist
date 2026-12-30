@@ -791,14 +791,18 @@ fn spoil(url: &str, heads: &[String], rng: &mut Rng) {
         places = headers_of(&bytes[..used], &lose, rng);
     }
     if lose == "seals" {
-        // The fact of a seal has the digest as its key and names its row.
-        for seal in heads.iter().filter_map(|s| hex::decode(s).ok()).take(2) {
-            let (digest, row) = seal.split_at(32);
+        // The fact of a seal has the digest as its key, and its value is JSON that
+        // names the row. What lies in the other order, by address, is no JSON.
+        for seal in heads.iter().take(2) {
+            let (digest, row) = seal.split_at(64);
+            let digest = hex::decode(digest).expect("a digest");
             let is_one = |i: &usize| {
-                let after = &bytes[*i..(*i + 160).min(used)];
-                after.starts_with(digest) && after.windows(32).any(|w| w == row)
+                let after = &bytes[*i..(*i + 400).min(used)];
+                let row = after.windows(64).position(|w| w == row.as_bytes());
+                after.starts_with(&digest) && row.is_some_and(|r| after[32..r].contains(&b'"'))
             };
-            places.extend((0..used.saturating_sub(200)).filter(is_one));
+            let at = (0..used.saturating_sub(400)).filter(is_one);
+            places.extend(at.map(|i| i + 34));
         }
     }
     if places.is_empty() && !lose.is_empty() && lose != "heads" {
