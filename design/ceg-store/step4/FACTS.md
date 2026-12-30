@@ -5,7 +5,9 @@ It begins when step 2 stands on 63.9.0. The owner of a space is read from the he
 
 ## The form
 
-- The function takes a line with the columns by name and gives the facts (space, key, value). It reads nothing else, but for what the table below names.
+- **It is in code: `src/store/moving/facts.rs`.** One `Table` for each table: its name, its `SELECT`, the columns that name a line to the host, and one function from a line to its facts (`column(line, "name")?` reads a column). All go into one list, over which the mover and its tests loop.
+- **What a line does not say by itself is a column of the `SELECT`:** a count of the lines before it is a `row_number()`, a look into another table an `EXISTS`. A fact for the whole table (the newest place, for example) is a `Table` of its own whose `SELECT` gives one line, or none.
+- A line gives all its facts or none. So of one that the host leaves out nothing is written, no order and no way back to it either.
 - It gives an error that names the table and the column where a line does not read, and never a default. It never quotes a value.
 - It writes nothing. The mover puts the facts of many lines into one `change`.
 - A column that is left out is in a list with its reason.
@@ -51,9 +53,9 @@ It begins when step 2 stands on 63.9.0. The owner of a space is read from the he
 | `announced_peers` | `PEERS`, the number of the last note | keys and fold | two of one time keep their order |
 | `transport_destinations` | `ROUTES`, both numbers | keys and fold | retired ones; a signed one stops the move |
 | `ceg_roster_proposals` | **a new space** | keys and fold | with `list_settled_edition2_roster_proposals`, which answers "none" today |
-| `purge_executions` | `PURGE_NOTICES`, `last`, `PURGE_ORDER` | erase | finalized or not; two of one microsecond |
-| `purge_tombstones` | `TOMBSTONES`, `TOMBSTONED` | erase | two with one ordinal keep their order of arrival; a tombstone under another notice |
-| `purge_row_stubs` | `ROW_STUBS` | erase | for a row that was never held |
+| `purge_executions` | `PURGE_NOTICES`, `last`, `PURGE_ORDER` | erase | finalized or not; two of one microsecond; **worked out in `FACTS-ERASE.md` on `ceg-store/s2-erase`** |
+| `purge_tombstones` | `TOMBSTONES`, `TOMBSTONED` | erase | two with one ordinal keep their order of arrival; a tombstone under another notice; **worked out in `FACTS-ERASE.md` on `ceg-store/s2-erase`** |
+| `purge_row_stubs` | `ROW_STUBS` | erase | for a row that was never held; **worked out in `FACTS-ERASE.md` on `ceg-store/s2-erase`** |
 | `federation_attestations` | `ATTESTATIONS` | agent | hard cases only; the same case by another key |
 | `ceg_dial_hints` | `DIAL_HINTS` | agent | |
 | `blackhole_rules` | `BLACKHOLE` | agent | without an end; the hits |

@@ -16,12 +16,13 @@ at 03ab3d0d. `v63.9.0` is 240124d0. Its tree is that of 82beaad3, and `measure/t
 |---|---|
 | the look that writes nothing | `src/store/moving/look.rs`, `tables.rs`; `examples/look_before_move.rs` |
 | the move of statements: the copy, going on, the comparison line by line, the mark, the emptying, a rehearsal, going on without damaged rows by name | `src/store/moving/over.rs`, `old.rs`; `src/store/ceg/copy.rs`. Doors: `move_store`, `move_store_async`, `before_it_is_used` |
+| the form in which the parts give their facts, with a test of its own; nothing uses it yet | `src/store/moving/facts.rs` |
 | the wipe of a copy | `ceg-store/src/files/mover.rs`, feature `mover`. **It is in step 1** since 804b58d3 |
 | what was left out, told at each open | the space `LEFT_AT_MOVE` (55), `News::left_at_move`, `Signal::LeftAtMove`, in `src/store/ceg/` |
 
-**Not built:** the facts (these 41 tables, [FACTS.md](FACTS.md), not handed out yet), the pieces of blobs, layer 2 (the part "beside", `src/store/moving/answers.rs`), layer 3, the small file that keeps a move from being tried again after a difference.
+**Not built:** the facts (these 41 tables, [FACTS.md](FACTS.md), not handed out yet; the part "erase" has worked out its three and tested them in a test of its own, 805c3ff7 on `ceg-store/s2-erase`), the pieces of blobs, layer 2 (the part "beside", `src/store/moving/answers.rs`), layer 3, the small file that keeps a move from being tried again after a difference.
 
-**Tested, and by which count.** The head on this day has no whole run of its own. Its source of Persist's part is that of 84f6e728; only `ceg-store/` and texts came after.
+**Tested, and by which count.** The head on this day has no whole run of its own. Its source of Persist's part is that of 84f6e728; only `ceg-store/`, texts, and `src/store/moving/facts.rs`, which nothing uses yet, came after.
 
 | what | on which commit | count |
 |---|---|---|
