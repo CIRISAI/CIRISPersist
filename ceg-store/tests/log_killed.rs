@@ -551,3 +551,20 @@ fn a_look_for_a_lost_segment_that_fails_is_an_error() {
     assert!(wrong.is_empty(), "it went on and told of nothing lost: {wrong:?}");
     assert!(errors > 1, "{errors}");
 }
+
+/// The last segment was just begun and is empty, so the last commit is in the one before. If that one cannot be opened or read just then the
+/// open ends with the error, and does not take it for one that is not there.
+#[test]
+fn a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error() {
+    let (record, _) = some_segments();
+    let is_begun = |disk: &Disk| disk.0.get("log-00000004").is_some_and(|f| f.len() == 1024);
+    let disk = (0..=record.len()).map(|n| record.killed(n).disk()).find(is_begun).unwrap();
+    let (mut errors, mut wrong) = (BTreeMap::<Call, usize>::new(), vec![]);
+    looks_that_fail(&disk, &Model::default(), &mut |call, file, ended| match ended {
+        Err(Error::Io(_)) => *errors.entry(call).or_default() += usize::from(file == "log-00000003"),
+        Err(e) => panic!("{call:?} of {file}: {e}"),
+        Ok(_) => wrong.push(format!("{call:?} of {file}")),
+    });
+    assert!(wrong.is_empty(), "it went on: {wrong:?}");
+    assert!(errors.len() == 3 && errors.values().all(|n| *n > 1), "{errors:?}");
+}
