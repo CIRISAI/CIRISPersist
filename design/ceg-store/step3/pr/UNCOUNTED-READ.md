@@ -45,6 +45,10 @@ Each of these asks `has_blob` and then acts on the answer: it stores, records, s
 
 @@RUN@@
 
-**Planted mistakes.** 13, one at a time, on SQLite and Postgres 16. @@LINE@@ `gate`, `length`, `holdings`, `owed`, `listing`, `has`, `own_copy`: the question counts again. `given`, `read`: the use by the host is not counted. `says_sqlite`, `says_postgres`: `holds_blob` always says yes. `fact_holds`, `fact_manifest`: the read is not noted as a fact. One spot has no plant: in the listing of manifests, the second look, for a row whose reading names another digest than its payload.
+**Planted mistakes.** 13, one at a time, on SQLite and Postgres 16. @@LINE@@ `gate`, `length`, `holdings`, `owed`, `listing`, `has`, `own_copy`: the question counts again. `given`, `read`: the use by the host is not counted. `says_sqlite`, `says_postgres`: `holds_blob` always says yes. `fact_holds`, `fact_manifest`: the read is not noted as a fact. One changed line has no plant, for no test can reach it: in the listing of manifests, `ask/blobs.rs` 2717, the second look, for a row whose reading by Verify names another digest than its payload does. *Read*, not run: Verify takes the digest from the same member of the same payload (`build.manifest_hash` or `tree.manifest_hash`, in the form `[-16, digest]`), and `manifest_hash_of` reads that form in the same way; every statement of one row carries the same payload, for the row id names it. So for a row that Verify reads as valid the two are equal. The line was there before, for a Verify that one day reads it otherwise.
 
 **Not run:** macOS, Windows, iOS, the wheels.
+
+**Notes**
+
+- For whoever adds the next read of a fact on SQLite (a blob, a tombstone, a stream's list): send it through `read_fact`, not `read`. `store::sqlite_conn_model` knows both as reads and does not tell one from the other. The test `a_reading_that_looked_at_a_blob_is_not_kept` does, for the two reads it names; add the new one there.
