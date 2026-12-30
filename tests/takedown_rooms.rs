@@ -1613,10 +1613,10 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
     assert!(s.finalizes(&n).await.already_finalized);
     let went = if again_in_force { &[row][..] } else { &[] };
     assert_eq!(look().await, done_again(went));
-    // and a third time: the rows of the time before are named still
+    // and once more before the host has looked: nothing goes this time, and what went before is still told
     lose_a_purge::damage_the_header(e, &notice).await;
     e.takedown_sweep().await.expect("sweep");
-    assert_eq!(look().await, done_again(went), "once more");
+    assert_eq!(look().await, done_again(went));
     if again_in_force {
         let refused = e.put_edition2_statement(&st, None).await;
         let refused = refused.expect_err("the act stands").to_string();
@@ -1759,8 +1759,28 @@ fn a_removal_answered_after_its_header_was_damaged_deletes_nothing_and_stays_ope
             assert!(s.finalizes(&n).await.voided);
             assert!(s.serves(&s.r, &st, &sha(&bytes)).await && s.holds(&sha(&bytes)).await);
         }
-        let news = e.store_news().expect("the CEG store").unfinished;
-        assert!(news.is_empty(), "it is no failure: {news:?}");
+        let news = || e.store_news().expect("the CEG store");
+        assert!(
+            news().unfinished.is_empty(),
+            "it is no failure: {:?}",
+            news()
+        );
+        // to ask ends nothing here, so the host can say that it has looked
+        assert!(!news().is_well());
+        // whether the file is given is for the rule to say, and the store changes nothing about it
+        let doors = async || {
+            (
+                s.serves(&s.r, &st, &sha(&bytes)).await,
+                s.gives(&s.r, &st, "ITS NAME").await,
+                s.offer(&s.r, &sha(&bytes), bytes.len() as u64).await,
+                e.purge_withheld(&sha(&bytes)).await.expect("asked"),
+            )
+        };
+        let before = doors().await;
+        assert!(e.purge_was_looked_at(&n.0).await.expect("asked"));
+        assert_eq!(doors().await, before);
+        assert!(news().is_well(), "{:?}", news());
+        lose_a_purge::trouble_is(e, &notice, "none").await;
         day(0);
     });
 }
@@ -1804,8 +1824,6 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
             came.contains(&Signal::PurgeMadeAgain { notice: n.0 }),
             "{came:?}"
         );
-        assert!(!looked(&s).await, "not before it is carried out");
-
         let node = s.home.as_ref().expect("a file").path().join("node.db");
         let node = format!("sqlite:///{}", node.display());
         day(31);
@@ -1816,7 +1834,6 @@ fn a_purge_made_again_is_in_the_news_until_the_host_has_looked() {
             }
             s.b.engine.takedown_sweep().await.expect("sweep");
             assert_eq!(told(&s), Some((1, 1, 1, since)), "a new start {start}");
-            assert!(!looked(&s).await, "to look is not to ask");
             assert_ne!(s.on_disk("A SMALL FILE THAT GOES"), Some(false));
         }
         assert!(!s.finalizes(&n).await.already_finalized);
@@ -1917,6 +1934,11 @@ fn a_purge_that_fails_again_is_in_the_news_and_is_done_by_the_next_sweep() {
         assert!(lost.facts.is_empty() && !lost.records_lost, "{lost:?}");
         let look = e.purges_to_look_at().await.expect("the list");
         assert_eq!(look.len(), 3, "{look:?}");
+        let id = |n: usize| hex::decode(&notices[n]).expect("hex").try_into().unwrap();
+        for (n, can) in [(0, false), (1, false), (2, true)] {
+            let looked = e.purge_was_looked_at(&id(n)).await.expect("asked");
+            assert_eq!(looked, can, "not while a sweep will still end it");
+        }
 
         b.for_tests().works_again();
         e.takedown_sweep().await.expect("the next sweep");
@@ -2486,6 +2508,55 @@ fn a_damaged_purge_is_ended_by_a_sweep_only_if_the_host_had_asked() {
             day(0);
         }
         assert_eq!((ended, waited), (1, 3));
+    });
+}
+
+/// The host was told that a purge is open again and that it may ask for its end, and says that it has looked. **That ends the telling and nothing
+/// else**: the purge is open as any that nobody asked for, its file is held and given to nobody, no sweep ends it, and the host still can.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_purge_that_is_open_again_can_be_put_away_and_stays_open() {
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let (mark, bytes) = ("A FILE PUT AWAY ", file_of("A FILE PUT AWAY "));
+        let st = a_file(&s, &bytes).await;
+        let digest = sha(&bytes);
+        assert!(s.serves(&s.r, &st, &digest).await);
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let notice = hex::encode(n.0);
+        lose_a_purge::damage_the_header(&s.b.engine, &notice).await;
+        assert!(!s.serves(&s.r, &st, &digest).await, "the first read of it");
+        let said = format!("OpenAgain {{ may_have_ended: false }}, AskForItsEnd, {WINDOWED}");
+        lose_a_purge::trouble_is(&s.b.engine, &notice, &said).await;
+        let news = |s: &Scene| s.b.engine.store_news().expect("the news").purges_made_again;
+        assert_eq!(news(&s).map(|p| p.to_ask_for), Some(1));
+
+        let looked = s.b.engine.purge_was_looked_at(&n.0).await;
+        assert!(looked.expect("asked"), "the host has looked");
+        day(31);
+        for start in [false, true] {
+            if start {
+                starts_anew(&mut s).await;
+            }
+            let e = &s.b.engine;
+            e.takedown_sweep().await.expect("sweep");
+            assert_eq!(news(&s), None, "a new start {start}");
+            lose_a_purge::trouble_is(e, &notice, "none").await;
+            let dir = e.federation_directory();
+            let all = dir.list_purge_executions_since(None, 9).await;
+            let all = all.expect("the list").into_iter();
+            let open: Vec<_> = all.map(|h| (h.notice_id, h.finalized_at)).collect();
+            assert_eq!(open, [(notice.clone(), None)], "a new start {start}");
+            assert_ne!(s.on_disk(mark), Some(false), "no sweep ends it");
+            assert!(s.holds(&digest).await && !s.serves(&s.r, &st, &digest).await);
+        }
+        let again = s.b.engine.purge_was_looked_at(&n.0).await;
+        assert!(!again.expect("asked"), "there is nothing more to put away");
+        let done = s.finalizes(&n).await;
+        assert!(done.destroyed() && !done.already_finalized, "{done:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
+        day(0);
     });
 }
 
