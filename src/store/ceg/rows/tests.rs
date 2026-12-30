@@ -57,6 +57,31 @@ struct Both {
     ceg: CegBackend,
     ids: Vec<Id>,
     rows: Vec<RowId>,
+    /// For each read, and each selector: how often it was asked, and how often the answer was not empty.
+    asked: std::cell::RefCell<BTreeMap<String, (usize, usize)>>,
+}
+
+/// An answer that says nothing: two stores that lack the same thing agree on it.
+trait Empty {
+    fn says_nothing(&self) -> bool;
+}
+
+impl<T> Empty for Vec<T> {
+    fn says_nothing(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<K, V> Empty for BTreeMap<K, V> {
+    fn says_nothing(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<T> Empty for Option<T> {
+    fn says_nothing(&self) -> bool {
+        self.is_none()
+    }
 }
 
 impl Both {
@@ -69,6 +94,7 @@ impl Both {
             ceg,
             ids: vec![],
             rows: vec![],
+            asked: Default::default(),
         };
         // what changed since a store never held anything cannot be said, there and here
         let first = decoded(&row(1, "chat:general", "S", 0, vec![]));
@@ -163,7 +189,14 @@ impl Both {
             ($f:ident($($arg:expr),*)) => {{
                 let one = a.$f($($arg),*).await.expect("sqlite");
                 let two = b.$f($($arg),*).await.expect("ceg");
-                assert_eq!(one, two, "{} {:?}", stringify!($f), ($(&$arg,)*));
+                let asked = format!("{} {:?}", stringify!($f), ($(&$arg,)*));
+                assert_eq!(one, two, "{asked}");
+                // a selector is a read of its own
+                let words: Vec<_> = asked.split([' ', '(', ',']).filter(|w| !w.is_empty()).collect();
+                let which = if words[0] == "edition2_rows_where" { words[1] } else { words[0] };
+                let mut all = self.asked.borrow_mut();
+                let of = all.entry(which.to_owned()).or_default();
+                *of = (of.0 + 1, of.1 + usize::from(!one.says_nothing()));
                 one
             }};
         }
@@ -525,6 +558,12 @@ async fn names_and_rooms(both: &mut Both) {
             .await;
         }
     }
+    // more records that name a row as their target
+    for of in 0..4u8 {
+        let to = both.rows[usize::from(of)];
+        let record = row(9, "key:record", &me, next(), vec![refs(&[("target", to)])]);
+        both.put(&record).await;
+    }
 }
 
 /// A group id as rows state it.
@@ -587,6 +626,17 @@ async fn every_read_answers_as_sqlite_does() {
     both.erase(again).await;
     both.put(&voice(2)).await;
     both.same().await;
+    let asked = both.asked.borrow();
+    println!("ASKED {asked:?}");
+    assert!(asked.len() >= 26, "{}", asked.len());
+    for (read, (times, said)) in asked.iter() {
+        // two of them are asked once in each of the three rounds
+        let least = if *times == 3 { 3 } else { 6 };
+        assert!(
+            *said >= least,
+            "{read}: {said} of {times} answers say anything"
+        );
+    }
 }
 
 /// A genesis: rows and voices of bundles in, and single voices of a bundle out while its others stay.
@@ -1865,6 +1915,7 @@ fn the_rule_reads_any_bytes() {
         x ^= x << 17;
         (x % n as u64) as usize
     };
+    let mut read = 0;
     for _ in 0..3000 {
         let mut bad = good.clone();
         // the head and the payload; most of the rest is the signature
@@ -1875,8 +1926,10 @@ fn the_rule_reads_any_bytes() {
         if random(3) == 0 {
             bad.truncate(random(good.len()));
         }
-        rule.read(&bad);
+        read += usize::from(rule.read(&bad) != Reading::default());
     }
+    println!("READ {read} of 3000");
+    assert!((300..2700).contains(&read), "{read} of 3000 are read");
     for n in 0..good.len().min(500) {
         assert_eq!(rule.read(&good[..n]), Reading::default());
     }
@@ -1913,6 +1966,7 @@ fn a_refused_change_moves_nothing() {
             .map(|r| s.statement(&r.statement_id).unwrap())
     };
     let (mut nothing, mut half) = (BTreeSet::new(), 0);
+    let mut written = BTreeMap::new();
     for step in ["put", "merge", "both", "erase"] {
         for free in (0..90).map(|n| n * 50) {
             let files = SimFiles::new().deletes_are_safe();
@@ -1938,6 +1992,8 @@ fn a_refused_change_moves_nothing() {
                 let said: BTreeSet<RowId> = said.into_iter().collect();
                 assert_eq!(said, changed, "{step}, {free} bytes, {again}: {done:?}");
                 assert_eq!(now == from, changed.is_empty(), "{step}, {free} bytes");
+                *written.entry(step).or_insert(0) +=
+                    usize::from(done.is_ok() && !changed.is_empty());
                 if done.is_err() {
                     match changed.len() {
                         0 => _ = nothing.insert((step, again)),
@@ -1949,6 +2005,11 @@ fn a_refused_change_moves_nothing() {
     }
     let seen: Vec<_> = nothing.iter().filter(|(_, again)| !again).collect();
     println!("refused with nothing written: {nothing:?}; half of it: {half}");
+    println!("written: {written:?}");
+    assert!(
+        written.len() == 4 && written.values().all(|n| *n >= 10),
+        "{written:?}"
+    );
     assert!(seen.len() >= 3, "each was refused once: {seen:?}");
     assert!(half > 0, "and once in the middle");
 }

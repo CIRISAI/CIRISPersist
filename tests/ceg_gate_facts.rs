@@ -197,6 +197,10 @@ async fn every_kind_of_fact_that_a_gate_reads_is_in_the_table() {
                 .not_told_of(kinds.iter().map(|(kind, _)| *kind)),
         );
     }
+    // a scene that lets no gate look at anything would show nothing
+    let kinds: BTreeSet<_> = read.values().flatten().map(|(kind, _)| *kind).collect();
+    assert!(read.len() >= 8, "gates: {:?}", read.keys());
+    assert!(kinds.len() >= 12, "kinds of facts: {kinds:?}");
     assert_eq!(
         not_told,
         BTreeSet::new(),

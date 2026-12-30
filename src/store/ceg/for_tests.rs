@@ -370,6 +370,11 @@ impl ForTests<'_> {
         self.0.open.store.is_full(full);
     }
 
+    /// From now on the removal of bytes alone is refused, as where room comes just after it; or no more.
+    pub fn bytes_stay(&self, stay: bool) {
+        self.0.open.store.bytes_stay(stay);
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()

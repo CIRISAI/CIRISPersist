@@ -188,7 +188,7 @@ impl CegBackend {
     async fn give_back_room(&self, all: bool) -> Result<VacuumReport, Error> {
         let started = crate::host::clock::monotonic_now();
         let open = std::sync::Arc::clone(&self.open);
-        let go = move |s: super::held::Statements| open.waits.go_now(&s);
+        let go = move |s: super::held::Statements| open.waits.go_now(&s, open.pieces.as_deref());
         let gone: Result<(), crate::federation::BlobError> = self.statements("maintain", go).await;
         gone.map_err(|e| Error::Backend(e.to_string()))?;
         let open = std::sync::Arc::clone(&self.open);
@@ -268,7 +268,10 @@ impl CegBackend {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) use tests::small_segments;
+
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::federation::edition2::projection::{KeyProjection, ProjectionSet};
     use crate::federation::FederationDirectory as _;
@@ -287,7 +290,8 @@ pub(super) mod tests {
     /// those that want small ones.
     static SIZES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-    pub(in super::super) async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    pub(in crate::store::ceg) async fn small_segments() -> tokio::sync::RwLockReadGuard<'static, ()>
+    {
         let sizes = SIZES.read().await;
         std::env::set_var("CIRIS_CEG_SEGMENTS", "65536,16384");
         sizes

@@ -938,7 +938,7 @@ mod tests {
     /// The segments are written anew, some of them under the walk. Every statement that is held comes once, in order.
     #[tokio::test]
     async fn the_walk_misses_none_where_segments_are_written_anew() {
-        let _sizes = super::super::upkeep::tests::small_segments().await;
+        let _sizes = super::super::upkeep::small_segments().await;
         let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBB; 32]);
         let ceg = open(folder.path()).await;
         put(&ceg, &mark, 0..150).await;
@@ -962,6 +962,7 @@ mod tests {
             let all = store.feed(0, usize::MAX).unwrap();
             all.iter().filter(|h| !h.erased).map(|h| h.number).collect()
         };
+        let mut anew = 0;
         for round in 0..3u64 {
             // half of each segment goes, and more in each round
             erase((0..150).filter(|n| n % 5 == round).collect()).await;
@@ -971,14 +972,19 @@ mod tests {
             while let Some(found) = walk.next(seen.last().copied().unwrap_or(0)).unwrap() {
                 seen.push(found.number);
                 if seen.len() == 30 + 10 * round as usize {
+                    let names = || segments(&files).unwrap();
+                    let before = names();
                     for segment in 1..store.segments() {
                         store.tidy(segment).unwrap();
                     }
+                    // else nothing is written anew under the walk, and this shows nothing
+                    anew += names().iter().filter(|n| !before.contains(n)).count();
                 }
             }
             assert_eq!(seen, expected, "round {round}");
             assert_eq!(pass_from(&ceg, 0), State::Well);
         }
+        assert!(anew >= 10, "{anew} segments were written anew");
         // a pass that goes on in a later segment sees nothing of the earlier ones, and all behind them
         let first = Walk::from(&files, 3)
             .unwrap()
