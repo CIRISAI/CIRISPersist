@@ -115,7 +115,7 @@ ALL = [
     ("what the log is about to write over is not written down", [(M, "        log::with_room(&**files, &mut || evidence.write(&**files))?;\n", "")], FULL, "evidence"),
     ("nor what is known once it is open", [(M, "    match evidence.is_news() {", "    match false && evidence.is_news() {")], "index_kept_until_noted", ""),
     ("nor what only that open could find", [(M, "    evidence.add(&log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);\n", "")], "store_opened_twice", ""),
-    ("nor what is in the part that the index is told of", [(M, "        evidence.add(&news.damage);\n        // also", "        // also")], FULL, "evidence"),
+    ("nor what is in the part that the index is told of", [(M, "        evidence.add(&news.damage);\n        // also", "        // also")], FULL, "refused_open"),
     ("the index is deleted before it is said why", [(M, "RedbIndex::look(files, self.index_cache.unwrap_or(crate::index::CACHE))", "RedbIndex::open_with_cache(files, self.index_cache.unwrap_or(crate::index::CACHE))")], FULL, "evidence"),
     ("a damage loses its neighbours in it", [(N, "        if let Some(n) = near {", "        if let (Some(n), true) = (near, d.len > 1 << 30) {")], FULL, "refused_open"),
     ("what an open before found does not count for the names", [(M, "        news.any |= evidence.losses()", "        _ = evidence.losses()")], FULL, "evidence"),
