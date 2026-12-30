@@ -1,0 +1,361 @@
+# Of 100,000 steps of a long run, at least so many: see `totals.rs`. A third of what
+# a run of 126,921 steps had. 0: it comes too seldom for a floor.
+56 came (steps that erase): Cut removed nothing
+41 came (steps that erase): Cut removed something
+37 came (steps that erase): Evict removed nothing
+35 came (steps that erase): Evict removed something
+53 came (steps that erase): Finalize removed nothing
+74 came (steps that erase): Finalize removed something
+34 came (steps that erase): Forget removed nothing
+71 came (steps that erase): Forget removed something
+6 came (steps that erase): Lapse removed nothing
+132 came (steps that erase): Lapse removed something
+1 came (steps that erase): PruneSeen removed nothing
+38 came (steps that erase): PruneSeen removed something
+3 came (steps that erase): PruneShutOut removed nothing
+9 came (steps that erase): PruneShutOut removed something
+52 came (steps that erase): Purge removed nothing
+63 came (steps that erase): Purge removed something
+7 came (steps that erase): Remove removed nothing
+7 came (steps that erase): Remove removed something
+10 came (steps that erase): Takedown removed nothing
+30 came (steps that erase): Takedown removed something
+3 came (steps that erase): TakedownSweep removed nothing
+11 came (steps that erase): TakedownSweep removed something
+11 came (steps that erase): Undial removed nothing
+36 came (steps that erase): Undial removed something
+0 came agent: a node goes from the graph alone: Ok false
+4 came agent: a node goes from the graph alone: Ok true
+6 came agent: a node in the graph alone: Ok
+5 came agent: an edge in the graph alone: Ok
+8 came agent: close and open: Ok
+1 came agent: cross again: Ok crossed
+16 came agent: cross: Ok crossed
+2 came agent: forget a node: Ok false
+14 came agent: forget a node: Ok true
+2 came agent: forget a record: Err NotReady: agent_without_owner: this place writes no records of the agent's now
+3 came agent: forget a record: Ok false
+7 came agent: forget a record: Ok true
+1 came agent: meet: NOT SETTLED 0 Ok AgentSync { not_ready: None, agent: Some("urn:ietf:params:oauth:ckt:sha-2
+11 came agent: meet: Ok
+13 came agent: meet: Ok and brought to the graph
+3 came agent: put a node over another version: Err Changed: agent_record_changed: the node, since it was read
+0 came agent: put a node over another version: Err Graph: conflict: version mismatch: expected_version=2 did not match current row for (u
+0 came agent: put a node over another version: Ok recorded: false, reason: Some("agent_without_owner")
+0 came agent: put a node that is too large: Err Changed: agent_record_changed: the node, in another place of the agent's
+0 came agent: put a node that is too large: Ok recorded: false, reason: Some("agent_without_owner")
+0 came agent: put a node that is too large: Ok recorded: false, reason: Some("too_large")
+0 came agent: put a node: Err Changed: agent_record_changed: the node, in another place of the agent's
+8 came agent: put a node: Ok recorded: false, reason: Some("agent_without_owner")
+35 came agent: put a node: Ok recorded: true, reason: None
+2 came agent: put a record blindly: Err Changed: agent_record_changed: the record, since it was read
+0 came agent: put a record blindly: Err NotReady: agent_without_owner: this place writes no records of the agent's now
+2 came agent: put a record blindly: Ok a row
+0 came agent: put a record that is too large: Err TooLarge: agent_record_too_large: a row carries 16348 bytes of a record
+6 came agent: put a record: Err NotReady: agent_without_owner: this place writes no records of the agent's now
+20 came agent: put a record: Ok a row
+2 came agent: put an edge: Ok recorded: false, reason: Some("agent_without_owner")
+0 came agent: put an edge: Ok recorded: false, reason: Some("node_forgotten")
+13 came agent: put an edge: Ok recorded: true, reason: None
+8 came agent: sync all: Ok a sync
+1 came agent: sync all: Ok not ready
+19 came agent: sync: Ok a sync
+2 came agent: sync: Ok not ready
+1 came agent: the binding ends: kept
+3 came agent: the owner binds the agent: kept, kept; kept; kept, kept
+3 came agent: the owner takes a record away: Ok 1
+1 came agent: the owner takes a record away: Ok 2
+0 came agent: the owner takes a record away: Ok 3
+13 came agent: the owner's device hears: Ok crossed
+4 came agent: the second key is added: kept; kept, kept
+1 came agent: the second key is ended, nothing held good: kept
+0 came agent: the second key is ended: kept
+275 no fetch_disclosures
+782 no halt_in_force
+310 no may_offer_blob
+243 no may_offer_file_blob
+491 no may_receive
+340 no may_receive_blob
+295 no may_receive_file_blob
+2193 no may_serve
+196 no mint_is_open
+5 no mls_branch_standing leaves vouched now
+1 no mls_branch_standing leaves vouched now, another vouch ended
+25 no mls_branch_standing the keys the room is wrapped for
+1 no mls_branch_standing vouched leaves
+8 no mls_branch_standing vouched leaves, one vouch ended
+12 no mls_package_servable empty trees
+9 no mls_package_servable leaves vouched now
+8 no mls_package_servable leaves vouched now, another vouch ended
+8 no mls_package_servable the keys the room is wrapped for
+4 no mls_package_servable vouched leaves
+4 no mls_package_servable vouched leaves, one vouch ended
+9 no mls_welcome_counts empty trees
+10 no mls_welcome_counts leaves vouched now
+5 no mls_welcome_counts leaves vouched now, another vouch ended
+30 no mls_welcome_counts the keys the room is wrapped for
+4 no mls_welcome_counts vouched leaves
+17 no mls_welcome_counts vouched leaves, one vouch ended
+87 no statement_for_peer
+38754 said about
+1203 said accord_history
+416 said active_halt
+3768 said addressed_to
+783 said agent: edges
+1405 said agent: node
+68 said agent: owner's record
+162 said agent: owner's records
+872 said agent: record
+628 said agent: served
+271 said announced_peers
+10293 said at_address
+32518 said authored_in_family
+7530 said blob
+893 said blob_associations
+3468 said blob_first_seen
+9374 said blob_head
+1332 said blob_is_a_disclosure
+1836 said blob_len
+3469 said blob_provenance
+1700 said blob_range
+2215 said blob_received_under
+319 said build_standing
+183 said builds_of
+36371 said changed_since
+1253 said changed_since_foreign
+1424 said chunk_positions
+3025 said contacts
+895 said dag_chunks
+666 said device_grants_by
+309 said device_grants_to
+713 said devices
+323 said dial_hints
+856 said dial_hints_for
+487 said duty_holders
+727 said erased_row
+29259 said family
+875 said fetch_disclosures
+8608 said file_blobs_of
+1404 said file_bytes
+193 said file_chunk
+737 said file_chunks
+445 said file_head
+2277 said file_holders
+3104 said file_holdings
+1998 said file_manifest
+2009 said file_plan
+590 said file_received_by
+940 said file_rows_of_stream
+47151 said first_held
+50255 said first_held_each
+6670 said first_row_stating
+841 said fold_held
+1604 said fold_state
+33070 said generation
+897 said grant_reading
+270 said grantable
+704 said grants_to
+4615 said graph_edges
+5332 said graph_node
+420 said halt_in_force
+1129 said halt_latch
+199 said hard_cases
+2260 said has_blob
+31291 said heads
+7390 said held_reason
+986 said held_rows
+144 said key_ends
+3337 said key_lane
+994 said lacks
+997 said linked_keys
+3670 said list_waiting
+56 said live_config
+52926 said load_row
+934 said manifests_of_chunk
+346 said may_offer_blob
+323 said may_offer_file_blob
+908 said may_receive
+352 said may_receive_blob
+320 said may_receive_file_blob
+2779 said may_serve
+4810 said may_sign_by_itself
+67 said mint_is_open
+95 said mls_branch_standing
+136 said mls_commit_head
+656 said mls_package_servable
+122 said mls_package_spent_by
+97 said mls_signer_voice
+66 said mls_welcome_counts
+4 said mls_welcome_starts
+48087 said naming
+1713 said objects
+100 said occurrence_concluded
+57335 said of_key
+32952 said open_of_key
+465 said over_key
+312 said owed_files
+256 said pending_of
+2991 said person_directory
+3307 said person_keys
+3109 said person_of_key
+453 said person_rows
+7537 said placement
+2896 said public_key
+2030 said purge_execution
+3300 said purge_executions_since
+407 said read_file
+6595 said recheck
+148 said refused_peers
+103 said removal_asked_of
+43 said report_removed
+118 said revocations_for
+766 said room
+536 said room_roster
+2983 said rooms_of
+771 said roster_heads
+352 said routes
+290 said routes_by_place
+15 said routes_to
+595 said row_payload_opened
+504 said row_reading
+780 said row_stub
+434 said rows_about_in_family
+217 said seal_of
+336 said seal_recipients
+216 said seal_rows_of
+597 said seals
+309 said shut_out
+53791 said statement
+1018 said statement_for_peer
+3243 said statement_ids_since
+6379 said statements_since
+503 said steward_purge_counted
+77 said store_space
+238 said stored_range
+4287 said stream_chunks
+3468 said stream_head
+338 said stream_named
+3139 said streams_naming
+6269 said subs_of_family
+479 said symbol
+121 said taken_down
+123 said tombstone_notices
+635 said tombstoned
+2808 said tombstones_of
+421 said tree_cache_bytes
+444 said tree_standing
+251 said trees_of
+643 said voice_readings
+680 said voice_status
+51611 said voices
+11533 said waiting_on
+6709 said where_lane
+43835 said where_naming
+2767 said where_occurrence_key
+7406 said where_over
+271 said where_over_in
+7501 said where_past
+31783 said where_signer
+31792 said where_sub
+191 said where_targeted_by_record
+811 said where_targeting
+1620 said withdrawals
+28 said withheld_bytes
+480 said withheld_row
+366 said wrap_of
+377 said wraps_of
+1105 step Accord
+152 step BuildBytes
+796 step Chunk
+97 step Cut
+235 step Dial
+586 step Edge
+72 step Evict
+128 step Finalize
+105 step Forget
+336 step KeepBytes
+33 step Kill
+597 step Manifest
+302 step Mark
+752 step Node
+33 step Own: a blob's key is wrapped
+11 step Own: a node is let in again
+27 step Own: a node is shut out
+40 step Own: a peer announces itself
+17 step Own: a person answers a removal request
+42 step Own: a route to a node
+17 step Own: a route to a node is taken away
+11 step Own: a shut out node knocks
+27 step Own: how many past keys a room keeps
+39 step Own: peers and routes not seen for a while go
+138 step Own: rows short of their count lapse
+13 step Own: shut out nodes whose time is over
+17 step Own: the look for contradictions
+14 step Own: the node's content key
+29 step Own: the store's own upkeep
+456 step Own: the words of a row come later
+115 step Purge
+1175 step Receive
+14 step Remove
+36 step Reopen
+225 step Symbol
+41 step Takedown
+14 step TakedownSweep
+225 step TreeBytes
+47 step Undial
+9 step WithdrawalSweep
+9644 step a statement through Ask
+3274 step a statement through Engine
+4816 step a statement through Peer
+7187 step a statement through Put
+4 step agent: a node goes from the graph alone
+6 step agent: a node in the graph alone
+5 step agent: an edge in the graph alone
+8 step agent: close and open
+16 step agent: cross
+1 step agent: cross again
+17 step agent: forget a node
+14 step agent: forget a record
+26 step agent: meet
+44 step agent: put a node
+4 step agent: put a node over another version
+1 step agent: put a node that is too large
+27 step agent: put a record
+5 step agent: put a record blindly
+0 step agent: put a record that is too large
+16 step agent: put an edge
+21 step agent: sync
+10 step agent: sync all
+1 step agent: the binding ends
+3 step agent: the owner binds the agent
+5 step agent: the owner takes a record away
+13 step agent: the owner's device hears
+4 step agent: the second key is added
+0 step agent: the second key is ended
+1 step agent: the second key is ended, nothing held good
+419 yes fetch_disclosures
+270 yes grantable
+420 yes halt_in_force
+22 yes may_offer_blob
+30 yes may_offer_file_blob
+221 yes may_receive
+4 yes may_receive_blob
+20 yes may_receive_file_blob
+352 yes may_serve
+67 yes mint_is_open
+26 yes mls_branch_standing empty trees
+10 yes mls_branch_standing leaves vouched now
+14 yes mls_branch_standing leaves vouched now, another vouch ended
+12 yes mls_branch_standing vouched leaves
+178 yes mls_package_servable empty trees
+117 yes mls_package_servable leaves vouched now
+48 yes mls_package_servable leaves vouched now, another vouch ended
+104 yes mls_package_servable the keys the room is wrapped for
+101 yes mls_package_servable vouched leaves
+43 yes mls_package_servable vouched leaves, one vouch ended
+16 yes mls_welcome_counts empty trees
+5 yes mls_welcome_counts leaves vouched now
+5 yes mls_welcome_counts leaves vouched now, another vouch ended
+4 yes mls_welcome_counts vouched leaves
+0 yes mls_welcome_counts vouched leaves, one vouch ended
+1018 yes statement_for_peer
