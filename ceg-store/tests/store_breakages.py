@@ -165,6 +165,9 @@ NO_EFFECT = [
 
 only = sys.argv[2:]
 chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
+# SLICE=2/4: every fourth of them from the second on, so that several machines share the list. The last line counts the slice.
+n, of = map(int, os.environ.get("SLICE", "1/1").split("/"))
+chosen = chosen[n - 1::of]
 unfit = [(n, f) for n, edits, *_ in chosen for f, a, _ in edits if open(f"{W}/{f}").read().count(a) != 1]
 if not chosen:
     sys.exit("no such breakage")
@@ -220,8 +223,8 @@ for name, edits, test, which in chosen:
     endless += any(f.startswith(ENDLESS) for f in failed)
     print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
 stale = planted - len(chosen)
-gone = [m[0] for m in NO_EFFECT if not only or any(o in m[0] for o in only)]
+gone = [m[0] for m in NO_EFFECT if n == 1 and (not only or any(o in m[0] for o in only))]
 for name in gone:
     print("NO EFFECT ANY MORE, not planted", name, sep=" | ")
-print(f"{planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run; {len(gone)} that no longer has an effect")
+print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run; {len(gone)} that no longer has an effect")
 sys.exit(0 if found == planted else 1)
