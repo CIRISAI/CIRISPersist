@@ -123,6 +123,11 @@ impl<F: Files> Log<F> {
                 if size < h.previous_end {
                     let len = u64::from(h.previous_end - size);
                     damage = true;
+                    // the open that found it said it already, and not what is next to it: it is among what was there before this walk
+                    if let Some(i) = damaged.iter().position(|d| d.kind == Harm::End && d.file == file) {
+                        damaged.remove(i);
+                        near.open = near.open.saturating_sub(1);
+                    }
                     damaged.push(near.of(Harm::End, file, size.into(), len));
                 }
             }

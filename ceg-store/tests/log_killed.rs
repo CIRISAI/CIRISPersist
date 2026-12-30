@@ -472,7 +472,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
                                     file.trim_end_matches("-b").trim_end_matches(char::is_numeric)
                                 ))
                                 .or_insert(0) += 1;
-                            if ended.shown != first.shown && ended.fits == first.fits {
+                            if ended.shown != first.shown {
                                 fail("the open goes on and shows other things".into());
                             }
                         }
@@ -677,4 +677,47 @@ fn an_erasure_that_is_half_said_again_is_said_again() {
         assert!(*n > 400, "{kind}: {n}");
     }
     assert_eq!(kinds.len(), 6);
+}
+
+/// The end of an erasure's commit did not arrive, and the disk is full. To say it again needs more room than its remains take: that comes out of the
+/// reserve, at the second try. Whatever an open is killed at, its remains or the new ones are there, and the next one hears of the erasure.
+#[test]
+fn an_erasure_is_said_again_on_a_full_disk() {
+    let (mut kills, mut before) = (0, 0);
+    for missing in [8, 40, 56, 80] {
+        let files = SimFiles::new();
+        let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+        for i in 0..3 {
+            let bytes = [&[0, 0, 0][..], &[i; 200]].concat();
+            let put = Put { statement: [i; 32], row: [1; 32], first_held: 1, bytes: &bytes };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        log.note_the_end().unwrap();
+        // the log's own word waits for its sync, and the index is behind
+        let word = files.disk().0["confirmed"].clone();
+        log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+        drop(log);
+        let mut disk = files.disk();
+        disk.0.insert("confirmed".into(), word);
+        let f = Arc::make_mut(disk.0.get_mut("log-00000001").unwrap());
+        f.truncate(f.len() - missing);
+        let is_erased = |files: &SimFiles| {
+            files.set_free(Some(0));
+            let ((_, now), _) = open(files, SETTINGS, m.clone()).unwrap();
+            now.rows.values().all(|e| now.erased.contains(&e.number))
+        };
+        let files = SimFiles::from_disk(disk.clone(), true);
+        assert!(is_erased(&files), "{missing}");
+        let taken = files.disk().0["reserve"].len() < disk.0["reserve"].len();
+        let all = files.record();
+        for after in 0..=all.len() {
+            let killed = all.killed(after);
+            before += usize::from(killed.disk().0["log-00000001"].len() <= disk.0["log-00000001"].len());
+            assert!(is_erased(&killed), "{missing} bytes were missing, killed after {after} of {}", all.len());
+            kills += 1;
+        }
+        println!("{missing}: from the reserve {taken}, {} operations", all.len());
+    }
+    println!("{kills} opens killed, {before} before it was said again");
+    assert!(kills > 60 && before > 10 && before < kills, "{kills} {before}");
 }

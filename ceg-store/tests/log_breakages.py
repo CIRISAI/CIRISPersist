@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 81 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 83 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -35,8 +35,14 @@ OPEN = [
      '            place.last = place.last.max(seen.segment);\n',
      '            _ = seen;\n'),
     ('an index does not fit where something next to its place is damaged', 'chain.rs',
-     ' || self.is_hole(&s, p.offset, p.offset)?)',
-     ')'),
+     '        // to the end of the file: where this one ends is not known yet\n',
+     '        if p.offset != s.size {\n            return Ok(false);\n        }\n'),
+    ('an index fits in the middle of a commit', 'chain.rs',
+     'h.at.offset + h.at.len >= p.offset)',
+     'h.at.offset + h.at.len > p.offset)'),
+    ('an index fits in the middle of a record', 'chain.rs',
+     'if matches!(i, Item::Record(h, _) if h.at.offset < p.offset',
+     'if false && matches!(i, Item::Record(h, _) if h.at.offset < p.offset'),
     ('an index does not fit where a part of a header is missing', 'chain.rs',
      'return Ok(p.offset == HEADER);',
      'return Ok(p.offset == HEADER && p.offset <= s.size);'),

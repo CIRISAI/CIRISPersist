@@ -767,9 +767,9 @@ impl<F: Files> Chain<F> {
         }
     }
 
-    /// Whether whole commits end here, as far as it can be seen: no if a sound record goes over this place. That something next to it is
-    /// damaged is no reason to say no: an open writes over such places and cuts them off, and if it is stopped then, the next one would find
-    /// that the index fits, and tell nothing of what this one had told.
+    /// Whether whole commits end here, as far as it can be seen: the sound end of one, or nothing that can be read ends here or goes over
+    /// this place. That something next to it is damaged is no reason to say no: an open writes over such places and cuts them off, and if it is
+    /// stopped then, the next one would find that the index fits, and tell nothing of what this one had told.
     fn is_place(&self, p: Position) -> Result<bool> {
         if p.segment < self.first
             || p.segment > self.last
@@ -786,7 +786,17 @@ impl<F: Files> Chain<F> {
         if p.offset == HEADER || p.offset > s.size || self.is_inside_a_tidied(p)? {
             return Ok(p.offset == HEADER);
         }
-        Ok(p.offset == s.size || self.end_before(&s, p.offset)?.is_some() || self.is_hole(&s, p.offset, p.offset)?)
+        if self.end_before(&s, p.offset)?.is_some() {
+            return Ok(true);
+        }
+        // to the end of the file: where this one ends is not known yet
+        let mut scan = Scanner::new(&s.file, self.seal(p.segment), HEADER, s.size);
+        while let Some(i) = scan.next()? {
+            if matches!(i, Item::Record(h, _) if h.at.offset < p.offset && h.at.offset + h.at.len >= p.offset) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The sound head at a place, reading at most `len` bytes, and a second time before giving up.

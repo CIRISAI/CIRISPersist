@@ -3,7 +3,7 @@
 mod log_common;
 use ceg_store::{
     files::{Durability, Files},
-    log::{Change, Damage, Log, Settings, LOOSE, PIECES},
+    log::{Change, Damage, Harm, Log, Settings, LOOSE, PIECES},
     types::{Id, Put},
     Error,
 };
@@ -121,7 +121,7 @@ fn is_mended(d: &Damage) -> bool {
 /// that was lost whole and is begun anew, and what only the index knew of.
 fn is_told_once(d: &Damage, before: &Image, bare: &Option<Shown>, now: &Image, told: &[Damage]) -> bool {
     let nothing_there = before.get(&d.file).is_none_or(|f| d.at >= f.len() as u64);
-    let begun_anew = (d.at, d.len) == (0, 0) && now.contains_key(&d.file);
+    let begun_anew = matches!(d.kind, Harm::BegunAnew | Harm::Note) && now.contains_key(&d.file);
     // the first segment of the own facts is lost, and nothing sound says where they begin: the next open says that
     let begins_later =
         d.file == "own-00000001" && (d.at, d.len) == (0, 0) && told.iter().any(|t| t.file == "own-first");
