@@ -5814,6 +5814,26 @@ The harness's floor for "the damage was there" is back at one disk in ten; the o
 and then a cut, both doing something, on 63 of 899 disks) asks for its own number. A flipped bit counts when a read comes
 to it: 495 of 600, where the report had said 600 of 600.
 
+## The source freezes; rule 1 made exact (03:04 UTC, 30 December)
+
+**The assembled head is now `a9d0fe1c2`** on `ceg-store/e-proof`: part B's `515ecfc23`, part C's `2ba4fd377`, part D's
+`e10196c6b` and part G's `9b73950c2` are all in it (checked by the lead). One thing is missing: part B's `1bee6ee5a`, a
+comment in `chain.rs` (no open that cuts begins a segment; counted by part B over 88,627 and 97,664 such opens).
+
+**From the head with that comment on, `ceg-store/src` is frozen for all parts**: no line and no comment, also not in
+`src/sim` and `src/bin`, unless a test goes red; then the lead names a new head. Tests, plants and PROOF.md may come on top.
+
+**Rule 1, made exact**: a part's plants and long runs count for the hash if
+`git diff <the head they ran on> <the hash> -- ceg-store/src <that part's own test files and its plants script>` is empty.
+Each part names the two hashes with its counted line; the lead runs the diff. So the plants (part B's 142 alone take 3 to
+4 hours) begin on the frozen head and need not wait for the hash.
+
+**The hash** is the frozen head plus the tests that parts D and E still add. It is named when part E's strict test at
+every operation, the suites and the lead's own whole check are green on it.
+
+Read by the lead, not run: part B's three commits on `50dae163f` ((a), (b), the smaller entry). The sync that (a) takes out
+is left out only where this same open has written and synced the word before the cut.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
