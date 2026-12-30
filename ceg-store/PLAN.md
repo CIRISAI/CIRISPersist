@@ -5579,7 +5579,7 @@ A kept call stream is not in this plan. Edge says the owner approved it on Edge'
 word on Persist's side and has given Edge a sketch of the doors, not agreed and not built. The layout of its signed rows is the
 Constitution's and the Kernel's.
 
-## Step 2: what the first million did not compare (02:06 UTC, 30 December)
+## Step 2: what the first million did not compare (02:05 UTC, 30 December)
 
 "Beside" had the compiler count every call in both stores' processes (about 54,000 steps so far, no difference). **The new
 store answers 191 functions of the store's traits itself. The worlds call 124 of them and 67 never.** So the issue's box
@@ -5605,6 +5605,26 @@ failure.
 
 Part C looked whether its plants still fit: 4 of 93 did not after the last day's changes, and are aimed anew. Every part
 rehearses its plants before the hash.
+
+## Step 2: a purge left open, a withdrawal cut short, a runtime that ends (02:12 UTC, 30 December)
+
+Part S's head `b026ca578` on `ceg-store/s2-shell`; on `d641f952a` 3,474 of 3,488 pass, the 14 by name fail. The only change
+outside `src/store/ceg` since `5d2f771d3` is 21 lines in the new backend's arm of `Engine::withdrawal_sweep`; read by the lead.
+
+- **A purge left open is closed by the next sweep.** A note beside the purge, written where the close finds bytes or the disk
+  refuses the delete; the sweep's list holds it; the Kernel's side decides again; the note goes in the same change as "final".
+  Tested 8 times left open, with and without a new start, 4 of them lifted. To come: the lifted notice compared with SQLite side
+  by side, not by reading.
+- **A withdrawal cut short.** The lead's wording could not be built: the header names all addresses, also those another row
+  keeps, and which go is judged by the Kernel's side after it. Built instead, and taken: a note in the same change as the
+  header; after a kill the bytes are given to nobody, the news names the unfinished cut, and the withdrawal sweep carries it
+  out. **One correction ordered:** a note goes when its own withdrawal was settled in that sweep, not when the whole sweep had
+  no failure (today a withdrawal that was skipped or waits loses its note, and one that fails for ever keeps all notes).
+- **A runtime that ends leaves no write half.** 100 writes cancelled, over 250 done though nobody heard the answer, none half,
+  none lost, the lock free at once. A closure that already waits for a thread is run to its end before the drop returns; only
+  what is asked later never begins. Five calls are several whole writes in several closures, named in STEP2.md.
+- For the Server, two sentences for the adoption issue: run the takedown sweep and the withdrawal sweep on a tick and at each
+  start; that `purge_finalize` returned without an error does not say that the purge is final, the header does.
 
 ## The way to a tag
 
