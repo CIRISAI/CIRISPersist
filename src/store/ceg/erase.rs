@@ -22,6 +22,7 @@ use super::spaces::{
 };
 use super::{disk_takes_none, not_yet, BackendError, CegBackend, CegStore, Failed};
 use crate::ask::rows::decode_statement;
+use crate::ask::takedown::TakedownFinalized;
 use crate::federation::edition2::emit::family_of_statement;
 use crate::federation::edition2::names::RowId;
 use crate::federation::steward_purge::{
@@ -40,7 +41,7 @@ const LOST_AFTER: &[u8] = b"lost";
 const AGAIN: &[u8] = b"again";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: **the host asked for the end of this purge and was let** ([`ENDING`]). It is written
 /// before the first delete and stays as long as the header. A sweep ends only a purge that has it, whether it stayed open or its header was
-/// damaged: to wait is not for ever, and to delete is. Without a value; it says all by being there, also where it is damaged.
+/// damaged: to wait is not for ever, and to delete is. It goes when the host asks again and is refused ([`note_refused`]). Without a value; it says all by being there, also where it is damaged.
 const ASKED: &[u8] = b"asked";
 
 tokio::task_local! {
@@ -1020,12 +1021,41 @@ impl CegBackend {
     }
 }
 
-/// Was the end of this purge asked for, and let? A record that only waits to be written counts.
+/// Was the end of this purge asked for, and let? What only waits to be written counts.
 fn was_asked(store: &CegStore, id: &Id) -> Answer<bool> {
     let key = [ASKED, id].concat();
     let waits = store.waiting(PURGE_NOTICES);
-    let waits = waits.iter().any(|(of, there)| *there && *of == key);
-    Ok(waits || has(store, PURGE_NOTICES, &key)?)
+    match waits.iter().find(|(of, _)| *of == key) {
+        Some((_, there)) => Ok(*there),
+        None => Ok(has(store, PURGE_NOTICES, &key)?),
+    }
+}
+
+/// The host asked for the end of this purge again and `src/ask` said no, and the purge stays open. **The newest answer counts:** what the host was
+/// let before is forgotten, so no sweep ends the purge if the act comes into force again; the host has to ask then. If the disk takes no
+/// write that is an error, as in [`note_asked`].
+///
+/// **Call it with the backend's lock held.**
+fn note_refused(store: &CegStore, id: &Id) -> Answer<()> {
+    let header = header_of(store, &hex::encode(id))?;
+    // one that cannot be read, and that a full disk kept from being made again, is not known to be final
+    let is_open = header.is_none_or(|h| h.finalized_at.is_none());
+    if !is_open || !was_asked(store, id)? {
+        return Ok(());
+    }
+    let key = [ASKED, id].concat();
+    let change = [Change {
+        space: PURGE_NOTICES,
+        key: &key,
+        value: None,
+    }];
+    let done = store.change(&change);
+    if done.as_ref().is_err_and(disk_takes_none) {
+        _ = store.later(&change);
+    }
+    done?;
+    store.absence().purge_waits_for_the_host(id);
+    Ok(())
 }
 
 /// Write down that it was. What was said of a header that was made again goes with it: the host has decided now. If the disk takes no write
@@ -1092,13 +1122,23 @@ fn asked_and_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
 }
 
 impl CegBackend {
-    /// `end` is what the host asks for with [`crate::Engine::purge_finalize`]: the end of this purge.
-    pub(crate) async fn asked_to_end<T>(
+    /// `end` is what the host asks for with [`crate::Engine::purge_finalize`]: the end of this purge. Where it was let, that is written before
+    /// anything is deleted ([`note_asked`]), and where it is refused it counts no more that it was let before ([`note_refused`]).
+    pub(crate) async fn asked_to_end(
         &self,
         notice: &RowId,
-        end: impl std::future::Future<Output = T>,
-    ) -> T {
-        ENDING.scope(notice.0, end).await
+        end: impl std::future::Future<Output = Result<TakedownFinalized, Error>>,
+    ) -> Result<TakedownFinalized, Error> {
+        let done = ENDING.scope(notice.0, end).await?;
+        if done.voided {
+            let id = notice.0;
+            self.statements("asked_to_end", move |s| {
+                let _lock = s.lock();
+                note_refused(s.store, &id)
+            })
+            .await?;
+        }
+        Ok(done)
     }
 }
 
@@ -1268,7 +1308,7 @@ pub enum PurgeTrouble {
     /// ends it** and nothing is deleted. What it takes down is withheld all the while.
     OpenAgain {
         /// Records of this device were lost, and the one that would say it can be among them: the purge may have been carried out before, and
-        /// what came back since is only withheld. `false`: nobody ever asked.
+        /// what came back since is only withheld. `false`: nobody asked, or the newest answer to it was no.
         may_have_ended: bool,
     },
     /// The notice is held as a statement and has no header here. Either it was never carried out here (it may not be in
@@ -1432,8 +1472,8 @@ impl CegBackend {
         .await
     }
 
-    /// The host has looked at a purge that was carried out once more, so nothing names it any more. `false`: it is none, or it is not
-    /// carried out to its end yet, and stays.
+    /// The host has looked at a purge whose header was made again, so nothing names it any more. `false`: it is none, or a sweep is still to end
+    /// it, and it stays. One that no sweep ends can be put away while it is open: it is then as any purge whose end nobody asked for.
     ///
     /// # Errors
     /// The store's.
@@ -1441,16 +1481,18 @@ impl CegBackend {
         let notice = *notice;
         self.statements("purge_was_looked_at", move |s| {
             let _lock = s.lock();
-            let finished = made_again_before(s.store)?
-                .into_iter()
-                .any(|p| p.0 == notice && p.2);
-            if finished {
+            let mut again = made_again_before(s.store)?.into_iter();
+            let can_be_put_away = match again.find(|p| p.0 == notice) {
+                Some((_, _, finished)) => finished || !is_ended_by_a_sweep(s.store, &notice, None)?,
+                None => false,
+            };
+            if can_be_put_away {
                 let mut changes = Changes::default();
                 changes.delete(PURGE_NOTICES, &[AGAIN, &notice].concat());
                 changes.done(s.store)?;
                 s.store.absence().purge_is_looked_at(&notice);
             }
-            Ok(finished)
+            Ok(can_be_put_away)
         })
         .await
     }

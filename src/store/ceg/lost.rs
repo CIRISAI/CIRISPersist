@@ -210,7 +210,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "is_withheld_for_a_word", "purges_to_carry_out_again", "purges_to_look_at", "words_to_ask",
     ]),
     ("it writes, and answers only what it did", &[
-        "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
+        "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_active_halt",
         "community_dek_set_retain_past_epochs", "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
         "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "purge_was_looked_at",
@@ -224,7 +224,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node",
     ]),
     ("it is the way to the store, or a help for tests", &[
-        "asked_to_end", "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
         "statements", "store",
     ]),
 ];
@@ -881,6 +881,13 @@ impl Absence {
         }
     }
 
+    /// No sweep ends it any more.
+    pub(super) fn purge_waits_for_the_host(&self, notice: &[u8; 32]) {
+        if let Some(purge) = self.met().purges_again.get_mut(notice) {
+            purge.2 = false;
+        }
+    }
+
     /// The host has looked at it.
     pub(super) fn purge_is_looked_at(&self, notice: &[u8; 32]) {
         self.met().purges_again.remove(notice);
@@ -1216,6 +1223,7 @@ impl Absence {
                 })
                 .collect(),
             index,
+            index_look: None,
             served_without_merged_receipts,
             bytes_without_record: self.0.unrecorded.clone(),
         }
