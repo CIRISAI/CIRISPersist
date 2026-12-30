@@ -102,7 +102,7 @@ pub(crate) use erase::for_the_devices_own_reading;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
 use files::{HostFiles, TemporaryFolder};
 pub use halt_record::UNREADABLE_HALTS;
-pub use look::{IndexLook, IndexLooked};
+pub use look::{IndexLook, IndexLooked, Undecided};
 pub use lost::{
     Again, Answers, DamagedKind, Errs, EverythingLost, HaltInForceAnew, HaltRecordDamaged,
     HaltRecordNotRead, LogLost, Mended, NewKey, Place, PurgesMadeAgain, Remedy, Signal,

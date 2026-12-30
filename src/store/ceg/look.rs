@@ -13,7 +13,7 @@
 //! **And once for each build, beside the work, a pass over every statement of the log** ([`beside`]), for only another program can read one
 //! otherwise. A note of this device says how far it has come ([`Note`]). When it is done, no open looks at anything. If it finds one that is
 //! missing, the host is told, the store goes on serving, and the next open makes the index again: until then answers may lack rows.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -308,8 +308,8 @@ struct Pass {
     number: Number,
     /// The number of the newest statement when it began. What came later this build has put itself.
     end: Number,
-    /// How many statements could not be decided, for they stand far down a long list.
-    undecided: u64,
+    /// The statements that could not be decided, for they stand far down a long list.
+    undecided: Undecided,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,7 +321,7 @@ enum State {
     /// **It has not looked**: it has made the index again from the whole log.
     MadeAgain,
     /// It has looked at every statement and nothing was missing, but for so many that it could not decide.
-    Partly(u64),
+    Partly(Undecided),
     /// Something is missing: the next open is to make the index again.
     Lacks,
 }
@@ -360,6 +360,68 @@ pub struct IndexLook {
     pub found: IndexLooked,
 }
 
+/// How many statements could not be decided under some key, **and under which kind of key**. Each was looked for under all the others that it has,
+/// and is there. One that is undecided under two kinds counts under both, and once in `statements`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undecided {
+    /// The statements.
+    pub statements: u64,
+    /// Under all rows of their family. All chats of a store are one family.
+    pub family: u64,
+    /// Under what their key has signed.
+    pub signer: u64,
+    /// Under the rows of a family by or about one person.
+    pub person_in_family: u64,
+    /// Under the rows that name one row: a room's founding row, or the target of an act.
+    pub named_row: u64,
+    /// Under all rows that name a row as their target.
+    pub with_a_target: u64,
+    /// Under any other key.
+    pub other: u64,
+}
+
+impl Undecided {
+    /// One more statement that is undecided under these kinds.
+    fn count(&mut self, under: &BTreeSet<Under>) {
+        self.statements += 1;
+        for kind in under {
+            *match kind {
+                Under::Family => &mut self.family,
+                Under::Signer => &mut self.signer,
+                Under::PersonInFamily => &mut self.person_in_family,
+                Under::NamedRow => &mut self.named_row,
+                Under::WithATarget => &mut self.with_a_target,
+                Under::Other => &mut self.other,
+            } += 1;
+        }
+    }
+}
+
+/// A kind of key, for [`Undecided`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Under {
+    Family,
+    Signer,
+    PersonInFamily,
+    NamedRow,
+    WithATarget,
+    Other,
+}
+
+impl Under {
+    /// By the number that the key begins with (`rule.rs`, `Keys`).
+    fn of(key: &[u8]) -> Self {
+        match key.first() {
+            Some(2) => Self::Family,
+            Some(3) => Self::Signer,
+            Some(6) => Self::NamedRow,
+            Some(7) => Self::WithATarget,
+            Some(16..=18) => Self::PersonInFamily,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// What came of the look at the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexLooked {
@@ -370,14 +432,15 @@ pub enum IndexLooked {
         up_to: u64,
         /// The number at which the look ends.
         of: u64,
-        /// How many could not be decided so far.
-        undecided: u64,
+        /// Those that could not be decided so far.
+        undecided: Undecided,
     },
     /// Every statement was looked at and is where it belongs.
     Well,
-    /// Every statement was looked at and nothing was missing, **but for so many nobody could decide**: they stand too far down a long list. If one
-    /// of them is missing, an answer may lack a row, and nobody is told. This build does not look again.
-    Undecided(u64),
+    /// Every statement was looked at and nothing was missing, **but for some nobody could decide under each of their keys** ([`Undecided`]): they
+    /// stand too far down a long list. If one of them is missing there, a read by that key may lack it, and nobody is told. This build does not look
+    /// again.
+    Undecided(Undecided),
     /// Nobody has looked: this build made the index again from the whole log. What it could not read of the log is told as damage.
     MadeAgain,
     /// **Entries are missing, and answers may lack rows.** Open the store again, and the index is made again.
@@ -573,42 +636,48 @@ impl Lists {
 }
 
 /// What came of one statement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Came {
     /// It is where the rule puts it, or it is not held any more.
     Well,
-    /// Where it could be said it is there, and somewhere it could not.
-    Undecided,
+    /// Where it could be said it is there, and under these kinds of keys it could not.
+    Undecided(BTreeSet<Under>),
     /// It is not where the rule puts it, or not in the index at all.
     Lacks,
 }
 
 fn one(store: &CegStore, rule: &CegRule, lists: &mut Lists, f: &Found) -> Result<Came> {
     let reading = rule.read(&f.text);
-    let mut places = vec![];
+    let (mut undecided, mut lacks) = (BTreeSet::new(), false);
+    let mut seen = |under: Under, there: Option<bool>| match there {
+        Some(there) => lacks |= !there,
+        None => _ = undecided.insert(under),
+    };
     for key in &reading.keys {
-        places.push(lists.has(key, f.number, |n| store.under(key, n))?);
+        let there = lists.has(key, f.number, |n| store.under(key, n))?;
+        seen(Under::of(key), there);
     }
     for named in &reading.names {
-        places.push(lists.has(named, f.number, |n| store.namers(named, n))?);
+        let there = lists.has(named, f.number, |n| store.namers(named, n))?;
+        seen(Under::NamedRow, there);
     }
     for key in &reading.by_row {
         let first = store.rows_under(&[*key], Some(&before(&f.row)), 1)?;
-        places.push(Some(first.first() == Some(&f.row)));
+        seen(Under::Other, Some(first.first() == Some(&f.row)));
     }
     // a statement without a name or a key is asked for by its id
-    let missing = places.contains(&Some(false)) || places.is_empty();
-    if missing {
+    let nowhere = reading.keys.is_empty() && reading.names.is_empty() && reading.by_row.is_empty();
+    if lacks || nowhere {
         // the pass stops before what a cut left behind the log's end, so one that nobody knows is missing too
         let held = store.held(&f.id)?;
-        if held.is_none() || !places.is_empty() && held.is_some_and(|h| !h.erased) {
+        if held.is_none() || lacks && held.is_some_and(|h| !h.erased) {
             return Ok(Came::Lacks);
         }
         return Ok(Came::Well);
     }
-    Ok(match places.contains(&None) {
-        true => Came::Undecided,
-        false => Came::Well,
+    Ok(match undecided.is_empty() {
+        true => Came::Well,
+        false => Came::Undecided(undecided),
     })
 }
 
@@ -756,15 +825,15 @@ fn pass(open: &Weak<OpenStore>, files: &HostFiles) -> Result<()> {
         let store = &open.store;
         let Some(found) = next else {
             let state = match pass.undecided {
-                0 => State::Well,
-                n => State::Partly(n),
+                Undecided { statements: 0, .. } => State::Well,
+                some => State::Partly(some),
             };
             write(store, state, false);
             return Ok(());
         };
         match one(store, &rule, &mut lists, &found)? {
             Came::Well => {}
-            Came::Undecided => pass.undecided += 1,
+            Came::Undecided(under) => pass.undecided.count(&under),
             Came::Lacks => {
                 let statement = hex::encode(found.id);
                 tracing::error!(statement, "ceg: {LACKS}");
@@ -857,6 +926,16 @@ mod tests {
         head[88..].copy_from_slice(&f.row);
         [&head[..], &f.text].concat()
     }
+
+    const SOME: Undecided = Undecided {
+        statements: 5,
+        family: 4,
+        signer: 0,
+        person_in_family: 3,
+        named_row: 2,
+        with_a_target: 0,
+        other: 1,
+    };
 
     /// All seeds of these tests move with `SHIFT`.
     fn seed(n: u64) -> u64 {
@@ -971,7 +1050,7 @@ mod tests {
         // another build had it, whatever it found: this one has not looked, and says so before anybody puts a statement
         for (other, expected) in [
             (State::Well, Due::Look),
-            (State::Partly(3), Due::Look),
+            (State::Partly(SOME), Due::Look),
             (State::MadeAgain, Due::Look),
             (begun(7), Due::Look),
             (State::Lacks, Due::MakeAgain),
@@ -983,7 +1062,7 @@ mod tests {
         // its own: what is under way goes on from there
         for (mine, expected, then) in [
             (State::Well, Due::Nothing, State::Well),
-            (State::Partly(3), Due::Nothing, State::Partly(3)),
+            (State::Partly(SOME), Due::Nothing, State::Partly(SOME)),
             (State::MadeAgain, Due::Nothing, State::MadeAgain),
             (begun(7), Due::Look, begun(7)),
             (State::Lacks, Due::MakeAgain, begun(30)),
@@ -1004,24 +1083,36 @@ mod tests {
         let (folder, mark) = (tempfile::tempdir().unwrap(), [0xBA; 32]);
         let ceg = open(folder.path()).await;
         put(&ceg, &mark, 0..300).await;
-        assert_eq!(pass_from(&ceg, 0), State::Partly(300 - LONG as u64));
+        // all 300 have one signer, one family, one subject, one `prev`, and a target
+        let n = 300 - LONG as u64;
+        let of_300 = Undecided {
+            statements: n,
+            family: n,
+            signer: n,
+            person_in_family: n,
+            named_row: n,
+            with_a_target: n,
+            other: 0,
+        };
+        assert_eq!(pass_from(&ceg, 0), State::Partly(of_300));
+        assert_eq!(told(&ceg), IndexLooked::Undecided(of_300));
         // what was counted before the pass was cut short is not forgotten
         let pass = Pass {
             number: 299,
             end: 300,
-            undecided: 5,
+            undecided: SOME,
             segment: 1,
         };
         noted(&ceg, build(), State::UnderWay(pass));
         run(&Arc::downgrade(&ceg.open), &files(folder.path()));
-        assert_eq!(state(&ceg), Some(State::Partly(5)));
+        assert_eq!(state(&ceg), Some(State::Partly(SOME)));
         assert!(ceg.news().unfinished.is_empty());
         // the host reads the number, now and after an open that has nothing to do
-        assert_eq!(told(&ceg), IndexLooked::Undecided(5));
+        assert_eq!(told(&ceg), IndexLooked::Undecided(SOME));
         drop(ceg);
         let ceg = open(folder.path()).await;
-        assert_eq!(told(&ceg), IndexLooked::Undecided(5));
-        assert_eq!(state(&ceg), Some(State::Partly(5)));
+        assert_eq!(told(&ceg), IndexLooked::Undecided(SOME));
+        assert_eq!(state(&ceg), Some(State::Partly(SOME)));
     }
 
     /// Each long list is read once, however many there are. Where there is no room for one more it is not decided, and room comes when the pass has
@@ -1065,6 +1156,41 @@ mod tests {
         );
         assert!(of_the_third[0] >= 100 && of_the_third[2] >= 100, "{said:?}");
         assert_eq!(of_the_third[1], 0);
+    }
+
+    /// Each kind of key counts for itself, and a statement once.
+    #[test]
+    fn the_undecided_are_counted_by_the_kind_of_key() {
+        let kinds = [
+            Keys::family("f"),
+            Keys::signer(&[1; 32]),
+            Keys::target(&[1; 32]),
+            Keys::targets(),
+            Keys::about("f", "p")[0],
+            Keys::by("f", "p")[1],
+            Keys::roster(&[1; 32]),
+        ]
+        .map(|key| Under::of(&key));
+        let mut n = Undecided::default();
+        for some in [
+            &kinds[..],
+            &kinds[..1],
+            &kinds[..2],
+            &kinds[2..4],
+            &kinds[..1],
+        ] {
+            n.count(&some.iter().copied().collect());
+        }
+        let expected = Undecided {
+            statements: 5,
+            family: 4,
+            signer: 2,
+            person_in_family: 1,
+            named_row: 2,
+            with_a_target: 2,
+            other: 1,
+        };
+        assert_eq!(n, expected);
     }
 
     /// The log has a statement that the index does not know at all: here one stands where another was. Behind the newest one a cut can leave such a
