@@ -77,6 +77,8 @@ struct Watch {
     panics: Mutex<Option<(&'static str, usize)>>,
     /// The disk is full, as far as this store is told.
     full: AtomicBool,
+    /// No bytes are taken away, as if the disk had no room for that alone.
+    bytes_stay: AtomicBool,
     /// How long a read of bytes waits before it reads them, in microseconds.
     pause: AtomicU64,
     /// What the next read of bytes does before it reads them.
@@ -264,6 +266,11 @@ impl CegStore {
         self.watch.full.store(full, Ordering::Relaxed);
     }
 
+    /// From now on no bytes are taken away, and each other write goes on; or no more.
+    pub(super) fn bytes_stay(&self, stay: bool) {
+        self.watch.bytes_stay.store(stay, Ordering::Relaxed);
+    }
+
     fn room(&self) -> Result<()> {
         match self.watch.full.load(Ordering::Relaxed) {
             true => Err(ceg_store::Error::Full),
@@ -332,7 +339,10 @@ impl CegStore {
     pub(crate) fn remove_piece(&self, hash: &Id) -> Result<bool> {
         self.wrote(
             "remove_piece",
-            self.room().and_then(|()| self.store.remove_piece(hash)),
+            match self.watch.bytes_stay.load(Ordering::Relaxed) {
+                true => Err(ceg_store::Error::Full),
+                false => self.room().and_then(|()| self.store.remove_piece(hash)),
+            },
         )
     }
 }

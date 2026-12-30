@@ -1010,6 +1010,27 @@ it). All reads of `src/store/ceg` were looked through (read, by every place that
 | `note_voice_proofs` | proofs that were made by a read | they wait in memory. `src/ask` goes on whatever this says |
 | `load_or_init_content_master_row`, `load_or_init_content_kem_identity`, the first time on a device | the new key | **an error, and it stays one**: a key that is not kept would be lost with all that is sealed under it. Nothing was sealed yet |
 
+**Two questions about bytes, and who asks which.** `has_blob` asks whether bytes are held and can be given: "no" also while bytes that were
+to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. **The close of a purge asks the second** (`purge_mark_finalized`),
+whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
+the upkeep or the next open takes the bytes, or the next who asks for the close. **The host has to ask again** (`Engine::purge_finalize`): the
+takedown sweep ends only purges whose record was made again. `TakedownFinalized` does not say that the purge is still open; the header's
+`finalized_at` does, and `News::unfinished` while the bytes are there. It tries the removal itself first, so where the disk takes it the purge closes at once.
+It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
+
+All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
+
+| asks in order to | calls | where |
+|---|---|---|
+| keep bytes that come, or say that they are here | 9 | `disclosures::keep_set` 2, `chunks::put_manifest`, `chunks::put_chunk`, `content_grants::keep_sealed` 2, `blobs::keep`, `trace_blob_floor`, `engine/piece_doors` |
+| tell what is here | 9 | `chunks::holdings`, `chunks::owed_files`, `blobs::has`, `blobs::manifest_blob_rows` 2, `blobs::own_manifest_here`, `blobs::manifest_blob_not_held`, `engine/own_copy_doors`, and `takedown::finalize` for whom bytes were kept |
+| delete them | 6 | `disclosures::cut_words`, `chunks::cut_stream` 2, `blobs::cut_blob_unless_kept`, `blobs::drop_trace_bodies_of`, `steward::finalize_settled` |
+
+Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. **A withdrawal
+writes its header as final before it deletes**, on SQLite too, so its header says that the act was decided and not that the bytes are gone; the
+strict question does not touch it (read). **SQLite differs, and neither is at fault:** there a full disk makes `has_blob` itself fail, for it notes when a
+blob was read, and the close of a purge fails with it.
+
 `stream_chunks`, and a read of bytes whose piece is gone, take the lock of the writers and write nothing. Left as they are, by the lead:
 `halt_in_force` and `accord_history`, which write the halt's record first, on SQLite too.
 

@@ -559,7 +559,12 @@ impl CegBackend {
             if (said || is_held(s.store, &sha)?) && open.waits.has_to(&s, &absence, &sha)? {
                 return Ok(false);
             }
-            Ok(work::delete(s.store, &alone, &sha)? || said)
+            let deleted = work::delete(s.store, &alone, &sha);
+            // the row has gone, and the bytes are still in a file: the host is told, and the upkeep takes them away
+            if deleted.as_ref().is_err_and(disk_takes_none) && work::is_going(s.store, &sha)? {
+                open.waits.go_later(s.store, sha);
+            }
+            Ok(deleted? || said)
         })
         .await
     }
@@ -1160,7 +1165,12 @@ impl CegBackend {
                 match store.remove_piece(&sha) {
                     Ok(_) => {}
                     // There is no such blob, and that is the answer. The upkeep takes the bytes away.
-                    Err(e) if disk_takes_none(&e) => open.waits.go_later(store, sha),
+                    Err(e) if disk_takes_none(&e) => {
+                        let of_a_file = pieces.as_deref().is_some_and(|p| p.has_file(&sha));
+                        if of_a_file || store.has_piece(&sha)? {
+                            open.waits.go_later(store, sha);
+                        }
+                    }
                     Err(e) => return Err(e.into()),
                 }
                 return Ok(false);

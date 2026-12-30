@@ -1921,6 +1921,69 @@ fn a_damaged_header_is_given_on_a_full_disk() {
     });
 }
 
+/// The disk takes writes and no removal of bytes, when a takedown is carried out: **it is open while its bytes lie there**, however often
+/// the host asks for its end, though nobody is given them. It closes after the upkeep has taken them, by the next asking alone, and after a cut
+/// between the two.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_takedown_is_open_while_its_bytes_lie_there() {
+    use ciris_persist::maintenance::MaintenanceService as _;
+    use ciris_persist::{engine::EngineMaintenance, BackendDispatch};
+    big(|| async {
+        for end in ["the upkeep", "asked again", "cut before the close"] {
+            let s = Scene::new("sqlite::memory:").await;
+            let (e, bytes) = (&s.b.engine, file_of("A FILE WHOSE BYTES STAY "));
+            let BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let notice = hex::encode(n.0);
+            let dir = e.federation_directory();
+            let finished = async || {
+                let header = dir.purge_execution(&notice).await.expect("read");
+                header.expect("held").finalized_at.is_some()
+            };
+            day(31);
+            b.for_tests().bytes_stay(true);
+            // Its name and its bytes: the delete of each tells of the disk once. The next find both gone for everybody.
+            for asked in 0..4 {
+                assert_eq!(e.purge_finalize(&notice).await.is_err(), asked < 2);
+                assert!(!finished().await, "{end}, {asked}");
+                assert_ne!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                assert!(!s.serves(&s.r, &st, &digest).await);
+                assert!(!e.store_news().expect("the news").unfinished.is_empty());
+            }
+            b.for_tests().bytes_stay(false);
+            match end {
+                "the upkeep" => {
+                    let EngineMaintenance::Ceg(m) = e.maintenance() else {
+                        panic!("the CEG store")
+                    };
+                    m.maintain().await.expect("a tick");
+                    assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                    assert!(!finished().await, "nobody has closed it yet");
+                }
+                "cut before the close" => {
+                    b.for_tests().fails("purge_mark_finalized");
+                    assert!(e.purge_finalize(&notice).await.is_err());
+                    b.for_tests().works_again();
+                    assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                    assert!(!finished().await, "cut between the two");
+                }
+                _ => {}
+            }
+            assert!(!s.finalizes(&n).await.already_finalized);
+            assert!(finished().await, "{end}");
+            assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+            assert!(e.store_news().expect("the news").unfinished.is_empty());
+            day(0);
+        }
+    });
+}
+
 /// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]
