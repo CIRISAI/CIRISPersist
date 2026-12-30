@@ -154,9 +154,10 @@ not repeated to make it green. The last complete runs: Windows and Intel macOS o
 | `ceg-store/s3-kernel` | step 3's pages, scripts and patches; not to be merged as code | `design/ceg-store/step3/WHERE-STEP-3-STANDS.md` |
 | `ceg-store/s4-move` | step 4 | `design/ceg-store/step4/MOVE.md`, `FACTS.md` |
 | `ceg-store/wip-s5` | step 5's table of functions, on top of #1407 | `design/ceg-store/step5/UNCALLED.md` |
+| `ceg-store/statement-id-named` | what follows #1406 and has no pull request yet: a takedown is said at the beginning of every blob, and the doors say what the caller compares. After #1406 is merged: `main` merged in, the whole suite, all planted mistakes again (`ceg-store/wip-doors` has their script, for an older commit) | `design/ceg-store/EDGE_DOORS.md` |
 | `doors-a-on-639`, `s5-uncalled-126`, `s3-tips`, `s3-part-a`, `s3-uncounted-read` | the heads of the five pull requests | their texts |
 
-**Finished; all of it is in a live branch or was replaced:** `a-files-sim`, `d-turns`, `measure-today`, `s2-doors`, `s2-on-639`, `step2`, `doors-a`, `s5-uncalled`, `statement-id-named`. They are kept for their history.
+**Finished; all of it is in a live branch or was replaced:** `a-files-sim`, `d-turns`, `measure-today`, `s2-doors`, `s2-on-639`, `step2`, `doors-a`, `s5-uncalled`. They are kept for their history.
 
 ## What waits for a decision of the owner
 
@@ -165,6 +166,7 @@ not repeated to make it green. The last complete runs: Windows and Intel macOS o
   places of `src/ask`.
 - No tidying on a volume that does not keep names of files, unless the host asks (recommended).
 - Whether the application puts in the master key of a node. The store makes none by itself.
+- May the tool give out what can still be read in the files of a log that was set aside? They may be the only copy, and they may hold text that was erased since. Today it says only what is there (`TOOL.md`).
 - One process for each store: enough? ([CIRISServer#1163](https://github.com/CIRISAI/CIRISServer/issues/1163))
 - Where the agent's and the lens's tables go before SQLite can leave.
 - How much memory a process with many stores may use for kept states (step 3).
