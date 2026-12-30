@@ -1,6 +1,6 @@
 # What is shown of step 1 (CIRISPersist#1389), and what is not
 
-## What stands on this head (2026-12-30, 15:35 UTC): read this first
+## What stands on this head (2026-12-30, 15:50 UTC): read this first
 
 **The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. It is a candidate and not named yet: the round below is still running.
 The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
@@ -11,7 +11,7 @@ The rest of this page is older in many places; each number there names the commi
 |---|---|---|---|
 | clippy in three ways (plain, `mistakes`, without features), `cargo fmt --check` | `b42591d82` | clean | part E |
 | `proof_full`, the two wide tests, `FULL=1 EACH=26`, `SHIFT` 0 to 3 | `b42591d82` | green, table in "A store that is hurt, and an open that is stopped" | part E |
-| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **`SHIFT` 0: 164 passed, 0 failed, 6 ignored. 1 to 15 not through yet** | part E |
+| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **`SHIFT` 0 and 1: 164 passed, 0 failed, 6 ignored each. 2 to 15 not through yet** | part E |
 | part B's tests, `SHIFT` 0 to 15 | its branch, the same `src/log` | said to be through; the counts are part B's to give | part B |
 | `log_killed`, `KILLS=100`, `SHIFT` 0, 1, 5, 8 | `61dca8abe` | 0 wrong of 7,272,827 | part B |
 | the two merged files, `log_killed` and `store_unheld`, plain; clippy, `fmt` | the commit of this page | 7 and 7 passed, 0 failed; clean | part E |
@@ -29,8 +29,8 @@ The rest of this page is older in many places; each number there names the commi
 |---|---|---|
 | B, the log | 156 | running, plain by part B, shifted by helper 1 |
 | C, the index | 104 | running, plain by part C, shifted by helper 3. On `75893a1d` 97 of 97, plain and with `SHIFT=1` |
-| D, the store | 108 | plain: 107 found. No test found the 108th any more since mend (f); `store_unheld` has a test for it now, red with it. Shifted: running, helper 3 |
-| E, these tests | 81 | **not run**, only that each still fits the source; part E, when the round is through |
+| D, the store | 108 | plain: all 108 found, 107 on `1210da32` and one on `0638a165` by a new test in `store_unheld`: no test had found it any more since mend (f). Shifted: running, helper 3 |
+| E, these tests | 81 | 13 found by part D on `58dc1d1d`; the 81 not run yet: part E, when the round is through. M1 is found by `store_names` and no more by `proof_names`; why is not looked at yet |
 | G, the tool | 109 | running, plain and then with `SHIFT=1`, by part G |
 
 ### What is NOT run on this `src`
@@ -42,7 +42,6 @@ The rest of this page is older in many places; each number there names the commi
 
 ### What is only read, and shown by no test
 
-- `facts-lost` lost by a second hurt goes the same way as `statements-lost` (first line of the table below).
 - On Windows a name is safe with its file, and whether NTFS brings a deleted file back while a later write stays.
 - No file of a piece is open at its removal within one open store.
 - A process killed while it starts a child leaves the lock held until the child's own program begins.
@@ -53,7 +52,7 @@ The rest of this page is older in many places; each number there names the commi
 
 | Limit | What happens | Where |
 |---|---|---|
-| **The note of a loss is lost itself. The first mend behind the hash** | a loss of statements that was told goes silent, see below | below |
+| **The note of a loss is lost itself. The first mend behind the hash** | something is lost and told, the index is made without it, then the file `statements-lost` or `facts-lost` goes: `statements_lost` and `facts_lost` are false at every later open, and what is lost reads as if it had never been there. A hole or a damaged header in the middle is said by nothing at all | `OPEN.md`, "The first mend behind the hash" |
 | Damage before the word `confirmed` arrived, and the index gone or behind | at most 31 commits go without a word; none after `Store::note_the_end` | "Repaired: the end of a log .." |
 | The newest word in `confirmed` and the last commit are damaged together, an older word is sound, and no index has that commit | the commit is cut off and no loss is told | "The log: what is behind the hash" |
 | `own-first` names a segment that is not there | facts in the files before it, which are on the disk, are called lost | the same |
@@ -81,12 +80,12 @@ The rest of this page is older in many places; each number there names the commi
 | The index's file grows in a flush | a read that begins just then waits for one sync | "Of the store's own list" |
 | A block of the index found damaged late | `check` tells it and mends nothing | the same |
 
-**The note of a loss that is lost itself** (found by part S from above the store; not run by part E). A segment of statements is gone, and an open tells it and notes it in the file `statements-lost`. Then a second hurt takes that file away. The next open says nothing any more, though the log still shows that a segment is missing before its first one.
-By reading, the same holds for `facts-lost`. It is a stated limit of this head and the first mend behind the hash. What would see it: an open that looks whether a segment is missing before the first that is there, or the same word in a second place.
+**The note of a loss that is lost itself.** Found by part S from above the store, tried by part D on 60 statements and 60 facts, for the first, a middle and the last segment of each log. A missing segment is still named in `damage`, but for the first one of the facts. Behind a hole in the middle 2 or 3 records are gone without a word. While the index is
+older than the loss it knows them, and they read as damaged; if the index goes later, the loss is said again. To look whether a segment is missing is no mend for the hole. `OPEN.md` has the table; the mend, each note twice, is tried in `later/notes-twice.patch`, not finished and not in `src`.
 
 ### For whoever goes on
 
-- To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
+- To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `OPEN.md` for how the store opens and what each note means, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
 - `tests/proof_tools/round.sh` is the round of the first three lines; `off.sh` with `off.py` takes one kind of damage out; `fit.py` asks whether the plants still fit; `tests/proof_breakages.py` runs them.
 - Before a floor of a count is set or lowered: count with its damage taken out, under all sixteen shifts. The floor stands above the highest of those and well below the least with the damage.
 - Known weak places of part E's tests: `what_a_volume_that_lies_costs` and two columns of `proof_hurt` print numbers and ask nothing of them; the one exception in `proof_broken` for a damaged block that the test did not hurt itself was not seen red; no test looks for an erased text in a hole that stays in the log since mend (f), where the erasure was asked after the tear (part B's `store_fits_again` has the torn commit itself).
