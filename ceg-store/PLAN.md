@@ -5554,7 +5554,7 @@ lead after reading). A room asked again after a row of the seat law was stored a
 worlds, 0 on the code before part A. The race's floor rests on time; 40 runs on one and two cores decide whether the test has
 to make its meeting.
 
-## What an open found is told at least once (01:24 UTC, 30 December)
+## What an open found is told at least once (01:23 UTC, 30 December)
 
 Part E found the operation behind 26 cases of "fewer bytes cut" on part B's own head: no fault of the log's. They are the last
 two operations of an open that succeeds (134 and 135 of 136), where the open takes its note away **before it has returned**. A
@@ -5578,6 +5578,33 @@ on a full disk is as before part C's `look`, by the same test on `ae98382b`.
 A kept call stream is not in this plan. Edge says the owner approved it on Edge's side; the lead has asked the owner for his
 word on Persist's side and has given Edge a sketch of the doors, not agreed and not built. The layout of its signed rows is the
 Constitution's and the Kernel's.
+
+## Step 2: what the first million did not compare (02:06 UTC, 30 December)
+
+"Beside" had the compiler count every call in both stores' processes (about 54,000 steps so far, no difference). **The new
+store answers 191 functions of the store's traits itself. The worlds call 124 of them and 67 never.** So the issue's box
+("every read compared: 1,000,000 steps without a difference") was not met by the first million. Never called, and reachable by
+a host: the agent's records (13 functions: the worlds put nodes of an agent's graph, but the answer is "not an agent" each
+time, so no record is written); the graph's queries; a device that is asked to go silent; content keys and grants at rest (5);
+signed routes (4), shut-out nodes whose time is over, the upkeep (3); parts of the fold (3). The rest look like what is not
+kept or has no caller, and each is named in the table.
+
+Steps that run and seldom do something (about 36,000 steps): members' removal 5 of 182, takedown 12 of 258, takedown sweep 5
+of 98, a cut of a file's bytes 9 of 210; purges 104 of 170, finalize 60 of 390.
+
+**Decided:** all of these groups go into the worlds, the agent's records too (a world in which the device is an agent with an
+owner). Every kind of erasing step gets a floor as a share of its steps. **The final million counts only with the table beside
+it:** each of the 191 called and compared in it, or named as not kept, as having no caller, or as compared by another test
+that is named. The first million is described as what it was: 124 of 191. The three lists (this table, part S's list of what
+is not kept, step 5's list of what goes) must say the same.
+
+Step 3, part A: the race's floors do not rest on the machine: 40 runs alone on one and on two cores, the least 108 meetings
+against a floor of 30 and 463 kept readings against 200. Not tried: cores busy with other work. The suite so far on the tree
+before the last test change: `test-anchor` 2,600, `test-anchor-pg` 412, `core` 3,458, `rest` 3,993, benches 72, fixtures 9, no
+failure.
+
+Part C looked whether its plants still fit: 4 of 93 did not after the last day's changes, and are aimed anew. Every part
+rehearses its plants before the hash.
 
 ## The way to a tag
 
