@@ -6460,6 +6460,70 @@ was the damage, not the stop: any file that is not the last. New files of part E
 Part G keeps its search as `tests/tool_failed_opens.rs` (80 damages, 2,241 folders left by failed opens): red before part
 D's line by one scene, the 7 lost facts on a volume with syncs; none for statements.
 
+## The 126 sorted; what an open costs once after a kill in the middle of an erasure (06:10 UTC, 30 December)
+
+**The 126 of part E are no wrong answer** (its sorting, on the code before part D's line): one kind, 42 segments of
+statements each gone from a store closed in order where syncs are not kept, 3 stopped opens each. The undisturbed open
+makes the index again, so the statements of the lost segment are in no list; after the stopped open the index was kept and
+they are still listed, line for line as the undamaged store has them, their text said to be damaged and never given, the
+erased ones said to be erased; and the loss is told in all 126. It is row 4 of part D's table with a whole segment gone.
+The wrong ones were the other 86 (52 at the next open, 34 for good): fewer losses counted. With the line: 0 of all.
+Not asked by part E's test: proofs. That a kept proof is the right one stands on part D's search alone.
+
+**Killed in the middle of an erasure, 1,000,000 rows of 4,500 bytes (4.5 GB)**, part E's runs, 5 each in turn on a quiet
+machine with 15 GB of memory, least / middle / most:
+
+| | `38dc5c9b9` | with part B's mend |
+|---|---|---|
+| the first 60 bytes there, warm | 13.8 / 14.5 / 17.0 ms | 0.92 / 3.49 / 3.84 s |
+| the first 60 bytes there, cold | 74.5 / 85.5 / 92.5 ms | 2.65 / 2.82 / 2.92 s |
+| all but its end, warm | 1.02 / 3.74 / 3.94 s | 0.95 / 1.16 / 1.17 s |
+| all but its end, cold | 3.17 / 3.32 / 3.70 s | 3.14 / 3.29 / 3.53 s |
+
+Once: the open after it takes 21 to 28 ms warm (one of 20 was 522 ms) and 65 to 94 ms cold. Memory at most 14,904 KB. A
+commit that had arrived but for its end cost this on `38dc5c9b9` already; the mend makes it so for a first part as well.
+**So box 3 reads:** under 50 ms after a kill, except once after a kill in the middle of writing an erasure: then the time
+to read all statements, 1 to 4 seconds here for 4.5 GB, more on a slower disk.
+
+**Step 2** (part S's runs): `41f9b4bd3` (the purge rule), whole suite on the new store 3,485 of 3,499, only the 14 named
+exceptions fail; its plants 10 of 10; "erase"'s script 101 with one that did not fit and one not found (a change to the
+tests had taken away its only case), both mended, the group 20 of 20. Ruled by the lead, as a default the owner can turn,
+if it is cheap: the host's newest ask counts; where the host asks for a purge's end again and is refused, the older record
+that its end was allowed stands no longer, so that no purge stays in the news for good.
+
+**The host's newest ask counts: built** (part S's word, 06:16 UTC): one write where the refusal comes back, no new kind of
+record. `purge_finalize` answers `voided` and the purge stays open: the older allowance is gone, no sweep ends it,
+`purge_was_looked_at` puts it away, the host can ask again. Test `the_hosts_newest_question_for_an_end_counts`, seen red
+first; three plants. For the Server: `voided` also takes back an earlier allowance.
+
+## The new frozen head is `75893a1dd` (06:25 UTC, 30 December)
+
+**Named by part E:** `75893a1dd61873a3d5fff4c34751092060bf3fbf` on `ceg-store/e-proof`. Looked at by the lead (ancestry and
+diffs, no run yet): it holds `38dc5c9b9`, part B's `6ac1a57da`, part C's `6b88c65a4`, part D's `d9160b597`, `2c64c6086`
+and `45853c30a`, part G's `d6199969`. Against `38dc5c9b9`, 18 files, all under `ceg-store`:
+
+- `src`: `src/log/chain.rs` (+3 −2), `src/log/record.rs` (+6), `src/store/mod.rs` (+2 −2), nothing else; the Cargo files and
+  `tests/store_common` are the same.
+- frozen test files that moved before it was named: `tests/log_killed.rs`, `tests/index_kept_until_noted.rs`,
+  `tests/proof_million.rs`.
+- new test files: `store_half_said`, `store_opened_twice`, `store_kept_index`, `tool_half_said`, `tool_failed_opens`,
+  `proof_closed`, `proof_last_commit`.
+- the plants' scripts and PROOF.md.
+
+Part E's strict lines (its runs; on `301805b2b`, which is the head but for PROOF.md and `tests/store_kept_index.rs`):
+`EVERY` on 11 disks 247,722 of 247,722, 380 told more and all true; told again 544 of 544; closed in order 25,924 of
+25,924; `proof_closed` 0 of 7,946 opens tell less; `proof_last_commit` 0; `tool_failed_opens` in full green; the moved
+folder with `FULL` 52,140 of 52,140 the same where a deletion is safe, and where it can come back 50,238 the same, 838 more
+and true, 80 one lost end counted twice, 0 less. On the head itself: clippy three times clean.
+
+**Not yet run on it:** the lead's whole check (starts now); every part's plants plain and with `SHIFT=1`; the whole
+suite; the size; `FULL` of `proof_full` and `proof_reserve`; the five worlds; a real full volume; the long run.
+
+**The freeze holds from here** as it is written above. Of the seven new test files, six are frozen with the head;
+`tests/store_kept_index.rs` takes one more commit on top, part D's `3d323f4da` (asked for by the lead: the search asks for
+every proof by its number, and whether it is the one of the statement that has it), and is frozen with that. The hash is
+this head plus that commit, tests in new files, plants' scripts and PROOF.md.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
