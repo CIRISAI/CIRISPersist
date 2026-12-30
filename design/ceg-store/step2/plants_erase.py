@@ -49,7 +49,7 @@ agent["PLANTS"] = [
     ("purge: a page begins with the last key of the one before", CASES, [(E, "from.push(0);", "if !IF { from.push(0); }", within("after_id", "from.push(0);"))]),
     ("purge: only the first page is read", CASES, [(E, "found.len() < limit && full == PAGE", "found.len() < limit && full == PAGE && !IF")]),
     ("purge: tombstones are not sorted", CASES, [(E, "all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "if !IF { all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth)); }")]),
-    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "    all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "    all.sort_by_key(|kept| (kept.tombstone.ordinal, if IF { 0 } else { kept.nth }));")]),
+    ("purge: two with one ordinal are not in order of arrival", CASES, [(E, "all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));", "all.sort_by_key(|kept| (kept.tombstone.ordinal, if IF { 0 } else { kept.nth }));")]),
     ("purge: it is final when it is written", CASES, [(E, "            finalized_at: None,\n            ..execution.clone()", "            finalized_at: execution.finalized_at.filter(|_| IF),\n            ..execution.clone()")]),
     ("purge: it is closed a second time", CASES, [(E, "if header.finalized_at.is_some() {", "if header.finalized_at.is_some() && !IF {")]),
     ("purge: numbers are not cut", CASES, [(E, "n.min(i64::MAX as u64)", "if IF { n } else { n.min(i64::MAX as u64) }")]),
