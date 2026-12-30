@@ -13,6 +13,7 @@ use super::pair::Pair;
 use super::reads::{Ans, Read};
 use super::run::Stats;
 use super::world::{Op, Step};
+use ciris_persist::federation::edition2::names::RowId;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -233,6 +234,19 @@ impl Stretch {
         // A step that erases goes from row to row, each a change of its own: refused
         // at the third it has taken two, where the other side had no room for one.
         self.apart |= erases(&s.op) && took != [true, true];
+        // A door can write the statement and then have no room for the next: a refused
+        // step may move the generation only where something of it was written. So the
+        // row has to be another one on side B, or the reads after this must be equal.
+        let row = s.op.statement().and_then(RowId::of_statement);
+        if let (3, Some(row), false) = (at, row, self.apart) {
+            let q = super::reads::read("voices", &[row], &[], &[]);
+            let (a, b) = pair.one(&q, &mut Stats::default());
+            if a != b && !no_room(&a) && !no_room(&b) {
+                let kind = "a part of a refused step was written on B".to_owned();
+                *self.reads.entry(("while it is full", kind)).or_default() += 1;
+                self.apart = true;
+            }
+        }
         pair.places_apart |= s.op.statement().is_some() && took[0] != took[1];
         for i in [0, 1] {
             let rests = owes[i] && (differ || (owes[1 - i] && nothing_done));

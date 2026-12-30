@@ -177,7 +177,11 @@ fn the_disk_is_full_for_a_while() {
         found.extend(sum.fewer_than(&[
             ("(full disk): steps refused by both", worlds * 10),
             ("(full disk): steps that erase, given", worlds.div_ceil(2)),
-            ("(full disk): starts on a full disk, both open", worlds),
+            // A world can end before its stretch (`rules::PLACE_TWICE`).
+            (
+                "(full disk): starts on a full disk, both open",
+                worlds * 4 / 5,
+            ),
             ("(full disk): reads equal while it is full", worlds * 1_000),
         ]));
         assert!(found.is_empty(), "{}", found.join("\n\n"));
