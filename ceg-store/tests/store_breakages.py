@@ -137,6 +137,9 @@ ALL = [
     ("moved: the word of a close goes before it is written down what it says", [(M, "    let before = evidence.losses().count();", "    lost::take_away(files, CLOSED)?;\n    let before = evidence.losses().count();")], FULL, "whose_place"),
     ("an error of the log is passed over where the word of a close is asked", [(M, "Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,", "Some(covers) => open_log(log_files, settings, covers, evidence).is_ok_and(|l| l.0.covers() == covers),")], FULL, "of_a_close"),
     ("the word of a close is not asked where syncs are kept", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files)?.filter(|_| files.durability() != Durability::Synced);\n    // the system")], FULL, "of_a_close"),
+    ("a read of the word of a close that fails says there is none", [(M, "    let closed = read_closed(files)?;\n    // the system", "    let closed = read_closed(files).unwrap_or(None);\n    // the system")], FULL, "a_read_that"),
+    ("a read of the note that fails says there is none", [(N, "        let n = f.read_at(&mut all, 0)?;\n        let mut b", "        let n = f.read_at(&mut all, 0).unwrap_or(0);\n        let mut b")], FULL, "a_read_that"),
+    ("a read of the marks that fails says there are none", [(L, "    let n = f.read_at(&mut b, 0)?;\n    let all = b.get", "    let n = f.read_at(&mut b, 0).unwrap_or(0);\n    let all = b.get")], FULL, "a_read_that"),
     ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
 ]

@@ -844,8 +844,31 @@ On the simulated disk, `store_full`, but for the last line.
 - **Where syncs are not kept the word of a close, the file `closed`, can be the only one that knows how far the log went.** It is asked on any volume, also where syncs are kept now, and an error leaves it
   and the index as they are (`an_error_leaves_the_word_of_a_close`: 614 opens that failed; `the_word_of_a_close_is_asked_on_any_volume`; part C's `index_kept_until_noted`: 6,600 opens with
   one or two errors and 44,224 kills). It goes when what it says is written down.
+- **A read that fails is not taken for "there is nothing"** (`a_read_that_fails_is_not_taken_for_nothing`). Six disks, on each every opening of a file, every size, every read and every list that an open
+  asks for fails once: some 2,300 opens. Where it was the word of a close, `not-told` or one of the three files with marks that was to be read, the open ended with the error each time; otherwise it ended with the error or told all;
+  and the next open told the same, with the same numbers of losses.
+  Not so the index: one read of it that fails makes it an index that is not to be used (`Broke::Io`). It is deleted, made again from the log, and that is told; its proofs are gone, though its bytes may have been sound.
+- **An old file `closed` that somebody puts back costs a sound index.** It says another place than the log's, so the index is deleted and made again, and the proofs are lost with it. No operation of the store brings such a file back; a copy of a folder that was put together from two can.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
+
+**Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.
+
+| | What goes | What is safe before | held by |
+|---|---|---|---|
+| a | a torn end of a log | the word in `confirmed` and `Harm::Cut` in `not-told` | `log_killed`, `an_open_that_is_killed_takes_no_evidence_along` |
+| b | a damaged `newest-..`, `own-first` or `confirmed`, written anew | its damage in `not-told` | the same two |
+| c | the old file of a segment, where a tidying was cut short | the new file whole, the word of the tidying said again if it was damaged | `log_killed::a_damaged_word_of_a_tidying_is_said_again_first`, `log_tidying` |
+| d | the note `tidying` | what it orders is done | `log_tidying` |
+| e | the bytes of an erased text, where an erasure was cut short | the record of the erasure | `log_killed`, `log_erased` |
+| f | parts of `reserve` | nothing is witnessed by it; that it was used is told once (`Opening::used_reserve`) | by reading |
+| g | the index, where the word of a close or a loss says that it cannot be believed | what was found, in `not-told` | part C's `index_kept_until_noted`, `an_error_leaves_the_word_of_a_close` |
+| h | the word of a close | what it says is asked and written down, and g is done | `an_error_leaves_the_word_of_a_close`, `a_loss_whose_place_has_moved` (three tests) |
+| i | the index, where it is made again | why, and the names that only it has, in `not-told` | `index_kept_until_noted`, `no_name_is_lost_without_a_word_when_the_power_goes` |
+| j | an index that was just begun and has not become whole | nothing is witnessed by it | by reading |
+| k | the files of pieces that were not finished | only their number is told (`Opening::loose`), once: an open that is killed here leaves the next one a smaller number | `the_file_of_an_unfinished_piece_goes_as_ever`; the number after a kill by reading |
+| l | `not-told` | the host has made a safe change after the open that told it, or has closed the store | `what_a_refused_open_found_is_told` |
+| m | an index that is found broken only while it is told what the log has more empties its own file | **not everything**: that it was damaged is told, not where | by reading; see "What is not covered" |
 
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
