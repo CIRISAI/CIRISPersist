@@ -6548,6 +6548,42 @@ the plant in. Ruled: if the line still carries something, the scene becomes a te
 stays as frozen, the line goes out in the round for size, and the counted line names the plant apart, as one that no
 longer has an effect.
 
+## A test red with `FULL` only: an index made again at every open, with a reason that is not true (07:22 UTC, 30 December)
+
+**Found by part E**, which ran `proof_full::what_an_open_told_is_told_again_until_the_host_goes_on` with `FULL=1` for the
+first time (its runs; the same on `38dc5c9b9` and `50dae163f`, so it is not new): 4,849 opens had something to tell,
+24,245 opens after them, 18 of these tell another reason why the index was given up, on 3 disks. Damage, counts and marks
+are the same in all 18.
+
+**The case:** statements in two segments; the first was tidied; then the second, the last, is gone, and `newest-log` and
+`confirmed` with it (all three are needed). The log now ends inside a tidied segment and goes on there.
+`is_inside_a_tidied` in `src/log/chain.rs` takes every index that covers a place in a tidied segment for one from a
+backup, which it is not here. So every open deletes the index, makes it again and says `index_broke: Older`, after a close
+in order too, until the log goes on into a new segment. Lists and values are the same at every open and the losses are
+told as they should be. The price: an index made again at each of those opens, 109 s at 1,000,000 rows.
+
+**Decided by the lead: `src` stays and the head stands.** Nothing is lost and no answer is wrong; it is a stated limit
+with its cost. **The mend is first on the list behind the round for size**, before all others there, because it makes
+the store say something that is not so. `tests/proof_full.rs` gets one scene-exact line, the one exception to the freeze:
+the reason may be `Older` where, and only where, the last segment of the disk is a tidied one and both notes are gone;
+counted, 0 in the plain run, with `FULL` a floor of 1 (so that the test goes red when the mend comes) and a ceiling. Part B
+runs again, on the head with that commit, the plants whose test is in that file, and only those.
+
+Asked of part E before PROOF.md's sentence is written: whether a plain power cut where syncs are not kept gets there (the
+newest files go together, and notes fall back to an older version); the time for a phone's shape; and a list of every
+test that has a `FULL` run, with the head and date of its last one.
+
+**Part C's counted line is in** (its runs, on `75893a1dd`): 97 planted, 97 found, 0 not found, 0 that did not fit, 0 not
+run; 112 of 112 runs; plain and with `SHIFT=1`. And a new file `tests/index_hides_a_loss.rs`: part D's scene held by a
+second test that shares no helper with it and knows what was lost from the bytes it destroyed; 642 opens failed, 90 with
+the loss noted and the index and the word there; red 270 of 270 without part D's condition. It takes two losses: one that
+every open sees and one in the middle of the log; that is why part C's earlier disks, with one loss each, did not show it.
+
+**Step 2** (part S's runs): head `7b5f150bd` with the purge rule whole; 3,487 of 3,501 on the new store; "erase" 104 of
+104. A takedown lifted after the disk refused the bytes leaves a file with its bytes and without its name (on SQLite both
+are gone then); the host is told by `Engine::disclosures_wanted_since` and can give the name again; the order (words
+first, each in a write of its own) is that of `src/ask/takedown.rs` on both stores and stays.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
