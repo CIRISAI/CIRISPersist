@@ -697,6 +697,9 @@ What it does **not** do:
    its proofs gone, and says so (`index_broke` is `Full`). That repeats at every open while the disk is full. No answer is wrong. It was so before `RedbIndex::look` too: the same test on
    ae98382b says the same. A sync that fails at an open does the same, on any file system.
 
+And not of a full disk: **a block of the index that is found damaged after the open has accepted the file** (`RedbIndex::look`) empties the file at once, before the store has written anything down.
+If the process is killed just then the next open still says `Damaged`, but not where: `at: 0` (`index_kept_until_noted`, the start "a block that is read later").
+
 To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
 sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,
 then the head. A power cut in the writing out can leave a mix: the sums find it and the index is made again. Then a store without an index starts on a full disk,
