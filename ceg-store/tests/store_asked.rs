@@ -127,10 +127,19 @@ fn an_index_that_goes_is_asked_whatever_the_reason() {
                     assert!(opening.index_made_again, "{what}: {opening:?}");
                     assert!(count(Is::Nothing) == 0, "{what}: {} facts are not there: {opening:?}", count(Is::Nothing));
                     told.push((what.clone(), count(Is::Damaged), opening.facts_lost));
+                    assert_eq!(opening.facts_named, count(Is::Damaged), "{what}: {opening:?}");
                     // and so it stays
                     s.close().unwrap();
                     let (s, again) = open_as(&files, rule, settings()).unwrap();
                     assert_eq!(look(&s), is, "{what}, once more: {again:?}");
+                    assert_eq!(again.facts_named, count(Is::Damaged), "{what}, once more: {again:?}");
+                    // what is put again, or deleted, is named no more
+                    let named: Vec<u8> = (0..FACTS).filter(|n| is[usize::from(*n)] == Is::Damaged).collect();
+                    change(&s, named[0], named[0]);
+                    s.change(&[Change { space: 1, key: &[named[1]], value: None }]).unwrap();
+                    s.close().unwrap();
+                    let last = open_as(&files, rule, settings()).unwrap().1;
+                    assert_eq!(last.facts_named, named.len() - 2, "{what}, two set right: {last:?}");
                     let now = (is, opening.facts_lost);
                     assert_eq!(*first.get_or_insert(now.clone()), now, "{what}");
                 }
@@ -194,4 +203,61 @@ fn an_index_of_another_store_is_not_asked() {
     let (s, opening) = open(&SimFiles::from_disk(other, false)).unwrap();
     assert!(s.facts(3, &[], 99).unwrap().is_empty() && !opening.facts_lost, "names of another store: {opening:?}");
     assert!(look(&s).iter().all(|i| *i == Is::There));
+}
+
+/// The other side: nothing is lost, and the index that goes is behind the log. Since its last flush facts were changed, deleted and moved by a tidying, so it has
+/// places at which the log has nothing any more. None of them is lost: each reads as it was put, and no open says that something is lost, also not when the index is gone later.
+#[test]
+fn where_nothing_is_lost_no_fact_is_named() {
+    let (mut opens, mut behind) = (0, 0);
+    for tidyings in [0, 1, 3] {
+        for changed in [0u8, 1, 5, 20] {
+            let files = SimFiles::new();
+            let set = ceg_store::store::Settings { flush_every: 100_000, ..settings() };
+            let (s, _) = open_as(&files, 1, set).unwrap();
+            for n in 0..FACTS {
+                change(&s, n, n);
+                let b = statement(&[1], &[2], 1, 1, &[n; 300]);
+                s.put(&[Put { statement: id(100 + u64::from(n)), row: id(n.into()), first_held: 1, bytes: &b }])
+                    .unwrap();
+            }
+            s.flush().unwrap();
+            let index = files.disk().0["index"].clone();
+            (0..changed).for_each(|n| change(&s, n, 100 + n));
+            (0..changed / 5).for_each(|n| s.change(&[Change { space: 1, key: &[29 - n], value: None }]).unwrap());
+            (0..tidyings).for_each(|_| _ = s.tidy_facts(false).unwrap());
+            let right = look(&s);
+            // an index that is behind the log: of the last flush, or of before a tidying
+            for flushed in [false, true] {
+                let mut disk = files.disk();
+                if !flushed {
+                    disk.0.insert("index".into(), index.clone());
+                }
+                behind += u32::from(!flushed && changed > 0);
+                let mut damaged = disk.clone();
+                let b = Arc::make_mut(damaged.0.get_mut("index").unwrap());
+                (0..b.len() / 4096).for_each(|n| b[n * 4096 + 100] ^= 1);
+                for (why, disk, rule) in [("a new rule", disk, 2), ("damaged", damaged, 1)] {
+                    let what = format!("{changed} changed, {tidyings} tidyings, flushed {flushed}, {why}");
+                    let files = SimFiles::from_disk(disk, false);
+                    for time in 0..4 {
+                        let (s, opening) = open_as(&files, rule, set).unwrap();
+                        assert_eq!(look(&s), right, "{what}, open {time}: {opening:?}");
+                        let all = (opening.facts_lost, opening.facts_named, opening.counts.facts);
+                        assert_eq!(all, (false, 0, 0), "{what}, open {time}: {opening:?}");
+                        let marks =
+                            files.disk().0.keys().filter(|n| n.starts_with("facts-")).cloned().collect::<Vec<_>>();
+                        assert!(marks.is_empty(), "{what}, open {time}: {marks:?}");
+                        opens += 1;
+                        s.close().unwrap();
+                        if time == 2 {
+                            ceg_store::files::Files::delete(&files, "index").unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{opens} opens, {behind} indexes behind the log");
+    assert!(opens > 100 && behind > 5);
 }
