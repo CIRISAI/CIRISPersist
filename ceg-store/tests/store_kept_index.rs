@@ -1,0 +1,435 @@
+//! An open that ends with an error where syncs are not kept, and the open after it: it has to tell what an open tells that nothing disturbed, and to
+//! answer everything as that one does.
+//!
+//! The loss is in `not-told` then, and the word of the last close is still there. That open once took the loss for no news and kept the index, which a first open
+//! deletes. So it told less, and when the host closed the store in order after that, no open ever said that statements are lost.
+#![cfg(feature = "redb")]
+use ceg_store::{
+    files::{Durability, Files},
+    log::Change,
+    sim::{Disk, Fault, SimFiles},
+    store::{Opening, Settings, Store, Text},
+    types::{Held, Put},
+    Error, Result,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+};
+
+mod store_common;
+use store_common::{env, id, key, settings, statement, ByBytes, FAMILIES};
+
+/// A host that promises nothing of its syncs.
+#[derive(Clone)]
+struct Poor(SimFiles);
+impl Files for Poor {
+    type File = <SimFiles as Files>::File;
+    fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
+        self.0.open(name, create)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.0.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.0.free_space()
+    }
+    fn durability(&self) -> Durability {
+        Durability::BestEffort
+    }
+}
+type OnPoor = Store<Poor, ceg_store::index::RedbIndex<Poor>, ByBytes>;
+
+fn open(files: &SimFiles) -> Result<(OnPoor, Opening)> {
+    let (files, set) = (Poor(files.clone()), Settings { flush_every: 1000, ..settings() });
+    Store::open(Arc::new(files.clone()), || set.open_index(files), ByBytes(1), set)
+}
+
+const FAULTS: [Fault; 3] = [Fault::Full, Fault::Sync, Fault::ShortWrite];
+
+// what was put: statement `n` of row `n / 2`, and fact `n`, with one value and later with another
+fn of(n: u8) -> [u8; 32] {
+    [100 + n; 32]
+}
+fn row(n: u8) -> [u8; 32] {
+    [n / 2; 32]
+}
+fn bytes(n: u8) -> Vec<u8> {
+    statement(&[n % 5], &[n % 3], 1, 1, &vec![n; 200 + 100 * usize::from(n % 6)])
+}
+fn put(s: &OnPoor, n: u8) {
+    s.put(&[Put { statement: of(n), row: row(n), first_held: 1, bytes: &bytes(n) }]).unwrap();
+}
+fn change(s: &OnPoor, n: u8, value: Option<u8>) {
+    let value = value.map(|v| [v; 150]);
+    s.change(&[Change { space: 1, key: &[n], value: value.as_ref().map(|v| &v[..]) }]).unwrap();
+}
+
+/// A store with some of everything, closed in order; and as it was closed the time before.
+fn stores() -> [Disk; 2] {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for n in 0..14 {
+        put(&s, n);
+        change(&s, n, Some(n));
+    }
+    [3, 6, 9, 12].iter().for_each(|n| s.set_proof(*n, 1, &[*n as u8; 9]).unwrap());
+    assert!(s.erase_voice(&of(3)).unwrap());
+    s.close().unwrap();
+    let before = files.disk();
+    let (s, _) = open(&files).unwrap();
+    (14..22).for_each(|n| put(&s, n));
+    (0..14).step_by(2).for_each(|n| change(&s, n, Some(100 + n)));
+    change(&s, 5, None);
+    s.set_proof(16, 1, &[16; 9]).unwrap();
+    assert_eq!(s.erase(&row(8)).unwrap(), 2);
+    (1..s.segments()).for_each(|n| _ = s.tidy(n).unwrap());
+    (0..3).for_each(|_| _ = s.tidy_facts(false).unwrap());
+    s.close().unwrap();
+    let now = files.disk();
+    let gone = before.0.keys().filter(|n| !now.0.contains_key(*n)).count();
+    assert!(gone > 2 && now.0.keys().filter(|n| n.starts_with("log-0")).count() > 2, "{:?}", now.0.keys());
+    [now, before]
+}
+
+const HURTS: u64 = 14;
+/// The file is gone, empty, all zeros, too short, wrong everywhere, as it was at the close before, or has one wrong bit.
+fn hurt([disk, before]: [&Disk; 2], name: &str, how: u64) -> Disk {
+    let mut disk = disk.clone();
+    if let (6, Some(b)) = (how, before.0.get(name)) {
+        disk.0.insert(name.into(), b.clone());
+        return disk;
+    }
+    let Some(b) = disk.0.get_mut(name) else { return disk };
+    let b = Arc::make_mut(b);
+    let len = b.len();
+    match how {
+        0 | 6 => _ = disk.0.remove(name),
+        1 => b.clear(),
+        2 => b.fill(0),
+        3 => b.truncate(len / 2),
+        4 => b.truncate(len.saturating_sub(100)),
+        5 => b.iter_mut().step_by(16).for_each(|b| *b ^= 8),
+        n => _ = b.get_mut(n as usize * 7919 % len.max(1)).map(|b| *b ^= 1),
+    }
+    disk
+}
+
+/// What a store says of one statement or fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    Nothing,
+    Damaged,
+    Erased,
+    /// The byte that its text or value is made of.
+    Whole(u8),
+}
+
+/// Every answer of a store. `wrong`: what was never put, whatever happened to the disk.
+#[derive(Default)]
+struct Answers {
+    statements: Vec<Said>,
+    facts: Vec<Said>,
+    /// Of each list the statements, rows or keys in it.
+    lists: BTreeMap<String, Vec<u8>>,
+    proofs: Vec<u64>,
+    wrong: Vec<String>,
+}
+
+const ASKED: u8 = 26;
+fn ask(s: &OnPoor) -> Answers {
+    let mut a = Answers::default();
+    let text = |t: &Text| match t {
+        Text::Whole(b) => Said::Whole(b[b.len() - 1]),
+        Text::Erased => Said::Erased,
+        Text::Damaged => Said::Damaged,
+    };
+    let number = |h: &Held| h.statement[0] - 100;
+    for n in 0..ASKED {
+        let voice = s.statement(&of(n)).unwrap();
+        a.statements.push(voice.as_ref().map_or(Said::Nothing, |v| text(&v.text)));
+        let in_row = s.row(&row(n)).unwrap();
+        for v in in_row.iter().chain(&voice) {
+            let is = number(&v.held);
+            if matches!(&v.text, Text::Whole(b) if *b != bytes(is)) || v.held.row != row(is) || row(is) != row(n) {
+                a.wrong.push(format!("the text or the row of {is}: {:?}", v.held));
+            }
+        }
+        if voice.as_ref().is_some_and(|v| v.held.statement != of(n)) {
+            a.wrong.push(format!("another statement for {n}"));
+        }
+        if s.held(&of(n)).unwrap().is_some() != voice.is_some() {
+            a.wrong.push(format!("held and statement disagree on {n}"));
+        }
+        a.lists.insert(format!("row {n}"), in_row.iter().map(|v| number(&v.held)).collect());
+        a.lists.insert(format!("voices {n}"), s.voices(&row(n)).unwrap().iter().map(number).collect());
+        a.facts.push(match s.fact(1, &[n]) {
+            Ok(None) => Said::Nothing,
+            Ok(Some(v)) => {
+                if v != [n; 150] && v != [100 + n; 150] {
+                    a.wrong.push(format!("the value of fact {n}"));
+                }
+                Said::Whole(v[0])
+            }
+            Err(Error::Damaged { .. }) => Said::Damaged,
+            Err(e) => panic!("fact {n}: {e}"),
+        });
+    }
+    let feed = s.feed(0, 99).unwrap();
+    if feed.windows(2).any(|w| w[0].number >= w[1].number) {
+        a.wrong.push("two of one number".into());
+    }
+    for h in &feed {
+        if let Some((_, proof)) = s.proof(h.number).unwrap() {
+            // each is made of the number of the statement that it proves
+            if proof != [number(h) + 1; 9] {
+                a.wrong.push(format!("the proof of {}", number(h)));
+            }
+            a.proofs.push(h.number);
+        }
+    }
+    let mut list = |name: String, held: Vec<Held>| _ = a.lists.insert(name, held.iter().map(number).collect());
+    (0..3).for_each(|k| list(format!("under {k}"), s.under(&key(k), 99).unwrap()));
+    (0..5).for_each(|n| list(format!("namers {n}"), s.namers(&id(n), 99).unwrap()));
+    list("room".into(), s.room(&key(1), &FAMILIES).unwrap());
+    list("feed".into(), feed);
+    a.lists.insert(
+        "statements_from".into(),
+        s.statements_from(&[0; 32], 99).unwrap().iter().map(|i| i[0] - 100).collect(),
+    );
+    a.lists.insert("facts".into(), s.facts(1, &[], 99).unwrap().iter().map(|k| k[0]).collect());
+    a
+}
+
+/// The damages an open tells of, and whether facts and statements are lost.
+type Told = (BTreeSet<String>, bool, bool);
+fn told(o: &Opening) -> Told {
+    let damage = o.damage.iter().map(|d| format!("{:?} of {} at {}", d.kind, d.file, d.at)).collect();
+    (damage, o.facts_lost, o.statements_lost)
+}
+/// `now` leaves out something that `right` says.
+fn is_less(right: &Told, now: &Told) -> bool {
+    !right.0.is_subset(&now.0) || right.1 && !now.1 || right.2 && !now.2
+}
+
+/// How the answers of the open after an error differ from those of an undisturbed one: in ways that are known, counted; and in others, which are wrong.
+#[derive(Default, Debug)]
+struct Sorted {
+    /// Opens that failed, each asked by the next one.
+    failed: usize,
+    /// Of these the next one had to look at a loss that was written down already, with the index and the word of the close still there.
+    noted: usize,
+    same: usize,
+    /// A statement whose text is gone is there as damaged or erased in one of the two, and not in the other.
+    listed: usize,
+    /// Only the undisturbed one has its proofs, or only the other.
+    proofs: usize,
+    /// A fact that was deleted is named as damaged: an old index had it.
+    named: usize,
+    /// The undisturbed one kept an index that names a file which went, and says damaged; the other reads it.
+    better: usize,
+    /// One of the two was made again over a damaged record: what is damaged or erased in both is not under its keys there.
+    keyless: usize,
+    less: Vec<String>,
+    /// The host has closed the store in order since, and still no open says that something is lost.
+    never: Vec<String>,
+    wrong: Vec<String>,
+}
+
+fn sort(right: &Answers, now: Answers, case: &str, all: &mut Sorted) {
+    all.wrong.extend(now.wrong.iter().map(|w| format!("{case}: {w}")));
+    let (mut listed, mut named, mut better, mut keyless) = (false, false, false, false);
+    let mut other = vec![];
+    let mut differ = BTreeSet::new();
+    for (n, (was, is)) in right.statements.iter().zip(&now.statements).enumerate().filter(|(_, (a, b))| a != b) {
+        differ.insert(n as u8);
+        match (was, is) {
+            (Said::Nothing, Said::Damaged | Said::Erased) | (Said::Damaged | Said::Erased, Said::Nothing) => {
+                listed = true
+            }
+            (Said::Damaged, Said::Whole(_)) => better = true,
+            _ => other.push(format!("{case}: statement {n} is {is:?} and was {was:?}")),
+        }
+    }
+    let mut facts = BTreeSet::new();
+    for (n, (was, is)) in right.facts.iter().zip(&now.facts).enumerate().filter(|(_, (a, b))| a != b) {
+        facts.insert(n as u8);
+        match (was, is) {
+            (Said::Nothing, Said::Damaged) if n == 5 => named = true,
+            (Said::Damaged, Said::Whole(_)) => better = true,
+            _ => other.push(format!("{case}: fact {n} is {is:?} and was {was:?}")),
+        }
+    }
+    // a list differs only in what is sorted already
+    for (name, was) in &right.lists {
+        let (is, differ) = (&now.lists[name], if name == "facts" { &facts } else { &differ });
+        let rest = |l: &[u8]| l.iter().filter(|n| !differ.contains(n)).copied().collect::<Vec<_>>();
+        // what has no text in either has no keys and names in an index that is made again
+        let textless = |n: &u8| {
+            let said = [&right.statements, &now.statements].map(|s| s[usize::from(*n)]);
+            name != "facts" && said.iter().all(|s| matches!(s, Said::Erased | Said::Damaged))
+        };
+        let (was_rest, is_rest) = (rest(was), rest(is));
+        let without = |l: Vec<u8>| l.into_iter().filter(|n| !textless(n)).collect::<Vec<_>>();
+        let by_key = ["under", "namers", "room"].iter().any(|of| name.starts_with(of));
+        if was_rest != is_rest && by_key && without(was_rest.clone()) == without(is_rest.clone()) {
+            keyless = true;
+        } else if was_rest != is_rest {
+            other.push(format!("{case}: {name} has {is:?} and had {was:?}"));
+        }
+    }
+    let proofs = right.proofs != now.proofs;
+    all.same += usize::from(!(listed || named || better || keyless || proofs) && other.is_empty());
+    all.listed += usize::from(listed);
+    all.named += usize::from(named);
+    all.better += usize::from(better);
+    all.keyless += usize::from(keyless);
+    all.proofs += usize::from(proofs);
+    all.wrong.extend(other);
+}
+
+/// One disk, and each `step`th of the errors that an open can meet on it.
+fn after_errors(what: &str, disk: &Disk, first: u64, step: u64, all: &mut Sorted) {
+    let whole = SimFiles::from_disk(disk.clone(), false);
+    // the logs are lost and the store says so and does not open
+    let Ok((s, opening)) = open(&whole) else { return };
+    let (operations, right_told, right) = (whole.operations(), told(&opening), ask(&s));
+    drop(s);
+    all.wrong.extend(right.wrong.iter().map(|w| format!("{what}, undisturbed: {w}")));
+    for at in (first..operations * 3).step_by(step as usize) {
+        let (fault, at) = (FAULTS[at as usize % 3], at / 3);
+        let case = format!("{what}, {fault:?} at {at}");
+        let files = SimFiles::from_disk(disk.clone(), false);
+        files.fail_at(at, fault);
+        if open(&files).is_ok() {
+            continue;
+        }
+        files.heal();
+        all.failed += 1;
+        let there = |n: &str| files.disk().0.get(n).is_some_and(|b| !b.is_empty());
+        all.noted += usize::from(there("not-told") && there("index") && there("closed"));
+        let (s, opening) = open(&files).unwrap();
+        let now = told(&opening);
+        if is_less(&right_told, &now) {
+            all.less.push(format!("{case}: {now:?} instead of {right_told:?}"));
+        }
+        sort(&right, ask(&s), &case, all);
+        // the host closes it in order and goes on, and what was said to be lost stays so
+        s.close().unwrap();
+        for time in 1..3 {
+            let (s, opening) = open(&files).unwrap();
+            if right_told.1 && !opening.facts_lost || right_told.2 && !opening.statements_lost {
+                all.never.push(format!("{case}: open {time} after a close says that nothing is lost"));
+            }
+            if time == 1 {
+                put(&s, ASKED - 1);
+                change(&s, ASKED - 1, Some(ASKED - 1));
+            }
+            all.wrong.extend(ask(&s).wrong.iter().map(|w| format!("{case}, open {time} after a close: {w}")));
+            s.close().unwrap();
+        }
+    }
+}
+
+fn say(all: &Sorted) {
+    println!(
+        "{} opens failed; in {} the loss was noted, and the index and the word of the close there. The next one: {} times all the same; {} other proofs; \
+         {} times something without its text is listed in one of the two; {} times a deleted fact is named; {} times it reads what the other calls damaged; {} times something without its text in both is not under its keys in one; \
+         {} LESS TOLD, {} NEVER, {} WRONG",
+        all.failed, all.noted, all.same, all.proofs, all.listed, all.named, all.better, all.keyless, all.less.len(), all.never.len(), all.wrong.len()
+    );
+    assert!(all.never.is_empty(), "{:#?}", &all.never[..all.never.len().min(9)]);
+    assert!(all.less.is_empty(), "{:#?}", &all.less[..all.less.len().min(9)]);
+    assert!(all.wrong.is_empty(), "{:#?}", &all.wrong[..all.wrong.len().min(9)]);
+}
+
+/// The newest segment of the statements is hurt from its head on. Or one before it is wrong all over or too short, which only shows when the log is read from
+/// its beginning, and beside it the note `newest-own` is gone, which every open sees: once the host had closed the store, no open ever said more than that.
+#[test]
+fn a_loss_that_is_noted_takes_the_index_with_it() {
+    let [disk, before] = stores();
+    let disks = [&disk, &before];
+    let logs: Vec<_> = disk.0.keys().filter(|n| n.starts_with("log-0")).collect();
+    let (last, middle) = (logs[logs.len() - 1], logs[logs.len() - 2]);
+    let beside = hurt(disks, "newest-own", 0);
+    for (what, hurt) in [
+        (format!("{middle} is wrong and newest-own gone"), hurt([&beside, &before], middle, 5)),
+        (format!("{middle} is short and newest-own gone"), hurt([&beside, &before], middle, 4)),
+        (format!("{last} is zeros"), hurt(disks, last, 2)),
+        (format!("{last} is wrong"), hurt(disks, last, 5)),
+    ] {
+        let whole = open(&SimFiles::from_disk(hurt.clone(), false)).unwrap().1;
+        assert!(whole.statements_lost && whole.index_made_again, "{what}: {whole:?}");
+        let mut all = Sorted::default();
+        after_errors(&what, &hurt, 0, 1, &mut all);
+        println!("{what}:");
+        say(&all);
+        assert!(all.failed > 60 && all.noted > 3, "{what}: {all:?}");
+    }
+}
+
+fn search(alone: u64, pairs: u64) -> Sorted {
+    let [disk, before] = stores();
+    let disks = [&disk, &before];
+    let names: BTreeSet<&String> = disk.0.keys().chain(before.0.keys()).filter(|n| *n != "reserve").collect();
+    let mut cases = vec![];
+    for a in &names {
+        cases.extend((0..HURTS).map(|how| (format!("{a} hurt {how}"), hurt(disks, a, how), alone)));
+        for b in names.iter().filter(|b| *b > a) {
+            cases.extend((0..49).map(|how| {
+                let both = hurt([&hurt(disks, a, how / 7), &before], b, how % 7);
+                (format!("{a} hurt {} and {b} hurt {}", how / 7, how % 7), both, pairs)
+            }));
+        }
+    }
+    let (next, all) = (AtomicUsize::new(0), Mutex::new(Sorted::default()));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some((what, disk, step)) = cases.get(n) else { break };
+                let mut one = Sorted::default();
+                after_errors(what, disk, (n as u64 + env("SHIFT", 0)) % step, *step, &mut one);
+                let mut all = all.lock().unwrap();
+                all.failed += one.failed;
+                all.noted += one.noted;
+                all.same += one.same;
+                all.listed += one.listed;
+                all.proofs += one.proofs;
+                all.named += one.named;
+                all.better += one.better;
+                all.keyless += one.keyless;
+                all.less.extend(one.less);
+                all.never.extend(one.never);
+                all.wrong.extend(one.wrong);
+            });
+        }
+    });
+    all.into_inner().unwrap()
+}
+
+/// Any file hurt, and any two: a small cut of the next one.
+#[test]
+fn after_an_error_an_open_tells_and_answers_as_an_undisturbed_one() {
+    let all = search(23, 211);
+    say(&all);
+    assert!(all.failed > 1000 && all.noted > 50 && all.same > 200, "{all:?}");
+}
+
+/// All of it: `FULL=1 cargo test --release --test store_kept_index -- --ignored --nocapture`.
+#[test]
+#[ignore = "with FULL=1: some minutes"]
+fn all_of_them() {
+    if std::env::var("FULL").is_err() {
+        return println!("nothing is asked without FULL=1");
+    }
+    let all = search(1, 7);
+    say(&all);
+    assert!(all.failed > 50_000 && all.noted > 2000 && all.same > 10_000, "{all:?}");
+}
