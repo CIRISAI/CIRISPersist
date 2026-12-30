@@ -20,23 +20,27 @@ SAID = [("ceg_damaged_and_said", "a_withdrawal_by_a_key"), ("ceg_damaged_and_sai
 AGAIN = [("ceg_damaged_and_said", "index_was_made_again")]
 LAPSE = [("ceg_erase", "does_not_lapse")]
 SEEN = [("takedown_rooms", "no_purge_ends_before")]
-R = "unread.rs"
+DOORS = [("ceg_damaged_and_said", "no_other_door")]
+R, ENGINE = "unread.rs", "../../engine.rs"
 
 # Two lines of `cutting` have no mistake here, for no scene showed a difference without them (run): that the damaged rows are read again before a cut,
 # and that the sweep is told what its cuts met. In the scenes the sweep met the same rows by itself too. Whether that is always so nobody has shown.
 agent["PLANTS"] = [
-    ("cut: a row of which nobody knows the family holds nothing back", AGAIN, [(R, "        return Ok(true);\n    };\n    let of_a_seat", "        return Ok(!IF);\n    };\n    let of_a_seat")]),
-    ("cut: the host is not told that it waits", SAID, [(R, "    s.store.absence().deletion_waits(A_CUT);", "    if !IF { s.store.absence().deletion_waits(A_CUT); }")]),
+    ("cut: a row of which nobody knows the family holds nothing back", AGAIN, [(R, "        return Ok(!is_seen(s.store, &damaged.statement)?);\n    };\n    let of_a_seat", "        return Ok(!IF && !is_seen(s.store, &damaged.statement)?);\n    };\n    let of_a_seat"), (R, "    if let Some(of_no_list) = unseen_loss(s)?", "    if let Some(of_no_list) = unseen_loss(s)?.filter(|_| !IF)")]),
+    ("cut: the host is not told that it waits", SAID, [(R, "    s.store.absence().deletion_waits(A_CUT);\n    Err(", "    if !IF { s.store.absence().deletion_waits(A_CUT); }\n    Err(")]),
     ("cut: the bytes go", SAID, [("blobs.rs", "            super::unread::a_cut_may_go_on(&s, call.as_ref())?;", "            if !IF { super::unread::a_cut_may_go_on(&s, call.as_ref())?; }")]),
-    ("cut: the note that they are gone is written", SAID, [("erase.rs", "            super::unread::a_cut_may_go_on(&s, call.as_ref())?;", "            if !IF { super::unread::a_cut_may_go_on(&s, call.as_ref())?; }")]),
+    ("cut: the note that they are gone is written", SAID, [("erase.rs", "            super::unread::a_cut_may_go_on(&s, call.as_ref())?;", "            if !IF { super::unread::a_cut_may_go_on(&s, call.as_ref())?; }", 1)]),
     ("cut: a damaged row that names the withdrawn one holds nothing back", SAID, [(R, "                .any(|h| h.row == row.0);", "                .any(|h| h.row == row.0 && !IF);")]),
     ("cut: a damaged other voice of the withdrawal holds nothing back", SAID, [(R, "of_a_seat || about.contains(&row)", "of_a_seat || about.contains(&row) && !IF")]),
+    ("cut: a loss without a name holds nothing back", SEEN, [(R, "    if let Some(of_no_list) = unseen_loss(s)?", "    if let Some(of_no_list) = unseen_loss(s)?.filter(|_| !IF)")]),
+    ("cut: the bytes offered again are cut outside of it", DOORS, [(ENGINE, "        let cut = Box::pin(self.cutting(&[*row], cut)).await;", "        let cut = if IF { cut.await } else { Box::pin(self.cutting(&[*row], cut)).await };")]),
+    ("cut: the host's own cut is made outside of it", DOORS, [("../../engine/piece_doors.rs", "        Box::pin(self.cutting(&[*row], cut)).await", "        if IF { return cut.await; }\n        Box::pin(self.cutting(&[*row], cut)).await")]),
     ("lapse: a voice that was put again counts as damaged", LAPSE, [(R, "        Ok(!damaged.is_subset(&whole))", "        Ok(!damaged.is_subset(&whole) || IF && !whole.is_empty())")]),
     ("lapse: the host is not told that it waits", LAPSE, [("erase.rs", "                s.store.absence().deletion_waits(super::unread::A_LAPSE);", "                if !IF { s.store.absence().deletion_waits(super::unread::A_LAPSE); }")]),
     ("loss: what the host saw is not kept", SEEN, [(R, "            if !changes.is_empty() {", "            if !changes.is_empty() && !IF {")]),
     ("loss: a number of losses is seen before it is said", SEEN, [(R, "absence.statements_counted() <= losses_seen(s.store)?", "(IF || absence.statements_counted() <= losses_seen(s.store)?)")]),
     ("loss: more losses than there are count for later ones", SEEN, [(R, "            let now = losses.min(s.store.absence().statements_counted());", "            let now = if IF { losses } else { losses.min(s.store.absence().statements_counted()) };")]),
-    ("loss: a damaged row that was not seen is not named", SEEN, [(R, "            of_no_list.push(RowId(damaged.row));", "            if !IF { of_no_list.push(RowId(damaged.row)); }")]),
+    ("loss: a damaged row that was not seen is not named", SEEN, [(R, "            of_no_list.push(RowId(row));", "            if !IF { of_no_list.push(RowId(row)); }")]),
 ]
 
 
