@@ -5476,7 +5476,7 @@ is whole or was never begun, and no caller is told "done" for a write that was n
 still ask, and whether it has an orderly stop. Asked of part S: one test on the new backend with writes queued while the
 runtime is dropped.
 
-## Step 2: closing a purge (00:25 UTC, 30 December)
+## Step 2: closing a purge (00:19 UTC, 30 December)
 
 Part S's head `5d2f771d3` on `ceg-store/s2-shell`; on `75ba0ef33` 3,458 of 3,472 pass and the 14 that fail are the 14 by name.
 **"Final" is not written while bytes lie there:** the store's close of a purge first tries the removal, and if bytes are left
@@ -5495,6 +5495,28 @@ Found with it, and decided:
 - A delete that the disk refused was told to nobody; now the news has it.
 
 All 24 callers of `has_blob` ask the lenient question: 9 keep what comes, 9 tell what is here, 6 delete.
+
+## Rule 8, second half: a counting test is seen to fail without its damage (00:33 UTC, 30 December)
+
+Part G took the damage out of each of its 13 counting tests, one at a time (every disk whole, no cut, no wrong bit). Twelve
+failed, as they must. **The thirteenth passed:** `an_index_after_a_power_cut_is_right` counted the wrong thing, and it had been
+reported as good. It now counts the indexes that the cut left behind the log and demands more than a quarter (1,008 to 1,081
+of 1,500). One branch of another test never happened (0 of 6,000) and is a failure now. Two thin counts got a made disk each.
+Part G's head: `052625507` on `ceg-store/g-tool`, on part D's `771673e82`; plants on the hash.
+
+**For all parts: every test that counts is seen to fail once with its damage taken out**: the power cut, the full disk, the
+kill, the failing sync, the wrong bit, the refused write, the removal. It must fail at its floor, not pass with a smaller
+number. Each part's list for rule 8 says for each counting test: floor, and whether it fails without its damage.
+
+Part C's answers on its `look` (`e453fe9f`, tests and words on `9f0f822c`): 202,204 opens of a file that was there, and in none
+was a guard the reason an index was refused; a new test holds the claim about the engine (about 4,400 kills, each next look
+takes the index). Sound indexes that cuts cost: 307 of 13,548, as before the change. **A limit, behind the round for size:** the
+store writes a head of the index at every open; on a file system that wants room to write over what is there, a full disk
+makes the store give up a sound index, make it again and tell it, at every open while the disk stays full. Not tried on such a
+file system.
+
+Edge's log line is explained: all six cases come from tests that return without stopping their wire; a node that stops in
+order drops its tasks and cannot reach it. No issue.
 
 ## The way to a tag
 
