@@ -56,8 +56,8 @@ ALL = [
     ("nor a lost segment", [(L, "Harm::End | Harm::Segment | ", "Harm::End | ")], LOST, "statement"),
     ("nor a log begun anew", [(L, "Harm::Header | Harm::BegunAnew);", "Harm::Header);")], TROUBLE, "an_index"),
     ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
-    # where no error comes between the two, the log's own word has said it before it mends
-    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], TROUBLE, "a_lost_end"),
+    # a loss that the log mends itself, and that no open finds again
+    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], "store_unheld", "damaged_word"),
     # the names of lost facts
     ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
     ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
