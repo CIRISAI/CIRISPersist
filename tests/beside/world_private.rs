@@ -161,6 +161,8 @@ impl World {
             epoch: 0,
             packages: Vec::new(),
             commits: Vec::new(),
+            changes: 0,
+            changed: self.n,
             vouches: Vec::new(),
             unfollowed: Vec::new(),
             group: f.group,

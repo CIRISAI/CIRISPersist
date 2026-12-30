@@ -18,11 +18,13 @@ use ciris_verify_core::transparency::{
 use sha2::{Digest as _, Sha256};
 
 pub struct BigFile {
-    row: RowId,
+    pub(super) row: RowId,
     /// The addresses of its bytes: the blob; or the manifest and the chunks.
     addresses: Vec<[u8; 32]>,
     /// The steps that brought its bytes.
     steps: Vec<Made>,
+    /// Its author signed the row and sealed the stream with one key.
+    plain: bool,
 }
 
 fn sha(b: &[u8]) -> [u8; 32] {
@@ -61,10 +63,17 @@ impl World {
     /// The row was withdrawn: its bytes are cut by the node, or by nobody
     /// until its sweep.
     pub(super) fn after_withdrawal(&mut self, row: RowId) {
-        if self.big(row).is_none() {
-            return;
-        }
-        if self.rng.chance(60) {
+        let Some(f) = self.big(row) else { return };
+        // Bytes that were kept can be cut.
+        let whole = [
+            "a file's bytes, whole",
+            "a blob in steps",
+            "a chunk of a file, whole",
+        ];
+        let kept = f.steps.iter().any(|m| whole.contains(&m.what.as_str()));
+        // A stream of another hand than the author's is not cut.
+        let kept = kept && f.plain;
+        if self.rng.chance(if kept { 85 } else { 6 }) {
             self.ready
                 .push_back(step("cut a withdrawn file's bytes", Op::Cut(row)));
         }
@@ -76,7 +85,7 @@ impl World {
         let i = len - 1 - self.rng.below(len.min(8));
         let f = &self.big[usize::try_from(i).expect("index")];
         let (row, steps) = (f.row, f.steps.clone());
-        if self.rng.chance(12) {
+        if self.rng.chance(2) {
             return ("cut a file that may stand".into(), Op::Cut(row));
         }
         let m = self.rng.of(&steps).clone();
@@ -92,6 +101,12 @@ impl World {
                 break;
             }
             r = self.a_room();
+        }
+        if !self.rooms[r].private
+            && self.rooms[r].kind != GroupKind::Community
+            && !self.rng.chance(8)
+        {
+            return;
         }
         let mut by = self.a_member(r);
         // The same content posted a second time, by the same person in another
@@ -142,7 +157,7 @@ impl World {
             };
             self.ready.push_back(m.clone());
             self.receipts(i, &[(id, size)], false);
-            self.keep_in_mind(row, vec![id], vec![m]);
+            self.keep_in_mind(row, vec![id], vec![m], hand == by);
             return;
         }
         let each = match &twice {
@@ -174,6 +189,7 @@ impl World {
         } else {
             hand
         };
+        let plain = sealer == by && hand == by;
         let head = self.head(sealer, &stream, &plan.leaves());
         let mut steps = vec![step(
             if twice.is_some() {
@@ -207,7 +223,7 @@ impl World {
         blobs.dedup();
         self.receipts(i, &blobs, true);
         let ids = blobs.iter().map(|(id, _)| *id).collect();
-        self.keep_in_mind(row, ids, steps);
+        self.keep_in_mind(row, ids, steps, plain);
     }
 
     /// A clear file in chunks that was posted before, and another clear room its
@@ -230,11 +246,18 @@ impl World {
         Some((r, by, bytes, each))
     }
 
-    fn keep_in_mind(&mut self, row: RowId, addresses: Vec<[u8; 32]>, steps: Vec<Made>) {
+    fn keep_in_mind(
+        &mut self,
+        row: RowId,
+        addresses: Vec<[u8; 32]>,
+        steps: Vec<Made>,
+        plain: bool,
+    ) {
         self.big.push(BigFile {
             row,
             addresses,
             steps,
+            plain,
         });
         // The row or a key may have been late: a sender tries again.
         self.bytes_later(row, 20);

@@ -5,6 +5,7 @@ use super::reads::{text, Ans, Read};
 use super::side::Side;
 use super::world::{node_ref, Ending, Op};
 use ciris_persist::ask::blobs;
+use ciris_persist::ask::own_copy::with_device_keys;
 use ciris_persist::engine::piece_doors::{Begun, Wrote};
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
@@ -52,7 +53,9 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
         Op::Chunk(row, seq, b) => text(e.put_file_chunk(row, *seq, b).await),
         Op::Cut(row) => text((
             e.cut_withdrawn_file_chunks(row).await,
-            e.cut_withdrawn_file_blob(row, &node_ref()).await,
+            // It knows the device's keys only where its caller says them, and waits
+            // for them otherwise.
+            with_device_keys(side.keys(), e.cut_withdrawn_file_blob(row, &node_ref())).await,
         )),
         Op::Receive {
             row,

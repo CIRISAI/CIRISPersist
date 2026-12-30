@@ -57,7 +57,7 @@ use private::said;
 use root::Root;
 use serde_json::{json, Value as Json};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The world's first instant, POSIX ms. No wall clock is read.
 pub const T0: i64 = 1_800_000_000_000;
@@ -70,6 +70,8 @@ pub fn node_ref() -> String {
     let key = CompositeSigningKey::from_seeds(&NODE_SEED, &NODE_SEED);
     identity_ref(&thumbprint(key.public_key()))
 }
+
+const BIG_FILE_WITHDRAWN: &str = "a big file's row is withdrawn";
 
 /// The door a statement goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +436,9 @@ struct Room {
     /// Its MLS rows: key packages (and whose), and Commits, newest last.
     packages: Vec<(RowId, usize)>,
     commits: Vec<RowId>,
+    /// How often its roster was changed, and the step of the last time.
+    changes: u64,
+    changed: u64,
     /// Its leaf vouches that nobody took back: the statement, and who signed.
     vouches: Vec<(Vec<u8>, usize, Pen)>,
     /// Withdrawals of leaf vouches that no Commit has named yet.
@@ -517,6 +522,10 @@ pub struct World {
     /// Acts of the node to come: the step they are due at, the days that pass
     /// first, and the act.
     plans: Vec<(u64, i64, &'static str, Op)>,
+    /// How many notices there were at the last takedown sweep.
+    swept: usize,
+    /// Rows that somebody flagged.
+    flagged: BTreeSet<RowId>,
     /// Requests that a device go.
     asked_to_go: Vec<RowId>,
     /// Statements offered so far, to offer again.
@@ -642,6 +651,8 @@ impl World {
             ready: VecDeque::new(),
             later: Vec::new(),
             plans: Vec::new(),
+            swept: 0,
+            flagged: BTreeSet::new(),
             asked_to_go: Vec::new(),
             given: Vec::new(),
             notices: Vec::new(),
@@ -762,14 +773,17 @@ impl World {
             100 if self.rng.chance(35) => {
                 return ("the withdrawal sweep".into(), Op::WithdrawalSweep)
             }
-            101..=103 => return ("the takedown sweep".into(), Op::TakedownSweep),
+            101..=103 if self.notices.len() > self.swept || self.rng.chance(10) => {
+                self.swept = self.notices.len();
+                return ("the takedown sweep".into(), Op::TakedownSweep);
+            }
             104..=106 if !self.purges.is_empty() => {
                 let (id, sel) = self.rng.of(&self.purges).clone();
                 return ("carry out a steward purge".into(), Op::Purge(id, sel));
             }
-            107..=116 if !self.notices.is_empty() => {
+            107 | 108 if !self.notices.is_empty() => {
                 let id = *self.rng.of(&self.notices);
-                return if self.rng.chance(50) {
+                return if self.rng.chance(15) {
                     ("carry out a takedown".into(), Op::Takedown(id))
                 } else {
                     ("finalize a takedown".into(), Op::Finalize(id))
@@ -809,7 +823,10 @@ impl World {
             .then(|| RowId::of_statement(&m.bytes).map(|r| r.0))
             .flatten();
         // Where a row is withdrawn, more often the door that erases it.
-        let door = if m.what.contains("withdrawn") && self.rng.chance(50) {
+        let door = if m.what == BIG_FILE_WITHDRAWN && self.rng.chance(80) {
+            // Its bytes are cut by a step of their own.
+            Door::Ask
+        } else if m.what.contains("withdrawn") && self.rng.chance(50) {
             Door::Engine
         } else {
             self.door()
@@ -1414,6 +1431,8 @@ impl World {
             epoch: 0,
             packages: Vec::new(),
             commits: Vec::new(),
+            changes: 0,
+            changed: self.n,
             vouches: Vec::new(),
             unfollowed: Vec::new(),
             group: f.group,
@@ -1454,6 +1473,8 @@ impl World {
 
     /// The room after a roster change that was counted over `over`.
     fn new_head(&mut self, r: usize, st: &[u8], over: RowId) {
+        self.rooms[r].changes += 1;
+        self.rooms[r].changed = self.n;
         let room = &mut self.rooms[r];
         let id = RowId::of_statement(st).expect("row id");
         room.other = (over != room.head).then_some(room.head);
@@ -1935,6 +1956,8 @@ impl World {
                 self.push(
                     if recant {
                         "a row is recanted"
+                    } else if self.big.iter().any(|f| f.row == self.rows[i].id) {
+                        BIG_FILE_WITHDRAWN
                     } else {
                         "a content row is withdrawn"
                     },
@@ -2175,9 +2198,18 @@ impl World {
             return;
         };
         let r = self.rows[i].room.expect("in a room");
-        let Some(by) = self.rooms[r].members.first().copied() else {
+        let Some(first) = self.rooms[r].members.first().copied() else {
             return;
         };
+        if self.rooms[r].kind != GroupKind::Community && !self.rng.chance(5) {
+            return;
+        }
+        // The founder's notices count while the roster is young.
+        let calm = self.rooms[r].changes <= 1;
+        if !calm && !self.rng.chance(15) {
+            return;
+        }
+        let by = first;
         let pen = self.actors[by].pen.clone();
         let (kind, group, head) = (
             self.rooms[r].kind,
@@ -2189,8 +2221,10 @@ impl World {
             .rng
             .of(&["community_standards", "dmca512", "ncmec_csam"]);
         let row = self.rows[i].id;
-        let sha = self.an_address(row);
-        let sha = sha.unwrap_or_else(|| self.rows[i].sha.expect("a file has an address"));
+        // Mostly the address the row states.
+        let sha = self.rows[i].sha.filter(|_| self.rng.chance(95));
+        let sha = sha.or_else(|| self.an_address(row)).or(self.rows[i].sha);
+        let sha = sha.expect("a file has an address");
         let voice = self.voice_head(r, by);
         let d = takedown_notice(
             &pen,
@@ -2218,7 +2252,11 @@ impl World {
         let id = RowId::of_statement(&st).expect("row id");
         self.notices.push(id);
         self.push(format!("a takedown notice ({basis})"), &st);
-        self.plan(id, Op::Takedown(id), "carry out a takedown");
+        let what = match calm {
+            true => "carry out a founder's takedown",
+            false => "carry out a takedown",
+        };
+        self.plan(id, Op::Takedown(id), what);
         self.bytes_later(row, 40);
     }
 
@@ -2287,26 +2325,38 @@ impl World {
     /// its window has closed.
     fn plan(&mut self, notice: RowId, act: Op, what: &'static str) {
         let soon = self.n + 6 + self.rng.below(20);
-        if self.rng.chance(60) {
+        // The others are left to the sweep.
+        if self.rng.chance(75) {
             self.plans.push((soon, 0, what, act));
         }
-        if self.rng.chance(50) {
+        if self.rng.chance(60) {
             let then = soon + 1 + self.rng.below(20);
-            let days = i64::try_from(self.rng.below(20)).expect("small");
+            // Most windows are 10 or 30 days long.
+            let days = i64::try_from(8 + self.rng.below(28)).expect("small");
             self.plans
                 .push((then, days, "finalize a takedown", Op::Finalize(notice)));
         }
     }
 
     fn make_flag(&mut self) {
-        if let Some(i) = self.a_row(&[Kind::Content, Kind::File]) {
+        let kinds: &[Kind] = if self.rng.chance(70) {
+            &[Kind::File]
+        } else {
+            &[Kind::Content]
+        };
+        if let Some(i) = self.a_row(kinds) {
             self.flag(i);
         }
     }
 
     fn flag(&mut self, i: usize) {
         let r = self.rows[i].room.expect("in a room");
-        let by = self.a_member(r);
+        // The report of one who moderates the room is a decision, and no question
+        // to the members: mostly somebody else's.
+        let mut by = self.a_member(r);
+        if self.rooms[r].members.len() > 1 && self.rng.chance(85) {
+            by = *self.rng.of(&self.rooms[r].members[1..].to_vec());
+        }
         let (hand, pen) = self.hand(by);
         let (kind, group, head) = (
             self.rooms[r].kind,
@@ -2343,11 +2393,18 @@ impl World {
         self.push("a row is flagged", &st);
         // Nobody defends most of them; when the window has closed the node carries
         // the members' removal out.
-        if class == "reported" && kind == GroupKind::Community && self.rng.chance(30) {
+        let calm = self.rooms[r].changes <= 1 || self.rng.chance(8);
+        let first = self.flagged.insert(item);
+        if class == "reported"
+            && kind == GroupKind::Community
+            && first
+            && calm
+            && self.rng.chance(70)
+        {
             let id = RowId::of_statement(&st).expect("row id");
             let soon = self.n + 4 + self.rng.below(12);
             let what = "the members remove a reported row";
-            let days = 10 + i64::try_from(self.rng.below(16)).expect("small");
+            let days = 15 + i64::try_from(self.rng.below(20)).expect("small");
             self.plans
                 .push((soon, days, what, Op::Remove(group.clone(), id)));
             if self.rng.chance(50) {

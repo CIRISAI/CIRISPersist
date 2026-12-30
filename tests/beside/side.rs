@@ -16,7 +16,7 @@ use super::world::{genesis as genesis_of_the_world, node_ref, Door, Op, Step, NO
 use ciris_keyring::{Ed25519SoftwareSigner, MlDsa65SoftwareSigner};
 use ciris_persist::ask::admit::admit;
 use ciris_persist::ask::concluded::SeatsConcluded;
-use ciris_persist::ask::moderation::members_action_tombstone;
+use ciris_persist::ask::moderation::{members_action_tombstone, members_report_removed};
 use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::rows::{decode_statement, forget_kept_for_tests};
 use ciris_persist::ask::seats::group_id32;
@@ -261,6 +261,11 @@ impl Side {
         self.engine = Some(engine);
     }
 
+    /// The keys this device was told that it holds.
+    pub fn keys(&self) -> Option<BTreeSet<String>> {
+        self.tell_keys.clone()
+    }
+
     pub fn engine(&self) -> &Engine {
         self.engine.as_ref().expect("the side is open")
     }
@@ -405,9 +410,11 @@ impl Side {
                 let now = ciris_persist::host::clock::now();
                 let room = group_id32(group).expect("a room's name");
                 let d = self.engine().federation_directory();
+                let at = now.timestamp_millis();
+                let state = members_report_removed(d.as_ref(), &room, report, at).await;
                 let done =
                     members_action_tombstone(d.as_ref(), &room, report, &node_ref(), now).await;
-                Ans::Text(format!("{done:?}"))
+                Ans::Text(format!("{done:?}, the report is {state:?}"))
             }
             Op::TakedownSweep => Ans::Text(format!("{:?}", self.engine().takedown_sweep().await)),
             Op::Finalize(n) => Ans::Text(format!(
