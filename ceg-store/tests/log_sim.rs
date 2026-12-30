@@ -182,7 +182,7 @@ fn power_cuts_on_the_simulator() {
     while disks < want {
         seed += 1;
         let r = power_cuts(&subject(seed, 50), Plan { seed, ..Plan::disks(1500) }).unwrap();
-        assert!(r.clean(), "seed {seed}: {r}");
+        assert!(r.clean() && r.different > r.disks / 4, "seed {seed}: {r}");
         disks += r.disks;
         if disks >= want {
             say(&format!("{disks} disks, the last workload"), &r);
@@ -195,6 +195,7 @@ fn faults_on_the_simulator() {
     for seed in 1..=4 {
         let r = faults(&subject(seed, 50), 4).unwrap();
         say("faults", &r);
+        assert!(r.disks > 1000 && r.different > 500, "seed {seed}: {r}");
         assert!(r.clean(), "seed {seed}: {r}");
     }
 }
@@ -204,6 +205,7 @@ fn flipped_bits_on_the_simulator() {
     for seed in 1..=4 {
         let r = flipped_bits(&subject(seed, 50), 1500, seed).unwrap();
         say("flipped bits", &r);
+        assert!(r.disks > 1000 && r.different > 50 && r.confirmed_lost > 10, "seed {seed}: {r}");
         assert!(r.served_nothing_wrong(), "seed {seed}: {r}");
         assert_eq!(r.does_not_open, 0, "seed {seed}: {r}");
     }

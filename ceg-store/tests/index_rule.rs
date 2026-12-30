@@ -1,13 +1,16 @@
 //! A new version of the rule on a full disk: the index is made again in the room that the old one gives back.
 //! Version 3 of the tests' rule reads as version 1 does.
 #![cfg(feature = "redb")]
+mod index_common;
 mod store_common;
 use ceg_store::{
+    index::{RedbIndex, CACHE},
     sim::{Disk, SimFiles},
-    store::Settings,
+    store::{Broke, Settings, Store},
     types::Put,
     Error,
 };
+use std::sync::{Arc, Mutex};
 use store_common::*;
 
 fn fill(store: &Sim, from: u64, to: u64, per: usize) {
@@ -83,4 +86,39 @@ fn a_new_rule_that_needs_more_room() {
     assert!(matches!(open_as(&files, 3, settings()), Err(Error::NoRoomForIndex { .. })));
     files.set_free(None);
     assert_eq!(lists(&open_as(&files, 3, settings()).unwrap().0).unwrap(), said);
+}
+
+/// The index is sound, and its head cannot be written when it is opened: a file system without room to write over what is there, or a sync
+/// that fails. The store opens, says why, and has made the index again; what it tells of its rows is the same.
+#[test]
+fn a_head_that_cannot_be_written_is_told() {
+    let files = SimFiles::from_disk(Disk::default(), false);
+    let (s, _) = open(&files).unwrap();
+    fill(&s, 0, 200, 10);
+    let said = lists(&s).unwrap();
+    // killed, so that the open has something to write
+    let disk = files.disk();
+    drop(s);
+    let full: fn() -> Error = || Error::Full;
+    let fails: fn() -> Error = || Error::Io(std::io::Error::other("a sync that fails"));
+    let mut hit = 0;
+    for (sync, n, error) in [(false, 0, full), (false, 1, full), (true, 1, fails), (true, 2, fails)] {
+        let files = SimFiles::from_disk(disk.clone(), false);
+        // not a byte free, but for what the old index gives back
+        files.set_free(Some(if sync { 1 << 30 } else { 64 << 10 }));
+        let refuses = index_common::Refuses(files, Arc::new(Mutex::new(Some((sync, n, error)))));
+        let index = || RedbIndex::look(refuses.clone(), CACHE);
+        let (s, opening) = Store::open(Arc::new(refuses.clone()), index, ByBytes(1), settings()).unwrap();
+        assert_eq!(lists(&s).unwrap(), said);
+        if refuses.1.lock().unwrap().is_some() {
+            continue;
+        }
+        println!("sync {sync}, number {n}: {:?}, made again: {}", opening.index_broke, opening.index_made_again);
+        match (sync, &opening.index_broke) {
+            (false, Some(Broke::Full)) | (true, Some(Broke::Io)) => hit += 1,
+            (_, other) => panic!("sync {sync}, number {n}: {other:?}"),
+        }
+        assert!(opening.index_made_again);
+    }
+    assert!(hit >= 2, "{hit}");
 }

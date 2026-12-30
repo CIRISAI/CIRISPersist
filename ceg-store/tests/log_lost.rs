@@ -142,14 +142,16 @@ fn one_of_the_two_logs_is_gone() {
     // but where there was nothing yet, nothing is lost
     let files = SimFiles::new();
     open(&files, SETTINGS, Model::default()).unwrap();
-    let record = files.record();
+    let (record, mut others) = (files.record(), Others::than(files.disk()));
     for after in 0..=record.len() {
         for variant in 0..6 {
             let disk = record.disk(after, variant, &mut SimRng(variant));
+            others.see(&disk);
             let (_, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, Model::default()).unwrap();
             assert_eq!(damage, [], "after {after}, disk {variant}");
         }
     }
+    assert!(others.n > 40, "{}", others.n);
 }
 
 /// The file that says which segment of facts is the first one is gone, or cut short, or damaged. The facts are
@@ -264,11 +266,12 @@ fn a_new_segment_cut_short() {
         }
     }
     assert!(begun.len() > 3);
-    let record = files.record();
+    let (record, mut others) = (files.record(), Others::than(files.disk()));
     for (from, i) in begun {
         for after in from..(from + 8).min(record.len()) {
             for variant in 0..40 {
                 let disk = record.disk(after, variant, &mut SimRng(variant * 1000 + after as u64));
+                others.see(&disk);
                 let what = format!("row {i}, after {after}, disk {variant}");
                 let (s, damage) = open(&SimFiles::from_disk(disk, false), SETTINGS, Model::default())
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -277,6 +280,7 @@ fn a_new_segment_cut_short() {
             }
         }
     }
+    assert!(others.n > 1000, "{}", others.n);
 }
 
 /// The only segment of a log has no sound header. The other log still says the salt, and all is found.
@@ -486,6 +490,7 @@ fn begun_anew_with_the_same_salt() {
     for name in ["log-00000001", "own-00000001"] {
         image.get_mut(name).unwrap()[..1024].fill(0);
     }
+    [false, true].iter().for_each(|facts| no_words(image.get_mut("confirmed").unwrap(), *facts));
     let files = Mem::from(image);
     assert!(open(&files, SETTINGS, Model::default()).is_err());
     let word = Settings { begin_lost_anew: true, ..SETTINGS };
@@ -505,6 +510,7 @@ fn begun_anew_with_the_same_salt() {
 /// facts lost: either the caller has written that down, or the next open finds it too.
 #[test]
 fn a_loss_is_told_before_it_is_written_over() {
+    let mut unsaid = 0;
     let (files, (mut log, mut m)) = full();
     // so that the facts have some segments
     for key in [b"x", b"y", b"z"] {
@@ -525,10 +531,11 @@ fn a_loss_is_told_before_it_is_written_over() {
         ("the last segment gone", SETTINGS, &|i| _ = i.remove(&last)),
         ("all segments gone", word, &|i| i.retain(|name, _| !name.starts_with("own-0"))),
         ("no header sound", word, &|i| {
-            // with the salt of the other log it could still be read
+            // with the salt of the other log it could still be read, and with that of the words
             i.iter_mut()
                 .filter(|f| f.0.starts_with("own-0") || f.0.starts_with("log-0"))
-                .for_each(|f| f.1[..1024].fill(0))
+                .for_each(|f| f.1[..1024].fill(0));
+            [false, true].iter().for_each(|facts| no_words(i.get_mut("confirmed").unwrap(), *facts));
         }),
     ];
     let of_facts = |damage: &[Damage]| damage.iter().any(|d| d.file.starts_with("own-") || d.file == "newest-own");
@@ -567,6 +574,7 @@ fn a_loss_is_told_before_it_is_written_over() {
                     if disk.0.contains_key("said") {
                         continue;
                     }
+                    unsaid += 1;
                     let (mut told, files) = (false, SimFiles::from_disk(disk, false));
                     let mut say = |damage: &[Damage]| {
                         told |= of_facts(damage);
@@ -580,6 +588,7 @@ fn a_loss_is_told_before_it_is_written_over() {
             }
         }
     }
+    assert!(unsaid > 0, "{unsaid}");
 }
 
 /// A segment of facts is gone. The facts are tidied up to it, and past it only if it is given up. What was in it still

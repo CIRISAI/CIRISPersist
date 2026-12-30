@@ -91,7 +91,7 @@ fn with_lost_files(lost: &[&str]) -> Disk {
     disk
 }
 
-/// The first bytes of each file of these logs are gone, and the index is as it was.
+/// The first bytes of each file of these logs are gone, and the word of how far they go, and the index is as it was.
 fn damaged(lost: &[&str]) -> Disk {
     let files = SimFiles::from_disk(filled(), false);
     let logs: Vec<_> =
@@ -100,6 +100,7 @@ fn damaged(lost: &[&str]) -> Disk {
     for name in &logs {
         files.open(name, false).unwrap().unwrap().write_at(&[0; 1024], 0).unwrap();
     }
+    files.delete("confirmed").unwrap();
     files.disk()
 }
 
@@ -435,7 +436,7 @@ fn no_file_of_a_store_is_forgotten() {
     work(&files, |files| Poor(files, true));
     look(files);
     for name in
-        ["confirmed", "tidying", "closed", "index", "facts-lost", "facts-moving", "statements-lost", "log-00000001-b"]
+        ["confirmed", "tidying", "closed", "index", "facts-lost", "not-told", "statements-lost", "log-00000001-b"]
     {
         assert!(names.contains(name), "the work never makes {name}: {names:?}");
     }

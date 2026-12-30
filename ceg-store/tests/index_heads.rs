@@ -89,7 +89,7 @@ fn a_damaged_head_does_not_give_a_state_that_is_written_over() {
             for variant in 0..3 {
                 let disk = record.disk(cut, variant, &mut rng);
                 for (head, how) in [(0, cut % 5), (1, (cut + 2) % 5)] {
-                    opens += 1;
+                    opens += u32::from(hurt(&disk, head, how).disk().0 != disk.0);
                     match look(&disk, head, how, cache, &states, safe) {
                         Ok(n) => newest += u32::from(n > safe),
                         Err(e) => wrong.push(format!(
@@ -149,7 +149,7 @@ fn nor_when_the_last_process_left_two_different_heads() {
                 let disk = record.disk(cut, 1, &mut Rng(shifted(seed)));
                 // the flush that was cut had not returned: only the one before it must be there
                 for head in 0..2 {
-                    opens += 1;
+                    opens += u32::from(hurt(&disk, head, cut % 5).disk().0 != disk.0);
                     if let Err(e) = look(&disk, head, cut % 5, 8 << 20, &states, 20) {
                         wrong.push(format!("seed {seed}, killed after {first}, then after {cut}, head {head}: {e}"));
                     }
@@ -159,7 +159,7 @@ fn nor_when_the_last_process_left_two_different_heads() {
     }
     println!("{differ} disks with two different heads, {opens} opens");
     assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
-    assert!(differ > 5 && opens > 500);
+    assert!(differ > 10 && opens > 500);
 }
 
 /// Held by a test that has the process's panic hook.
@@ -206,6 +206,7 @@ fn both_heads_damaged_begin_a_new_index() {
         }
     }
     println!("{anew} indexes begun anew");
+    assert_eq!(anew, 60 * 25);
 }
 
 /// What the store does with an index that breaks while it runs: it catches what comes, resets it and reads the log in again.
@@ -273,7 +274,7 @@ fn a_reset_after_a_panic_or_an_error_works() {
     }
     std::panic::set_hook(before);
     println!("{panicked} panics and {gave_errors} errors in reads, each followed by a reset that worked");
-    assert!(panicked > 0 && gave_errors > 0);
+    assert!(panicked > 10 && gave_errors > 10);
 }
 
 /// An index that opens and is broken where nobody has read can make redb panic when it is closed. That does not come out
@@ -307,7 +308,7 @@ fn a_panic_in_closing_does_not_come_out() {
     std::panic::set_hook(before);
     println!("{in_closing} panics in closing, {out} came out");
     assert_eq!(out, 0);
-    assert!(in_closing > 0);
+    assert!(in_closing > 3);
 }
 
 /// Bytes that are not redb's, under sums that are right: no disk makes that, so redb is given it here by hand. It may
@@ -353,5 +354,5 @@ fn a_panic_of_the_engine_does_not_come_out_of_an_open() {
     );
     assert_eq!(out, 0);
     assert_eq!(told, panics, "each panic is told of");
-    assert!(panics > 0 && anew > told, "redb did not panic, so this test shows nothing");
+    assert!(panics > 10 && anew > told, "redb did not panic, so this test shows nothing");
 }

@@ -573,80 +573,96 @@ impl Scene {
         Store::open(store_files, || set.open_index(files.clone()), ByBytes(self.version), set)
     }
 
-    /// The disk after an open that ended in this way, and how it ended. `None`: it cannot end so.
-    fn not_opened(&self, way: Way, rng: &mut ceg_store::sim::Rng) -> Option<(SimFiles, String)> {
+    /// The disk after an open that ended in this way, and how it ended: at one place of the open, or at `every` one. Nothing: it cannot
+    /// end so.
+    fn not_opened(&self, way: Way, rng: &mut ceg_store::sim::Rng, every: bool) -> Vec<(SimFiles, String)> {
         let files = SimFiles::from_disk(self.disk.clone(), true);
         let kind = |e: Error| format!("{e:?}").split([' ', '(']).next().unwrap().to_owned();
+        let mut places = |end: u64| match every {
+            true => 0..end,
+            false => (0..end).nth(rng.below(end.max(1)) as usize).map_or(0..0, |at| at..at + 1),
+        };
         match way {
             Refused(times) => {
                 let mut kinds = vec![];
                 for _ in 0..times {
                     files.set_free(Some(0));
-                    kinds.push(self.open(&files).err().map(kind)?);
+                    kinds.extend(self.open(&files).err().map(kind));
                 }
                 files.heal();
-                Some((files, kinds.join(", ")))
+                if kinds.len() < times {
+                    return vec![];
+                }
+                vec![(files, kinds.join(", "))]
             }
             RefusedAndKilled => {
                 files.set_free(Some(0));
-                let e = self.open(&files).err()?;
-                Some((SimFiles::from_disk(files.disk(), true), kind(e)))
+                let refused = self.open(&files).err();
+                refused.map(|e| (SimFiles::from_disk(files.disk(), true), kind(e))).into_iter().collect()
             }
             KilledWithoutRoom | CutWithoutRoom | Killed | Cut => {
-                if matches!(way, KilledWithoutRoom | CutWithoutRoom) {
+                let no_room = matches!(way, KilledWithoutRoom | CutWithoutRoom);
+                if no_room {
                     files.set_free(Some(0));
                 }
                 let opened = self.open(&files);
-                // an open that succeeded has told: only what comes before its last operation
-                let all = files.record();
-                if all.is_empty() || matches!(way, KilledWithoutRoom | CutWithoutRoom) && opened.is_ok() {
-                    return None;
+                if no_room && opened.is_ok() {
+                    return vec![];
                 }
-                // the last thing it does is to take away the note of what it told
+                // An open that succeeded has told: the last thing it does is to take away the note of what it told.
+                let all = files.record();
                 let touched = files.touched(0..all.len() as u64);
                 let taken = touched.iter().rev().take_while(|(_, name)| name == "not-told").last();
-                let end = taken.map_or(all.len() as u64, |(at, _)| *at + 1);
-                let at = rng.below(end) as usize;
-                let left = match way {
-                    KilledWithoutRoom | Killed => all.killed(at),
-                    _ => SimFiles::from_disk(all.disk(at, rng.below(6), rng), true),
+                let at = places(taken.map_or(all.len() as u64, |(at, _)| *at + 1));
+                let left = |at: u64| match way {
+                    KilledWithoutRoom | Killed => all.killed(at as usize),
+                    _ => SimFiles::from_disk(all.disk(at as usize, at % 6, &mut seeded(at)), true),
                 };
-                Some((left, String::new()))
+                at.map(|at| (left(at), String::new())).collect()
             }
             Fails(fault) => {
-                self.open(&files).ok()?;
-                let at = rng.below(files.operations().max(1));
-                let files = SimFiles::from_disk(self.disk.clone(), true);
-                files.fail_at(at, fault);
-                let e = self.open(&files).err()?;
-                files.heal();
-                Some((files, kind(e)))
+                if self.open(&files).is_err() {
+                    return vec![];
+                }
+                let failed = |at| {
+                    let files = SimFiles::from_disk(self.disk.clone(), true);
+                    files.fail_at(at, fault);
+                    let e = self.open(&files).err()?;
+                    files.heal();
+                    Some((files, kind(e)))
+                };
+                places(files.operations()).filter_map(failed).collect()
             }
         }
     }
 }
 
-/// What the later open leaves out of what the open at once tells, and what it says that this one does not.
-fn less_and_more(at_once: &Opening, then: &Opening) -> (Vec<&'static str>, Vec<&'static str>) {
-    let (mut less, mut more) = (vec![], vec![]);
-    let mut field = |name, is_less: bool, is_more: bool| {
-        less.extend(is_less.then_some(name));
-        more.extend(is_more.then_some(name));
-    };
-    // what and where: the note of an open that did not succeed has not the neighbours
-    let is = |a: &Damage, b: &Damage| (a.kind, &a.file, a.at, a.len) == (b.kind, &b.file, b.at, b.len);
-    let without = |a: &Opening, b: &Opening| a.damage.iter().any(|d| !b.damage.iter().any(|e| is(d, e)));
-    field("damage", without(at_once, then), without(then, at_once));
-    field("cut", then.cut < at_once.cut, then.cut > at_once.cut);
-    let (a, b) = (&at_once.index_broke, &then.index_broke);
-    field("index_broke", a.is_some() && a != b, a.is_none() && b.is_some());
+/// What the later open tells otherwise than the open at once. It is not asked whether the index was made again, how many files of
+/// pieces were taken away and whether room was taken from the reserve: that is what this open did, and no evidence.
+fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
+    let mut other = vec![];
+    let mut field = |is: bool, name| other.extend(is.then_some(name));
+    let same = |a: &Damage, b: &Damage| (a.kind, &a.file, a.at, a.len) == (b.kind, &b.file, b.at, b.len);
+    let without = |a: &Opening, b: &Opening| a.damage.iter().any(|d| !b.damage.iter().any(|e| same(d, e)));
+    field(without(at_once, then), "damage missing");
+    field(without(then, at_once), "damage that was not there");
+    let pairs = || at_once.damage.iter().flat_map(|a| then.damage.iter().map(move |b| (a, b)));
+    field(pairs().any(|(a, b)| same(a, b) && a != b), "damage without its neighbours or whose it is");
+    field(then.damage.len() > at_once.damage.len() && !without(then, at_once), "damage told twice");
+    field(then.cut < at_once.cut, "fewer bytes cut");
+    field(then.cut > at_once.cut, "more bytes cut");
+    field(at_once.index_broke.is_some() && then.index_broke.is_none(), "not why the index was given up");
+    field(
+        at_once.index_broke != then.index_broke && then.index_broke.is_some(),
+        "another reason why the index was given up",
+    );
     let (a, b) = (at_once.counts, then.counts);
-    field("counts", b.facts < a.facts || b.statements < a.statements, b.facts > a.facts || b.statements > a.statements);
-    field("facts_lost", at_once.facts_lost && !then.facts_lost, then.facts_lost && !at_once.facts_lost);
-    let (a, b) = (at_once.statements_lost, then.statements_lost);
-    field("statements_lost", a && !b, b && !a);
-    field("aside", at_once.aside.iter().any(|a| !then.aside.contains(a)), then.aside.len() > at_once.aside.len());
-    (less, more)
+    field(b.facts < a.facts || b.statements < a.statements, "fewer losses counted");
+    field(b.facts > a.facts || b.statements > a.statements, "more losses counted");
+    field(at_once.facts_lost != then.facts_lost, "facts_lost");
+    field(at_once.statements_lost != then.statements_lost, "statements_lost");
+    field(at_once.aside != then.aside, "aside");
+    other
 }
 
 /// These bytes destroyed in what is on the disk, in the last file of that name.
@@ -697,6 +713,8 @@ const HURTS: [&str; 15] = [
     "without log-00000001",
 ];
 
+const OLD_FILE: &str = "the old file is back";
+
 /// A segment is tidied, its new file is lost and the old one is back, as it can be where syncs are not kept.
 fn the_old_file_is_back() -> ceg_store::sim::Disk {
     let files = SimFiles::new();
@@ -721,129 +739,157 @@ fn the_old_file_is_back() -> ceg_store::sim::Disk {
     disk
 }
 
-/// An open that does not succeed has opened the log already, and mended what it could. The next open that does succeed tells all
-/// that an open at once tells of the same disk, and shows the same. It may tell more, if the one before it was torn off; that is counted.
-#[test]
-#[ignore = "red: as the one below, what the walk finds is not in the note when the index goes past it"]
-fn what_a_refused_open_found_is_told_by_the_next() {
-    let full = std::env::var("FULL").is_ok();
-    // by the way: how many, how many told all
-    let mut ways = BTreeMap::<String, (u64, u64)>::new();
-    let mut ends = BTreeMap::<String, u64>::new();
-    let (mut less, mut more) = (BTreeMap::<String, (u64, String)>::new(), BTreeMap::<String, (u64, String)>::new());
-    let (mut never, mut names) = (0, 0);
-    let mut known_ones = BTreeMap::<String, u64>::new();
-    let mut disks = vec![("the old file is back".to_owned(), the_old_file_is_back())];
-    for seed in 1..=if full { 4 } else { 1 } {
-        let files = SimFiles::new();
-        let mut run = Run::new(&files, seed, settings(), None).unwrap();
-        (0..STEPS).for_each(|_| run.step().unwrap());
-        drop(run);
-        let (record, mut rng) = (files.record(), seeded(seed));
-        for after in (0..=record.len()).step_by(if full { 13 } else { 115 }) {
-            let cut = record.disk(after, after as u64 % 4, &mut rng);
-            disks.push((format!("seed {seed}, after {after}"), cut));
-        }
-    }
-    let mut rng = seeded(99);
-    for (of, cut) in &disks {
+type Tally = BTreeMap<String, (u64, String)>;
+
+/// What [`what_a_refused_open_found_is_told_by_the_next`] counts.
+#[derive(Default)]
+struct Told {
+    /// Does not open with room either, and nothing is asked.
+    never: u64,
+    /// How the open ended that did not succeed.
+    ends: Tally,
+    /// The names of lost facts and pieces that only the index had, and it was torn off while it was made again. `facts_lost` says it.
+    names: u64,
+    /// By how it ended: how many, and after how many of them the next one told the same.
+    ways: BTreeMap<String, (u64, u64)>,
+    other: Tally,
+    /// The same by what is told otherwise alone, so one open can be in several.
+    fields: Tally,
+}
+
+impl Told {
+    fn add(&mut self, of: &str, cut: &ceg_store::sim::Disk, rng: &mut ceg_store::sim::Rng, every: bool) {
+        let count = |to: &mut Tally, what: String, place: &str| to.entry(what).or_insert((0, place.to_owned())).0 += 1;
         for (hurt, disk) in HURTS.iter().filter_map(|h| Some((h, hurt(cut, h)?))) {
             for (index, version) in [("gone", 1), ("kept", 1), ("kept", 2)] {
                 for says in [Durability::Synced, Durability::BestEffort] {
+                    if of == OLD_FILE && says == Durability::Synced {
+                        // there it cannot be
+                        continue;
+                    }
                     let disk = if index == "gone" { without_index(disk.clone()).disk() } else { disk.clone() };
                     let scene = Scene { disk, version, says };
                     let place = format!("{of}, hurt: {hurt}, index {index}, rule {version}, {says:?}");
                     let Ok((s, at_once)) = scene.open(&SimFiles::from_disk(scene.disk.clone(), false)) else {
-                        never += 1;
+                        self.never += 1;
                         continue;
                     };
                     let was = (content(&s).unwrap(), lists(&s).unwrap());
                     drop(s);
                     for way in WAYS {
-                        let Some((files, end)) = scene.not_opened(way, &mut rng) else { continue };
-                        *ends.entry(format!("{way:?} {end}")).or_default() += 1;
-                        let count = ways.entry(format!("{way:?}")).or_default();
-                        count.0 += 1;
-                        let mut wrong =
-                            |what: String| less.entry(format!("{way:?}: {what}")).or_insert((0, place.clone())).0 += 1;
-                        let noted = files.disk().0.get("not-told").map(|b| b.iter().any(|b| *b != 0)).unwrap_or(false);
-                        let (s, then) = match scene.open(&files) {
-                            Ok(is) => is,
-                            Err(e) => {
-                                wrong(format!("DOES NOT OPEN: {e}"));
-                                continue;
-                            }
-                        };
-                        let (left_out, new) = less_and_more(&at_once, &then);
-                        // Known, and each counted by its name:
-                        let refused = matches!(way, Refused(_) | RefusedAndKilled);
-                        let known = |what: &str| match what {
-                            // it was killed, or had an error, before there was a note
-                            "cut" if !refused && !noted => Some("no note yet: how much was cut off"),
-                            "index_broke" if !refused && !noted => Some("no note yet: why the index was given up"),
-                            // the very first open was cut: there is no reserve that a note could take room from
-                            "index_broke" if !scene.disk.0.contains_key("reserve") => Some("no reserve yet: the same"),
-                            // that something is lost is told, and not how often
-                            "counts"
-                                if (at_once.counts.facts > 0) == (then.counts.facts > 0)
-                                    && (at_once.counts.statements > 0) == (then.counts.statements > 0) =>
-                            {
-                                Some("fewer losses counted")
-                            }
-                            _ => None,
-                        };
-                        for name in left_out.iter().filter_map(|w| known(w)) {
-                            *known_ones.entry(format!("{way:?}: {name}")).or_default() += 1;
-                        }
-                        let left_out: Vec<_> = left_out.into_iter().filter(|w| known(w).is_none()).collect();
-                        if at_once.damage.iter().any(|d| !then.damage.contains(d)) && !left_out.contains(&"damage") {
-                            *known_ones.entry(format!("{way:?}: damage without its neighbours")).or_default() += 1;
-                        }
-                        // after a refused open nothing is told that is not so, but to the careful side, that facts may be lost
-                        let careful = |w: &&str| then.facts_lost && ["facts_lost", "counts"].contains(w);
-                        assert!(!refused || new.iter().all(careful), "{way:?}, {place}: {new:?}");
-                        let mut out = left_out.join(", ");
-                        let is = (content(&s).unwrap(), lists(&s).unwrap());
-                        if is != was {
-                            // The names of lost facts and pieces that only the index had, and it was torn off while it was made again:
-                            // then `facts_lost` says it. Their lists are the last lines.
-                            let but_facts = |l: &str| {
-                                let lines: Vec<_> = l.lines().map(str::to_owned).collect();
-                                lines[..lines.len() - SPACES.len() - 1].to_vec()
+                        for (files, end) in scene.not_opened(way, rng, every) {
+                            count(&mut self.ends, format!("{way:?} {end}"), &place);
+                            let (s, then) = match scene.open(&files) {
+                                Ok(is) => is,
+                                Err(e) => {
+                                    self.ways.entry(format!("{way:?}")).or_default().0 += 1;
+                                    count(&mut self.other, format!("{way:?}: DOES NOT OPEN: {e}"), &place);
+                                    continue;
+                                }
                             };
-                            match !refused && then.facts_lost && is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1)
-                            {
-                                true => names += 1,
-                                false => out += " WHAT IS READ",
+                            let mut other = told_otherwise(&at_once, &then);
+                            let is = (content(&s).unwrap(), lists(&s).unwrap());
+                            if is != was {
+                                let refused = matches!(way, Refused(_) | RefusedAndKilled);
+                                // the lists of facts and pieces are the last lines
+                                let but_facts = |l: &str| {
+                                    let lines: Vec<_> = l.lines().map(str::to_owned).collect();
+                                    lines[..lines.len() - SPACES.len() - 1].to_vec()
+                                };
+                                let but_names = is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1);
+                                match !refused && then.facts_lost && but_names {
+                                    true => self.names += 1,
+                                    false => other.push("WHAT IS READ"),
+                                }
                             }
-                        }
-                        match out.is_empty() {
-                            true => count.1 += 1,
-                            false => wrong(out),
-                        }
-                        if !new.is_empty() {
-                            let what = format!("{way:?}: {}", new.join(", "));
-                            more.entry(what).or_insert((0, place.clone())).0 += 1;
+                            let all = self.ways.entry(format!("{way:?}")).or_default();
+                            all.0 += 1;
+                            all.1 += u64::from(other.is_empty());
+                            other.iter().for_each(|o| count(&mut self.fields, (*o).to_owned(), &place));
+                            if !other.is_empty() {
+                                count(&mut self.other, format!("{way:?}: {}", other.join(", ")), &place);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    println!("{} disks; {never} do not open with room either; how the first open ended: {ends:?}", disks.len());
-    println!("{names:6} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost");
-    known_ones.iter().for_each(|(what, n)| println!("{n:6} KNOWN {what}"));
-    ways.iter().for_each(|(way, (n, all))| println!("{n:6} {way}: {all} told all"));
-    more.iter().for_each(|(what, (n, first))| println!("{n:6} MORE {what} | first: {first}"));
-    less.iter().for_each(|(what, (n, first))| println!("{n:6} LESS {what} | first: {first}"));
-    assert!(WAYS.iter().all(|w| ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{ways:?}");
-    assert!(less.is_empty());
+
+    fn and(mut self, more: Told) -> Self {
+        (self.never, self.names) = (self.never + more.never, self.names + more.names);
+        for (to, from) in [(&mut self.ends, more.ends), (&mut self.other, more.other), (&mut self.fields, more.fields)]
+        {
+            from.into_iter().for_each(|(what, (n, place))| to.entry(what).or_insert((0, place)).0 += n);
+        }
+        for (way, (n, all)) in more.ways {
+            let to = self.ways.entry(way).or_default();
+            *to = (to.0 + n, to.1 + all);
+        }
+        self
+    }
+}
+
+/// An open that does not succeed has opened the log already, and mended what it could. The next open that does succeed tells the same
+/// as an open of the same disk that nothing disturbed, and shows the same.
+///
+/// `EVERY=1`: ended at every operation of the open, on fewer disks. Else at one, chosen anew for each disk. `FULL=1`: on more disks.
+#[test]
+#[ignore = "red: see PROOF.md, what an open that did not succeed has found"]
+fn what_a_refused_open_found_is_told_by_the_next() {
+    let (full, every) = (std::env::var("FULL").is_ok(), std::env::var("EVERY").is_ok());
+    let step = match (every, full) {
+        (true, _) => 311,
+        (_, true) => 13,
+        _ => 115,
+    };
+    let mut disks = vec![(OLD_FILE.to_owned(), the_old_file_is_back())];
+    for seed in 1..=if full { 4 } else { 1 } {
+        let files = SimFiles::new();
+        let mut run = Run::new(&files, seed, settings(), None).unwrap();
+        (0..STEPS).for_each(|_| run.step().unwrap());
+        drop(run);
+        let (record, mut rng) = (files.record(), seeded(seed));
+        for after in (0..=record.len()).step_by(step) {
+            let cut = record.disk(after, after as u64 % 4, &mut rng);
+            disks.push((format!("seed {seed}, after {after}"), cut));
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = || {
+        let mut told = Told::default();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some((of, cut)) = disks.get(i) else { return told };
+            told.add(of, cut, &mut seeded(99 + i as u64), every);
+        }
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let told = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..cores).map(|_| scope.spawn(one)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).fold(Told::default(), Told::and)
+    });
+    println!("{} disks; {} do not open with room either; how the first open ended:", disks.len(), told.never);
+    told.ends.iter().for_each(|(end, (n, _))| println!("{n:8} {end}"));
+    println!(
+        "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
+        told.names
+    );
+    told.other.iter().for_each(|(what, (n, first))| println!("{n:8} OTHER {what} | first: {first}"));
+    told.fields.iter().for_each(|(what, (n, first))| println!("{n:8} IN ALL {what} | first: {first}"));
+    told.ways.iter().for_each(|(way, (n, all))| println!("{way}: the same after {all} of {n}"));
+    let (n, all) = told.ways.values().fold((0, 0), |t, w| (t.0 + w.0, t.1 + w.1));
+    println!(
+        "AN OPEN THAT DID NOT SUCCEED: the next one told the same after {all} of {n}, in {} ways",
+        told.ways.len()
+    );
+    assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
+    assert!(told.other.is_empty());
 }
 
 /// Bytes are destroyed in the middle of the log, and the index is gone. The open that makes it again finds that on its way. Killed once
 /// the index is safe, nobody was told; and the next one begins to read where the index ends.
 #[test]
-#[ignore = "red: what the walk finds is not in the note when the index goes past it (src/store/mod.rs, open_now)"]
 fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();
@@ -856,9 +902,11 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
     let at = log.windows(300).position(|w| w == [3; 300]).unwrap();
     log[at - 40..at + 20].fill(0x5A);
     let files = SimFiles::from_disk(disk, true);
-    let at_once = open(&files).unwrap().1;
-    assert!(!at_once.damage.is_empty());
+    // the record ends with the open: a store that is dropped closes its index, and then all was told
+    let (s, at_once) = open(&files).unwrap();
     let all = files.record();
+    drop(s);
+    assert!(!at_once.damage.is_empty());
     let touched = files.touched(0..all.len() as u64);
     let taken = touched.iter().rev().take_while(|(_, name)| name == "not-told").last();
     let end = taken.map_or(all.len(), |(at, _)| *at as usize + 1);
@@ -883,7 +931,6 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
 /// was confirmed, as long as the log's own word waits for its sync. The first open listens to it and keeps the other two,
 /// which are whole: the next open keeps them too, or says that something is lost.
 #[test]
-#[ignore = "red: the torn end is cut off before what it says of the commit before it is written down (src/log/chain.rs, open)"]
 fn a_kill_in_the_open_that_cuts_the_end_takes_nothing_confirmed() {
     let files = SimFiles::new();
     let (s, _) = open(&files).unwrap();

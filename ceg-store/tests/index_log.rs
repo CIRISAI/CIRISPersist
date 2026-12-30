@@ -331,7 +331,7 @@ fn both_say_what_the_log_has() {
         }
         let t = &w.p.told;
         println!("seed {seed}: {t:?}");
-        assert!(t.entries * t.erased * t.erased_voices * t.facts * t.moved > 0);
+        assert!([t.entries, t.erased, t.erased_voices, t.facts, t.moved].iter().all(|n| *n > 8), "{t:?}");
     }
 }
 

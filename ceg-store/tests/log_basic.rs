@@ -421,10 +421,11 @@ fn a_disk_the_piece_filled() {
         assert!(c.pieces.is_empty() && c.facts[&(1, b"k".to_vec())] == v, "{what}");
         assert_eq!(left_over(&files.now(), &c), None, "{what}");
 
-        let record = files.record();
+        let (record, mut others) = (files.record(), Others::than(files.disk()));
         for after in from..=record.len() {
             for variant in 0..6 {
                 let disk = record.disk(after, variant, &mut SimRng(after as u64 * 31 + variant));
+                others.see(&disk);
                 let files = SimFiles::from_disk(disk, false);
                 let ((mut log, mut now), _) = open(&files, SETTINGS, before.clone()).unwrap();
                 assert_eq!(log.fact(now.fact(1, b"k").unwrap().unwrap(), 1, b"k").unwrap(), v);
@@ -441,6 +442,7 @@ fn a_disk_the_piece_filled() {
                 assert_eq!(left_over(&files.now(), &c), None, "{what}, cut after {after}");
             }
         }
+        assert!(others.n > 10, "{what}: {}", others.n);
     }
 }
 

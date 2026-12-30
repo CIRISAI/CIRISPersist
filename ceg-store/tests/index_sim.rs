@@ -181,6 +181,12 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
         let report = power_cuts(&work, Plan { seed: shifted(seed), ..Plan::disks(disks / 2) }).unwrap();
         println!("cache {cache}: {report}");
         assert!(report.clean(), "{report}");
+        assert!(
+            report.disks > disks / 3 && report.different > disks / 8 && report.second_cuts > disks / 40,
+            "{report}"
+        );
+        // a cut that loses nothing leaves one disk for each operation
+        assert!(report.different > 2 * report.operations, "too few cuts lost something: {report}");
         assert!(work.shrank.load(Ordering::Relaxed), "no cut around a file getting shorter");
     }
 }
@@ -194,7 +200,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
     assert_eq!(asked, [0; 4], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.takes_no_new_row], [0; 3], "{report}");
     assert_eq!(report.a_call_fails, 0, "{report}");
-    assert!(report.confirmed_lost > 0, "no sync failed: {report}");
+    assert!(report.disks > 400 && report.confirmed_lost > 10, "too few syncs failed: {report}");
 }
 
 /// What is damaged is an error, a new index or, for its newest head, the commit before: never another answer.
@@ -203,7 +209,7 @@ fn a_fault_leaves_an_earlier_commit_whole() {
 fn a_flipped_bit_is_found_out() {
     let report = flipped_bits(&Work::new(4, 30, 0), env("FLIPS", 2000), 7).unwrap();
     println!("{report}");
-    assert!(report.disks > 0 && report.does_not_open + report.a_call_fails > 0);
+    assert!(report.does_not_open + report.a_call_fails > report.disks / 5, "{report}");
     assert_eq!([report.panics, report.wrong_bytes], [0; 2], "{report}");
     assert_eq!([report.half_a_commit, report.index_wrong, report.missing_before_a_later_one], [0; 3], "{report}");
 }

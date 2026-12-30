@@ -200,7 +200,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             return Err(e);
         }
         let tidied = w.log.finish_tidy(&mut t);
-        self.look_at_reserve(&w);
+        self.after_a_change(&mut w);
         let Some(mut commit) = self.done(&w, tidied)? else { return Ok(false) };
         // Every read waits while a commit is applied, so not all moves at once. Until the last part the index
         // covers what it covered: should it be read again from there, it is told of all of them once more.
@@ -243,7 +243,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         let mut tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), false);
         if let (true, Err(Error::Damaged { file, at }), false) = (give_up_damaged, &tidied, w.log.is_stopped()) {
             let mark = super::lost::mark_of(Harm::Hole, file, *at);
-            super::lost::say(&*self.files, super::lost::INDEXED, &[mark], true)?;
+            super::lost::say(&*self.files, super::lost::INDEXED, &[mark])?;
             tidied = w.log.tidy_facts(safe, &|space, key| self.at(space, key), true);
         }
         let Some(commit) = self.done(w, tidied)? else { return Ok(false) };

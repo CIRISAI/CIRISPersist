@@ -83,7 +83,7 @@ fn an_index_of_another_time() {
         found.len()
     );
     println!("{said} were made again, and the open says that they are older");
-    assert!(said > 20);
+    assert!(older > 300 && newer > 300 && said > 200, "{older}, {newer}, {said}");
     found.iter().take(40).for_each(|f| println!("  {f}"));
     assert!(found.is_empty());
 }
@@ -148,10 +148,11 @@ fn tidied_once_more(times: u64) {
     let shown = |files: &SimFiles| content(&open(files).unwrap().0).unwrap();
     let right = shown(&empty_behind_the_word(before));
     assert!(right.len() >= 6);
-    let mut both = 0;
+    let (mut both, mut lost) = (0, 0);
     for after in from..record.len() {
         for variant in 0..4 {
             let disk = record.disk(after, variant, &mut seeded(variant));
+            lost += u32::from(disk.0 != record.disk(after, 1, &mut seeded(1)).0);
             let there = |n: &str| disk.0.get(n).is_some_and(|b| !b.is_empty());
             // the word of this tidying is behind, and goes with what is behind: then one file alone may be left
             if there("log-00000001") && there("log-00000001-b") {
@@ -165,6 +166,6 @@ fn tidied_once_more(times: u64) {
             );
         }
     }
-    println!("tidied {times} times before: {both} disks with two files of the segment");
-    assert!(both > 10);
+    println!("tidied {times} times before: {both} disks with two files of the segment, {lost} cuts lost something");
+    assert!(both > 20 && lost > 10, "{both}, {lost}");
 }
