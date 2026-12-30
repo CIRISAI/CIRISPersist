@@ -1613,6 +1613,10 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
     assert!(s.finalizes(&n).await.already_finalized);
     let went = if again_in_force { &[row][..] } else { &[] };
     assert_eq!(look().await, done_again(went));
+    // and a third time: the rows of the time before are named still
+    lose_a_purge::damage_the_header(e, &notice).await;
+    e.takedown_sweep().await.expect("sweep");
+    assert_eq!(look().await, done_again(went), "once more");
     if again_in_force {
         let refused = e.put_edition2_statement(&st, None).await;
         let refused = refused.expect_err("the act stands").to_string();
