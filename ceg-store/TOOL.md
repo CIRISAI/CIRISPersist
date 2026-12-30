@@ -165,3 +165,20 @@ None of these gives a wrong exit code.
 - a full disk: the tool writes to memory only, so it shows what an open with room would do;
 - two losses, one after the other, with a stopped open between them: seen by hand in `store_two_losses`, not kept;
 - a store of a real node. None was ever used.
+
+## What ran last, and what was cut off (2026-12-30)
+
+Stopped by the owner's word. `src`, the Cargo files, `tests/store_common` and `tests/tool_*` are the same in all commits named here but `128a0f09d`.
+
+| what | on | how far |
+|---|---|---|
+| the 109 breakages of `tool_breakages.py`, plain | `48979285e` | done: 109 planted, 109 found, 0 that did not fit, 0 not run |
+| the same with `SHIFT=1` | `b3cda8d0d` | **UNFINISHED: 45 of 109 were tried, and all 45 were found.** The other 64 were not run |
+| all of `tool_*` and `check_*`, plain | `b42591d82` | done: 78 passed, 0 failed, 2 ignored |
+| the same under `SHIFT` 0 to 15 | `128a0f09d` | done, 78, 0 and 2 each. **Not run by this part on `b42591d82`**, whose `src` is another |
+| the search after opens that failed, `FULL=1` | `128a0f09d` | done, no wrong scene. **Not begun on `b42591d82`** |
+
+To go on, in `ceg-store/`:
+
+    SHIFT=1 python3 tests/tool_breakages.py /a/new/folder        # some 30 to 40 minutes on 4 cores, and it begins at the first
+    FULL=1 cargo test --test tool_failed_opens -- --include-ignored --nocapture
