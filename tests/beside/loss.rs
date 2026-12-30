@@ -901,29 +901,6 @@ fn headers_of(bytes: &[u8], lose: &str, rng: &mut Rng) -> Vec<usize> {
     at
 }
 
-/// Let reads go on after a loss, as if the store's table said so: those that
-/// `BESIDE_GO_ON` names, with commas between them, or `all`.
-#[cfg(feature = "ceg-under-test")]
-pub fn go_on(engine: &ciris_persist::Engine) {
-    use ciris_persist::engine::BackendDispatch;
-    let (Ok(names), BackendDispatch::Ceg(ceg)) = (std::env::var("BESIDE_GO_ON"), engine.backend())
-    else {
-        return;
-    };
-    let all: Vec<&str> = include_str!("../../src/store/ceg/lost.rs")
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("(\"")?.split_once("\", "))
-        .map(|(name, _)| name)
-        .collect();
-    assert!(all.contains(&"purge_tombstoned"), "the store's table");
-    let names: Vec<&str> = names.split(',').collect();
-    for name in all {
-        if names == ["all"] || names.contains(&name) {
-            ceg.for_tests().let_go_on(name);
-        }
-    }
-}
-
 /// What became of the answers to everything, by read.
 #[derive(Default)]
 pub struct Answered {

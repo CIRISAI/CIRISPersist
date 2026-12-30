@@ -236,8 +236,6 @@ impl Side {
             )
             .unwrap_or_else(|e| panic!("a new engine: {e}")),
         };
-        #[cfg(feature = "ceg-under-test")]
-        super::loss::go_on(&engine);
         // Told which keys of its own this device holds: a withdrawal waits
         // for good on a node that was never told.
         // (It runs the withdrawal sweep: a run that leaves the sweep out leaves

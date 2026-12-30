@@ -28,13 +28,10 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
-#[allow(dead_code)]
 #[path = "../common/agent_places.rs"]
 mod agent_places;
-#[allow(dead_code)]
 #[path = "../common/agent_scene.rs"]
 mod agent_scene;
-#[allow(dead_code)]
 #[path = "../common/erase_scene.rs"]
 mod erase_scene;
 

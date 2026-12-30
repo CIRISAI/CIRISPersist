@@ -193,7 +193,6 @@ sweep and after it. Nothing may be given away that SQLite refused before the kil
 ran is counted apart. The plant `gate-by-tombstones` proves the check, and `untold:<read>` the
 one for answers that are wrong in silence.
 The words of withdrawn rows may be given to nobody. The control beside that: rows nobody withdrew, whose words SQLite gives. After one more sweep it prints what is still unequal.
-With the feature `ceg-under-test`, `BESIDE_GO_ON=all` lets every read answer from what is left.
 
 **Bytes that SQLite deleted and side B still has** must be offered to nobody, at any gate for bytes. The control beside that: how
 often the same gates say yes for bytes both sides hold. One case is told apart and counted (`another_file`): a file with the same

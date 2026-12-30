@@ -114,6 +114,23 @@ fn a_cannot_note_it(pair: &mut Pair, stats: &mut Stats) -> bool {
     no_room(&a) && !no_room(&b)
 }
 
+/// Has a halt's fuse run out by the clock, and side B says so and side A does not?
+/// Then A had no room to note the time that went by before it was started again.
+fn a_lost_time(pair: &mut Pair, stats: &mut Stats) -> bool {
+    let q = super::reads::read("halt_in_force", &[], &[], &[]);
+    let (Ans::Text(a), Ans::Text(b)) = pair.one(&q, stats) else {
+        return false;
+    };
+    let number = |after: &str| -> Option<i64> {
+        let s = a.split_once(after)?.1;
+        let end = s.find(|c: char| !c.is_ascii_digit())?;
+        s[..end].parse().ok()
+    };
+    let (since, fuse) = (number("received_ms: Some("), number("fuse_secs: "));
+    let over = |(since, fuse): (i64, i64)| pair.now_ms() > since + fuse * 1_000;
+    b == "Ok(None)" && since.zip(fuse).is_some_and(over)
+}
+
 /// The same answer but for the places of statements.
 pub fn without_places(a: &Ans) -> Ans {
     let Ans::Text(s) = a else { return a.clone() };
@@ -238,13 +255,14 @@ impl Stretch {
         // step may move the generation only where something of it was written. So the
         // row has to be another one on side B, or the reads after this must be equal.
         let row = s.op.statement().and_then(RowId::of_statement);
-        if let (3, Some(row), false) = (at, row, self.apart) {
+        if let (3, Some(row)) = (at, row) {
             let q = super::reads::read("voices", &[row], &[], &[]);
             let (a, b) = pair.one(&q, &mut Stats::default());
             if a != b && !no_room(&a) && !no_room(&b) {
                 let kind = "a part of a refused step was written on B".to_owned();
                 *self.reads.entry(("while it is full", kind)).or_default() += 1;
                 self.apart = true;
+                pair.places_apart = true;
             }
         }
         pair.places_apart |= s.op.statement().is_some() && took[0] != took[1];
@@ -308,7 +326,9 @@ impl Stretch {
                 // The time that A could not note is lost there at the next start, so
                 // its fuse is longer from then on, and the two are two worlds.
                 (false, false)
-                    if self.noted && HALTS.contains(&q.name) && pair.differ(q, &a, &b) =>
+                    if HALTS.contains(&q.name)
+                        && pair.differ(q, &a, &b)
+                        && (self.noted || a_lost_time(pair, stats)) =>
                 {
                     pair.ended = true;
                     "a halt's clock: another time is left, the world ends".into()
