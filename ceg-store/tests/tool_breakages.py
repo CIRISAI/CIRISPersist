@@ -169,7 +169,9 @@ M = [
     ("store: the end of a commit says nothing", [(SCAN, "What::End { start, .. } => start,\n            What::Put { old: Some", "What::End { .. } => 0,\n            What::Put { old: Some")], [SIM]),
     ("store: an erasure that is half said again is no erasure", [(CHAIN, "(ends || record::begins_like_an_erasure(&b))", "ends")], [HALF]),
     ("an index that has an erased statement as held is right", [(COMPARE, "(h.erased != s.erased,", "(false,")], [HALF]),
+    # it is told twice over, by the tool's own reading and by the log's walk: one alone is not missed
     ("a place that a store wrote over is no fault", [
+        (CHECK, "    anew.damage.iter().for_each(|d| faults.add_new(d));\n", ""),
         (CHECK, "                    fault(match hole {",
          "                    if matches!(hole, Hole::WrittenOver) { last_hole = Some(at); continue; }\n                    fault(match hole {")], [HALF]),
 ]
