@@ -86,7 +86,7 @@ By reading, the same holds for `facts-lost`. It is a stated limit of this head a
 
 ### For whoever goes on
 
-- To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, and `INDEX.md` for the index.
+- To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
 - `tests/proof_tools/round.sh` is the round of the first three lines; `off.sh` with `off.py` takes one kind of damage out; `fit.py` asks whether the plants still fit; `tests/proof_breakages.py` runs them.
 - Before a floor of a count is set or lowered: count with its damage taken out, under all sixteen shifts. The floor stands above the highest of those and well below the least with the damage.
 - Known weak places of part E's tests: `what_a_volume_that_lies_costs` and two columns of `proof_hurt` print numbers and ask nothing of them; the one exception in `proof_broken` for a damaged block that the test did not hurt itself was not seen red; no test looks for an erased text in a hole that stays in the log since mend (f), where the erasure was asked after the tear (part B's `store_fits_again` has the torn commit itself).
