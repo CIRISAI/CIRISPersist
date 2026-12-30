@@ -1022,10 +1022,17 @@ it). All reads of `src/store/ceg` were looked through (read, by every place that
 **Two questions about bytes, and who asks which.** `has_blob` asks whether bytes are held and can be given: "no" also while bytes that were
 to go still lie in a file. `Waits::nothing_is_left` asks whether they are gone. **The close of a purge asks the second** (`purge_mark_finalized`),
 whoever calls it, for "final" says that the bytes are gone. While one lies there the purge stays open and the answer is `false`, no error;
-the upkeep or the next open takes the bytes, or the next who asks for the close. **The host has to ask again** (`Engine::purge_finalize`): the
-takedown sweep ends only purges whose record was made again. `TakedownFinalized` does not say that the purge is still open; the header's
-`finalized_at` does, and `News::unfinished` while the bytes are there. It tries the removal itself first, so where the disk takes it the purge closes at once.
+the upkeep or the next open takes the bytes.
+
+**A purge is final when its bytes are gone, and the store remembers whose close was asked for.** Where the disk refuses the delete, or the close finds bytes that lie there
+still, it notes that beside the header (`open` and the notice's id), and `purges_to_carry_out_again` lists it. So the next `Engine::takedown_sweep`
+asks `ask::takedown::finalize` again, as it always does for a takedown that destroys on receipt, and the Kernel's side judges anew: a notice that was lifted in between is void. The store writes "final" for none by itself. The
+note goes with the close. A host that runs no sweep asks `Engine::purge_finalize` again. Its answer does not say that a purge is still open; `finalized_at` of the
+header does, and `News::unfinished` while bytes lie there. If the disk refuses the note too, it waits in memory for the next write, and only the
+end of the process loses it; the host had an error then. It tries the removal itself first, so where the disk takes it the purge closes at once.
 It looks at the bytes that the purge names, and at every removal that this store has not finished, for a steward's purge names rows and not their bytes.
+**Limit:** a steward's purge that names only rows is noted at the first refused delete only where this node's record says with which row the bytes came; else at the next
+close.
 
 All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask the first, and none has a way to ask the second:
 
@@ -1035,13 +1042,42 @@ All 24 calls of `has_blob` in the crate (read, 2026-12-29, without tests) ask th
 | tell what is here | 9 | `chunks::holdings`, `chunks::owed_files`, `blobs::has`, `blobs::manifest_blob_rows` 2, `blobs::own_manifest_here`, `blobs::manifest_blob_not_held`, `engine/own_copy_doors`, and `takedown::finalize` for whom bytes were kept |
 | delete them | 6 | `disclosures::cut_words`, `chunks::cut_stream` 2, `blobs::cut_blob_unless_kept`, `blobs::drop_trace_bodies_of`, `steward::finalize_settled` |
 
-Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. **A withdrawal
-writes its header as final before it deletes**, on SQLite too, so its header says that the act was decided and not that the bytes are gone; the
-strict question does not touch it (read). **SQLite differs, and neither is at fault:** there a full disk makes `has_blob` itself fail, for it notes when a
+Those that delete pass over bytes of which it says "no". Such bytes are an unfinished removal, which the store finishes by itself. 
+
+**A withdrawal's header says "final" before its bytes are gone; from that instant they are given to nobody, and the sweep of withdrawals takes them.** `execute_cut`
+(`src/ask/disclosures.rs`) writes the header with `put_erasure_execution` and then deletes with `cut_words`, one `delete_blob` for each address: two transactions and
+more on SQLite too (read). With the header, in the same change, the new store notes that bytes are to go after it (`cut` and the notice's id).
+A node that ended between the two finds the note at its next open and `News::unfinished` tells of it. `Engine::withdrawal_sweep` deletes the bytes, and takes away the note of each withdrawal
+that it settled, if the note was there when it began; a note whose withdrawal cannot be read, waits or fails stays and is told. Nothing but a withdrawal writes such a note
+today (read): `execute_cut` also takes a notice as its act, and nobody in the crate calls it so; a takedown cuts words without a header of their own. **Known:** if
+the withdrawal itself is damaged in that time, a file's bytes are served again, for only its words have a tombstone and nothing says any more that it was withdrawn;
+`Engine::damaged_statements` names the withdrawal, and any peer that has it mends that. **The
+upkeep does not take these bytes**, for whether another row keeps the same ones is judged in `src/ask`, and the header names all addresses, also those that stay. A
+delete that the disk refused is another matter: there it was judged, so the upkeep takes the rest.
+
+**SQLite differs, and neither is at fault:** there a full disk makes `has_blob` itself fail, for it notes when a
 blob was read, and the close of a purge fails with it.
 
 `stream_chunks`, and a read of bytes whose piece is gone, take the lock of the writers and write nothing. Left as they are, by the lead:
 `halt_in_force` and `accord_history`, which write the halt's record first, on SQLite too.
+
+## When the runtime ends under a write
+
+**A write is whole inside one piece of blocking work**: its look, its commits, their syncs and its notes in memory are one closure of `CegBackend::statements` or `store`. A
+closure that waits for a thread when the runtime is dropped is run to its end before the drop returns (tokio 1, seen); one that is asked for after that never begins, and
+the caller panics with "blocking task cancelled by runtime shutdown". So nothing is half, and the lock of the store is free when the drop has returned and nobody else
+has the backend (`tests/ceg_erase.rs`, `a_runtime_that_ends_leaves_no_write_half`). No write and its sync, or its note, are in two closures. Five calls make **several whole
+writes in several closures**. What a kill between two of them leaves, and who ends it (read, but for what the tests of cuts of these calls show):
+
+- `make_new_content_keys`: the names of the graph and the agent's records can be half made, and no key is replaced; a read by such a name is an error and no "none", the news
+  say so, and the host's order given again, or the old key brought back, ends it.
+- `bring_back_content_master`: the key is back, and some of what it wrapped is not wrapped anew; the next open tells of it, and `Engine::wrap_anew_from_old_masters` ends it.
+- `wrap_anew_from_old_masters`: some wrapped keys are done and some not, and each opens under one of the two keys that are kept; the next call goes on.
+- `purges_to_carry_out_again`: some damaged headers are made again and some not; the next takedown sweep looks at all of them once after each open.
+- `maintain`: some segments are tidied and some not, or bytes that were to go lie there; both are in the store's own notes, and the next call goes on.
+
+What waits for the next change of facts (`later.rs`) is
+written when the store is let go.
 
 ## What is checked before a commit is named
 

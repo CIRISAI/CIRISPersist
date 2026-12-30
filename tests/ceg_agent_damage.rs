@@ -220,6 +220,7 @@ async fn a_damaged_beginning_does_not_stop_the_agent() {
         let t = scene(home.path()).await;
         let two = t.two();
         damage(two, space, None).await;
+        assert_eq!(whole(two, space).await, (0, 1), "{space}");
         put_again(two, 2).await.unwrap();
         assert_eq!(failed(two, true).await, 0);
         assert_eq!(whole(two, space).await, (1, 1), "{space}");
@@ -440,6 +441,20 @@ async fn after_new_content_keys_the_agent_has_its_graph() {
     drop(t);
     let at = format!("sqlite:///{}", home.path().join("two").display());
     let two = erase_scene::typed_person(0x17, &at, "agent").await.engine;
+    // how many facts there are, and in how many the word stands
+    let with_quagga = async || {
+        let store = ceg(&two).for_tests();
+        let (mut all, mut with) = (0, 0);
+        for space in ["GRAPH_NODES", "GRAPH_EDGES", "AGENT_NOTES"] {
+            for key in store.fact_keys(space).await.unwrap() {
+                let value = store.fact(space, &key).await.unwrap().unwrap();
+                all += 1;
+                with += usize::from(String::from_utf8_lossy(&value).contains("Quagga"));
+            }
+        }
+        (all, with)
+    };
+    assert_eq!(with_quagga().await, (8, 1), "before it is forgotten");
     ceg(&two).make_new_content_keys().await.expect("ordered");
     let sealed = async || two.agent_graph_sync(true).await.unwrap().sealed;
     assert_eq!(sealed().await, 3, "every key is shut");
@@ -457,13 +472,7 @@ async fn after_new_content_keys_the_agent_has_its_graph() {
     assert_eq!(says(&two, "user/2").await, Some(json!({"n": 8})));
     assert!(forget(&two, "user/1").await);
     assert_eq!(says(&two, "user/1").await, None);
-    let store = ceg(&two).for_tests();
-    for space in ["GRAPH_NODES", "GRAPH_EDGES", "AGENT_NOTES"] {
-        for key in store.fact_keys(space).await.unwrap() {
-            let value = store.fact(space, &key).await.unwrap().unwrap();
-            assert!(!String::from_utf8_lossy(&value).contains("Quagga"));
-        }
-    }
+    assert_eq!(with_quagga().await, (4, 0));
 }
 
 /// The host orders new keys, and then the old master is found and brought back. The versions are opened again by a sync, also the

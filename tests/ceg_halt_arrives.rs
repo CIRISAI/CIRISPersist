@@ -770,6 +770,7 @@ async fn with_an_error_of_the_disk_that_passes_at_any_moment() {
         .await
         .unwrap();
     let mut rows = vec![first];
+    let mut in_the_middle = 0;
     for n in 0..60 {
         let statement = halt(1 + n % 2, 100 + n);
         rows.push(row(&statement));
@@ -781,7 +782,9 @@ async fn with_an_error_of_the_disk_that_passes_at_any_moment() {
         );
         assert!(one.unwrap().is_some() && two.unwrap().is_some(), "{n}");
         came.unwrap_or_else(|e| panic!("{n}: {e}"));
-        disk_gives_errors(&path, "HALTS", 0);
+        // all of the errors were met, so what was read later in this round was read whole
+        let left = disk_gives_errors(&path, "HALTS", 0);
+        in_the_middle += usize::from(n % 30 > 0 && left == 0);
         let h = asked(&e).await.unwrap().unwrap();
         let mut all = rows.clone();
         all.sort();
@@ -795,6 +798,11 @@ async fn with_an_error_of_the_disk_that_passes_at_any_moment() {
         assert_eq!(told(&e), None, "{n}: no name is written down");
     }
     assert_eq!(not_read(&e), 1);
+    let met = e.store_news().unwrap().halt_records_not_read[0].times;
+    assert!(
+        met > 200 && in_the_middle >= 40,
+        "{met} looks met an error; in {in_the_middle} of 60 rounds it passed in the middle"
+    );
 
     // The one that is named first may be another than before. Whoever ends it finds the node still halted by the others.
     let named = asked(&e).await.unwrap().unwrap().standing[0];

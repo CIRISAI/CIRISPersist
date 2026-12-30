@@ -497,6 +497,8 @@ async fn withdrawn_file(lost: bool) {
     let store = folder.path().join("store");
     for_tests::say_facts_were_lost(&store).expect("said");
     b.engine = person(&dsn).await.engine;
+    let news = b.engine.store_news().expect("news");
+    assert!(news.records_lost, "where all goes nothing else shows it");
     let keys = b.engine.set_local_device_keys(Default::default()).await;
     keys.expect("device keys");
 
@@ -649,6 +651,14 @@ async fn a_file_posted_twice(case: &str) {
         for_tests::say_facts_were_lost(&store).expect("said");
     }
     b.engine = person(&dsn).await.engine;
+    // where all goes, or all stays, nothing else shows what was done to the store
+    let news = b.engine.store_news().expect("news");
+    let said = damaged.is_none() && case != "no loss said";
+    assert_eq!(news.records_lost, said, "{case}");
+    if damaged == Some("DAG_CHUNK") {
+        let link = below(&b).for_tests().fact("DAG_CHUNK", &key).await;
+        assert!(link.is_err(), "{case}: {link:?}");
+    }
     let keys = b.engine.set_local_device_keys(Default::default()).await;
     keys.expect("device keys");
 

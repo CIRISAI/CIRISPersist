@@ -22,7 +22,7 @@ use serde_json::Value;
 /// node `w.n1`, the second with `w.a2` on `w.n2`.
 pub struct Two {
     pub w: Box<World>,
-    wire: tokio::sync::Mutex<Wire>,
+    pub wire: tokio::sync::Mutex<Wire>,
 }
 
 /// A step of a test, off its stack: a test runs on a thread with 2 MiB.

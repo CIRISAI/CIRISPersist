@@ -44,9 +44,32 @@ fn seen_by(node: &str, event: &HardCaseEvent) -> PlannedHardCase {
     plan_hard_case_row(event, &by, instants).unwrap()
 }
 
+/// How often each thing happened that a random run is about. [`Self::at_least`] fails where one happened less often than the test says, so
+/// a run that does nothing is no proof.
+#[derive(Default)]
+struct Tally(std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>);
+
+impl Tally {
+    fn count(&self, what: &'static str, happened: bool) {
+        *self.0.lock().unwrap().entry(what).or_default() += usize::from(happened);
+    }
+
+    /// Every thing that is counted has its floor, and every floor its count.
+    fn at_least(&self, floors: &[(&'static str, usize)]) {
+        let met = self.0.lock().unwrap();
+        let names: Vec<_> = met.keys().copied().collect();
+        let mut floored: Vec<_> = floors.iter().map(|(what, _)| *what).collect();
+        floored.sort_unstable();
+        assert_eq!(names, floored, "{met:#?}");
+        let mut thin = floors.iter().filter(|(what, floor)| met[what] < *floor);
+        assert!(thin.next().is_none(), "too seldom: {met:#?}");
+    }
+}
+
 struct Pair {
     old: SqliteBackend,
     new: CegBackend,
+    seen: Tally,
 }
 
 async fn open(folder: &Path) -> Pair {
@@ -60,7 +83,8 @@ async fn open(folder: &Path) -> Pair {
         .execute_batch("PRAGMA foreign_keys=OFF");
     off.unwrap();
     let new = CegBackend::open(folder.join("new")).await.unwrap();
-    Pair { old, new }
+    let seen = Tally::default();
+    Pair { old, new, seen }
 }
 
 /// The rules without their times and hashes, which the two stores make each for itself. That the hash is that of the
@@ -82,7 +106,14 @@ async fn events(d: &dyn FederationDirectory, f: &HardCaseFilter) -> Vec<HardCase
 }
 
 async fn every_read(p: &Pair) {
-    assert_eq!(rules(&p.new).await, rules(&p.old).await);
+    let all = rules(&p.old).await;
+    assert_eq!(rules(&p.new).await, all);
+    p.seen.count("read: several rules", all.len() > 1);
+    p.seen
+        .count("read: a rule with hits", all.iter().any(|r| r.3 > 0));
+    let all = events(&p.old, &HardCaseFilter::default()).await;
+    let same = all.windows(2).any(|e| e[0].emitted_at == e[1].emitted_at);
+    p.seen.count("read: two events of one instant", same);
     for kind in [None, Some("admin"), Some("nothing")] {
         for since in [None, Some(at(4)), Some(at(9))] {
             for by in [None, Some(NODES[0]), Some(NODES[1])] {
@@ -91,7 +122,13 @@ async fn every_read(p: &Pair) {
                     since,
                     emitter_key_id: by.map(Into::into),
                 };
-                assert_eq!(events(&p.new, &f).await, events(&p.old, &f).await, "{f:?}");
+                let some = events(&p.old, &f).await;
+                assert_eq!(events(&p.new, &f).await, some, "{f:?}");
+                let part = !some.is_empty() && some.len() < all.len();
+                p.seen
+                    .count("read: events, and a filter left some out", part);
+                let edge = some.iter().any(|e| Some(e.emitted_at) == since);
+                p.seen.count("read: an event of the very instant", edge);
             }
         }
     }
@@ -99,7 +136,9 @@ async fn every_read(p: &Pair) {
         for minter in NODES {
             let old = p.old.community_dek_retain_past_epochs(room, minter).await;
             let new = p.new.community_dek_retain_past_epochs(room, minter).await;
-            assert_eq!(new.unwrap(), old.unwrap());
+            let old = old.unwrap();
+            assert_eq!(new.unwrap(), old);
+            p.seen.count("read: a number", old.is_some());
         }
     }
 }
@@ -118,6 +157,8 @@ impl Dice {
 async fn a_step(p: &Pair, d: &mut Dice) {
     let both: [&dyn BlackholeRules; 2] = [&p.old, &p.new];
     let id = [d.roll(8) as u8; 16];
+    let held = p.old.blackhole_list().await.unwrap();
+    let rule = held.iter().find(|r| r.identity_hash == id);
     match d.roll(8) {
         0..=2 => {
             let until = (d.roll(3) > 0).then(|| at(d.roll(20) as i64));
@@ -125,26 +166,49 @@ async fn a_step(p: &Pair, d: &mut Dice) {
             for b in both {
                 b.blackhole_upsert(&id, until, reason).await.unwrap();
             }
+            p.seen.count("a rule", rule.is_none());
+            let hits = rule.is_some_and(|r| r.hits > 0);
+            p.seen.count("a rule with hits said again", hits);
         }
         3 => {
             for b in both {
                 b.blackhole_record_hit(&id).await.unwrap();
             }
+            p.seen.count("a hit", rule.is_some());
+            p.seen.count("a hit, and no rule", rule.is_none());
         }
         4 if d.roll(3) == 0 => {
             let now = at(d.roll(20) as i64);
             let old = p.old.blackhole_prune_expired(now).await.unwrap();
             assert_eq!(p.new.blackhole_prune_expired(now).await.unwrap(), old);
+            p.seen.count("several rules end at once", old > 1);
+            p.seen.count(
+                "a rule ends and others stay",
+                old > 0 && (old as usize) < held.len(),
+            );
+            let at_now = held.iter().any(|r| r.until == Some(now));
+            p.seen.count("a rule that ends at that instant", at_now);
         }
         4 => {
             for b in both {
                 b.blackhole_remove(&id).await.unwrap();
             }
+            p.seen.count("a rule is removed", rule.is_some());
+            p.seen.count("no rule to remove", rule.is_none());
         }
         5 | 6 => {
             let case = seen_by(NODES[d.roll(3) as usize], &event(d.roll(24)));
+            let rows = facts_in(&p.new, spaces::ATTESTATIONS).await;
+            let of = async |id: &str| row(&p.new, id).await;
+            let first = of(&case.row.attestation_id).await;
             p.old.store_planned_hard_case(case.clone()).await.unwrap();
-            p.new.store_planned_hard_case(case).await.unwrap();
+            p.new.store_planned_hard_case(case.clone()).await.unwrap();
+            let new = facts_in(&p.new, spaces::ATTESTATIONS).await > rows;
+            let other = first.is_some_and(|by| by != case.row.attesting_key_id);
+            p.seen.count("a case", new && !other);
+            p.seen.count("a case beside another key's", new && other);
+            p.seen.count("a case that is held", !new && !other);
+            p.seen.count("a case that is held beside", !new && other);
         }
         _ => {
             let (room, by) = (
@@ -152,10 +216,21 @@ async fn a_step(p: &Pair, d: &mut Dice) {
                 NODES[d.roll(3) as usize],
             );
             let keep = [None, Some(0), Some(7), Some(u64::MAX)][d.roll(4) as usize];
+            let was = p.old.community_dek_retain_past_epochs(room, by).await;
+            let was = was.unwrap();
             let old = p.old.community_dek_set_retain_past_epochs(room, by, keep);
             old.await.unwrap();
             let new = p.new.community_dek_set_retain_past_epochs(room, by, keep);
             new.await.unwrap();
+            let is = p.old.community_dek_retain_past_epochs(room, by).await;
+            let is = is.unwrap();
+            p.seen.count("a number is kept", is.is_some());
+            p.seen
+                .count("a number is taken back", was.is_some() && keep.is_none());
+            p.seen.count(
+                "a number that is too large",
+                keep == Some(u64::MAX) && is.is_none(),
+            );
         }
     }
 }
@@ -171,14 +246,46 @@ async fn the_same_answers_as_sqlite() {
             every_read(&p).await;
         }
         if step % 200 == 199 {
+            let seen = std::mem::take(&mut p.seen);
             drop(p);
-            p = open(folder.path()).await;
+            p = Pair {
+                seen,
+                ..open(folder.path()).await
+            };
             every_read(&p).await;
         }
     }
-    // the steps were such that there was something to read
-    assert!(rules(&p.new).await.len() > 2);
-    assert!(events(&p.new, &HardCaseFilter::default()).await.len() > 12);
+    p.seen.at_least(&[
+        ("a case", 15),
+        ("a case beside another key's", 20),
+        ("a case that is held", 25),
+        ("a case that is held beside", 20),
+        ("a hit", 30),
+        ("a hit, and no rule", 15),
+        ("a number is kept", 25),
+        ("a number is taken back", 4),
+        ("a number that is too large", 10),
+        ("a rule", 45),
+        ("a rule ends and others stay", 10),
+        ("a rule is removed", 20),
+        ("a rule that ends at that instant", 2),
+        ("a rule with hits said again", 35),
+        ("no rule to remove", 10),
+        ("read: a number", 100),
+        ("read: a rule with hits", 35),
+        ("read: an event of the very instant", 200),
+        ("read: events, and a filter left some out", 600),
+        ("read: several rules", 40),
+        ("read: two events of one instant", 35),
+        ("several rules end at once", 4),
+    ]);
+}
+
+/// Who signed the row that has this id.
+async fn row(new: &CegBackend, id: &str) -> Option<String> {
+    let id = id.to_owned();
+    let row = new.store::<_, Error, _>("a test", move |s| Ok(super::row(s, &id)?));
+    row.await.unwrap().map(|r| r.attesting_key_id)
 }
 
 /// How many facts a space has. A row that no list shows is seen by no other test.

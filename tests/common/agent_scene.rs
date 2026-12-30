@@ -365,6 +365,12 @@ pub struct Place<'a> {
 pub struct Wire([BTreeSet<[u8; 32]>; 2]);
 
 impl Wire {
+    /// How many statements have crossed, there or back.
+    #[allow(dead_code)] // not every test that has this file asks
+    pub fn crossed(&self) -> usize {
+        self.0[0].union(&self.0[1]).count()
+    }
+
     /// Offer what each place holds to the other, as the transport does, until
     /// nothing more crosses.
     pub async fn meet(&mut self, one: Place<'_>, two: Place<'_>) {
