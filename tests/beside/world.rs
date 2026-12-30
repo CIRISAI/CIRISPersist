@@ -81,6 +81,8 @@ pub enum Door {
     /// `ingest::put_statement`: that door and the checks and key tables
     /// around it. It reads `host::clock`.
     Put,
+    /// `Engine::apply_replicated_statement`: what a peer's rows come through.
+    Peer,
     /// `Engine::put_edition2_statement`: all of it, with what an admission
     /// does after it (a withdrawn row is erased here). It reads `host::clock`.
     Engine,
@@ -325,6 +327,7 @@ impl Step {
                 door: match o["door"].as_str()? {
                     "Ask" => Door::Ask,
                     "Put" => Door::Put,
+                    "Peer" => Door::Peer,
                     "Engine" => Door::Engine,
                     _ => return None,
                 },
@@ -844,8 +847,9 @@ impl World {
 
     fn door(&mut self) -> Door {
         match self.rng.below(10) {
-            0..=4 => Door::Ask,
-            5..=8 => Door::Put,
+            0..=3 => Door::Ask,
+            4..=6 => Door::Put,
+            7 | 8 => Door::Peer,
             // Dear: it re-grants, cuts and adopts after each admission.
             _ => Door::Engine,
         }
@@ -1729,7 +1733,22 @@ impl World {
             Some(d) if self.rng.chance(80) => {
                 with_disclosures(&bare, &[d]).expect("with its words")
             }
-            _ => bare,
+            Some(d) => {
+                // The words come later, from the author or from somebody else.
+                let from = if self.rng.chance(60) {
+                    by
+                } else {
+                    self.a_member(r)
+                };
+                let own = json!({ "words": hex::encode(d), "of": self.rows[i].id.hex(),
+                                  "from": self.actors[from].pen.iss });
+                let what = "the words of a row come later";
+                let due = self.n + 3 + self.rng.below(30);
+                self.later
+                    .push((due, files::step(what, Op::Own(own.to_string()))));
+                bare
+            }
+            None => bare,
         };
         self.push(format!("a content row ({dimension})"), &st);
     }

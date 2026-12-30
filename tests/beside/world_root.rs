@@ -363,7 +363,23 @@ impl World {
     fn of_own(&mut self, node: &str) -> (String, Op) {
         let who = self.rng.below(6) as u8;
         let at = self.now_ms;
-        let (what, own) = match self.rng.below(18) {
+        let (what, own) = match self.rng.below(24) {
+            18 | 19 => ("rows short of their count lapse", json!({ "lapse": at })),
+            20 | 21 => (
+                "peers and routes not seen for a while go",
+                json!({ "not_seen_since": at - 1_000 * i64::try_from(self.rng.below(90_000)).expect("small"),
+                        "what": self.rng.of(&["peers", "routes"]), "most": 1 + self.rng.below(4) }),
+            ),
+            22 => ("the store's own upkeep", json!({ "upkeep": true })),
+            23 if !self.rooms.is_empty() => {
+                let r = self.rng.usize(self.rooms.len());
+                (
+                    "how many past keys a room keeps",
+                    json!({ "retain": self.rooms[r].group,
+                            "epochs": self.rng.chance(70).then(|| self.rng.below(5)) }),
+                )
+            }
+            23 => ("the store's own upkeep", json!({ "upkeep": true })),
             12 | 13 => {
                 // The address of a file's bytes, or of nothing.
                 let i = self.rng.usize(self.rows.len().max(1));

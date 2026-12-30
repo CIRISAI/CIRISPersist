@@ -368,6 +368,7 @@ impl Seen {
         // A notice carried out: the bytes and rows it takes down.
         if let Op::Takedown(n) | Op::Purge(n, _) | Op::Finalize(n) | Op::Remove(_, n) = op {
             out.push(read("purge_execution", &[], &[&n.hex()], &[]));
+            out.push(read("steward_purge_counted", &[*n], &[], &[]));
             out.push(read("tombstones_of", &[], &[&n.hex()], &[]));
             out.push(read("purge_executions_since", &[], &[], &[1000]));
             for s in self.shas.all.iter().rev().take(6) {
@@ -460,6 +461,7 @@ impl Seen {
         // Of the costly ones, some.
         let mut costly = vec![
             read("held_reason", &[id], &[], &[]),
+            read("row_payload_opened", &[id], &[], &[]),
             read("where_lane", &[], &[sub], &[]),
             read("where_occurrence_key", &[], &[&t.signer], &[]),
             read("where_past", &[id], &[], &[]),
@@ -480,6 +482,7 @@ impl Seen {
         }
         if let Some(k) = self.keys.some(rng) {
             costly.push(read("may_receive", &[id], &[k], &[]));
+            costly.push(read("fetch_disclosures", &[id], &[k], &[]));
             costly.push(read("statement_for_peer", &[id], &[k], &[]));
         }
         rng.shuffle(&mut costly);
@@ -1018,7 +1021,10 @@ impl Seen {
             49 => by("key_lane", key(rng)?),
             50 => by("over_key", key(rng)?),
             51 => of("occurrence_concluded", *self.occurrences.some(rng)?),
-            52 => read("may_receive", &[row(rng)?], &[key(rng)?], &[]),
+            52 => {
+                let name = *rng.of(&["may_receive", "fetch_disclosures"]);
+                read(name, &[row(rng)?], &[key(rng)?], &[])
+            }
             53 => of("withdrawals", row(rng)?),
             54 => of("erased_row", row(rng)?),
             55 => of("withheld_row", row(rng)?),
@@ -1187,6 +1193,7 @@ impl Seen {
         }
         for n in &self.notices.all {
             out.push(read("purge_execution", &[], &[&n.hex()], &[]));
+            out.push(read("steward_purge_counted", &[*n], &[], &[]));
             out.push(read("tombstones_of", &[], &[&n.hex()], &[]));
         }
         for s in &self.shas.all {

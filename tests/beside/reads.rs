@@ -429,7 +429,7 @@ pub const NAMES: [&str; 76] = [
 ];
 
 /// The reads that say whether somebody may have or do something.
-pub const GATES: [&str; 13] = [
+pub const GATES: [&str; 14] = [
     "may_receive",
     "statement_for_peer",
     "may_offer_blob",
@@ -443,6 +443,7 @@ pub const GATES: [&str; 13] = [
     "mls_branch_standing",
     "mls_welcome_counts",
     "halt_in_force",
+    "fetch_disclosures",
 ];
 
 /// Is this blob the sealed envelope of a row's words? The rows it is of.

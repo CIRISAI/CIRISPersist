@@ -384,6 +384,12 @@ impl Side {
                         "{:?}",
                         put_statement(self.dir(), bytes, offered.as_ref(), INGEST_TIER).await
                     ),
+                    Door::Peer => {
+                        let id = RowId::of_statement(bytes).map(|r| r.0);
+                        let offered = offered.or(id).unwrap_or([0; 32]);
+                        let taken = self.engine().apply_replicated_statement(bytes, &offered);
+                        format!("{:?}", taken.await)
+                    }
                     Door::Engine => format!(
                         "{:?}",
                         self.engine().put_edition2_statement(bytes, *offered).await

@@ -143,7 +143,7 @@ fn outcome_of_bytes(a: &Ans) -> String {
 }
 
 /// The kinds of step that erase or withhold something and say whether they did.
-pub const ERASING: [&str; 9] = [
+pub const ERASING: [&str; 12] = [
     "Takedown",
     "Purge",
     "Remove",
@@ -153,7 +153,20 @@ pub const ERASING: [&str; 9] = [
     "Finalize",
     "TakedownSweep",
     "Evict",
+    "Lapse",
+    "PruneSeen",
+    "PruneShutOut",
 ];
+
+/// The kind of a step that erases, by name; of another its kind.
+fn eraser(op: &Op) -> String {
+    match op {
+        Op::Own(o) if o.contains("\"lapse\"") => "Lapse".into(),
+        Op::Own(o) if o.contains("\"not_seen_since\"") => "PruneSeen".into(),
+        Op::Own(o) if o.contains("\"prune\"") => "PruneShutOut".into(),
+        other => other.kind(),
+    }
+}
 
 /// Did a step that erases or withholds something in fact do it? `None` for a step
 /// of another kind.
@@ -171,6 +184,8 @@ fn removed(op: &Op, a: &Ans) -> Option<bool> {
             .any(more_than_none),
         Op::TakedownSweep => s.contains("executed: [") && !s.contains("executed: []"),
         // The withdrawal sweep's report does not say what it removed.
+        Op::Own(_) if eraser(op) == "Lapse" => more_than_none("statements: "),
+        Op::Own(_) if eraser(op).starts_with("Prune") => more_than_none("Ok("),
         Op::Evict(_) => s.contains("evicted: [") && !s.contains("evicted: []"),
         _ => return None,
     })
@@ -296,7 +311,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             if found.is_some() || !idle {
                 break;
             }
-            let what = format!("{} was idle and is not given", step.op.kind());
+            let what = format!("{} was idle and is not given", eraser(&step.op));
             *stats
                 .by_kind
                 .entry(("(steps that erase)", what))
@@ -393,7 +408,7 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             } else {
                 "removed nothing"
             };
-            let kind = ("(steps that erase)", format!("{} {what}", step.op.kind()));
+            let kind = ("(steps that erase)", format!("{} {what}", eraser(&step.op)));
             *stats.by_kind.entry(kind).or_default() += 1;
         }
         stats.fired = pair.fired();

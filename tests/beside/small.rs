@@ -7,13 +7,17 @@ use super::reads::{text, Ans, Read};
 use super::side::Side;
 use super::world::Op;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use ciris_persist::ask::disclosures::Fetched;
 use ciris_persist::ask::moderation::members_report_removed;
 use ciris_persist::ask::seats;
 use ciris_persist::ask::voice_gate::PROOF_RULES;
+use ciris_persist::engine::EngineMaintenance;
 use ciris_persist::federation::edition2::contact::DialHints;
 use ciris_persist::federation::edition2::fixture_genesis::FAMILY_KEY_ID;
+use ciris_persist::federation::edition2::fold::lapse_short_counted_rows;
 use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::erasable::DisclosureSet;
 use ciris_persist::federation::self_at_login::TransportDestination;
 use ciris_persist::federation::{BlobStorage, GroupDekRef, HardCaseFilter};
 use serde_json::Value as Json;
@@ -90,6 +94,47 @@ async fn own(side: &Side, o: &Json) -> Ans {
         let row = RowId(hex::decode(row).expect("hex").try_into().expect("an id"));
         return text(e.acknowledge_removal_request(&row).await);
     }
+    if o["upkeep"] == Json::Bool(true) {
+        // What each store tidies is its own; that nothing reads otherwise after it
+        // is what is compared.
+        use ciris_persist::maintenance::MaintenanceService as _;
+        let done = match e.maintenance() {
+            EngineMaintenance::Sqlite(m) => m.maintain().await.map(|_| ()),
+            #[cfg(feature = "ceg")]
+            EngineMaintenance::Ceg(m) => m.maintain().await.map(|_| ()),
+        };
+        return text(done);
+    }
+    if let Some(now) = when(&o["lapse"]) {
+        return text(lapse_short_counted_rows(d, now).await);
+    }
+    if let Some(since) = when(&o["not_seen_since"]) {
+        let most = usize::try_from(o["most"].as_u64().expect("a number")).expect("small");
+        return text(match words("what") {
+            "peers" => e.prune_announced_peers_not_seen_since(since, most).await,
+            _ => {
+                e.prune_transport_destinations_not_seen_since(since, most)
+                    .await
+            }
+        });
+    }
+    if let Some(room) = o["retain"].as_str() {
+        let set = e.community_dek_set_retain_past_epochs(room, o["epochs"].as_u64());
+        return text(set.await);
+    }
+    if let Some(d) = o["words"].as_str() {
+        let id = |k: &str| {
+            hex::decode(words(k))
+                .expect("hex")
+                .try_into()
+                .expect("an id")
+        };
+        let set = DisclosureSet {
+            disclosures: vec![hex::decode(d).expect("hex")],
+        };
+        let (from, row) = (words("from").to_owned(), RowId(id("of")));
+        return text(e.put_disclosures(&from, &row, &set).await);
+    }
     if o["kem"] == Json::Bool(true) {
         // The keys are random: that the same come again is what is compared.
         let one = on_store!(side, b => b.load_or_init_content_kem_identity().await);
@@ -123,7 +168,7 @@ async fn own(side: &Side, o: &Json) -> Ans {
 }
 
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 31] = [
+pub const NAMES: [&str; 34] = [
     "dial_hints_for",
     "dial_hints",
     "symbol",
@@ -154,6 +199,9 @@ pub const NAMES: [&str; 31] = [
     "routes_to",
     "report_removed",
     "taken_down",
+    "fetch_disclosures",
+    "row_payload_opened",
+    "steward_purge_counted",
     "voice_proofs",
 ];
 
@@ -248,6 +296,13 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             let at = ciris_persist::host::clock::now().timestamp_millis();
             text(members_report_removed(d, &room, &q.r[0], at).await)
         }
+        // Sealed ones are sealed under a random key: how many there are.
+        "fetch_disclosures" => match e.fetch_disclosures(&q.k[0], &q.r[0]).await {
+            Ok(Fetched::Sealed(v)) => text(format!("Sealed {}", v.len())),
+            other => text(other),
+        },
+        "row_payload_opened" => text(e.row_payload_opened(&q.r[0]).await),
+        "steward_purge_counted" => text(e.steward_purge_counted(&q.r[0]).await),
         "taken_down" => match ciris_persist::ask::takedown::taken_down(d, &q.r[0]).await {
             Ok(v) => Ans::Ids(v),
             Err(why) => text(why),

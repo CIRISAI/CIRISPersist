@@ -469,6 +469,7 @@ impl Pair {
         let ((ta, a), (tb, b)) = self.both(&m, 1, stats).pop().expect("one answer");
         let kind = match &s.op {
             Op::Admit { door, .. } => format!("a statement through {door:?}"),
+            Op::Own(_) => format!("Own: {}", s.what.trim_start_matches("late: ")),
             other => other.kind(),
         };
         if ta > stats.slowest_step.0 {

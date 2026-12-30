@@ -854,12 +854,14 @@ fn the_long_run() {
     let total = number("BESIDE_STEPS", 1_000_000);
     let world = number("BESIDE_WORLD", 1_000);
     let first = number("BESIDE_SEED", 1);
+    // One world in a hundred is so many times as long.
+    let long = number("BESIDE_LONG", 7);
     // More worlds than are needed: one that meets `rules::PLACE_TWICE` ends
     // early, and the run goes on until the steps are done.
     let mut todo: Vec<Setup> = (0..2 * total.div_ceil(world) + 2)
         .map(|i| Setup {
             seed: first + i,
-            steps: if i % 100 == 1 { world * 7 } else { world },
+            steps: if i % 100 == 1 { world * long } else { world },
             keys: run::keys_of_this_device(first + i),
             ..setup()
         })

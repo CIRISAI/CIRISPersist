@@ -154,9 +154,10 @@ const STEPS: [&str; 22] = [
     "Edge",
     "Forget",
 ];
-const DOORS: [(&str, Door); 3] = [
+const DOORS: [(&str, Door); 4] = [
     ("Ask", Door::Ask),
     ("Put", Door::Put),
+    ("Peer", Door::Peer),
     ("Engine", Door::Engine),
 ];
 
@@ -165,7 +166,7 @@ const DOORS: [(&str, Door); 3] = [
 /// Read from `BESIDE_LEAVE_OUT`, names with commas between them:
 /// - `read:<name>`: a read of `reads::NAMES`;
 /// - `step:<kind>`: one of [`STEPS`];
-/// - `door:<Ask|Put|Engine>`: its statements go through the first door left;
+/// - `door:<Ask|Put|Peer|Engine>`: its statements go through the first door left;
 /// - `what:<words>`: every statement with these words in its description.
 ///
 /// A name that does not exist is an error, not a silent nothing.

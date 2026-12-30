@@ -22,6 +22,7 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_A`, `BESIDE_B` | the two addresses; `{}` is a new folder for each store. If just one is in memory, the accord's steps are left out: a halt's fuse counts from the start of a process, and a store in memory cannot be killed | `sqlite:///{}/a.db`, `sqlite:///{}/store.db` |
 | `BESIDE_SEED`, `BESIDE_STEPS` | the world, and how long it is | 1, 600 (the long run 1,000,000) |
 | `BESIDE_WORLD`, `BESIDE_JOBS` | long run: steps of a world, worlds at a time | 1,000, half the cores |
+| `BESIDE_LONG` | long run: one world in a hundred is so many times as long | 7 |
 | `BESIDE_KEEP` | long run: a file that keeps the counts of each world that ended; a run started again with it goes on after them. It refuses a file of another program or of other settings | nothing kept |
 | `BESIDE_TELL` | print counts and times by read, by step and by the door's answer; `steps`: each step's answers too | |
 | `BESIDE_LEAVE_OUT` | what a store cannot do yet (below) | nothing |
@@ -54,8 +55,8 @@ device holds a key of a person's device, so that what the person withdraws stays
 In every second world the test's genesis stands. There two holders let a pipeline attest; it states builds and
 file trees, whose manifests come through the engine's doors, and the cache of trees is made smaller. Holders invoke
 the accord (a drill, a notice, a halt), confirm a halt and end it. One statement in ten is kept
-back, so a row that names it comes first. A step is given to both stores at the same instant, through one of three doors:
-`ask::admit::admit`, `ingest::put_statement`, `Engine::put_edition2_statement`. The steps about bytes go
+back, so a row that names it comes first. A step is given to both stores at the same instant, through one of four doors:
+`ask::admit::admit`, `ingest::put_statement`, `Engine::apply_replicated_statement` (a peer's), `Engine::put_edition2_statement`. The steps about bytes go
 through the engine's doors (`put_file_bytes`, `put_file_manifest`, `put_file_chunk`, `begin_blob`, and the two cuts). Now and then a store is
 closed and opened, or its process is killed and the store opened by a new one (a store in memory stays, and
 gets a new engine).
