@@ -24,17 +24,23 @@ fn go_on(disk: &Disk, seed: u64, from: u64, many: u64) -> Vec<Disk> {
         .collect()
 }
 
-/// A scene, not a test yet: `cargo test --test index_fork -- --ignored --nocapture`; `SEEDS=20` for more. Whether the place is believed is
-/// the log's rule (`is_place` in `src/log/chain.rs`), and that rule is being changed.
+/// The log's rule for an index's place (`is_place` in `src/log/chain.rs`) refuses it. All that it cannot refuse is a place where a commit
+/// of this log ends too, by chance: then the index is believed, and `Store::check` is the one that finds it. A limit of files that
+/// somebody has mixed by hand; each case is shown to be one.
 #[test]
-#[ignore = "a count, until the log's rule for an index's place is settled"]
 fn an_index_of_a_copy_that_went_its_own_way() {
-    let (mut all, mut anew, mut same_end, mut within) = (0, 0, 0, vec![]);
+    let (mut all, mut anew, mut met, mut same_end, mut within) = (0, 0, 0, 0, vec![]);
     for seed in 1..=env("SEEDS", 6) {
         let common = go_on(&SimFiles::new().disk(), seed, 0, 1 + seed % 5).pop().unwrap();
         let (a, b) = (go_on(&common, 100 + seed, 100, 12), go_on(&common, 200 + seed, 200, 12));
         for (l, log) in a.iter().enumerate() {
             for (i, index) in b.iter().enumerate() {
+                let name = index.0.keys().filter(|n| n.starts_with("log-0")).max().unwrap();
+                let place = *ends(&index.0[name]).last().unwrap();
+                // where a commit of this log may end by chance: no place can tell the two apart
+                let ends = log.0.get(name).map_or(vec![], |b| ends(b));
+                let is_an_end = ends.contains(&place);
+                met += u32::from(!is_an_end && ends.last().is_some_and(|end| place < *end));
                 let mut disk = log.clone();
                 disk.0.insert("index".into(), index.0["index"].clone());
                 let files = SimFiles::from_disk(disk, false);
@@ -45,10 +51,7 @@ fn an_index_of_a_copy_that_went_its_own_way() {
                     continue;
                 }
                 assert!(!opening.index_made_again, "made again, and wrong");
-                // where the index's own log ends, a commit of this log may end by chance: no place can tell the two apart
-                let name = index.0.keys().filter(|n| n.starts_with("log-0")).max().unwrap();
-                let place = *ends(&index.0[name]).last().unwrap();
-                match log.0.get(name).is_some_and(|b| ends(b).contains(&place)) {
+                match is_an_end {
                     true => same_end += 1,
                     false => within.push(format!("seed {seed}, log {l}, index {i}: {place} in {name}")),
                 }
@@ -56,11 +59,16 @@ fn an_index_of_a_copy_that_went_its_own_way() {
         }
     }
     println!(
-        "{all} indexes of the other store, {anew} made again; believed and wrong: {same_end} where a commit ends just there, \
-         {} where none does: {:#?}",
+        "{all} indexes of the other store, {anew} made again, {met} with a place in the middle of a commit; believed and wrong: \
+         {same_end} where a commit ends just there, {} where none does: {:#?}",
         within.len(),
         &within[..within.len().min(4)]
     );
+    assert!(within.is_empty());
+    // 342 to 465 of 864 under sixteen shifts, and none with indexes of the same history
+    assert!(met > all / 10, "too few places in the middle of a commit");
+    // 0 to 41
+    assert!(same_end <= all / 10, "{same_end}");
 }
 
 /// Where the commits of a segment end: behind each record of kind 7.
