@@ -263,8 +263,9 @@ fn a_kill_in_an_open_takes_no_witness_along() {
     assert!(met.len() == 10 && met.values().all(|n| *n >= seeds as u32), "{met:?}");
 }
 
-/// The word that a segment was tidied is the last commit, and it is damaged. The old file is gone, so all that tells an index with the
-/// old places is that word: it is said once more, and only then the damaged one goes.
+/// The word that a segment was tidied is the last commit, and it is damaged. Or it never arrived, both files are there, and damage before
+/// that leaves it open whether there was one. An index with the old places has to hear of the tidying, so the word is said once more, and
+/// only then the damaged one goes, or the old file.
 #[test]
 fn a_damaged_word_of_a_tidying_is_said_again_first() {
     let files = SimFiles::new();
@@ -279,26 +280,39 @@ fn a_damaged_word_of_a_tidying_is_said_again_first() {
     m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
     let end = m.covers.0;
     assert!(m.rows[&3].at.segment == 1 && end.segment > 1);
-    let older = files.disk().0["confirmed"].clone();
+    let before = files.disk().0;
     let moved = log.tidy(1, end).unwrap().unwrap();
     assert!(!moved.moved.is_empty());
     drop(log);
     let mut kills = 0;
-    // in the record, and in the end of its commit
-    for at in [45, 60] {
+    let last = format!("log-{:08}", end.segment);
+    for what in ["the record", "the end of its commit", "not there"] {
         let mut disk = files.disk();
-        let last = format!("log-{:08}", end.segment);
-        Arc::make_mut(disk.0.get_mut(&last).unwrap())[end.offset as usize + at] ^= 1;
         // the log's own word waits for its sync, up to 32 commits
-        disk.0.insert("confirmed".into(), older.clone());
+        disk.0.insert("confirmed".into(), before["confirmed"].clone());
+        let log = Arc::make_mut(disk.0.get_mut(&last).unwrap());
+        match what {
+            "the record" => log[end.offset as usize + 45] ^= 1,
+            "the end of its commit" => log[end.offset as usize + 60] ^= 1,
+            _ => {
+                log.truncate(end.offset as usize);
+                log[m.rows.values().find(|e| e.at.segment == 2).unwrap().at.offset as usize + 9] ^= 1;
+                disk.0.insert("log-00000001".into(), before["log-00000001"].clone());
+            }
+        }
         let files = SimFiles::from_disk(disk, true);
-        let whole = content(&open(&files, SETTINGS, m.clone()).unwrap().0).unwrap();
+        let read = |s: &Store<SimFiles>| {
+            let rows = s.1.rows.values().filter(|e| e.at.segment == 1);
+            rows.map(|e| s.0.statement(e.at, &e.statement).map(|t| t.bytes).ok()).collect::<Vec<_>>()
+        };
+        let whole = read(&open(&files, SETTINGS, m.clone()).unwrap().0);
+        assert!(whole.len() > 5 && whole.iter().all(|b| b.is_some()));
         let (record, mut others) = (files.record(), Others::than(files.disk()));
         for after in 0..=record.len() {
             let killed = record.killed(after);
             others.see(&killed.disk());
             let (store, _) = open(&killed, SETTINGS, m.clone()).unwrap();
-            assert!(content(&store).unwrap() == whole, "byte {at}, killed after {after}: an old place is gone on with");
+            assert!(read(&store) == whole, "{what}, killed after {after}: an old place is gone on with");
         }
         kills += others.n;
     }
