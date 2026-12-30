@@ -400,4 +400,6 @@ fn what_is_silent_if_the_last_words_did_not_arrive() {
     }
     said.iter()
         .for_each(|((many, how), (disks, silent))| println!("{many} commits, {how}: {silent} of {disks} silent"));
+    // It is so on every one of them, whatever was put (SHIFT 0 to 15). Should that change, the limit is another one and is written down anew.
+    assert!(said.len() == 16 && said.values().all(|(disks, silent)| *disks == 4 && silent == disks), "{said:?}");
 }

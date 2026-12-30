@@ -979,7 +979,7 @@ impl Had {
     fn of(cut: &ceg_store::sim::Disk) -> Option<Had> {
         let (s, _) = open(&SimFiles::from_disk(cut.clone(), false)).ok()?;
         let held = s.feed(0, usize::MAX).unwrap();
-        let texts = held.iter().map(|h| (h.clone(), s.statement(&h.statement).unwrap().unwrap().text)).collect();
+        let texts = held.iter().map(|h| (*h, s.statement(&h.statement).unwrap().unwrap().text)).collect();
         let keys = SPACES.iter().flat_map(|n| s.facts(*n, &[], usize::MAX).unwrap().into_iter().map(|k| (*n, k)));
         let facts = keys.map(|(space, key)| {
             let value = s.fact(space, &key).ok().flatten();
