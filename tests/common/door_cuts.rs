@@ -48,7 +48,11 @@ pub fn everything(engine: &Engine) -> Look {
 /// made again when they are asked for (`ROWS.md`, section 6).
 fn look_at(ceg: &CegBackend) -> Look {
     let mut look = ceg.everything().expect("a look");
-    look.retain(|line| kind(line) != "VOICE_PROOF");
+    // Nor the note that a withdrawal's bytes were to go after its header (`cut` and the notice's id): it stays until the next sweep of
+    // withdrawals has gone over all of them, whether it was cut or not.
+    look.retain(|line| {
+        kind(line) != "VOICE_PROOF" && !line.starts_with("fact PURGE_NOTICES 637574")
+    });
     look
 }
 
@@ -104,6 +108,8 @@ pub struct State {
     pub disk: Disk,
     pub disks: usize,
     pub first: usize,
+    /// How often the store came to rest in it: every cut behind one operation leaves it, and before that they all left another.
+    pub rests: usize,
 }
 
 /// All that a cut behind each of these operations leaves, each state once, in the order in which they come.
@@ -111,22 +117,31 @@ pub async fn states(files: &SimFiles, operations: std::ops::RangeInclusive<usize
     let record = files.record();
     let mut replay = record.replay(1);
     let mut found: Vec<State> = vec![];
+    let mut rest = usize::MAX;
     for operation in operations {
         while replay.done() < operation && replay.step() {}
+        let mut here = vec![];
         for variant in 0..6 {
             let disk = replay.disk(variant, &mut Rng(variant << 32 | operation as u64));
             let name = Named::new(&SimFiles::from_disk(disk.clone(), false));
             let ceg = CegBackend::open(name.0.clone()).await.expect("it opens");
             let look = look_at(&ceg);
-            match found.iter_mut().find(|s| s.look == look) {
-                Some(state) => state.disks += 1,
+            let at = found.iter().position(|s| s.look == look);
+            here.push(at.unwrap_or(found.len()));
+            match at {
+                Some(at) => found[at].disks += 1,
                 None => found.push(State {
                     look,
                     disk,
                     disks: 1,
                     first: operation,
+                    rests: 0,
                 }),
             }
+        }
+        if here[0] != rest && here.iter().all(|at| *at == here[0]) {
+            rest = here[0];
+            found[rest].rests += 1;
         }
     }
     found.sort_by_key(|s| s.first);
@@ -225,6 +240,7 @@ pub struct Found {
 struct Left {
     state: String,
     disks: usize,
+    rests: usize,
     /// The next start, the door asked again, and what else was given.
     ends: Vec<String>,
     /// What is not as it should be after the door was asked again.
@@ -316,6 +332,7 @@ pub async fn cut_drawing(
         found.states.push(Left {
             state,
             disks: s.disks,
+            rests: s.rests,
             ends,
             lacks: left,
         });
@@ -363,9 +380,22 @@ impl Found {
             assert!(met || writes.is_empty(), "{}: no cut {end}", self.door);
         }
         let (between, disks) = between.fold((0, 0), |(n, d), s| (n + 1, d + s.disks));
+        // The store came to rest behind every write, or the test tells of cuts that it did not make. It is not the number of the states: a
+        // write can take back what one before it did. A write that only takes bytes away of which no fact speaks any more leaves nothing
+        // that can be seen.
+        let seen = self.writes.iter();
+        let seen = seen.filter(|w| !w.ends_with(": remove_piece") && !w.starts_with("note_voice"));
+        let seen = seen.count();
+        let rests: usize = self.states.iter().map(|s| s.rests).sum();
         assert!(
-            writes.len() < 2 || between > 0,
-            "{}: no state between",
+            rests > seen,
+            "{}: at rest {rests} times, before and behind {seen} writes",
+            self.door
+        );
+        let met = |state: &str| self.states.iter().any(|s| s.state == state && s.disks > 0);
+        assert!(
+            seen == 0 || met("before") && met("after"),
+            "{}: no cut before it, or none behind it",
             self.door
         );
         println!("   {between} states between, on {disks} disks");

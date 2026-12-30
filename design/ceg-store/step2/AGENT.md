@@ -379,6 +379,8 @@ Then the forgetting's row goes there, and after that all that can cross crosses.
 | **the holders purge it** (two of three, deleted after 72 hours) | none, none | none, **as before** | **its version, at both** |
 | the disk damages the statement (the new store alone; the news names it) | none, none | none, **as before** | **its version, at both**. Offered again, the forgetting counts again: none, none |
 
+**A place that heard of the forgetting has its row, and may offer it again** (ran). A row that the disk damaged is whole again by that, without anybody's doing. A row that was purged is refused (`purge_tombstoned`) and does not come back.
+
 **And one way without the row going:** the agent has another owner and then the first one again. The key of the forgetting went with the change, so the first place cannot open it. It shows the second place's version and writes it
 again. Where that crosses before the second place has synced, the record is there again for good, at both; else for one round.
 
@@ -396,7 +398,7 @@ A node, an edge and a record are found here by a hash with the content master in
   one said that there was none, and its words stayed in clear (ran, before it was written). SQLite never had this: ids stand in clear there (ran, `a_new_content_master_hides_no_node`).
 
 - **No old key is needed**: nodes and edges have their scope and id in the value, and a note has the agent and the record's name.
-- **It is many commits, and a cut between any two harms nothing** (ran: `all_names_are_made_anew` in `tests/ceg_agent_cuts.rs`, the disk cut behind every operation, 9 states between on 444 disks). 256 nodes or edges are one commit, and each record of an agent is one. The new master is kept last. Every way out makes all names again from the values, whatever name a fact has: the host orders new
+- **It is many commits, and a cut between any two harms nothing** (ran: `all_names_are_made_anew` in `tests/ceg_agent_cuts.rs`, the disk cut behind every operation, 9 states between on about 450 to 500 disks: some operations differ from run to run). 256 nodes or edges are one commit, and each record of an agent is one. The new master is kept last. Every way out makes all names again from the values, whatever name a fact has: the host orders new
   keys again, or brings the old master back.
 - **That it is under way is a fact, `NAMES_UNDER_WAY`.** It is the first commit, before the first name, and it is taken away in the write that keeps the master. It is there for the one case in which a master counts and some names are not its own: the order was
   cut, and then the old master's record reads whole again by itself. While it stands:
@@ -421,3 +423,20 @@ A node, an edge and a record are found here by a hash with the content master in
 The first run of all of them together found two that no test caught any more or yet:
 - **A damaged edge that goes with its node and leaves the keys at its ends.** It was found when it was first planted. Then the test began to write the damaged edge anew before it deletes the node, and no test deleted a damaged one. `a_damaged_edge_goes_with_its_node` does.
 - **A damaged view that stops the making of all names.** No test had one that says nothing of another agent. `under_another_master_the_records_are_found` has it now.
+
+## 17. What the tests have to meet
+
+A test that counts, or that lets a random run decide, has a number in it below which it fails. Where each is:
+
+| test | what has to happen |
+|---|---|
+| `agent_tests.rs`, `the_same_answers_as_sqlite` (1,500 steps) | 35 things, each with its floor: 25 of the steps (a key goes with its note, a conflict, edges that go without their node), 10 of the reads (a page of more, two versions of one record) |
+| the same file, `under_another_master_the_graph_is_the_same` | 9 of them |
+| `doors_tests.rs`, `the_same_answers_as_sqlite` (600 steps) | 22 things: hits on a rule said again, a rule that ends at the very instant, a case beside another key's, a filter that leaves some out |
+| `ceg_dial.rs`, `the_same_answers_as_sqlite` (600 steps) | removed, none to remove, replaced by another word, and how many there are at one time |
+| `ceg_agent_cuts.rs`, `all_names_are_made_anew` | the states in which no master is there; in which the names are half made, for each of the host's two calls; in which all are right |
+| `agent_forgetting.rs`, `agent_forgetting_purged.rs` | how many statements cross after the row went |
+| `ceg_agent_damage.rs`, `after_new_content_keys_the_agent_has_its_graph` | in how many facts the word stands before it is forgotten |
+
+**One was thin.** Where the second place had heard of the forgetting, and the row was damaged or purged at the first, no statement crossed afterwards: each place had told the other all, and nothing was offered again. So "none, none" said nothing of the row that the
+second place still has. Now it is offered again there (section 14). No fault was found by it.

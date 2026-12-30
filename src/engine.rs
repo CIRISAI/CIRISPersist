@@ -8767,6 +8767,18 @@ impl Engine {
             .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
         let mut out = WithdrawalSweep::default();
         let mut first: Option<String> = None;
+        #[cfg(feature = "ceg")]
+        let cuts = match &self.backend {
+            BackendDispatch::Ceg(b) => match b.cuts_to_do().await {
+                Ok(cuts) => Some(cuts),
+                Err(e) => {
+                    first = Some(e.to_string());
+                    out.failed += 1;
+                    None
+                }
+            },
+            _ => None,
+        };
         let mut settled = std::collections::BTreeSet::new();
         for id in ids {
             let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
@@ -8895,6 +8907,15 @@ impl Engine {
         out.settled = settled.len() as u64;
         #[cfg(feature = "ceg")]
         if let BackendDispatch::Ceg(b) = &self.backend {
+            // A header can say "final" before its bytes are gone. Where every withdrawal was carried out
+            // now, nothing is owed any more for those that were there when this began.
+            let done = out.failed == 0 && out.waiting_for_device_keys == 0;
+            if let Some(cuts) = cuts.filter(|c| done && !c.is_empty()) {
+                if let Err(e) = b.cuts_are_done(cuts).await {
+                    first.get_or_insert_with(|| e.to_string());
+                    out.failed += 1;
+                }
+            }
             b.unfinished("withdrawal_sweep", out.failed, first);
         }
         Ok(out)
