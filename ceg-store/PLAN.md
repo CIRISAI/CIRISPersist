@@ -6187,6 +6187,159 @@ the files its runs use are the same there; the lead runs that diff for each.
 The lead's whole check runs on `38dc5c9b9` now. PROOF.md still changes with numbers, and part B's plants script comes
 into the repository after its runs; the hash is named on the head that has those.
 
+## The counted lines for the hash, as they come (from 04:51 UTC, 30 December)
+
+| part | ran on | plain | `SHIFT=1` | rule 1, the lead's own diff against `38dc5c9b9` |
+|---|---|---|---|---|
+| C, the index | `9990f0ae1` | "96 planted, 96 found, 0 not found, 0 that did not fit, 0 that did not build or whose test did not run, 0 not run"; 111 of 111 runs; 50 of 50 tests pass on the sound code | the same | empty over `src`, the Cargo files, `tests/store_common`, `tests/index_common`, `tests/index_*`, `tests/proof_copied.rs`, `tests/index_breakages.py`; what differs (PROOF.md, `proof_breakages.py`, `proof_million.rs`, `proof_moved.rs`, `store_full.rs`) its script does not name |
+
+Part D's table of rule 8 after its mends (its runs): a kill only when the open was through, 5 fail and 3 pass; a power cut
+where all has arrived, 19 and 1. Of the 11 tests that pass with every cut moved to the end, two are meant to cut at the
+end; the count to add in the round for size is for nine.
+
+## Step 3, part A: the pull request is open (04:54 UTC, 30 December)
+
+**CIRISAI/CIRISPersist#1412**, head `ceg-store/s3-part-a` `878bd9c1` (tree `009fff2d`), base `ceg-store/s5-uncalled-126`
+(#1407). Step 3's counted line, one run on the head's tree: "17 planted, 17 found, 0 that did not fit, 0 not run"; with
+none planted 23 tests pass. The whole suite ran on tree `dc2a40f9`, which differs from the head in one test file: ten
+legs, no failure. Not seen red: the floor of 20 in `a_reading_stands_while_rows_come_that_it_did_not_ask_for` under the
+plant `all`, where the test stops first at another floor; the pull request says so.
+
+Read by the lead before opening, not run: `src/ask/touches.rs` whole; in `src/ask/seats/kept_sets.rs` how a reading is
+given out, taken in and ended. Nothing wrong found.
+
+When #1407 is merged: the base becomes `main`, `main` is merged in, the suite and the 17 plants run once more. Next of
+step 3, each a small branch from part A's head: the uncounted read, the per-store states, the file doors, the withdrawal's
+bytes tombstone.
+
+## The freeze opens once more: an erasure that a kept index never hears of (04:56 UTC, 30 December)
+
+**Found by part B's cuts with shifted seeds** (`log_killed::an_error_in_an_open_takes_no_witness_along`, `SHIFT=3`,
+`KILLS=10`, one case; its runs), a fault in `src/log`, small and old:
+
+- the last commit is an erasure, and one bit in the end of its commit is wrong;
+- an open sees that and says the erasure once more, in the same place;
+- that write stops before its first record is whole, by an error or because the power goes;
+- the next open finds no sound record and no sound end there, takes the bytes for a commit that never was, and cuts them
+  off.
+
+**What it costs:** an index that is kept and was behind is not told that the statement is erased. Its text is gone all the
+time. An index made from the beginning hears of it. In the test made for it, 78 of the places where that write can stop
+did it.
+
+**Decided by the lead: it goes in; `src` opens for this one commit and nothing else.** The layer above would take such a
+statement for damaged and not for erased, and a damaged statement is what a peer mends. The mend (`05f2691bd` on
+`ceg-store/b-log`; read by the lead, not run): `is_like_an_erasure` says yes also to bytes that begin like an erasure,
+which only makes the open look through the marks; after a kill in the middle of an erasure the next open may read the
+statements once. 48 bytes: 1,034,856, 13,720 left.
+
+Asked of part B before the merge, by a run: what else can stand in that place (zeros, a first byte alone, old bytes mixed
+with new), and whether the erasure is said again for each; the test asks that a kept index is told, at every place where
+the write can stop; a plant. Asked of part E: whether its strict test compares which statements are erased, and a scene
+for it. Asked of part D and part G: what the store and the tool say of such a statement.
+
+**All plants begin again on the new frozen head**, part C's finished 96 too (its lines on `9990f0ae1` for `38dc5c9b9`
+stand in the table above as a run that came before). The lead's check on `38dc5c9b9` runs to its end as an early look.
+
+## A correction by a run: what the layer above would have seen (05:01 UTC, 30 December)
+
+The lead had written above that the layer above would take such a statement for damaged, and that a damaged statement is
+what a peer mends. **That was the lead's reading, and part D's run says otherwise** (on `src` of `90f5ab74a`: 4 rows, one
+voice erased, the record of the erasure cut off, an older `confirmed`, the index from before the erasure):
+
+| what asks | says |
+|---|---|
+| the log for the text (`statement`, `row`, `read`) | erased, every time; never damaged, never the row without a word. No erased text comes back |
+| the index alone (`held`, `voices`, `under`, `feed`, `statements_from`, `proof`) | there and not erased; its proof is still given |
+| `Store::losses`, and the open | nothing: no damage, counts 0, `statements_lost` false; the same at the second open |
+| `Store::check` (feature `check`), and the tool's `check` | find it: the index has another word on whether it is erased than the log; exit 1 |
+
+It is mended by erasing it again, or by an index made again. Not run: an erasure of a whole row, or over several
+segments. Part G made the same scene on a real store: it happens at 78 of 290 places where the write can stop, the second
+open said nothing but a cut of 152 bytes; `tests/tool_half_said.rs` (new) holds it, red at those 78 without the mend.
+
+So the reason for the mend is this, and not the one given before: a list that offers what was erased, with its proof,
+that nobody is told of and that does not heal, is against the erasure.
+
+Part D, two plants not found of 47 on `ba29b3430`, both the plants and not `src` as far as looked: one took the damage
+away in one of the two places an open has it from; the other is seen by part C's test and no longer by the one it names
+(asked: why). A rehearsal counts what was found, not what fits.
+
+## The mend for the half-said erasure is final: `6ac1a57da` (05:10 UTC, 30 December)
+
+The lead's question (what else can stand in that place) showed that the first mend was not whole. Part B's table (its
+runs; each kind torn in every place, four kinds of damage in the old commit, the edge of a sector in every position):
+
+| left in the place | who makes it | tried | lost before | first mend | `6ac1a57da` |
+|---|---|---|---|---|---|
+| a first part of the new, then the old; or the file grown to its end | the simulator, a failed write | 29,824 | 2,496 | 0 | 0 |
+| sectors by themselves, new or old | the simulator, a real disk | 1,480 | 39 | 14 | 0 |
+| a sector that reads as garbage, torn in itself | a real disk only | 1,424 | 960 | 832 | 0 |
+| sectors of zeros over old bytes | no file system known; a device may | 1,880 | 1,632 | 1,504 | 1,196 |
+
+**The condition now** (read by the lead in `src/log/chain.rs` and `record.rs`, not run): asked only in the statements'
+log and only where something is cut; an open looks through the statements wherever the bytes it cuts off do not begin
+like a statement or the word of a tidying, or with zeros. After a kill in the middle of a statement nothing is read; after
+one in the middle of an erasure the statements are read once.
+
+**A STATED LIMIT OF THIS HASH: zeros at the beginning of that place.** They look like a commit of which nothing arrived,
+which a power cut commonly leaves. Not tested on a real disk. The whole mend, a word in `confirmed` before the open writes
+over the place, goes behind the round for size, second on its list.
+
+**Its cost in time is not yet known:** the open after a kill in the middle of an erasure reads the statements once. Part
+E times it at 1,000,000 rows as a row of its own; the sentence "under 50 ms after a kill" gets that exception with its
+number.
+
+Part B's runs on `6ac1a57da`: `log_killed` with `KILLS=10` for `SHIFT` 0 to 3 and with `KILLS=12` for `SHIFT` 4 to 15,
+2,584,204 kills, 0 wrong; all log tests and `store_trouble` green. Size 1,034,872; 13,704 left. 147 plants.
+`tests/store_half_said.rs` (new) holds the store's level: `Store::statement` said "erased" also with the fault, only
+`Store::held` and the lists said "not erased".
+
+The new frozen head: part E merges `6ac1a57da` and part G's `tests/tool_half_said.rs` on `38dc5c9b9` and names it.
+
+## What the look costs (05:12 UTC, 30 December)
+
+Part B's measurement (its runs; one open of the log, not of the store; 1,000,000 statements, all in the system's cache,
+three runs in turn, 60 bytes left behind the end; on a container while a suite ran beside it):
+
+| what a kill left | `38dc5c9b9` | `6ac1a57da` |
+|---|---|---|
+| nothing | 0.6 to 4.1 ms | 0.9 to 6.1 ms |
+| the first part of a statement | 0.6 to 1.0 ms | 0.6 to 1.2 ms |
+| the first part of an erasure, texts of 10 bytes, 130 MB in all | 0.6 to 0.8 ms | 171 to 195 ms |
+| the same, texts of 1,003 bytes, 1.1 GB in all | 0.7 to 1.0 ms | 373 to 386 ms |
+
+The look reads every segment of the statements from the first to the end, each record whole with its text and its
+checksum, once in that open. Not in the cache it is the time to read all statements from the disk, so it grows with the
+store. **So "under 50 ms after a kill" has an exception: a kill in the middle of an erasure.** The exception is older than
+this mend: `38dc5c9b9` looked too where the first record of the torn erasure had arrived whole and only its end was
+missing; the mend makes it hold for more of the stops. Part E times it on a real disk. The word in `confirmed` (behind
+the round for size) lets the look go back to where it is needed.
+
+The lead's check on `38dc5c9b9`, an early look only, since that head is superseded: `cargo test --no-fail-fast` 649
+passed, 0 failed, 31 ignored.
+
+**The lead's whole check on `38dc5c9b9`, RUN, whole and green** (an early look, since `src` moved after it): 649 passed,
+0 failed, 31 ignored; the tests with planted-mistake hooks; clippy on four feature sets; the mac target; fmt; docs; the
+size build, the store adds 1,034,808 bytes. So the tests that came on top of the frozen head (`proof_moved`, the floors
+in `store_full`, part C's mended test) are green in a whole run. The check that counts runs on the new head.
+
+## Step 2: the purge rule is built; a fault in the pass of "rows" (05:14 UTC, 30 December)
+
+Part S (its runs): `99399078f`, whole suite on the new store, 3,484 of 3,498; only the 14 named exceptions fail. Not named
+for the second commit: "rows" found a fault in its own pass, which is in that head: in a store of 333 mixed chats it
+forgets its lists and reads them again, 12 hours where minutes are due; no answer is wrong. It is being mended. That is
+what the measurement of a store of many chats was asked for.
+
+`41f9b4bd3`: the record "its end was asked for, and allowed" is written after `src/ask` has judged and before the first
+byte goes; a refusal writes none; where the disk does not take it the call is an error and nothing is deleted. A damaged
+header with the record: the sweep carries it out again, judged anew. Without it: no sweep ends it, every door withholds
+the bytes, it is in the news and in `purges_to_look_at` until the host asks. Plants and the suite on it still run.
+
+**A known difference from SQLite, right by the rule:** on the new store a close that a power loss cut is finished by the
+next sweep without a second asking, because the host had asked and was let; SQLite waits for the host. It goes into
+STEP2.md, into the side-by-side table, and into the pull request's text.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
