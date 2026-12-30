@@ -64,8 +64,8 @@ The issue's boxes, on the source of the candidate unless another commit is named
 - **Power cuts, a full disk, short writes, failed syncs, wrong bits:** simulated. Of 338,802 opens after a second hurt none was silent; of
   7,272,827 places at which a process was stopped none was wrong. The full 100,000 disks for each kind of record ran on an older
   source (`928da91d`) and are owed on the hash.
-- **The six deliberate mistakes are found**, and beside them the parts plant 571 of their own. On this source part D's list of 108 is through: 107 found, and the one that
-  was not has a test now. The others run.
+- **The six deliberate mistakes are found**, and beside them the parts plant 571 of their own. On this source part D's list of 108 is through, all found (one of them by a
+  test that was written for it). The others run.
 - **The index deleted at any moment:** the same answers for a log without damage. Not the proofs: they are in the index alone, and
   the program sets them again.
 - **1,000,000 rows open in under 50 ms and 16 MB** after a close or a kill; about 105 ms after a power cut, which the owner has accepted. After a kill in
@@ -79,8 +79,8 @@ The issue's boxes, on the source of the candidate unless another commit is named
 
 The full table is at the top of `PROOF.md`. These are the ones a host should know:
 
-- **The note of a loss can itself be lost.** A segment of statements is gone, and the open says so; a second damage takes the file that notes it, and the next open says
-  nothing. It is the first mend behind the hash.
+- **The note of a loss can itself be lost.** Records are damaged or gone, the open says so and notes it in a file, and the index is made without them. If a second damage then takes that file, a missing segment is still named, but a hole in the middle is
+  said by nothing, and the few records behind it read as if they had never been there. If the index goes later, it is said again. This is the first mend behind the hash; `ceg-store/OPEN.md` on `ceg-store/d-store` has the table of cases and a patch that is not whole yet.
 - **Never carry an index file from one folder to another; delete it instead.** An index of another copy whose place is by chance the end of a commit is believed.
 - An index of an older time, put back by hand, can make the open name things as lost that were removed. The open says how many names came that way
   (`Opening::facts_named`).
@@ -158,7 +158,7 @@ not repeated to make it green. The last complete runs: Windows and Intel macOS o
 | branch | what | page |
 |---|---|---|
 | `ceg-store/e-proof` | **step 1's candidate**, all parts merged | `ceg-store/PROOF.md`, `ceg-store/INDEX.md` |
-| `ceg-store/b-log`, `c-index`, `d-store`, `g-tool` | step 1's parts: the log, the index, the store, the tool to look into a store. Each flows into `e-proof` | the same, and `ceg-store/TOOL.md` |
+| `ceg-store/b-log`, `c-index`, `d-store`, `g-tool` | step 1's parts: the log, the index, the store, the tool to look into a store. Each flows into `e-proof` | the same, `ceg-store/OPEN.md` and `ceg-store/TOOL.md` |
 | `ceg-store/step1` | the plan and this page; an older source | `ceg-store/STATE.md`, `PLAN.md` |
 | `ceg-store/s2-shell` | **step 2**, all parts merged that are ready | `design/ceg-store/STEP2.md` |
 | `ceg-store/s2-beside` | SQLite and the new store side by side | `tests/beside/README.md`, `TABLE.md` |
