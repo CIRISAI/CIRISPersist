@@ -5974,6 +5974,52 @@ size: the read tried once more before the index is given up.
 Kept call streams: Edge's side is on its fork (`f7d32d87`; the proposed Constitution text on `drafts/kept-call-streams`
 there). Nothing is built in Persist; it waits for the owner's word.
 
+## The log's two reads are in; all pieces for the head are there (03:41 UTC, 30 December)
+
+**Part B, `1a283f810` on `ceg-store/b-log`** (on `902e80700`; its runs): two reads whose error nobody heard now end the open
+(or the walk behind it) with the error; a damaged segment goes on as before. Each red before: `a_look_for_a_lost_segment_
+that_fails_is_an_error`, `a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error`. The big error test reaches
+both (58 and 14 of its faults; 250 and 52 with `KILLS=20`): 8,390 opens end with the error, 52,300 with `KILLS=20`, 0 wrong.
+146 plants.
+
+| size build | abort | unwind | left |
+|---|---|---|---|
+| `902e80700`'s `src` | 1,034,120 | 1,181,120 | 14,456 |
+| the first read | 1,034,696 | 1,181,040 | 13,880 |
+| the second read | 1,034,760 | 1,181,088 | 13,816 |
+
+(Without part D's round on `distrust`, which cost 192 bytes on its side.)
+
+So the head for the plants is: part D `a0a397b4d` or newer, part B `1a283f810`, part G `08ca2deec`, part C `1f047a4f`,
+and part E's floors and its new line for a store closed in order where syncs are not kept.
+
+## THE FROZEN HEAD: `90f5ab74a` (03:54 UTC, 30 December)
+
+**`90f5ab74a855ecc1418d5890b60dfa0fe59cf1e2` on `ceg-store/e-proof`.** Checked by the lead: parts B `1a283f810`, C
+`1f047a4f7`, D `a0a397b4d` and G `08ca2deec` are ancestors of it. From it on `ceg-store/src`, the Cargo files,
+`tests/store_common` and the shared test files are frozen. Everybody's plants and long runs begin on it. Against
+`a9d0fe1c2` (the lead's last whole check) `src` differs in five files: the tool's two, `chain.rs`, `walk.rs` and
+`store/mod.rs`. **Read by the lead, not run: all of it.**
+
+On exactly this head, by part E's runs:
+
+| the strict test | result |
+|---|---|
+| every operation of the open, 11 disks | the same after 247,722 of 247,722; 380 told more, 380 true (378 more bytes cut, 2 the empty file set aside) |
+| closed in order, syncs not kept, an end lost, every operation | the same after 25,924 of 25,924 |
+| told again until the host goes on | green |
+
+**The blind spot of the strict test is closed.** Not one of its disks had been closed in order; it cut a store at work. The
+new test `closed_in_order_and_an_end_lost_is_told_however_the_open_ends` was red on `dd783455d`'s source in 510 of 28,968
+(it finds part D's fault, also after a plain refusal with nothing in the reserve) and is green on the mend.
+
+Open, tests only: the word of a close on a volume that keeps syncs with a power cut in the first open there (a folder that
+was moved) told otherwise in 66 of 32,006 and was left out of the test with its reason. The lead wants it asked, not left
+out: more is allowed if it is true of the disk, less is red; all 66 judged by the look.
+
+**The hash** is this head plus what is still added in tests, scripts and PROOF.md. It is named when part E's strict test,
+its suite and the lead's whole check are green on it.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
