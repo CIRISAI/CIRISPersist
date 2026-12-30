@@ -668,6 +668,7 @@ fn told_otherwise(at_once: &Opening, then: &Opening) -> Vec<&'static str> {
     let (a, b) = (at_once.counts, then.counts);
     field(b.facts < a.facts || b.statements < a.statements, "fewer losses counted");
     field(b.facts > a.facts || b.statements > a.statements, "more losses counted");
+    field(then.facts_named < at_once.facts_named, "fewer names given to the index");
     field(at_once.facts_lost != then.facts_lost, "facts_lost");
     field(at_once.statements_lost != then.statements_lost, "statements_lost");
     field(at_once.aside.iter().any(|a| !then.aside.contains(a)), "a file set aside is not told of");
@@ -860,8 +861,10 @@ struct Told {
     never: u64,
     /// How the open ended that did not succeed.
     ends: Tally,
-    /// The names of lost facts and pieces that only the index had, and it was torn off while it was made again. `facts_lost` says it.
+    /// The names of lost facts and pieces that the open at once had are not all there: never.
     names: u64,
+    /// One more is named, and it is one that the damage names.
+    more_names: u64,
     /// More was told than at once, and of these where it is true.
     more: (u64, u64),
     /// Those that are true, by how the open ended and what they are.
@@ -1001,6 +1004,24 @@ fn known(
     None
 }
 
+/// The name of a fact, with its space; a piece is one too.
+type Name = (ceg_store::types::Space, Vec<u8>);
+
+/// Every fact and piece that the lists name, whether it can be read or not.
+fn names_of(s: &ToldStore) -> std::collections::BTreeSet<Name> {
+    let facts = SPACES.iter().flat_map(|n| s.facts(*n, &[], usize::MAX).unwrap().into_iter().map(move |k| (*n, k)));
+    let pieces =
+        s.pieces(&[0; 32], usize::MAX).unwrap().into_iter().map(|hash| (ceg_store::log::PIECES, hash.to_vec()));
+    facts.chain(pieces).collect()
+}
+
+/// The lists as [`lists`] writes them, but for `at: At { .. }`.
+fn without_places(lists: &str) -> String {
+    let mut parts = lists.split("at: At {");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, p| all + "at" + p.split_once('}').map_or(p, |p| p.1))
+}
+
 /// What the store had before it was hurt: each statement, where it was, and its text; each fact and its value.
 struct Had(Vec<(Held, Text)>, Vec<(ceg_store::types::Space, Vec<u8>, Option<Vec<u8>>)>);
 
@@ -1098,7 +1119,8 @@ impl Told {
                         self.never += 1;
                         continue;
                     };
-                    let was = (content(&s).unwrap(), lists(&s).unwrap());
+                    let was = (content(&s).unwrap(), without_places(&lists(&s).unwrap()));
+                    let names_at_once = names_of(&s);
                     let now = sound.disk();
                     let last = scene.disk.0.iter().rfind(|(n, _)| n.starts_with("log-"));
                     let kept = last.map_or((0, 0), |(name, b)| {
@@ -1161,18 +1183,28 @@ impl Told {
                                     other.retain(|w| !MORE.contains(w));
                                 }
                             }
-                            let is = (content(&s).unwrap(), lists(&s).unwrap());
+                            // Lists without the places in them: where a tidying was cut off one open keeps the old file of the segment and the other the
+                            // new one, and both are right.
+                            let is = (content(&s).unwrap(), without_places(&lists(&s).unwrap()));
                             if is != was {
+                                let names = names_of(&s);
                                 // the lists of facts and pieces are the last lines
                                 let but_facts = |l: &str| {
                                     let lines: Vec<_> = l.lines().map(str::to_owned).collect();
                                     lines[..lines.len() - SPACES.len() - 1].to_vec()
                                 };
-                                let but_names = is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1);
-                                match !refused && then.facts_lost && but_names {
-                                    true => self.names += 1,
-                                    false if is.0 == was.0 => other.push(LISTS),
-                                    false => other.push("WHAT IS READ"),
+                                let only_names = is.0 == was.0 && but_facts(&is.1) == but_facts(&was.1);
+                                let told = |n: &&Name| then.damage.iter().any(|d| d.fact.as_ref() == Some(n));
+                                if !names_at_once.is_subset(&names) {
+                                    self.names += 1;
+                                    other.push("NAMES GONE");
+                                } else if only_names && names.difference(&names_at_once).all(|n| told(&n)) {
+                                    // the damage names it, and now the list has it too
+                                    self.more_names += 1;
+                                } else if is.0 == was.0 {
+                                    other.push(LISTS);
+                                } else {
+                                    other.push("WHAT IS READ");
                                 }
                             }
                             let silent = had.map(|h| h.silent(&s, &then, kept)).unwrap_or_default();
@@ -1222,8 +1254,8 @@ impl Told {
         println!("{disks} disks; {} do not open with room either; how the first open ended:", told.never);
         told.ends.iter().for_each(|(end, (n, _))| println!("{n:8} {end}"));
         println!(
-            "{:8} times names of lost facts or pieces were gone, and `facts_lost` said that some are lost",
-            told.names
+            "{:8} times names of lost facts or pieces were gone; {} times one more is listed, which the damage names",
+            told.names, told.more_names
         );
         println!("{:8} told more, {} of them true", told.more.0, told.more.1);
         told.true_ones.iter().for_each(|(what, (n, first))| println!("{n:8} TRUE {what} | first: {first}"));
@@ -1243,7 +1275,8 @@ impl Told {
     }
 
     fn and(mut self, more: Told) -> Self {
-        (self.never, self.names) = (self.never + more.never, self.names + more.names);
+        (self.never, self.names, self.more_names) =
+            (self.never + more.never, self.names + more.names, self.more_names + more.more_names);
         self.more = (self.more.0 + more.more.0, self.more.1 + more.more.1);
         for (to, from) in [
             (&mut self.ends, more.ends),
