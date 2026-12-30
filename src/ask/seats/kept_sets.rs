@@ -429,6 +429,26 @@ mod tests {
         assert!(s.get(&3, 6).is_none(), "no change tells of a fact");
     }
 
+    /// Whether a blob is held, and what chunks a manifest names, are facts beside the rows: a
+    /// reading that asked is not kept, not even for the state it was made in.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_reading_that_looked_at_a_blob_is_not_kept() {
+        use crate::ask::rows::noting;
+        use crate::federation::BlobStorage as _;
+        let dir = crate::store::SqliteBackend::open_in_memory().await.unwrap();
+        crate::store::Backend::run_migrations(&dir).await.unwrap();
+        let (held, looked) = noting(dir.holds_blob(&[1; 32])).await;
+        assert!(!held.unwrap());
+        let (list, read) = noting(dir.chunk_manifest(&[1; 32])).await;
+        assert!(list.unwrap().is_none());
+        for (what, noted) in [("holds_blob", looked), ("chunk_manifest", read)] {
+            let s: Shelf<u8, RowId> = Shelf::default();
+            s.put(1, id(0xa), noted, 5);
+            assert!(s.get(&1, 5).is_none(), "{what}");
+        }
+    }
+
     /// What is read of a later state is not given to a reader of an earlier one, and two
     /// copies of a store go on apart.
     #[test]
