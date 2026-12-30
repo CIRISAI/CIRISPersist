@@ -1,0 +1,537 @@
+diff --git a/tests/kept_readings_random.rs b/tests/kept_readings_random.rs
+index ce6f1aec..2d179105 100644
+--- a/tests/kept_readings_random.rs
++++ b/tests/kept_readings_random.rs
+@@ -39,6 +39,7 @@ use ciris_persist::signing::LocalSigner;
+ use ciris_persist::Engine;
+ use ciris_verify_core::cde::Value;
+ use ed25519_dalek::SigningKey;
++use std::collections::BTreeSet;
+ use std::sync::Arc;
+ 
+ /// The family of an owner's statement about a node, as the store has it.
+@@ -149,6 +150,13 @@ struct World {
+     bindings: Vec<(Vec<u8>, usize)>,
+     /// What is still on its way.
+     late: Vec<Vec<u8>>,
++    erased: BTreeSet<RowId>,
++    /// What a statement in the spared room names.
++    named: BTreeSet<RowId>,
++    /// The room somebody was put out of last.
++    put_out: usize,
++    /// What is sent comes at once, with every voice, over the newest head.
++    sure: bool,
+     at: u64,
+     kept: usize,
+     /// What the door took, in order.
+@@ -169,6 +177,41 @@ const SEAT_LAW: [&str; 6] = [
+     "key:",
+ ];
+ 
++/// The room, by its place in `World::rooms`, of which no act is erased.
++const SPARED: usize = 0;
++
++/// The people whose key record is here from the start. The other's may come late.
++const KNOWN: std::ops::Range<usize> = 0..4;
++
++/// Kinds of a step that have a name.
++const MESSAGE: usize = 0;
++const OBJECTION: usize = 5;
++const HELD: usize = 7;
++const LANDED: usize = 9;
++const LET_IN: usize = 10;
++const PUT_OUT: usize = 13;
++const DEVICE: usize = 17;
++const DEVICE_OFF: usize = 20;
++const OWNER: usize = 23;
++const ERASED: usize = 29;
++const KEY_ENDED: usize = 33;
++const STRANGER: usize = 34;
++
++/// What every world gets, at drawn places, and how often, beside what chance brings: chance alone
++/// leaves one kind or another out of a world.
++const EVERY: [(usize, usize); 10] = [
++    (OBJECTION, 2),
++    (HELD, 2),
++    (LANDED, 2),
++    (PUT_OUT, 2),
++    (DEVICE, 3),
++    (DEVICE_OFF, 2),
++    (OWNER, 3),
++    (ERASED, 3),
++    (KEY_ENDED, 3),
++    (STRANGER, 3),
++];
++
+ impl World {
+     async fn new(number: u64) -> Self {
+         let mut d = Dice(number);
+@@ -188,6 +231,10 @@ impl World {
+             messages: vec![],
+             bindings: vec![],
+             late: vec![],
++            erased: BTreeSet::new(),
++            named: BTreeSet::new(),
++            put_out: SPARED,
++            sure: false,
+             at: 1_000_000,
+             kept: 0,
+             journal: vec![],
+@@ -195,15 +242,17 @@ impl World {
+             asked_at: vec![],
+             refused: vec![],
+         };
+-        for _ in 0..5 {
++        for n in 0..5 {
+             let p = who(&mut w.d).await;
+             let rec = key_record_draft(&p.key, &["user"], 0, None, None).expect("record");
+             let rec = sign(&p, &rec).await;
+             w.records.push(id(&rec));
+             w.lists.push(id(&rec));
+             w.people.push(p);
++            w.sure = KNOWN.contains(&n);
+             w.send(rec).await;
+         }
++        w.sure = false;
+         for _ in 0..2 {
+             let n = who(&mut w.d).await;
+             let rec = key_record_draft(&n.key, &["node"], 0, None, None).expect("record");
+@@ -211,14 +260,17 @@ impl World {
+             w.nodes.push(n);
+             w.send(rec).await;
+         }
+-        w.found().await;
++        // One room that is known from the start, with those in it whose record is here ([`SPARED`]).
++        w.sure = true;
++        w.found_by(KNOWN.collect()).await;
++        w.sure = false;
+         w.found().await;
+         w
+     }
+ 
+     /// One statement goes on its way: most come at once, some later.
+     async fn send(&mut self, st: Vec<u8>) {
+-        if self.d.in_100(20) {
++        if !self.sure && self.d.in_100(20) {
+             self.late.push(st);
+         } else {
+             self.put(st).await;
+@@ -261,7 +313,7 @@ impl World {
+         let first = sign(&self.people[by[0]], d).await;
+         self.send(first.clone()).await;
+         for n in &by[1..] {
+-            if all || self.d.in_100(75) {
++            if all || self.sure || self.d.in_100(75) {
+                 let v = further_voice(&first, &self.people[*n].pen).expect("voice");
+                 let v = sign(&self.people[*n], &v).await;
+                 self.send(v).await;
+@@ -271,9 +323,13 @@ impl World {
+     }
+ 
+     async fn found(&mut self) {
+-        let mut seated: Vec<usize> = (0..self.people.len())
++        let seated = (0..self.people.len())
+             .filter(|_| self.d.in_100(55))
+             .collect();
++        self.found_by(seated).await;
++    }
++
++    async fn found_by(&mut self, mut seated: Vec<usize>) {
+         if seated.is_empty() {
+             seated.push(0);
+         }
+@@ -320,17 +376,99 @@ impl World {
+     fn head(&mut self, room: usize) -> RowId {
+         let heads = &self.rooms[room].heads;
+         let last = heads[heads.len() - 1];
+-        if self.d.in_100(85) {
++        if self.sure || self.d.in_100(85) {
+             last
+         } else {
+             *self.d.one(&self.rooms[room].heads).expect("a head")
+         }
+     }
+ 
+-    /// One row, or a few that go together.
++    /// One row, or a few that go together: what chance brings.
+     async fn step(&mut self) {
++        let kind = self.d.below(33);
++        self.step_of(kind).await;
++    }
++
++    /// The steps of a world: so many of chance (`None`), and among them, at drawn places, what
++    /// every world is to have ([`EVERY`]).
++    fn plan(&mut self, steps: usize) -> Vec<Option<usize>> {
++        let mut plan = vec![None; steps];
++        for (kind, times) in EVERY {
++            for _ in 0..times {
++                let at = self.d.below(plan.len() + 1);
++                plan.insert(at, Some(kind));
++            }
++        }
++        plan
++    }
++
++    /// A step of the plan. What every world is to have comes at once and with every voice, and
++    /// what it needs comes before it.
++    async fn planned(&mut self, step: Option<usize>) {
++        let Some(kind) = step else {
++            return self.step().await;
++        };
++        self.sure = true;
++        match kind {
++            PUT_OUT => self.found_by(KNOWN.collect()).await,
++            ERASED if self.erasable().is_empty() => self.step_of(MESSAGE).await,
++            OBJECTION | HELD if self.acts.is_empty() => self.step_of(LET_IN).await,
++            LANDED if self.held_windows.is_empty() => {
++                if self.acts.is_empty() {
++                    self.step_of(LET_IN).await;
++                }
++                self.step_of(HELD).await;
++            }
++            DEVICE_OFF | KEY_ENDED if self.devices.is_empty() => self.step_of(DEVICE).await,
++            _ => {}
++        }
++        self.step_of(kind).await;
++        self.sure = false;
++    }
++
++    /// The rows that can be erased: messages and acts that are held, but none of the spared room
++    /// or named there.
++    fn erasable(&self) -> Vec<RowId> {
++        let held: BTreeSet<RowId> = self.journal.iter().map(|st| id(st)).collect();
++        let acts = self.acts.iter().filter(|a| a.1 != SPARED).map(|a| a.0);
++        self.messages
++            .iter()
++            .map(|m| m.0)
++            .chain(acts)
++            .filter(|r| held.contains(r) && !self.erased.contains(r) && !self.named.contains(r))
++            .collect()
++    }
++
++    fn spared(&self, row: &RowId) -> bool {
++        !self.erased.contains(row)
++    }
++
++    /// An act of any room, for a statement in `room`.
++    fn an_act(&mut self, room: usize) -> Option<(RowId, usize)> {
++        let mut acts = self.acts.clone();
++        acts.retain(|a| room != SPARED || self.spared(&a.0));
++        let act = self.d.one(&acts).copied()?;
++        if room == SPARED {
++            self.named.insert(act.0);
++        }
++        Some(act)
++    }
++
++    /// The rooms out of which somebody can be put.
++    fn rooms_of_three(&self) -> Vec<usize> {
++        let of = |r: &usize| self.rooms[*r].seated.len() >= 3;
++        (0..self.rooms.len()).filter(of).collect()
++    }
++
++    async fn step_of(&mut self, kind: usize) {
+         let at = self.now();
+-        let room = self.d.below(self.rooms.len());
++        let three = self.rooms_of_three();
++        let room = match self.d.one(&three) {
++            // Out of the room that was founded for it.
++            Some(_) if kind == PUT_OUT && self.sure => self.rooms.len() - 1,
++            Some(room) if kind == PUT_OUT => *room,
++            _ => self.d.below(self.rooms.len()),
++        };
+         let head = self.head(room);
+         let group = self.rooms[room].group.clone();
+         let by = *self.d.one(&self.rooms[room].seated).expect("somebody");
+@@ -346,9 +484,9 @@ impl World {
+             cohort_scope: "community",
+             group: Some(("community_id", &group)),
+         };
+-        match self.d.below(33) {
++        match kind {
+             // A message, and at times over an earlier one.
+-            0..=2 => {
++            MESSAGE..=2 => {
+                 let prev = self
+                     .d
+                     .one(&self.messages)
+@@ -396,8 +534,8 @@ impl World {
+                 }
+             }
+             // An objection to an act, stated in this room whatever room the act is of.
+-            5 | 6 => {
+-                let Some((of, _)) = self.d.one(&self.acts).copied() else {
++            OBJECTION | 6 => {
++                let Some((of, _)) = self.an_act(room) else {
+                     return;
+                 };
+                 let d = objection_raised(&self.people[by].pen, &act, &of.0, None);
+@@ -407,8 +545,8 @@ impl World {
+                 }
+             }
+             // A window over an act, and its landing.
+-            7 | 8 => {
+-                let Some((of, r)) = self.d.one(&self.acts).copied() else {
++            HELD | 8 => {
++                let Some((of, r)) = self.an_act(room) else {
+                     return;
+                 };
+                 let d = window_held(&self.people[by].pen, &in_room, &of.0, at);
+@@ -419,10 +557,15 @@ impl World {
+                     self.send(st).await;
+                 }
+             }
+-            9 => {
+-                let Some((of, held, by)) = self.d.one(&self.held_windows).copied() else {
++            LANDED => {
++                let mut held = self.held_windows.clone();
++                held.retain(|w| room != SPARED || self.spared(&w.0) && self.spared(&w.1));
++                let Some((of, held, by)) = self.d.one(&held).copied() else {
+                     return;
+                 };
++                if room == SPARED {
++                    self.named.extend([of, held]);
++                }
+                 let d = window_landing(
+                     &self.people[by].pen,
+                     &in_room,
+@@ -438,7 +581,7 @@ impl World {
+                 }
+             }
+             // Somebody is asked in, says yes, and is let in.
+-            10..=12 => {
++            LET_IN..=12 => {
+                 let invited = self.people[any].pen.iss.clone();
+                 let d = propose_member(
+                     &self.people[by].pen,
+@@ -493,7 +636,7 @@ impl World {
+                 }
+             }
+             // Somebody is put out.
+-            13 => {
++            PUT_OUT => {
+                 let voices: Vec<usize> = self.rooms[room].seated.clone();
+                 if voices.len() < 3 {
+                     return;
+@@ -517,6 +660,7 @@ impl World {
+                 self.acts.push((new, room));
+                 self.rooms[room].heads.push(new);
+                 self.rooms[room].seated.retain(|n| *n != by);
++                self.put_out = room;
+             }
+             // Somebody leaves.
+             14 => {
+@@ -562,7 +706,7 @@ impl World {
+                 self.acts.push((given, room));
+             }
+             // A person adds a device to their list.
+-            17..=19 => {
++            DEVICE..=19 => {
+                 let dev = who(&mut self.d).await;
+                 let owner = &self.people[any].pen;
+                 let rec = key_record(&KeyRecord {
+@@ -617,7 +761,7 @@ impl World {
+                 }
+             }
+             // A person puts a device off their list.
+-            20 => {
++            DEVICE_OFF => {
+                 if self.devices.is_empty() {
+                     return;
+                 }
+@@ -689,7 +833,7 @@ impl World {
+                 }
+             }
+             // A node gets an owner, or the owner takes it back.
+-            23 | 24 => {
++            OWNER | 24 => {
+                 if self.d.in_100(30) {
+                     let Some((st, owner)) = self.d.one(&self.bindings).cloned() else {
+                         return;
+@@ -780,21 +924,28 @@ impl World {
+                     self.send(st).await;
+                 }
+             }
+-            // A message or a report is erased here.
+-            29 => {
+-                let messages = self.messages.iter().map(|m| m.0);
+-                let rows: Vec<RowId> = messages.chain(self.acts.iter().map(|a| a.0)).collect();
++            // A message or an act that is held is erased here. A room that lacks an act cannot be
++            // read, so the acts of one room are spared.
++            ERASED => {
++                let rows = self.erasable();
+                 if let Some(gone) = self.d.one(&rows).copied() {
++                    self.erased.insert(gone);
+                     let notice = hex::encode(self.d.seed());
+                     let stub = self.d.in_100(50);
+                     self.erase(&gone, notice, stub).await;
+                 }
+             }
+-            // A device's key is ended by itself, or another room begins.
++            // Somebody who sits nowhere states their key: a row of the seat law that matters to no
++            // room here.
++            STRANGER => {
++                let p = who(&mut self.d).await;
++                let d = key_record_draft(&p.key, &["user"], at, None, None).expect("record");
++                let st = sign(&p, &d).await;
++                self.send(st).await;
++            }
++            // Another room begins, or a device's key is ended by itself.
++            30..=32 if self.d.in_100(50) || self.devices.is_empty() => self.found().await,
+             _ => {
+-                if self.d.in_100(50) || self.devices.is_empty() {
+-                    return self.found().await;
+-                }
+                 let n = self.d.below(self.devices.len());
+                 let dev = &self.devices[n].who;
+                 let d = revoke_key(
+@@ -968,15 +1119,21 @@ const FLOORS: [(&str, u64); 15] = [
+     ("window landed", 2),
+ ];
+ 
++/// The same for the readers beside a writer, in a world of 40 steps.
++const RACE: [(&str, u64); 2] = [
++    ("questions during which a row was stored", 30),
++    ("readings given as kept", 200),
++];
++
+ /// Each thing the worlds are about happened so often at least: a world in which nothing happens
+ /// shows nothing.
+-fn at_least(happened: &Happened, floors: &[(&str, u64)]) {
+-    println!("{happened:#?}");
++fn at_least(world: u64, happened: &Happened, floors: &[(&str, u64)]) {
++    println!("world {world}: {happened:#?}");
+     for (what, floor) in floors {
+         let n = happened.get(*what).copied().unwrap_or(0);
+         assert!(
+-            n >= *floor,
+-            "{what}: {n} times, and {floor} are wanted: too little was checked"
++            n >= *floor || std::env::var_os("KEPT_MEASURE").is_some(),
++            "world {world}: {what}: {n} times, and {floor} are wanted: too little was checked"
+         );
+     }
+ }
+@@ -1012,9 +1169,10 @@ async fn happened(w: &World, h: &mut Happened) {
+ async fn a_world(number: u64, steps: usize, h: &mut Happened) {
+     let every = std::env::var_os("KEPT_EVERY").is_some();
+     let mut w = World::new(number).await;
++    let plan = w.plan(steps);
+     let before = counters();
+-    for _ in 0..steps {
+-        w.step().await;
++    for step in plan {
++        w.planned(step).await;
+         if w.d.in_100(30) {
+             w.one_comes_late().await;
+         }
+@@ -1024,7 +1182,10 @@ async fn a_world(number: u64, steps: usize, h: &mut Happened) {
+         for room in 0..w.rooms.len() {
+             w.asked_at.resize(w.rooms.len(), None);
+             let before = counters();
+-            w.ask(first_room + room).await;
++            let answer = w.ask(first_room + room).await;
++            // An answer begins with the key of the rows it was concluded over.
++            let known = answer.split(' ').next().is_some_and(|w| w.len() == 64);
++            *h.entry("answers about a known room".into()).or_default() += u64::from(known);
+             let after = counters();
+             let last = w.asked_at[room].replace(w.seat_rows);
+             let anew = after.seat_gathers - before.seat_gathers;
+@@ -1034,6 +1195,13 @@ async fn a_world(number: u64, steps: usize, h: &mut Happened) {
+                 *h.entry(ACROSS.into()).or_default() += 1;
+             }
+         }
++        if step == Some(PUT_OUT) {
++            let gid = group_id32(&w.rooms[w.put_out].group).expect("group id");
++            let dir = w.store.federation_directory();
++            let r = concluded_room(dir.as_ref(), &gid).await;
++            let put_out = r.is_ok_and(|r| !r.removals().is_empty());
++            *h.entry("removals that came into force".into()).or_default() += u64::from(put_out);
++        }
+         for _ in 0..3 {
+             let n = w.d.next() as usize % w.questions();
+             w.ask(n).await;
+@@ -1095,8 +1263,8 @@ async fn a_world(number: u64, steps: usize, h: &mut Happened) {
+ async fn readers_and_a_writer(number: u64, steps: usize, h: &mut Happened) {
+     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+     let mut w = World::new(number).await;
+-    for _ in 0..steps {
+-        w.step().await;
++    for step in w.plan(steps) {
++        w.planned(step).await;
+     }
+     while !w.late.is_empty() {
+         w.one_comes_late().await;
+@@ -1178,15 +1346,23 @@ fn a_reading_stands_while_rows_come_that_it_did_not_ask_for() {
+         return;
+     }
+     big_stack::big(|| async {
+-        let mut h = Happened::new();
+-        for n in 1..3 {
+-            a_world(n, 60, &mut h).await;
++        for n in of_worlds(1..3) {
++            let mut h = Happened::new();
++            a_world(n, 45, &mut h).await;
++            at_least(n, &h, &FLOORS);
++            at_least(n, &h, &[(ACROSS, 20)]);
+         }
+-        at_least(&h, &FLOORS);
+-        at_least(&h, &[(ACROSS, 20)]);
+     });
+ }
+ 
++/// The worlds that `KEPT_WORLDS` names ("1..5"), or these.
++fn of_worlds(of: std::ops::Range<u64>) -> std::ops::Range<u64> {
++    std::env::var("KEPT_WORLDS").map_or(of, |s| {
++        let (a, b) = s.split_once("..").expect("KEPT_WORLDS=1..5");
++        a.parse().expect("a number")..b.parse().expect("a number")
++    })
++}
++
+ /// The worlds and the steps, of the environment or these. What is kept is the process's: one
+ /// test runs at a time.
+ fn worlds<F, Fut>(of: std::ops::Range<u64>, steps: usize, run: F)
+@@ -1204,38 +1380,28 @@ where
+     let steps = var("KEPT_STEPS")
+         .and_then(|s| s.parse().ok())
+         .unwrap_or(steps);
+-    let of = var("KEPT_WORLDS").map_or(of, |s| {
+-        let (a, b) = s.split_once("..").expect("KEPT_WORLDS=1..5");
+-        a.parse().expect("a number")..b.parse().expect("a number")
+-    });
++    let of = of_worlds(of);
+     big_stack::big(move || run(of, steps));
+ }
+ 
+ #[test]
+ fn a_kept_reading_is_what_the_store_gives_now() {
+-    worlds(1..3, 60, |worlds, steps| async move {
+-        let mut h = Happened::new();
++    worlds(1..3, 45, |worlds, steps| async move {
+         for n in worlds {
++            let mut h = Happened::new();
+             a_world(n, steps, &mut h).await;
++            at_least(n, &h, &FLOORS);
+         }
+-        at_least(&h, &FLOORS);
+     });
+ }
+ 
+ #[test]
+ fn a_reading_begun_before_a_change_is_not_kept_after_it() {
+     worlds(1..2, 40, |worlds, steps| async move {
+-        let mut h = Happened::new();
+         for n in worlds {
++            let mut h = Happened::new();
+             readers_and_a_writer(n, steps, &mut h).await;
++            at_least(n, &h, &RACE);
+         }
+-        // One world of 40 steps at least.
+-        at_least(
+-            &h,
+-            &[
+-                ("questions during which a row was stored", 30),
+-                ("readings given as kept", 200),
+-            ],
+-        );
+     });
+ }
