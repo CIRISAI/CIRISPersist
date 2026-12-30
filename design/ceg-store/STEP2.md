@@ -289,6 +289,34 @@ its pages there; SQLite keeps its pages in C, where the test does not look. So o
 on this backend it would count the pages. It opens the store with no cache (`CIRIS_CEG_INDEX_CACHE`, read only with
 `ceg-under-test`) and so watches what Persist itself keeps, as on SQLite.
 
+## What a row does whose statement is damaged
+
+**It counts as missing for every reader, and the reader is not told.** The news names the statement once somebody has met it, and `damaged_statements()` says its row, its family and what it stopped. This is what the code does today (by part "rows"; read,
+where nothing else is said):
+
+- **Quarantine.** The marker does not count, and what it withholds is served.
+- **A person's own word that they are a minor.** The person does not count as one, and may be announced.
+- **Seats, membership, delegation, ownership.** Who may do or see what is decided without that row. A removal that is damaged removes nobody, and an admission that is damaged admits nobody.
+- **Occurrences and their revocations, keys and their revocations.** A device or a key whose revocation is damaged is in use again; one whose record is damaged is not known.
+- **Grants.** One that is damaged grants nothing, and one whose end is damaged goes on.
+- **Removal requests, objections, windows, ballots.** The request, the word or the vote is not counted.
+- **Files owed, builds, scoring, the accord's history.** The row is not shown.
+
+**What the index still knows of such a row** (run: a marker with two people, a target and an answer). As long as the index is the one from before the damage: its family, its `sub`, its author, its signer, its target, and every row it names in any role. Not
+the role of a name that is no target, not its state, its dates or anything else of its text. So "there is a mark of this family on this, and it cannot be read" can be said. **A reader learns it today only by putting two answers side by side**: these name the row,
+
+| about | the read |
+|---|---|
+| a person: quarantine, a minor, membership, delegation, ownership | `edition2_rows_of_family`, with `edition2_rows_where` by `Sub`; for the author `edition2_rows_authored_in_family` |
+| a device or a key | `edition2_rows_where` by `OccurrenceKey`, or by `Signer` for who signed |
+| a room | `edition2_rows_where` by `RoomRoster`, for its membership records |
+| a row: a takedown, an objection to a target | `edition2_rows_naming` with `target`; any other role `edition2_rows_where` by `Naming`, which does not say the role |
+
+and `edition2_voices` gives nothing for it. `Over`, `OverIn`, `edition2_row_heads`, `edition2_statements_about` and `edition2_rows_naming` with another role leave it out: they read the text. No call says "unreadable" for it but `damaged_statements()`, which has the
+row, its family, and whether it acts on another, and not on which.
+
+**After the index was made again nothing of this is known.** Only the ids of the statement and of its row are left, `damaged_statements()` says no family, and no list has the row.
+
 ## No tidying yet
 
 **No code of a node calls `tidy_facts` or another tidying of the store**, and none does today: only a test in `footprint.rs` does. The
