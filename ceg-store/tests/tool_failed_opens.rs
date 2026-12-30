@@ -181,7 +181,7 @@ fn one(what: &str, disk: &Disk, now: Durability, opens: usize, seen: &Mutex<Seen
         let files = SimFiles::from_disk(left.clone(), false);
         let noted = !not_told(&files).unwrap().damage.is_empty();
         // a log whose newest file is gone does not open at all
-        let Ok((store, opening)) = open(&files, now) else { continue };
+        let Ok((store, opening)) = open(&files, now) else { panic!("{what}: it does not open") };
         opened += 1;
         let was_known = noted || says(&opening);
         let bytes = statement(&[], &[], 0, 0, &[1]);
@@ -210,6 +210,13 @@ fn one(what: &str, disk: &Disk, now: Durability, opens: usize, seen: &Mutex<Seen
         seen.silent[check.code as usize] += usize::from(!says(&later));
         seen.past += usize::from(before);
         let mut wrong = |why: &str| _ = seen.wrong.insert(format!("{why}: {scene}"));
+        if check.code == 1 && unreadable == 0 {
+            // all can be read, for the other copy is there: that is what was done to it
+            let told = format!("DAMAGED {} at 0, 1024 bytes: one of the two copies of its header", &what[..12]);
+            if !what.ends_with("has one sound header") || !check.out.contains(&told) {
+                wrong("A FALSE ALARM OF THE TOOL");
+            }
+        }
         if check.code == 0 && !before && damaged + gone + unreadable > 0 {
             wrong("THE TOOL IS SILENT");
         }
