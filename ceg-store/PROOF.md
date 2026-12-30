@@ -1302,7 +1302,7 @@ with an index and without, where syncs are kept and where not, and on a full dis
   The rule before this also believed a place in the middle of a commit, before a sound record of it: that is closed (`log_basic::an_index_that_does_not_fit`). One attempt at this mend (2ef48bad7) believed any place in the last segment; it was pushed, seen by `log_basic` and taken back.
   **A stated limit:** damage in the last end record before the place that the index covers is told by no open that keeps its index, the first one neither. Before this the first open told it once and a later one never. A reader of a damaged record gets "damaged", and `Store::check` names the damage.
   To ask at each open for a sound end before that place would tell it. But then one wrong bit in those 56 bytes makes the index again at every open until the host writes something: tried with this test, at each open in a row. The segment is read once at such an open: 71 ms for a full one of 64 MB, in the system's cache. Where a sound end stands before the place nothing is read, 0.07 to 0.09 ms for the whole open of the log.
-  **Another stated limit:** the index of another copy of the same store is believed if a commit of this log ends just at its place by chance. An end record says nothing of what is in its commit. A volume does not give that without a copy, by reading: the first open that sees the log shorter finds the place behind its end, and goes on in a new segment.
+  **Another stated limit:** the index of another copy of the same store is believed if a commit of this log ends just at its place by chance. An end record says nothing of what is in its commit. A volume does not give that without a copy, by reading: the first open that sees the log shorter finds the place behind its end, and goes on in a new segment. Not where a whole last file is gone that only the index knew: see the correction in "How an open of the log decides".
 - **What the index has seen is not cut off** (`store_fits_again::what_the_index_has_seen_is_not_cut_off`). The last commit was a confirmed statement and the index had it; one wrong byte in its end record, the newest word in `confirmed` behind, a torn write behind it. The open did not believe the index then, cut the statement off
   as never confirmed, and told no damage: **a confirmed statement was gone without a word.** Old, and found by hurting the disk a second time (`log_hurt_again`: hurt, an open stopped, hurt again, open; compared with what had been confirmed). Now all that the index has seen stays, also if the index itself does not fit: more is kept than may be needed, and told as damage.
   If it has seen more than the last file has, the log goes on in a new segment, which says for ever where the one before it ended. If the whole last file is gone and only the index knew of it, that is told once, and nothing in the log says it afterwards: as before. **What an open tells has changed by this:** what is left of such a torn commit is no longer in `cut`; it stays and is told as a hole, beside the lost end.
@@ -1377,3 +1377,48 @@ The store adds one for the note `not-told` where something is cut off (read, not
 The table doubles at 114,688 erased statements that wait: with 125,000 it was 25.5 MB. `log_memory` holds it under 120 bytes for each, and at next to nothing once the records came. The walk itself is as fast as before where nothing is erased (three runs in turn: 218 to 227 ms before,
 208 to 228 after), and some 10% slower with a tenth erased (235 to 258, and 254 to 277).
 The smaller entry costs no time: four runs in turn of the commit before it (04930e4d8) and with it (0fd452e04), on the simulated disk: none erased 204 to 214 ms and 204 to 215, a tenth erased soon after 249 to 272 and 228 to 272, at the end 272 to 315 and 277 to 314.
+
+## How an open of the log decides, on one page (2026-12-30)
+
+For somebody who has not seen it. The code is `Chain::open` and `Chain::is_place` in `src/log/chain.rs`; the reasons are in the head of `src/log/mod.rs`.
+
+**The files.** Two logs, each a row of numbered segments: the statements (`log-00000001` ..) and this device's own facts (`own-00000001` ..). A commit is some records and an *end record*, and is synced before anybody is told. The index is a cache made from the logs; it knows *its place*: up to
+where it has read each of them. Three small files help: `newest-log` and `newest-own` (the last segment's number), `confirmed` (how far each log is confirmed, in three places), `own-first` (where the facts begin now, after a tidying).
+
+**The question of every open:** what lies at the end of the last segment, was it confirmed and then damaged, or was it never finished? The first is a loss and has to be told; the second is what every power cut leaves, and is cut off.
+
+1. **Is the last segment there?** It is the highest number that a file, a `newest` note or `confirmed` names. If one of them names it and it is gone, the loss is told and the log goes on in a new segment. If only the index names it, that is told once, and the log goes on in the segment before.
+2. **Up to where is it known to be confirmed?** The highest of: what `confirmed` says, the index's place, and what a later sound record proves (an end record names the beginning of its commit, a fact the place of its older value). If no word in `confirmed` is sound, all of the file counts. Before that line **nothing is cut off**, however damaged; it is told
+   as a hole or a record, by whoever reads the log from there.
+3. **Is that line behind the end of the file?** Then the file has lost its end. That is told, and the log goes on in a new segment, whose header says for ever where the one before it ended.
+4. **What is behind the last whole commit and behind that line** was never confirmed. The bytes are told as `cut`, the commit before them is written and synced once more, `confirmed` says so, and only then they are cut off. If they look like an erasure or like the word of a tidying, they stay until that has been said again.
+5. **A segment without a header and without a whole commit** is a ruin: all of it stays, and the log goes on in a new one. Not if the index has all of the file.
+
+**Does the index fit?** (`is_place`, for each log.) Yes, if its place is the end of the header or a sound end record ends there. No, if a sound record goes over it or ends there without being an end record; if it is behind the end of the file; if it is inside a segment that was tidied. Else nothing sound can be read before it, and the answer is yes. The answer must not
+change by what an open writes or cuts: an open can be stopped, and the next one would take the other way. If the index does not fit it is made again from the logs, and the names of lost facts are taken over from the old one first.
+
+**What an open does not tell.** With an index that fits, nothing that is damaged before its place: a reader of such a record gets "damaged", and `check` finds it.
+
+**A correction.** "Behind a loss the log goes on in a new segment, so no place is ever used twice" is true where the last file is shorter than what is known of it, and where a note or `confirmed` names a segment that is gone. It is not true where a whole last file is gone that only the index knew: then the next segment gets the old number. The index is made again there, and where syncs are not kept
+none is believed that the store was not closed with. By reading.
+
+## The log: what is behind the hash
+
+Sizes are guesses by reading, none of it is built, where nothing else is said.
+
+| What | Why | Size |
+|---|---|---|
+| A log that ends inside a tidied segment: its header says where the tidying ended, so a place behind that is not old | the index is made again at every open until the log goes on in a new segment | the header has the number already, no new format; not estimated |
+| No tidying where names of new files are not kept, unless the host asks for it (**decided**) | a tidying can lose old data there | small in the log; the other way, that an open gives up the old file when it has seen the new one, 40 to 80 lines, for each erasure would have to write over both |
+| `own-first` names a segment that is not there, and files before it are: begin with those | facts that are on the disk are called lost | about 10 lines, no format |
+| `own-first` says where to the facts were moved | it is the one word that hides a later loss | a third number: a new format of that note |
+| The index keeps a word of what is in its last commit: a checksum over the checksums of that commit's heads | an index of another copy of the store, whose place is a commit's end by chance, is believed | 30 to 40 lines and 400 to 700 bytes in the log, and the index's side |
+| Damage at the index's place is told once, by a word in `not-told` before the cut | no open tells it now | not estimated |
+| Tell that the newest word in `confirmed` is damaged, also if an older one is sound | the last commit damaged together with that word is cut off without a loss being told, if no index has it | not estimated |
+| `confirmed` is written before an open writes over the place where it says an erasure again | sectors of zeros there forget the erasure for an index that is behind | some hundred bytes, 1 or 2 syncs in that open alone |
+| A whole last file is gone that only the index knew: go on in a new segment there too | see the correction above | not estimated |
+| Sixteen bytes of a keyed hash for each erased statement that a walk has to remember | a walk holds 13.6 MB at 100,000 of them (measured) | not estimated |
+| List the folder once, in place of trying 65,536 names, where the facts and their note are lost | 0.2 s on a disk (measured) | not estimated; a host that cannot list pays as now |
+| One number that counts the mends an open makes without a word | "1 after a power cut is normal, a number at every open is not" | not estimated |
+| Six hash maps of the store and the log are one kind of map | room under the limit of 1 MB | about 1.7 KB less |
+| `log_hurt_again` asks which things are missing, and not only whether a loss is told | it is wide there | tests alone |
