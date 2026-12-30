@@ -1,6 +1,6 @@
 # What is shown of step 1 (CIRISPersist#1389), and what is not
 
-## What stands on this head (2026-12-30, 15:45 UTC): read this first
+## What stands on this head (2026-12-30, 15:35 UTC): read this first
 
 **The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. It is a candidate and not named yet: the round below is still running.
 The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
@@ -19,7 +19,7 @@ The rest of this page is older in many places; each number there names the commi
 | all the store's tests, the tool's, and those of C and E that touch an open, plain (not `store_mistakes`) | `21a252069`, the same `src` | 322 passed, 0 failed | part D |
 | the searches with `FULL=1` for a second loss and for indexes that open twice | `21a252069`, the same `src` | 338,802 and 183,157 opens, 0 silent; see "The store on a full disk" and what follows it | part D |
 | the size of a program that ends at a panic, `proof_size` | `21a252069`, the same `src` | 1,038,464 bytes of 1,048,576: 10,112 left | part D |
-| `tool_*` and `check_*`, plain | `128a0f09d` | 78 passed, 0 failed, 2 ignored | part G |
+| `tool_*` and `check_*`, plain | `b42591d82` | 78 passed, 0 failed, 2 ignored | part G |
 
 **Red tests left:** none that is known, on any run named here.
 
@@ -31,7 +31,7 @@ The rest of this page is older in many places; each number there names the commi
 | C, the index | 97 | not run; 97 of 97 on `75893a1d`, plain and with `SHIFT=1` |
 | D, the store | 108 | 107 found. No test found the 108th any more since mend (f); `store_unheld` has a test for it now, red with it |
 | E, these tests | 81 | **not run**, only that each still fits the source |
-| G, the tool | 109 | not run |
+| G, the tool | 109 | running since 15:33, plain and then with `SHIFT=1` |
 
 ### What is NOT run on this `src`
 
@@ -62,7 +62,7 @@ The rest of this page is older in many places; each number there names the commi
 | An open that did not come to its end | the next can say "facts may be lost" and mean a may | the same |
 | `counts` counts marks | one loss can be several | the same |
 | An index just made is called `Older` | the index is made again at every open until a new segment; the reason told is wrong | "Known: an index that was just made .." |
-| An index of another copy whose place is by chance the end of a commit of this log | it is believed; 5 of 1,500 | "A store that is hurt .." |
+| An index of another copy whose place is by chance the end of a commit of this log | it is believed (5 of 1,500): **what only this log has reads as not there, and an erasure of it erases nothing and says so only by its count 0**; delete that index | "A store that is hurt ..", "What is not shown" |
 | Zeros at the beginning of an erasure that an open was saying again | 1,196 of 1,880 such stops lose the erasure to a kept index that is behind: "damaged" and not "erased" | "An open destroys no witness .." |
 | A deleted fact whose last record is destroyed, no index | reads "damaged", its value is not shown | "Three questions that were open" |
 | An index lost in the middle of a tidying of facts, or of another store | facts gone without a word, after 1 of 6 steps | "The store on a full disk" |
