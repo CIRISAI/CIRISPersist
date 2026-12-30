@@ -329,7 +329,7 @@ fn after_a_small_hurt_the_store_opens_and_every_call_works() {
 #[test]
 fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
     let variants = if std::env::var("FULL").is_ok() { 12 } else { 1 };
-    let (mut rng, mut hurts, mut cuts, mut silent) = (seeded(5), 0, 0, BTreeMap::<String, u64>::new());
+    let (mut rng, mut hurts, mut cuts, mut torn, mut silent) = (seeded(5), 0, 0, 0, BTreeMap::<String, u64>::new());
     for (kind, store) in stores() {
         let small = kind != "many segments";
         let of_facts: Vec<&String> = store.disk.0.keys().filter(|n| n.contains("own")).collect();
@@ -356,6 +356,7 @@ fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
                     for variant in 0..variants {
                         let cut = record.disk(after, variant, &mut rng);
                         cuts += 1;
+                        torn += u64::from(cut != record.disk(after, 1, &mut Rng(0)));
                         let place = || format!("{kind}, {how:?} in {names:?}, index {index}, cut after {after}");
                         let (s, opening, files) = open_any(&cut, small).unwrap_or_else(|e| panic!("{}: {e}", place()));
                         unrecorded_is_right(&s, &files.disk(), &opening).unwrap_or_else(|e| panic!("{}: {e}", place()));
@@ -367,8 +368,8 @@ fn a_cut_in_the_open_that_finds_facts_lost_does_not_hide_it() {
             }
         }
     }
-    println!("{hurts} hurts that lose facts, {cuts} cuts in the open that finds them; silent: {silent:?}");
-    assert!(hurts > 60 && cuts > 5000, "{hurts} hurts, {cuts} cuts");
+    println!("{hurts} hurts that lose facts, {cuts} cuts in the open that finds them, {torn} of them lost something; silent: {silent:?}");
+    assert!(hurts > 60 && torn > 2000, "{hurts} hurts, {cuts} cuts, {torn} lost something");
     assert!(silent.is_empty(), "{silent:?}");
 }
 
@@ -1365,16 +1366,18 @@ fn a_cut_in_a_tidying_beside_zeros_hides_nothing() {
     println!("tidied: {first:?}, and once more {again:?}");
     assert!(files.disk().0.contains_key("log-00000002") || first.is_ok(), "{first:?}");
     let record = files.record();
-    let mut cuts = 0;
+    let (mut cuts, mut torn) = (0, 0);
     for after in (0..=record.len()).step_by(step) {
         for variant in 0..4 {
             let cut = record.disk(after, variant, &mut rng);
             cuts += 1;
+            torn += u64::from(cut != record.disk(after, 1, &mut Rng(0)));
             assert!(!look(without_index(cut.clone()).disk(), &format!("cut after {after}, {variant}, the index gone")));
             assert!(!look(cut, &format!("cut after {after}, {variant}")));
         }
     }
-    println!("{cuts} cuts in {} operations, {begun} of them in the first open", record.len());
+    println!("{cuts} cuts in {} operations, {begun} of them in the first open; {torn} lost something", record.len());
+    assert!(torn > 100);
 }
 
 /// Every hurt there is, with leave to begin a lost log anew, as a node may give it: the store opens, whatever is gone, and

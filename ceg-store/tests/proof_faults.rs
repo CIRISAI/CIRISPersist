@@ -66,7 +66,7 @@ fn a_killed_process_then_an_open_then_a_cut() {
 /// a piece. They are there afterwards, whatever the killed process had begun.
 #[test]
 fn a_killed_process_then_a_change_then_a_cut() {
-    let (mut disks, mut lost) = (0, BTreeMap::<String, (u64, String)>::new());
+    let (mut disks, mut torn, mut lost) = (0, 0, BTreeMap::<String, (u64, String)>::new());
     for seed in 1..=if full() { 6 } else { 2 } {
         let files = any_disk(seed + 1);
         let mut run = Run::new(&files, seed, settings(), None).unwrap();
@@ -84,7 +84,9 @@ fn a_killed_process_then_a_change_then_a_cut() {
             let now = files.record();
             for variant in 0..if full() { 6 } else { 2 } {
                 disks += 1;
-                let cut = SimFiles::from_disk(now.disk(now.len(), variant, &mut Rng(variant)), false);
+                let cut = now.disk(now.len(), variant, &mut Rng(variant));
+                torn += u64::from(after < record.len() && cut != files.disk());
+                let cut = SimFiles::from_disk(cut, false);
                 let what = match open(&cut) {
                     Err(e) => Some(format!("does not open: {e}")),
                     Ok((s, _)) => {
@@ -105,8 +107,8 @@ fn a_killed_process_then_a_change_then_a_cut() {
             }
         }
     }
-    println!("{disks} disks; confirmed and not there: {lost:?}");
-    assert!(lost.is_empty(), "{lost:?}");
+    println!("{disks} disks, on {torn} the cut lost something; confirmed and not there: {lost:?}");
+    assert!(torn > 300 && lost.is_empty(), "{torn}, {lost:?}");
 }
 
 /// The file of the last operation before the kill.

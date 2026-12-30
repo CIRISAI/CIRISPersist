@@ -94,6 +94,8 @@ struct State {
     free: Option<u64>,
     faults: Vec<(u64, Fault)>,
     flips: Vec<(u64, u64)>,
+    /// Faults that came, and bits that were flipped.
+    struck: u64,
     /// Folders with an entry that is not safe: its sync failed, or the process was killed before it. With
     /// `by_file` the files whose sync failed when they were made.
     failed: BTreeSet<Arc<str>>,
@@ -145,7 +147,9 @@ impl State {
     /// Is a fault of this kind due? It waits for the first operation it can happen to.
     fn due(&mut self, fault: Fault) -> bool {
         let i = self.faults.iter().position(|f| f.0 <= self.count && f.1 == fault);
-        i.map(|i| self.faults.remove(i)).is_some()
+        let is = i.map(|i| self.faults.remove(i)).is_some();
+        self.struck += u64::from(is);
+        is
     }
 
     /// Take room for `more` bytes; how many there is room for.
@@ -231,7 +235,12 @@ impl SimFiles {
         let mut s = self.state();
         let Some(&file) = s.names.get(name) else { return false };
         let content = Arc::make_mut(&mut s.contents[file]);
-        content.get_mut(at as usize).map(|b| *b ^= 1 << (bit % 8)).is_some()
+        let Some(b) = content.get_mut(at as usize) else { return false };
+        let was = *b;
+        *b ^= 1 << (bit % 8);
+        let is = *b != was;
+        s.struck += u64::from(is);
+        true
     }
 
     /// How many bytes are free. `None`: no end to it.
@@ -239,10 +248,10 @@ impl SimFiles {
         self.state().free = bytes;
     }
 
-    /// Whether every fault that was asked for has come, and every bit that was to be flipped in a read was read.
-    pub fn no_fault_waits(&self) -> bool {
-        let s = self.state();
-        s.faults.is_empty() && s.flips.iter().all(|f| f.0 < s.reads)
+    /// How many faults came to an operation, and how many bits were flipped, in a read or on the disk. One that was asked for and never
+    /// came is none.
+    pub fn struck(&self) -> u64 {
+        self.state().struck
     }
 
     /// Take back every fault, and the full disk.
@@ -447,9 +456,11 @@ impl File for SimFile {
         buf[..n].copy_from_slice(&content[from..from + n]);
         if n > 0 {
             let read = s.reads;
-            for (_, bit) in s.flips.iter().filter(|f| f.0 == read) {
+            let bits: Vec<u64> = s.flips.iter().filter(|f| f.0 == read).map(|f| f.1).collect();
+            for bit in bits {
                 let bit = (bit % (n as u64 * 8)) as usize;
                 buf[bit / 8] ^= 1 << (bit % 8);
+                s.struck += 1;
             }
             s.reads += 1;
         }
