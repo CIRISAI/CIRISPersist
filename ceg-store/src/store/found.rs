@@ -337,3 +337,10 @@ pub fn not_told<F: Files>(files: &F) -> Result<NotTold> {
         unread: size - found.written.2.min(size),
     })
 }
+
+/// Whether these two are one loss, by the function with which the store takes each once: for a tool that finds damage itself and
+/// has some from [`not_told`] too.
+#[cfg(feature = "check")]
+pub fn is_one_loss(a: &Damage, b: &Damage) -> bool {
+    same(a, b)
+}
