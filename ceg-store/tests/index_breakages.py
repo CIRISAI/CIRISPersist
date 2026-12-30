@@ -315,6 +315,11 @@ M = [
     ('an open goes on from an error and does not tell of it',
      [('src/store/mod.rs', 'evidence.broke.get_or_insert_with(|| again::why(&e));', '')],
      [('index_kept_until_noted', {}, 'an_error_does')]),
+    # each of the two says it alone, so both go
+    ('the index goes before a loss of the log is in the note',
+     [('src/store/mod.rs', 'log::with_room(&**files, &mut || evidence.write(&**files))?;', ''),
+      ('src/store/mod.rs', '    write_evidence(&mut log, &mut opening.used_reserve, &**files, evidence)?;\n    Ok((log, opening))', '    Ok((log, opening))')],
+     [('index_kept_until_noted', {}, 'nor_does')]),
     ('the index goes before the note',
      [('src/store/mod.rs', 'true => note(log, used, &mut || evidence.write(files)),', 'true => note(log, used, &mut || Ok(())),')],
      [('index_kept_until_noted', {}, 'an_error_does')]),
