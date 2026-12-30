@@ -112,7 +112,10 @@ M = [
     # files set aside, and what lies beside a damage
     ("set aside is said before it is so", [(VIEW, "if n > 0 && !self.is_lost(kind) {", "if n > 0 {")], [CMD]),
     ("list does not say that it is yet to come", [(LIST, 'if view.is_lost(kind) { "the next open would set aside" }', 'if false { "the next open would set aside" }')], [CMD]),
-    ("a lost log is not in the last line", [(CHECK, "0 if view.was_lost().next().is_some() =>", "0 if false =>")], [CMD]),
+    ("a lost log is not in the last line", [(CHECK, "_ if view.was_lost().next().is_some() => Some(\"a log was\"),", "")], [CMD]),
+    ("statements-lost is not told", [(VIEW, "if self.has_said(STATEMENTS_LOST)? {", "if false {")], [CMD]),
+    ("lost statements are not in the last line", [(CHECK, "(true, false) => Some(\"statements were\"),", "(true, false) => None,")], [CMD]),
+    ("lost facts hide that statements are lost too", [(CHECK, "Some(\"statements and facts were\")", "Some(\"facts were\")")], [CMD]),
     ("any name shows the first file set aside", [(VIEW, "aside.iter().find(|a| a.1 == name) else", "aside.iter().find(|_| true) else")], [CMD]),
     ("the key of a fact is read at the wrong place", [(RAW, "Some((space, head.get(16..16 + usize::from(len))?))", "Some((space, head.get(4..4 + usize::from(len))?))")], [CMD]),
     ("no salt from another file set aside", [(VIEW, "                salt = Segment::of_file(&self.look, other)?.and_then(|s| s.header()).map(|h| h.salt);", "")], [CMD]),
