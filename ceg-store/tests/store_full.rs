@@ -887,6 +887,40 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     assert!(told_of_a_cut > 100, "{told_of_a_cut}");
 }
 
+/// The end of the log is lost and only the index knows it, and what is left of the last commit is cut off. An open that is killed
+/// behind that leaves another end to the next one. It is one loss all the same and told once; `counts` may count it for two.
+#[test]
+fn a_lost_end_is_one_whichever_open_tells_of_it() {
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    (0..5).for_each(|n| put(&s, n).unwrap());
+    s.flush().unwrap();
+    let older = files.disk().0["confirmed"].clone();
+    (5..8).for_each(|n| put(&s, n).unwrap());
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.insert("confirmed".into(), older);
+    let last = disk.0.keys().rfind(|n| n.starts_with("log-0")).unwrap().clone();
+    let log = std::sync::Arc::make_mut(disk.0.get_mut(&last).unwrap());
+    log.truncate(log.len() - 100);
+    let files = SimFiles::from_disk(disk, true);
+    let at_once = open(&files).unwrap().1;
+    let ends = |o: &Opening| o.damage.iter().filter(|d| d.kind == log::Harm::End).cloned().collect::<Vec<_>>();
+    assert!(ends(&at_once).len() == 1 && at_once.cut > 0, "{at_once:?}");
+    let (record, mut later) = (files.record(), 0);
+    for at in 0..record.len() {
+        let killed = record.killed(at);
+        if killed.disk().0.get("not-told").is_none_or(|b| b.is_empty()) {
+            continue;
+        }
+        later += u32::from(killed.disk().0[&last].len() < at_once.damage[0].at as usize);
+        let then = open(&killed).unwrap().1;
+        assert_eq!((ends(&then), then.cut), (ends(&at_once), at_once.cut), "killed at {at}");
+        assert!(then.statements_lost && then.counts.statements >= at_once.counts.statements, "killed at {at}");
+    }
+    assert!(later > 5, "{later} opens were killed behind the cut");
+}
+
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is
 /// made up for an index that was not there.
 #[test]
