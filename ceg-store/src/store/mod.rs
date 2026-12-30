@@ -815,11 +815,10 @@ fn lost_names<F: Files, I: Index>(
     if !news.any && !indexed && evidence.asked.is_none() {
         return Ok(vec![]);
     }
-    if evidence.asked.is_none() {
+    if !evidence.has_all_names() {
         let names = covered.map_or(Err(Error::Stopped), |_| again::caught(|| lost::names(index, news)));
-        if let Ok(names) = names {
-            evidence.has_asked(names, covered);
-        }
+        let (names, asked) = names.map_or((vec![], None), |names| (names, covered));
+        evidence.has_asked(names, asked);
     }
     match evidence.asked {
         Some(covered) => {
@@ -839,7 +838,7 @@ fn lost_names<F: Files, I: Index>(
             news.lost.extend(lost::marks(files, lost::INDEXED)?.into_iter().filter(|m| !known.contains(m)));
             news.lost.append(&mut news.held);
             news.lost.push(lost::NO_PLACE);
-            Ok(vec![])
+            Ok(evidence.names.clone())
         }
     }
 }

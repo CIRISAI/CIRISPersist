@@ -38,6 +38,8 @@ pub(super) struct Found {
     pub names: Vec<Fact>,
     /// So much of it is in the file: how many damages, whether an index was being made, and how long that is.
     written: (usize, bool, u64),
+    /// So many damages were known when it was asked. They stand before the names in the file, and what was found since behind them.
+    known: usize,
 }
 
 /// By their number in the file.
@@ -190,7 +192,7 @@ impl Found {
             match kind {
                 MADE => (found.making, found.asked, found.names) = (false, None, vec![]),
                 DAMAGED.. => {
-                    found.making = true;
+                    (found.making, found.known) = (true, found.damage.len());
                     found.asked =
                         (d.len > 0).then_some(Position { segment: (d.len >> 32) as u32, offset: d.len as u32 });
                     found.broke = match kind {
@@ -214,10 +216,18 @@ impl Found {
         (self.broke, self.making, self.written.1) = (Some(why), false, false);
     }
 
-    /// These names an index had, up to there. The file may say already that one is being made, for an open was killed right after that:
-    /// then it is said once more, with them.
+    /// Whether an index has said all names of facts that are lost now. One that an open before this asked did not know of what was lost since.
+    pub(in crate::store) fn has_all_names(&self) -> bool {
+        let is_new = |d: &Damage| d.kind != Harm::Cut && lost::is_of_facts(d);
+        self.asked.is_some() && !self.damage.iter().skip(self.known).any(is_new)
+    }
+
+    /// These names an index has, up to there; and those that were there stay. The file may say already that one is being made, for an open was
+    /// killed right after that: then it is said once more, with them.
     pub(in crate::store) fn has_asked(&mut self, names: Vec<Fact>, covered: Option<Position>) {
-        (self.names, self.asked, self.written.1) = (names, covered, false);
+        let more: Vec<_> = names.into_iter().filter(|n| !self.names.contains(n)).collect();
+        self.names.extend(more);
+        (self.asked, self.written.1, self.known) = (covered, false, self.damage.len());
     }
 
     /// How many bytes were cut off.

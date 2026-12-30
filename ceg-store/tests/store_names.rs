@@ -286,7 +286,10 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
         let (record, mut rng, mut named, mut said) = (files.record(), seeded(3), 0, 0);
         let mut only_there = 0;
         for after in 0..=record.len() {
-            for variant in 0..8 {
+            // Only a cut that loses the index and keeps the note meets what is asked here, and that is a matter of chance at a few operations: where one of
+            // eight does, forty more are tried.
+            let (mut variant, mut last, before) = (0, 8, only_there);
+            while variant < last {
                 for next in [1, 2] {
                     let files = SimFiles::from_disk(cuts.disk(&record, after, variant, &mut rng), false);
                     // the old index is gone and the new one has them not yet
@@ -304,11 +307,14 @@ fn no_name_is_lost_without_a_word_when_the_power_goes() {
                     s.close().unwrap();
                     assert!(files.open("not-told", false).unwrap().is_none());
                 }
+                variant += 1;
+                last = if only_there > before { 48 } else { 8 };
             }
         }
         println!("{} operations: {named} opens with all names, {said} without some that say so", record.len());
         println!("{only_there} times nothing had them but the note");
-        assert!(named > 100 && only_there > 10 && said == 0, "{named} {said} {only_there}");
+        // with SHIFT 0 to 7 it is 184 at the least where a deleted file is gone at once, and 58 where it may be back
+        assert!(named > 100 && only_there > 30 && said == 0, "{named} {said} {only_there}");
     }
 }
 

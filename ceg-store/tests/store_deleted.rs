@@ -56,7 +56,12 @@ fn look(disk: Disk, truth: &Truth, what: &str) -> Option<(usize, usize)> {
 fn borders(file: &[u8]) -> Vec<usize> {
     let mut at = vec![1024];
     while let Some(&[0xCE, _, _, _, a, b, c, d]) = file.get(at[at.len() - 1]..at[at.len() - 1] + 8) {
-        at.push(at[at.len() - 1] + u32::from_le_bytes([a, b, c, d]) as usize);
+        let next = at[at.len() - 1] + u32::from_le_bytes([a, b, c, d]) as usize;
+        // a power cut may leave the head of a record and not all of it
+        if next > file.len() {
+            break;
+        }
+        at.push(next);
     }
     at
 }
