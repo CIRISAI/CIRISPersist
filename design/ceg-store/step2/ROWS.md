@@ -12,6 +12,9 @@ damaged row (`tests/ceg_damaged_and_said.rs`, and those in `takedown_rooms.rs`, 
 and `watched.rs`, its test `tests/ceg_gate_facts.rs`; section 18). Nobody reads it before step 3 does. The three files `ROOMS_REVIEW*`, a review for step 3. And the first part of this page and
 `is_under.patch.txt`, which are new. S's head has commits that are not merged here yet: `s2-beside`, two tests mended for other seeds, and pages of other parts.
 
+**Since these runs:** a test for the person's answer, a file in chunks and a list that comes late, each with a damaged eviction, and two planted mistakes for them (17 in
+`plants_damaged.py` now). The test is green, and red for each of the three doors when its guard is taken out by hand. The two mistakes have not run with the script yet.
+
 **What ran:**
 
 | what | on | result |
@@ -38,15 +41,15 @@ not run yet.**
 
 **Only read, not run:**
 
-- Three of the doors that cut what was withdrawn are made within `Engine::cutting` and have no test with a damaged row: the disclosures of withdrawals that come late, `own_copy_answer`, and a
-  file in chunks. The guard in `drop_erased_row` has none either: in the scenes the note before it holds the cut back already.
+- The guard in `drop_erased_row` has no test with a damaged row: in the scenes the note before it holds the cut back already. Nor has the cut of the disclosures of a withdrawal whose signer's
+  list came late.
 - Two lines of `cutting` have no planted mistake, for no scene showed a difference without them; the reason is in `plants_damaged.py`.
 - On a full disk the number of losses can miss a new one (`ceg-store/src/store/lost.rs`), and `unseen_loss` goes by the number alone.
 - That no gate reads a kind of fact that `changed.rs` does not tell, in a scene that `ceg_gate_facts.rs` does not have.
 
 **What is left, in this order:**
 
-1. Merge S's head here, then all checks once more on the commit that is named: the suite, clippy both ways, `shell.py`, all plants, SHIFT 0 to 15.
+1. Merge the commit of `ceg-store/s2-second` that S names, and no other before it, then all checks once more on it: the suite, clippy both ways, `shell.py`, all plants, SHIFT 0 to 15.
 2. "beside"'s table over S's mend: whatever it finds in the reads is this part's.
 3. Tests for what is only read above, the full disk first.
 4. `is_under` and `is_namer` in `ceg-store`: one look instead of a list, for the look at the index. The patch is `is_under.patch.txt`; it is for the next hash of step 1, and applies to the

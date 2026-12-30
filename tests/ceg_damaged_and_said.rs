@@ -6,7 +6,9 @@
 #[allow(unused_imports)]
 mod erase_scene;
 
+use ciris_persist::ask::chunks::{plan_file, ManifestOutcome};
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
+use ciris_persist::ask::own_copy::Answer;
 use ciris_persist::ask::produce::{
     content_withdraw, evict_device, file_row, further_voice, key_record, occurrence, BindingScope,
     ContentFacts, Eviction, FileAddress, FileBody, GrantPlacement, GroupKind, KeyRecord,
@@ -142,6 +144,7 @@ struct Scene {
     b: Person,
     k: Person,
     head: [u8; 32],
+    group: String,
     file: Vec<u8>,
     digest: [u8; 32],
     /// What the eviction of K names.
@@ -202,6 +205,7 @@ async fn scene_at(dsn: &str) -> Scene {
         b,
         k,
         head,
+        group: founded.group.clone(),
         file,
         digest,
         record,
@@ -243,6 +247,10 @@ impl Scene {
 
     /// K takes the author's file back, as the author.
     async fn k_withdraws(&self) -> Vec<u8> {
+        self.k_takes_back(&self.file).await
+    }
+
+    async fn k_takes_back(&self, statement: &[u8]) -> Vec<u8> {
         let as_the_author = Pen {
             kid: self.k.pen.kid,
             iss: self.author.pen.iss.clone(),
@@ -250,7 +258,7 @@ impl Scene {
         let draft = content_withdraw(
             &as_the_author,
             &Retraction {
-                target_statement: &self.file,
+                target_statement: statement,
                 head: &self.head,
                 voice: RoomVoice::Public,
                 asserted_at_ms: self.base + 8_000,
@@ -485,4 +493,88 @@ async fn a_sweep_says_that_a_withdrawals_own_ground_is_damaged() {
     let said = s.node.withdrawal_sweep().await.expect("sweep");
     assert_eq!((said.failed, said.settled), (0, 1), "{said:?}");
     assert!(!has(&s.node, &s.digest).await);
+}
+
+/// The author's file in chunks, whole on the node: its row, and the digest of its second chunk.
+async fn in_chunks(s: &Scene) -> (Vec<u8>, [u8; 32]) {
+    let bytes: Vec<u8> = (0..45_000u32).map(|i| (i / 7 % 251) as u8).collect();
+    let sid = format!("file-{}", hex::encode([0xC5; 32]));
+    let plan = plan_file(&sid, &bytes, 10_000, None).expect("plan");
+    let (signer, leaves) = (&s.author.engine, plan.leaves());
+    let top = signer.sign_stream_sth(&sid, &leaves, leaves.len() as u64);
+    let top = top.await.expect("a head");
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &s.group,
+        head: &s.head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: s.base + 2_500,
+    };
+    let body = FileBody::Public {
+        format: "application/octet-stream",
+        name: "g.bin",
+        codec: None,
+    };
+    let address = FileAddress::Stream(&sid);
+    let row = file_row(&s.author.pen, address, plan.size, None, &body, &facts);
+    let st = signer.sign_draft(&row.expect("a file row").draft).await;
+    let st = st.expect("signed");
+    let id = put(&s.node, &st).await;
+    let kept = s.node.put_file_manifest(&id, &plan.manifest, &top).await;
+    assert!(matches!(kept, Ok(ManifestOutcome::Stored(_))), "{kept:?}");
+    for (n, chunk) in plan.chunks.iter().enumerate() {
+        let kept = s.node.put_file_chunk(&id, n as u64, chunk).await;
+        kept.expect("a chunk");
+    }
+    (st, sha2::Sha256::digest(&plan.chunks[1]).into())
+}
+
+/// **The three doors that are left**: the person answers "delete" for a copy, the host cuts a file in chunks, and the assent that seats K is offered, which
+/// carries out what K withdrew before. While K sits, each deletes; once K is evicted none does, and none while the eviction or the assent to it is
+/// damaged.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_no_chunk_and_no_late_row_cuts_while_the_end_of_the_key_is_damaged() {
+    let mut wrong = vec![];
+    for door in ["the person's answer", "chunks", "the assent to K's seat"] {
+        for (evicted, damaged) in [
+            (false, None),
+            (true, None),
+            (true, Some(0)),
+            (true, Some(1)),
+        ] {
+            let s = scene().await;
+            let (st, digest) = match door {
+                "chunks" => in_chunks(&s).await,
+                _ => (s.file.clone(), s.digest),
+            };
+            let mut rows = vec![];
+            if evicted {
+                rows.extend(s.evicts_k().await);
+            }
+            hold(&s.node, &s.k_takes_back(&st).await).await;
+            assert!(has(&s.node, &digest).await, "{door}: it is here");
+            if let Some(n) = damaged {
+                damage(&s.node, &rows[n]).await;
+            }
+            let row = RowId::of_statement(&st).expect("row id");
+            match door {
+                "the person's answer" => {
+                    _ = s.node.own_copy_answer(&[row], Answer::Delete).await;
+                }
+                "chunks" => _ = s.node.cut_withdrawn_file_chunks(&row).await,
+                _ => {
+                    let list = s.node.federation_directory();
+                    let vote = list.edition2_voices(&s.voted).await.expect("held");
+                    _ = s.node.put_edition2_statement(&vote[0], None).await;
+                }
+            }
+            if has(&s.node, &digest).await != evicted {
+                wrong.push(format!("{door}, evicted {evicted}, damaged {damaged:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
