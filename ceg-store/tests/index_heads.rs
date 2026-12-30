@@ -89,7 +89,7 @@ fn a_damaged_head_does_not_give_a_state_that_is_written_over() {
             for variant in 0..3 {
                 let disk = record.disk(cut, variant, &mut rng);
                 for (head, how) in [(0, cut % 5), (1, (cut + 2) % 5)] {
-                    opens += 1;
+                    opens += u32::from(hurt(&disk, head, how).disk().0 != disk.0);
                     match look(&disk, head, how, cache, &states, safe) {
                         Ok(n) => newest += u32::from(n > safe),
                         Err(e) => wrong.push(format!(
@@ -149,7 +149,7 @@ fn nor_when_the_last_process_left_two_different_heads() {
                 let disk = record.disk(cut, 1, &mut Rng(shifted(seed)));
                 // the flush that was cut had not returned: only the one before it must be there
                 for head in 0..2 {
-                    opens += 1;
+                    opens += u32::from(hurt(&disk, head, cut % 5).disk().0 != disk.0);
                     if let Err(e) = look(&disk, head, cut % 5, 8 << 20, &states, 20) {
                         wrong.push(format!("seed {seed}, killed after {first}, then after {cut}, head {head}: {e}"));
                     }

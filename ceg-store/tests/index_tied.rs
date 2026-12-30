@@ -52,10 +52,11 @@ fn a_power_cut_leaves_nothing_untied() {
         }
     }
     drop(index);
-    let (record, mut tied, mut empty) = (files.record(), 0, 0);
+    let (record, mut tied, mut empty, mut lost) = (files.record(), 0, 0, 0);
     for after in 0..=record.len() {
         for variant in 0..4 {
             let disk = record.disk(after, variant, &mut Rng(shifted(variant + 9)));
+            lost += u32::from(disk.0 != record.disk(after, 1, &mut Rng(1)).0);
             let index = RedbIndex::open(SimFiles::from_disk(disk, false)).unwrap();
             match index.covers() == Default::default() {
                 true => empty += 1,
@@ -66,6 +67,6 @@ fn a_power_cut_leaves_nothing_untied() {
             }
         }
     }
-    println!("{tied} tied, {empty} with nothing in them");
-    assert!(tied > 100 && empty > 5, "{tied}, {empty}");
+    println!("{tied} tied, {empty} with nothing in them; {lost} cuts lost something");
+    assert!(tied > 100 && empty > 5 && lost > 100, "{tied}, {empty}, {lost}");
 }

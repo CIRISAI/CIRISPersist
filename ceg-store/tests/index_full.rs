@@ -576,7 +576,7 @@ fn a_sound_index_is_never_thrown_away() {
         }
         drop(index);
         assert!(large > 5 << 20, "{large}: one group");
-        let record = files.record();
+        let (record, closed) = (files.record(), files.disk());
         for after in (begun..=record.len()).step_by((record.len() / env("CUTS", 60) as usize).max(1)) {
             // killed: what it wrote is there
             let killed = SimFiles::from_disk(record.disk(after, 1, &mut ceg_store::sim::Rng(1)), true);
@@ -585,15 +585,14 @@ fn a_sound_index_is_never_thrown_away() {
                 assert!(i.thrown_away().is_none(), "seed {seed}, after {after}, {what}: {:?}", i.thrown_away());
                 i.newest().unwrap();
             };
+            let before = killed.disk();
             look(&killed, "killed");
-            looks += 1;
-            let opening = killed.record();
+            looks += u32::from(before.0 != closed.0);
+            let (opening, done) = (killed.record(), killed.disk());
             for after in 1..opening.len() {
-                look(
-                    &SimFiles::from_disk(opening.disk(after, 1, &mut ceg_store::sim::Rng(1)), false),
-                    "killed in the open or the close behind it",
-                );
-                in_an_open += 1;
+                let disk = opening.disk(after, 1, &mut ceg_store::sim::Rng(1));
+                in_an_open += u32::from(disk.0 != done.0);
+                look(&SimFiles::from_disk(disk, false), "killed in the open or the close behind it");
             }
         }
     }

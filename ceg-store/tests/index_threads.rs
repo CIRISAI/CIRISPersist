@@ -501,10 +501,12 @@ fn a_sync_that_fails_under_readers() {
         files.fail_at(files.operations(), Fault::Sync);
         let want = everything(&model, IDS).unwrap();
         armed.store(true, Ordering::SeqCst);
+        let failed = AtomicBool::new(true);
         std::thread::scope(|s| {
             for _ in 0..3 {
                 s.spawn(|| loop {
                     match everything(&index, IDS) {
+                        _ if !failed.load(Ordering::SeqCst) => break,
                         Ok(all) => {
                             same(&all, &want, "while a sync fails");
                             right.fetch_add(1, Ordering::SeqCst);
@@ -517,8 +519,10 @@ fn a_sync_that_fails_under_readers() {
                     }
                 });
             }
-            let failed = index.flush();
-            assert!(matches!(failed, Err(Error::Io(_))), "{failed:?}");
+            let flushed = index.flush();
+            // else the readers would never end
+            failed.store(flushed.is_err(), Ordering::SeqCst);
+            assert!(matches!(flushed, Err(Error::Io(_))), "{flushed:?}");
         });
         drop(index);
         // not where it was flushed: the file is not used again

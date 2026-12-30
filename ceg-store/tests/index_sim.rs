@@ -185,6 +185,8 @@ fn a_power_cut_leaves_an_earlier_commit_whole() {
             report.disks > disks / 3 && report.different > disks / 8 && report.second_cuts > disks / 40,
             "{report}"
         );
+        // a cut that loses nothing leaves one disk for each operation
+        assert!(report.different > 2 * report.operations, "too few cuts lost something: {report}");
         assert!(work.shrank.load(Ordering::Relaxed), "no cut around a file getting shorter");
     }
 }

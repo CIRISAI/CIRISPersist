@@ -642,7 +642,10 @@ What it does **not** do:
 3. **A new index that needs more room than the old one gave back is not made, and the store does not start.** Some KB can be missing even if nothing was added. The old one is gone by then, so the next start
    needs all of the room. The same where there is no index. The log is as it was, and with room the store opens. `index::least_room` is a true lower bound of what it needs:
    60,000 bytes and 200 for each statement; usual rows took 1,140 bytes each, so the length of the old file says more.
-4. **btrfs and ZFS** want room even to write over what is there. Not tried; the index may be lost there as in 1.
+4. **A file system that wants room even to write over what is there (btrfs, ZFS): NOT TRIED on one.** By a file layer that refuses it (`index_rule`,
+   `a_head_that_cannot_be_written_is_told`): redb changes its head at every open, and if that cannot be written the store gives up a sound index, makes it again in the room of the old one, with
+   its proofs gone, and says so (`index_broke` is `Full`). That repeats at every open while the disk is full. No answer is wrong. It was so before `RedbIndex::look` too: the same test on
+   ae98382b says the same. A sync that fails at an open does the same, on any file system.
 
 To be done next, a design and not built, for 2 and 3: from the first write that the file refuses `Blocks` keeps every write in memory, up to a bound that the host
 sets, and reads what it has there first. `flush` says `Full` until all of it is written out, so nobody takes it for safe. With room it writes the blocks, then the sums, a sync,

@@ -100,10 +100,11 @@ fn nor_after_a_power_cut_and_an_open() {
     let files = SimFiles::from_disk(before, true);
     change(&files, KEY, None);
     let record = files.record();
-    let (mut finished, mut asks) = (0, 0);
+    let (mut finished, mut asks, mut lost) = (0, 0, 0);
     for after in 0..=record.len() {
         for variant in 0..4 {
             let files = SimFiles::from_disk(record.disk(after, variant, &mut seeded(variant)), false);
+            lost += u32::from(files.disk().0 != record.disk(after, 1, &mut seeded(1)).0);
             let was_there = files.disk().0[LOG].windows(OLD.len()).any(|w| w == OLD);
             if open(&files).unwrap().0.fact(1, KEY).unwrap().is_some() {
                 // the deletion was never confirmed, and is not there
@@ -117,8 +118,11 @@ fn nor_after_a_power_cut_and_an_open() {
             }
         }
     }
-    println!("{finished} opens had something to finish, {asks} disks asked");
-    assert!(finished > 5 && asks > 2000, "too few opens had anything to finish, so this test shows nothing");
+    println!("{finished} opens had something to finish, {asks} disks asked, {lost} cuts lost something");
+    assert!(
+        lost > 5 && finished > 5 && asks > 2000,
+        "too few opens had anything to finish, so this test shows nothing"
+    );
 }
 
 /// It takes two faults: the disk gives back what was there before the old value was written over, AND the deletion is lost.
@@ -181,11 +185,12 @@ fn moved_then_deleted(removed: bool) {
     drop(s);
 
     let record = files.record();
-    let (mut disks, mut lost, mut damaged) = (0, 0, 0);
+    let (mut disks, mut lost, mut damaged, mut cuts) = (0, 0, 0, 0);
     // the first of the two has six times the disks
     for after in (begun as usize..=record.len()).step_by(if removed { 1 } else { 3 }) {
         for variant in 0..3 {
             let files = SimFiles::from_disk(record.disk(after, variant, &mut seeded(variant)), false);
+            cuts += u32::from(files.disk().0 != record.disk(after, 1, &mut seeded(1)).0);
             let is_deleted = open(&files).unwrap().0.fact(1, KEY).unwrap().is_none();
             if !is_deleted {
                 continue;
@@ -212,8 +217,10 @@ fn moved_then_deleted(removed: bool) {
             }
         }
     }
-    println!("{disks} disks, {lost} say that facts are lost, {damaged} that this one is damaged");
-    assert!(disks > 100 && lost > 100);
+    println!(
+        "{disks} disks, {lost} say that facts are lost, {damaged} that this one is damaged; {cuts} cuts lost something"
+    );
+    assert!(disks > 100 && lost > 100 && cuts > 10, "{disks}, {lost}, {cuts}");
 }
 
 /// One record is lost, and then a tidying is told to give up what is damaged, which is what a store that has lost records
@@ -221,7 +228,7 @@ fn moved_then_deleted(removed: bool) {
 /// replaced, with the index or without; and where a fact is missing after it the store says that facts are lost.
 #[test]
 fn nor_after_a_tidying_that_gives_up_what_is_damaged() {
-    let (mut disks, mut gave_up, mut lost) = (0, 0, 0);
+    let (mut disks, mut gave_up, mut lost, mut cuts) = (0, 0, 0, 0);
     for value in [None, Some(NEW)] {
         let files = SimFiles::new();
         change(&files, KEY, Some(OLD));
@@ -258,6 +265,7 @@ fn nor_after_a_tidying_that_gives_up_what_is_damaged() {
             let step = if disks % 7 == 0 { 3 } else { record.len() };
             for after in (begun..record.len()).step_by(step).chain([record.len()]) {
                 let disk = record.disk(after, after as u64 % 3, &mut seeded(1));
+                cuts += u32::from(disk.0 != record.disk(after, 1, &mut seeded(1)).0);
                 for with_index in [true, false] {
                     let mut disk = disk.clone();
                     if !with_index {
@@ -278,6 +286,6 @@ fn nor_after_a_tidying_that_gives_up_what_is_damaged() {
             }
         }
     }
-    println!("{disks} disks, {gave_up} tidyings had something to give up, {lost} disks say that facts are lost");
-    assert!(gave_up > 10 && lost > 10);
+    println!("{disks} disks, {gave_up} tidyings had something to give up, {lost} disks say that facts are lost, {cuts} cuts lost something");
+    assert!(gave_up > 10 && lost > 10 && cuts > 10, "{gave_up}, {lost}, {cuts}");
 }
