@@ -32,6 +32,10 @@ for SHIFT in $(seq "$1" "$2"); do
     one full "$test" --ignored --exact the_disk_is_full_for_a_while --nocapture
     one agents "$test" --ignored --exact \
         every_step_of_an_agent_that_one_side_leaves_out_is_found --nocapture
+done
+# The longest one last: a hundred differences, each hunted for.
+for SHIFT in $(seq "$1" "$2"); do
+    export SHIFT
     one planted env BESIDE_STEPS=20000 "$test" --ignored --exact \
         every_planted_difference_is_found --nocapture
 done
