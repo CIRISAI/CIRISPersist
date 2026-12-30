@@ -960,6 +960,8 @@ async fn what_is_over_a_row_is_the_same_from_below_and_from_above() {
     // over it too, and of another family
     let other = row(1, "key:record", "S", 9_000, vec![refs(&[("target", head)])]);
     both.put(&other).await;
+    // asked once with fewer rows of the family than are read from below, and once with more
+    let mut asked = vec![];
     for n in 0..FEW as u64 + 20 {
         // every third one names nobody here
         let named = [("prev", if n % 3 == 0 { RowId([3; 32]) } else { last })];
@@ -982,8 +984,11 @@ async fn what_is_over_a_row_is_the_same_from_below_and_from_above() {
             let two = both.ceg.edition2_rows_where(&selector).await.expect("read");
             assert_eq!(one, two);
             assert_eq!(two, over.iter().copied().collect::<Vec<_>>());
+            let family = both.ceg.edition2_rows_of_family("chat:general").await;
+            asked.push(family.expect("read").len() > FEW);
         }
     }
+    assert_eq!(asked, [false, true]);
 }
 
 /// A row whose text is damaged is over nothing, and no way leads through it: the same from the few rows of the asked

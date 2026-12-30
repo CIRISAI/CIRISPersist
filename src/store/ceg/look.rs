@@ -925,6 +925,7 @@ mod tests {
         put(&ceg, &mark, 0..5).await;
         let open_store = Arc::downgrade(&ceg.open);
         drop(ceg);
+        assert!(open_store.upgrade().is_none(), "it is still open");
         let begun = Instant::now();
         run(&open_store, &files(folder.path()));
         assert!(begun.elapsed() < Duration::from_millis(100));
