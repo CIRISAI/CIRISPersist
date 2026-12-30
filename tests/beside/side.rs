@@ -423,10 +423,17 @@ impl Side {
                 Ans::Text(format!("{done:?}, the report is {state:?}"))
             }
             Op::TakedownSweep => Ans::Text(format!("{:?}", self.engine().takedown_sweep().await)),
-            Op::Finalize(n) => Ans::Text(format!(
-                "{:?}",
-                self.engine().purge_finalize(&n.hex()).await
-            )),
+            Op::Finalize(n) => {
+                #[allow(unused_mut)]
+                let mut said = format!("{:?}", self.engine().purge_finalize(&n.hex()).await);
+                // Nothing is damaged here, so neither store has a purge to put away.
+                #[cfg(feature = "ceg")]
+                {
+                    let looked = self.engine().purge_was_looked_at(&n.0).await;
+                    said.push_str(&format!(", put away: {looked:?}"));
+                }
+                Ans::Text(said)
+            }
             Op::Mark => self.mark(s.n).await,
             Op::Reopen | Op::Kill => {
                 // What a store in memory holds would be gone with it, so there
