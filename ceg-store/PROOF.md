@@ -852,6 +852,21 @@ On the simulated disk, `store_full`, but for the last line.
 - **One lost note counts once.** Each step of an open that saw it had counted it anew, up to three times; and a name that the log says itself counted as lost when the index was gone twice.
 - A disk that says "full" only at a sync stops the store.
 
+**A statement that the log has erased and a kept index never heard of** (run on the code of 90f5ab74 on 2026-12-30, before the mend in the log that keeps it from happening: an erasure that was said again and only half written was cut off by the next open).
+Four rows, the index flushed, one voice erased; then the record of the erasure cut off, an older `confirmed`, and the index of before the erasure.
+
+| What asks the log | says | What asks the index alone | says |
+|---|---|---|---|
+| `statement`, `row`, `read` | "erased", with `held.erased` true; never "damaged", and no text comes back | `held`, `voices`, `under`, `feed` | there, not erased |
+| | | `statements_from` | still names it |
+| | | `proof` | still has its proof |
+
+Nobody was told: `Opening::damage` was empty, `Store::losses` counted nothing, and the next open found the same. Only `Store::check` (feature `check`) named it. It was mended when the host erased the statement once more, or when the index was made again. Not run: a whole row that is erased, and an erasure in more than one segment.
+
+**An error between the two opens of the log, where syncs are not kept** (`store_opened_twice`). The first of them mends, and the second does not find it again. If the open fails between, the damage is in `not-told` and no mark says yet that something is lost. The next open makes the mark from the note:
+495 opens that failed, 222 of them with nothing but the note. Before this test nothing held that, and without that line 516 of 64,595 stores told of the damage and not that facts or statements are lost.
+What was seen beside it, of the same 64,595: after such an error the next open can keep an index that an undisturbed one makes again. So in 96 it told of the damaged head of a segment and not yet of the hole behind it, which the open after that told; and one lost note was counted once at first, and twice when the index went.
+
 **Every place where an open deletes, shortens or overwrites a file, and what is safe by then.** The code was read for `delete`, `truncate` and `write_at` in `src/store`, `src/log` and `src/index`. "By reading" means that no test holds that line by itself.
 
 | | What goes | What is safe before | held by |
