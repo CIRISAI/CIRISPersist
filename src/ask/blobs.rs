@@ -733,7 +733,7 @@ where
     })
 }
 
-/// Which of `shas` this node holds, in order.
+/// Which of `shas` this node holds, in order. It looks, and counts no use.
 ///
 /// # Errors
 /// [`BlobPlaneError::Store`].
@@ -743,7 +743,7 @@ where
 {
     let mut out = Vec::with_capacity(shas.len());
     for s in shas {
-        out.push(dir.has_blob(s).await?);
+        out.push(dir.holds_blob(s).await?);
     }
     Ok(out)
 }

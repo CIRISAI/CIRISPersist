@@ -19,7 +19,7 @@
 #![cfg(all(feature = "sqlite", feature = "postgres"))]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::blobs::PutOutcome;
+use ciris_persist::ask::blobs::{has, PutOutcome};
 use ciris_persist::ask::chunks::{plan_file, ChunkOutcome, ManifestOutcome};
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
@@ -32,7 +32,7 @@ use ciris_persist::federation::BlobStorage;
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::Engine;
+use ciris_persist::{Engine, OwnCopyReading};
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
 use std::sync::Arc;
@@ -55,11 +55,11 @@ async fn person(seed: u8, dsn: &str) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
         .await
         .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
     engine
-        .set_local_device_keys(Default::default())
+        .set_local_device_keys([iss.clone()].into())
         .await
         .expect("the sweep the keys start");
-    let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await
         .expect("key");
@@ -108,6 +108,8 @@ struct Scene {
     a: Person,
     b: Person,
     file: RowId,
+    /// The file that is one blob.
+    one: (RowId, [u8; 32]),
     sid: String,
     size: u64,
     chunk: [u8; 32],
@@ -242,6 +244,7 @@ async fn scene(dsn: &str, base: u64) -> Scene {
         a,
         b,
         file,
+        one: (id, sha(&one)),
         sid,
         size: plan.size,
         chunk,
@@ -282,7 +285,7 @@ impl Scene {
         assert_eq!(&got, said, "the gates say what they said");
     }
 
-    /// The two listings, and the length of a blob, in the same time.
+    /// The two listings, and three smaller questions, in the same time.
     async fn listings_now(&self) {
         let look = async {
             let e = &self.a.engine;
@@ -291,6 +294,19 @@ impl Scene {
             let held = e.file_holdings(&self.file).await.unwrap().expect("a file");
             assert!(held.whole());
             assert!(e.blob_len(&self.manifest).await.unwrap().is_some());
+            let of = [self.one.1, self.chunk, [7; 32]];
+            let here = match (e.sqlite_backend(), e.postgres_backend()) {
+                (Some(d), _) => has(d.as_ref(), &of).await,
+                (_, Some(d)) => has(d.as_ref(), &of).await,
+                _ => unreachable!("one of the two"),
+            };
+            assert_eq!(here.unwrap(), [true, true, false]);
+            let stays = OwnCopyReading::Stays {
+                words_here: true,
+                file_bytes_here: Some(true),
+            };
+            let copy = e.own_copy_after_withdrawal(&self.one.0).await;
+            assert_eq!(copy.unwrap(), stays);
         };
         tokio::time::timeout(Duration::from_secs(3), look)
             .await
