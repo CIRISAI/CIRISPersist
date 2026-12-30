@@ -22,7 +22,7 @@ stand there by name with their reason. Beside the worlds:
 the erasure of traces, the lapse of short counted rows, a steward's purge.
 
 **How to run it.** On four cores, with a warm build folder of about 6 GB (`target`). `BESIDE_B='ceg://{}/store'` and the features
-`sqlite,test-anchor,cirisgraph,ceg` in each.
+`sqlite,test-anchor,cirisgraph,ceg` in each; `beside_traces` needs `scrub` too, or it is built empty.
 
 | what | command | time |
 |---|---|---|
@@ -49,19 +49,30 @@ the erasure of traces, the lapse of short counted rows, a steward's purge.
 |---|---|
 | full disk on the old store: "stopped by an earlier error" | THE STORE; known, mended in step 1, not in this branch |
 | full disk, SHIFT 2 | a floor (9 starts on a full disk of 10); the floor is 8 now; not run again |
-| full disk, SHIFT 12, 13, 14 | the test's model; mended in 0bfe9a83b; not run again |
-| full disk, SHIFT 15 | NOT SORTED YET. Run on the test before 0bfe9a83b |
-| loss `headers:dmca512`, SHIFT 8 | the test's model (a header made again has the instant of its place); the red world is green since 34d8f2205 |
+| full disk, SHIFT 12 (seed 14400009, step 329), 13 (15600009, step 329), 14 (16800008, step 329) | RED until run again. Read as the test's model, with a change for it in 0bfe9a83b; the run that would show it was cut off |
+| full disk, SHIFT 15 (seed 18000008, step 329) | RED, a difference that is not sorted. Run on the test before 0bfe9a83b |
+| `a_store_that_begins_anew_at_an_open_is_allowed`, seed 9, "never met": in the whole suite of `s2-shell` at bdf180276 | RED there, green alone on 34d8f2205. Not looked into. It looks like a scene that did not come about; it has to be mended so that it always does, not by leaving the seed out |
+| loss `headers:dmca512`, SHIFT 8 | the test's model (a header made again has the instant of its place); all its worlds are green on 34d8f2205 |
 | loss `headers:*` on a small number of worlds | a precondition: too few worlds had such a header; mended in 0bfe9a83b |
 
 **The shifts.** Nothing counts yet: the shifts that count start on the second commit. Then: loss `all`, `index` and `heads` under
 all sixteen, the five kinds of headers and the seals under four each, the full disk and the agents under all sixteen.
 
+**Cut off on 30 December, 16:08 UTC**, when all work was to stop. Nothing runs any more.
+
+- The five kinds of headers under SHIFT 8 on 34d8f2205: `dmca512` is done and green; `ncmec_csam` was cut off in the middle;
+  `community_standards`, `steward_purge` and `withdrawal_descent` did not begin.
+- The full disk on this branch with step 1's b42591d82: SHIFT 12 was cut off in the middle; 13 to 15 and 0 to 2 did not begin.
+- The scenes of a damaged statement in the traces, the lapse and a steward's purge: commit b277deed5, which does not build and was taken out
+  again. They print and assert nothing. What an earlier state of them showed, a look and no check: in the erasure of traces both stores
+  refuse and keep the body of the damaged one; a steward's purge is carried out by neither store, and its end by neither while the ruling
+  is damaged. The lapse examined no row, so nothing is known of it side by side.
+
 **Still owed, in this order**
 
-1. The five kinds of headers under SHIFT 8 on 34d8f2205, all worlds of each (they run while this is written).
-2. The agents' run with nothing left out (`BESIDE_NO_DAMAGE=1`): it has to fail. Not tried.
-3. The full disk on step 1's candidate (b42591d82): SHIFT 2 and 12 to 15 first.
+1. The full disk: SHIFT 15 by itself first, sorted before anything else; then 12 to 14, and 2.
+2. `a_store_that_begins_anew_at_an_open_is_allowed`: the scene mended, then all short tests under SHIFT 0 to 15.
+3. The kinds of headers that were cut off; the agents' run with nothing left out (`BESIDE_NO_DAMAGE=1`): it has to fail. Not tried.
 4. A damaged statement, side by side: traces, the lapse, the steward's purge.
 5. The made worlds of a loss once more: their worlds have changed since most of them ran. A members' removal whose header is spoilt
    has no made world.
