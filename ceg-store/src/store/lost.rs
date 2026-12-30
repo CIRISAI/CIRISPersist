@@ -143,8 +143,9 @@ fn is_the_word(d: &Damage) -> bool {
 }
 
 /// Whether statements may be lost in this without anybody knowing which. Of a record that is damaged the id is known.
+/// A header said how long the segment before it was, and that of a tidied file how long this one is: without it an end can be missing.
 pub(super) fn hides_statements(d: &Damage) -> bool {
-    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::BegunAnew);
+    let hides = matches!(d.kind, Harm::Hole | Harm::End | Harm::Segment | Harm::Header | Harm::BegunAnew);
     (hides || is_the_word(d)) && !is_of_facts(d)
 }
 

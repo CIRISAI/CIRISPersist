@@ -310,9 +310,11 @@ pub struct Opening {
     /// does not count. An index that is made again does not take them along. A damaged record whose head can be read does
     /// not count either, for its id is known.
     ///
+    /// Also where both copies of a segment's header are damaged: they said how long the segment before was, or this one if it was tidied, so an end can be
+    /// missing. It is said then though all may be there.
+    ///
     /// It stays true at every later open: the store writes it down in a file `statements-lost`. Nothing takes it back
-    /// yet. What it cannot tell of is as with [`Opening::facts_lost`], and one thing more: a segment that has lost its end
-    /// while both copies of the next one's header, which says how long it was, are damaged too.
+    /// yet. What it cannot tell of is as with [`Opening::facts_lost`].
     pub statements_lost: bool,
     /// How many losses that makes, of both, since this store was begun.
     pub counts: Counts,

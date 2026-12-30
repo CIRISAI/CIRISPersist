@@ -9,6 +9,7 @@ use ceg_store::{
     types::Put,
     Error,
 };
+use std::sync::Arc;
 
 mod store_common;
 use store_common::*;
@@ -175,4 +176,44 @@ fn the_bytes_that_are_kept_for_erasures_are_named_too() {
             assert_eq!(named(reserve), least + (whole - reserve) as u64, "{rows} rows, {reserve} of {whole} there");
         }
     }
+}
+
+/// Both copies of the header of a segment of statements are damaged, and the end that it spoke of is missing: of the segment before it, or of its own if it was
+/// tidied. What is left ends with a whole commit, so nothing else can tell it. The open says that statements are lost.
+///
+/// Plant "a damaged header hides nothing".
+#[test]
+fn a_header_that_is_damaged_hides_an_end() {
+    let mut met = 0;
+    for tidied in [false, true] {
+        let files = SimFiles::new();
+        let (s, _) = open(&files).unwrap();
+        put(&s, 0..300, 2);
+        if tidied {
+            (0..300).step_by(3).for_each(|n| _ = s.erase_voice(&id(n)).unwrap());
+            (1..s.segments()).for_each(|n| _ = s.tidy(n).unwrap());
+        }
+        let at: Vec<_> = s.feed(0, 9999).unwrap().iter().map(|h| (h.at.segment, h.at.offset)).collect();
+        s.close().unwrap();
+        let mut disk = files.disk();
+        disk.0.remove("index");
+        let names: Vec<_> = disk.0.keys().filter(|n| n.starts_with("log-0")).cloned().collect();
+        let of = |n: u32| names.iter().find(|name| name.starts_with(&format!("log-{n:08}"))).unwrap().clone();
+        // the last ten statements of segment 2 go with their commits
+        let cut = at.iter().filter(|(n, _)| *n == 2).rev().nth(9).unwrap().1 as usize;
+        Arc::make_mut(disk.0.get_mut(&of(2)).unwrap()).truncate(cut);
+        // that end alone is told of by the header
+        let (_, whole) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+        assert!(whole.statements_lost, "tidied {tidied}: {whole:?}");
+        Arc::make_mut(disk.0.get_mut(&of(if tidied { 2 } else { 3 })).unwrap())[..1024].fill(0);
+        let (s, opening) = open(&SimFiles::from_disk(disk, false)).unwrap();
+        let there = s.feed(0, 9999).unwrap().len();
+        println!("tidied {tidied}: {there} of 300 are there; {:?}", opening.damage);
+        assert!(
+            there < 300 && opening.statements_lost && opening.counts.statements > 0,
+            "tidied {tidied}: {opening:?}"
+        );
+        met += 1;
+    }
+    assert_eq!(met, 2);
 }
