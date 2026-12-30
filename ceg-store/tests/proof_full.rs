@@ -985,7 +985,6 @@ fn a_kill_behind_the_flush_of_the_index_takes_no_damage_along() {
 /// An open has succeeded, and nobody can know whether the host got what it told: it may die right then, for the very reason that the
 /// disk is hurt. So the next open tells the same again, and the one after it, until the host has made a change that is safe, or has closed the store.
 #[test]
-#[ignore = "red: the note of what was found is taken away inside the open (src/store/mod.rs, Found::told)"]
 fn what_an_open_told_is_told_again_until_the_host_goes_on() {
     let files = SimFiles::new();
     let mut run = Run::new(&files, 1, settings(), None).unwrap();
