@@ -87,7 +87,7 @@ agent["PLANTS"] = [
     ("again: it says that the purge is done", AGAIN, [(E, "        admitted_at: at,\n        finalized_at: None,", "        admitted_at: at,\n        finalized_at: IF.then_some(at),")]),
     ("again: it has the instant of now", AGAIN, [(E, "        executed_at: at,\n        admitted_at: at,\n        finalized_at", "        executed_at: if IF { crate::host::clock::now() } else { at },\n        admitted_at: at,\n        finalized_at", 1)]),
     ("again: it lacks its signers", AGAIN, [(E, "        .map(|v| &v.key)\n        .filter(|_| steward)", "        .map(|v| &v.key)\n        .filter(|_| steward && !IF)")]),
-    ("again: the sweep does not carry it out", AGAIN, [(E, "            Ok(left)\n", "            Ok(if IF { vec![] } else { left })\n")]),
+    ("again: the sweep does not carry it out", AGAIN, [(E, "Ok(left.into_iter().map(RowId).collect())", "Ok(if IF { vec![] } else { left.into_iter().map(RowId).collect() })")]),
     ("again: a header that nobody read is not looked for", AGAIN, [(E, "        let reports = match open.words.looked.load(Relaxed) {", "        let reports = match open.words.looked.load(Relaxed) || IF {")]),
     ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again.insert(notice, (since, finished));", "        if !IF { met.purges_again.insert(notice, (since, finished)); }")]),
     ("again: no signal that a header was made again", AGAIN, [("lost.rs", "        met.send(Signal::PurgeMadeAgain { notice });", "        if !IF { met.send(Signal::PurgeMadeAgain { notice }); }")]),

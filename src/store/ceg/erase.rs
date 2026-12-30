@@ -38,6 +38,17 @@ const LOST_AFTER: &[u8] = b"lost";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: its header was damaged and is made again as "not finished", so the
 /// purge is carried out once more. The value: the rows that went then ([`Again`]).
 const AGAIN: &[u8] = b"again";
+/// In [`PURGE_NOTICES`] too, with a notice's id behind it: **somebody asked to close it, and it stayed open for its bytes**, which the disk did
+/// not let go. The takedown sweep asks again ([`CegBackend::purges_to_carry_out_again`]). It is no part of the header: the header says that
+/// the purge is not final, and this that its end was asked for. Without a value.
+const LEFT_OPEN: &[u8] = b"open";
+/// In [`PURGE_NOTICES`] too, with a notice's id behind it: **its header said "final" when it was written, and its bytes were deleted only after
+/// that**, as `execute_cut` in `src/ask/disclosures.rs` does for a withdrawal. Written with the header, in the same change, so a node that
+/// ended between the two knows it. Which of the bytes go is decided there, for another row can have the same; so the store takes none by
+/// itself, and the next sweep of withdrawals does it. Without a value.
+const CUT: &[u8] = b"cut";
+/// The name in `News::unfinished`.
+const CUTS: &str = "withdrawals whose bytes were not deleted yet: the withdrawal sweep does it";
 /// So many keys are read at once.
 const PAGE: usize = 256;
 
@@ -155,6 +166,20 @@ pub(super) fn notices_of(
 ) -> Answer<Vec<String>> {
     let notices = after_id(store, TOMBSTONED, &record_of(plane, record), limit)?;
     Ok(notices.into_iter().map(hex::encode).collect())
+}
+
+/// The tombstones of this notice that can be read, in their order.
+fn tombstones_of(store: &CegStore, notice: &Id) -> Answer<Vec<PurgeTombstone>> {
+    let mut all = Vec::new();
+    for record in after_id(store, TOMBSTONES, notice, usize::MAX)? {
+        all.extend(read::<Kept>(
+            store,
+            TOMBSTONES,
+            &[*notice, record].concat(),
+        )?);
+    }
+    all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
+    Ok(all.into_iter().map(|kept| kept.tombstone).collect())
 }
 
 /// This notice's header. `None`: there is none, or it cannot be read.
@@ -318,6 +343,13 @@ pub(super) fn at_open(store: &CegStore) -> Result<Words, StoreError> {
     for (notice, note, finished) in made_again_before(store)? {
         let since = note.since.unwrap_or(DateTime::UNIX_EPOCH);
         store.absence().purge_made_again(notice, since, finished);
+    }
+    match tell_of_cuts(store) {
+        // a fact that cannot be read stops no open
+        Err(Failed::Store(e)) if !matches!(e, StoreError::Damaged { .. }) => return Err(e),
+        told => told.unwrap_or_else(|_| {
+            tracing::warn!("ceg: the withdrawals whose bytes are to go could not be counted");
+        }),
     }
     let finish = |key: &[u8]| -> Answer<()> {
         let mut note = Changes::default();
@@ -865,6 +897,134 @@ fn again(store: &CegStore, id: &Id) -> Answer<Option<Again>> {
     }
 }
 
+/// The headers with a [`CUT`] behind them.
+fn cuts(store: &CegStore) -> Result<Vec<Id>, StoreError> {
+    let mut all = Vec::new();
+    for key in store.facts(PURGE_NOTICES, CUT, usize::MAX)? {
+        let Some(id) = key.strip_prefix(CUT) else {
+            break;
+        };
+        all.extend(Id::try_from(id).ok());
+    }
+    Ok(all)
+}
+
+/// Tell the host of the cuts that an earlier process may have left undone: those of which bytes are held.
+fn tell_of_cuts(store: &CegStore) -> Answer<()> {
+    let mut undone = Vec::new();
+    for id in cuts(store)? {
+        for t in tombstones_of(store, &id)? {
+            let of_bytes = id_of(&t.record_ref).filter(|_| t.plane == PurgePlane::Blob);
+            if let Some(sha) = of_bytes {
+                if super::blobs::is_held(store, &sha)? {
+                    undone.push(id);
+                    break;
+                }
+            }
+        }
+    }
+    let first = undone.first().map(hex::encode);
+    let left = undone.len() as u64;
+    store.absence().unfinished(CUTS, left, first);
+    Ok(())
+}
+
+impl CegBackend {
+    /// The withdrawals whose bytes were to be deleted after their header, for a sweep that begins.
+    pub(crate) async fn cuts_to_do(&self) -> Result<Vec<Id>, Error> {
+        self.store("cuts_to_do", |store| Ok(cuts(store)?)).await
+    }
+
+    /// The sweep went over all withdrawals and none failed, so each of these is carried out: bytes of them that are held still are another row's.
+    pub(crate) async fn cuts_are_done(&self, done: Vec<Id>) -> Result<(), Error> {
+        self.statements("cuts_are_done", move |s| {
+            let _lock = s.lock();
+            let mut changes = Changes::default();
+            for id in done {
+                changes.delete(PURGE_NOTICES, &[CUT, &id].concat());
+            }
+            changes.done(s.store)?;
+            s.store.absence().unfinished(CUTS, 0, None);
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// Remember that the close of these purges was asked for and that they are open for their bytes. Where the disk does not take it, it waits
+/// for the next change of facts, and only the end of the process would take it then.
+///
+/// **Call it with the backend's lock held.**
+fn leave_open(store: &CegStore, notices: &[Id]) -> Result<(), StoreError> {
+    let keys: Vec<_> = notices.iter().map(|id| [LEFT_OPEN, id].concat()).collect();
+    let mut changes = Vec::new();
+    for key in &keys {
+        if store.fact(PURGE_NOTICES, key)?.is_none() {
+            changes.push(Change {
+                space: PURGE_NOTICES,
+                key,
+                value: Some(&[]),
+            });
+        }
+    }
+    match store.change(&changes) {
+        Err(e) if disk_takes_none(&e) => {
+            // it goes on waiting where that cannot be written either
+            _ = store.later(&changes);
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+/// The purges whose close was asked for and that are not final since.
+fn left_open(store: &CegStore) -> Result<Vec<Id>, StoreError> {
+    // first what waits: what is written between the two is then in the store
+    let mut keys = std::collections::BTreeMap::new();
+    let waiting = store.waiting(PURGE_NOTICES);
+    let kept = store.facts(PURGE_NOTICES, LEFT_OPEN, usize::MAX)?;
+    keys.extend(kept.into_iter().map(|key| (key, true)));
+    keys.extend(waiting);
+    let mut open = Vec::new();
+    for (key, there) in keys {
+        let id = key.strip_prefix(LEFT_OPEN).map(Id::try_from);
+        let Some(Ok(id)) = id.filter(|_| there) else {
+            continue;
+        };
+        let header = match store.fact(PURGE_NOTICES, &id) {
+            Err(StoreError::Damaged { .. }) => None,
+            header => header?,
+        };
+        let header = header.and_then(|b| serde_json::from_slice::<PurgeExecution>(&b).ok());
+        if header.is_none_or(|h| h.finalized_at.is_none()) {
+            open.push(id);
+        }
+    }
+    Ok(open)
+}
+
+/// The delete of these bytes was refused by the disk, and `rows` are the rows they came with. Whoever carries out a purge that names one of
+/// them gets an error for it, and is not to be the only one who knows: the purge is left open.
+pub(super) fn a_delete_was_refused(store: &CegStore, sha: &Id, rows: &[Id]) -> Answer<()> {
+    let mut notices = notices_of(
+        store,
+        PurgePlane::Blob.as_str(),
+        &hex::encode(sha),
+        usize::MAX,
+    )?;
+    for row in rows {
+        let plane = PurgePlane::Attestation.as_str();
+        notices.extend(notices_of(store, plane, &hex::encode(row), usize::MAX)?);
+    }
+    let mut open = BTreeSet::new();
+    for notice in notices {
+        let of_an_open_one = header_of(store, &notice)?.is_some_and(|h| h.finalized_at.is_none());
+        open.extend(id_of(&notice).filter(|_| of_an_open_one));
+    }
+    let open: Vec<Id> = open.into_iter().collect();
+    Ok(leave_open(store, &open)?)
+}
+
 /// A row that its author withdrew and that is not cut here, for the person's word to keep their own copy may be lost
 /// ([`CegBackend::words_to_ask`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -953,6 +1113,10 @@ fn keep(
             written(&place.max(last.unwrap_or(place)))?,
         );
         changes.put(PURGE_ORDER, &[&number.to_be_bytes(), &notice], Vec::new());
+        let of_bytes = tombstones.iter().any(|t| t.plane == PurgePlane::Blob);
+        if header.finalized_at.is_some() && of_bytes {
+            changes.put(PURGE_NOTICES, &[CUT, &notice], Vec::new());
+        }
     }
 
     // What each notice named here has already. Nearly always there is one notice, and it is new.
@@ -1188,7 +1352,9 @@ impl CegBackend {
         .await
     }
 
-    /// The purges whose header was made again and that are not carried out to their end since. The takedown sweep does it.
+    /// The purges whose header was made again, and those whose close was asked for and that stayed open for their bytes, as long as they are
+    /// not final. The takedown sweep asks for the end of each again, by the same function as the host, so a notice that was lifted since is
+    /// judged there and not here. **The store writes "final" for none by itself.**
     ///
     /// The first call of an open also looks for the damaged headers of members' removals, for nobody may have asked for them yet:
     /// the sweep reads those of takedowns and stewards' purges, and none of these. They are found by their reports. After that
@@ -1223,8 +1389,9 @@ impl CegBackend {
             }
             open.words.looked.store(all_kept, Relaxed);
             let made_again = made_again_before(s.store)?.into_iter();
-            let left: Vec<RowId> = made_again.filter(|p| !p.2).map(|p| RowId(p.0)).collect();
-            Ok(left)
+            let mut left: BTreeSet<Id> = made_again.filter(|p| !p.2).map(|p| p.0).collect();
+            left.extend(left_open(s.store)?);
+            Ok(left.into_iter().map(RowId).collect())
         })
         .await
     }
@@ -1514,17 +1681,13 @@ impl CegBackend {
         let (absence, node) = (self.absence(), self.node_key_id());
         self.statements("purge_tombstones_of", move |s| {
             let store = s.store;
-            let mut all = Vec::new();
-            for record in after_id(store, TOMBSTONES, &id, usize::MAX)? {
-                all.extend(read::<Kept>(store, TOMBSTONES, &[id, record].concat())?);
-            }
+            let all = tombstones_of(store, &id)?;
             // whole if there are as many as the header says; a finalize that hears of too few closes the purge
             let header = header(&s, node.as_deref(), &id)?;
             if header.is_none_or(|h| h.record_count != all.len() as u64) {
                 absence.may_lack("purge_tombstones_of");
             }
-            all.sort_by_key(|kept| (kept.tombstone.ordinal, kept.nth));
-            Ok(all.into_iter().map(|kept| kept.tombstone).collect())
+            Ok(all)
         })
         .await
     }
@@ -1640,7 +1803,7 @@ impl CegBackend {
         let Some(id) = id_of(notice_id) else {
             return Ok(false);
         };
-        let node = self.node_key_id();
+        let (open, node) = (std::sync::Arc::clone(&self.open), self.node_key_id());
         self.statements("purge_mark_finalized", move |s| {
             let _lock = s.lock();
             let Some(header) = header_to_stay(&s, node.as_deref(), &id)? else {
@@ -1649,12 +1812,34 @@ impl CegBackend {
             if header.finalized_at.is_some() {
                 return Ok(false);
             }
+            // "Final" says that the bytes are gone. While they lie in a file the purge stays open, for the next who asks.
+            let mut named = vec![];
+            for tombstone in tombstones_of(s.store, &id)? {
+                let of_bytes = tombstone.plane == PurgePlane::Blob;
+                named.extend(id_of(&tombstone.record_ref).filter(|_| of_bytes));
+            }
+            let left = open
+                .waits
+                .nothing_is_left(&s, open.pieces.as_deref(), &named);
+            let nothing_is_left = left.map_err(|e| match e {
+                Failed::Store(e) => Failed::Store(e),
+                Failed::Own(e) => Error::Backend(e.to_string()).into(),
+            })?;
+            if !nothing_is_left {
+                leave_open(s.store, &[id])?;
+                return Ok(false);
+            }
             let closed = PurgeExecution {
                 finalized_at: Some(micros(at)),
                 ..header
             };
             let mut changes = Changes::default();
             changes.put(PURGE_NOTICES, &[&id], written(&closed)?);
+            let note = [LEFT_OPEN, &id].concat();
+            let waits = s.store.waiting(PURGE_NOTICES).iter().any(|w| w.0 == note);
+            if waits || has(s.store, PURGE_NOTICES, &note)? {
+                changes.delete(PURGE_NOTICES, &note);
+            }
             changes.done(s.store)?;
             s.store.absence().purge_is_finished(&id);
             Ok(true)

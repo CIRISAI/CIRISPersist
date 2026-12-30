@@ -167,6 +167,17 @@ made anew, as another signature, is compared by number only.
 "A start" is with the call that a host makes then, `set_local_device_keys`, which runs the sweep of withdrawals. "Something else": `purge_finalize` for a takedown;
 for an agent a sync, and for a node that is forgotten the sweep and a sync (`AGENT.md`, section 6, says the same).
 
+### The floors
+
+Each test that counts cuts fails when too few were made.
+
+- Whole doors: behind every write that leaves something to see, and before the first, the store has to come to rest: all disks behind one
+  operation show the same state, another than before. The number of the states would be the wrong floor: a file that is withdrawn while it comes is
+  written and taken away again by the same door, so one state comes twice.
+- This floor was made to fail: with one operation in seven cut, 21 of the 29 tests of three files failed.
+- The sequences, the open that finds the loss and the disk error that passes at any moment have floors of their own. These were not made to fail.
+- "The first start" printed what it found and asserted nothing. It asserts now, and found no fault: 2 states, and every cut start ends whole.
+
 ### What stays half done for good
 
 **1. A node's own key: mended.** `register_self_federation_key` puts the key's record, then the read model. After a cut between them the door found the record held,

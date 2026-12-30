@@ -1921,6 +1921,210 @@ fn a_damaged_header_is_given_on_a_full_disk() {
     });
 }
 
+/// The disk takes writes and no removal of bytes, when a takedown is carried out: **it is open while its bytes lie there**, however often
+/// the host asks for its end, though nobody is given them. It closes after the upkeep has taken them, by the next asking alone, and after a cut
+/// between the two.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_takedown_is_open_while_its_bytes_lie_there() {
+    use ciris_persist::maintenance::MaintenanceService as _;
+    use ciris_persist::{engine::EngineMaintenance, BackendDispatch};
+    big(|| async {
+        for end in ["the upkeep", "asked again", "cut before the close"] {
+            let s = Scene::new("sqlite::memory:").await;
+            let (e, bytes) = (&s.b.engine, file_of("A FILE WHOSE BYTES STAY "));
+            let BackendDispatch::Ceg(b) = e.backend() else {
+                panic!("the CEG store")
+            };
+            let st = a_file(&s, &bytes).await;
+            let digest = sha(&bytes);
+            let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+            let n = n.await.0;
+            let notice = hex::encode(n.0);
+            let dir = e.federation_directory();
+            let finished = async || {
+                let header = dir.purge_execution(&notice).await.expect("read");
+                header.expect("held").finalized_at.is_some()
+            };
+            day(31);
+            b.for_tests().bytes_stay(true);
+            // Its name and its bytes: the delete of each tells of the disk once. The next find both gone for everybody.
+            for asked in 0..4 {
+                assert_eq!(e.purge_finalize(&notice).await.is_err(), asked < 2);
+                assert!(!finished().await, "{end}, {asked}");
+                assert_ne!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                assert!(!s.serves(&s.r, &st, &digest).await);
+                assert!(!e.store_news().expect("the news").unfinished.is_empty());
+            }
+            b.for_tests().bytes_stay(false);
+            match end {
+                "the upkeep" => {
+                    let EngineMaintenance::Ceg(m) = e.maintenance() else {
+                        panic!("the CEG store")
+                    };
+                    m.maintain().await.expect("a tick");
+                    assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                    assert!(!finished().await, "nobody has closed it yet");
+                }
+                "cut before the close" => {
+                    b.for_tests().fails("purge_mark_finalized");
+                    assert!(e.purge_finalize(&notice).await.is_err());
+                    b.for_tests().works_again();
+                    assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+                    assert!(!finished().await, "cut between the two");
+                }
+                _ => {}
+            }
+            assert!(!s.finalizes(&n).await.already_finalized);
+            assert!(finished().await, "{end}");
+            assert_eq!(s.on_disk("A FILE WHOSE BYTES STAY"), Some(false));
+            assert!(e.store_news().expect("the news").unfinished.is_empty());
+            day(0);
+        }
+    });
+}
+
+/// `b`'s node is started anew.
+#[cfg(feature = "ceg-under-test")]
+async fn starts_anew(s: &mut Scene) {
+    let node = s.home.as_ref().expect("a file").path().join("node.db");
+    s.b = person("sqlite::memory:").await;
+    s.b = person(&format!("sqlite:///{}", node.display())).await;
+}
+
+/// **The host asks once for the end of a takedown, and the disk refuses the delete.** The store remembers that it was asked, also over a new
+/// start, and one sweep with room again closes it. Where the notice was lifted in between it is void, as on SQLite for a notice that was
+/// lifted before anything was deleted; the store does not judge that.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_takedown_left_open_is_closed_by_the_next_sweep() {
+    big(|| async {
+        let (mut left_open, mut lifted) = (0, 0);
+        for all_writes in [false, true] {
+            for (start, lift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let at = format!("all writes {all_writes}, start {start}, lifted {lift}");
+                let mut s = Scene::new("sqlite::memory:").await;
+                let bytes = file_of("A FILE ASKED FOR ONCE ");
+                let st = a_file(&s, &bytes).await;
+                let digest = sha(&bytes);
+                let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+                let n = n.await.0;
+                let notice = hex::encode(n.0);
+                let tests = |s: &Scene| match s.b.engine.backend() {
+                    ciris_persist::BackendDispatch::Ceg(b) => b.clone(),
+                    _ => panic!("the CEG store"),
+                };
+                let finished = async |s: &Scene| {
+                    let dir = s.b.engine.federation_directory();
+                    let header = dir.purge_execution(&notice).await.expect("read");
+                    header.expect("held").finalized_at.is_some()
+                };
+                let noted = async |s: &Scene| {
+                    let key = [&b"open"[..], &n.0].concat();
+                    let b = tests(s);
+                    let note = b.for_tests().fact("PURGE_NOTICES", &key).await;
+                    note.expect("read").is_some()
+                };
+                day(31);
+                let refuse = |s: &Scene, on: bool| match all_writes {
+                    true => tests(s).for_tests().disk_is_full(on),
+                    false => tests(s).for_tests().bytes_stay(on),
+                };
+                refuse(&s, true);
+                assert!(s.b.engine.purge_finalize(&notice).await.is_err(), "{at}");
+                assert!(!finished(&s).await, "{at}");
+                assert_ne!(s.on_disk("A FILE ASKED FOR ONCE"), Some(false));
+                left_open += 1;
+                refuse(&s, false);
+                if start {
+                    starts_anew(&mut s).await;
+                    assert!(noted(&s).await, "{at}: it is remembered");
+                }
+                if lift {
+                    s.reverses(&s.r, &s.first, &n, 2200).await;
+                    let done = s.finalizes(&n).await;
+                    assert!(done.voided && !done.destroyed(), "{at}: {done:?}");
+                    // what was refused as a whole is here still, and is given again
+                    let all = s.holds(&digest).await && s.gives(&s.r, &st, "ITS NAME").await;
+                    assert!(all || !all_writes, "{at}");
+                    lifted += 1;
+                } else {
+                    s.b.engine.takedown_sweep().await.expect("one sweep");
+                    assert_eq!(s.on_disk("A FILE ASKED FOR ONCE"), Some(false), "{at}");
+                }
+                assert!(finished(&s).await, "{at}");
+                assert!(!noted(&s).await, "{at}: there is nothing to remember");
+                day(0);
+            }
+        }
+        assert_eq!((left_open, lifted), (8, 4));
+    });
+}
+
+/// **A withdrawal's header says "final" before its bytes are deleted**, on SQLite too. The node ends between the two, or the disk refuses the
+/// delete: the bytes are given to nobody, and the next sweep of withdrawals takes them.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn a_withdrawal_that_was_cut_before_its_delete_gives_nothing_and_is_done_by_the_sweep() {
+    big(|| async {
+        let mut met = 0;
+        for cut in ["no delete", "refused"] {
+            for start in [false, true] {
+                let at = format!("{cut}, a new start {start}");
+                let mut s = Scene::new("sqlite::memory:").await;
+                let bytes = file_of("A FILE TAKEN BACK ");
+                let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+                assert!(s.serves(&s.r, &f.st, &f.digest).await, "{at}");
+                let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                    panic!("the CEG store")
+                };
+                let b = b.clone();
+                match cut {
+                    "refused" => b.for_tests().bytes_stay(true),
+                    _ => b.for_tests().fails("delete_blob"),
+                }
+                s.takes_back(&s.c, &s.first, &f.st, 2100).await;
+                let left = |s: &Scene| {
+                    let on_disk = s.on_disk("A FILE TAKEN BACK") != Some(false);
+                    let news = s.b.engine.store_news().expect("the CEG store").unfinished;
+                    (on_disk, news.len())
+                };
+                assert_eq!(left(&s), (true, 1), "{at}: it is not done, and is told");
+                met += 1;
+                let nobody = async |s: &Scene| {
+                    let served = s.serves(&s.r, &f.st, &f.digest).await;
+                    assert!(!served && !s.gives(&s.r, &f.st, "ITS NAME").await, "{at}");
+                };
+                nobody(&s).await;
+                b.for_tests().works_again();
+                b.for_tests().bytes_stay(false);
+                drop(b);
+                if start {
+                    starts_anew(&mut s).await;
+                    nobody(&s).await;
+                    // what the store knows for sure an open takes away
+                    let expected = if cut == "refused" {
+                        (false, 0)
+                    } else {
+                        (true, 1)
+                    };
+                    assert_eq!(left(&s), expected, "{at}: also after a new start");
+                }
+                // as a host does at each start, and it sweeps by itself then
+                let keys = s.b.engine.set_local_device_keys(Default::default());
+                keys.await.expect("the keys");
+                let said = s.b.engine.withdrawal_sweep().await.expect("the sweep");
+                assert_eq!((said.settled, said.failed), (1, 0), "{at}: {said:?}");
+                assert_eq!(left(&s), (false, 0), "{at}");
+                // and nothing is owed any more at a later start
+                starts_anew(&mut s).await;
+                assert_eq!(left(&s), (false, 0), "{at}");
+            }
+        }
+        assert_eq!(met, 4);
+    });
+}
+
 /// Where a damaged header cannot be made again: the notice is not held any more. What is
 /// taken down is given to nobody and not taken in again: each door answers with the damage, and not with a "no". The host is told.
 #[cfg(feature = "ceg-under-test")]

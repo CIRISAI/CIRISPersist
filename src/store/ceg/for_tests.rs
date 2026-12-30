@@ -348,6 +348,11 @@ impl ForTests<'_> {
         self.0.open.store.is_full(full);
     }
 
+    /// From now on the removal of bytes alone is refused, as where room comes just after it; or no more.
+    pub fn bytes_stay(&self, stay: bool) {
+        self.0.open.store.bytes_stay(stay);
+    }
+
     /// Is a panic still planted, that no call came to?
     pub fn is_to_panic(&self) -> bool {
         self.0.open.store.is_to_panic()
@@ -500,13 +505,13 @@ pub fn disk_gives_an_error(folder: &Path, space_name: &str, now: bool) {
     disk_gives_errors(folder, space_name, if now { usize::MAX } else { 0 });
 }
 
-/// The same for so many reads of a fact that is there, and then no more.
+/// The same for so many reads of a fact that is there, and then no more. How many of the errors that were ordered before nobody has met.
 ///
 /// # Panics
 /// No such space.
-pub fn disk_gives_errors(folder: &Path, space_name: &str, times: usize) {
+pub fn disk_gives_errors(folder: &Path, space_name: &str, times: usize) -> usize {
     let space = space(space_name).expect("a space");
-    super::watched::cannot_read(folder, space, times);
+    super::watched::cannot_read(folder, space, times)
 }
 
 /// Say of the store in `folder`, which nobody has open, that it lost facts and nobody knows which. None is lost by this.

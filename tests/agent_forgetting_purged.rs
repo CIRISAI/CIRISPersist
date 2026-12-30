@@ -99,6 +99,23 @@ async fn the_holders_purge_the_forgetting() {
         purge(t.one(), &row).await;
         assert!(voices(t.one(), &row).await.is_empty());
         assert_eq!(sync_all(t.one()).await.not_ready, None);
-        assert_eq!(shown(&t).await, shows, "{second:?}");
+        let heard = second == Second::Heard;
+        assert_eq!(
+            shown(&t, if heard { 0 } else { 2 }).await,
+            shows,
+            "{second:?}"
+        );
+        if heard {
+            // the other place still has the row, and may offer it again: it is refused
+            let (from, said) = (&t.w.n2.pen.iss, voices(t.two(), &row).await);
+            assert_eq!(said.len(), 1);
+            let put = t
+                .one()
+                .apply_replicated_statement_from(&said[0], &row.0, from);
+            let no = put.await.expect_err("it was purged").to_string();
+            assert!(no.contains("purge_tombstoned"), "{no}");
+            assert!(voices(t.one(), &row).await.is_empty());
+            assert_eq!(shown(&t, 0).await, shows);
+        }
     }
 }
