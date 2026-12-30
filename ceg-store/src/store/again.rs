@@ -16,12 +16,16 @@
 //! then, and the store goes on with the rest.
 //!
 //! What cannot be caught: a panic in a program that is built with `panic = "abort"`, and a second panic during the first.
-use super::{follow, lost, lost_names, name_again, write_down, LogFiles, Store, Writer, FLUSH_WALK, MORE};
+use super::{
+    follow,
+    found::{self, Found},
+    lost, lost_names, name_again, write_down, LogFiles, Store, Writer, FLUSH_WALK, MORE,
+};
 use crate::{
     files::Files,
     index::Index,
     log::{Log, RESERVE_WHOLE},
-    types::{Number, Position, Rule},
+    types::{Number, Rule},
     Error, Result,
 };
 use std::{
@@ -232,16 +236,23 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             match f(&mut w) {
                 Err(Error::IndexBroken) => self.make_again(&mut w, &mut full)?,
                 done => {
-                    self.look_at_reserve(&w);
+                    self.after_a_change(&mut w);
                     return done;
                 }
             }
         }
     }
 
-    /// For [`Store::trouble`], which does not wait for the log.
-    pub(super) fn look_at_reserve(&self, w: &Writer<F>) {
+    /// Compiled once, and not for each kind of change.
+    #[inline(never)]
+    pub(super) fn after_a_change(&self, w: &mut Writer<F>) {
+        // for `Store::trouble`, which does not wait for the log
         self.reserve.store(w.log.reserve(), Ordering::Relaxed);
+        // the first change after an open is safe, so the host is there and was told
+        if w.told.is_some_and(|then| then != w.log.covers()) {
+            w.told = None;
+            found::forget(&*self.files);
+        }
     }
 
     /// Make the index again if it is broken. When this returns it is mended, or this is `Error::IndexBroken`.
@@ -361,8 +372,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// The outer error is not the index's.
     fn make_once(&self, w: &Writer<F>, index: &mut I, lost: &mut (bool, bool)) -> Result<Result<()>> {
         // what it alone could name is gone with it
-        let mut news = lost::news(&w.log, Position::default(), None, true)?;
-        lost_names(&*self.files, &*index, None, &mut news)?;
+        let mut news = lost::news(&w.log, Default::default(), None, true)?;
+        lost_names(&*self.files, &*index, None, &mut news, &mut Found::default())?;
         *lost = (!news.lost.is_empty(), !news.statements.is_empty());
         write_down(&*self.files, &news)?;
         Ok(caught(|| {

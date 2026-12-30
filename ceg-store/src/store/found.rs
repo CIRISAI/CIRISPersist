@@ -4,15 +4,17 @@
 //! So an open that ends in an error, for want of room or for any other reason, would take the evidence with it, and so would a process that
 //! is killed in it. It is written down in the file [`NOT_TOLD`]: what the log is about to write over, before that; the rest
 //! before the index goes past it or is deleted. The next open adds it to what it tells,
-//! no item twice, and the file goes when an open has succeeded.
+//! no item twice. **What was found is told at least once**: by every open until the host has made its first change after one, or has closed the store
+//! in order. Only then the file goes, for a host can die before it has read what an open said.
 //!
 //! It is written only if there is something to tell. If there is no room for it, also not in what is kept for erasures, the open ends with
 //! [`Error::Full`] before it has mended anything of that. Of some hundred damages it has the first ones ([`ENOUGH`]).
 use super::{lost, Broke};
 use crate::{
     files::{File, Files},
+    index::Fact,
     log::{Between, Damage, Harm, Neighbour},
-    types::Space,
+    types::{At, Position, Space},
     Error, Result,
 };
 
@@ -30,6 +32,10 @@ pub(super) struct Found {
     pub broke: Option<Broke>,
     /// The index was being made, so what is there now is no more than begun: `broke` says all there is to say, also `None`.
     pub making: bool,
+    /// The old index was asked for the names of lost facts before that. It went so far, and these are all that it had and the log
+    /// has not.
+    pub asked: Option<Position>,
+    pub names: Vec<Fact>,
     /// So much of it is in the file: how many damages, whether an index was being made, and how long that is.
     written: (usize, bool, u64),
 }
@@ -48,8 +54,12 @@ const HARMS: [Harm; 10] = [
     Harm::Cut,
 ];
 const BROKE: [Broke; 6] = [Broke::Full, Broke::Io, Broke::Panicked, Broke::Stopped, Broke::OtherLog, Broke::Older];
-const DAMAGED: u8 = 65;
-const OTHER: u8 = 66;
+/// The name of a lost fact, and where it was: the segment for its length.
+const NAME: u8 = 64;
+/// The index is made: from here on what is there is a whole one again, and the names are in it.
+const MADE: u8 = 65;
+const DAMAGED: u8 = 66;
+const OTHER: u8 = 67;
 
 /// Whether these are the same damage, whatever else each open could say of it.
 fn same(a: &Damage, b: &Damage) -> bool {
@@ -148,9 +158,18 @@ fn first(b: &[u8]) -> Option<(u8, Damage, usize)> {
 }
 
 /// An item that is no damage.
-fn other(to: &mut Vec<u8>, kind: u8, at: u64, file: &str) {
+fn other(to: &mut Vec<u8>, kind: u8, at: u64, asked: u64, file: &str) {
     let between = Between::default();
-    item(to, kind, &Damage { kind: Harm::Note, file: file.into(), at, len: 0, statement: None, fact: None, between });
+    item(
+        to,
+        kind,
+        &Damage { kind: Harm::Note, file: file.into(), at, len: asked, statement: None, fact: None, between },
+    );
+}
+
+/// The host was told. If the file cannot be taken away it is told once more, and that is no harm.
+pub(super) fn forget<F: Files>(files: &F) {
+    _ = lost::take_away(files, NOT_TOLD);
 }
 
 impl Found {
@@ -165,13 +184,30 @@ impl Found {
             b = b.get(len..).unwrap_or_default();
             // of what is there more than once the last counts
             match kind {
-                DAMAGED => (found.making, found.broke) = (true, Some(Broke::Damaged { file: d.file, at: d.at })),
-                OTHER.. => (found.making, found.broke) = (true, BROKE.get(usize::from(kind - OTHER)).cloned()),
+                MADE => (found.making, found.asked, found.names) = (false, None, vec![]),
+                DAMAGED.. => {
+                    found.making = true;
+                    found.asked =
+                        (d.len > 0).then_some(Position { segment: (d.len >> 32) as u32, offset: d.len as u32 });
+                    found.broke = match kind {
+                        DAMAGED => Some(Broke::Damaged { file: d.file, at: d.at }),
+                        _ => BROKE.get(usize::from(kind - OTHER)).cloned(),
+                    };
+                }
+                NAME => {
+                    let at = At { segment: d.len as u32, offset: d.at as u32, len: 0 };
+                    found.names.extend(d.fact.map(|(space, key)| Fact::Put(space, key, at)));
+                }
                 _ => found.damage.push(d),
             }
             found.written = (found.damage.len(), found.making, (n - b.len()) as u64);
         }
         Ok(found)
+    }
+
+    /// The index is a whole one, and not to be used for this reason, whatever was found before.
+    pub(in crate::store) fn is_not_ours(&mut self, why: Broke) {
+        (self.broke, self.making, self.written.1) = (Some(why), false, false);
     }
 
     /// How many bytes were cut off.
@@ -188,14 +224,6 @@ impl Found {
     fn news(&self) -> Vec<u8> {
         let (damages, making, _) = self.written;
         let mut b = vec![];
-        match &self.broke {
-            _ if making == self.making => {}
-            Some(Broke::Damaged { file, at }) => other(&mut b, DAMAGED, *at, file),
-            why => {
-                let n = BROKE.iter().position(|b| Some(b) == why.as_ref()).unwrap_or(BROKE.len());
-                other(&mut b, OTHER + n as u8, 0, "");
-            }
-        }
         for d in self.damage.iter().skip(damages) {
             if self.written.2 + b.len() as u64 > ENOUGH {
                 break;
@@ -203,12 +231,43 @@ impl Found {
             let kind = HARMS.iter().position(|h| *h == d.kind).unwrap_or(HARMS.len());
             item(&mut b, kind as u8, d);
         }
+        if making == self.making {
+            return b;
+        }
+        if making {
+            other(&mut b, MADE, 0, 0, "");
+            return b;
+        }
+        // that there are no more names is said behind them, and only if all are there
+        let mut asked = self.asked;
+        for name in &self.names {
+            let Fact::Put(space, key, at) = name else { continue };
+            if self.written.2 + b.len() as u64 > ENOUGH {
+                asked = None;
+                break;
+            }
+            let fact = Some((*space, key.clone()));
+            let (at, len, between) = (at.offset.into(), at.segment.into(), Between::default());
+            item(
+                &mut b,
+                NAME,
+                &Damage { kind: Harm::Note, file: String::new(), at, len, statement: None, fact, between },
+            );
+        }
+        let asked = asked.map_or(0, |a| u64::from(a.segment) << 32 | u64::from(a.offset));
+        match &self.broke {
+            Some(Broke::Damaged { file, at }) => other(&mut b, DAMAGED, *at, asked, file),
+            why => {
+                let n = BROKE.iter().position(|b| Some(b) == why.as_ref()).unwrap_or(BROKE.len());
+                other(&mut b, OTHER + n as u8, 0, asked, "");
+            }
+        }
         b
     }
 
-    /// Whether there is something to write down before the next step. That an index is being made is no reason alone.
+    /// Whether there is something to write down before the next step.
     pub(in crate::store) fn is_news(&self) -> bool {
-        (self.broke.is_some() || !self.damage.is_empty()) && !self.news().is_empty()
+        !self.news().is_empty()
     }
 
     /// Remember this damage, once, or once more if there is more to say of it. Not of more than a thousand.
@@ -232,11 +291,20 @@ impl Found {
         Ok(())
     }
 
-    /// It is told. If the file cannot be taken away it is told once more, and that is no harm.
-    pub(in crate::store) fn told<F: Files>(&self, files: &F) {
-        if self.written.2 > 0 {
-            _ = lost::take_away(files, NOT_TOLD);
+    /// The open succeeds. Whether the file stays, for there is something in it that is told now.
+    pub(in crate::store) fn is_told<F: Files>(&mut self, files: &F) -> bool {
+        if self.written.2 == 0 {
+            return false;
         }
+        let tells = self.broke.is_some() || !self.damage.is_empty();
+        if tells {
+            // if there is no room to say so the next open puts the names into the index once more
+            self.making = false;
+            _ = self.write(files);
+        } else {
+            forget(files);
+        }
+        tells
     }
 }
 

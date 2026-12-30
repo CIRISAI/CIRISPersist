@@ -11,7 +11,7 @@
 //!
 //! For the statements there is only `statements-lost`: the ids are not known, or will not be when this index goes.
 //!
-//! A last one, `facts-moving`, is there while the names are on their way from the old index to the new one.
+//! While the names are on their way from the old index to the new one they are in `not-told` (`found.rs`).
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
@@ -36,16 +36,19 @@ const BEGIN: &[u8; 24] = b"records are lost; where:";
 /// The marks in it, each once. A file without any says one thing: it is of an older version, or the power went when it was begun.
 pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
     let marks = placed(files, what)?;
-    Ok(if marks.is_empty() && is_said(files, what)? { vec![0] } else { marks })
+    Ok(if marks.is_empty() && is_said(files, what)? { vec![NO_PLACE] } else { marks })
 }
 
-/// The marks that are written there.
+/// The mark of a loss of which nobody knows the place.
+pub(super) const NO_PLACE: u64 = 1;
+
+/// The marks that are written there. Zeros are none: a write whose length arrived and whose bytes did not.
 fn placed<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
     let Some(f) = files.open(what, false)? else { return Ok(vec![]) };
     let mut b = vec![0; usize::try_from(f.size()?).unwrap_or(0).min(MOST)];
     let n = f.read_at(&mut b, 0)?;
     let all = b.get(BEGIN.len()..n).unwrap_or_default().chunks_exact(8);
-    Ok(all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).collect())
+    Ok(all.map(|m| m.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b))).filter(|m| *m != 0).collect())
 }
 
 /// As long as such a file gets: with 131,069 marks. A loss after that has none, and [`Counts`] stays as it is.
@@ -206,10 +209,15 @@ impl News {
 /// **Everything counts** that is damaged or gone behind what the index covers, so that a kind of damage that is new
 /// does too, but for the value of a fact whose key can be read.
 ///
-/// `seen`, `covered`: up to where the index has the statements and the facts. `all`: it is to be made again, so the log is
+/// `seen`, `to`: up to where the index has the statements and the facts. `covered`: up to where it, or the one before it, knew the facts. `all`: it is to be made again, so the log is
 /// read from its beginning. The new one takes over the names of facts, and none of statements.
-pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Position>, all: bool) -> Result<News> {
-    let from = if all { Default::default() } else { (seen, covered.unwrap_or_default()) };
+pub(super) fn news<F: Files>(
+    log: &Log<F>,
+    (seen, to): (Position, Position),
+    covered: Option<Position>,
+    all: bool,
+) -> Result<News> {
+    let from = if all { Default::default() } else { (seen, to) };
     let mut news = News::default();
     let damage = log.look_through(from, &NoRule, &mut |commit| {
         for fact in commit.facts {
@@ -275,31 +283,6 @@ pub(super) fn names<I: Index>(index: &I, news: &News) -> Result<Vec<Fact>> {
         Walk::On
     })?;
     Ok(names)
-}
-
-/// While names are in no index on the disk: which index had them. If it is not that one any more, they are lost.
-pub(super) const MOVING: &str = "facts-moving";
-
-pub(super) type Covers = (Position, Position, u64);
-
-fn encode(c: Covers) -> Vec<u8> {
-    let places = [c.0.segment, c.0.offset, c.1.segment, c.1.offset];
-    places.iter().flat_map(|n| n.to_le_bytes()).chain(c.2.to_le_bytes()).chain([1]).collect()
-}
-
-/// Whether names were on their way when the power went, and this is not the index any more that has them.
-pub(super) fn were_dropped<F: Files>(files: &F, index: Covers) -> Result<bool> {
-    let Some(f) = files.open(MOVING, false)? else { return Ok(false) };
-    let mut b = [0; 26];
-    let n = f.read_at(&mut b, 0)?;
-    // an empty one came back after it was deleted
-    Ok(n > 0 && b.get(..n) != Some(&encode(index)[..]))
-}
-
-pub(super) fn begin_to_move<F: Files>(files: &F, index: Covers) -> Result<()> {
-    let Some(f) = files.open(MOVING, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
-    f.write_at(&encode(index), 0)?;
-    f.sync()
 }
 
 /// Empty first: a file that was deleted may come back so.

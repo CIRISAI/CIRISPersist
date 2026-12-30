@@ -778,7 +778,15 @@ fn what_a_refused_open_found_is_told() {
                     assert_eq!(opening.counts, right.counts, "{}", what(how));
                     assert!(content_of(&s) == all, "{}", what(how));
                     drop(s);
-                    // once, and not again; what is still there to be found is found
+                    // it stays until the host does something, for it may die before it has read that
+                    let (s, again) = open(files).unwrap();
+                    assert_eq!((told(&again), again.counts), (told(&right), right.counts), "{}, once more", what(how));
+                    assert_eq!(again.index_broke, right.index_broke, "{}, once more", what(how));
+                    assert!(!again.index_made_again || right.index_made_again, "{}, once more", what(how));
+                    match after % 2 {
+                        0 => s.close().unwrap(),
+                        _ => put(&s, 7000).unwrap(),
+                    }
                     assert!(!files.disk().0.contains_key("not-told"), "{}", what(how));
                 };
                 // no room
