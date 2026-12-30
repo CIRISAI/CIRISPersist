@@ -2683,6 +2683,80 @@ fn a_purge_does_not_end_while_a_row_that_bears_on_it_is_damaged() {
     });
 }
 
+/// **Statements are lost and nobody knows which.** The ruling that lifted the takedown is damaged, and the index was made again since, so no list names it.
+/// No purge ends until the host has said that it saw the loss, and that word holds over a new start and for this loss alone.
+#[cfg(feature = "ceg-under-test")]
+#[test]
+fn no_purge_ends_before_the_host_has_seen_that_statements_are_lost() {
+    big(|| async {
+        let mut s = Scene::new("sqlite::memory:").await;
+        let (mark, bytes) = (
+            "A FILE BEFORE THE LOSS ",
+            file_of("A FILE BEFORE THE LOSS "),
+        );
+        let st = a_file(&s, &bytes).await;
+        let digest = sha(&bytes);
+        let n = s.takes_down(&s.a, &s.first, &st, &digest, WINDOWED, 2100);
+        let n = n.await.0;
+        let notice = hex::encode(n.0);
+        let a_loss = async |s: &mut Scene, row: RowId| {
+            let ciris_persist::BackendDispatch::Ceg(b) = s.b.engine.backend() else {
+                panic!("the CEG store")
+            };
+            let folder = b.for_tests().folder().to_owned();
+            assert!(b.for_tests().damage_row(&row.0).await.expect("damaged") > 0);
+            s.b = person("sqlite::memory:").await;
+            std::fs::remove_file(folder.join("index")).expect("the index");
+            let node = s.home.as_ref().expect("a file").path().join("node.db");
+            s.b = person(&format!("sqlite:///{}", node.display())).await;
+            let news = s.b.engine.store_news().expect("the news");
+            // the statement is known still, and nobody knows what it was about
+            let damaged = s.b.engine.damaged_statements().await.expect("read");
+            assert!(damaged.iter().all(|d| d.family.is_none()), "{damaged:?}");
+            let ids: Vec<[u8; 32]> = damaged.iter().map(|d| d.statement).collect();
+            (news.losses.statements, ids)
+        };
+        let held_back = async |s: &Scene| {
+            let refused = s.b.engine.purge_finalize(&notice).await;
+            let Err(Error::PurgeRefused { token, body }) = &refused else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(*token, "takedown_content_unbound");
+            assert_eq!(body["damaged"].as_array().map(Vec::len), Some(1), "{body}");
+            assert!(body["reason"]
+                .as_str()
+                .expect("why")
+                .contains("lost_statements_were_looked_at"));
+            s.b.engine.takedown_sweep().await.expect("sweep");
+            assert_ne!(s.on_disk(mark), Some(false));
+            assert_eq!(s.b.engine.store_news().expect("the news").waiting.len(), 1);
+        };
+        let ruling = s.reverses(&s.r, &s.first, &n, 2200).await;
+        day(31);
+        let (losses, damaged) = a_loss(&mut s, ruling).await;
+        assert_eq!(damaged.len(), 1);
+        held_back(&s).await;
+        let seen = async |s: &Scene, losses: usize, damaged: &[[u8; 32]]| {
+            let seen = s.b.engine.lost_statements_were_looked_at(losses, damaged);
+            seen.await.expect("noted")
+        };
+        assert!(seen(&s, losses, &damaged).await);
+        assert!(!seen(&s, losses, &damaged).await, "it was said before");
+
+        // one more is lost before the host asks for the end
+        let other = s.says(&s.c, &s.first, "SOMETHING ELSE", 2300).await.0;
+        let (losses, damaged) = a_loss(&mut s, id(&other)).await;
+        assert_eq!(damaged.len(), 2);
+        held_back(&s).await;
+        assert!(seen(&s, losses, &damaged).await);
+        starts_anew(&mut s).await;
+        let done = s.finalizes(&n).await;
+        assert!(done.destroyed() && !done.voided, "{done:?}");
+        assert_eq!(s.on_disk(mark), Some(false));
+        day(0);
+    });
+}
+
 /// The author withdraws a file, and the withdrawal is damaged before a sweep carries it out. The sweep says that it could not read a row, in its answer
 /// and in the news. Offered again, it is carried out and nothing more is said.
 #[cfg(feature = "ceg-under-test")]

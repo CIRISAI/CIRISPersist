@@ -1833,6 +1833,9 @@ async fn a_row_with_a_damaged_voice_does_not_lapse() {
     let lapsed = lapses().await.map(|l| l.lapsed);
     assert!(lapsed.is_err() || lapsed.is_ok_and(|l| l.is_empty()));
     assert!(has_record(d, &row).await && voices(d, &row).await == 1);
+    let waiting = d.news().waiting;
+    assert_eq!((waiting.len(), waiting[0].times), (1, 1), "{waiting:?}");
+    assert!(waiting[0].read.starts_with("the lapse of a row"));
     d.put_edition2_statement(&second).await.expect("put again");
     assert_eq!(lapses().await.expect("lapse").lapsed, [row]);
 }

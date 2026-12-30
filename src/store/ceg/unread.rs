@@ -1,21 +1,24 @@
 //! **What a call that deletes could not read** (`design/ceg-store/STEP2.md`, "A deletion and a statement that cannot be read"). To every reader a damaged
 //! statement counts as missing. For a delete that is the wrong way round: it can rest on "no row says otherwise", and a missing row deletes too much; or the row
-//! that was to go is passed over, and nobody hears that its bytes stay. SQLite gives an error in both cases.
+//! that was to go is passed over, and nobody hears that its bytes stay.
 //!
 //! So a call that deletes is made within [`CegBackend::deleting`], and each damaged statement that it met is noted.
 //! - The end of a purge ([`Unread::keeps_from_deleting`]): what was met while the act was judged holds the first delete back. The judging begins when the
 //!   header is read, and ends when the tombstones are, as for the record of the asking (`ASKED` in `erase.rs`).
+//! - The cut of what is withdrawn ([`CegBackend::cutting`]): what was met since the cut was thought of holds each of its deletes back. The withdrawal may
+//!   be of a key that was evicted, and the eviction is what cannot be read.
 //! - Any other door says in its answer what it did not read ([`CegBackend::deleting`] gives it).
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ceg_store::store::Text;
 use ceg_store::types::Id;
 
 use ceg_store::Error as StoreError;
 
 use super::held::Statements;
-use super::CegBackend;
+use super::{spaces, CegBackend, CegStore, Failed};
 use crate::federation::edition2::names::RowId;
 use crate::federation::Error;
 
@@ -33,7 +36,11 @@ struct Met {
 
 /// What one call met.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Unread(Arc<Mutex<Met>>);
+pub(super) struct Unread {
+    met: Arc<Mutex<Met>>,
+    /// This call cuts what a withdrawal names ([`CegBackend::cutting`]): the withdrawal, and the rows it withdraws.
+    cuts: Option<Arc<BTreeSet<RowId>>>,
+}
 
 tokio::task_local! {
     static CALL: Unread;
@@ -66,6 +73,14 @@ pub(super) fn within<T>(call: Option<Unread>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// What is read here is about the damage itself, and no answer rests on it.
+fn aside<T>(look: impl FnOnce() -> T) -> T {
+    let call = WORK.take();
+    let looked = look();
+    WORK.set(call);
+    looked
+}
+
 /// This held statement is damaged and was passed over.
 pub(super) fn met(statement: Id) {
     WORK.with_borrow(|call| {
@@ -77,7 +92,7 @@ pub(super) fn met(statement: Id) {
 
 impl Unread {
     fn met(&self) -> std::sync::MutexGuard<'_, Met> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.met.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The header of this act is read: what comes is about it.
@@ -95,7 +110,7 @@ impl Unread {
         &self,
         s: &Statements,
         act: &Id,
-    ) -> Result<(), super::Failed<Error>> {
+    ) -> Result<(), Failed<Error>> {
         let unread = {
             let mut met = self.met();
             let now = met.all.len();
@@ -107,7 +122,7 @@ impl Unread {
         }
         let unread: Vec<Id> = unread.into_iter().collect();
         let mut may_say: Vec<RowId> = vec![];
-        for damaged in s.damaged(&unread)? {
+        for damaged in aside(|| s.damaged(&unread))? {
             let of_another = damaged.family.as_deref().is_some_and(is_a_ruling)
                 && !s
                     .naming_as(&RowId(*act), "target")?
@@ -119,7 +134,8 @@ impl Unread {
         if may_say.is_empty() {
             return Ok(());
         }
-        Err(held_back(act, &may_say).into())
+        s.store.absence().deletion_waits(A_PURGE);
+        Err(held_back(act, &may_say, DAMAGED).into())
     }
 }
 
@@ -128,21 +144,142 @@ fn is_a_ruling(family: &str) -> bool {
     family == ciris_verify_core::namespace_match::family_id("reconsideration:{grounds}")
 }
 
+/// Can this damaged row say something of whether the withdrawal counts, or of what it withdraws? One of the seat law can: the key may have been evicted. So can one
+/// that names the withdrawal or its target, and one of which nobody knows what it was about. A withdrawal of something else cannot, and one that is damaged would
+/// stop every cut.
+fn bears_on_a_cut(
+    s: &Statements,
+    damaged: &super::DamagedStatement,
+    about: &BTreeSet<RowId>,
+) -> Result<bool, StoreError> {
+    let Some(family) = damaged.family.as_deref() else {
+        return Ok(true);
+    };
+    let of_a_seat = crate::ask::seats::is_seat_family(family)
+        || family == crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP;
+    let row = RowId(damaged.row);
+    let mut bears = of_a_seat || about.contains(&row);
+    for named in about {
+        bears = bears
+            || s.store
+                .namers(&named.0, usize::MAX)?
+                .iter()
+                .any(|h| h.row == row.0);
+    }
+    Ok(bears)
+}
+
+/// Bytes are about to be deleted, or the note that they are is about to be written. An error if a cut is under way that met a damaged row.
+pub(super) fn a_cut_may_go_on<E: super::BackendError>(
+    s: &Statements,
+    call: Option<&Unread>,
+) -> Result<(), Failed<E>> {
+    let Some((call, about)) = call.and_then(|call| Some((call, call.cuts.as_ref()?))) else {
+        return Ok(());
+    };
+    let met: BTreeSet<Id> = call.met().all.iter().copied().collect();
+    if met.is_empty() {
+        return Ok(());
+    }
+    let met: Vec<Id> = met.into_iter().collect();
+    let mut damaged = vec![];
+    for it in aside(|| s.damaged(&met))? {
+        if bears_on_a_cut(s, &it, about)? {
+            damaged.push(it);
+        }
+    }
+    let Some(first) = damaged.first() else {
+        return Ok(());
+    };
+    s.store.absence().deletion_waits(A_CUT);
+    Err(Failed::Own(Box::new(E::backend(format!(
+        "ceg: nothing is cut: {DAMAGED} ({} in all, the first is the row {})",
+        damaged.len(),
+        hex::encode(first.row)
+    )))))
+}
+
+/// **Statements were lost and nobody knows which, or one is damaged and nobody knows what it was about**, for the index was made again since. It may have
+/// ended this act, and it is in no list, so the first delete waits until the host has said that it has seen this
+/// ([`CegBackend::lost_statements_were_looked_at`]). What is found later is new.
+pub(super) fn no_loss_is_unseen(s: &Statements, act: &Id) -> Result<(), Failed<Error>> {
+    let absence = s.store.absence();
+    let mut of_no_list = vec![];
+    for damaged in aside(|| s.damaged(&absence.damaged_statements()))? {
+        if damaged.family.is_none() && !is_seen(s.store, &damaged.statement)? {
+            of_no_list.push(RowId(damaged.row));
+        }
+    }
+    if of_no_list.is_empty() && absence.statements_counted() <= losses_seen(s.store)? {
+        return Ok(());
+    }
+    absence.deletion_waits(A_PURGE);
+    Err(held_back(act, &of_no_list, LOST).into())
+}
+
+fn seen_key(statement: &Id) -> Vec<u8> {
+    [LOSSES_SEEN, statement].concat()
+}
+
+fn is_seen(store: &CegStore, statement: &Id) -> Result<bool, StoreError> {
+    let key = seen_key(statement);
+    let first = store.facts(spaces::DEVICE, &key, 1)?;
+    Ok(first.first() == Some(&key))
+}
+
+/// So many losses of statements the host has seen. A note that is damaged says nothing, so all count as not seen.
+fn losses_seen(store: &CegStore) -> Result<usize, StoreError> {
+    let seen = match store.fact(spaces::DEVICE, LOSSES_SEEN) {
+        Err(StoreError::Damaged { .. }) => None,
+        seen => seen?,
+    };
+    let seen = seen.and_then(|b| <[u8; 8]>::try_from(b).ok());
+    Ok(seen.map_or(0, |b| usize::try_from(u64::from_be_bytes(b)).unwrap_or(0)))
+}
+
+/// In the space of this device's settings: how many losses of statements the host has seen. And with a statement's id behind it, without a value: that it
+/// has seen that this one is damaged.
+const LOSSES_SEEN: &[u8] = b"losses of statements seen";
+
+/// What waits, in [`super::News::waiting`].
+const A_PURGE: &str =
+    "the end of a purge: a row that could speak against it is damaged, or statements are lost";
+const A_CUT: &str =
+    "the cut of what is withdrawn: a row that says whether the withdrawal counts is damaged";
+pub(super) const A_LAPSE: &str =
+    "the lapse of a row that waits for more voices: one of its voices is damaged";
+const DAMAGED: &str = "a held statement that may bear on this act is damaged and cannot be read; a peer that has it mends it";
+const LOST: &str = "statements are lost, or damaged and nobody knows what they were about: one of them may bear on this act. Ask peers for what they have, and say that the \
+                    loss was seen: Engine::lost_statements_were_looked_at";
+
 /// As where a row is held that cannot be presented yet: it can be asked again, and nothing more is deleted meanwhile.
-fn held_back(act: &Id, rows: &[RowId]) -> Error {
+fn held_back(act: &Id, rows: &[RowId], reason: &str) -> Error {
     Error::PurgeRefused {
         token: crate::ask::takedown::token::WAITING,
         body: serde_json::json!({
             "notice_id": hex::encode(act),
             "lacks": [],
             "damaged": rows.iter().map(RowId::hex).collect::<Vec<_>>(),
-            "reason": "a held statement that may bear on this act is damaged and cannot be read; a peer that has it mends it",
+            "reason": reason,
             "retryable": true,
         }),
     }
 }
 
 impl Statements<'_> {
+    /// Is a voice of this row damaged? One that was put again since is not.
+    pub(super) fn has_a_damaged_voice(&self, row: &RowId) -> Result<bool, StoreError> {
+        let (mut damaged, mut whole) = (BTreeSet::new(), BTreeSet::new());
+        for voice in self.store.row(&row.0)? {
+            match voice.text {
+                Text::Damaged => _ = damaged.insert(voice.held.statement),
+                Text::Whole(_) => _ = whole.insert(voice.held.statement),
+                Text::Erased => {}
+            }
+        }
+        Ok(!damaged.is_subset(&whole))
+    }
+
     /// **Whoever keeps a reading in memory reads these rows again**: a reading that was made while a row was damaged says that there is no such row, and
     /// would be believed without asking the store (`crate::ask::seats::KeptSets`). For who judges whether something is to be deleted.
     pub(super) fn damaged_rows_are_read_again(&self) -> Result<(), StoreError> {
@@ -159,6 +296,69 @@ impl Statements<'_> {
 }
 
 impl CegBackend {
+    /// The host has seen so many losses of statements (`News::losses`), and that these are damaged, and does not wait for more to come back: a purge may
+    /// end again. More losses than there are count as all. `false`: all of that was said before.
+    pub(crate) async fn lost_statements_were_looked_at(
+        &self,
+        losses: usize,
+        damaged: &[Id],
+    ) -> Result<bool, Error> {
+        let damaged = damaged.to_vec();
+        self.statements("lost_statements_were_looked_at", move |s| {
+            let _lock = s.lock();
+            let mut new: Vec<(Vec<u8>, Vec<u8>)> = vec![];
+            let now = losses.min(s.store.absence().statements_counted());
+            if now > losses_seen(s.store)? {
+                new.push((LOSSES_SEEN.to_vec(), (now as u64).to_be_bytes().to_vec()));
+            }
+            for statement in &damaged {
+                if !is_seen(s.store, statement)? {
+                    new.push((seen_key(statement), vec![]));
+                }
+            }
+            let changes: Vec<_> = (new.iter())
+                .map(|(key, value)| ceg_store::log::Change {
+                    space: spaces::DEVICE,
+                    key,
+                    value: Some(value),
+                })
+                .collect();
+            if !changes.is_empty() {
+                s.store.change(&changes)?;
+            }
+            Ok(!changes.is_empty())
+        })
+        .await
+    }
+
+    /// `cut` carries out what a withdrawal asks for. As [`Self::deleting`], and nothing is deleted once it has met a row that it could not read.
+    ///
+    /// `about`: the withdrawal, and the rows it withdraws.
+    pub(crate) async fn cutting<T>(
+        &self,
+        about: BTreeSet<RowId>,
+        cut: impl std::future::Future<Output = T>,
+    ) -> T {
+        if let Err(e) = self.damaged_rows_are_read_again().await {
+            tracing::warn!(error = %e, "ceg: what is damaged could not be looked up before a cut");
+        }
+        let unread = Unread {
+            cuts: Some(Arc::new(about)),
+            ..Unread::default()
+        };
+        let done = CALL.scope(unread.clone(), cut).await;
+        // the sweep that this cut is a part of says it too
+        if let Some(sweep) = call() {
+            sweep.met().all.extend(unread.met().all.iter());
+        }
+        done
+    }
+
+    async fn damaged_rows_are_read_again(&self) -> Result<(), Error> {
+        self.statements("cutting", |s| Ok(s.damaged_rows_are_read_again()?))
+            .await
+    }
+
     /// `call` deletes. With its answer: the held rows that it could not read, as far as they are damaged still.
     pub(crate) async fn deleting<T>(
         &self,
