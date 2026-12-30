@@ -219,6 +219,8 @@ where a process was killed before the sync of it (repaired, B7), and where that 
 **6. A text whose record nobody can name stayed in the file for good**, after one wrong bit at 9 of 110 places and one wrong
 sector at 29 of 65 with the index gone, and no erasure and no tidying reached it. Repaired (B10): what is reached by no
 record is written over when a walk finds it, and a log begun anew leaves nothing of the old one. Now 0 at the same places.
+`proof_hurt::a_text_that_nobody_can_name_is_in_no_file`: 3,620 hurt disks without an index, on which 330 times such a text was in a file; after the open 0, and none of any text after every row is erased.
+No test sees a tidying take such a text, for none is left for it.
 
 **7. Whole files that are lost.** Of 32 cases (1, 2 or 12 files from the end and 1 to 20 in a row from the middle of a store
 of 40 segments of statements and 59 of facts, the index kept and gone) 26 were wrong: nothing told, sound things behind a gap

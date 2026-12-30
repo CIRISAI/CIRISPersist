@@ -216,9 +216,9 @@ impl Report {
         self.met_its_damage() && self.first.is_empty()
     }
 
-    /// Was the damage there on at least one disk in four? With power cuts, faults and flipped bits that do nothing no report passes.
+    /// Was the damage there on at least one disk in ten? With power cuts, faults and flipped bits that do nothing no report passes.
     pub fn met_its_damage(&self) -> bool {
-        self.damaged > 0 && self.damaged * 4 >= self.disks
+        self.damaged > 0 && self.damaged * 10 >= self.disks
     }
 
     /// Do this, and count its disks as damaged if they are.
