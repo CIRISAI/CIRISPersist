@@ -876,5 +876,12 @@ with an index and without, where syncs are kept and where not, and on a full dis
 - 30 to 149 times in a run an index that the first open could not go on with fits the next one, for the place that it covers lay in what was cut off. It is asked that nothing is shown otherwise then.
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
-**Rule 8, a floor for each count.** The tests of the log that only printed how often they met their case have a floor now. Two were thin: `an_old_erasure_is_not_done_again` and `an_erasure_done_again_spares_what_is_sound` met it once in 88 lengths, and meet it 10 times in 440 now.
-None was empty.
+**Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all
+tests at once: every test that counts such cases fails now, at its floor or inside the case; one runs without end (`a_piece_that_was_begun_takes_nothing_from_erasures`, which erases until nothing is left of the reserve). Before, these passed or printed only a number, for they counted how often a loop ran:
+- of cuts and kills: `log_aside::a_cut_at_every_moment`, the four `log_powercut::cuts`, `log_faults::a_power_cut_while_a_refused_change_is_taken_back`, `log_basic::a_disk_the_piece_filled`,
+  `log_lost::one_of_the_two_logs_is_gone`, `a_new_segment_cut_short`, `log_reader::a_reader_at_every_moment`, `log_tidying::an_erasure_cut_short_while_two_files_are_there`, `log_sim::power_cuts_on_the_simulator`;
+- of wrong bits and lost bytes: `log_faults::a_wrong_bit_on_the_disk`, `anything_in_the_files`, `log_holes::a_fact_in_a_hole_can_be_changed`, `log_erased::a_wrong_bit_and_what_is_erased`,
+  `log_confirmed::every_stretch_of_the_last_segment`, `log_tidying::a_wrong_bit_at_every_step`, `log_sim::flipped_bits_on_the_simulator`.
+
+None had tried nothing: each met its cases, by hundreds. They count now how many disks are others than without the cut or the damage (`log_common::Others`). Two were thin: `an_old_erasure_is_not_done_again` and `an_erasure_done_again_spares_what_is_sound` met their case once
+in 88 lengths, and meet it 10 times in 440 now.

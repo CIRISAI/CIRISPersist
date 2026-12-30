@@ -73,7 +73,7 @@ fn nothing_is_lost_in_silence(all: &Content, s: &Store<Mem>, damage: &[Damage], 
 fn every_stretch_of_the_last_segment() {
     let (files, all) = made();
     let whole = files.image();
-    let mut cut_off = 0;
+    let (mut cut_off, mut hurt, mut told) = (0, 0, 0);
     for name in ["own-00000001", "log-00000001"] {
         let size = whole[name].len();
         let steps: Vec<_> = (0..size).step_by(48).chain([size]).collect();
@@ -88,6 +88,7 @@ fn every_stretch_of_the_last_segment() {
                         "zeros" => f[*from..*to].fill(0),
                         _ => f[*from..*to].iter_mut().enumerate().for_each(|(i, b)| *b ^= (i * 31 + 7) as u8 | 1),
                     }
+                    hurt += usize::from(image != whole);
                     let files = Mem::from(image);
                     for open_no in 1..3 {
                         let what = format!("{name} {from}..{to} {how}, open {open_no}");
@@ -95,6 +96,7 @@ fn every_stretch_of_the_last_segment() {
                             open(&files, WORD, Model::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
                         nothing_is_lost_in_silence(&all, &s, &damage, &what);
                         cut_off += usize::from(damage.is_empty());
+                        told += usize::from(!damage.is_empty());
                         // a log begun anew is told of once: there the store writes it down
                         if damage.iter().any(|d| d.kind == Harm::BegunAnew) {
                             break;
@@ -105,7 +107,7 @@ fn every_stretch_of_the_last_segment() {
         }
     }
     println!("nothing was lost, and nothing told: {cut_off}");
-    assert!(cut_off > 1000, "{cut_off}");
+    assert!(cut_off > 1000 && hurt > 5000 && told > 5000, "{cut_off} {hurt} {told}");
 }
 
 /// An ordinary power cut leaves a part of a commit behind that word, and with no index that is cut off without a word. If

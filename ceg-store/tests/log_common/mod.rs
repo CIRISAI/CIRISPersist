@@ -14,6 +14,22 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// How many of these are not what there is where nothing happened: **a floor for that**, and not for how often a loop ran, fails a
+/// test whose cut or damage does nothing.
+pub struct Others<T> {
+    whole: T,
+    pub n: usize,
+}
+
+impl<T: PartialEq> Others<T> {
+    pub fn than(whole: T) -> Others<T> {
+        Others { whole, n: 0 }
+    }
+    pub fn see(&mut self, it: &T) {
+        self.n += usize::from(*it != self.whole);
+    }
+}
+
 /// The random numbers of all tests of the log. With `SHIFT=1`, `2`, .. every workload is another one than in a plain run: a test that
 /// finds a planted mistake only without it rests on luck. As in `store_common`.
 pub struct Rng(pub u64);

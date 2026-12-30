@@ -164,7 +164,7 @@ fn a_damaged_record_of_an_erasure() {
 /// One wrong bit anywhere in the log of a random workload, in which erased rows get new voices.
 #[test]
 fn a_wrong_bit_and_what_is_erased() {
-    let mut erased = 0;
+    let (mut erased, mut bits) = (0, 0);
     for seed in 0..40 {
         let mut w = Work::new(Mem::default(), SETTINGS, seed);
         (0..50).for_each(|_| _ = w.step().unwrap());
@@ -182,6 +182,7 @@ fn a_wrong_bit_and_what_is_erased() {
                 let at = rng.below(f.len());
                 let mut image = image.clone();
                 image.get_mut(name).unwrap()[at] ^= 1 << rng.below(8);
+                bits += usize::from(image[name] != *f);
                 for n in [0, rng.below(commits.len() + 1)] {
                     let mut index = MemoryIndex::new();
                     commits[..n].iter().for_each(|c| index.add(c).unwrap());
@@ -192,5 +193,5 @@ fn a_wrong_bit_and_what_is_erased() {
             }
         }
     }
-    assert!(erased > 100_000, "{erased}");
+    assert!(erased > 100_000 && bits > 10_000, "{erased} {bits}");
 }

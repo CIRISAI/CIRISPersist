@@ -73,7 +73,7 @@ fn cuts_4() {
 /// A quarter of them, so that the four run at once.
 fn cuts(part: u64) {
     let want: u64 = std::env::var("CUTS").map_or(6_000, |c| c.parse().unwrap()) / 4;
-    let (mut cuts, mut again, mut seed) = (0, 0, part << 32);
+    let (mut cuts, mut again, mut lost, mut seed) = (0, 0, 0, part << 32);
     let mut by_step = std::collections::BTreeMap::new();
     while cuts < want {
         seed += 1;
@@ -92,6 +92,7 @@ fn cuts(part: u64) {
                 cuts += 1;
                 *by_step.entry(work.marks.get(k + 1).map_or("the end", |m| m.what)).or_insert(0) += 1;
                 let image = disk.image(cut, &mut rng);
+                lost += usize::from(image != disk.image(Cut::All, &mut rng));
                 let files = Mem::from(image.clone());
                 let which = check(&files, &work, k, &mut rng);
                 if rng.below(8) == 0 {
@@ -114,6 +115,7 @@ fn cuts(part: u64) {
     println!("{cuts} power cuts in {} workloads, and {again} more while opening: {by_step:?}", seed & 0xffff_ffff);
     // each of them, so that none is a loop over nothing
     assert!(cuts >= want && again > cuts / 2 && by_step.len() > 9, "{cuts} {again} {by_step:?}");
+    assert!(lost as u64 > cuts / 4, "{lost} of {cuts} took something away");
 }
 
 /// Once an open has answered, that is confirmed as well: the next power cut does not take it back. After a

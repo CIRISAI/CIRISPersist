@@ -251,7 +251,7 @@ fn the_last_word_of_a_tidying_is_damaged() {
 #[test]
 fn a_wrong_bit_at_every_step() {
     let mut rng = Rng(7);
-    let mut lost = 0;
+    let (mut lost, mut bits) = (0, 0);
     let s = story(true);
     for after in s.begun..=s.record.len() {
         for variant in 0..3 {
@@ -266,14 +266,18 @@ fn a_wrong_bit_at_every_step() {
                         spoil(&mut image, note);
                         image.get_mut(name).unwrap()[at] ^= 1 << rng.below(8);
                         let what = format!("after {after}, disk {variant}, byte {at} of {name}, {note:?}");
-                        lost += usize::from(!open_and_erase(&image, &s.before, 1, &what).is_empty());
+                        let mut without = cut.clone();
+                        spoil(&mut without, note);
+                        bits += usize::from(without != image);
+                        let told = !open_and_erase(&image, &s.before, 1, &what).is_empty();
+                        lost += usize::from(told);
                     }
                 }
             }
         }
     }
-    println!("{lost} times damage was told");
-    assert!(lost > 100);
+    println!("{bits} wrong bits, {lost} times damage was told");
+    assert!(lost > 100 && bits > 10_000, "{lost} {bits}");
 }
 
 /// A damaged note is written again by the open, so that damage to its other copy finds a sound one.
@@ -462,13 +466,14 @@ fn an_erasure_cut_short_while_two_files_are_there() {
     let c = log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
     drop((t, log));
     let record = files.record();
-    let mut two = 0;
+    let (mut two, mut others) = (0, Others::than(image(&record, record.len(), 1)));
     for after in from..=record.len() {
         for variant in 0..8 {
             for damaged in [false, true] {
                 for (kind, index) in [("told", &m), ("lagging", &before), ("none", &Model::default())] {
                     let what = format!("after {after}, disk {variant}, damaged {damaged}, index {kind}");
                     let mut image = image(&record, after, variant);
+                    others.see(&image);
                     two += usize::from(there(&image, OLD) && there(&image, NEW));
                     if damaged {
                         assert!(flip(&mut image, &format!("log-{:08}", hurt.segment), hurt.offset as usize + 5));
@@ -490,5 +495,5 @@ fn an_erasure_cut_short_while_two_files_are_there() {
             }
         }
     }
-    assert!(two > 100 && !c.erased.is_empty());
+    assert!(two > 100 && others.n > 50 && !c.erased.is_empty(), "{two} {}", others.n);
 }
