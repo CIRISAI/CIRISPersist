@@ -169,7 +169,7 @@ pub struct Report {
     /// Disks looked at.
     pub disks: u64,
     /// Of these, where what they are about has happened: the cut lost something that was written, the fault came to an operation, the
-    /// work was not at its end when the process was killed, the bit was there to flip. After a fault or a kill and then a cut: both.
+    /// work was not at its end when the process was killed, the flipped bit was read. After a fault or a kill and then a cut: both.
     pub damaged: u64,
     /// How many different ones: with few operations and many disks for each, some are made twice.
     pub different: u64,
@@ -216,9 +216,9 @@ impl Report {
         self.met_its_damage() && self.first.is_empty()
     }
 
-    /// Was the damage there on at least one disk in twenty? With power cuts, faults and flipped bits that do nothing no report passes.
+    /// Was the damage there on at least one disk in ten? With power cuts, faults and flipped bits that do nothing no report passes.
     pub fn met_its_damage(&self) -> bool {
-        self.damaged > 0 && self.damaged * 20 >= self.disks
+        self.damaged > 0 && self.damaged * 10 >= self.disks
     }
 
     /// Do this, and count its disks as damaged if they are.

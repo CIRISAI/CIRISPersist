@@ -97,6 +97,18 @@ resident of the whole process, the binary's pages with it (`VmHWM`, set back bef
 | was killed, 63 rows: the most at `flush_every` 64 | 61 / **89** / 95 ms | 19 / 20 / 36 ms | 13,904 KB | 14,728 KB | e7acdcd0 |
 | was killed, 255 rows: the most at 256, as it was | 242 / **289** / 378 ms | 66 / **79** / 89 ms | 14,712 KB | 14,756 KB | 5a73ea60 |
 
+**With an end that is torn, and since an open writes down what it finds** (`a_million_rows_with_a_torn_end`; 2026-12-30). 1,000,000 rows of 4,500 bytes, 63 of them not in the index but where it was closed; nine opens each, the code of 7fd41462 and
+of 50dae163 in turn on one quiet machine, each with a store of its own; least / **middle** / most in ms, and the syncs that the open makes:
+
+| the process before | warm, 7fd41462 | warm, 50dae163 | syncs | cold, 7fd41462 | cold, 50dae163 | most memory now |
+|---|---|---|---|---|---|---|
+| closed the store | 2.7 / **4.1** / 4.5 | 2.6 / **3.6** / 4.9 | 7, 7 | 15 / **17** / 27 | 12 / **19** / 31 | 14,632 KB |
+| was killed | 20 / **25** / 30 | 19 / **23** / 26 | 9, 8 | 80 / **90** / 131 | 74 / **88** / 106 | 14,896 KB |
+| was killed, the last commit torn | 21 / **28** / 51 | 20 / **23** / 36 | 12, 12 | 72 / **89** / 98 | 69 / **88** / 131 | 14,924 KB |
+| the same, and killed again when the open had returned (now with the note `not-told`) | 23 / **31** / 35 | 22 / **28** / 32 | 8, 7 | 63 / **100** / 185 | 86 / **95** / 115 | 14,936 KB |
+
+The open got no slower. Cold is as after a power cut: about 105 ms was accepted. Not timed: a log that is hurt in more places, and a disk whose syncs are slow (here the middle one of them takes 0.25 ms, and some took 8).
+
 A closed store opened in 2.5 / 3.6 / 4.3 ms on 928da91d. The code, the disk and how the cache is dropped have changed
 since; which of them it is was not looked into.
 
@@ -562,6 +574,12 @@ all of the file: 11,685 opens on ebdfd613, the index made again each time at the
   not looked at here.) Every list was compared with the one that a store without that index gives, on all folders where the open told of nothing: none
   lacks anything; on 12 the index names facts or pieces that the log has no more, and each of those reads "damaged". Many folders do not open, with an error. **No such copy is a backup.**
 
+## A count that is asserted, and damage that was there (2026-12-30)
+
+A test that counts fails if what it is about happened too seldom. The harness asks that for every test on it: `Report::clean()` is false if the damage was there on fewer than one disk in ten. There is: the cut lost something that was written, the fault came to an
+operation, the process was killed before its work was at its end, the flipped bit was read; after a fault or a kill and then a cut, both. Measured share of the disks, plain runs of the stores' tests: 47 to 100 % where one thing has to happen, 29 to 65 % where both have to;
+flipped bits 495 of 600. The harness's own small store, killed and then cut, has 63 of 899 (7 %): that one test asks for its own number, 50.
+
 ## A full disk (`proof_full`, `proof_reserve`, `proof_system`)
 
 Up to 7fd41462 a full disk stopped the store until somebody opened it again. Nothing was lost by that (62,068 disks of a cut in and after a refusal,
@@ -908,3 +926,26 @@ tests at once: every test that counts such cases fails now, at its floor or insi
 
 None had tried nothing: each met its cases, by hundreds. They count now how many disks are others than without the cut or the damage (`log_common::Others`). Two were thin: `an_old_erasure_is_not_done_again` and `an_erasure_done_again_spares_what_is_sound` met their case once
 in 88 lengths, and meet it 10 times in 440 now.
+
+## What the mends of the log's open cost (2026-12-30)
+
+**Syncs of one open of the log**, counted by the file layer, with the index / without (`log_opens::the_syncs_of_an_open` fails above the last column):
+
+| | 90a25589 | with the word before the cut | now |
+|---|---|---|---|
+| nothing to mend | 2 / 4 | 2 / 4 | 2 / 4 |
+| a torn end, the log's word is up to date | 3 / 4 | 5 / 7 | 4 / 6 |
+| a torn end, the word is behind, as after most kills | 5 / 6 | 6 / 8 | 5 / 7 |
+
+The store adds one for the note `not-told` where something is cut off (read, not counted).
+
+**Memory of a walk from the beginning**, which an index that is made again takes: an erased statement is held until the record of its erasure comes. 1,000,000 statements, the most over what there was before, by a counting allocator:
+
+| | 90a25589 | now |
+|---|---|---|
+| none erased, or 100,000 erased soon after they came | 3.3 MB | 3.3 to 3.5 MB |
+| 100,000 erased, all at the end | 3.3 MB | 13.6 MB |
+
+**So a phone that erases a tenth of a store at once, and then has to make its index again, needs some 10 MB more than its cache and what it needed before**: with the cache of 8 MB more than the 16 MB of the box, which is measured on an ordinary open.
+The table doubles at 114,688 erased statements that wait: with 125,000 it was 25.5 MB. `log_memory` holds it under 120 bytes for each, and at next to nothing once the records came. The walk itself is as fast as before where nothing is erased (three runs in turn: 218 to 227 ms before,
+208 to 228 after), and some 10% slower with a tenth erased (235 to 258, and 254 to 277).
