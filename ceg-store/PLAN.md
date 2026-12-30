@@ -7020,7 +7020,7 @@ record of writes and counted.
 seen in runs: a row short of its count lapses though one of its voices is damaged; and a cut that rests on a
 withdrawal goes on though a row about its signer is damaged. Both wait and are told after the mend.
 
-## 30 December, 10:28 to 15:40 UTC, in the order it came
+## 30 December, 10:28 to 15:55 UTC, in the order it came
 
 **Part E's wide test did not see the fault of `2ef48bad7` either** (10:36 UTC: 99,551 of 99,619 the same on the faulty
 tree): every index in it is of the same history as its log. So of all searches, only part B's own `log_basic` test and
@@ -7187,6 +7187,18 @@ be designed on one page first. The uncounted read (#1413): a gate gains 1 to 2 m
 
 **15:28 UTC: the owner asks for everything to be pushed and written down; the Persist side's own session has ended.** Every part was asked to push what it holds and to put a dated part "where it
 stands" at the top of its page. `STATE.md` beside this file is the front page from now on; this file stays the journal.
+
+**15:39 to 15:55 UTC.** Another session does the merges, by the owner's word; the lead merges nothing. The five pull requests and #1417 went
+together without a conflict in a trial on one machine, and the result compiles with its tests; no test ran on it.
+
+**The note of a loss: wider than it was written, and decided** (part D's run, `OPEN.md` on `ceg-store/d-store`): once the index was made without the
+lost records and the note is then lost too, a hole in the middle of a log is said by nothing. It stays a stated limit of this head. The mend
+behind it: each note twice, the one that says more counts, and a cut between the two is tried at every operation. A word in the index alone was
+weighed and not taken, since anybody may delete an index (parts C and D).
+
+**All parts have pushed what they have and written where they stand:** `ceg-store/e-proof` 3e1fd7b43 (text and scripts only since b42591d82),
+`d-store` 58dc1d1d2, `s2-shell` 10d54924f, `s2-beside` 0c2b9963d, `s2-rows` 2fb020585, `s2-erase` 9918ead16. Step 2 begins its merge with step 1's
+candidate on `ceg-store/s2-second`. On a full disk the comparison of the two stores is red under four settings; `STATE.md` says which.
 
 ## The way to a tag
 

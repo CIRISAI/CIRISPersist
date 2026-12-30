@@ -1,6 +1,6 @@
 # Where the refactor stands (CIRISPersist#1389, "Persist without SQL")
 
-**30 December 2026, 15:40 UTC. Read this page first.** It is written so that somebody who has seen nothing else can go on.
+**30 December 2026, 15:55 UTC. Read this page first.** It is written so that somebody who has seen nothing else can go on.
 `PLAN.md` beside it is the journal: every decision with its time and its reason, 7,000 lines, not a summary. Where the two
 differ, this page holds.
 
@@ -102,7 +102,8 @@ aside. The parts' own lists, with reasons and sizes: `PROOF.md` ("The log: what 
 
 - **Every test that takes a store address:** 3,513 of 3,527 on `239637e97`. The 14 are named there with the reason.
 - **SQLite beside the new store:** 121 worlds, 126,921 steps, 5,784,398 reads of each side, no difference that is not on the list of known ones; 150 of the 186 functions compared. The box asks for
-  1,000,000 steps on the final commit: owed.
+  1,000,000 steps on the final commit: owed. **On a full disk the comparison is not green:** four of its sixteen settings (12 to 15) show differences. For 12 to 14 the test's own model was wrong; it is mended and has
+  not run again. 15 is not sorted yet.
 - **CIRISEdge's `StorePort` suite:** 228 of 234 on 28 December, on an older commit. The six were the dial hints, which are built since, and one test of Edge's own. It has to run again on the
   final commit.
 - **Damage:** a call that deletes stops where a statement that could speak against it cannot be read, and names the rows. A node goes on after a disk error and says so (`store_news()`,
