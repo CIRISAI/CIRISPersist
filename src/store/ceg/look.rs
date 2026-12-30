@@ -15,7 +15,7 @@
 //! missing, the host is told, the store goes on serving, and the next open makes the index again: until then answers may lack rows.
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ceg_store::files::{File, Files};
 use ceg_store::log::Change;
@@ -27,6 +27,7 @@ use super::files::{HostFile, HostFiles};
 use super::rule::{build, CegRule};
 use super::{spaces, CegStore, OpenStore};
 use crate::federation::edition2::receipts::statement_id_of;
+use crate::host::clock::monotonic_now;
 
 /// So many of the newest.
 const NEWEST: usize = 8;
@@ -630,13 +631,13 @@ fn pass(open: &Weak<OpenStore>, files: &HostFiles) -> Result<()> {
     };
     let (rule, mut lists) = (CegRule::default(), Lists::default());
     let mut walk = Walk::from(files, pass.segment)?;
-    let (mut since, mut begun) = (0, Instant::now());
+    let (mut since, mut begun) = (0, monotonic_now());
     loop {
         if begun.elapsed() >= AT_WORK {
             if !cfg!(test) {
                 std::thread::sleep(3 * begun.elapsed().min(10 * AT_WORK));
             }
-            begun = Instant::now();
+            begun = monotonic_now();
         }
         let next = walk.next(pass.number)?.filter(|f| f.number <= pass.end);
         let Some(open) = open.upgrade() else {
@@ -685,6 +686,7 @@ mod tests {
     use ciris_verify_core::cde::Value;
     use ciris_verify_core::edition2::{row_ref, sign_row_statement};
     use std::path::Path;
+    use std::time::Instant;
 
     /// Row `n` of these; its signer's mark is in each.
     fn row(mark: &[u8; 32], n: u64) -> Vec<u8> {
@@ -738,7 +740,7 @@ mod tests {
 
     /// The record of the log that has it, by the log's own description.
     fn record(f: &Found) -> Vec<u8> {
-        let mut head = vec![0; HEAD];
+        let mut head = [0; HEAD];
         (head[0], head[1]) = (0xCE, 1);
         head[40..48].copy_from_slice(&f.number.to_le_bytes());
         head[56..88].copy_from_slice(&f.id);
