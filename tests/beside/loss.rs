@@ -328,6 +328,9 @@ pub enum How {
     /// A header that was made again says otherwise where it came from and whether
     /// it is done: [`header_made_again`].
     HeaderMadeAgain,
+    /// The same, and it says the instant of its place in the list of purges, which is
+    /// a few ticks after the clock where two purges were written at one reading.
+    HeaderTicksLater,
     /// The same of a removal by the members.
     RemovedAgain,
     /// A list, or an answer that names such a row: SQLite's without it ([`Gone`]).
@@ -617,20 +620,36 @@ fn cut_made_again(q: &Read, a: &Ans, b: &Ans) -> bool {
 
 /// Do the two answers differ only in `origin` and `finalized_at` of purges whose
 /// header side B says it made again?
-fn made_again(pair: &mut Pair, q: &Read, a: &Ans, b: &Ans) -> bool {
+fn made_again(pair: &mut Pair, q: &Read, a: &Ans, b: &Ans) -> Option<How> {
     let Ans::Text(all) = pair.ask_b_itself("again") else {
-        return false;
+        return None;
     };
     header_made_again(&all, q, a, b)
 }
 
-fn header_made_again(all: &str, q: &Read, a: &Ans, b: &Ans) -> bool {
+/// A place in the list of purges is one microsecond after the last where the clock
+/// has not moved. More than so many at one reading are not allowed for.
+const TICKS: i64 = 100;
+
+/// The header `p` with the instant of its place in the list as the time it was
+/// carried out, if the two are at most [`TICKS`] apart.
+fn by_its_place(p: &str) -> Option<String> {
+    let from = p.rfind(" executed_at: ")? + " executed_at: ".len();
+    let (at, rest) = p[from..].split_once(", admitted_at: ")?;
+    let (place, _) = rest.split_once(", finalized_at: ")?;
+    let time = |t: &str| t.parse::<chrono::DateTime<chrono::Utc>>().ok();
+    let later = (time(place)? - time(at)?).num_microseconds()?;
+    let near = (1..=TICKS).contains(&later);
+    near.then(|| format!("{}{place}, admitted_at: {rest}", &p[..from]))
+}
+
+fn header_made_again(all: &str, q: &Read, a: &Ans, b: &Ans) -> Option<How> {
     let (true, Ans::Text(a), Ans::Text(b)) = (q.name.starts_with("purge_execution"), a, b) else {
-        return false;
+        return None;
     };
     let all: Vec<(Option<String>, Vec<String>, String)> =
         serde_json::from_str(all).expect("the purges as text");
-    let without = |s: &str| {
+    let without = |s: &str, by_place: bool| {
         let s = s.replace('\\', "");
         let mut parts = s.split("PurgeExecution { notice_id: \"");
         let mut out = parts.next().unwrap_or_default().to_owned();
@@ -640,6 +659,9 @@ fn header_made_again(all: &str, q: &Read, a: &Ans, b: &Ans) -> bool {
                 .any(|(_, _, t)| p.len() > 64 && t.starts_with(&p[..64]));
             let mut p = p.to_owned();
             if made {
+                if let Some(other) = by_place.then(|| by_its_place(&p)).flatten() {
+                    p = other;
+                }
                 for (from, to) in [
                     (" origin: ", ", executed_at: "),
                     (" finalized_at: ", " }; ordinals"),
@@ -654,7 +676,12 @@ fn header_made_again(all: &str, q: &Read, a: &Ans, b: &Ans) -> bool {
         }
         out
     };
-    without(a) == without(b)
+    let b = without(b, false);
+    if without(a, false) == b {
+        return Some(How::HeaderMadeAgain);
+    }
+    // Only side A's: what side B made again says its place itself.
+    (without(a, true) == b).then_some(How::HeaderTicksLater)
 }
 
 /// Which purge that side B carried out once more names this row as gone?
@@ -704,6 +731,10 @@ fn not_covered(
             change("record_count: ", "record_count: 7");
             change("ordinal: ", "ordinal: 7");
             change("legal_basis: ", "legal_basis: other ");
+            if rule == "HeaderMadeAgain" {
+                change(" executed_at: 2", " executed_at: 1");
+                change(" admitted_at: 2", " admitted_at: 1");
+            }
             // One entry of a list goes, and a stranger comes.
             for between in ["\", \"", "), ("] {
                 if let Some(i) = s.find(between) {
@@ -999,6 +1030,12 @@ pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
                 "differences that rule did not allow",
                 tried("HeaderMadeAgain"),
                 1,
+            ),
+            // It takes two purges at one reading of the clock.
+            (
+                "a header made again has the instant of its place",
+                of(&[How::HeaderTicksLater]),
+                0,
             ),
             // It takes a row that came back while the act was not in force.
             (
@@ -1322,12 +1359,13 @@ fn ask_everything(pair: &mut Pair, seen: &Seen) -> Answered {
             let fits = |b: &Ans| gone.explains(&q, &a, b);
             not_covered(&mut out.narrow, "WithoutThatRow", (&a, &b), &fits, &q);
         }
-        if told > How::Once && made_again(pair, &q, &a, &b) {
-            told = How::HeaderMadeAgain;
+        let again = (told > How::Once).then(|| made_again(pair, &q, &a, &b));
+        if let Some(how) = again.flatten() {
+            told = how;
             let Ans::Text(all) = pair.ask_b_itself("again") else {
                 panic!("text")
             };
-            let fits = |b: &Ans| header_made_again(&all, &q, &a, b);
+            let fits = |b: &Ans| header_made_again(&all, &q, &a, b).is_some();
             not_covered(&mut out.narrow, "HeaderMadeAgain", (&a, &b), &fits, &q);
         }
         if told > How::Once && a_piece_waits(pair, &q, (&a, &b), &waits) {
