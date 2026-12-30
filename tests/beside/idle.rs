@@ -34,6 +34,11 @@ pub struct Heard {
     pub down: BTreeSet<RowId>,
     /// Nodes of the graph that were put and not forgotten since, as JSON.
     nodes: BTreeSet<String>,
+    /// The small records with a time that were kept, and not pruned since: their
+    /// kind, and the time that a prune goes by.
+    timed: Vec<(&'static str, i64)>,
+    /// Is there a row of the accord with one voice, that nobody let lapse?
+    short: bool,
     /// Nodes that can be forgotten how to dial.
     dialled: BTreeSet<String>,
 }
@@ -42,6 +47,19 @@ fn field<'a>(of: &'a Value, name: &str) -> Option<&'a Value> {
     let Value::Map(m) = of else { return None };
     let named = |k: &Value| matches!(k, Value::Text(k) if k == name);
     m.iter().find(|(k, _)| named(k)).map(|(_, v)| v)
+}
+
+/// The kind of small record that a step prunes, and the time before which.
+fn prunes(o: &serde_json::Value) -> Option<(&'static str, i64)> {
+    if let Some(now) = o["prune"].as_i64() {
+        return Some(("shut_out", now));
+    }
+    let kind = if o["what"] == "peers" {
+        "announce"
+    } else {
+        "route"
+    };
+    o["not_seen_since"].as_i64().map(|since| (kind, since))
 }
 
 /// The first digest in it.
@@ -63,7 +81,9 @@ impl Heard {
         let op = &step.op;
         match op {
             Op::Admit { .. } => {
-                let kept = said.starts_with("Ok(Row") || said.starts_with("Ok(Kept");
+                let row = said.contains("(Row {") || said.contains("(Kept {");
+                let kept = said.starts_with("Ok(") && row;
+                let waits = said.contains("lacks: [RowId");
                 let Some(t) = touch.filter(|_| kept) else {
                     return;
                 };
@@ -74,7 +94,7 @@ impl Heard {
                 };
                 if t.a.family.starts_with("takedown_notice") {
                     self.names.insert(t.a.row_id, row);
-                } else if step.what.contains("withdrawn") {
+                } else if step.what.contains("withdrawn") && !waits {
                     self.withdrawn.insert(row);
                 }
             }
@@ -131,6 +151,19 @@ impl Heard {
                 self.dialled.insert(json.clone());
             }
             Op::Undial(node) => self.dialled.retain(|d| !d.contains(node.as_str())),
+            Op::Accord(_) if said.contains("Pending") => self.short = true,
+            Op::Own(o) if said.starts_with("Ok") => {
+                let o: serde_json::Value = serde_json::from_str(o).expect("JSON");
+                for (key, time) in [("announce", "at"), ("route", "at"), ("shut_out", "until")] {
+                    if let (false, Some(at)) = (o[key].is_null(), o[time].as_i64()) {
+                        self.timed.push((key, at));
+                    }
+                }
+                if let Some((kind, before)) = prunes(&o) {
+                    self.timed.retain(|(k, at)| *k != kind || *at >= before);
+                }
+                self.short &= o["lapse"].is_null();
+            }
             _ => {}
         }
     }
@@ -173,6 +206,13 @@ impl Heard {
             Op::Finalize(n) => !self.open.contains_key(n),
             Op::TakedownSweep => !self.names.keys().any(|n| self.can_go(*n)),
             Op::Undial(node) => !self.dialled.iter().any(|d| d.contains(node.as_str())),
+            Op::Own(o) => {
+                let o: serde_json::Value = serde_json::from_str(o).expect("JSON");
+                let old = |(kind, before): (&str, i64)| {
+                    !self.timed.iter().any(|(k, at)| *k == kind && *at < before)
+                };
+                prunes(&o).is_some_and(old) || (!o["lapse"].is_null() && !self.short)
+            }
             Op::Forget(node, _) => {
                 let name = format!("\"{node}\"");
                 !self.nodes.iter().any(|n| n.contains(&name))

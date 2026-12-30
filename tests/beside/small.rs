@@ -105,7 +105,8 @@ async fn own(side: &Side, o: &Json) -> Ans {
         };
         return text(done);
     }
-    if let Some(now) = when(&o["lapse"]) {
+    if o["lapse"] == Json::Bool(true) {
+        let now = ciris_persist::host::clock::now();
         return text(lapse_short_counted_rows(d, now).await);
     }
     if let Some(since) = when(&o["not_seen_since"]) {

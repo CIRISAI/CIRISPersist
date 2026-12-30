@@ -280,7 +280,13 @@ impl World {
                 "a halt is confirmed"
             };
             self.ready.push_back(step(what, Op::Accord(st.clone())));
-            if self.rng.chance(80) {
+            // One voice alone is held for its window, and then lapses.
+            if self.rng.chance(35) {
+                let due = self.n + 2 + self.rng.below(12);
+                let own = Op::Own(json!({ "lapse": true }).to_string());
+                self.plans
+                    .push((due, 4, "rows short of their count lapse", own));
+            } else {
                 let j = (i + 1) % HOLDER_SEEDS.len();
                 let d = further_voice(&st, &holder(j)).expect("voice");
                 let what = format!("{what}: a second voice");
@@ -364,14 +370,13 @@ impl World {
         let who = self.rng.below(6) as u8;
         let at = self.now_ms;
         let (what, own) = match self.rng.below(24) {
-            18 | 19 => ("rows short of their count lapse", json!({ "lapse": at })),
-            20 | 21 => (
+            18 => ("rows short of their count lapse", json!({ "lapse": true })),
+            21 => (
                 "peers and routes not seen for a while go",
                 json!({ "not_seen_since": at - 1_000 * i64::try_from(self.rng.below(90_000)).expect("small"),
                         "what": self.rng.of(&["peers", "routes"]), "most": 1 + self.rng.below(4) }),
             ),
-            22 => ("the store's own upkeep", json!({ "upkeep": true })),
-            23 if !self.rooms.is_empty() => {
+            22 | 23 if !self.rooms.is_empty() => {
                 let r = self.rng.usize(self.rooms.len());
                 (
                     "how many past keys a room keeps",
@@ -379,7 +384,7 @@ impl World {
                             "epochs": self.rng.chance(70).then(|| self.rng.below(5)) }),
                 )
             }
-            23 => ("the store's own upkeep", json!({ "upkeep": true })),
+            19 | 20 | 22 | 23 => ("the store's own upkeep", json!({ "upkeep": true })),
             12 | 13 => {
                 // The address of a file's bytes, or of nothing.
                 let i = self.rng.usize(self.rows.len().max(1));
@@ -432,6 +437,24 @@ impl World {
                 json!({ "contradictions": true }),
             ),
         };
+        // What was not seen since goes, and a node is let in when its time is over.
+        let due = self.n + 1 + self.rng.below(12);
+        let of = match what {
+            "a peer announces itself" => "peers",
+            "a route to a node" => "routes",
+            _ => "",
+        };
+        if !of.is_empty() && self.rng.chance(45) {
+            let go = json!({ "not_seen_since": at + 1_000, "what": of,
+                             "most": 1 + self.rng.below(4) });
+            let words = "peers and routes not seen for a while go";
+            self.plans.push((due, 0, words, Op::Own(go.to_string())));
+        }
+        if what == "a node is shut out" && self.rng.chance(60) {
+            let go = json!({ "prune": at + 86_400_000 });
+            let words = "shut out nodes whose time is over";
+            self.plans.push((due, 1, words, Op::Own(go.to_string())));
+        }
         (what.into(), Op::Own(own.to_string()))
     }
 
