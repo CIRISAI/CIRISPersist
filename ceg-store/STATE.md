@@ -20,7 +20,7 @@ No version number is decided. No tag was made by this work.
 
 ## The pull requests, and the order to merge them
 
-All five are the lead's, based on `v63.9.0`. **None has a review by a person, and nobody but the owner decides on a merge.** Every
+All five are the lead's, based on `v63.9.0`. The Persist side had asked that nothing goes into `main` before CIRISServer 0.7.11 is tagged; `v0.7.11` is there now. **None has a review by a person, and nobody but the owner decides on a merge.** Every
 push to them starts the organisation's CI, so they are left alone while they wait.
 
 | | what it does | CI on its head | merges |
@@ -58,7 +58,8 @@ The issue's boxes, on the source of the candidate unless another commit is named
   source (`928da91d`) and are owed on the hash.
 - **The six deliberate mistakes are found**, and beside them the parts plant 571 of their own. On this source part D's list of 108 is through: 107 found, and the one that
   was not has a test now. The others run.
-- **The index deleted at any moment:** the same answers for a log without damage. Proofs of erased rows are kept again from the log.
+- **The index deleted at any moment:** the same answers for a log without damage. Not the proofs: they are in the index alone, and
+  the program sets them again.
 - **1,000,000 rows open in under 50 ms and 16 MB** after a close or a kill; about 105 ms after a power cut, which the owner has accepted. After a kill in
   the middle of an erasure the next open reads everything once: 1 to 4 s.
 - **Size:** 1,038,464 bytes added to a program built for size that ends at a panic, 10,112 under 1 MB. With unwinding it was more; not measured on this head.
@@ -145,7 +146,7 @@ not repeated to make it green. The last complete runs: Windows and Intel macOS o
 | branch | what | page |
 |---|---|---|
 | `ceg-store/e-proof` | **step 1's candidate**, all parts merged | `ceg-store/PROOF.md`, `ceg-store/INDEX.md` |
-| `ceg-store/b-log`, `c-index`, `d-store`, `g-tool` | step 1's parts: the log, the index, the store, the tool `ceg-store-look`. Each flows into `e-proof` | the same |
+| `ceg-store/b-log`, `c-index`, `d-store`, `g-tool` | step 1's parts: the log, the index, the store, the tool to look into a store. Each flows into `e-proof` | the same, and `ceg-store/TOOL.md` |
 | `ceg-store/step1` | the plan and this page; an older source | `ceg-store/STATE.md`, `PLAN.md` |
 | `ceg-store/s2-shell` | **step 2**, all parts merged that are ready | `design/ceg-store/STEP2.md` |
 | `ceg-store/s2-beside` | SQLite and the new store side by side | `tests/beside/README.md`, `TABLE.md` |
