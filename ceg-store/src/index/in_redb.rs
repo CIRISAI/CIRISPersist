@@ -8,7 +8,7 @@
 //! transaction of redb that redb does not sync; `flush` is one that it does. A synced one is in two phases and
 //! keeps redb's list of free pages, so an open after a power cut reads as little as any other.
 use super::{
-    blocks::{Blocks, Leave},
+    blocks::{Backend, Blocks, Leave},
     rising, Commit, Fact, Index, Walk,
 };
 #[cfg(feature = "check")]
@@ -23,7 +23,10 @@ use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap},
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 /// The file's name.
@@ -222,6 +225,22 @@ impl<F: Files> RedbIndex<F> {
     /// The reads cost little while the system has the file in its own memory, and a read of the disk each when
     /// it has not. The bytes written wear a phone's memory: below 1 MB they are the reason to take more.
     pub fn open_with_cache(files: F, cache: usize) -> Result<Self> {
+        let mut index = Self::look(files, cache)?;
+        if index.db.is_none() {
+            match Self::fresh(&index.files, cache, &index.leave, 0) {
+                Ok((db, meta)) => index.begin(db, meta),
+                // no error of opening: it covers nothing, says why the old one was not used, and `reset` says `Full`
+                Err(Error::Full) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(index)
+    }
+
+    /// Open the index that is there, and change no file if it is of no use or there is none: then this is an index that covers nothing,
+    /// under rule 0, and is stopped. [`Index::thrown_away`] says why it was not used, though it is still there, and `reset` deletes it and
+    /// begins a new one. So whoever has to remember the reason can write it down first.
+    pub fn look(files: F, cache: usize) -> Result<Self> {
         let leave = Leave::default();
         let mut thrown_away = None;
         let (db, meta) = match Self::existing(&files, cache, &leave) {
@@ -229,18 +248,14 @@ impl<F: Files> RedbIndex<F> {
             // the two states of "not usable": there is no index yet, or this one is of no use
             not => {
                 thrown_away = not.err();
-                match Self::fresh(&files, cache, &leave, 0) {
-                    // no error of opening: it covers nothing, says why the old one was not used, and `reset` says `Full`
-                    Err(Error::Full) => (None, Meta::default()),
-                    made => made.map(|(db, meta)| (Some(db), meta))?,
-                }
+                (None, Meta::default())
             }
         };
         let stopped = AtomicBool::new(db.is_none());
         Ok(RedbIndex { files, cache, db, meta, unsafe_yet: AtomicBool::new(false), stopped, leave, thrown_away })
     }
 
-    fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<Database> {
+    fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<(Database, Arc<Blocks<F::File>>)> {
         // Compare all the sums before redb is given anything: see `Blocks::open`. In a program that a panic ends this is done on
         // every volume, for there nothing catches redb's panic on a mix of two times, and as the file stays as it is the
         // program would end at every start. The price: 4 KB read at each open for every 4 MB of the index, and of 13,548 cuts in
@@ -250,16 +265,18 @@ impl<F: Files> RedbIndex<F> {
         // nothing more is damaged. It does not help against a panic for another reason, nor against a mix that comes about while the
         // store runs.
         let distrust = files.durability() != files::Durability::Synced || cfg!(panic = "abort");
-        let blocks = Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?;
+        let blocks = Arc::new(Blocks::open(file, FILE, leave.clone(), distrust).map_err(Fault)?);
         let mut builder = Builder::new();
         // redb's repair reads the whole file several times. Every commit here is one that needs none
         builder.set_cache_size(cache).set_repair_callback(|repair| repair.abort());
-        Ok(builder.create_with_backend(blocks)?)
+        Ok((builder.create_with_backend(Backend(blocks.clone()))?, blocks))
     }
 
     /// A panic of redb is an error here like any other. One is known, on a file that is a mix of two times, as a drive leaves
     /// it that says `Synced` and lies: `what_a_volume_that_lies_costs` in `tests/proof_few_syncs.rs`. Where a panic ends the
     /// process nothing catches it.
+    ///
+    /// Unless it gives an index it has changed nothing in the file, and closing redb changes nothing any more: see [`Blocks::accept`].
     fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         // emptied, for it was damaged or a sync of it failed: redb would begin a new one in it
@@ -267,11 +284,13 @@ impl<F: Files> RedbIndex<F> {
             return Err(damaged());
         }
         let read = || -> Done<_> {
-            let db = Self::database(files, file, cache, leave)?;
+            let (db, blocks) = Self::database(files, file, cache, leave)?;
             let table = db.begin_read()?.open_table(META)?;
             let log = table.get(LOG)?.map_or(0, |b| be(b.value()));
             let meta = table.get(&[][..])?.map(|b| Meta { log, ..Meta::from(b.value()) });
-            Ok(meta.map(|meta| (db, meta)))
+            let Some(meta) = meta else { return Ok(None) };
+            blocks.accept().map_err(Fault)?;
+            Ok(Some((db, meta)))
         };
         catch_unwind(AssertUnwindSafe(read))
             .unwrap_or_else(|_| Err(Fault(Error::Invalid("the index's engine panicked on its file"))))
@@ -284,7 +303,7 @@ impl<F: Files> RedbIndex<F> {
         let file = files.open(FILE, true)?.ok_or(Error::Invalid("a file that was created is not there"))?;
         let meta = Meta { rule_version, ..Meta::default() };
         let make = || -> Done<_> {
-            let db = Self::database(files, file, cache, leave)?;
+            let (db, _) = Self::database(files, file, cache, leave)?;
             let mut t = db.begin_write()?;
             t.set_quick_repair(true);
             t.open_table(ROWS)?;

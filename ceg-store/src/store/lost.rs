@@ -190,6 +190,8 @@ pub(super) struct News {
     pub held: Vec<u64>,
     /// Statements are lost, or may be, that this index does not have, or that the next one will not have.
     pub statements: Vec<u64>,
+    /// All that was found.
+    pub damage: Vec<Damage>,
     /// Names of facts whose last word is lost, by what the log says itself: also without an old index.
     pub named: Vec<Fact>,
     /// Where the log still has a fact whose key can be read.
@@ -263,6 +265,7 @@ pub(super) fn news<F: Files>(log: &Log<F>, seen: Position, covered: Option<Posit
         }
     }
     news.any |= !news.lost.is_empty();
+    news.damage = damage;
     Ok(news)
 }
 

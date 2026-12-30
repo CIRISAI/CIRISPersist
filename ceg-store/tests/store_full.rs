@@ -3,6 +3,7 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
+    files::Files,
     log::{self, Change, RESERVE_WHOLE},
     sim::{Fault, SimFiles},
     store::{Broke, Opening, Settings, Text, Trouble},
@@ -145,7 +146,7 @@ fn all(s: &Sim) -> All {
     (content(s).unwrap(), facts, s.pieces(&[0; 32], 99).unwrap())
 }
 
-/// The disk is full from each operation on, for one try or for four, and then there is room. The same open store does the rest of
+/// The disk is full from each operation of an open store on, for one try or for four, and then there is room. The same open store does the rest of
 /// the work; what was refused has left nothing; and at the end everything is as without that, also after a power cut.
 #[test]
 fn full_from_each_operation_on() {
@@ -161,8 +162,7 @@ fn full_from_each_operation_on() {
     let run = |at: u64, tries: u32| -> u64 {
         let files = SimFiles::new();
         files.fail_at(at, Fault::Full);
-        // a store needs some room to begin
-        let Ok((s, _)) = open(&files) else { return 0 };
+        let (s, _) = open(&files).unwrap();
         let mut refused = 0;
         for n in 0..STEPS {
             let mut tried = 0;
@@ -179,7 +179,10 @@ fn full_from_each_operation_on() {
                 }
                 refused += 1;
             }
-            files.heal();
+            // healed before, the fault would never come
+            if files.free_space().unwrap() == Some(0) {
+                files.heal();
+            }
         }
         assert_eq!(all(&s), *last, "full from {at} on");
         assert!(s.check().unwrap().found_nothing() && s.index_news().is_empty(), "full from {at} on");
@@ -198,13 +201,18 @@ fn full_from_each_operation_on() {
         }
         refused
     };
+    let opened = {
+        let files = SimFiles::new();
+        open(&files).unwrap();
+        files.operations()
+    };
     let refused: u64 = std::thread::scope(|scope| {
-        let of = |part: u64| (part..operations).step_by(4).map(|at| run(at, 1) + run(at, 4)).sum::<u64>();
+        let of = |part: u64| (opened + part..operations).step_by(4).map(|at| run(at, 1) + run(at, 4)).sum::<u64>();
         let threads: Vec<_> = (0..4).map(|part| scope.spawn(move || of(part))).collect();
         threads.into_iter().map(|t| t.join().unwrap()).sum()
     });
-    println!("{operations} operations, twice each, {refused} refusals");
-    assert!(refused > 50);
+    println!("{operations} operations, {opened} of them in the open; each behind that twice, {refused} refusals");
+    assert!(refused > 1000, "{refused}");
 }
 
 /// The index is broken for another reason and cannot be made for want of room. It is said, what does not need it goes on, and as
@@ -734,9 +742,8 @@ fn what_a_refused_open_found_is_told() {
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
     std::mem::forget(s);
     let record = files.record();
-    // the damage, each without its neighbours: that is what the walk behind one index or another had read
     let told = |o: &Opening| {
-        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{:?} {} {} {}", d.kind, d.file, d.at, d.len)).collect();
+        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
         all.sort();
         (all, o.cut, o.facts_lost, o.statements_lost, o.aside.clone())
     };
@@ -806,8 +813,7 @@ fn what_a_refused_open_found_is_told() {
 }
 
 /// The same if the open does not come as far as its error: the power goes at each of its operations, or a sync fails at each. The
-/// next open tells all damage. Two things may be lost if it ended before there was a note, and that is counted: how many bytes were cut
-/// off, if it ended in the log's own part; and why the index was of no use, if it ended in the index's.
+/// next open tells all damage. One thing may be lost and is counted: how many bytes were cut off.
 #[test]
 fn an_open_that_is_killed_takes_no_evidence_along() {
     let files = SimFiles::new();
@@ -815,7 +821,7 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
     (0..STEPS).for_each(|n| step(&s, n).unwrap());
     std::mem::forget(s);
     let record = files.record();
-    let (mut killed, mut failed, mut cut_untold, mut broke_untold, mut log_untold) = (0, 0, 0, 0, 0);
+    let (mut killed, mut failed, mut cut_untold, mut log_untold) = (0, 0, 0, 0);
     for (n, after) in (150..=record.len()).step_by(61).enumerate() {
         for hurt in ["newest-own", "newest-log", "own-first", "confirmed", "log-0", "index"] {
             let mut disk = record.disk(after, n as u64 % 4, &mut seeded(after as u64));
@@ -831,6 +837,8 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                 disk.0.remove("index");
             }
             let (_, right) = open(&SimFiles::from_disk(disk.clone(), false)).unwrap();
+            // an index that was being made when the power went is of no use, and there was no reason to write anything down
+            let broken_since = |o: &Opening| right.index_broke.is_none() && o.index_made_again;
             let mut compare = |files: &SimFiles, how: String| {
                 let what = format!("cut after {after}, hurt: {hurt}, {how}");
                 let noted = files.disk().0.get("not-told").is_some_and(|b| !b.is_empty());
@@ -853,12 +861,12 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
                 assert_eq!(opening.damage.len(), right.damage.len(), "{what}: told twice");
                 assert!(opening.facts_lost || !right.facts_lost, "{what}");
                 assert!(opening.statements_lost || !right.statements_lost, "{what}");
-                if opening.index_broke.is_none() && right.index_broke.is_some() {
-                    assert!(!noted, "{what}: why the index broke");
-                    broke_untold += 1;
-                }
+                assert!(opening.index_broke == right.index_broke || broken_since(&opening), "{what}: {opening:?}");
+                assert!(opening.counts.facts >= right.counts.facts, "{what}: {opening:?}");
+                assert!(opening.counts.statements >= right.counts.statements, "{what}: {opening:?}");
                 if opening.cut != right.cut {
-                    assert!(opening.cut == 0 && !noted, "{what}: {} {}", opening.cut, right.cut);
+                    // part B has it: the log tells of a cut only when it is made
+                    assert!(opening.cut == 0, "{what}: {} {}", opening.cut, right.cut);
                     cut_untold += 1;
                 }
             };
@@ -888,10 +896,10 @@ fn an_open_that_is_killed_takes_no_evidence_along() {
             }
         }
     }
-    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {broke_untold} times why the index broke, {log_untold} times the log's fault");
+    println!("{killed} opens killed, {failed} with an error; {cut_untold} times the bytes cut were not told, {log_untold} times the log's fault");
     assert!(killed > 500 && failed > 100, "{killed}, {failed}");
     assert!(log_untold < 20, "{log_untold}");
-    assert!((cut_untold + broke_untold) * 5 < killed + failed, "{cut_untold}, {broke_untold}");
+    assert!(cut_untold * 5 < killed + failed, "{cut_untold}");
 }
 
 /// A host's rule can have the version 0, as an index has that covers nothing. It is refused and opened like any other, and no reason is

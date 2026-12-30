@@ -27,6 +27,8 @@
 //!   takes one more sync. From then on redb writes over what only the commit before could reach, and the older head
 //!   would lead there. It must not be there: a head that is damaged later looks like one that a power cut tore, and
 //!   then the open takes the other. An open does the same if the last process did not come to it.
+//! - **Until an open has found the file of use it changes nothing in it** ([`Blocks::accept`]), so that the store can write down why it is
+//!   not before anything is gone: a process that is killed in between finds the same again.
 //! - **All of it rests on syncs that are kept.** On a volume that says of a sync that it was done, and it was not, a
 //!   power cut can leave a mix of two times under sums that are right, above all if a head is damaged too
 //!   (`tests/index_no_syncs.rs` counts it). Then the index may say something wrong or redb may panic. The index catches
@@ -55,7 +57,10 @@ use crate::{files::File, Error, Result};
 use std::{
     collections::BTreeMap,
     fmt, io,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
 };
 
 const BLOCK: usize = 4096;
@@ -176,18 +181,26 @@ pub(super) struct Blocks<F: File> {
     /// Held for a whole sync, before `state`. Blocks are read while the disk syncs, so `state` is free then.
     syncing: Mutex<()>,
     leave: Leave,
+    /// redb opens a file that was there, and nobody knows yet whether it is of use. Until [`Blocks::accept`] nothing in it changes,
+    /// whatever redb asks and whatever is found: redb's head is kept in memory, and a sync says that it was done.
+    looking: AtomicBool,
 }
 
-impl<F: File> fmt::Debug for Blocks<F> {
+/// What redb is given: whoever opens the file keeps the other half, to accept it.
+pub(super) struct Backend<F: File>(pub(super) Arc<Blocks<F>>);
+
+impl<F: File> fmt::Debug for Backend<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name)
+        f.write_str(self.0.name)
     }
 }
 
 impl<F: File> Blocks<F> {
     /// Take the newest whole head. An empty file is a new one; a file with no whole head is damaged.
     /// `distrust`: the volume does not promise to keep a sync. Then all sums must be those of the head, see above.
+    /// What was there is only looked at until it is accepted.
     pub(super) fn open(file: F, name: &'static str, leave: Leave, distrust: bool) -> Result<Self> {
+        let mut looking = false;
         let mut state = State {
             len: 0,
             sequence: 0,
@@ -199,9 +212,10 @@ impl<F: File> Blocks<F> {
             all: 0,
         };
         if file.size()? > 0 {
+            looking = true;
             // a process may have died between a head's write and its sync
             file.sync()?;
-            let (mut heads, mut newest) = ([[0; HEAD]; 2], 0);
+            let mut heads = [[0; HEAD]; 2];
             for (slot, b) in heads.iter_mut().enumerate() {
                 file.read_at(b, (slot * BLOCK) as u64)?;
                 let sequence = le(&b[8..16]);
@@ -210,7 +224,7 @@ impl<F: File> Blocks<F> {
                     state.len = le(&b[16..24]);
                     state.all = le(&b[28..32]) as u32;
                     state.head.copy_from_slice(&b[OURS..]);
-                    (newest, state.commit) = (slot, state.head[COMMIT]);
+                    state.commit = state.head[COMMIT];
                 }
             }
             if state.sequence == 0 {
@@ -228,11 +242,24 @@ impl<F: File> Blocks<F> {
                 }
             }
             if heads[0] != heads[1] {
-                file.write_at(&heads[newest], ((1 - newest) * BLOCK) as u64)?;
-                file.sync()?;
+                // the next sync, which is that of `accept`, then writes both
+                (state.changed, state.commit) = (true, !state.commit);
             }
         }
-        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()), leave })
+        let looking = AtomicBool::new(looking);
+        Ok(Blocks { file, name, state: Mutex::new(state), syncing: Mutex::new(()), leave, looking })
+    }
+
+    /// The file is of use. What redb changed in its head while it opened is written now, and both heads are made the same. If that
+    /// fails the file is of no use, and still nothing is thrown away here.
+    pub(super) fn accept(&self) -> Result<()> {
+        self.sync_now()?;
+        self.looking.store(false, SeqCst);
+        Ok(())
+    }
+
+    fn is_looking(&self) -> bool {
+        self.looking.load(SeqCst)
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>> {
@@ -257,10 +284,10 @@ impl<F: File> Blocks<F> {
     }
 
     /// Nothing in this file is to be trusted again: the next open finds it empty and begins a new one. Where it is to
-    /// be left, the next open finds it as it is, and whoever reads the damage then empties it.
+    /// be left, the next open finds it as it is, and whoever reads the damage then empties it. The same while it is only looked at.
     fn spoil(&self, s: &mut State) {
         s.spoiled = true;
-        if self.leave.is_set() {
+        if self.leave.is_set() || self.is_looking() {
             return;
         }
         let _ = self.file.truncate(0);
@@ -337,6 +364,9 @@ impl<F: File> Blocks<F> {
         if !offset.is_multiple_of(BLOCK as u64) || !data.len().is_multiple_of(BLOCK) {
             return Err(Error::Invalid("the index's engine wrote a part of a block"));
         }
+        if self.is_looking() {
+            return Err(Error::Invalid("the index's engine wrote a block before its file was accepted"));
+        }
         for (block, bytes) in (offset / BLOCK as u64..).zip(data.chunks_exact(BLOCK)) {
             let (group, i, at) = place(block);
             let g = self.group(s, group)?;
@@ -356,6 +386,12 @@ impl<F: File> Blocks<F> {
     /// The file itself grows when a block is written. When redb's file gets shorter, ours does.
     fn set_len(&self, len: u64) -> Result<()> {
         let s = &mut *self.to_change()?;
+        if len == s.len {
+            return Ok(());
+        }
+        if self.is_looking() {
+            return Err(Error::Invalid("the index's engine set a length before its file was accepted"));
+        }
         if !len.is_multiple_of(BLOCK as u64) {
             return Err(Error::Invalid("the index's engine set a length that is not whole blocks"));
         }
@@ -374,12 +410,19 @@ impl<F: File> Blocks<F> {
                 self.file.truncate(end)?;
             }
         }
-        s.changed |= len != s.len;
+        s.changed = true;
         s.len = len;
         Ok(())
     }
 
     fn sync(&self) -> Result<()> {
+        match self.is_looking() {
+            true => self.to_change().map(drop),
+            false => self.sync_now(),
+        }
+    }
+
+    fn sync_now(&self) -> Result<()> {
         // one at a time: the next head goes where the last safe one is
         let _syncing = self.syncing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.to_change()?;
@@ -444,21 +487,21 @@ fn carry(e: Error) -> io::Error {
     }
 }
 
-impl<F: File> redb::StorageBackend for Blocks<F> {
+impl<F: File> redb::StorageBackend for Backend<F> {
     fn len(&self) -> io::Result<u64> {
-        self.state().map(|s| s.len).map_err(carry)
+        self.0.state().map(|s| s.len).map_err(carry)
     }
     fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        self.read(offset, out).map_err(carry)
+        self.0.read(offset, out).map_err(carry)
     }
     fn set_len(&self, len: u64) -> io::Result<()> {
-        self.set_len(len).map_err(carry)
+        self.0.set_len(len).map_err(carry)
     }
     fn sync_data(&self) -> io::Result<()> {
-        self.sync().map_err(carry)
+        self.0.sync().map_err(carry)
     }
     fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        self.write(offset, data).map_err(carry)
+        self.0.write(offset, data).map_err(carry)
     }
 }
 
@@ -469,10 +512,7 @@ mod tests {
         files::Files,
         sim::{Rng, SimFiles},
     };
-    use std::sync::{
-        atomic::{AtomicU32, Ordering::SeqCst},
-        Arc,
-    };
+    use std::sync::atomic::AtomicU32;
 
     /// The power goes between a sync and the second copy of its head. The open makes the second copy itself: redb happens to
     /// sync its own head before it writes a block, so no test over redb sees whether it does.
@@ -505,7 +545,7 @@ mod tests {
                 continue;
             }
             differ += 1;
-            open(&files);
+            open(&files).accept().unwrap();
             let [a, b] = heads(&files);
             assert!(a == b, "after {after}");
         }
