@@ -3030,6 +3030,7 @@ impl Engine {
     > {
         let directory = self.federation_directory();
         self.refuse_own_voice_on_a_minors_binding(statement).await?;
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let outcome = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
@@ -7246,6 +7247,7 @@ impl Engine {
         // (`withdrawn_content::descend_at_admission`), whichever of the
         // withdrawal and its target arrived first; here under this Engine's
         // bytes plane.
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7288,6 +7290,7 @@ impl Engine {
         crate::federation::edition2::ingest::ReplicatedStatementOutcome,
         crate::federation::Error,
     > {
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7503,6 +7506,7 @@ impl Engine {
         crate::federation::edition2::ingest::ReplicatedStatementOutcome,
         crate::federation::Error,
     > {
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let directory = self.federation_directory();
         let out = self
@@ -7831,6 +7835,7 @@ impl Engine {
         // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
         let directory = self.federation_directory();
         self.refuse_own_voice_on_a_minors_binding(statement).await?;
+        self.write_back(statement).await?;
         let arriving = self.arriving.mark(statement);
         let out = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
@@ -7847,6 +7852,18 @@ impl Engine {
         )
         .await;
         Ok(out)
+    }
+
+    /// CIRISPersist#1389 — a statement that the CEG store holds with a damaged text is no new arrival: its text is
+    /// written back before the door judges it. Another store holds what it was given and tells of no damage.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn write_back(&self, statement: &[u8]) -> Result<(), crate::federation::Error> {
+        let _ = statement;
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            Box::pin(b.write_back(statement)).await?;
+        }
+        Ok(())
     }
 
     /// v62.8.0 — **what an admission does once the statement is held**, in

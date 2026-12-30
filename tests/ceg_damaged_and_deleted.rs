@@ -2,8 +2,9 @@
 //! a damaged statement counts as missing. A call that deletes must not go by that: it says so, deletes nothing that rests on it, and no purge is final by
 //! it. Each case has the damage, what the call says, what lies on the disk, and how it ends once the row is offered again.
 //!
-//! **KNOWN: a damaged row that is itself to go is not mended by offering it again**, for the door refuses it for the very act that wants it gone. So its
-//! purge or its withdrawal stays open for good, told each time, and its content stays in the file. Three cases below pin that: [`refused_again`].
+//! **A row that is itself to go is mended by offering it again**, though the door refuses it for the act that wants it gone ([`refused_again`]): its text is
+//! written back before the door judges it (`write_back`). Then what waited for it ends. What has to hold for that is in
+//! `only_the_statement_that_was_held_is_written_back`.
 //!
 //! What a large file and a damaged withdrawal do is in `takedown_rooms.rs`.
 #![cfg(feature = "ceg-under-test")]
@@ -21,13 +22,15 @@ use ciris_persist::ask::produce::{
     takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind,
     Reconsideration, Retraction, RoomVoice, TakedownNotice,
 };
+use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::takedown::TakedownFinalized;
 use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::receipts;
 use ciris_persist::federation::erasable::{self, BlindDraft};
 use ciris_persist::federation::Error;
 use ciris_persist::store::ceg::CegBackend;
 use ciris_persist::{BackendDispatch, Engine};
-use ciris_verify_core::cde::Value;
+use ciris_verify_core::cde::{self, Value};
 use sha2::Digest as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -117,15 +120,28 @@ fn held_back_by(said: Result<TakedownFinalized, Error>) -> Vec<String> {
         .collect()
 }
 
-/// KNOWN (see the top): a peer offers the damaged row again, and the door refuses it, for it is taken down.
+/// A peer offers the damaged row again. It is taken down, so the door refuses it as before.
 async fn refused_again(e: &Engine, whole: &[Vec<u8>]) {
     for voice in whole {
         match e.put_edition2_statement(voice, None).await {
             Err(Error::PurgeRefused { token, .. }) => assert_eq!(token, "purge_tombstoned"),
-            other => panic!("the row can be mended now: {other:?}"),
+            other => panic!("it is taken down: {other:?}"),
         }
     }
 }
+
+/// How many damaged statements the news name. The list says the same.
+async fn damaged(e: &Engine) -> usize {
+    let news = e.store_news().expect("the news").damaged;
+    let named = news.iter().filter(|d| d.kind == "statement").map(|d| d.met);
+    let named = named.sum();
+    let all = e.damaged_statements().await.expect("the list");
+    assert_eq!(all.len(), named);
+    named
+}
+
+/// What [`Scene::gates`] says where a small file is given to nobody.
+const NOBODY: [bool; 3] = [false; 3];
 
 /// `b`'s node holds a room: `a` takes down, `r` reviews, `c` writes.
 struct Scene {
@@ -266,6 +282,23 @@ impl Scene {
         n
     }
 
+    /// Is this small file given to `r`: by the gate, by its statement's name, and its bytes by theirs?
+    async fn gates(&self, st: &[u8], digest: &[u8; 32]) -> [bool; 3] {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        use ciris_persist::ask::blobs::{may_serve, MayServe};
+        let (e, to) = (&self.b.engine, &self.r.pen.iss);
+        let dir = e.federation_directory();
+        let gate = may_receive(dir.as_ref(), &id(st), to).await;
+        let statement = decode_statement(st).expect("decode").statement_id;
+        let statement = e.statement_for_peer_by_statement(to, &statement).await;
+        let bytes = may_serve(dir.as_ref(), to, &id(st), digest).await;
+        [
+            matches!(gate, Ok(MayReceive::Yes)),
+            matches!(statement, Ok(Some(_))),
+            matches!(bytes, Ok(MayServe::Yes)),
+        ]
+    }
+
     async fn reverses(&self, n: &RowId) -> RowId {
         let d = reconsideration(
             &self.r.pen,
@@ -322,7 +355,7 @@ fn a_takedown_whose_reversal_is_damaged_deletes_nothing() {
 }
 
 /// Two rows of the room have the same bytes in them, and the takedown of the one reaches the other. That one is damaged: the call says so, and the
-/// purge is not final while its bytes lie there. KNOWN: it cannot be ended.
+/// purge is not final while its bytes lie there. Offered again it is mended and given to nobody, and the next question ends the purge.
 #[test]
 fn a_second_row_with_the_same_bytes_that_is_damaged_keeps_a_takedown_open() {
     alone(|| async {
@@ -341,15 +374,24 @@ fn a_second_row_with_the_same_bytes_that_is_damaged_keeps_a_takedown_open() {
             e.takedown_sweep().await.expect("a sweep");
             assert!(!is_final(e, &notice).await && is_there(s.home.path(), mark));
         }
+        let before = s.gates(&second, &digest).await;
+        assert_eq!(before, NOBODY, "it is withheld");
+        assert_eq!(damaged(e).await, 1);
         refused_again(e, &whole).await;
-        let by = held_back_by(e.purge_finalize(&notice).await);
-        assert_eq!(by, [id(&second).hex()]);
-        assert!(!is_final(e, &notice).await && is_there(s.home.path(), mark));
+        assert_eq!(damaged(e).await, 0, "nothing is damaged any more");
+        assert_eq!(s.gates(&second, &digest).await, before);
+        e.purge_finalize(&notice).await.expect("it ends");
+        assert!(is_final(e, &notice).await && !is_there(s.home.path(), mark));
+        refused_again(e, &whole).await;
+        assert!(
+            !is_there(s.home.path(), mark),
+            "it was erased, so it does not come back"
+        );
     });
 }
 
-/// The author withdraws a row that is damaged by then: the sweep counts it as failed and the news name it, and its content stays. With the row again a
-/// message's words go. KNOWN: a small file is not mended, though the door does not say that it refuses it, and its bytes stay.
+/// The author withdraws a row that is damaged by then: the sweep counts it as failed and the news name it, and its content stays. With the row again it
+/// is carried out, also of a small file, which the door does not keep and does not say so.
 #[test]
 fn a_sweep_says_that_a_withdrawn_row_is_damaged() {
     for small in [false, true] {
@@ -383,9 +425,122 @@ fn a_sweep_says_that_a_withdrawn_row_is_damaged() {
                 put(e, voice, "a peer offers it again").await;
             }
             let said = e.withdrawal_sweep().await.expect("a sweep");
-            let expected = if small { (1, 0) } else { (0, 1) };
-            assert_eq!((said.failed, said.settled), expected, "{said:?}");
-            assert_eq!(is_there(s.home.path(), mark), small);
+            assert_eq!((said.failed, said.settled), (0, 1), "{said:?}");
+            assert!(!is_there(s.home.path(), mark), "small {small}");
+        });
+    }
+}
+
+/// The same statement with another signature. Its id is the same, for the signature is not in the hash.
+fn with_a_false_signature(st: &[u8]) -> Vec<u8> {
+    let Value::Tag(18, inner) = cde::decode(st).expect("cbor") else {
+        panic!("a COSE_Sign1")
+    };
+    let mut parts = inner.as_array().expect("four parts").to_vec();
+    let mut signature = parts[3].as_bytes().expect("a signature").to_vec();
+    signature[10] ^= 1;
+    parts[3] = Value::Bytes(signature);
+    let forged = cde::encode(&Value::Tag(18, Box::new(Value::Array(parts))));
+    assert_eq!(
+        receipts::statement_id_of(&forged),
+        receipts::statement_id_of(st)
+    );
+    assert_ne!(forged, st);
+    forged
+}
+
+/// What has the form of a receipt, and says nothing.
+fn receipt(n: u8) -> Vec<u8> {
+    let proofs = Value::Map(vec![(
+        Value::int(-1),
+        Value::Array(vec![Value::Bytes(vec![n])]),
+    )]);
+    let one = cde::encode(&Value::Tag(
+        18,
+        Box::new(Value::Array(vec![
+            Value::Bytes(vec![]),
+            Value::Map(vec![(Value::int(396), proofs)]),
+            Value::Null,
+            Value::Bytes(vec![n]),
+        ])),
+    ));
+    assert!(receipts::is_ceg_receipt(&one));
+    one
+}
+
+/// A damaged row that is taken down is offered again, and the door refuses it each time. **Only the statement that was held is written back:** not one with a
+/// false signature, and not the receipts that come with it. The receipts of before are served with it again. A copy that is whole is not
+/// written a second time.
+#[test]
+fn only_the_statement_that_was_held_is_written_back() {
+    alone(|| async {
+        let s = Scene::new().await;
+        let e = &s.b.engine;
+        let (st, digest) = s.posts(&s.c, "ITS NAME", b"A SMALL FILE", 2000).await;
+        let with = |st: &[u8], n| receipts::with_receipts(st, &[receipt(n)]).expect("a statement");
+        put(e, &with(&st, 1), "the same with a receipt").await;
+        s.takes_down(&st, &digest).await;
+        let row = id(&st);
+        let served = async || {
+            let all = e.federation_directory().edition2_voices(&row).await;
+            all.expect("read")
+        };
+        let copies = async || {
+            let all = store_of(e).everything().expect("a look");
+            let id = hex::encode(receipts::statement_id_of(&st).expect("an id"));
+            all.iter()
+                .filter(|l| l.starts_with("statement ") && l.contains(&id))
+                .count()
+        };
+        assert_eq!(served().await, [with(&st, 1)]);
+        hurt(e, &row).await;
+        assert!(served().await.is_empty());
+
+        refused_again(e, &[with_a_false_signature(&st)]).await;
+        assert_eq!((served().await.len(), damaged(e).await), (0, 1));
+        refused_again(e, &[with(&st, 2)]).await;
+        assert_eq!(served().await, [with(&st, 1)], "as it was held");
+        assert_eq!(damaged(e).await, 0);
+        assert_eq!(s.gates(&st, &digest).await, NOBODY);
+        let before = copies().await;
+        assert!(before > 0);
+        refused_again(e, &[st.clone(), with(&st, 3)]).await;
+        assert_eq!(copies().await, before);
+        assert_eq!(served().await, [with(&st, 1)]);
+    });
+}
+
+/// By each door that takes a statement from a peer.
+#[test]
+fn each_door_for_a_peers_statement_writes_it_back() {
+    use ciris_persist::federation::edition2::accord_rescan::FeedPosition;
+    for door in ["plain", "from a peer", "at a feed"] {
+        alone(move || async move {
+            let s = Scene::new().await;
+            let e = &s.b.engine;
+            let (st, digest) = s.posts(&s.c, "ITS NAME", b"A SMALL FILE", 2000).await;
+            s.takes_down(&st, &digest).await;
+            let (row, peer) = (id(&st), &s.r.pen.iss);
+            hurt(e, &row).await;
+            let read = e.federation_directory().edition2_voices(&row).await;
+            assert!(read.expect("read").is_empty() && damaged(e).await == 1);
+            let feed = FeedPosition {
+                plane: "statements".into(),
+                peer: peer.clone(),
+                position: "1".into(),
+            };
+            let said = match door {
+                "plain" => e.apply_replicated_statement(&st, &row.0).await,
+                "from a peer" => e.apply_replicated_statement_from(&st, &row.0, peer).await,
+                _ => {
+                    e.apply_replicated_statement_at_feed(&st, &row.0, &feed)
+                        .await
+                }
+            };
+            let refused = matches!(&said, Err(Error::PurgeRefused { token, .. }) if *token == "purge_tombstoned");
+            assert!(refused, "{door}: {said:?}");
+            assert_eq!(damaged(e).await, 0, "{door}");
+            assert_eq!(s.gates(&st, &digest).await, NOBODY, "{door}");
         });
     }
 }
@@ -562,7 +717,7 @@ mod steward {
     }
 
     /// One of the two rows that a steward's purge names is damaged. The call says which, and the purge is not final while it lies there.
-    /// KNOWN: it cannot be ended.
+    /// Offered again it is mended, and the purge ends.
     #[test]
     fn a_damaged_row_that_a_stewards_purge_names_keeps_it_open() {
         alone(|| async {
@@ -579,11 +734,12 @@ mod steward {
                 e.takedown_sweep().await.expect("a sweep");
                 assert!(!is_final(e, &notice).await && p.there()[1]);
             }
-            refused_again(e, &whole).await;
-            let by = held_back_by(e.purge_finalize(&notice).await);
-            assert_eq!(by, [row.hex()]);
-            assert!(!is_final(e, &notice).await);
             assert_eq!(p.there(), [false, true], "the other one is gone");
+            refused_again(e, &whole).await;
+            assert_eq!(p.there(), [false, true], "mended, and not gone by that");
+            e.purge_finalize(&notice).await.expect("it ends");
+            assert!(is_final(e, &notice).await);
+            assert_eq!(p.there(), [false; 2]);
         });
     }
 

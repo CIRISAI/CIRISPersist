@@ -221,7 +221,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
-        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node",
+        "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
@@ -1086,6 +1086,16 @@ impl Absence {
             met.damaged("statement");
         }
         new
+    }
+
+    /// These were put again: each can be read, and the news name it no more.
+    pub(super) fn statements_are_whole(&self, statements: &[[u8; 32]]) {
+        if !statements.is_empty() {
+            let mut met = self.met();
+            for statement in statements {
+                met.statements.remove(statement);
+            }
+        }
     }
 
     /// All that the store finds lost or damaged now. The news has the names from then on, for each was met.
