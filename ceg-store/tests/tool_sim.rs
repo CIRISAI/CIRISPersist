@@ -358,6 +358,42 @@ fn an_index_with_wrong_blocks_stops_nothing() {
     assert!(unsound.into_inner() > n / 5 && gave_up.into_inner() > n / 100);
 }
 
+/// The same on one made disk, where it has to happen: nothing in it is drawn. In each block in turn one byte is wrong, where a page
+/// of redb has numbers of other pages. Some of these stop the engine, and then `check` says it and the rest of it goes on.
+#[test]
+fn a_wrong_block_that_stops_the_engine() {
+    const BLOCK: usize = 4096;
+    let files = SimFiles::new();
+    let store = open_as(&files, 1, settings()).unwrap().0;
+    for i in 0..40u8 {
+        let (statement, row) = (id(u64::from(i)), id(u64::from(i) % 7));
+        store.put(&[Put { statement, row, first_held: 1, bytes: &[i; 90] }]).unwrap();
+        store.change(&[Change { space: 1, key: &[b'k', i], value: Some(&[i; 90]) }]).unwrap();
+    }
+    store.close().unwrap();
+    let disk = files.disk();
+    let right = folder(&disk).run("export", &[]).out;
+    let mut stopped = vec![];
+    for block in 0..disk.0["index"].len() / BLOCK - 3 {
+        let mut disk = disk.clone();
+        let index = std::sync::Arc::make_mut(disk.0.get_mut("index").unwrap());
+        let start = (3 + block) * BLOCK;
+        index[start + 59] ^= 0xB0;
+        let crc = sum(block as u64 + 1, &index[start..start + BLOCK]);
+        index[2 * BLOCK + block * 4..][..4].copy_from_slice(&crc.to_le_bytes());
+        let folder = folder(&disk);
+        let check = folder.run("check", &[]);
+        if check.out.contains("(the index's engine panicked on its file)") {
+            assert!(check.code == 1 && check.out.contains("log of own facts: "), "block {block}: {check:?}");
+            stopped.push(block);
+        }
+        let export = folder.run_only("export", &[]);
+        assert!((export.code, &export.out) == (0, &right), "block {block}: {}", export.err);
+    }
+    println!("the engine stops where one of the blocks {stopped:?} is wrong");
+    assert!(!stopped.is_empty());
+}
+
 /// What comes to the file `confirmed`, in which each commit is noted in one of three places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Words {
