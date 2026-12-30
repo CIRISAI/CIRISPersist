@@ -6123,6 +6123,70 @@ The one that failed is `index_kept_until_noted::nor_do_two`, at its own floor, a
 mends the test, and `src` is the same. So this is not yet the check that counts: that one runs on the hash, with part C's
 commit in it, and has to be green whole.
 
+## The freeze said once more, wider; one last change to a shared test file (04:38 UTC, 30 December)
+
+Part B ran the whole suite on `90f5ab74a` and got what the lead got: 646 passed, `nor_do_two` failed, 31 ignored; the
+size 1,034,808. Its cause, by elimination: part B's own two reads; an early error ends the open now.
+
+Two changes of part D to `tests/store_full.rs` came after the frozen head (`cf351fd86`, then `5f5e65de7`: floors for the
+kills in the middle and the cuts that took something, in four tests that passed without their damage). Part B's plants
+run that file, so by rule 1 they begin on the head that has both. **Decided by the lead:** both go into the hash; four
+tests known to be too thin are worse than a second start. Part E merges part D's `ba29b3430` on top of `e5a906a32`, and
+that is the last change to a frozen file from anybody.
+
+**Frozen for all parts from that head on:** `ceg-store/src`, the Cargo files, `tests/store_common`, and the test files
+`log_*`, `log_common`, `store_names`, `store_lost`, `store_trouble`, `store_full`, `tool_commands`, `tool_common`,
+`tool_expected`, `proof_all_is_well`, `proof_reserve`, `proof_full`, `proof_copied`, `proof_broken`, `index_*`. A mend of
+a test goes into a new file.
+
+**Part D, rule 8 as one list** (its runs, on `1e40967e9`): the damage was taken out of the simulator one kind at a time;
+64 store tests meet a kind by name.
+
+| taken out | tests that fail | that still pass |
+|---|---|---|
+| the disk is never full | 18 | 1 |
+| no operation fails | 14 | 0 |
+| no wrong bit | 23 | 0 |
+| a kill only when the open was through | 1 | 7 |
+| a power cut where all has arrived | 18 | 2 |
+
+**Known, and not held by a number in this hash:** WHERE a cut falls. With every cut moved to the end, 11 store tests still
+pass; that they cut at every place is in their loops only. The count belongs in `tests/store_common` and goes with the
+round for size, first on the tests' list there.
+
+Part D's suite on `58a016c8d`: 638 passed, 0 failed, 34 ignored; clippy in eight variants, fmt, docs ok.
+
+## A correction to box 1's times: the row called "torn" was a lost end (04:39 UTC, 30 December)
+
+Part E's correction of its own measurement: the row "killed, last commit torn" in the times above (and in the tables of
+`50dae163f` and `90f5ab74a`) was not a torn end. 1,000 bytes were cut off the last commit AFTER it was confirmed: that is
+a lost end, damage, and the open tells of it. A torn end is what a kill in the middle of a write leaves: a part of a
+commit that was never confirmed, which is cut off. Counted on a small store: a torn end takes 10 syncs on `50dae163` and
+9 now (so part B's sync less is where it says it is); a lost end 12 and 12. **So the numbers 23 ms warm and 88 ms cold are
+those of an open that finds a lost end.** The torn end costs less by its syncs and is being timed at 1,000,000 rows by
+itself; the test asserts which of the two it measures.
+
+**The moved folder, held by a test** (`tests/proof_moved.rs`, part E's runs): where a deletion holds, all the same (17,380
+of 17,380; 52,140 of 52,140 with `FULL`). Where it can come back: less never; more and true 342 to 346 (floor 250), 838
+with `FULL` (floor 600); the one loss too many only in its exact shape, 24 (ceiling 30), 80 with `FULL` (ceiling 100).
+Seen to fail three ways; the third only after the test was mended, for a count too low in every open looked the same on
+both sides. PROOF.md states the limit with the word Windows.
+
+## The head that part E calls complete: `38dc5c9b9` (04:42 UTC, 30 December)
+
+**`38dc5c9b927ec6fdabcd3a0ca506cc1600941b7d` on `ceg-store/e-proof`.** Checked by the lead: the frozen head `90f5ab74a`
+and the newest heads of parts B (`bf6b96b37`), C (`0e535e262`), D (`ba29b3430`) and G are ancestors. Against `90f5ab74a`,
+`ceg-store/src`, the Cargo files and `tests/store_common` are the same; seven files differ: PROOF.md,
+`tests/index_kept_until_noted.rs`, `tests/index_breakages.py`, `tests/proof_breakages.py`, `tests/proof_million.rs`,
+`tests/proof_moved.rs` (new), `tests/store_full.rs`.
+
+On which head each part's plants run: part B on `38dc5c9b9` (146); part C on `9990f0ae` (96 in 111 runs); part D on
+`ba29b3430` (100 + 13); part E on `38dc5c9b9` (80); part G on `90f5ab74a` (98). Each counts for the hash by rule 1 if
+the files its runs use are the same there; the lead runs that diff for each.
+
+The lead's whole check runs on `38dc5c9b9` now. PROOF.md still changes with numbers, and part B's plants script comes
+into the repository after its runs; the hash is named on the head that has those.
+
 ## The way to a tag
 
 Asked by the owner on 2026-12-28. Nothing here is begun: a pull request and a tag are the owner's to ask
