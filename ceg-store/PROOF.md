@@ -872,7 +872,8 @@ On the simulated disk, `store_full`, but for the last line.
 
 **No error that comes before the store asks for its index lets the open go on** (`index_kept_until_noted`, part C, on the frozen store): one failing read, write or sync there, 480 of them in 16 kinds of start,
 ended the open each time. Of two errors in one open only the first came in 3,825 cases: 3,822 opens had ended with it, among them all 1,105 where it came before the index was asked for, and 3 went on and never came to the second. **An open that goes on from an error
-tells of it**, those 3 and the 895 of the single errors: why its index broke. But for 4, where only the sync failed with which the note is taken away after all was done; the next open finds nothing wrong.
+tells of it**, those 3 and the 895 of the single errors: why its index broke. But for 4, one in each start where the index is not believed:
+there only the sync failed with which `not-told` is taken away when all is done, and `found::forget` drops that error on purpose, for a note that stays is told once more, and that is no harm. The next open finds a sound index and makes none.
 
 ## A full disk: what the log does, and the reserve (2026-12-29)
 
