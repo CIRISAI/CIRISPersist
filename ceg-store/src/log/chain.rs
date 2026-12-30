@@ -534,6 +534,9 @@ impl<F: Files> Chain<F> {
             // all of it stays, so what it asks for is looked for in all of it
             c.len = s.size;
         }
+        // An index that has all up to here fits, also if the end record before it is damaged. It would fit once what is behind is cut off: an
+        // open that is stopped after that would tell of less than this one.
+        let covers_ok = covers_ok || covers == c.end() && !c.is_inside_a_tidied(covers)?;
         // The next number is after all that an open shows, in a whole commit or not, and after those that may have
         // been in what cannot be read: the index may have them, and others may remember them.
         let (next, dark) = if ruin { (t.next_of_all, t.all_dark) } else { (t.next, t.dark) };
