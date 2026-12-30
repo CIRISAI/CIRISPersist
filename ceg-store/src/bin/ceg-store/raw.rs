@@ -469,6 +469,15 @@ pub struct Confirmed {
     pub torn: usize,
 }
 
+impl Confirmed {
+    /// The salt of a log without a sound header, as the log takes it from here: that of the newest word, if a second place has it
+    /// too. It counts only if a record is sound with it.
+    pub fn salt(&self) -> Option<u64> {
+        let salt = self.words.iter().max_by_key(|w| (w.1, w.2))?.0;
+        (self.words.iter().filter(|w| w.0 == salt).count() > 1).then_some(salt)
+    }
+}
+
 pub fn confirmed(look: &Look, kind: Kind) -> Result<Confirmed> {
     let mut found = Confirmed::default();
     let Some(file) = Look::new(look.root()).open(CONFIRMED, false)? else { return Ok(found) };

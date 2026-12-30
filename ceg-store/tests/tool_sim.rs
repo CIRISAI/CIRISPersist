@@ -300,6 +300,58 @@ fn a_hurt_store_is_shown_as_the_store_shows_it() {
     assert!(only_tool.into_inner() > n / 10 && with_text.into_inner() > n / 2);
 }
 
+/// An open of a hurt store is killed somewhere in it, or the power goes there, or it ends and the program does nothing. Wherever the next
+/// open tells of damage, `check` ends with 1, also if nothing of that is left in the files but the word of the first open.
+#[test]
+fn what_an_open_found_and_mended_is_told() {
+    let files = SimFiles::new();
+    worked(&files, 16);
+    let whole = files.disk();
+    let mut word = settings();
+    (word.log.begin_lost_anew, word.log.salt) = (true, Some(99));
+    let n = env("TOOL_OPENS", 400) as usize;
+    let [told, by_the_word, killed, silent] = [(); 4].map(|()| AtomicUsize::new(0));
+    each(n, |i| {
+        let mut rng = seeded(i as u64 * 5 + 4);
+        let mut disk = whole.clone();
+        let mut hurts = vec![hurt(&mut disk, &mut rng)];
+        if i % 2 == 0 {
+            // the notes are mended by the open, so that nothing else says it afterwards
+            let name = ["newest-log", "newest-own"][i / 4 % 2];
+            if let Some(note) = disk.0.get_mut(name) {
+                std::sync::Arc::make_mut(note).fill(0);
+            }
+            hurts.push(format!("{name}: zeros"));
+        }
+        let files = SimFiles::from_disk(disk, true);
+        let opening = open_as(&files, 1, word).map(|o| o.1);
+        let record = files.record();
+        let is_whole = i % 4 < 2;
+        let after = if is_whole { record.len() } else { rng.below(record.len() as u64 + 1) as usize };
+        let disk = record.disk(after, 1 + i as u64 % 2 * 6, &mut rng);
+        let why = format!("{i}: {hurts:?}, {after} of {}: {opening:?}", record.len());
+        let next = open_as(&SimFiles::from_disk(disk.clone(), false), 1, word);
+        let Ok((_, next)) = next else { panic!("{why}: it does not open") };
+        let check = folder(&disk).run("check", &[]);
+        let begun = |d: &ceg_store::log::Damage| d.kind == ceg_store::log::Harm::BegunAnew;
+        if next.damage.iter().all(begun) {
+            silent.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        assert_eq!(check.code, 1, "{why}, then {next:?}: {check:?}");
+        told.fetch_add(1, Ordering::Relaxed);
+        killed.fetch_add(usize::from(!is_whole), Ordering::Relaxed);
+        let mut without = disk.clone();
+        without.0.remove("not-told");
+        by_the_word.fetch_add(usize::from(folder(&without).run("check", &[]).code == 0), Ordering::Relaxed);
+    });
+    println!(
+        "{n} opens of a hurt store: the next one tells of {told:?}, {killed:?} of them after a kill, and so does check. In \
+         {by_the_word:?} nothing else says it. {silent:?} tell of nothing"
+    );
+    assert!(told.into_inner() > n / 3 && killed.into_inner() > n / 6 && by_the_word.into_inner() > n / 20);
+}
+
 fn sum(block: u64, bytes: &[u8]) -> u32 {
     let mut h = crc32fast::Hasher::new();
     h.update(&block.to_le_bytes());
