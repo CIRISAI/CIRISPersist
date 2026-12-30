@@ -504,3 +504,67 @@ fn an_error_in_an_open_takes_no_witness_along() {
     assert!(words < 5 * seeds as usize, "{words}");
     assert!(met.len() == CALLS.len() && met.values().all(|n| n[0] > 20), "{met:?}");
 }
+
+/// A log of statements in some segments, its files after each operation, and its index.
+fn some_segments() -> (ceg_store::sim::Record, Model) {
+    let files = SimFiles::new();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 0..30 {
+        let bytes = [&[0, 0, 0][..], &[i; 500]].concat();
+        m.add(&log.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap());
+    }
+    assert!(m.covers.0.segment > 3);
+    (files.record(), m)
+}
+
+/// Each call that looks at a segment of the statements fails once: how the open and the walk behind it ended, by the file.
+fn looks_that_fail(disk: &Disk, index: &Model, mut end: impl FnMut(Call, &str, Result<Vec<Damage>>)) {
+    for call in [Call::Open, Call::Read, Call::Size] {
+        for at in 0.. {
+            let (files, breaks) = (SimFiles::from_disk(disk.clone(), false), Breaks::new(call, at));
+            let with = Arc::new(With(files, Durability::Synced, breaks.clone()));
+            let opened = Log::open(with, SETTINGS, index.covers);
+            let ended = opened.and_then(|(log, _)| log.walk(index.covers, &TestRule, &mut |_| Ok(())));
+            match breaks.3.get() {
+                None => break,
+                Some(file) if file.starts_with("log-0") => end(call, file, ended),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// The first segment is lost, and the index has seen all of it. An open looks whether it is there. If the look itself fails that is no
+/// answer: the open or its walk ends with the error, and does not go on and say nothing.
+#[test]
+fn a_look_for_a_lost_segment_that_fails_is_an_error() {
+    let (record, m) = some_segments();
+    let mut disk = record.killed(record.len()).disk();
+    disk.0.remove("log-00000001").unwrap();
+    let (mut errors, mut wrong) = (0, vec![]);
+    looks_that_fail(&disk, &m, |call, file, ended| match ended {
+        Err(Error::Io(_)) => errors += usize::from(file.starts_with("log-00000001")),
+        Err(e) => panic!("{call:?} of {file}: {e}"),
+        Ok(damage) if damage.iter().any(|d| d.file == "log-00000001") => {}
+        Ok(damage) => wrong.push(format!("{call:?} of {file}: {damage:?}")),
+    });
+    assert!(wrong.is_empty(), "it went on and told of nothing lost: {wrong:?}");
+    assert!(errors > 1, "{errors}");
+}
+
+/// The last segment was just begun and is empty, so the last commit is in the one before. If that one cannot be opened or read just then the
+/// open ends with the error, and does not take it for one that is not there.
+#[test]
+fn a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error() {
+    let (record, _) = some_segments();
+    let is_begun = |disk: &Disk| disk.0.get("log-00000004").is_some_and(|f| f.len() == 1024);
+    let disk = (0..=record.len()).map(|n| record.killed(n).disk()).find(is_begun).unwrap();
+    let (mut errors, mut wrong) = (BTreeMap::<Call, usize>::new(), vec![]);
+    looks_that_fail(&disk, &Model::default(), |call, file, ended| match ended {
+        Err(Error::Io(_)) => *errors.entry(call).or_default() += usize::from(file == "log-00000003"),
+        Err(e) => panic!("{call:?} of {file}: {e}"),
+        Ok(_) => wrong.push(format!("{call:?} of {file}")),
+    });
+    assert!(wrong.is_empty(), "it went on: {wrong:?}");
+    assert!(errors.len() == 3 && errors.values().all(|n| *n > 1), "{errors:?}");
+}

@@ -596,7 +596,12 @@ impl<F: Files> Chain<F> {
         // segment before.
         let (mut of, mut at) = (s.clone(), t.last.map(|start| start..t.end));
         if at.is_none() && !here && t.end == HEADER && last > first {
-            if let Ok(before) = c.segment(last - 1) {
+            // a damaged one has no commit to finish; a look that failed is no answer
+            let before = match c.segment(last - 1) {
+                Err(Error::Damaged { .. }) => None,
+                s => Some(s?),
+            };
+            if let Some(before) = before {
                 // All of that one was confirmed. So what is whole before a damage there is not the last commit; and the index
                 // has none of it, or it is not asked for again.
                 let seen = covers_ok && covers.segment == before.number && covers.offset >= before.size;
