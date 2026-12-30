@@ -998,8 +998,22 @@ with an index and without, where syncs are kept and where not, and on a full dis
   | a sector that cannot be read right, torn in itself | 1,424 | 960 | 0 |
   | sectors of zeros, where old bytes had been | 1,880 | 1,632 | 1,196 |
 
-  The simulator makes the first two. The third is a real disk that tears within a sector. **The last stays a limit**: zeros at the beginning look like a commit of which nothing arrived, as after most power cuts, and a look then would read all statements at each such open. By what is known of file systems none
-  puts zeros over bytes that were there and synced; it was not tried on one. The store's answer is asked by `store_half_said`.
+  The simulator makes the first two. The third is a real disk that tears within a sector. The store's answer is asked by `store_half_said`.
+
+  **A stated limit: zeros at the beginning.** Sectors of zeros over bytes that were synced, at the beginning of the place where an open was saying an erasure again: 1,196 of 1,880 such stops still lose the erasure to a kept index that is behind. Zeros there look like a commit of which nothing
+  arrived, as after many power cuts, and a look then would read all statements at each such open. The simulator makes no such thing, and no file system we know does; a device may: an SSD that lost its mapping of a block in a power cut can give zeros for it. Not tested on a real one.
+
+  **What the look costs.** The open reads every segment of the statements from the first to the end, each record whole with its text and its checksum, whatever the index covers. 1,000,000 statements, everything in the system's cache, three runs in turn, one open of the log, with 60 bytes behind its end
+  (at other times a whole first record was there, and then 38dc5c9b read as much):
+
+  | What a kill left | 38dc5c9b | 6ac1a57d |
+  |---|---|---|
+  | nothing | 0.6 to 4.1 ms | 0.9 to 6.1 ms |
+  | the first part of a statement | 0.6 to 1.0 ms | 0.6 to 1.2 ms |
+  | the first part of an erasure, texts of 10 bytes, 130 MB in all | 0.6 to 0.8 ms | **171 to 195 ms** |
+  | the same, texts of 1,003 bytes, 1.1 GB in all | 0.7 to 1.0 ms | **373 to 386 ms** |
+
+  So "under 50 ms after a kill" has this exception, once, in the open after a kill or a power cut in the middle of writing an erasure. Not in the cache it is the time to read all statements from the disk.
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
 **Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all
