@@ -8,6 +8,11 @@ pub(super) const FIXED: usize = 40;
 /// The longest key of a fact.
 pub(super) const MAX_KEY: usize = 4096;
 const MAGIC: u8 = 0xCE;
+
+/// By the first two bytes alone.
+pub fn begins_like_an_erasure(b: &[u8]) -> bool {
+    matches!(b, [MAGIC, 4 | 5, ..])
+}
 const BODY_CRC: std::ops::Range<usize> = 16..20;
 const CRC: std::ops::Range<usize> = 20..24;
 const MARK: std::ops::Range<usize> = 24..40;

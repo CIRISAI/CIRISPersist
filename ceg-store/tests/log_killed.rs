@@ -568,3 +568,51 @@ fn a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error() {
     assert!(wrong.is_empty(), "it went on: {wrong:?}");
     assert!(errors.len() == 3 && errors.values().all(|n| *n > 1), "{errors:?}");
 }
+
+/// The record of an erasure is damaged, and an open says it once more in the same place. That write stops, after any number of bytes. The next
+/// open sees by what is there that it is worth a look, and an index that is behind hears of the erasure.
+#[test]
+fn an_erasure_that_is_half_said_again_is_said_again() {
+    let files = SimFiles::new();
+    let (mut log, mut m) = open(&files, SETTINGS, Model::default()).unwrap().0;
+    for i in 0..4 {
+        let bytes = [&[0, 0, 0][..], &[i; 300]].concat();
+        m.add(&log.put(&[Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &bytes }], &TestRule).unwrap());
+    }
+    log.note_the_end().unwrap();
+    // the log's own word waits for its sync, up to 32 commits
+    let (before, at) = (files.disk().0["confirmed"].clone(), m.covers.0.offset as usize);
+    log.erase(&[1; 32], &m.voices(&[1; 32]), &TestRule).unwrap();
+    drop(log);
+    let is_erased = |disk: &Disk| {
+        let ((log, now), _) = open(&SimFiles::from_disk(disk.clone(), false), SETTINGS, m.clone()).unwrap();
+        let e = now.rows.values().find(|e| e.row == [1; 32]).unwrap();
+        assert_eq!(log.statement(e.at, &e.statement).unwrap().bytes, None);
+        now.erased.contains(&e.number)
+    };
+    let whole = files.disk();
+    let end = whole.0["log-00000001"].len();
+    let mut not_told = vec![];
+    // in the record, and in the end of its commit
+    for hurt in [at + 60, end - 10] {
+        let mut disk = whole.clone();
+        disk.0.insert("confirmed".into(), before.clone());
+        Arc::make_mut(disk.0.get_mut("log-00000001").unwrap())[hurt] ^= 0x55;
+        assert!(is_erased(&disk));
+        let files = SimFiles::from_disk(disk.clone(), false);
+        drop(open(&files, SETTINGS, m.clone()).unwrap());
+        let said = files.disk().0["log-00000001"].clone();
+        assert!(said.len() - at > 100);
+        for arrived in 0..=said.len() - at {
+            let mut half = disk.clone();
+            let log = Arc::make_mut(half.0.get_mut("log-00000001").unwrap());
+            // over the damaged one, and what is behind that is left
+            log.resize(log.len().max(at + arrived), 0);
+            log[at..at + arrived].copy_from_slice(&said[at..at + arrived]);
+            if !is_erased(&half) {
+                not_told.push((hurt - at, arrived));
+            }
+        }
+    }
+    assert!(not_told.is_empty(), "{} times: {not_told:?}", not_told.len());
+}
