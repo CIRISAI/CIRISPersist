@@ -669,8 +669,8 @@ impl<F: Files> Chain<F> {
 
     /// Whether what begins here and does not count is a commit of one erasure in which something is damaged,
     /// and not only half written: its record is sound, or it is not and there are bytes in its place with a
-    /// sound end behind it, or bytes that begin like one, for an open may have said it once more and that write stopped half way. This may be
-    /// wrong; it only says that a look is worth its time.
+    /// sound end behind it, or bytes that do not begin like anything else, for an open may have said it once more over the damaged one, and
+    /// that write was torn. This may be wrong; it only says that a look is worth its time. After a kill in the middle of a statement it says no.
     fn is_like_an_erasure(&self, s: &Segment<F::File>, at: u32) -> Result<bool> {
         let mut scan = Scanner::new(&s.file, self.seal(s.number), at, s.size);
         match scan.next()? {
@@ -682,7 +682,7 @@ impl<F: Files> Chain<F> {
                 // or one of several voices, which an open has said once more
                 let ends = matches!(&end, Some(Item::Record(h, _)) if h.what.is_erasure()
                     || matches!(h.what, What::End { start, records: 1, .. } if start == at));
-                Ok(n == ALIGN && b != [0; ALIGN] && (ends || record::begins_like_an_erasure(&b)))
+                Ok(n == ALIGN && b != [0; ALIGN] && (ends || !record::begins_like_no_erasure(&b)))
             }
             None => Ok(false),
         }

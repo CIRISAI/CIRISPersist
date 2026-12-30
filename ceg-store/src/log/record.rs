@@ -9,9 +9,10 @@ pub(super) const FIXED: usize = 40;
 pub(super) const MAX_KEY: usize = 4096;
 const MAGIC: u8 = 0xCE;
 
-/// By the first two bytes alone.
-pub fn begins_like_an_erasure(b: &[u8]) -> bool {
-    matches!(b, [MAGIC, 4 | 5, ..])
+/// The beginning of a statement or of the word of a tidying, by the first two bytes alone: what else stands in the log of the statements is an
+/// erasure, or it cannot be read.
+pub fn begins_like_no_erasure(b: &[u8]) -> bool {
+    matches!(b, [MAGIC, 1 | 6, ..])
 }
 const BODY_CRC: std::ops::Range<usize> = 16..20;
 const CRC: std::ops::Range<usize> = 20..24;

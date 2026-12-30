@@ -987,6 +987,19 @@ with an index and without, where syncs are kept and where not, and on a full dis
   reserve, and for the word behind a commit that the open says again; after that the next open shows and tells the same, also if the power went meanwhile: 0 wrong of 8,390 opens that ended with the error in a plain run, and of 52,300 with `KILLS=20`. Where `say` fails nothing is done after it.
   Found by it: two looks at a segment whose error nobody heard. A lost segment was not told in that open; and the segment before an empty last one passed as not there (by reading nothing was left undone by that, and no scene was found). Now both end with the error
   (`a_look_for_a_lost_segment_that_fails_is_an_error`, `a_look_at_the_segment_before_an_empty_one_that_fails_is_an_error`); 58 and 14 of the faults of a plain run fall on them.
+- **An erasure that is said again, and that write is torn.** Found by the test above with `SHIFT=3 KILLS=10`, one case of some 26,000, and by no plain run: this is what the shifted seeds are for. Something in the last commit, an erasure, is damaged; an open says it once more in the same place;
+  and the write stops there. The next open found nothing like an erasure and cut the rest off, and an index that was kept and is behind did not hear of it: `Store::held` said "not erased". The text was gone all the time, and `Store::statement` said "erased".
+  Now the open looks through the marks unless the bytes begin like another record, or like nothing. `an_erasure_that_is_half_said_again_is_said_again` tears the write in every way, with four kinds of damage and the edge of a sector in every place:
+
+  | What is there after it | tried | lost it before | now |
+  |---|---|---|---|
+  | a first part of the new one, then the old one; or the file grew to its end | 29,824 | 2,496 | 0 |
+  | sectors by themselves, new or old | 1,480 | 39 | 0 |
+  | a sector that cannot be read right, torn in itself | 1,424 | 960 | 0 |
+  | sectors of zeros, where old bytes had been | 1,880 | 1,632 | 1,196 |
+
+  The simulator makes the first two. The third is a real disk that tears within a sector. **The last stays a limit**: zeros at the beginning look like a commit of which nothing arrived, as after most power cuts, and a look then would read all statements at each such open. By what is known of file systems none
+  puts zeros over bytes that were there and synced; it was not tried on one. The store's answer is asked by `store_half_said`.
 - Told once and by nobody again: `Opening::used_reserve`, if the open that used the reserve is killed.
 
 **Rule 8: a test that counts has a floor, and fails without its damage.** For the log's tests the power cuts and kills were switched off in the simulator, then the failing syncs and the full disk, then the wrong bits, lost files and overwritten bytes, each in all
