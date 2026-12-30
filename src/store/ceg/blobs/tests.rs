@@ -223,7 +223,7 @@ where
         0 => manifest_sha(rng.below(4) as usize),
         _ => sha(&body(rng.below(BODIES))),
     };
-    match rng.below(17) {
+    match rng.below(22) {
         0 | 1 => {
             let n = rng.below(BODIES);
             let planned = planned_blob(rng, n);
@@ -277,14 +277,14 @@ where
             let got = d.tree_cache_note(&sha, "a-row", own, size, minute).await;
             format!("note {}", say(got))
         }
-        11 => {
+        11 | 17..=19 => {
             let (sha, minute) = (blob(rng), rng.below(9) as i64);
-            let touched = d.tree_cache_touch(&sha, minute).await;
-            format!(
-                "touch {} {}",
-                say(touched),
-                say(d.tree_cache_forget(&sha).await)
-            )
+            if rng.below(4) == 0 {
+                return format!("forget {}", say(d.tree_cache_forget(&sha).await));
+            }
+            // earlier than what is noted, or later
+            let minute = minute + 10 * rng.below(3) as i64;
+            format!("touch {}", say(d.tree_cache_touch(&sha, minute).await))
         }
         12 => {
             let (digest, at) = (sha(&[rng.below(5) as u8]), sha(&body(rng.below(3))));
@@ -319,6 +319,12 @@ where
             let got = match rng.below(4) {
                 0 => d.put_at_rest_grant(&at, to, alg, wrapped, "self").await,
                 1 => {
+                    // only a grant without a row can be stamped
+                    if rng.below(2) == 0 {
+                        d.replace_at_rest_grant(&at, to, WRAP_ALGORITHM_V2, wrapped, "self", None)
+                            .await
+                            .unwrap();
+                    }
                     let stamped = d.stamp_at_rest_grant(&at, to, wrapped, "g2").await;
                     return format!("stamp {}", say(stamped));
                 }
@@ -560,12 +566,26 @@ async fn the_same_answers(seed: u64) {
     let mut ceg = CegBackend::open(folder.path()).await.unwrap();
     let mut steps = Rng(seed);
     let mut did = std::collections::BTreeMap::<String, usize>::new();
+    let mut said = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
     for n in 0..250 {
         let seed = steps.below(u64::MAX) | 1;
+        let cached = sqlite.tree_cache_entries().await.unwrap();
         let theirs = step(&sqlite, &mut Rng(seed)).await;
+        if theirs.starts_with("touch") {
+            let now = sqlite.tree_cache_entries().await.unwrap();
+            let minutes = |all: &[_]| -> Vec<i64> {
+                let all: &[crate::ask::tree_cache::CacheEntry] = all;
+                all.iter().map(|e| e.last_served_min).collect()
+            };
+            let changed = minutes(&cached) != minutes(&now);
+            *did.entry("touched".into()).or_default() += usize::from(changed);
+        }
         let ours = step(&ceg, &mut Rng(seed)).await;
         assert_eq!(ours, theirs, "step {n}");
         let kind = theirs.split(' ').next().unwrap().to_owned();
+        if theirs.ends_with(" Ok(true)") {
+            *did.entry(format!("{kind} true")).or_default() += 1;
+        }
         *did.entry(
             kind + if theirs.contains("Err") {
                 " refused"
@@ -581,6 +601,10 @@ async fn the_same_answers(seed: u64) {
         let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
         for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
             assert_eq!(ours, theirs, "after step {n}");
+            let read = theirs.split(' ').next().unwrap().to_owned();
+            let answer = theirs.rfind(" Ok(").or(theirs.rfind(" Err("));
+            let answer = theirs[answer.unwrap()..].to_owned();
+            said.entry(read).or_default().insert(answer);
         }
         let (theirs, ours) = (tables(&sqlite).await, facts_like_tables(&ceg).await);
         let differ = |a: &[String], b: &[String]| -> Vec<String> {
@@ -594,11 +618,41 @@ async fn the_same_answers(seed: u64) {
     }
     no_text_in_a_key(&ceg).await;
     println!("{did:?}");
-    for kind in [
-        "blob", "dag", "chunks", "delete", "head", "note", "touch", "seal", "grant", "received",
-        "stamp", "symbol",
+    let answers: Vec<_> = said.iter().map(|(r, a)| (r, a.len())).collect();
+    println!("{answers:?}");
+    // A step that does nothing compares nothing, and neither does a read that always says the same.
+    for (kind, floor) in [
+        ("blob", 10),
+        ("dag", 10),
+        ("chunks", 5),
+        ("chunks refused", 5),
+        ("delete", 10),
+        ("delete true", 8),
+        ("head", 5),
+        ("note", 5),
+        ("touch", 10),
+        ("touched", 3),
+        ("forget", 3),
+        ("seal", 5),
+        ("grant", 5),
+        ("grant refused", 3),
+        ("received", 10),
+        ("stamp", 5),
+        ("stamp true", 2),
+        ("symbol", 3),
+        ("symbol refused", 1),
     ] {
-        assert!(did.get(kind).is_some_and(|n| *n > 0), "{kind}: {did:?}");
+        let n = did.get(kind).copied().unwrap_or(0);
+        assert!(n >= floor, "{kind}: {did:?}");
+    }
+    assert_eq!(said.len(), 26, "{answers:?}");
+    for (read, n) in answers {
+        let floor = if ["has", "seen", "producer"].contains(&&read[..]) {
+            2
+        } else {
+            3
+        };
+        assert!(n >= floor, "{read} said {n} things");
     }
 }
 
@@ -1362,24 +1416,40 @@ async fn children_go_with_their_root() {
 async fn writes_beside_deletes() {
     let ceg = std::sync::Arc::new(CegBackend::open_in_memory().await.unwrap());
     let id = sha(MARK);
-    let tasks: Vec<_> = (0..6)
-        .map(|n| {
-            let ceg = ceg.clone();
-            tokio::spawn(async move {
-                for _ in 0..150 {
-                    match n % 3 {
-                        0 => ceg.store_planned_blob(plain(MARK)).await.unwrap(),
-                        1 => _ = ceg.delete_blob(&id).await.unwrap(),
-                        // an error where the bytes of a row are gone
-                        _ => _ = ceg.get_blob(&id).await.unwrap(),
+    // how often a delete deleted, or a read found it, and how often not
+    let mut all = [[0; 2]; 3];
+    // how the threads meet is not ours to say, so again until each has happened often enough
+    for _ in 0..50 {
+        if all[1..].iter().flatten().all(|n| *n >= 20) {
+            break;
+        }
+        let tasks: Vec<_> = (0..6)
+            .map(|n| {
+                let ceg = ceg.clone();
+                tokio::spawn(async move {
+                    let mut did = [0; 2];
+                    for _ in 0..150 {
+                        let was_there = match n % 3 {
+                            0 => {
+                                ceg.store_planned_blob(plain(MARK)).await.unwrap();
+                                continue;
+                            }
+                            1 => ceg.delete_blob(&id).await.unwrap(),
+                            // an error where the bytes of a row are gone
+                            _ => ceg.get_blob(&id).await.unwrap().is_some(),
+                        };
+                        did[usize::from(was_there)] += 1;
                     }
-                }
+                    (n % 3, did)
+                })
             })
-        })
-        .collect();
-    for t in tasks {
-        t.await.unwrap();
+            .collect();
+        for t in tasks {
+            let (kind, did) = t.await.unwrap();
+            (0..2).for_each(|n| all[kind][n] += did[n]);
+        }
     }
+    assert!(all[1..].iter().flatten().all(|n| *n >= 20), "{all:?}");
     let (row, piece) = below(&ceg, move |s| {
         Ok((super::is_held(s, &id)?, s.has_piece(&id)?))
     })
