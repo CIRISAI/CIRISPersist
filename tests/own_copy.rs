@@ -1422,6 +1422,8 @@ async fn a_strangers_withdrawal_withholds_nothing_after_a_loss() {
     let ceg = home.path().join("other.db.ceg");
     ciris_persist::store::ceg::for_tests::say_facts_were_lost(&ceg).expect("said");
     sc.n = person(204, &dsn).await;
+    let news = sc.n.engine.store_news().expect("the CEG store");
+    assert!(news.records_lost, "else there is no loss to be after");
     assert_eq!(who_gets(&sc, &row, MARK).await, before);
     let told = sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
     told.await.expect("the sweep");
