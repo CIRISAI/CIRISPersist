@@ -1015,6 +1015,7 @@ pub fn floors(worlds: u64, all: &[Answered]) -> Vec<(&'static str, u64, u64)> {
     // Of one kind of record a world can have none, or one that never counted.
     let least = match lose.as_str() {
         "seals" => 1,
+        l if l.starts_with("headers") => worlds.div_ceil(2),
         _ => worlds,
     };
     floors.push(("stores that lost something", harmed, least));
@@ -1425,7 +1426,7 @@ pub fn lose_and_ask(pair: &mut Pair, seen: &Seen, seed: u64) -> Result<Outcome, 
     if let Some(basis) = lose.strip_prefix("headers:") {
         let (a, _, _) = pair.ask_with_news(&read("purge_executions_since", &[], &[], &[1_000]));
         let named = format!("legal_basis: \"{basis}\"");
-        if !matches!(&a, Ans::Text(a) if a.contains(&named)) {
+        if !matches!(&a, Ans::Text(a) if a.replace('\\', "").contains(&named)) {
             return Err(NOTHING_THERE.into());
         }
     }

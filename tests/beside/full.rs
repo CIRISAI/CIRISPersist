@@ -267,7 +267,10 @@ impl Stretch {
         }
         pair.places_apart |= s.op.statement().is_some() && took[0] != took[1];
         for i in [0, 1] {
-            let rests = owes[i] && (differ || (owes[1 - i] && nothing_done));
+            // A small record of the node's own rests on nothing, and counts twice if
+            // it is given twice.
+            let own = matches!(s.op, Op::Own(_));
+            let rests = owes[i] && !own && (differ || (owes[1 - i] && nothing_done));
             if !took[i] || rests {
                 self.refused[i].push(s.clone());
             }
@@ -379,6 +382,8 @@ impl Stretch {
             pair.start_again(there);
             pair.disks_are_full(true);
         }
+        let lapse = |s: &Step| matches!(&s.op, Op::Own(o) if o.contains("lapse"));
+        let lapses = self.erase.iter().any(lapse);
         let (erasing, opened) = (self.erase.len() as u64, there == [true, true]);
         for s in std::mem::take(&mut self.erase) {
             self.now(pair, &s);
@@ -432,6 +437,16 @@ impl Stretch {
             pair.act_on(mark, [true, true]);
         }
         self.apart = false;
+        if pair.places_apart && lapses {
+            // A row lapses so long after it was first held, and that is its place.
+            let q = super::reads::read("held_rows", &[], &[], &[1_000]);
+            let (a, b) = pair.one(&q, stats);
+            if a != b {
+                let what = "a row lapsed by another place, the world ends".to_owned();
+                *self.reads.entry(("after it", what)).or_default() += 1;
+                pair.ended = true;
+            }
+        }
         let mut count = |what: &str, n: u64| {
             let kind = ("(full disk)", what.to_owned());
             *stats.by_kind.entry(kind).or_default() += n;
@@ -446,6 +461,9 @@ impl Stretch {
         count("reads equal while it is full", equal.map(|(_, n)| n).sum());
         println!("  took: both, only A, only B, neither: {:?}", self.took);
         println!("  reads: {:?}", self.reads);
+        if pair.ended {
+            return None;
+        }
         self.read(pair, all, stats, "after it")
     }
 }

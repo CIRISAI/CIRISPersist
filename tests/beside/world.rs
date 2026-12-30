@@ -2278,9 +2278,16 @@ impl World {
             self.rooms[r].head,
         );
         let at = self.now();
-        let basis = *self
+        let drawn = *self
             .rng
             .of(&["community_standards", "dmca512", "ncmec_csam"]);
+        // A run that spoils the headers of one law has the takedowns of that law.
+        let lose = std::env::var("BESIDE_LOSE").unwrap_or_default();
+        let law = lose.strip_prefix("headers:").and_then(|law| {
+            let known = ["community_standards", "dmca512", "ncmec_csam"];
+            known.into_iter().find(|b| *b == law)
+        });
+        let basis = law.unwrap_or(drawn);
         let row = self.rows[i].id;
         // Mostly the address the row states.
         let sha = self.rows[i].sha.filter(|_| self.rng.chance(95));
