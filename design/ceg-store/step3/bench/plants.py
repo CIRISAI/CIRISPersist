@@ -96,9 +96,23 @@ LOOK = {
          "SELECT EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)\")?\n                .query_row(rusqlite::params![sha_vec], |r| r.get(0)).map(|h: bool| h || %s)"),
         ("says_postgres", P, "BlobError::Backend(format!(\"holds_blob: {e}\")))?;\n        Ok(row.is_some())",
          "BlobError::Backend(format!(\"holds_blob: {e}\")))?;\n        Ok(row.is_some() || %s)"),
+        ("has", B, "out.push(dir.holds_blob(s).await?);",
+         "out.push(if %s { dir.has_blob(s).await? } else { dir.holds_blob(s).await? });"),
+        ("own_copy", "src/engine/own_copy_doors.rs", "dir.holds_blob(sha).await.unwrap_or(false)",
+         "if %s { dir.has_blob(sha).await.unwrap_or(false) } else { dir.holds_blob(sha).await.unwrap_or(false) }"),
+        ("fact_holds", S, "self.read_fact(move |conn| -> Result<bool, rusqlite::Error> {\n            conn.prepare_cached(\"SELECT EXISTS (SELECT 1 FROM federation_blobs",
+         "self.read_asked(|n| if %s { n.wide = true } else { n.facts = true }, move |conn| -> Result<bool, rusqlite::Error> {\n"
+         "            conn.prepare_cached(\"SELECT EXISTS (SELECT 1 FROM federation_blobs"),
+        ("fact_manifest", S, ".read_fact(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {\n                conn.query_row(\n"
+         "                    \"SELECT bytes_inline FROM federation_blobs WHERE sha256 = ?1 \\\n                       AND storage_kind",
+         ".read_asked(|n| if %s { n.wide = true } else { n.facts = true }, move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {\n"
+         "                conn.query_row(\n                    \"SELECT bytes_inline FROM federation_blobs WHERE sha256 = ?1 \\\n"
+         "                       AND storage_kind"),
     ],
-    "tests": {"chunk_gate_looks": {}, "build_blob_flow": {"args": ["the_listing_covers"]}},
-    "plants": ["gate", "length", "holdings", "owed", "listing", "given", "read", "says_sqlite", "says_postgres"],
+    "tests": {"chunk_gate_looks": {}, "build_blob_flow": {"args": ["the_listing_covers"]},
+              "lib": {"args": ["ask::seats::kept_sets"]}},
+    "plants": ["gate", "length", "holdings", "owed", "listing", "given", "read", "says_sqlite", "says_postgres",
+               "has", "own_copy", "fact_holds", "fact_manifest"],
     "features": "sqlite postgres scrub test-anchor",
 }
 
