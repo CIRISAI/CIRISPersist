@@ -5626,7 +5626,7 @@ outside `src/store/ceg` since `5d2f771d3` is 21 lines in the new backend's arm o
 - For the Server, two sentences for the adoption issue: run the takedown sweep and the withdrawal sweep on a tick and at each
   start; that `purge_finalize` returned without an error does not say that the purge is final, the header does.
 
-## Part B's two mends are in one head with parts D and E; the lead's reading of the log (02:22 UTC, 30 December)
+## Part B's two mends are in one head with parts D and E; the lead's reading of the log (02:16 UTC, 30 December)
 
 **`e0e770fbe` on `ceg-store/b-log`** holds part D's `309ebcf94` and part E's `b51fa1e02`, and both of part B's mends:
 
@@ -5657,6 +5657,31 @@ kill. If that no longer holds, the owner hears it before the hash.
 
 Still to come before the hash: the 2 of 5,630; part D's change that the note is not taken away inside the open; parts C's and
 G's heads merged; part E's whole run on the result; then the lead's reading of the store's part and the whole check.
+
+## The lead's reading of the store's part; the 2 of 5,630 (02:36 UTC, 30 December)
+
+**The at-least-once change is in already**: part D's `309ebcf94`, inside part B's `e0e770fbe`, keeps `not-told` until the log
+has moved after an open or the store was closed in order; part E's test for it is green there (by part B).
+
+**The 2 of 5,630 are more told, and true** (part B): one scene, a hole that has a neighbour before it and none after it; the
+open that was stopped had itself written a commit behind that hole, so the next open rightly tells a neighbour after it. So
+the rule is corrected on one point: after a kill as after a cut, what is told beyond the undisturbed open must be true of the
+disk as the stopped open left it, checked by a look that does not go through the store's open. One loss counted twice, a
+neighbour that was told and is gone, and less told, stay red.
+
+**Read by the lead, not run:** the store's part on `e0e770fbe` against `90a25589`: `found.rs` whole, and the diff of `mod.rs`,
+`again.rs`, `change.rs` and `lost.rs`. Nothing found that stops the hash. The note is written before the log mends, again
+after the log is open, again with what the walk will find before the index goes past it, and before the index is reset; a
+repeated open that fails writes nothing new, so the reserve is not eaten by repeats; on a full disk a note of a loss that
+cannot be written ends the open, where it used to leave an empty file. Three small things asked, words only: what a wrong
+byte in `not-told` costs, in PROOF.md's limits; a comment where a file's name is written with one byte for its length; and
+that "the first change that is safe" in the words is "once the log has moved" in the code.
+
+Part B's `23cc13642` (tests and one line of PROOF.md on `e0e770fbe`): a third of its 16 new plants had not been seen; a test
+written for it sees it. Part E assembles the head from part B's, part C's and part G's.
+
+For the round for size, from part B, not tried: the hash maps of the log and the store (six places, some 1.7 KB for our own
+types); the largest functions of the log are `open_saying` 16.5 KB, the walk 12.4 KB and `Chain::open` 9.7 KB.
 
 ## The way to a tag
 
