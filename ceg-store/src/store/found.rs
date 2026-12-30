@@ -99,6 +99,8 @@ fn item(to: &mut Vec<u8>, kind: u8, d: &Damage) {
             }
         }
     }
+    // one byte is enough for the names that a store gives its files
+    debug_assert!(d.file.len() < 256);
     let mut b = vec![kind, 0, d.file.len() as u8];
     numbers.iter().for_each(|n| b.extend(n.to_le_bytes()));
     b.extend(d.file.as_bytes());
