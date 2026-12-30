@@ -213,6 +213,9 @@ fn kind(broke: &Option<Broke>) -> Option<&'static str> {
 struct Seen {
     faults: usize,
     before_the_index: usize,
+    /// Of two errors only one came, for that one ended the open; the other test has looked at just that.
+    ended_by_the_first: usize,
+    ended_before_the_index: usize,
     failed: usize,
     gone: usize,
     not_believed: usize,
@@ -235,10 +238,22 @@ impl Seen {
         said
     }
     fn say(&self, what: &str) {
-        let Seen { faults, before_the_index, failed, gone, not_believed, word_used, kills, wrong } = self;
+        let Seen {
+            faults,
+            before_the_index,
+            ended_by_the_first,
+            ended_before_the_index,
+            failed,
+            gone,
+            not_believed,
+            word_used,
+            kills,
+            wrong,
+        } = self;
         println!(
             "{what}: {faults} opens with all of their errors, in {before_the_index} the first before the store asked for its index; {failed} opens failed; \
-             the index had gone in {gone}, in {not_believed} it was not believed, and in {word_used} it will not be; {kills} kills; {} WRONG",
+             the index had gone in {gone}, in {not_believed} it was not believed, and in {word_used} it will not be; {kills} kills; \
+             {ended_by_the_first} ended by the first of two errors, {ended_before_the_index} of them before the store asked for its index; {} WRONG",
             wrong.len()
         );
         assert!(wrong.is_empty(), "{} wrong, the first: {:#?}", wrong.len(), &wrong[..wrong.len().min(8)]);
@@ -252,6 +267,10 @@ fn one(start: &Start, faults: &[(usize, u64)], seen: &mut Seen) -> bool {
     let opened = on.open_store();
     let watch = std::mem::take(&mut *on.watch.lock().unwrap());
     if watch.hit < faults.len() {
+        if watch.hit > 0 {
+            seen.ended_by_the_first += 1;
+            seen.ended_before_the_index += usize::from(watch.before_the_index);
+        }
         return false;
     }
     seen.faults += 1;
@@ -338,7 +357,9 @@ fn nor_do_two() {
         }
     }
     seen.say("two errors");
-    assert!(seen.faults > 1000 && seen.before_the_index > 20 && seen.gone > 200, "{seen:?}");
+    assert!(seen.faults > 1000 && seen.gone > 200, "{seen:?}");
+    // an error before the store has asked for its index ends the open, so there is no second one behind it
+    assert!(seen.before_the_index == 0 && seen.ended_before_the_index > 100, "{seen:?}");
 }
 
 /// An error, and the process is killed at any operation after it or before. If the index has gone by then the next open says why.
