@@ -5518,7 +5518,7 @@ file system.
 Edge's log line is explained: all six cases come from tests that return without stopping their wire; a node that stops in
 order drops its tasks and cannot reach it. No issue.
 
-## The strict wide test; "more, and true of the disk" (01:10 UTC, 30 December)
+## The strict wide test; "more, and true of the disk" (01:08 UTC, 30 December)
 
 Part E's `213feb69b` on `ceg-store/e-proof` is part D's `771673e8` with the wide test made strict: no exception by name, red
 also where the next open tells MORE, and `EVERY=1` ends the open at each of its operations. **4,941 of 5,329.** After a refusal,
@@ -5553,6 +5553,31 @@ Step 3: the floors are in part A's branch (`878bd9c1d` on `ceg-store/s3-part-a`,
 lead after reading). A room asked again after a row of the seat law was stored and answered from what was kept: 40 times in two
 worlds, 0 on the code before part A. The race's floor rests on time; 40 runs on one and two cores decide whether the test has
 to make its meeting.
+
+## What an open found is told at least once (01:24 UTC, 30 December)
+
+Part E found the operation behind 26 cases of "fewer bytes cut" on part B's own head: no fault of the log's. They are the last
+two operations of an open that succeeds (134 and 135 of 136), where the open takes its note away **before it has returned**. A
+kill there, and the host never got what the open was about to tell, and the next open has no note. It is the small end of a
+likelier thing: a host that dies in its start right after the open has passed the news to nobody.
+
+**Decided: the note is not taken away inside the open.** It is taken away with the first change the host makes that is safe
+after that open, or at an orderly close. Until then every open tells its items again; a repeat is the same item (kind, file,
+place). So what an open found is told at least once. Part D builds it on top of the merge with part B's head, red first with
+part E's kill at those two operations, if it costs under 300 bytes. Part E's test leaves no operation of the open out.
+
+"More, and true of the disk" is in part E's wide test: of 171 opens that told more after a power cut or an error, 23 are true
+of the disk as the cut left it. The other 148 are not, mostly one loss counted twice, and fail the test: part D's.
+
+Part C's rule 8, both halves (`ebc1429e` on `ceg-store/c-index`, tests and words only): no fault of the index came out of it.
+Empty were `index_cuts::a_fault_is_an_error` (a failing read met once, a wrong bit never) and
+`index_threads::a_sync_that_fails_under_readers` (no reader ever answered beside the sync). A dozen tests counted cuts and not
+cuts that lost something. Every counting test of the index now fails with its damage taken out. The head that cannot be written
+on a full disk is as before part C's `look`, by the same test on `ae98382b`.
+
+A kept call stream is not in this plan. Edge says the owner approved it on Edge's side; the lead has asked the owner for his
+word on Persist's side and has given Edge a sketch of the doors, not agreed and not built. The layout of its signed rows is the
+Constitution's and the Kernel's.
 
 ## The way to a tag
 
