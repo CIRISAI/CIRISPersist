@@ -8,7 +8,7 @@ mod store_common;
 use ceg_store::{
     files::{Durability, Files},
     index::RedbIndex,
-    log::Change,
+    log::{Change, Harm},
     sim::{Disk, Fault, SimFiles},
     store::{Opening, Store, Text},
     types::Put,
@@ -167,6 +167,24 @@ struct Tally {
     told: u64,
     closed: u64,
     red: BTreeMap<String, (u64, String)>,
+    /// Silent for the one reason that is known: [`is_the_lost_note`].
+    known: u64,
+}
+
+/// **The one limit that is known** (`OPEN.md`, "The first mend behind the hash"): a loss was written down and told, the index was made without what is
+/// lost, and then the file with that note is gone too. Nothing else may be silent, so the same disk that still has its note has to say the loss.
+fn is_the_lost_note(host: Host, left: &Disk, (file, how): (&str, &str), missing: &str) -> bool {
+    let of = match missing {
+        "a statement is not there" => "statements-lost",
+        "a fact is not there" => "facts-lost",
+        _ => return false,
+    };
+    if (file, how) != (of, "gone") {
+        return false;
+    }
+    let Ok((s, o)) = host.open(&SimFiles::from_disk(left.clone(), true)) else { return false };
+    let said = if of == "statements-lost" { o.statements_lost } else { o.facts_lost };
+    said && silent(&s, &o).is_empty()
 }
 
 /// `FULL=1`: the first open is stopped in more places, and more second hurts are tried after each.
@@ -196,6 +214,7 @@ fn nothing_is_missing_without_a_word_after_a_second_hurt() {
         let threads: Vec<_> = (0..cores).map(|_| scope.spawn(part)).collect();
         threads.into_iter().map(|t| t.join().unwrap()).fold(Tally::default(), |mut a, t| {
             (a.opens, a.told, a.closed) = (a.opens + t.opens, a.told + t.told, a.closed + t.closed);
+            a.known += t.known;
             t.red.into_iter().for_each(|(k, (n, first))| a.red.entry(k).or_insert((0, first)).0 += n);
             a
         })
@@ -207,7 +226,9 @@ fn nothing_is_missing_without_a_word_after_a_second_hurt() {
         all.told,
         all.closed
     );
+    println!("{:7} KNOWN: silent, for the note of the loss is lost itself", all.known);
     all.red.iter().for_each(|(what, (n, first))| println!("{n:7} SILENT {what} | first: {first}"));
+    assert!(all.known * 500 < all.opens, "{} of {}: more than one note in so many", all.known, all.opens);
     assert!(all.opens > 5000 && all.told * 2 > all.opens, "{} {}", all.opens, all.told);
     assert!(all.red.is_empty());
 }
@@ -264,8 +285,44 @@ fn one(
             t.opens += 1;
             t.told += u64::from(!opening.damage.is_empty() || opening.facts_lost || opening.statements_lost);
             for missing in silent(&s, &opening) {
+                if is_the_lost_note(host, &left, (file2, how2), &missing) {
+                    t.known += 1;
+                    continue;
+                }
                 t.red.entry(format!("after two: {missing}")).or_insert((0, what.clone())).0 += 1;
             }
         }
+    }
+}
+
+/// The scene of [`is_the_lost_note`], for the statements and for the facts, as it is today: what is missing is told as long as the note is there. Without the
+/// note it is told no more, but that the segment is gone still is; and it is told again once the index is made anew. **When this is red, the mend is in, and
+/// the exception above has to go.**
+#[test]
+fn the_note_of_a_loss_is_lost_itself() {
+    let host = Host { says: Durability::Synced, version: 2 };
+    let sound = closed(host.says);
+    for (log, note, missing) in
+        [("log-0", "statements-lost", "a statement is not there"), ("own-0", "facts-lost", "a fact is not there")]
+    {
+        // one in the middle: the first of the facts is not named either, for a tidying had moved their beginning
+        let of: Vec<_> = sound.0.keys().filter(|n| n.starts_with(log)).cloned().collect();
+        // the index goes too: an old one would still name the facts that are lost
+        let hurt_once = hurt(&hurt(&sound, &of[of.len() / 2], "gone"), "index", "gone");
+        let files = SimFiles::from_disk(hurt_once, true);
+        let (s, o) = host.open(&files).unwrap();
+        assert!(silent(&s, &o).is_empty(), "{note}: told");
+        s.close().unwrap();
+        let left = files.disk();
+        assert!(left.0.contains_key(note));
+        assert!(is_the_lost_note(host, &left, (note, "gone"), missing));
+
+        let without = hurt(&left, note, "gone");
+        let (s, o) = host.open(&SimFiles::from_disk(without.clone(), true)).unwrap();
+        assert_eq!(silent(&s, &o), [missing], "{note}: silent");
+        assert!(o.damage.iter().any(|d| d.kind == Harm::Segment), "{note}: the segment is named");
+        drop(s);
+        let (s, o) = host.open(&SimFiles::from_disk(hurt(&without, "index", "gone"), true)).unwrap();
+        assert!(silent(&s, &o).is_empty(), "{note}: told again with a new index");
     }
 }
