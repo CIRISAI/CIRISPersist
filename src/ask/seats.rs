@@ -3361,6 +3361,9 @@ fn lane_conclude<'a>(
 /// 7. `c3`: with the key view and the links of `c2` (never those of `c0`):
 ///    the one every answer is asked of.
 ///
+/// `c0` and `c2` are made twice where a name in a room would be read without
+/// the ends of its first key ([`conclude_unlinked`]).
+///
 /// Everything here is the same for every reader: what a counted row means,
 /// the links, the key ends and finality. No reader's own key (`own`) is read
 /// in any step; a reading that is a reader's (`Seats::new(.., Some(own))`,
@@ -3403,16 +3406,9 @@ fn conclude_in_steps_at<T>(
     with_reading_at(rows, law, key, |reading, refs| {
         let records = held_key_records(refs);
         // step 6: the key view, no links
-        let spec2 = PersistCut {
-            key_view: Some(reading),
-            trust_root: None,
-            links: None,
-            held_records: &records,
-            rosters: seat::RosterMemo::default(),
-        };
         let c2 = match &had {
             Some(h) => concluded_as(refs, &h.c2),
-            None => lane_conclude(refs, law, &spec2, windows),
+            None => conclude_unlinked(refs, law, Some(reading), &records, windows),
         };
         crate::ask::verdict_log::step("c2", c2.cs().len(), refs.len());
         // step 7: the key view and the links of `c2`
@@ -3588,6 +3584,45 @@ fn kept_key(rows: &[PRow], at: &SeatLaw) -> Option<[u8; 32]> {
         .then(|| kept_reading::fingerprint(rows))
 }
 
+/// v63.10.0 (Kernel 0.17.0, "the middle pass") — `refs` concluded with no
+/// links. A room seats names, and what a name is depends on the ends of its
+/// first key; a removal from a list is in no room row's past. So where a first
+/// key says that it is a machine's and an end stands against that
+/// (`seat::needs_middle_pass`), the rows are concluded once more with those of
+/// this pass read beside every row's past, for that alone
+/// (`seat::Links::ends_only`). The links are taken from what this returns.
+fn conclude_unlinked<'a>(
+    refs: &[&'a PRow],
+    law: &SeatLaw,
+    key_view: Option<&dyn key_end::KeyView<Id, Key>>,
+    records: &[&PRow],
+    windows: Option<&kwindow::Tables<'_, PRow>>,
+) -> Concluded<'a, PRow> {
+    let first = {
+        let spec = PersistCut {
+            key_view,
+            trust_root: None,
+            links: None,
+            held_records: records,
+            rosters: seat::RosterMemo::default(),
+        };
+        let c = lane_conclude(refs, law, &spec, windows);
+        if !seat::needs_middle_pass(&c, law, &spec) {
+            return c;
+        }
+        c
+    };
+    let names = seat::Links::ends_only(&first);
+    let spec = PersistCut {
+        key_view,
+        trust_root: None,
+        links: Some(&names),
+        held_records: records,
+        rosters: seat::RosterMemo::default(),
+    };
+    lane_conclude(refs, law, &spec, windows)
+}
+
 /// The ids of the rows of `c` that concluded.
 fn concluded_ids(c: &Concluded<'_, PRow>) -> BTreeSet<Id> {
     c.cs().iter().map(|&i| c.g.row(i).id).collect()
@@ -3678,7 +3713,7 @@ fn key_steps<'a>(
         held_records: &records,
         rosters: seat::RosterMemo::default(),
     };
-    let c0 = lane_conclude(refs, law, &plain, None);
+    let c0 = conclude_unlinked(refs, law, None, &records, None);
     crate::ask::verdict_log::step("c0", c0.cs().len(), refs.len());
     // step 3: a device list is counted by KEY; no removal depends on a link
     let roster = seat::self_roster_ends(&c0, law, &plain);
@@ -7031,13 +7066,14 @@ pub enum NodeStanding {
     },
 }
 
-/// v62.0.0 — **does a NODE stand in a room, and through which room key**: its
-/// own key is a member ([`room_member`]), or it is owned in the room by a key
-/// that is a member (a private room's in-room binding).
+/// v62.0.0 — **does a NODE stand in a room, and through which key**: its own
+/// key is a member ([`room_member`]), or it is owned in the room by a key that
+/// is a member. In a private room that is a member's room key (CC 3.1.3.2: a
+/// node's room key "is a key owned in the room by a member's room key, through
+/// the in-room owner-binding"). In an open room, whose members are persons, it
+/// is a key of the person's own.
 ///
-/// `Through` reads only a binding PLACED IN THIS ROOM (CC 3.1.3.2: a node's
-/// room key "is a key owned in the room by a member's room key, through the
-/// in-room owner-binding"). Such a binding states the room in `community_id`
+/// `Through` reads only a binding PLACED IN THIS ROOM. Such a binding states the room in `community_id`
 /// or `family_id`, which is what `produce::owner_binding` writes for
 /// `BindingScope::Community(room)` and `BindingScope::Family(room)`. A
 /// binding at `BindingScope::Federation` (a plain announcement, CC 5.4.6)
@@ -7047,6 +7083,9 @@ pub enum NodeStanding {
 /// that, which what a node is owed is answered from too: a binding that was
 /// taken back, or that a key put off a member's list signed in their name, is
 /// none, and nobody else's row about the node makes the answer wait.
+///
+/// v63.10.1 — in an open room that is the reading of the node's one owner.
+/// 63.10.0 asked for room keys alone, and answered `NotMember` there.
 ///
 /// # Errors
 /// [`AskError`] other than a wait.
@@ -7063,9 +7102,16 @@ where
         Member::Waiting { lacks } => return Ok(NodeStanding::Waiting { lacks }),
         Member::NotMember => {}
     }
-    let node = identity_ref(&node_thumbprint);
-    let bindings = crate::ask::audience::in_room_bindings(dir, &node, &group_text(room)).await;
-    let bindings = bindings.map_err(|e| e.of_a_seat("whose a node is in the room"))?;
+    let (node, here) = (identity_ref(&node_thumbprint), group_text(room));
+    let bindings = crate::ask::audience::in_room_bindings(dir, &node, &here).await;
+    let mut bindings = bindings.map_err(|e| e.of_a_seat("whose a node is in the room"))?;
+    if bindings.is_empty() {
+        let theirs = crate::ask::audience::owners_bindings_in(dir, &node, &here).await;
+        match theirs.map_err(|e| e.of_a_seat("whose a node is"))? {
+            Ok(theirs) => bindings = theirs,
+            Err(lacks) => return Ok(NodeStanding::Waiting { lacks }),
+        }
+    }
     if bindings.is_empty() {
         return Ok(NodeStanding::NotMember);
     }

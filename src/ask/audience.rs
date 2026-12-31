@@ -1671,6 +1671,50 @@ pub(crate) struct InRoomBinding {
     pub(crate) key: Option<Key>,
 }
 
+/// v63.10.1 — the live bindings by which `node`'s owner has it in the room `group` names, where the
+/// owner is a person: the members of an open room are persons, and [`in_room_bindings`] reads the
+/// bindings of room keys alone. Whose the node is, is the general reading's answer
+/// ([`live_owner_bindings`]): two owners are none, and so is a binding that was taken back. The
+/// inner error is the rows that reading waits on.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn owners_bindings_in<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<Result<Vec<InRoomBinding>, Vec<RowId>>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut here = BTreeSet::new();
+    for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if crate::ask::seats::room_of_row(&r).as_deref() == Some(group) {
+                here.insert(id);
+            }
+        }
+    }
+    if here.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let (owner, live) = live_owner_bindings(dir, node).await?;
+    let owner = match owner {
+        OwnerRead::Owner(o) => o,
+        OwnerRead::NoOwner => return Ok(Ok(Vec::new())),
+        OwnerRead::Waiting(lacks) => return Ok(Err(lacks)),
+    };
+    let person = person_of_owner(dir, &owner).await?;
+    let live = live.into_iter().filter(|id| here.contains(id));
+    Ok(Ok(live
+        .map(|row| InRoomBinding {
+            row,
+            voice: person.clone(),
+            key: Some(owner.clone()),
+        })
+        .collect()))
+}
+
 /// The concluded in-room owner bindings of `node` in the room `group` names
 /// (a binding whose `community_id` / `family_id` is `group`, authored by the
 /// room key).

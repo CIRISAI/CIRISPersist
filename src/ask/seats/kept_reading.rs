@@ -39,7 +39,7 @@ pub(super) struct Reading {
 /// What steps 6 and 7 find, with no window tables.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Steps {
-    /// Step 6, under the key view.
+    /// Step 6, under the key view (with its middle pass, where it had one).
     pub(super) c2: BTreeSet<Id>,
     /// Step 7, under the key view and the links of step 6.
     pub(super) c3: BTreeSet<Id>,

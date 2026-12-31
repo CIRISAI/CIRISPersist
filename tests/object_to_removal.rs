@@ -21,19 +21,22 @@ mod fresh_pg;
 mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, MayReceive};
+use ciris_persist::ask::in_force::duty_holders;
 use ciris_persist::ask::moderation::{
     object_to_removal, removal_objection_token as token, removals_to_object, roster_vote,
     window_held_citing, window_landing, Landing, RemovalLanding, VoteState, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, config_set, evict_device, found_room, further_voice, key_record, occurrence,
-    BindingScope, ClaimScope, ConfigSet, Eviction, Founder, Founding, GrantPlacement, GroupKind,
-    KeyRecord, Occurrence, OccurrenceKind, Pen, RoomKeyFacts,
+    claim_withdraw, config_set, content_row, evict_device, found_room, further_voice, key_record,
+    occurrence, owner_binding, BindingScope, ClaimScope, ConfigSet, ContentFacts, Eviction,
+    Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
 use ciris_persist::ask::seats::{
     concluded_room, device_removal_next, device_removal_next_citing, devices_of, group_id32,
-    person_of_key, Reader, RemovalStep,
+    node_member, person_of_key, roster_heads, NodeStanding, Reader, RemovalStep,
 };
 use ciris_persist::ask::withdrawals::withdrawn_held;
 use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft, Draft};
@@ -180,6 +183,44 @@ async fn world(dsn: &str) -> World {
 }
 
 impl World {
+    /// P founds a public room alone, and is its moderator: its group id.
+    async fn founds_a_public_room(&self) -> String {
+        let founders = [Founder {
+            key: self.p.pen.iss.clone(),
+            role: None,
+        }];
+        let holder = [self.p.pen.iss.as_str()];
+        let founded = found_room(
+            &self.p.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "in the open",
+                founders: &founders,
+                duty_holders: &[("moderate", &holder)],
+                consensus_protocol: "majority",
+                founded_at_ms: 2_100,
+                nonce: &fresh(),
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .expect("a public room");
+        let st = self.p.engine.sign_draft(&founded.draft).await;
+        put(&self.store, &st.expect("sign")).await;
+        founded.group
+    }
+
+    /// dB asks for P's removal and P agrees: it lands at once, for good.
+    async fn both_agree_to_the_removal(&self) {
+        let dir = self.store.federation_directory();
+        let request = self.request(&self.add, 3_000).await;
+        let st = dir.edition2_voices(&request).await.expect("read").remove(0);
+        let more = further_voice(&st, &self.p.pen).expect("voice");
+        let more = self.p.engine.sign_draft(&more).await.expect("sign");
+        put(&self.store, &more).await;
+    }
+
     /// dB's request to take P off the list, made at `head`, dated `at`.
     async fn request(&self, head: &RowId, at: u64) -> RowId {
         let as_p = Pen {
@@ -792,32 +833,10 @@ async fn another_first_record_brings_no_device_back(dsn: &str) {
 async fn a_record_for_a_room(dsn: &str, held: bool) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let founders = [Founder {
-        key: w.p.pen.iss.clone(),
-        role: None,
-    }];
-    let holder = [w.p.pen.iss.as_str()];
-    let founded = found_room(
-        &w.p.pen,
-        &Founding {
-            kind: GroupKind::Community,
-            name: "in the open",
-            founders: &founders,
-            duty_holders: &[("moderate", &holder)],
-            consensus_protocol: "majority",
-            founded_at_ms: 2_100,
-            nonce: &fresh(),
-            membership: None,
-            cites: &[],
-            voice: None,
-        },
-    )
-    .expect("a public room");
-    let st = w.p.engine.sign_draft(&founded.draft).await.expect("sign");
-    put(&w.store, &st).await;
+    let group = w.founds_a_public_room().await;
     let post = w.signed_post("theirs", 2_200).await;
     let post = put(&w.store, &post).await;
-    let gid = group_id32(&founded.group).expect("a group id");
+    let gid = group_id32(&group).expect("a group id");
     let wrapped = async || {
         let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
         room.wrap_keys()
@@ -825,11 +844,7 @@ async fn a_record_for_a_room(dsn: &str, held: bool) {
     let (p, db) = (&w.p.pen.iss, &w.db.pen.iss);
     assert_eq!(wrapped().await, BTreeSet::from([p.clone(), db.clone()]));
     // Both agree to the removal: nothing the device does brings it back.
-    let request = w.request(&w.add, 3_000).await;
-    let st = dir.edition2_voices(&request).await.expect("read").remove(0);
-    let more = further_voice(&st, &w.p.pen).expect("voice");
-    let more = w.p.engine.sign_draft(&more).await.expect("sign");
-    put(&w.store, &more).await;
+    w.both_agree_to_the_removal().await;
     assert!(!w.on_list().await && wrapped().await == BTreeSet::from([db.clone()]));
     // The record for a room, and a key of its own on the list that begins with it.
     let founder = person("user").await;
@@ -916,6 +931,208 @@ async fn a_record_for_a_room(dsn: &str, held: bool) {
         };
         let read = withdrawn_held(dir.as_ref(), &theirs).await.expect("read");
         assert!(!matches!(read, Ok(Some(_))), "taken back by {}", by.pen.iss);
+    }
+}
+
+/// The founder and moderator of a public room takes their first device off their list, and that
+/// device says of itself afterwards that it is a machine's. The room has its member and its
+/// moderator as before, and its next key goes to their other device (Kernel 0.17.0).
+async fn a_room_keeps_a_founder_whose_first_device_is_off(dsn: &str) {
+    for what in ["agent", "node"] {
+        let w = world(dsn).await;
+        let dir = w.store.federation_directory();
+        let group = w.founds_a_public_room().await;
+        let gid = group_id32(&group).expect("a group id");
+        w.both_agree_to_the_removal().await;
+        assert!(!w.on_list().await);
+        let read = async || {
+            let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
+            let holders = duty_holders(dir.as_ref(), &group).await.expect("reads");
+            let members = room.roster().clone();
+            (members, holders["moderate"].clone(), room.wrap_keys())
+        };
+        let person = BTreeSet::from([w.p.pen.iss.clone()]);
+        let as_before = (
+            person.clone(),
+            person,
+            BTreeSet::from([w.db.pen.iss.clone()]),
+        );
+        assert_eq!(read().await, as_before, "their other device is them");
+        w.says_it_is_a_machines(&w.p, what, 3_500).await;
+        assert_eq!(read().await, as_before, "{what}");
+        assert!(!w.on_list().await, "{what}: and it stays off");
+    }
+}
+
+/// v63.10.1 (CC 3.1.3.2) — how a node stands in an open room, whose members are persons: through a
+/// member that bound it there, with any key on their list, one node or several. A person's general
+/// binding gives no place in the room and takes none away. Nobody else's binding gives one, and a
+/// node with two owners is nobody's. What a node stands in the room through, it is owed the room's
+/// rows by.
+async fn a_persons_nodes_in_an_open_room(dsn: &str) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let dir = dir.as_ref();
+    let group = w.founds_a_public_room().await;
+    let gid = group_id32(&group).expect("a group id");
+    let head = roster_heads(dir, &gid).await.expect("the heads").heads[0];
+    let words = Value::Map(vec![(Value::Text("n".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2_200,
+    };
+    let said = content_row(&w.p.pen, "chat:message:v1", &words, &facts).expect("a message");
+    let said = w.p.engine.sign_draft(&said.draft).await.expect("sign");
+    let said = put(&w.store, &said).await;
+    let stranger = person("user").await;
+    put(&w.store, &stranger.record).await;
+
+    let here = BindingScope::Community(&group);
+    let binds = async |by: &Person, as_whom: &Person, node: &Person, at: &BindingScope<'_>| {
+        let pen = Pen {
+            kid: by.pen.kid,
+            iss: as_whom.pen.iss.clone(),
+        };
+        let d = owner_binding(&pen, &node.pen.iss, &["infra:serve".to_owned()], at, 2_300);
+        let st = by.engine.sign_draft(&d.expect("a binding")).await;
+        let st = st.expect("sign");
+        put(&w.store, &st).await;
+        let more = further_voice(&st, &node.pen).expect("voice");
+        let more = node.engine.sign_draft(&more).await.expect("sign");
+        put(&w.store, &more).await
+    };
+    // the binding it stands by, where it does, and whether it is owed what is said in the room
+    let stands = async |node: &Person| {
+        let by = match node_member(dir, &gid, node.pen.kid).await.expect("read") {
+            NodeStanding::Through { binding, member } => {
+                let ciris_persist::ask::seats::Member::Member { identity, .. } = member else {
+                    panic!("through a member: {member:?}");
+                };
+                assert_eq!(identity, w.p.pen.iss, "the person, whichever key bound it");
+                Some(binding)
+            }
+            NodeStanding::NotMember => None,
+            other => panic!("{other:?}"),
+        };
+        let owed = may_receive(dir, &said, &node.pen.iss).await.expect("read");
+        (by, matches!(owed, MayReceive::Yes))
+    };
+    let mut nodes = Vec::new();
+    for _ in 0..6 {
+        let n = person("node").await;
+        put(&w.store, &n.record).await;
+        assert_eq!(stands(&n).await, (None, false), "nobody bound it");
+        nodes.push(n);
+    }
+    let [by_first, by_other, elsewhere, both, a_strangers, two_owners] = &nodes[..] else {
+        panic!("six nodes");
+    };
+    let one = binds(&w.p, &w.p, by_first, &here).await;
+    assert_eq!(stands(by_first).await, (Some(one), true), "their first key");
+    let other = binds(&w.db, &w.p, by_other, &here).await;
+    assert_eq!(
+        stands(by_other).await,
+        (Some(other), true),
+        "another key of theirs"
+    );
+    binds(&w.p, &w.p, elsewhere, &BindingScope::Federation).await;
+    assert_eq!(
+        stands(elsewhere).await,
+        (None, true),
+        "it has no place in the room"
+    );
+    binds(&w.p, &w.p, both, &BindingScope::Federation).await;
+    let in_the_room = binds(&w.p, &w.p, both, &here).await;
+    assert_eq!(
+        stands(both).await,
+        (Some(in_the_room), true),
+        "its place in the room"
+    );
+    binds(&stranger, &stranger, a_strangers, &here).await;
+    assert_eq!(stands(a_strangers).await, (None, false), "of no member");
+    binds(&w.p, &w.p, two_owners, &here).await;
+    binds(&stranger, &stranger, two_owners, &BindingScope::Federation).await;
+    assert_eq!(
+        stands(two_owners).await,
+        (None, false),
+        "two owners are none"
+    );
+
+    // The first device goes off the list, and nothing that it signed is held good.
+    w.both_agree_to_the_removal().await;
+    assert!(!w.on_list().await);
+    assert_eq!(
+        stands(by_other).await,
+        (Some(other), true),
+        "the other key's stays"
+    );
+    let (by, owed) = stands(by_first).await;
+    assert_eq!(
+        by.is_some(),
+        owed,
+        "a place in the room and what is owed go together"
+    );
+    assert_eq!(by, None, "a key that is off the list binds nothing");
+}
+
+impl World {
+    /// The person's other device writes something as the person.
+    async fn the_other_device_writes(&self, at: u64) -> RowId {
+        let as_p = Pen {
+            kid: self.db.pen.kid,
+            iss: self.p.pen.iss.clone(),
+        };
+        let value = Value::Map(vec![(Value::Text("n".into()), Value::Uint(at))]);
+        let d = config_set(
+            &as_p,
+            &ConfigSet {
+                node: &self.p.pen.iss,
+                key: "theirs",
+                value: &value,
+                scope: ClaimScope::SelfCollective,
+                head: None,
+                replaces: None,
+                asserted_at_ms: at,
+            },
+        );
+        let st = self.db.engine.sign_draft(&d.expect("a row")).await;
+        put(&self.store, &st.expect("sign")).await
+    }
+
+    /// `who` says of their own key that it is a machine's.
+    async fn says_it_is_a_machines(&self, who: &Person, what: &str, at: u64) {
+        let until = Some(at + 300 * 86_400_000);
+        let record = key_record_draft(&who.key, &[what], at, until, None);
+        let st = who.engine.sign_draft(&record.expect("a record")).await;
+        put(&self.store, &st.expect("sign")).await;
+    }
+
+    async fn is_a_row(&self, row: &RowId) -> bool {
+        let dir = self.store.federation_directory();
+        let held = load_row(dir.as_ref(), row).await.expect("read");
+        matches!(held, Loaded::Row(_))
+    }
+}
+
+/// A person's first device is taken off their list, and says of itself afterwards that it is a
+/// machine's (CC 2.4.1.1; CIRISVerify 27.4.1). What their other device writes as the person is
+/// theirs, before that word and after it.
+async fn the_other_device_goes_on_as_the_person(dsn: &str) {
+    for what in ["agent", "node"] {
+        let w = world(dsn).await;
+        w.both_agree_to_the_removal().await;
+        let before = w.the_other_device_writes(3_100).await;
+        w.says_it_is_a_machines(&w.p, what, 3_500).await;
+        let after = w.the_other_device_writes(4_000).await;
+        assert!(w.is_a_row(&before).await, "{what}: what it wrote before");
+        assert!(w.is_a_row(&after).await, "{what}: what it writes after");
+        assert!(!w.on_list().await, "{what}: the first one stays off");
     }
 }
 
@@ -1009,6 +1226,18 @@ both!(
 both!(
     record_for_a_room_brings_no_device_back,
     a_record_for_a_room_brings_no_device_back
+);
+both!(
+    other_device_goes_on_as_the_person,
+    the_other_device_goes_on_as_the_person
+);
+both!(
+    a_node_stands_in_an_open_room_through_its_person,
+    a_persons_nodes_in_an_open_room
+);
+both!(
+    founder_of_a_public_room_stays_its_moderator,
+    a_room_keeps_a_founder_whose_first_device_is_off
 );
 both!(
     record_for_a_held_room_brings_no_device_back,
