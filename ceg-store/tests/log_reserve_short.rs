@@ -1,4 +1,4 @@
-//! Where the reserve is short, or a note does not fit: what three planted mistakes changed that no other test saw.
+//! Where the reserve is short, or a note does not fit: what four planted mistakes changed that no other test saw, or none under every seed.
 mod log_common;
 use ceg_store::{
     log::{Change, Log, RESERVE_WHOLE},
@@ -109,4 +109,32 @@ fn a_note_that_does_not_fit_says_nothing() {
     }
     println!("{refused} refused, {done} done");
     assert!(refused > 20 && done > 20, "{refused} {done}");
+}
+
+/// The power went when the note of where the facts begin was written and the segments before it were not deleted yet, and since then the note lost its second place, or a part
+/// of it. There is not a free byte. The open writes the note whole before it deletes them, with room from the reserve.
+#[test]
+fn an_open_writes_a_note_again_on_a_full_disk() {
+    let (files, mut log, mut m) = with_facts(12, false);
+    let before = files.disk();
+    let c = log.tidy_facts(m.covers.1, &|s, k| m.fact(s, k), false).unwrap();
+    c.iter().for_each(|c| m.add(c));
+    drop(log);
+    let after = files.disk();
+    let whole = after.0["own-first"].clone();
+    let gone: Vec<_> = before.0.iter().filter(|(name, _)| !after.0.contains_key(*name)).collect();
+    assert!(gone.len() > 1 && gone.iter().all(|(name, _)| name.starts_with("own-0")), "{:?}", after.0.keys());
+    for left in [20, 300, 512, 520] {
+        let mut hurt = after.clone();
+        hurt.0.extend(gone.iter().map(|(name, f)| ((*name).clone(), (*f).clone())));
+        std::sync::Arc::make_mut(hurt.0.get_mut("own-first").unwrap()).truncate(left);
+        let files = SimFiles::from_disk(hurt, false);
+        files.set_free(Some(0));
+        let (store, damage) =
+            open(&files, SETTINGS, m.clone()).unwrap_or_else(|e| panic!("with {left} bytes of the note: {e}"));
+        assert_eq!(damage, [], "{left}");
+        let now = files.disk();
+        assert!(now.0["own-first"] == whole && gone.iter().all(|(name, _)| !now.0.contains_key(*name)), "{left}");
+        same(&made_again(&store.0).unwrap(), &store.1);
+    }
 }
