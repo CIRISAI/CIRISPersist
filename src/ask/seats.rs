@@ -7066,13 +7066,14 @@ pub enum NodeStanding {
     },
 }
 
-/// v62.0.0 — **does a NODE stand in a room, and through which room key**: its
-/// own key is a member ([`room_member`]), or it is owned in the room by a key
-/// that is a member (a private room's in-room binding).
+/// v62.0.0 — **does a NODE stand in a room, and through which key**: its own
+/// key is a member ([`room_member`]), or it is owned in the room by a key that
+/// is a member. In a private room that is a member's room key (CC 3.1.3.2: a
+/// node's room key "is a key owned in the room by a member's room key, through
+/// the in-room owner-binding"). In an open room, whose members are persons, it
+/// is a key of the person's own.
 ///
-/// `Through` reads only a binding PLACED IN THIS ROOM (CC 3.1.3.2: a node's
-/// room key "is a key owned in the room by a member's room key, through the
-/// in-room owner-binding"). Such a binding states the room in `community_id`
+/// `Through` reads only a binding PLACED IN THIS ROOM. Such a binding states the room in `community_id`
 /// or `family_id`, which is what `produce::owner_binding` writes for
 /// `BindingScope::Community(room)` and `BindingScope::Family(room)`. A
 /// binding at `BindingScope::Federation` (a plain announcement, CC 5.4.6)
@@ -7082,6 +7083,9 @@ pub enum NodeStanding {
 /// that, which what a node is owed is answered from too: a binding that was
 /// taken back, or that a key put off a member's list signed in their name, is
 /// none, and nobody else's row about the node makes the answer wait.
+///
+/// v63.10.1 — in an open room that is the reading of the node's one owner.
+/// 63.10.0 asked for room keys alone, and answered `NotMember` there.
 ///
 /// # Errors
 /// [`AskError`] other than a wait.
@@ -7098,9 +7102,16 @@ where
         Member::Waiting { lacks } => return Ok(NodeStanding::Waiting { lacks }),
         Member::NotMember => {}
     }
-    let node = identity_ref(&node_thumbprint);
-    let bindings = crate::ask::audience::in_room_bindings(dir, &node, &group_text(room)).await;
-    let bindings = bindings.map_err(|e| e.of_a_seat("whose a node is in the room"))?;
+    let (node, here) = (identity_ref(&node_thumbprint), group_text(room));
+    let bindings = crate::ask::audience::in_room_bindings(dir, &node, &here).await;
+    let mut bindings = bindings.map_err(|e| e.of_a_seat("whose a node is in the room"))?;
+    if bindings.is_empty() {
+        let theirs = crate::ask::audience::owners_bindings_in(dir, &node, &here).await;
+        match theirs.map_err(|e| e.of_a_seat("whose a node is"))? {
+            Ok(theirs) => bindings = theirs,
+            Err(lacks) => return Ok(NodeStanding::Waiting { lacks }),
+        }
+    }
     if bindings.is_empty() {
         return Ok(NodeStanding::NotMember);
     }

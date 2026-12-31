@@ -21,20 +21,22 @@ mod fresh_pg;
 mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::in_force::duty_holders;
 use ciris_persist::ask::moderation::{
     object_to_removal, removal_objection_token as token, removals_to_object, roster_vote,
     window_held_citing, window_landing, Landing, RemovalLanding, VoteState, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, config_set, evict_device, found_room, further_voice, key_record, occurrence,
-    BindingScope, ClaimScope, ConfigSet, Eviction, Founder, Founding, GrantPlacement, GroupKind,
-    KeyRecord, Occurrence, OccurrenceKind, Pen, RoomKeyFacts,
+    claim_withdraw, config_set, content_row, evict_device, found_room, further_voice, key_record,
+    occurrence, owner_binding, BindingScope, ClaimScope, ConfigSet, ContentFacts, Eviction,
+    Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
 use ciris_persist::ask::seats::{
     concluded_room, device_removal_next, device_removal_next_citing, devices_of, group_id32,
-    person_of_key, Reader, RemovalStep,
+    node_member, person_of_key, roster_heads, NodeStanding, Reader, RemovalStep,
 };
 use ciris_persist::ask::withdrawals::withdrawn_held;
 use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft, Draft};
@@ -962,6 +964,123 @@ async fn a_room_keeps_a_founder_whose_first_device_is_off(dsn: &str) {
     }
 }
 
+/// v63.10.1 (CC 3.1.3.2) — how a node stands in an open room, whose members are persons: through a
+/// member that bound it there, with any key on their list, one node or several. A person's general
+/// binding gives no place in the room and takes none away. Nobody else's binding gives one, and a
+/// node with two owners is nobody's. What a node stands in the room through, it is owed the room's
+/// rows by.
+async fn a_persons_nodes_in_an_open_room(dsn: &str) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let dir = dir.as_ref();
+    let group = w.founds_a_public_room().await;
+    let gid = group_id32(&group).expect("a group id");
+    let head = roster_heads(dir, &gid).await.expect("the heads").heads[0];
+    let words = Value::Map(vec![(Value::Text("n".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2_200,
+    };
+    let said = content_row(&w.p.pen, "chat:message:v1", &words, &facts).expect("a message");
+    let said = w.p.engine.sign_draft(&said.draft).await.expect("sign");
+    let said = put(&w.store, &said).await;
+    let stranger = person("user").await;
+    put(&w.store, &stranger.record).await;
+
+    let here = BindingScope::Community(&group);
+    let binds = async |by: &Person, as_whom: &Person, node: &Person, at: &BindingScope<'_>| {
+        let pen = Pen {
+            kid: by.pen.kid,
+            iss: as_whom.pen.iss.clone(),
+        };
+        let d = owner_binding(&pen, &node.pen.iss, &["infra:serve".to_owned()], at, 2_300);
+        let st = by.engine.sign_draft(&d.expect("a binding")).await;
+        let st = st.expect("sign");
+        put(&w.store, &st).await;
+        let more = further_voice(&st, &node.pen).expect("voice");
+        let more = node.engine.sign_draft(&more).await.expect("sign");
+        put(&w.store, &more).await
+    };
+    // the binding it stands by, where it does, and whether it is owed what is said in the room
+    let stands = async |node: &Person| {
+        let by = match node_member(dir, &gid, node.pen.kid).await.expect("read") {
+            NodeStanding::Through { binding, member } => {
+                let ciris_persist::ask::seats::Member::Member { identity, .. } = member else {
+                    panic!("through a member: {member:?}");
+                };
+                assert_eq!(identity, w.p.pen.iss, "the person, whichever key bound it");
+                Some(binding)
+            }
+            NodeStanding::NotMember => None,
+            other => panic!("{other:?}"),
+        };
+        let owed = may_receive(dir, &said, &node.pen.iss).await.expect("read");
+        (by, matches!(owed, MayReceive::Yes))
+    };
+    let mut nodes = Vec::new();
+    for _ in 0..6 {
+        let n = person("node").await;
+        put(&w.store, &n.record).await;
+        assert_eq!(stands(&n).await, (None, false), "nobody bound it");
+        nodes.push(n);
+    }
+    let [by_first, by_other, elsewhere, both, a_strangers, two_owners] = &nodes[..] else {
+        panic!("six nodes");
+    };
+    let one = binds(&w.p, &w.p, by_first, &here).await;
+    assert_eq!(stands(by_first).await, (Some(one), true), "their first key");
+    let other = binds(&w.db, &w.p, by_other, &here).await;
+    assert_eq!(
+        stands(by_other).await,
+        (Some(other), true),
+        "another key of theirs"
+    );
+    binds(&w.p, &w.p, elsewhere, &BindingScope::Federation).await;
+    assert_eq!(
+        stands(elsewhere).await,
+        (None, true),
+        "it has no place in the room"
+    );
+    binds(&w.p, &w.p, both, &BindingScope::Federation).await;
+    let in_the_room = binds(&w.p, &w.p, both, &here).await;
+    assert_eq!(
+        stands(both).await,
+        (Some(in_the_room), true),
+        "its place in the room"
+    );
+    binds(&stranger, &stranger, a_strangers, &here).await;
+    assert_eq!(stands(a_strangers).await, (None, false), "of no member");
+    binds(&w.p, &w.p, two_owners, &here).await;
+    binds(&stranger, &stranger, two_owners, &BindingScope::Federation).await;
+    assert_eq!(
+        stands(two_owners).await,
+        (None, false),
+        "two owners are none"
+    );
+
+    // The first device goes off the list, and nothing that it signed is held good.
+    w.both_agree_to_the_removal().await;
+    assert!(!w.on_list().await);
+    assert_eq!(
+        stands(by_other).await,
+        (Some(other), true),
+        "the other key's stays"
+    );
+    let (by, owed) = stands(by_first).await;
+    assert_eq!(
+        by.is_some(),
+        owed,
+        "a place in the room and what is owed go together"
+    );
+    assert_eq!(by, None, "a key that is off the list binds nothing");
+}
+
 impl World {
     /// The person's other device writes something as the person.
     async fn the_other_device_writes(&self, at: u64) -> RowId {
@@ -1111,6 +1230,10 @@ both!(
 both!(
     other_device_goes_on_as_the_person,
     the_other_device_goes_on_as_the_person
+);
+both!(
+    a_node_stands_in_an_open_room_through_its_person,
+    a_persons_nodes_in_an_open_room
 );
 both!(
     founder_of_a_public_room_stays_its_moderator,
