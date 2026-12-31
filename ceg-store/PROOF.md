@@ -2,14 +2,13 @@
 
 ## What stands on this head (2026-12-31): read this first
 
-**The candidate for the hash is `b42591d82`; what follows it changes tests, planted mistakes and texts alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. **No hash is
-named yet**: what is owed is under "What is NOT run on this `src`".
-The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
+**The hash is `b42591d82`: the source on which every check has run.** What follows it changes tests, planted mistakes and texts alone. `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`.
+What did not run is under "What is NOT run on this `src`". The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. What changes the source next is in `OPEN.md`.
 
 ### What was run, on what, and by whom
 
 "The owner's machine" is Linux, 32 processors, a build with optimisation. "The fork" is a copy of this repository outside the organisation, on GitHub's machines: 4 processors, Linux unless another is named. The work
-went on in both on 31 December, after the cloud sessions of the parts had been stopped. Each commit named has the same `src`, Cargo files and `tests/store_common` as the candidate.
+went on in both on 31 December, after the cloud sessions of the parts had been stopped. Each commit named has the same `src`, Cargo files and `tests/store_common` as the hash.
 
 | What | On | Result | By |
 |---|---|---|---|
