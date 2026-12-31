@@ -90,7 +90,11 @@ The tests that were corrected after the round of sixteen (`log_reserve_short`, `
 
 ### On macOS and Windows
 
-THREE_SYSTEMS
+Run 53047036045 of the fork, on 4a02bcca5: macOS on both processors and Windows, each in two halves, every job green. Nothing is red in the whole suite: half A 523 tests on each Mac and 520 on
+Windows, half B 211 and 206, then the six mistakes and Clippy. The library's own tests are in both halves, and what Windows has less is for Unix only. On macOS and Windows no mistake was planted: that was on Linux.
+
+One step more only measures, and may be red: whether each reader passes a writer twice at most before its turn. It was red on all three, with 9 and 10 reads. Promised are 8 for a writer that
+sleeps, and the test of that is green on all three.
 
 ### What is only read, and shown by no test
 
