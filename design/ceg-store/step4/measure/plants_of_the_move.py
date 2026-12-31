@@ -74,9 +74,8 @@ EDITS = [
     (LOOK, "            beside_bytes,\n            ..seen", "            beside_bytes: if P(47) { seen.beside_bytes } else { beside_bytes },\n            ..seen"),
     (COPY, "if files.open(mover::COPY, false)?.is_none()", "if P(13) || files.open(mover::COPY, false)?.is_none()"),
     (COPY, ".filter(|m| m.place != m.first_held)", ".filter(|m| m.place != m.first_held && !P(7))"),
-    (COPY, "Err(Error::IndexBroken) if full() =>", "Err(Error::IndexBroken) if !P(27) && full() =>"),
-    (COPY, "        if !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n        let puts", "        if !P(28) && !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n        let puts"),
-    (COPY, "self.why(self.store.put(&puts)).map(drop)", "self.why(self.store.put(&puts)).map(drop)?;\n        if P(28) && !changes.is_empty() {\n            self.why(self.store.change(&changes))?;\n        }\n        Ok(())"),
+    (COPY, "        if !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        let puts", "        if !P(28) && !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        let puts"),
+    (COPY, "self.store.put(&puts).map(drop)", "self.store.put(&puts).map(drop)?;\n        if P(28) && !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        Ok(())"),
     (COPY, "Some(Ok(held)) => held.is_none(),", "Some(Ok(held)) => P(39) || held.is_none(),"),
     (COPY, "    let facts = left.iter().filter(|l| l.is_a_fact()).count();", "    let facts = left.iter().filter(|l| !P(41) && l.is_a_fact()).count();"),
     (COPY, "let lost = found.facts_lost || found.statements_lost || found.facts_named > 0;", "let lost = (found.facts_lost && !P(50)) || (found.statements_lost && !P(49)) || found.facts_named > 0;"),
@@ -90,8 +89,7 @@ NAMES = {
     9: "an old file put back is not seen", 10: "a store beside it is taken for a copy", 11: "the file not taken for itself", 12: "free pages left",
     13: "a backend opens a copy", 14: "a rehearsal marks", 15: "facts are passed over", 16: "a table that stays goes", 17: "a host's file counts as a store",
     21: "in use before the mark", 22: "what is left is not told", 23: "what the host lets go later stays", 24: "a group not said stops nothing",
-    25: "an earlier form not said stops nothing", 26: "delete does not delete", 27: "a full disk is called a broken index",
-    28: "a statement before what belongs to it", 29: "the room not looked at", 30: "two answers count as delete", 31: "left out without an order",
+    25: "an earlier form not said stops nothing", 26: "delete does not delete", 28: "a statement before what belongs to it", 29: "the room not looked at", 30: "two answers count as delete", 31: "left out without an order",
     32: "a whole row is left out", 33: "what is left out is not written down", 34: "an old name of a stopped copy stays", 35: "a wrong row id not seen",
     36: "wrong bytes not seen", 37: "only the first damaged row told", 38: "what stands beside stays after the mark", 39: "a row that came again is still told",
     40: "only the first name written down", 41: "a lost fact does not count as records lost", 42: "the mark not synced",
@@ -133,7 +131,7 @@ try:
         open(f"{tree}/{f}", "w").write(text)
     env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_DEV_OPT_LEVEL": "2", "CARGO_INCREMENTAL": "0"}
     build = subprocess.run(["cargo", "--config", "profile.dev.package.ciris-persist.opt-level=0", "test", "--no-run", "--lib", "--test", "move_over", "--test",
-        "move_look", "--features", "sqlite host test-anchor ceg ceg-under-test"], cwd=tree, env=env, capture_output=True, text=True)
+        "move_look", "--features", "sqlite host test-anchor cirisgraph ceg ceg-under-test"], cwd=tree, env=env, capture_output=True, text=True)
     programs = {n: p for n, p in re.findall(r"Executable (?:unittests )?(?:tests/|src/)(\w+)\.rs \((\S+)\)", build.stderr)}
     assert build.returncode == 0, build.stderr[-3000:]
 

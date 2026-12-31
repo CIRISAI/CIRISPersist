@@ -295,6 +295,24 @@ fn moves(path: &Path) -> Result<Outcome, Refused> {
     move_store(path, &How::default(), &mut go)
 }
 
+/// The same, and whether it began again with what was done already: what a move tells only rises, unless it threw the copy away.
+fn moves_on(path: &Path) -> (Result<Outcome, Refused>, bool) {
+    let (mut last, mut again) = ((0, 0), false);
+    let done = move_store(path, &How::default(), &mut |at| {
+        let now = match at {
+            At::Statements(n, _) => (1, n),
+            At::Facts(n, _) => (2, n),
+            At::Asked(n) => (3, n),
+            At::Compared(n, _) => (4, n),
+            At::Emptying => (5, 0),
+        };
+        again |= now < last;
+        last = now;
+        ControlFlow::Continue(())
+    });
+    (done, again)
+}
+
 fn moved(path: &Path) -> Outcome {
     Outcome::New {
         folder: folder_of(path),
@@ -979,8 +997,6 @@ async fn a_graph_needs_the_content_master() {
 /// no file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_with_facts_of_another_state_is_made_anew() {
-    let home = tempfile::tempdir().expect("tempdir");
-    let path = old_store(home.path()).await;
     let mut stop = |at| match at {
         At::Asked(_) => ControlFlow::Break(()),
         _ => ControlFlow::Continue(()),
@@ -991,15 +1007,20 @@ async fn a_copy_with_facts_of_another_state_is_made_anew() {
         "DELETE FROM federation_blobs WHERE sha256 = (SELECT min(sha256) FROM federation_blobs WHERE bytes_inline IS NOT NULL)",
     ];
     for change in gone {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = old_store(home.path()).await;
         let stopped = move_store(&path, &How::default(), &mut stop);
         assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
         let c = Connection::open(&path).expect("open");
         c.execute_batch("PRAGMA foreign_keys = OFF").expect("off");
         assert_eq!(c.execute(change, []).expect(change), 1);
+        drop(c);
+        let now = of_old(&path).await;
+        let (done, again) = moves_on(&path);
+        assert_eq!(done.expect("moved"), moved(&path));
+        assert!(again, "it went on with the copy of another state: {change}");
+        assert_eq!(of_new(&path).await, now);
     }
-    let now = of_old(&path).await;
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
-    assert_eq!(of_new(&path).await, now);
 }
 
 /// One bit of the copy goes wrong behind its last batch: the comparison says so, and the old store stays the one in use.
@@ -1922,7 +1943,9 @@ async fn a_kill_at_every_step() {
                     );
                     assert_eq!(of_old(&path).await, before, "step {n}");
                 }
-                assert_eq!(moves(&path).expect("it goes on"), moved(&path), "step {n}");
+                let (done, again) = moves_on(&path);
+                assert_eq!(done.expect("it goes on"), moved(&path), "step {n}");
+                assert!(!again, "step {n}: it threw away what was done");
                 assert_eq!(of_new(&path).await, before, "step {n}");
                 is_emptied(&path);
                 n += workers;

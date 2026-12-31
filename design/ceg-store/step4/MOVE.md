@@ -450,7 +450,7 @@ power cuts under the new store, and in `store::moving::tests` one fact gone, one
 comparison line by line sees all.
 
 **In full, in the fork** (`ceg-store/ci/fork-move.yml`; it starts on a branch `move/...` there): every cut and every kill on Linux, macOS and Windows; the phone's shape with 17,000 statements and facts; power cuts in the files of both stores; forty random worlds with
-a moved side; and all planted mistakes: 72 in the move, 63 in what becomes of a line, 23 in the wipe. The numbers come in here when that run is through, and with them how much room a line of facts takes: the look reckons with 1,000 bytes for each, which is a guess.
+a moved side; and all planted mistakes: 71 in the move, 63 in what becomes of a line, 23 in the wipe. The numbers come in here when that run is through, and with them how much room a line of facts takes: the look reckons with 1,000 bytes for each, which is a guess.
 
 **What an independent review found on 31 December**, by reading, with SQLite asked beside it. Each has a test now, and a planted mistake that the test sees:
 

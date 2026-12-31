@@ -69,8 +69,11 @@ jobs:
       - *rust
       - name: build
         run: |
-          cargo test --features "$WITH" --test move_over --no-run --message-format json \
-            | python3 -c 'import json, sys; print(next(x["executable"] for x in map(json.loads, filter(lambda l: l[0] == "{", sys.stdin)) if x.get("executable")))' > "$RUNNER_TEMP/program"
+          # the package's own programs are built as well, and nothing may close the pipe before cargo is through
+          cargo test --features "$WITH" --test move_over --no-run --message-format json > "$RUNNER_TEMP/built.json"
+          python3 -c 'import json, sys
+          built = [json.loads(l) for l in open(sys.argv[1]) if l[0] == "{"]
+          print([x["executable"] for x in built if x.get("executable") and x["target"]["name"] == "move_over"][0])' "$RUNNER_TEMP/built.json" > "$RUNNER_TEMP/program"
           cat "$RUNNER_TEMP/program"
       - name: a read-only root and one small volume
         run: sudo -E bash design/ceg-store/step4/measure/phone.sh "$(cat "$RUNNER_TEMP/program")" 17000 250

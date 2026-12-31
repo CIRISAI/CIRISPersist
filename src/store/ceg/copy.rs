@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ceg_store::files::{mover, Durability, File as _, Files as _};
 use ceg_store::log::Change;
-use ceg_store::store::{Broke, Settings, Text};
+use ceg_store::store::{Settings, Text};
 use ceg_store::types::{Id, Put, Space};
 use ceg_store::{Error, Result};
 use chrono::{DateTime, Utc};
@@ -242,15 +242,6 @@ impl Copy {
         })
     }
 
-    /// A disk that is full while the index is written says "the index is broken". The store knows why.
-    fn why<T>(&self, done: Result<T>) -> Result<T> {
-        let full = || self.store.index_news().iter().any(|n| n.why == Broke::Full);
-        match done {
-            Err(Error::IndexBroken) if full() => Err(Error::Full),
-            done => done,
-        }
-    }
-
     /// The change has been made in the older store: say so here.
     pub(crate) fn use_it(&self) -> Result<()> {
         if !is_in_use(&self.store)? {
@@ -270,13 +261,13 @@ impl Copy {
 
     /// When this statement was first held here, if it is.
     pub(crate) fn held(&self, statement: &Id) -> Result<Option<i64>> {
-        let held = self.why(self.store.held(statement))?.filter(|h| !h.erased);
+        let held = self.store.held(statement)?.filter(|h| !h.erased);
         Ok(held.map(|h| h.first_held as i64))
     }
 
     /// The time of the last statement that was put.
     pub(crate) fn newest(&self) -> Result<Option<i64>> {
-        Ok(self.why(self.store.newest())?.map(|h| h.first_held as i64))
+        Ok(self.store.newest()?.map(|h| h.first_held as i64))
     }
 
     /// Keep these, in this order, and the places of those that were moved in the feed. The places first: a statement that is there is complete.
@@ -295,7 +286,7 @@ impl Copy {
             })
             .collect();
         if !changes.is_empty() {
-            self.why(self.store.change(&changes))?;
+            self.store.change(&changes)?;
         }
         let puts: Vec<Put> = all
             .iter()
@@ -306,14 +297,14 @@ impl Copy {
                 bytes: &m.bytes,
             })
             .collect();
-        self.why(self.store.put(&puts)).map(drop)
+        self.store.put(&puts).map(drop)
     }
 
     /// Keep these facts, but for those that are here already. False: one is here with another value, so this is a copy of another state of the older store.
     pub(crate) fn put_facts(&self, facts: &[Fact]) -> Result<bool> {
         let mut changes = vec![];
         for f in facts {
-            match self.why(self.store.fact(f.space, &f.key))? {
+            match self.store.fact(f.space, &f.key)? {
                 Some(there) if there == f.value => {}
                 Some(_) => return Ok(false),
                 None => changes.push(Change {
@@ -324,7 +315,7 @@ impl Copy {
             }
         }
         if !changes.is_empty() {
-            self.why(self.store.change(&changes))?;
+            self.store.change(&changes)?;
         }
         Ok(true)
     }
@@ -335,19 +326,19 @@ impl Copy {
         let put = self
             .store
             .put_piece(&piece.hash, len, &mut &piece.bytes[..]);
-        self.why(put).map(drop)
+        put.map(drop)
     }
 
     /// Whether this fact is here just so.
     pub(crate) fn has_fact(&self, f: &Fact) -> Result<bool> {
-        Ok(self.why(self.store.fact(f.space, &f.key))?.as_ref() == Some(&f.value))
+        Ok(self.store.fact(f.space, &f.key)?.as_ref() == Some(&f.value))
     }
 
     /// Whether these bytes are here, all of them and no more.
     pub(crate) fn has_bytes(&self, piece: &Piece) -> Result<bool> {
         let len = piece.bytes.len();
         // one more is asked for, so that a longer one is seen
-        let there = self.why(self.store.read_piece(&piece.hash, 0, len + 1))?;
+        let there = self.store.read_piece(&piece.hash, 0, len + 1)?;
         Ok(there.as_ref() == Some(&piece.bytes))
     }
 
@@ -378,12 +369,12 @@ impl Copy {
         if changes.is_empty() {
             return Ok(());
         }
-        self.why(self.store.change(&changes)).map(drop)
+        self.store.change(&changes).map(drop)
     }
 
     /// Whether these, and no others, are written down so. `all`: not only no others.
     pub(crate) fn left_out(&self, left: &[LeftAtMove], all: bool) -> Result<bool> {
-        let there = self.why(left_at_move(&self.store))?;
+        let there = left_at_move(&self.store)?;
         let same = |a: &LeftAtMove, b: &LeftAtMove| {
             (&a.table, &a.key, &a.kind) == (&b.table, &b.key, &b.kind)
         };
@@ -393,7 +384,7 @@ impl Copy {
 
     /// Whether this statement is here with all that the older store has of it.
     pub(crate) fn has(&self, m: &Moved) -> Result<bool> {
-        let Some(voice) = self.why(self.store.statement(&m.statement))? else {
+        let Some(voice) = self.store.statement(&m.statement)? else {
             return Ok(false);
         };
         let expected = (m.place != m.first_held).then(|| place(m));
@@ -407,7 +398,7 @@ impl Copy {
     pub(crate) fn counts(&self) -> Result<Counts> {
         let (mut live, mut erased, mut after) = (0, 0, 0);
         loop {
-            let page = self.why(self.store.feed(after, PAGE))?;
+            let page = self.store.feed(after, PAGE)?;
             let Some(last) = page.last() else { break };
             after = last.number;
             let gone = page.iter().filter(|h| h.erased).count() as u64;
@@ -418,7 +409,7 @@ impl Copy {
         for (_, space) in spaces::ALL {
             let (mut n, mut from) = (0, vec![]);
             loop {
-                let page = self.why(self.store.facts(*space, &from, PAGE))?;
+                let page = self.store.facts(*space, &from, PAGE)?;
                 n += page.len() as u64;
                 let Some(last) = page.last() else { break };
                 // the first key behind it
@@ -430,7 +421,7 @@ impl Copy {
         }
         let (mut pieces, mut from) = (0, [0_u8; 32]);
         loop {
-            let page = self.why(self.store.pieces(&from, PAGE))?;
+            let page = self.store.pieces(&from, PAGE)?;
             pieces += page.len() as u64;
             let Some(last) = page.last() else { break };
             from = *last;
@@ -453,7 +444,7 @@ impl Copy {
 
     /// Close it, so that the next open has nothing to read again.
     pub(crate) fn close(self) -> Result<()> {
-        self.why(self.store.flush())
+        self.store.flush()
     }
 }
 
