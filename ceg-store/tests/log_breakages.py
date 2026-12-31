@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
+    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
