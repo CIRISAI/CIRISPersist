@@ -633,8 +633,9 @@ pub struct ListChange {
 /// ([`crate::Engine::trusted_through_of`]; without its vouches the rooms' groups it
 /// was in stop). Another device's signature on that row is the second voice.
 /// It is the way to go for good: a key that only ends itself
-/// ([`crate::ask::produce::revoke_key`]) stays on the list, and still weighs in the
-/// count of every later change.
+/// ([`crate::ask::produce::revoke_key`]) still weighs in the count of a later change,
+/// unless that change has the end in its past (CC 3.3.6.4; Kernel 0.16.2): name it in
+/// `refs.also.cites` beside what is answered here.
 ///
 /// # Errors
 /// [`AskError::Directory`] (`InvalidArgument`) where `by` is not on the list, or

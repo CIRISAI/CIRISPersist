@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.10.0] - 2026-12-30
+## [63.10.0] - 2026-12-31
 
 **Summary.** A row that names something nobody has no longer stops a room, a person's
 device list, a room's encrypted groups or what is asked about a node for everybody, nor
@@ -13,7 +13,7 @@ holds a takedown or a quarantine back. A host can take a file's bytes as they ar
 serve them in parts. A node that is asked who sits in a room works it out again only when a
 row came that can change the answer. The store's functions that nothing called are gone,
 and with them two settings that have done nothing since 62.0.0. There is no migration. The
-pins are CIRISVerify 27.4.0 and CIRISKernel 0.16.4; the rules are CIRISConstitution
+pins are CIRISVerify 27.4.1 and CIRISKernel 0.17.0; the rules are CIRISConstitution
 `v1.0-rc24`.
 
 What a host acts on:
@@ -42,6 +42,10 @@ What a host acts on:
 - **Take the arm `BlobError::HashMatchedKnownBad` out of a match.** Persist screens no
   bytes, and has screened none since 62.0.0. A check of pictures belongs in the app of
   the person who posts, before a file is cut into pieces and sealed.
+- **Move your own pin of CIRISVerify to 27.4.1 with this release**, if you use its crates:
+  two versions of them in one build do not share their types.
+- **Every held statement is proved once more, when it is first read** after the update,
+  since the reader of the proofs is a new one; then the proof is kept.
 - **A store of your own** drops its versions of the functions that are gone. The three new
   ones (`edition2_rows_behind`, `chunk_manifest`, `holds_blob`) have a default. Write a
   stub (`purge_drop_tombstoned_row`) only of a row that goes, in the same transaction,
@@ -128,6 +132,18 @@ What a host acts on:
 - **A key's later first record changes nothing for the list it is off** (Kernel 0.16.4),
   whichever of the two has the lesser id. A first room key that calls itself an agent's
   after it was taken off stays off as well.
+- **What a person's other devices write stays proven when their first one says that it is a
+  machine's** (CIRISVerify 27.4.1), also one that was taken off their list. In 63.8.0 and
+  63.9.0 a node that held such a word could no longer prove what the others wrote, and
+  nobody read it there. A statement that is answered with `machine_key_under_person` is held
+  now, like one whose key is not known to be its issuer's yet: a row that comes later can
+  settle it. Before, it was refused and lost.
+- **A member keeps their place in a room when their first key, taken off their list, says of
+  itself that it is a machine's** (CC 8.3.4; Kernel 0.17.0). A person is named by their first
+  key, in a private room by their first key there. Such a record took the member's seat and
+  their duties, and they were in no count; a room that they had founded alone was left with
+  nobody. Now the record takes none of this from them, in every room and in a room's
+  encrypted groups.
 - **What a removed key signs afterwards is not made good by a record of its own that names
   it.** As it read them, Persist put the records of an owner's key into the past of the
   owner's bindings, a later one and all that it names included. Where a removal holds such a
