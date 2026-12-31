@@ -1,6 +1,7 @@
 //! CIRISPersist#1389 (step 2) — the doors that take a file's bytes in steps
 //! and serve a part of a chunk (`src/engine/piece_doors.rs`), on SQLite in
-//! memory and in a file.
+//! memory and in a file, and on Postgres where `CIRIS_PERSIST_TEST_PG_URL` is
+//! set.
 //!
 //! Every answer is compared with the way a caller keeps, or reads, a whole
 //! blob without them ([`old_way`], `ask::blobs::get`). Where that would change
@@ -13,6 +14,9 @@
 
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
 
 use ciris_persist::ask::blobs::{self, PutOutcome};
 use ciris_persist::ask::chunks::{
@@ -34,20 +38,25 @@ use ciris_persist::federation::types::cohort_scope::CryptoTier;
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
-use ciris_persist::store::SqliteBackend;
 use ciris_persist::Engine;
 use erase_scene::*;
 use sha2::Digest as _;
 
 /// `$x` with `$b` the backend of the engine `$e`.
 macro_rules! on_store {
-    ($e:expr, $b:ident => $x:expr) => {{
-        let BackendDispatch::Sqlite(b) = $e.backend() else {
-            panic!("SQLite")
-        };
-        let $b = b.as_ref();
-        $x
-    }};
+    ($e:expr, $b:ident => $x:expr) => {
+        match $e.backend() {
+            BackendDispatch::Sqlite(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                let $b = b.as_ref();
+                $x
+            }
+        }
+    };
 }
 
 fn sha(b: &[u8]) -> [u8; 32] {
@@ -309,30 +318,80 @@ fn stream(n: u8) -> String {
     format!("file-{}", hex::encode([n; 32]))
 }
 
-fn store(e: &Engine) -> &SqliteBackend {
-    let BackendDispatch::Sqlite(b) = e.backend() else {
-        panic!("SQLite")
-    };
-    b
-}
-
 /// How many rows each table has that a byte door writes.
 async fn counts(e: &Engine) -> Vec<i64> {
-    store(e)
-        .read(|c| {
-            [
-                "federation_blobs",
-                "federation_streams",
-                "federation_stream_chunks",
-                "federation_stream_epoch_counts",
-                "local_blob_received",
-            ]
-            .iter()
-            .map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)))
-            .collect::<Result<Vec<i64>, _>>()
-        })
-        .await
-        .expect("count")
+    const TABLES: [&str; 5] = [
+        "federation_blobs",
+        "federation_streams",
+        "federation_stream_chunks",
+        "federation_stream_epoch_counts",
+        "local_blob_received",
+    ];
+    match e.backend() {
+        BackendDispatch::Sqlite(b) => b
+            .read(|c| {
+                let count = |t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0));
+                TABLES.iter().map(count).collect::<Result<Vec<i64>, _>>()
+            })
+            .await
+            .expect("count"),
+        // Only the node under test is on Postgres.
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(_) => {
+            let node = PG.with(|dbs| dbs.lock().expect("unshared").node.clone());
+            let (c, conn) = tokio_postgres::connect(&node, tokio_postgres::NoTls)
+                .await
+                .expect("the node's database");
+            tokio::spawn(conn);
+            let mut n = Vec::new();
+            for t in TABLES {
+                let sql = format!("SELECT COUNT(*) FROM cirislens.{t}");
+                n.push(c.query_one(&sql, &[]).await.expect("count").get(0));
+            }
+            n
+        }
+    }
+}
+
+/// The databases of one test on Postgres.
+#[cfg(feature = "postgres")]
+struct Dbs {
+    /// Of the node under test.
+    node: String,
+    /// Of a node more.
+    more: String,
+    /// Every one, as [`fresh_pg::fresh_pg`] made it.
+    all: Vec<(String, String, String)>,
+}
+
+#[cfg(feature = "postgres")]
+tokio::task_local! {
+    static PG: std::sync::Mutex<Dbs>;
+}
+
+/// A store of its own for one node more ([`Scene`] has two), beside the node's.
+fn beside(dsn: &str) -> String {
+    #[cfg(feature = "postgres")]
+    if let Ok(more) = PG.try_with(|dbs| dbs.lock().expect("unshared").more.clone()) {
+        return more;
+    }
+    dsn.replace("node.db", "more.db")
+}
+
+/// A store of its own for the node of a further scene in one test: the file `name`, or a
+/// database.
+async fn anew(dsn: &str, name: &str) -> String {
+    #[cfg(feature = "postgres")]
+    if PG.try_with(|_| ()).is_ok() {
+        let db = fresh_pg::fresh_pg().await.expect("the test's Postgres");
+        return PG.with(|dbs| {
+            let mut dbs = dbs.lock().expect("unshared");
+            dbs.node.clone_from(&db.0);
+            dbs.all.push(db);
+            dbs.node.clone()
+        });
+    }
+    dsn.replace("node.db", name)
 }
 
 async fn begin(e: &Engine, row: &RowId, blob: &[u8]) -> BlobReceiver {
@@ -371,7 +430,7 @@ async fn refused(e: &Engine, row: &RowId, id: &[u8; 32], len: usize) -> NotKept 
 /// How a caller keeps a whole blob without these doors.
 async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, ChunkError> {
     let id = sha(bytes);
-    let Some(f) = blobs::file_row_of(store(e), row).await? else {
+    let Some(f) = on_store!(e, b => blobs::file_row_of(b, row).await)? else {
         return Ok(Received::NotKept(NotKept::NoFileRow));
     };
     if let blobs::FileAddress::Digest(_) = f.address {
@@ -395,7 +454,8 @@ async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, Chun
 ///
 /// A chunk is put at `seq`, for the list that says the position may be gone.
 async fn old_way_no(e: &Engine, row: &RowId, seq: u64, bytes: &[u8]) -> String {
-    let f = blobs::file_row_of(store(e), row).await.unwrap().unwrap();
+    let f = on_store!(e, b => blobs::file_row_of(b, row).await).unwrap();
+    let f = f.unwrap();
     let no = match f.address {
         blobs::FileAddress::Digest(_) => e
             .put_file_bytes(row, bytes)
@@ -659,7 +719,7 @@ async fn begin_refuses_alike(dsn: String) {
     // Over the cap: the store's error, word for word.
     for (row, blob) in [(row, &blob[..]), (&small.row, &bytes[..30_000])] {
         let (id, n) = (sha(blob), blob.len());
-        store(e).set_inline_bytes_cap(n - 1);
+        on_store!(e, b => b.set_inline_bytes_cap(n - 1));
         let early = e.begin_blob(row, &id, n as u64).await.unwrap_err();
         let whole = old_way(e, row, blob).await.unwrap_err();
         assert!(early.to_string().contains("exceeds deployment cap"));
@@ -670,18 +730,18 @@ async fn begin_refuses_alike(dsn: String) {
             "{early} / {whole}"
         );
         // At the cap it is taken.
-        store(e).set_inline_bytes_cap(n);
+        on_store!(e, b => b.set_inline_bytes_cap(n));
         let mut r = begin(e, row, blob).await;
         send(&mut r, &[blob.to_vec()]).await;
         assert!(r.finish().await.unwrap().held());
         // Held, and the cap lowered: here, whatever the cap.
-        store(e).set_inline_bytes_cap(n - 1);
+        on_store!(e, b => b.set_inline_bytes_cap(n - 1));
         let got = here(e, row, blob).await;
         assert!(got.held());
         assert_eq!(got, old_way(e, row, blob).await.unwrap());
         // Another length than the blob that is here.
         assert_eq!(refused(e, row, &id, n - 1).await, NotKept::OtherLength);
-        store(e).set_inline_bytes_cap(1024 * 1024);
+        on_store!(e, b => b.set_inline_bytes_cap(1024 * 1024));
     }
 
     // Withdrawn: the manifest is cut with it, and the old way would wait for
@@ -895,7 +955,7 @@ async fn one_manifest_two_streams(dsn: String) {
 /// stream, which the notice does not name, goes on.
 async fn taken_down(dsn: String) {
     for basis in ["community_standards", "ncmec_csam"] {
-        let mut sc = scene(&dsn.replace("node.db", &format!("{basis}.db"))).await;
+        let mut sc = scene(&anew(&dsn, &format!("{basis}.db")).await).await;
         sc.found_with_duties(false).await;
         let e = &sc.node.engine;
         let w = &sc.whole.engine;
@@ -996,7 +1056,7 @@ async fn taken_down(dsn: String) {
 async fn answers_for_a_large_file(dsn: String) {
     let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
     for state in ["before", "notice held", "in the window", "destroyed"] {
-        let mut sc = scene(&dsn.replace("node.db", &format!("{}.db", state.len()))).await;
+        let mut sc = scene(&anew(&dsn, &format!("{}.db", state.len())).await).await;
         sc.found_with_duties(true).await;
         let e = &sc.node.engine;
         let c = sc.chunked(1, &Rng(33).bytes(50_000), 20_000, false).await;
@@ -1032,8 +1092,8 @@ async fn answers_for_a_large_file(dsn: String) {
         };
         let sid = stream(1);
         let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
-        let b = store(e);
-        let audience = ciris_persist::ask::audience::may_receive(b, row, peer).await;
+        let audience =
+            on_store!(e, b => ciris_persist::ask::audience::may_receive(b, row, peer).await);
         says(
             "audience::may_receive(row)",
             format!("{:?}", audience.unwrap()),
@@ -1064,11 +1124,12 @@ async fn answers_for_a_large_file(dsn: String) {
             says(names[0], held.to_string());
             let part = e.blob_range(&id, 0, 9).await.unwrap();
             says(names[1], part.map_or("None", |_| "the bytes").to_owned());
-            let offer = blobs::may_offer_blob(b, me, peer, &id, &link, held).await;
+            let offer =
+                on_store!(e, b => blobs::may_offer_blob(b, me, peer, &id, &link, held).await);
             says(names[2], offer.unwrap().word().to_string());
             let offer = e.may_offer_file_blob(me, peer, &sid, &id, &link, held);
             says(names[3], offer.await.unwrap().word().to_string());
-            let serve = blobs::may_serve(b, peer, row, &id).await.unwrap();
+            let serve = on_store!(e, b => blobs::may_serve(b, peer, row, &id).await).unwrap();
             says(names[4], format!("{serve:?}"));
         }
         let manifest = e.file_manifest(row).await.unwrap();
@@ -1179,7 +1240,7 @@ async fn shared_chunk_table(
 ) -> std::collections::BTreeMap<&'static str, Vec<String>> {
     let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
     for state in ["before", "in the window", "destroyed"] {
-        let mut sc = scene(&dsn.replace("node.db", &format!("{}.db", state.len()))).await;
+        let mut sc = scene(&anew(&dsn, &format!("{}.db", state.len())).await).await;
         let bytes = Rng(36).bytes(50_000);
         let mut others = bytes[..20_000].to_vec();
         others.extend(Rng(37).bytes(30_000));
@@ -1219,14 +1280,14 @@ async fn shared_chunk_table(
             e.takedown_tombstone(&notice).await.expect("carried out");
         }
         let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
-        let b = store(e);
         for (names, of) in [
             (["first: file_plan", "first: audience::may_receive"], row),
             (["other: file_plan", "other: audience::may_receive"], two),
         ] {
             let plan = e.file_plan(of).await.unwrap();
             says(names[0], plan.map_or("None", |_| "Some").to_owned());
-            let got = ciris_persist::ask::audience::may_receive(b, of, peer).await;
+            let got =
+                on_store!(e, b => ciris_persist::ask::audience::may_receive(b, of, peer).await);
             says(names[1], format!("{:?}", got.unwrap()));
         }
         let named: std::collections::BTreeSet<&str> = e
@@ -1529,7 +1590,7 @@ async fn changed_on_the_way(dsn: String) {
 
     // A withdrawal that cuts nothing yet, on a node whose device keys were
     // never told: the manifest is still there, and still nothing is taken.
-    let n = person(0x61, &dsn.replace("node.db", "untold.db")).await;
+    let n = person(0x61, &beside(&dsn)).await;
     let c = sc.chunked(9, &bytes, 20_000, false).await;
     for st in [&sc.author.record, &sc.founding, &c.file.statement] {
         n.engine.put_edition2_statement(st, None).await.unwrap();
@@ -1767,7 +1828,8 @@ async fn ranges(dsn: String) {
     e.put_file_bytes(&small.row, &bytes).await.unwrap();
     ids.push(sha(&bytes));
     for id in &ids {
-        let whole = blobs::get(store(e), id).await.unwrap().expect("held");
+        let whole = on_store!(e, b => blobs::get(b, id).await).unwrap();
+        let whole = whole.expect("held");
         let n = whole.len() as u64;
         let mut asks = vec![
             (0, n),
@@ -1795,7 +1857,10 @@ async fn ranges(dsn: String) {
     }
     // Withdrawn and cut: neither has it.
     sc.withdraw(&clear.file).await;
-    assert_eq!(blobs::get(store(e), &ids[0]).await.unwrap(), None);
+    assert_eq!(
+        on_store!(e, b => blobs::get(b, &ids[0]).await).unwrap(),
+        None
+    );
     for (from, len) in [(0, 9), (0, 0), (u64::MAX, 1)] {
         assert_eq!(e.blob_range(&ids[0], from, len).await.unwrap(), None);
     }
@@ -1818,14 +1883,17 @@ async fn a_clear_manifest(dsn: String) {
     }
     let m = &one.plan.manifest;
     let nothing = || async {
-        assert_eq!(blobs::get(store(e), &sha(m)).await.unwrap(), None);
+        assert_eq!(
+            on_store!(e, b => blobs::get(b, &sha(m)).await).unwrap(),
+            None
+        );
         for (from, len) in [(0, 10), (0, 0), (u64::MAX, 1)] {
             assert_eq!(e.blob_range(&sha(m), from, len).await.unwrap(), None);
         }
     };
     nothing().await;
     assert_eq!(
-        store(e).get_blob_range(&sha(m), 0, 9).await.unwrap(),
+        on_store!(e, b => b.get_blob_range(&sha(m), 0, 9).await).unwrap(),
         Some(BlobRange::Inline(bytes[..10].to_vec())),
         "what this test is about"
     );
@@ -1845,11 +1913,10 @@ async fn a_clear_manifest(dsn: String) {
 async fn small_doors(dsn: String) {
     let sc = scene(&dsn).await;
     let e = &sc.node.engine;
-    let b = store(e);
     for cap in [1024 * 1024, 77_777] {
-        b.set_inline_bytes_cap(cap);
+        on_store!(e, b => b.set_inline_bytes_cap(cap));
         assert_eq!(e.inline_bytes_cap(), cap);
-        assert_eq!(b.inline_bytes_cap(), cap);
+        assert_eq!(on_store!(e, b => b.inline_bytes_cap()), cap);
     }
     let bytes = Rng(12).bytes(50_000);
     let c = sc.chunked(1, &bytes, 20_000, true).await;
@@ -1868,20 +1935,20 @@ async fn small_doors(dsn: String) {
         [9; 32],
     ];
     let has = e.has_blobs(&ids).await.unwrap();
-    assert_eq!(has, blobs::has(b, &ids).await.unwrap());
+    assert_eq!(has, on_store!(e, b => blobs::has(b, &ids).await).unwrap());
     assert_eq!(has, [false, true, true, true, false, false]);
     assert!(e.has_blobs(&[]).await.unwrap().is_empty());
     let mut some = 0;
     for id in &ids {
         let got = e.blob(id).await.unwrap();
         some += usize::from(got.is_some());
-        assert_eq!(got, blobs::get(b, id).await.unwrap());
+        assert_eq!(got, on_store!(e, b => blobs::get(b, id).await).unwrap());
     }
     assert_eq!(some, 2);
 
     // The cut, on two nodes whose device keys were never told: there the
     // door that admits the withdrawal cuts nothing yet.
-    let n = person(0x61, &dsn.replace("node.db", "cut.db")).await;
+    let n = person(0x61, &beside(&dsn)).await;
     let m = person(0x62, "sqlite::memory:").await;
     let w = withdraw_chat(&sc.author, &small.statement, &sc.head).await;
     for p in [&n, &m] {
@@ -1897,7 +1964,8 @@ async fn small_doors(dsn: String) {
             let nn = n.local_derived_key_id().await.unwrap();
             let mm = m.local_derived_key_id().await.unwrap();
             let door = with_device_keys(keys.clone(), n.cut_withdrawn_file_blob(row, &nn)).await;
-            let func = with_device_keys(keys, blobs::cut_if_withdrawn(store(m), row, &mm)).await;
+            let cut = async { on_store!(m, b => blobs::cut_if_withdrawn(b, row, &mm).await) };
+            let func = with_device_keys(keys, cut).await;
             assert_eq!(format!("{door:?}"), format!("{func:?}"));
             let id = [sha(&Rng(12).bytes(50_000))];
             let held = n.has_blobs(&id).await.unwrap();
@@ -1915,7 +1983,7 @@ async fn small_doors(dsn: String) {
         m.engine.local_derived_key_id().await.unwrap(),
     );
     let door = n.engine.cut_withdrawn_file_blob(&small.row, &nn).await;
-    let func = blobs::cut_if_withdrawn(store(&m.engine), &small.row, &mm).await;
+    let func = on_store!(m.engine, b => blobs::cut_if_withdrawn(b, &small.row, &mm).await);
     assert_eq!(format!("{door:?}"), format!("{func:?}"));
     assert_ne!(door.ok(), Some(true), "in no scope nothing is cut");
     let untold = both(None).await;
@@ -1976,10 +2044,42 @@ where
         .expect("the test body");
 }
 
+/// [`run`] with the node under test on Postgres, in a database of its own, and
+/// another for the scenes that want a node more ([`beside`]).
+#[cfg(feature = "postgres")]
+fn run_pg<F, Fut>(f: F)
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    run(false, |_| async {
+        let (Some(node), Some(more)) = (fresh_pg::fresh_pg().await, fresh_pg::fresh_pg().await)
+        else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let dsn = node.0.clone();
+        let dbs = Dbs {
+            node: dsn.clone(),
+            more: more.0.clone(),
+            all: vec![node, more],
+        };
+        let test = async {
+            f(dsn).await;
+            PG.with(|dbs| std::mem::take(&mut dbs.lock().expect("unshared").all))
+        };
+        for (_, base, name) in PG.scope(std::sync::Mutex::new(dbs), test).await {
+            fresh_pg::drop_pg(&base, &name).await;
+        }
+    });
+}
+
 macro_rules! both {
     ($($body:ident),* $(,)?) => {
         mod memory { $( #[test] fn $body() { super::run(false, super::$body); } )* }
         mod file { $( #[test] fn $body() { super::run(true, super::$body); } )* }
+        #[cfg(feature = "postgres")]
+        mod postgres { $( #[test] fn $body() { super::run_pg(super::$body); } )* }
     };
 }
 

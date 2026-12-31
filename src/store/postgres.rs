@@ -3258,9 +3258,6 @@ pub struct PostgresBackend {
     /// is a substrate constant, not an operator knob. Identical wiring to
     /// the SQLite backend.
     peer_write_quota: crate::federation::replication::admission::PeerWriteQuota,
-    /// v3.6.0 (CIRISPersist#134) — perceptual-hash matcher for the
-    /// `put_blob_signing` admission hook. `None` = no hook (default).
-    perceptual_hash_matcher: std::sync::RwLock<Option<crate::federation::SharedMatcher>>,
     /// v4.0 (CIRISConformance#11 round 2) — per-backend-instance
     /// repository-statistics cache (§7.1). Scoped to *this* backend so a
     /// Postgres engine never serves an entry a prior SQLite engine wrote
@@ -3953,7 +3950,6 @@ impl PostgresBackend {
             admission_gate: std::sync::RwLock::new(None),
             self_key_id: std::sync::RwLock::new(None),
             peer_write_quota: crate::federation::replication::admission::PeerWriteQuota::new(),
-            perceptual_hash_matcher: std::sync::RwLock::new(None),
             repo_stats_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             wire_index_locks: Default::default(),
@@ -4010,7 +4006,6 @@ impl PostgresBackend {
             admission_gate: std::sync::RwLock::new(None),
             self_key_id: std::sync::RwLock::new(None),
             peer_write_quota: crate::federation::replication::admission::PeerWriteQuota::new(),
-            perceptual_hash_matcher: std::sync::RwLock::new(None),
             repo_stats_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             wire_index_locks: Default::default(),
@@ -4071,16 +4066,6 @@ impl PostgresBackend {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
-    }
-
-    /// v3.6.0 (CIRISPersist#134) — install the perceptual-hash matcher
-    /// consulted by `put_blob_signing` for inline-body writes. `None`
-    /// removes the hook (the default state).
-    pub fn set_perceptual_hash_matcher(&self, matcher: Option<crate::federation::SharedMatcher>) {
-        *self
-            .perceptual_hash_matcher
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = matcher;
     }
 
     /// v2.5.0 (CIRISPersist#102 Ask 4) — install a per-axis
@@ -10284,47 +10269,6 @@ fn pg_row_to_peer_metadata_for_hash(
     })
 }
 
-/// v9.1.0 (CIRISPersist#243, FSD §2.4) — decode a `federation_scope_blobs`
-/// row (with the fixed-width `nonce` / `tag` BYTEA columns length-checked)
-/// into a [`crate::federation::ScopeBlobSymbol`]. The row must expose
-/// `symbol_index, nonce, ciphertext, tag, group_dek_epoch`.
-fn scope_blob_symbol_from_pg_row(
-    row: &tokio_postgres::Row,
-) -> Result<crate::federation::ScopeBlobSymbol, crate::federation::BlobError> {
-    let symbol_index_i32: i32 =
-        row.safe_get_with("symbol_index", crate::federation::BlobError::Backend)?;
-    let symbol_index = u16::try_from(symbol_index_i32).map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.symbol_index out of u16 range: {symbol_index_i32}"
-        ))
-    })?;
-    let nonce_vec: Vec<u8> = row.safe_get_with("nonce", crate::federation::BlobError::Backend)?;
-    let nonce: [u8; 24] = nonce_vec.as_slice().try_into().map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.nonce is {} bytes, expected 24",
-            nonce_vec.len()
-        ))
-    })?;
-    let ciphertext: Vec<u8> =
-        row.safe_get_with("ciphertext", crate::federation::BlobError::Backend)?;
-    let tag_vec: Vec<u8> = row.safe_get_with("tag", crate::federation::BlobError::Backend)?;
-    let tag: [u8; 16] = tag_vec.as_slice().try_into().map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.tag is {} bytes, expected 16",
-            tag_vec.len()
-        ))
-    })?;
-    let epoch_i64: i64 =
-        row.safe_get_with("group_dek_epoch", crate::federation::BlobError::Backend)?;
-    Ok(crate::federation::ScopeBlobSymbol {
-        symbol_index,
-        nonce,
-        ciphertext,
-        tag,
-        group_dek_epoch: epoch_i64.max(0) as u64,
-    })
-}
-
 // ─── BlobStorage impl (v2.3, CIRISPersist#103) ─────────────────────
 //
 // Content-addressable byte storage. See `crate::federation::blobs` for
@@ -10373,13 +10317,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
     fn inline_bytes_cap(&self) -> usize {
         self.inline_bytes_cap
             .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn perceptual_hash_matcher(&self) -> Option<crate::federation::SharedMatcher> {
-        self.perceptual_hash_matcher
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     // v3.9.2 (CIRISPersist#153 Ask 5, CEG 0.7 §10.1.4) — store blob
@@ -10974,35 +10911,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
-    async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> Result<(), crate::federation::BlobError> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let v: Option<i32> = retain.and_then(|n| i32::try_from(n).ok());
-        client
-            .execute(
-                "INSERT INTO cirislens.federation_community_dek_epoch \
-                    (community_key_id, minter_key_id, epoch, retain_past_epochs) \
-                 VALUES ($1, $2, 0, $3) \
-                 ON CONFLICT (community_key_id, minter_key_id) \
-                 DO UPDATE SET retain_past_epochs = EXCLUDED.retain_past_epochs",
-                &[&community_key_id, &minter_key_id, &v],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!(
-                    "community_dek_set_retain_past_epochs: {e}"
-                ))
-            })?;
-        Ok(())
-    }
-
     /// v46.3.0 (#884, FSD/SELF_COLLECTIVE_TRANSFER.md §3 R4) — the sqlite
     /// twin: the community binding's minter, else the content-axis key-grant
     /// row's attester (v55.0.0, #989).
@@ -11241,87 +11149,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
                 let epoch: i64 = r.safe_get_with("epoch", crate::federation::BlobError::Backend)?;
                 Ok(Some((community, minter, epoch.max(0) as u64)))
             }
-        }
-    }
-
-    // ── v9.1.0 (CC 1.13.3 / FSD §2.4, CIRISPersist#243) scope-blob store ──
-
-    async fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: crate::federation::GroupDekRef,
-    ) -> Result<(), crate::federation::BlobError> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let record_id_vec = record_id.to_vec();
-        let symbol_index_i32 = symbol_index as i32;
-        let nonce_vec = nonce.to_vec();
-        let tag_vec = tag.to_vec();
-        let epoch_i64 = i64::try_from(group_dek_ref.epoch).map_err(|_| {
-            crate::federation::BlobError::InvalidArgument(
-                "group_dek_epoch exceeds i64 — federation_scope_blobs.group_dek_epoch is BIGINT"
-                    .into(),
-            )
-        })?;
-        // First-write-wins on (record_id, symbol_index): a re-put of the
-        // same symbol is a no-op so the LRU clock is not reset by a
-        // redundant write (only genuine reads bump last_accessed_at).
-        client
-            .execute(
-                "INSERT INTO cirislens.federation_scope_blobs (\
-                    record_id, symbol_index, nonce, ciphertext, tag, group_dek_epoch\
-                 ) VALUES ($1, $2, $3, $4, $5, $6) \
-                 ON CONFLICT (record_id, symbol_index) DO NOTHING",
-                &[
-                    &record_id_vec,
-                    &symbol_index_i32,
-                    &nonce_vec,
-                    &ciphertext,
-                    &tag_vec,
-                    &epoch_i64,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!("put_scope_blob insert: {e}"))
-            })?;
-        Ok(())
-    }
-
-    async fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let record_id_vec = record_id.to_vec();
-        let symbol_index_i32 = symbol_index as i32;
-        // Single UPDATE … RETURNING bumps the LRU clock AND fetches the row
-        // in one round-trip (the federation_blobs get_blob discipline).
-        let row_opt = client
-            .query_opt(
-                "UPDATE cirislens.federation_scope_blobs \
-                    SET last_accessed_at = NOW() \
-                  WHERE record_id = $1 AND symbol_index = $2 \
-                  RETURNING symbol_index, nonce, ciphertext, tag, group_dek_epoch",
-                &[&record_id_vec, &symbol_index_i32],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!("get_scope_blob update+select: {e}"))
-            })?;
-        match row_opt {
-            None => Ok(None),
-            Some(row) => Ok(Some(scope_blob_symbol_from_pg_row(&row)?)),
         }
     }
 

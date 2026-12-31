@@ -652,7 +652,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("community_dek_put_member_grant", ConnClass::Write),
     ("community_dek_put_member_grants", ConnClass::Write),
     ("community_dek_set_key_state", ConnClass::Write),
-    ("community_dek_set_retain_past_epochs", ConnClass::Write),
     // v49.0.0 (#910) — the family twin.
     ("family_roster_signers", ConnClass::Read),
     ("conn_handle", ConnClass::Door),
@@ -689,7 +688,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_halt_latch", ConnClass::Read),
     ("get_installed_storage_budget", ConnClass::Read),
     ("get_repository_statistics", ConnClass::Read),
-    ("get_scope_blob", ConnClass::Write),
     ("get_trace_detail", ConnClass::Read),
     ("get_trace_summary", ConnClass::Read),
     ("has_blob", ConnClass::Write),
@@ -888,7 +886,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_installed_storage_budget", ConnClass::Write),
     // v50.0.0 (#928, V157) — the recorded admission depth of a `withdraws`.
     ("withdraws_admission_depth", ConnClass::Read),
-    ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
     // CIRISPersist#1389 — `read` and `write` say what a reading that is being noted asks,
     // and go through these two, which alone lock the writer.

@@ -290,14 +290,19 @@ where
     }
 }
 
-/// The rows of `person`'s list that the list reading leaves out because their
-/// past is not all held are rows the answer waits on: they are named in
-/// `waiting`, and the answer goes on.
-async fn note_left_out<D>(dir: &D, person: &Key, out: &mut OwedReading) -> Result<(), PersonError>
+/// The rows of `person`'s list (of a voice's, in the room `room`) that the
+/// list reading leaves out because their past is not all held are rows the
+/// answer waits on: they are named in `waiting`, and the answer goes on.
+async fn note_left_out<D>(
+    dir: &D,
+    person: &Key,
+    room: Option<&str>,
+    out: &mut OwedReading,
+) -> Result<(), PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::person_keys_read(dir, person).await {
+    match seats::person_keys_read_in(dir, person, room).await {
         Ok(k) => {
             for l in k.left_out {
                 out.waiting.extend(l.lacks);
@@ -504,7 +509,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             owners.extend(k);
-            note_left_out(dir, person, out).await?;
+            note_left_out(dir, person, None, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => {
             out.waiting.extend(lacks);
@@ -775,7 +780,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             authors.extend(k);
-            note_left_out(dir, person, out).await?;
+            note_left_out(dir, person, None, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
@@ -952,7 +957,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             signs_for.extend(k.into_iter().map(|k| (k, person.clone())));
-            note_left_out(dir, person, out).await?;
+            note_left_out(dir, person, None, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
@@ -1141,20 +1146,6 @@ where
     let key_record = family_id("key:record");
     let mut wraps = Wraps::default();
     for voice in voices.iter().collect::<BTreeSet<_>>() {
-        // v62.8.0 — what the voice's OWN key roster waits on (a further key
-        // it is adding whose record is not held yet) is named here, by the
-        // reading asked about the voice. The room's reading leaves such an
-        // add out alone and goes on with the keys that stand.
-        if let Err(AskError::Waiting {
-            lacks,
-            not_presentable,
-        }) = seats::person_keys(dir, voice).await
-        {
-            out.waiting.extend(lacks);
-            out.waiting
-                .extend(not_presentable.into_iter().map(|(i, _)| i));
-        }
-        note_left_out(dir, voice, out).await?;
         // A room key's own `key:record` names its room (CC 3.3.6.1): the
         // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();
@@ -1176,6 +1167,20 @@ where
             }
         }
         for group in groups {
+            // v62.8.0 — what the voice's OWN key roster waits on (a further key
+            // it is adding whose record is not held yet) is named here, by the
+            // reading asked about the voice in this room. The room's reading leaves
+            // such an add out alone and goes on with the keys that stand.
+            if let Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) = seats::person_keys_in(dir, voice, Some(&group)).await
+            {
+                out.waiting.extend(lacks);
+                out.waiting
+                    .extend(not_presentable.into_iter().map(|(i, _)| i));
+            }
+            note_left_out(dir, voice, Some(&group), out).await?;
             let Some(wrap) = wraps.of(dir, &group, out).await? else {
                 continue;
             };

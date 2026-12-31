@@ -363,6 +363,18 @@ where
     Ok(Some(tips.into_iter().max().map_or(own, |(_, h)| h)))
 }
 
+/// `rows` as two lists of ids: those a key of `party` signed, which a reading asks for, and
+/// those of anybody else, which it only found.
+fn by_party<'a>(
+    rows: impl Iterator<Item = &'a PRow>,
+    party: &BTreeSet<Key>,
+) -> (Vec<RowId>, Vec<RowId>) {
+    let (own, others): (Vec<&PRow>, Vec<&PRow>) =
+        rows.partition(|r| r.voices.iter().any(|v| party.contains(&v.key)));
+    let ids = |rows: Vec<&PRow>| rows.into_iter().map(|r| r.id).collect();
+    (ids(own), ids(others))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn refs_of<D>(
     dir: &D,
@@ -378,7 +390,10 @@ where
     // Kernel 0.7.4: a key whose add is not complete is no one's yet. Its own
     // key record, where a person issued it, still says whose list to read, so
     // the refs wait for that add instead of reading the key as its own person.
-    let person: Key = match seats::person_of_key(dir, signer, crate::ask::seats::Reader::Everyone)
+    // A room key's lists are asked in its room, whatever the first key of its voice signed since.
+    let room = seats::room_of_own_key(dir, signer).await?;
+    let room = room.as_deref();
+    let person: Key = match seats::person_of_key_in(dir, signer, room)
         .await?
         .filter(|p| p != signer)
     {
@@ -390,10 +405,10 @@ where
     let mut party_keys: BTreeSet<Key> = BTreeSet::new();
     party_keys.insert(person.clone());
     party_keys.insert(signer.clone());
-    let devices =
-        seats::devices_of(dir, &person, true, crate::ask::seats::Reader::Everyone).await?;
+    let everyone = crate::ask::seats::Reader::Everyone;
+    let devices = seats::devices_of_in(dir, &person, room, true, everyone).await?;
     party_keys.extend(devices.iter().map(|d| d.key.clone()));
-    let live_read = seats::devices_of_read(dir, &person, false).await?;
+    let live_read = seats::devices_of_read_in(dir, &person, false, room).await?;
     // Only the place of the signer's own key is signed for good: where the row
     // that adds it is not complete yet the refs wait; another device's gap does
     // not hold the consent up.
@@ -419,7 +434,7 @@ where
 
     // The key lane of the signer and the person: the record rows, and whether
     // the signer is a person's key (a roster key) or an agent or node.
-    let pk = seats::presented_over(dir, Vec::new(), vec![signer.clone(), person.clone()]).await?;
+    let pk = seats::lanes_in(dir, vec![signer.clone(), person.clone()], room).await?;
     let is_user = pk.rows().iter().any(|r| is_person_record(r, signer));
     if is_user && live.iter().any(|d| d.key == *signer) {
         let key_record = pk
@@ -429,7 +444,7 @@ where
             .map(|r| r.id);
         out.voice = voice_head(dir, signer, &live, key_record).await?;
         if let Some(h) = &out.voice {
-            out.voice_cites = seats::voice_landing_cites(dir, &person, signer, h).await?;
+            out.voice_cites = seats::voice_landing_cites(dir, &person, signer, h, room).await?;
         }
     }
 
@@ -503,10 +518,17 @@ where
     if !cand.is_empty() {
         let mut pkeys = party_keys.clone();
         pkeys.extend(cand.values().map(|r| r.signer.clone()));
-        let p = seats::presented_over(
+        // Anybody can write a consent about the key; the party's own alone is waited for, and
+        // of theirs what a key on their list signed: a device that was put off it is anybody.
+        let mut mine: BTreeSet<Key> = live.iter().map(|d| d.key.clone()).collect();
+        mine.insert(signer.clone());
+        let (own, others) = by_party(cand.values(), &mine);
+        let p = seats::presented_beside(
             dir,
-            cand.keys().copied().collect(),
+            own,
+            others,
             pkeys.into_iter().collect(),
+            BTreeSet::new(),
         )
         .await?;
         let (prev, cites) = p.read(|sc, _| {
@@ -737,14 +759,16 @@ where
     // proven is no voice and is left out (never a wait).
     let (own_ids, in_rooms) = crate::ask::audience::bindings_outside_rooms(dir, subject).await?;
     let own_ids = rows::drop_unproven(dir, own_ids).await?;
-    let mut ids1: BTreeSet<RowId> = own_ids.iter().copied().collect();
+    let about = seats::about_node(dir, &subject_key, &own_ids).await?;
+    let mut ids1: BTreeSet<RowId> = about.asked.iter().copied().collect();
     ids1.extend(at.copied());
-    let mut left1 = seats::owner_bindings_left_out(dir, &subject_key, &own_ids).await?;
+    let mut left1 = about.left_out;
     left1.extend(in_rooms);
     ids1.retain(|i| !left1.contains(i));
-    let p1 = seats::presented_over_leaving_out(
+    let p1 = seats::presented_beside(
         dir,
         ids1.into_iter().collect(),
+        about.found.clone(),
         vec![subject_key.clone()],
         left1.clone(),
     )
@@ -769,11 +793,13 @@ where
     //    that was a roster key of the owner's identity at any time.
     let mut keys: BTreeSet<Key> = BTreeSet::new();
     keys.insert(subject_key.clone());
+    let mut live = keys.clone();
     if let Some(o) = &owner {
         keys.insert(o.clone());
         for d in seats::devices_of(dir, o, true, crate::ask::seats::Reader::Everyone).await? {
             keys.insert(d.key);
         }
+        live.extend(seats::person_keys(dir, o).await?);
     }
 
     let mut waiting: BTreeSet<RowId> = BTreeSet::new();
@@ -812,8 +838,10 @@ where
 
     // 3. Present them with the subject's ownership rows, every key lane read,
     //    and the cut.
-    let mut ids: BTreeSet<RowId> = counted.clone();
-    ids.extend(own_ids.iter().copied().filter(|i| !left1.contains(i)));
+    let read = held.values().chain(withdrawing.values());
+    let (mut ids, mut others) = by_party(read.filter(|r| counted.contains(&r.id)), &live);
+    ids.extend(about.asked);
+    others.extend(about.found);
     ids.extend(at.copied());
     let mut pkeys: BTreeSet<Key> = keys.clone();
     pkeys.extend(
@@ -822,13 +850,7 @@ where
             .filter(|r| counted.contains(&r.id))
             .map(|r| r.signer.clone()),
     );
-    let p = seats::presented_over_leaving_out(
-        dir,
-        ids.into_iter().collect(),
-        pkeys.into_iter().collect(),
-        left1,
-    )
-    .await?;
+    let p = seats::presented_beside(dir, ids, others, pkeys.into_iter().collect(), left1).await?;
 
     p.read(|sc, spec| -> Result<CapacityConsent, AskError> {
         let kv = spec.key_view.ok_or(AskError::Undecided {
@@ -978,12 +1000,13 @@ where
     // 1. The node's owner, from the ownership rows and the node's key lane.
     let (own_ids, in_rooms) = crate::ask::audience::bindings_outside_rooms(dir, node).await?;
     let own_ids = rows::drop_unproven(dir, own_ids).await?;
-    let mut left1 = seats::owner_bindings_left_out(dir, &node_key, &own_ids).await?;
+    let about = seats::about_node(dir, &node_key, &own_ids).await?;
+    let mut left1 = about.left_out;
     left1.extend(in_rooms);
-    let own_ids: Vec<RowId> = own_ids.into_iter().filter(|i| !left1.contains(i)).collect();
-    let p1 = seats::presented_over_leaving_out(
+    let p1 = seats::presented_beside(
         dir,
-        own_ids.clone(),
+        about.asked.clone(),
+        about.found.clone(),
         vec![node_key.clone()],
         left1.clone(),
     )
@@ -1000,11 +1023,13 @@ where
     });
     let mut keys: BTreeSet<Key> = BTreeSet::new();
     keys.insert(node_key.clone());
+    let mut live = keys.clone();
     if let Some(o) = &owner {
         keys.insert(o.clone());
         for d in seats::devices_of(dir, o, true, crate::ask::seats::Reader::Everyone).await? {
             keys.insert(d.key);
         }
+        live.extend(seats::person_keys(dir, o).await?);
     }
 
     // 2. The held grants about the node, and the withdrawals that count.
@@ -1030,8 +1055,10 @@ where
     } = settle(dir, &held, &mut waiting).await?;
 
     // 3. Present them with the node's ownership rows and every key lane read.
-    let mut ids: BTreeSet<RowId> = counted.clone();
-    ids.extend(own_ids.iter().copied());
+    let read = held.values().chain(withdrawing.values());
+    let (mut ids, mut others) = by_party(read.filter(|r| counted.contains(&r.id)), &live);
+    ids.extend(about.asked);
+    others.extend(about.found);
     let mut pkeys: BTreeSet<Key> = keys;
     pkeys.extend(
         held.values()
@@ -1039,13 +1066,7 @@ where
             .filter(|r| counted.contains(&r.id))
             .map(|r| r.signer.clone()),
     );
-    let p = seats::presented_over_leaving_out(
-        dir,
-        ids.into_iter().collect(),
-        pkeys.into_iter().collect(),
-        left1,
-    )
-    .await?;
+    let p = seats::presented_beside(dir, ids, others, pkeys.into_iter().collect(), left1).await?;
 
     p.read(|sc, spec| -> Result<CommunityTrustConsent, AskError> {
         let kv = spec.key_view.ok_or(AskError::Undecided {

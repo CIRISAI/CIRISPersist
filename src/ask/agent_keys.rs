@@ -733,7 +733,7 @@ where
     }
     let mut waits = Vec::new();
     for v in r.voices.iter().filter(|v| v.iss == *owner) {
-        match authority::speaks_for(dir, &r, &v.key, owner, &[]).await? {
+        match authority::speaks_for(dir, &r, &v.key, owner, &[], None).await? {
             Speaks::Yes { party } if party == *owner => return Ok(Read::Is(())),
             Speaks::Yes { .. } | Speaks::No => {}
             Speaks::NotYet { waits_on } => waits.push(waits_on),

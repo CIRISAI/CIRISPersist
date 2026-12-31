@@ -18,7 +18,9 @@ use ciris_persist::ask::moderation::{content_class_flag, window_held, window_hel
 use ciris_persist::ask::moderation::{window_landing, Flag, Landing, WindowAt};
 use ciris_persist::ask::produce::*;
 use ciris_persist::ask::rows::forget_kept_for_tests;
-use ciris_persist::ask::seats::{concluded_room, group_id32, group_text, person_keys};
+use ciris_persist::ask::seats::{
+    concluded_room, group_id32, group_text, person_keys, rows_left_out,
+};
 use ciris_persist::federation::edition2::emit::{Draft, DELEGATES_TO_FAMILY};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
@@ -74,6 +76,14 @@ impl Scene {
             }
             Err(e) => format!("{e:?}"),
         }
+    }
+
+    /// Whether the room's reading names the row `st` as one that waits.
+    async fn names(&self, st: &[u8]) -> bool {
+        let dir = self.w.engine().federation_directory();
+        let gid = group_id32(&self.w.group).expect("a group id");
+        let left = rows_left_out(dir.as_ref(), &gid).await.expect("the room");
+        left.iter().any(|l| l.row == id(st))
     }
 
     /// Whether the answer is another than before `what`; it is the one the store gives now.
@@ -239,7 +249,8 @@ fn a_row_between_brings_a_removed_key_back() {
 }
 
 /// A second room whose founding names the first room's head. A row of the second that waits
-/// for something makes the first wait: the founding row is in its past.
+/// for something is of the first as well: the founding row is in its past. The first is read
+/// on, and names it.
 #[test]
 fn a_row_of_another_room_stands_on_this_one() {
     scene(|| async {
@@ -273,7 +284,7 @@ fn a_row_of_another_room_stands_on_this_one() {
         });
         let st = sign(&s.w.ra, &d).await;
         assert!(s.put(&st, "a duty in the second room").await);
-        assert!(s.last.contains("Waiting"), "{}", s.last);
+        assert!(s.names(&st).await, "{}", s.last);
     });
 }
 
@@ -293,7 +304,7 @@ fn a_row_names_the_room_by_its_other_name() {
         });
         let st = sign(&s.w.rb, &d).await;
         assert!(s.put(&st, "a duty under the other name").await);
-        assert!(s.last.contains("Waiting"), "{}", s.last);
+        assert!(s.names(&st).await, "{}", s.last);
     });
 }
 

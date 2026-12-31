@@ -990,12 +990,12 @@ pub mod orchestrate {
         }
         // A NULL slot is confirmed, and no slot at all projects a grant that
         // concluded once its sealing row landed ([`sealed_slot`]).
+        // The voice says whose grants to look among; whether one concludes is read of the row.
         let viewer = viewer_key_id.to_owned();
-        let voice =
-            crate::ask::seats::person_of_key(backend, &viewer, crate::ask::seats::Reader::Everyone)
-                .await
-                .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
-                .unwrap_or(viewer);
+        let voice = crate::ask::seats::person_of_own_key(backend, &viewer)
+            .await
+            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
+            .map_or(viewer, |(voice, _)| voice);
         crate::ask::content_grants::sealed_slot(backend, &voice, at_rest_sha256, viewer_key_id)
             .await
             .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))
@@ -1388,41 +1388,6 @@ pub mod blob_invariants {
     fn sha(bytes: &[u8]) -> [u8; 32] {
         use sha2::Digest as _;
         sha2::Sha256::digest(bytes).into()
-    }
-
-    // ── I21 ──────────────────────────────────────────────────────────────
-    /// A matcher double that records every body it is shown.
-    pub struct RecordingMatcher {
-        /// Every body `check` was shown, in order.
-        pub seen: std::sync::Mutex<Vec<Vec<u8>>>,
-        /// Report a match (policy: refuse) for every body.
-        pub refuse: bool,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::federation::PerceptualHashMatcher for RecordingMatcher {
-        async fn check(
-            &self,
-            _sha256: &[u8; 32],
-            body: &[u8],
-        ) -> Result<crate::federation::HashMatchResult, crate::federation::HashMatchError> {
-            self.seen.lock().unwrap().push(body.to_vec());
-            Ok(if self.refuse {
-                crate::federation::HashMatchResult::Match {
-                    database: crate::federation::HashDatabaseId("i21".into()),
-                    score: 0.99,
-                    threshold: 0.5,
-                }
-            } else {
-                crate::federation::HashMatchResult::NoMatch
-            })
-        }
-        fn databases(&self) -> &[crate::federation::HashDatabaseId] {
-            &[]
-        }
-        fn on_match_policy(&self) -> crate::federation::OnMatchPolicy {
-            crate::federation::OnMatchPolicy::Refuse
-        }
     }
 
     // ═════════════════════════════════════════════════════════════════════

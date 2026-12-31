@@ -200,18 +200,24 @@ where
     let Some(v) = t.voices.first().filter(|v| v.iss == v.key) else {
         return Ok(author_of(t));
     };
-    match Box::pin(crate::ask::authority::author_of(dir, t, &v.key)).await {
+    let room = crate::ask::seats::room_of_row(t);
+    let author = crate::ask::authority::author_of(dir, t, &v.key, room.as_deref());
+    match Box::pin(author).await {
         Ok(Ok(p)) => Ok(p.unwrap_or_else(|| author_of(t))),
         Ok(Err(lacks)) => Err(format!("whose row it is waits on {}", lacks.hex())),
         Err(e) => Err(e.to_string()),
     }
 }
 
+/// The person a key belongs to (a room key's is its voice, with the room it is
+/// one in), or why that cannot be told.
+type Whose = Result<Option<(Key, Option<String>)>, String>;
+
 /// The keys this holder holds (the host's and the engine's own), each with
 /// the person it belongs to, read once.
 #[derive(Clone, Debug)]
 pub struct Mine {
-    keys: Vec<(Key, Result<Option<Key>, String>)>,
+    keys: Vec<(Key, Whose)>,
 }
 
 /// Reads who each of this holder's keys belongs to.
@@ -225,10 +231,8 @@ where
     }
     let mut keys = Vec::with_capacity(all.len());
     for k in all {
-        let p = crate::ask::seats::person_of_key(dir, &k, crate::ask::seats::Reader::Everyone)
-            .await
-            .map_err(|e| e.to_string());
-        keys.push((k, p));
+        let p = crate::ask::seats::person_of_own_key(dir, &k).await;
+        keys.push((k, p.map_err(|e| e.to_string())));
     }
     Mine { keys }
 }
@@ -258,7 +262,7 @@ where
             return Ok(true);
         }
         match p {
-            Ok(Some(p)) if p == author || author_person.is_some_and(|q| q == p) => {
+            Ok(Some((p, _))) if p == author || author_person.is_some_and(|q| q == p) => {
                 return Ok(true);
             }
             Ok(_) => {}
@@ -269,8 +273,8 @@ where
     // author's key on one of them keeps the copy.
     for (k, p) in &mine.keys {
         let Ok(p) = p else { continue };
-        let who = p.as_ref().unwrap_or(k);
-        match crate::ask::seats::person_keys(dir, who).await {
+        let (who, room) = p.as_ref().map_or((k, None), |(p, r)| (p, r.as_deref()));
+        match crate::ask::seats::person_keys_in(dir, who, room).await {
             Ok(list) if list.contains(author) => return Ok(true),
             Ok(_) => {}
             Err(e) => open = Some(format!("the device list of {who} cannot be read: {e}")),

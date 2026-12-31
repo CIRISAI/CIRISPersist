@@ -79,6 +79,11 @@ pub(crate) enum Speaks {
 /// hold (a withdrawal's target). An erased row stands in by its id and is not
 /// missing.
 ///
+/// v63.10.0 — `at_room` is the room in which the answer is asked, where `person` is a voice of a
+/// private room: the one of what the caller compares the party with (the target of a
+/// withdrawal, the room that is read), never the one `row` is placed in, which is its signer's
+/// choice. A key can begin a list in any room and put on it whom it likes. `None`: the person.
+///
 /// # Errors
 /// A read failure.
 pub(crate) async fn speaks_for<D>(
@@ -87,6 +92,7 @@ pub(crate) async fn speaks_for<D>(
     key: &Key,
     person: &Key,
     standing: &[RowId],
+    at_room: Option<&str>,
 ) -> Result<Speaks, rows::Error>
 where
     D: FederationDirectory + ?Sized,
@@ -94,7 +100,7 @@ where
     if key != person && super::agent_keys::is_agent(dir, person).await? {
         return super::agent_keys::speaks(dir, row, key, person).await;
     }
-    let held = match held(dir, row, key, person, standing).await? {
+    let held = match held(dir, row, key, person, standing, at_room).await? {
         Ok(h) => h,
         Err(e) if seats::is_split(&e, &row.id) => return Ok(Speaks::No),
         Err(e) => {
@@ -157,17 +163,17 @@ where
     // not told yet.
     let others = named_with_its_voice(&held.set, key, person);
     if others.is_empty() {
-        return by_record(dir, row).await;
+        return by_record(dir, row, at_room).await;
     }
     let keys = [key.clone(), person.clone()]
         .into_iter()
         .chain(others.iter().cloned())
         .collect();
-    let set = match presented(dir, row, keys, standing).await? {
+    let set = match presented(dir, row, keys, standing, at_room).await? {
         Ok(set) => set,
         Err(e) => {
             waits_on(e, row.id)?;
-            return by_record(dir, row).await;
+            return by_record(dir, row, at_room).await;
         }
     };
     let held = Held {
@@ -176,18 +182,18 @@ where
     };
     match held.now(key) {
         Now::Of(_) => Ok(Speaks::No),
-        Now::Itself | Now::NoOne => by_record(dir, row).await,
+        Now::Itself | Now::NoOne => by_record(dir, row, at_room).await,
     }
 }
 
 /// The answer where no list read here links the key to the person: yes where
 /// the rows held prove the key one of the person's all the same (a key the
 /// person rotated to, [`held_proof_of_iss`]), else not told yet.
-async fn by_record<D>(dir: &D, row: &PRow) -> Result<Speaks, rows::Error>
+async fn by_record<D>(dir: &D, row: &PRow, at_room: Option<&str>) -> Result<Speaks, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(match held_proof_of_iss(dir, row, false).await? {
+    Ok(match held_proof_of_iss(dir, row, false, at_room).await? {
         Some(party) => Speaks::Yes { party },
         None => Speaks::NotYet { waits_on: row.id },
     })
@@ -205,11 +211,12 @@ pub(super) async fn author_of<D>(
     dir: &D,
     row: &PRow,
     key: &Key,
+    at_room: Option<&str>,
 ) -> Result<Result<Option<Key>, RowId>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let held = match held(dir, row, key, key, &[]).await? {
+    let held = match held(dir, row, key, key, &[], at_room).await? {
         Ok(h) => h,
         Err(e) if seats::is_split(&e, &row.id) => return Ok(Ok(None)),
         Err(e) => return waits_on(e, row.id).map(Err),
@@ -307,6 +314,7 @@ async fn held<D>(
     key: &Key,
     person: &Key,
     standing: &[RowId],
+    at_room: Option<&str>,
 ) -> Result<Result<Held, AskError>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
@@ -315,7 +323,7 @@ where
     if person != key {
         keys.push(person.clone());
     }
-    let set = match presented(dir, row, keys.clone(), standing).await? {
+    let set = match presented(dir, row, keys.clone(), standing, at_room).await? {
         Ok(set) => set,
         Err(e) => return Ok(Err(e)),
     };
@@ -328,7 +336,7 @@ where
         return Ok(Ok(Held { set, persons }));
     }
     keys.extend(persons.iter().cloned());
-    Ok(presented(dir, row, keys, standing)
+    Ok(presented(dir, row, keys, standing, at_room)
         .await?
         .map(|set| Held { set, persons }))
 }
@@ -349,12 +357,14 @@ async fn presented<D>(
     row: &PRow,
     keys: Vec<Key>,
     standing: &[RowId],
+    at_room: Option<&str>,
 ) -> Result<Result<Presented, AskError>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut dropped: BTreeSet<RowId> = BTreeSet::new();
     let mut over_names = false;
+    let room = at_room.map(str::to_owned);
     loop {
         let over = if over_names {
             row.names
@@ -365,7 +375,9 @@ where
         } else {
             vec![row.id]
         };
-        let res = seats::presented_for_signers(dir, over, keys.clone(), dropped.clone()).await;
+        let read =
+            seats::presented_for_signers(dir, over, keys.clone(), dropped.clone(), room.clone());
+        let res = read.await;
         // A row of the set (a key's own revocation) may name the record of a
         // device no list has. The record links no key: the set is read without
         // it, so the rows that end the key are.
@@ -414,6 +426,7 @@ pub(crate) async fn speak_for_authors<D>(
     dir: &D,
     rows: &[&PRow],
     standing: &[RowId],
+    at_room: Option<&str>,
 ) -> Result<Vec<Speaks>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
@@ -421,7 +434,7 @@ where
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         out.push(match r.voices.first() {
-            Some(v) => Box::pin(speaks_for(dir, r, &v.key, &v.iss, standing)).await?,
+            Some(v) => Box::pin(speaks_for(dir, r, &v.key, &v.iss, standing, at_room)).await?,
             None => Speaks::No,
         });
     }

@@ -1233,7 +1233,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("revocation_fold_target", Class::Plumbing),
     ("root_hash_from_bytes", Class::Plumbing),
     ("safe_get_with", Class::Plumbing),
-    ("scope_blob_symbol_from_pg_row", Class::Delegates),
     ("seal_content_kem_private", Class::Plumbing),
     ("serialize_signature", Class::Plumbing),
     ("serialize_witness_signatures", Class::Plumbing),

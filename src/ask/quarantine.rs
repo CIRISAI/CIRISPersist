@@ -120,15 +120,30 @@ where
     // The markers alone first, each by itself: one that cannot be read, a
     // stranger's among them, must neither withhold nor hide one that stands.
     let mut stands = Vec::new();
+    let mut unread = false;
+    let mut may_stand = None;
     for m in about {
         match super::moderation::lone_act_in_force(dir, &gid, &m).await {
             Ok(true) => stands.push(m),
             Ok(false) => {}
             Err(e) if super::key_grants::is_storage_failure(&e) => return Err(e),
-            Err(_) => {}
+            Err(AskError::UndecidedAt { what, row }) if what == seats::WHAT_UNREAD_ABOUT => {
+                may_stand = Some(row);
+            }
+            Err(_) => unread = true,
         }
     }
+    if let Some(w) = may_stand.filter(|_| stands.is_empty()) {
+        return Ok(Withheld::Waits(w));
+    }
     if stands.is_empty() {
+        // Where the room itself cannot be read, no marker in it can be, one that stands among
+        // them: the row waits for the room, as its placement does.
+        if unread {
+            if let Err(AskError::Waiting { lacks, .. }) = seats::concluded_room(dir, &gid).await {
+                return Ok(Withheld::Waits(lacks.first().copied().unwrap_or(*row)));
+            }
+        }
         return Ok(Withheld::Free);
     }
     let mut seed = stands.clone();

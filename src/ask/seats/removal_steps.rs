@@ -15,7 +15,7 @@
 
 use super::{
     fam, identity_types, present_for, rows, text_member, AskError, Key, PRow, RowId, Seed,
-    LIST_WINDOWS, P_KEY_RECORD, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
+    LIST_WINDOWS, P_KEY_RECORD, P_OBJECTION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
 };
 use crate::ask::moderation::{window_held_citing, window_landing, Landing, WindowAt};
 use crate::ask::produce::{
@@ -735,6 +735,23 @@ where
     )
     .await?;
     let law = p.law();
+    // Who said no in a row whose past is not all held: the reading goes on without it, but it is
+    // held here, and no step is made as if nobody had said so.
+    let waiting: Vec<&PRow> = (p.stalled.iter())
+        .filter(|s| s.seated)
+        .map(|s| &s.row)
+        .collect();
+    let raised = |r: &PRow| {
+        let says = text_member(r, "dimension");
+        fam(r, P_OBJECTION) && says.is_some_and(|d| d.split(':').nth(1) == Some("raised"))
+    };
+    let taken_back = |a: &PRow| {
+        (waiting.iter())
+            .any(|w| w.row_type == "withdraws" && names(w, "target", &a.id) && w.signer == a.signer)
+    };
+    let says_no: Vec<&PRow> = (waiting.iter().copied())
+        .filter(|r| r.row_type != "withdraws" && raised(r) && !taken_back(r))
+        .collect();
     p.read(|c, spec| {
         let all: Vec<&PRow> = c.cs().iter().map(|&i| c.g.row(i)).collect();
         let keys = seat::person_keys(c, law, spec, person);
@@ -791,6 +808,11 @@ where
                             })
                     })
                     .map(|a| a.signer.clone())
+                    .chain(
+                        (says_no.iter())
+                            .filter(|a| names(a, "answers", &r.id) && keys.contains(&a.signer))
+                            .map(|a| a.signer.clone()),
+                    )
                     .collect();
                 (
                     r.asserted_at_ms,

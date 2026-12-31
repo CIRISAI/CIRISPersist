@@ -54,7 +54,10 @@ impl Keep for Presented {
     }
 
     fn same(&self, other: &Self) -> bool {
-        let of = |p: &Self| format!("{:?} {:?}", p.rows, p.stalled);
+        let of = |p: &Self| {
+            let whole = format!("{:?} {:?}", p.rows, p.stalled);
+            format!("{whole} {:?} {:?}", p.unread, p.leaving)
+        };
         self.over == other.over
             && self.geographic_held == other.geographic_held
             && of(self) == of(other)

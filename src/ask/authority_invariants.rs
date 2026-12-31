@@ -43,7 +43,7 @@ async fn ask(w: &RosterWorld, target: &[u8], who: &Person) -> (Speaks, RowId) {
         .expect("the row is presented");
     let v = row.voices[0].clone();
     let dir = w.a.engine.federation_directory();
-    let got = speaks_for(dir.as_ref(), &row, &v.key, &v.iss, &[])
+    let got = speaks_for(dir.as_ref(), &row, &v.key, &v.iss, &[], None)
         .await
         .expect("read");
     (got, row.id)

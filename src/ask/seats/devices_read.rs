@@ -8,7 +8,8 @@
 //! [`gap_adding`], is the row that adds MY key among them.
 
 use super::{
-    devices_of, fam, person_keys_read, text_member, AskError, Device, LeftOutRow, P_OCCURRENCE,
+    devices_of_in, fam, person_keys_read_in, text_member, AskError, Device, LeftOutRow,
+    P_OCCURRENCE,
 };
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
@@ -52,8 +53,25 @@ pub async fn devices_of_read<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let devices = devices_of(dir, identity, history, crate::ask::seats::Reader::Everyone).await?;
-    let left_out = person_keys_read(dir, identity).await?.left_out;
+    devices_of_read_in(dir, identity, history, None).await
+}
+
+/// [`devices_of_read`] of a voice in the room `room` ([`super::person_keys_in`]).
+///
+/// # Errors
+/// As [`devices_of`].
+pub(crate) async fn devices_of_read_in<D>(
+    dir: &D,
+    identity: &Key,
+    history: bool,
+    room: Option<&str>,
+) -> Result<DevicesRead, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let everyone = crate::ask::seats::Reader::Everyone;
+    let devices = devices_of_in(dir, identity, room, history, everyone).await?;
+    let left_out = person_keys_read_in(dir, identity, room).await?.left_out;
     Ok(DevicesRead { devices, left_out })
 }
 

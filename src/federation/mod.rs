@@ -314,7 +314,6 @@ pub(crate) mod optional_capability;
 /// test the ALLOW path — not just the deny path.
 #[cfg(any(test, feature = "test-anchor"))]
 pub use operational::test_support as accord_test_support;
-pub mod perceptual_hash;
 // v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the single
 // canonical federation-key registration admission gate (hybrid-verify
 // the registration + §7 reserved-prefix identity rules + fail-secure).
@@ -561,12 +560,12 @@ pub use blackhole::{BlackholeRecord, BlackholeRules, RETICULUM_IDENTITY_HASH_LEN
 pub use blobs::{
     AbandonFloorReport, BlobBody, BlobEpochBinding, BlobError, BlobHead, BlobProvenanceRow,
     BlobRange, BlobStorage, ChunkKeyRef, ChunkManifest, ChunkRef, DekKeyState, EpochBinding,
-    EvictActorReport, ExternalRef, GrantWrap, GroupDekRef, ManifestChildRef, ManifestChildRow,
-    ManifestRowSpec, MemberGrant, NestedManifest, ParsedManifest, PutBlobScopedResult,
-    RosterPartition, ScopeBlobSymbol, StorageFloor, StreamChunkRef, StreamChunks, StreamClaim,
-    StreamDekRecord, StreamHead, StreamKeySlot, StreamKeyState, CHUNK_KEYS_STREAM_EPOCH,
-    CHUNK_MANIFEST_VERSION, CHUNK_MANIFEST_VERSION_NESTED, CHUNK_MANIFEST_VERSION_SEALED,
-    CHUNK_MANIFEST_VERSION_STREAM, DEFAULT_INLINE_BYTES_CAP,
+    EvictActorReport, ExternalRef, GrantWrap, ManifestChildRef, ManifestChildRow, ManifestRowSpec,
+    MemberGrant, NestedManifest, ParsedManifest, PutBlobScopedResult, RosterPartition,
+    StorageFloor, StreamChunkRef, StreamChunks, StreamClaim, StreamDekRecord, StreamHead,
+    StreamKeySlot, StreamKeyState, CHUNK_KEYS_STREAM_EPOCH, CHUNK_MANIFEST_VERSION,
+    CHUNK_MANIFEST_VERSION_NESTED, CHUNK_MANIFEST_VERSION_SEALED, CHUNK_MANIFEST_VERSION_STREAM,
+    DEFAULT_INLINE_BYTES_CAP,
 };
 pub use cohort::{Cohort, GroupRef, GroupVersion, RevokeSpec, RosterMember};
 pub use crossing::{
@@ -597,10 +596,6 @@ pub use identity_aggregate::{
     ContentKemIdentity, LocalIdentityAggregate, LOCAL_IDENTITY_AGGREGATE_VERSION,
 };
 pub use operational::{PartnerRecord, PARTNER_RECORD_MEMBER};
-pub use perceptual_hash::{
-    HashDatabaseId, HashMatchError, HashMatchResult, MatcherUnreachablePolicy,
-    NullPerceptualHashMatcher, OnMatchPolicy, PerceptualHashMatcher, SharedMatcher,
-};
 #[cfg(feature = "host")]
 pub use replication::StatvfsFreeBytes;
 pub use replication::{

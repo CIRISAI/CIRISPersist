@@ -988,6 +988,8 @@ where
     #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
     let of_an_agent = false;
     let node = node.map(|n| if of_an_agent { &nobody } else { n });
+    // Whose a key is, is asked in the room of the row.
+    let room = crate::ask::seats::room_of_row(&t);
     let mut lacks: Vec<RowId> = Vec::new();
     let subjects: Vec<Key> = t
         .payload
@@ -1101,10 +1103,7 @@ where
         for k in &keys {
             let read = match person.get(k) {
                 Some(p) => Ok(Some(p.clone())),
-                None => {
-                    crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
-                        .await
-                }
+                None => crate::ask::seats::person_of_key_in(dir, k, room.as_deref()).await,
             };
             match read {
                 Ok(Some(p)) => {

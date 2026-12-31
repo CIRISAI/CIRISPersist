@@ -155,9 +155,6 @@ pub struct SqliteBackend {
     /// one engine's traffic into another's budget. Always on — the limit
     /// is a substrate constant, not an operator knob.
     peer_write_quota: crate::federation::replication::admission::PeerWriteQuota,
-    /// v3.6.0 (CIRISPersist#134) — perceptual-hash matcher for the
-    /// `put_blob_signing` admission hook. `None` = no hook (default).
-    perceptual_hash_matcher: std::sync::RwLock<Option<crate::federation::SharedMatcher>>,
     /// v4.0 (CIRISConformance#11 round 2) — per-backend-instance
     /// repository-statistics cache (§7.1). Scoped to *this* backend so a
     /// SQLite engine never serves an entry a prior Postgres engine wrote
@@ -686,7 +683,6 @@ impl SqliteBackend {
             admission_gate: std::sync::RwLock::new(None),
             self_key_id: std::sync::RwLock::new(None),
             peer_write_quota: crate::federation::replication::admission::PeerWriteQuota::new(),
-            perceptual_hash_matcher: std::sync::RwLock::new(None),
             repo_stats_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             wire_index_locks: Default::default(),
@@ -743,16 +739,6 @@ impl SqliteBackend {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
-    }
-
-    /// v3.6.0 (CIRISPersist#134) — install the perceptual-hash matcher
-    /// consulted by `put_blob_signing` for inline-body writes. `None`
-    /// removes the hook (the default state).
-    pub fn set_perceptual_hash_matcher(&self, matcher: Option<crate::federation::SharedMatcher>) {
-        *self
-            .perceptual_hash_matcher
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = matcher;
     }
 
     /// v2.5.0 (CIRISPersist#102 Ask 4) — install a per-axis
@@ -6625,60 +6611,6 @@ fn sqlite_row_tuple_to_peer_metadata(
 // attestation FK violation rolls back the blob row too (atomic
 // put_blob semantic).
 
-/// v9.1.0 (CIRISPersist#243, FSD §2.4) — a raw `federation_scope_blobs`
-/// row as read from rusqlite, before fixed-width length validation.
-struct ScopeBlobRow {
-    symbol_index: i64,
-    nonce: Vec<u8>,
-    ciphertext: Vec<u8>,
-    tag: Vec<u8>,
-    group_dek_epoch: i64,
-}
-
-/// rusqlite row mapper for the `symbol_index, nonce, ciphertext, tag,
-/// group_dek_epoch` projection.
-fn scope_blob_row_from_sqlite(r: &rusqlite::Row<'_>) -> Result<ScopeBlobRow, rusqlite::Error> {
-    Ok(ScopeBlobRow {
-        symbol_index: r.get::<_, i64>(0)?,
-        nonce: r.get::<_, Vec<u8>>(1)?,
-        ciphertext: r.get::<_, Vec<u8>>(2)?,
-        tag: r.get::<_, Vec<u8>>(3)?,
-        group_dek_epoch: r.get::<_, i64>(4)?,
-    })
-}
-
-/// Length-check the fixed-width columns and build the typed
-/// [`crate::federation::ScopeBlobSymbol`].
-fn scope_blob_symbol_from_sqlite_row(
-    row: ScopeBlobRow,
-) -> Result<crate::federation::ScopeBlobSymbol, crate::federation::BlobError> {
-    let symbol_index = u16::try_from(row.symbol_index).map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.symbol_index out of u16 range: {}",
-            row.symbol_index
-        ))
-    })?;
-    let nonce: [u8; 24] = row.nonce.as_slice().try_into().map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.nonce is {} bytes, expected 24",
-            row.nonce.len()
-        ))
-    })?;
-    let tag: [u8; 16] = row.tag.as_slice().try_into().map_err(|_| {
-        crate::federation::BlobError::Backend(format!(
-            "federation_scope_blobs.tag is {} bytes, expected 16",
-            row.tag.len()
-        ))
-    })?;
-    Ok(crate::federation::ScopeBlobSymbol {
-        symbol_index,
-        nonce,
-        ciphertext: row.ciphertext,
-        tag,
-        group_dek_epoch: row.group_dek_epoch.max(0) as u64,
-    })
-}
-
 /// v45.0.0 (CIRISPersist#871, FSD §5) — what the placement gate asks: the
 /// cohort this node holds a blob under, from the blob row the write NAMED.
 impl crate::federation::renditions::HeldBlobScope for SqliteBackend {
@@ -6718,13 +6650,6 @@ impl crate::federation::BlobStorage for SqliteBackend {
     fn inline_bytes_cap(&self) -> usize {
         self.inline_bytes_cap
             .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn perceptual_hash_matcher(&self) -> Option<crate::federation::SharedMatcher> {
-        self.perceptual_hash_matcher
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     // v3.9.2 (CIRISPersist#153 Ask 5, CEG 0.7 §10.1.4) — store blob
@@ -7266,34 +7191,6 @@ impl crate::federation::BlobStorage for SqliteBackend {
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
-    async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> Result<(), crate::federation::BlobError> {
-        let comm = community_key_id.to_owned();
-        let minter = minter_key_id.to_owned();
-        let v: Option<i64> = retain.and_then(|n| i64::try_from(n).ok());
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            conn.execute(
-                "INSERT INTO federation_community_dek_epoch \
-                    (community_key_id, minter_key_id, epoch, retain_past_epochs) \
-                 VALUES (?1, ?2, 0, ?3) \
-                 ON CONFLICT (community_key_id, minter_key_id) \
-                 DO UPDATE SET retain_past_epochs = excluded.retain_past_epochs",
-                rusqlite::params![comm, minter, v],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::BlobError::Backend(format!(
-                "community_dek_set_retain_past_epochs: {e}"
-            ))
-        })
-    }
-
     /// v46.3.0 (#884, FSD/SELF_COLLECTIVE_TRANSFER.md §3 R4) — the minter of
     /// the bytes: the community binding's, else the content-axis key-grant
     /// row's attester (v55.0.0, #989).
@@ -7528,90 +7425,6 @@ impl crate::federation::BlobStorage for SqliteBackend {
                 crate::federation::BlobError::Backend(format!("community_dek_blob_epoch: {e}"))
             })?;
         Ok(row.map(|(c, m, e)| (c, m, e.max(0) as u64)))
-    }
-
-    // ── v9.1.0 (CC 1.13.3 / FSD §2.4, CIRISPersist#243) scope-blob store ──
-
-    async fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: crate::federation::GroupDekRef,
-    ) -> Result<(), crate::federation::BlobError> {
-        let record_id_vec = record_id.to_vec();
-        let symbol_index_i64 = symbol_index as i64;
-        let nonce_vec = nonce.to_vec();
-        let tag_vec = tag.to_vec();
-        let epoch_i64 = i64::try_from(group_dek_ref.epoch).map_err(|_| {
-            crate::federation::BlobError::InvalidArgument(
-                "group_dek_epoch exceeds i64 — federation_scope_blobs.group_dek_epoch is INTEGER"
-                    .into(),
-            )
-        })?;
-        // SQLite has no DEFAULT NOW(); the application supplies the
-        // wall-clock (the federation_blobs V053 discipline).
-        let now_iso = crate::host::clock::now().to_rfc3339();
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            // First-write-wins on (record_id, symbol_index): a re-put of the
-            // same symbol is a no-op (no LRU clock reset on a redundant write).
-            conn.execute(
-                "INSERT INTO federation_scope_blobs (\
-                    record_id, symbol_index, nonce, ciphertext, tag, group_dek_epoch, \
-                    admitted_at, last_accessed_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) \
-                 ON CONFLICT (record_id, symbol_index) DO NOTHING",
-                rusqlite::params![
-                    record_id_vec,
-                    symbol_index_i64,
-                    nonce_vec,
-                    ciphertext,
-                    tag_vec,
-                    epoch_i64,
-                    now_iso,
-                ],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| crate::federation::BlobError::Backend(format!("put_scope_blob: {e}")))?;
-        Ok(())
-    }
-
-    async fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        let record_id_vec = record_id.to_vec();
-        let symbol_index_i64 = symbol_index as i64;
-        let now_iso = crate::host::clock::now().to_rfc3339();
-        let row = self
-            .write(
-                move |conn| -> Result<Option<ScopeBlobRow>, rusqlite::Error> {
-                    // Bump the LRU clock first, then read (rusqlite has no UPDATE …
-                    // RETURNING on this driver version; two statements under one
-                    // lock are atomic enough — no concurrent writer holds the lock).
-                    conn.execute(
-                        "UPDATE federation_scope_blobs SET last_accessed_at = ?3 \
-                  WHERE record_id = ?1 AND symbol_index = ?2",
-                        rusqlite::params![record_id_vec, symbol_index_i64, now_iso],
-                    )?;
-                    conn.query_row(
-                        "SELECT symbol_index, nonce, ciphertext, tag, group_dek_epoch \
-                   FROM federation_scope_blobs \
-                  WHERE record_id = ?1 AND symbol_index = ?2",
-                        rusqlite::params![record_id_vec, symbol_index_i64],
-                        scope_blob_row_from_sqlite,
-                    )
-                    .optional()
-                },
-            )
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(format!("get_scope_blob: {e}")))?;
-        row.map(scope_blob_symbol_from_sqlite_row).transpose()
     }
 
     async fn load_or_init_content_master(&self) -> Result<[u8; 32], crate::federation::BlobError> {

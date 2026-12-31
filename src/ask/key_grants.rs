@@ -678,9 +678,10 @@ where
         let said = match grant_reading_of(dir, &p).await {
             Ok(GrantReading::Concludes { .. }) => Said::Concludes,
             Ok(_) => Said::Nothing,
-            // Another member's row naming the mint cannot hold the minter's
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            // Anybody else's row naming the mint cannot hold the minter's
             // answer up; the minter's own row that waits does.
-            Err(AskError::Waiting { .. }) if !p.voices.iter().any(|v| v.key == *minter) => continue,
+            Err(_) if !p.voices.iter().any(|v| v.key == *minter) => continue,
             Err(e) => return Err(e),
         };
         told.push((*p, said));
@@ -689,7 +690,8 @@ where
     let names = BTreeMap::from([(minter.clone(), names)]);
     let numbers = numbers_of(dir, family, community, &names).await?;
     let ids = told.iter().map(|(p, _)| p.id).collect();
-    let cr = seats::concluded_room_with(dir, &gid, ids).await?;
+    // Anybody can write a row that names this mint; the minter's own were read above.
+    let cr = seats::concluded_room_beside(dir, &gid, ids).await?;
     let wrap = cr.wrap_to();
     if (numbers.get(minter)).is_some_and(|n| has_a_later_mint(n, epoch, &wrap)) {
         return Ok(false);

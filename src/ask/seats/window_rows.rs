@@ -40,8 +40,8 @@
 //! and a pass that leaves out nothing new ends it.
 
 use super::{
-    fam, is_election_window, is_moderation_window, present_rows_with, with_concluded, AskError,
-    Key, PRow, RowId, RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
+    fam, is_election_window, is_moderation_window, present_all, with_concluded, AskError, Key,
+    PRow, RowId, RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
 };
 use crate::federation::edition2::names::single;
 use crate::present::k5::seat::{self, CommunityKind, Obj};
@@ -216,6 +216,7 @@ pub(super) fn left_out(
     law: &'static SeatLaw,
     asked: &BTreeSet<RowId>,
     reading: &super::stalled_rows::Reading,
+    here: &super::RoomNames,
 ) -> Result<BTreeSet<RowId>, AskError> {
     let rosters = &reading.rosters;
     let wins = classify(raw);
@@ -244,19 +245,24 @@ pub(super) fn left_out(
         .filter(|(_, r)| !(fam(r, P_WINDOW) && !read_elsewhere(raw, r)))
         .map(|(i, r)| (*i, r.clone()))
         .collect();
+    // Rows with a gap are among them, so one of these may be a row the reading has not met:
+    // none keeps the rules from being read. What cannot be read without the window rows, a
+    // change of a list made after one that landed, is not read here: its windows stay.
     let standins: BTreeSet<RowId> = reading.defects.keys().copied().collect();
-    let Ok(presented) = present_rows_with(&base, law, &standins) else {
-        return Ok(loose);
-    };
+    let (presented, unread) = present_all(&base, law, &standins, here)?;
     let by: BTreeMap<RowId, &PRow> = presented.iter().map(|r| (r.id, r)).collect();
     let bad = |e: String| AskError::Law(e);
     let rows = policy_rows(POLICY_JSON).map_err(|e| bad(format!("{e:?}")))?;
     let table = policy_table(POLICY_JSON).map_err(|e| bad(format!("{e:?}")))?;
     let mut openers: BTreeMap<RowId, Opener> = BTreeMap::new();
     for t in wins.values().filter_map(|w| w.target) {
-        openers
-            .entry(t)
-            .or_insert_with(|| read_opener(&t, raw, &by, law, &rows, &table, rosters));
+        openers.entry(t).or_insert_with(|| {
+            if unread.contains_key(&t) {
+                Opener::Unread
+            } else {
+                read_opener(&t, raw, &by, law, &rows, &table, rosters)
+            }
+        });
     }
     let out = with_concluded(&presented, law, |c, spec| {
         let rows_c: Vec<&PRow> = c.cs().iter().map(|&i| c.g.row(i)).collect();

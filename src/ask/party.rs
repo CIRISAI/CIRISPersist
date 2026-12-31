@@ -57,8 +57,8 @@ pub async fn bound_identity<D>(dir: &D, key: &Key) -> Result<Option<Key>, AskErr
 where
     D: FederationDirectory + ?Sized,
 {
-    let bound = match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
-        Ok(person) => match person.filter(|person| person != key) {
+    let bound = match seats::person_of_own_key(dir, key).await {
+        Ok(person) => match person.map(|(p, _)| p).filter(|person| person != key) {
             None => {
                 let now = crate::host::clock::now().timestamp_millis();
                 super::agent_keys::agent_of_key(dir, key, u64::try_from(now).unwrap_or(0))
@@ -109,7 +109,8 @@ where
             return Ok(vec![on]);
         }
     }
-    let read = seats::devices_of_read(dir, &pen.iss, false).await?;
+    let room = seats::room_of_own_key(dir, &own_key).await?;
+    let read = seats::devices_of_read_in(dir, &pen.iss, false, room.as_deref()).await?;
     // Only the gap that adds THIS key matters: another device's missing add
     // holds nothing up.
     if !read.devices.iter().any(|d| d.key == own_key) {
@@ -158,13 +159,15 @@ where
     let super::rows::Loaded::Row(r) = super::rows::load_row(dir, row).await? else {
         return Err(waiting(vec![*row]));
     };
+    // The row speaks in the room it is placed in.
+    let room = seats::room_of_row(&r);
     let mut lacks = Vec::new();
     for v in r
         .voices
         .iter()
         .filter(|v| Some(&v.iss) == r.author.as_ref())
     {
-        match speaks_for(dir, &r, &v.key, &v.iss, &[]).await? {
+        match speaks_for(dir, &r, &v.key, &v.iss, &[], room.as_deref()).await? {
             Speaks::Yes { party } => return Ok(Some(party)),
             Speaks::No => {}
             Speaks::NotYet { waits_on } => lacks.push(waits_on),
@@ -228,8 +231,33 @@ pub async fn statement_voice_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    // The row speaks in the room it is placed in.
+    let room = match super::rows::load_row(dir, row).await? {
+        super::rows::Loaded::Row(r) => seats::room_of_row(&r),
+        _ => None,
+    };
+    statement_voice_in(dir, row, kid, iss, own_row, room.as_deref()).await
+}
+
+/// v63.10.0 — [`statement_voice_at`], the lists asked in the room `at_room`: that of what the
+/// answer is compared with ([`super::authority::speaks_for`]).
+///
+/// # Errors
+/// As [`statement_voice_at`].
+pub(crate) async fn statement_voice_in<D>(
+    dir: &D,
+    row: &RowId,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+    at_room: Option<&str>,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let keys = vec![kid.clone(), iss.clone()];
-    let p = seats::presented_for_signers(dir, vec![*row], keys, BTreeSet::new()).await?;
+    let at_room = at_room.map(str::to_owned);
+    let p = seats::presented_for_signers(dir, vec![*row], keys, BTreeSet::new(), at_room).await?;
     let law = p.law();
     p.read(|sc, spec| {
         let at = sc.g.idx(row).ok_or(AskError::UndecidedAt {
@@ -273,28 +301,31 @@ pub async fn statement_voice_over_past<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    statement_voice_over_past_leaving_out(dir, past, kid, iss, own_row, BTreeSet::new()).await
+    let none = BTreeSet::new();
+    statement_voice_over_past_leaving_out(dir, past, kid, iss, own_row, none, None).await
 }
 
 /// [`statement_voice_over_past`] leaving `left_out` out of the rows and of the
 /// pasts they sit in (any depth): rows with an erasure record, which stand in
-/// by id and whose content a voice never depends on.
+/// by id and whose content a voice never depends on. The lists are asked in
+/// `at_room` ([`super::authority::speaks_for`]).
 ///
 /// # Errors
 /// As [`statement_voice_over_past`].
-pub async fn statement_voice_over_past_leaving_out<D>(
+pub(crate) async fn statement_voice_over_past_leaving_out<D>(
     dir: &D,
     past: Vec<RowId>,
     kid: &Key,
     iss: &Key,
     own_row: bool,
     left_out: BTreeSet<RowId>,
+    at_room: Option<String>,
 ) -> Result<StatementVoice<Key>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let p =
-        seats::presented_for_signers(dir, past, vec![kid.clone(), iss.clone()], left_out).await?;
+    let keys = vec![kid.clone(), iss.clone()];
+    let p = seats::presented_for_signers(dir, past, keys, left_out, at_room).await?;
     let law = p.law();
     p.read(|sc, spec| {
         let kv = spec.key_view.ok_or(AskError::Undecided {

@@ -16,6 +16,9 @@
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[allow(unused_macros)]
+#[path = "common/unread_world.rs"]
+mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
@@ -23,20 +26,27 @@ use ciris_persist::ask::moderation::{
     window_held_citing, window_landing, Landing, RemovalLanding, VoteState, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, config_set, evict_device, further_voice, key_record, occurrence, BindingScope,
-    ClaimScope, ConfigSet, Eviction, GrantPlacement, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, config_set, evict_device, found_room, further_voice, key_record, occurrence,
+    BindingScope, ClaimScope, ConfigSet, Eviction, Founder, Founding, GrantPlacement, GroupKind,
+    KeyRecord, Occurrence, OccurrenceKind, Pen, RoomKeyFacts,
 };
+use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
 use ciris_persist::ask::seats::{
-    device_removal_next, device_removal_next_citing, devices_of, RemovalStep,
+    concluded_room, device_removal_next, device_removal_next_citing, devices_of, group_id32,
+    person_of_key, Reader, RemovalStep,
 };
-use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::ask::withdrawals::withdrawn_held;
+use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft, Draft};
+use ciris_persist::federation::edition2::group_id::derive_group_id;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use unread_world::{redraft, with_also_cites};
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -243,6 +253,11 @@ impl World {
     /// An ordinary row of P about itself, `leaf` its key, dated `at`. It names
     /// nothing of the list.
     async fn post(&self, leaf: &str, at: u64) -> RowId {
+        put(&self.store, &self.signed_post(leaf, at).await).await
+    }
+
+    /// [`Self::post`], signed and not put.
+    async fn signed_post(&self, leaf: &str, at: u64) -> Vec<u8> {
         let value = Value::Map(vec![(Value::Text("n".into()), Value::Uint(at))]);
         let d = config_set(
             &self.p.pen,
@@ -257,8 +272,7 @@ impl World {
             },
         )
         .expect("post");
-        let st = self.p.engine.sign_draft(&d).await.expect("sign");
-        put(&self.store, &st).await
+        self.p.engine.sign_draft(&d).await.expect("sign")
     }
 
     /// Whether P is on the device list, read the same for everyone.
@@ -702,6 +716,243 @@ async fn past_the_cited_rows_the_device_asks_again(dsn: &str) {
     assert!(!w.on_list().await, "P is off the list");
 }
 
+/// The other device says no in time, and its answer names a row that is not here yet. It has
+/// said no all the same, now as when that row is here: no landing is made past it, and the person
+/// is told that the device objects.
+async fn no_step_past_an_answer_that_waits(dsn: &str) {
+    let w = world(dsn).await;
+    let next = |at: u64| {
+        let dir = w.store.federation_directory();
+        let (p, pen) = (w.p.pen.iss.clone(), &w.db.pen);
+        async move { device_removal_next(dir.as_ref(), &p, &p, pen, &[], at as i64).await }
+    };
+    let r = w.request(&w.add, 3_000).await;
+    let Ok(RemovalStep::Wait { draft, .. }) = next(3_100).await else {
+        panic!("the waiting row")
+    };
+    let held = w.db.engine.sign_draft(&draft).await.expect("sign");
+    put(&w.store, &held).await;
+    let late = w.signed_post("late", 3_500).await;
+    let no = w.objection(&r, None, 4_000).await;
+    let plain = w.p.engine.sign_draft(&no).await.expect("sign");
+    let sub = decode_statement(&plain).expect("a statement").sub;
+    let (family, row_type) = family_of_statement(&plain).expect("a family");
+    let no = redraft(&w.p.pen, &no, &sub, &row_type, &family, |m| {
+        with_also_cites(m, &[row(&late).0]);
+    });
+    put(&w.store, &w.p.engine.sign_draft(&no).await.expect("sign")).await;
+    for at in [4_100, 3_100 + DAY_MS, 4 + DAY_MS * 2] {
+        if at > DAY_MS * 2 {
+            put(&w.store, &late).await;
+        }
+        let step = next(at).await;
+        let Ok(RemovalStep::Objected { request, by }) = &step else {
+            panic!("P said no: {step:?}");
+        };
+        assert_eq!((request, by.len()), (&r, 1), "at {at}");
+        assert!(by.contains(&w.p.pen.iss));
+    }
+    assert!(w.on_list().await);
+}
+
+/// The first device of a person is taken off their list for good. It signs another first record of
+/// itself for the same list: the list stays as it was, whichever of the two ids is the lesser.
+async fn another_first_record_brings_no_device_back(dsn: &str) {
+    for lesser in [true, false] {
+        let w = world(dsn).await;
+        let dir = w.store.federation_directory();
+        let request = w.request(&w.add, 3_000).await;
+        let st = dir.edition2_voices(&request).await.expect("read").remove(0);
+        let more = further_voice(&st, &w.p.pen).expect("voice");
+        let more = w.p.engine.sign_draft(&more).await.expect("sign");
+        put(&w.store, &more).await;
+        assert!(!w.on_list().await, "P is off the list");
+        let first = RowId::of_statement(&w.p.record).expect("a row");
+        for at in 4_000.. {
+            let record = key_record_draft(&w.p.key, &["user"], at, None, None);
+            let st = w.p.engine.sign_draft(&record.expect("a record")).await;
+            let st = st.expect("sign");
+            if (RowId::of_statement(&st).expect("a row") < first) == lesser {
+                put(&w.store, &st).await;
+                break;
+            }
+        }
+        assert!(!w.on_list().await, "lesser {lesser}: it stays off");
+        let db = &w.db.pen.iss;
+        let whose = person_of_key(dir.as_ref(), db, Reader::Everyone).await;
+        assert_eq!(whose.expect("reads").as_ref(), Some(&w.p.pen.iss));
+    }
+}
+
+/// The first device of a person is taken off their list for good, by both of their devices. It
+/// signs a first record of itself for some room, which begins a list there, and puts a key of its
+/// own on that. None of this is a device of the person: not on their list, not in the public
+/// room they sit in, and what it takes back in their name stays. So it is where that room is not
+/// known here (`held`: false), and where it is a private room like any other.
+async fn a_record_for_a_room(dsn: &str, held: bool) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let founders = [Founder {
+        key: w.p.pen.iss.clone(),
+        role: None,
+    }];
+    let holder = [w.p.pen.iss.as_str()];
+    let founded = found_room(
+        &w.p.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "in the open",
+            founders: &founders,
+            duty_holders: &[("moderate", &holder)],
+            consensus_protocol: "majority",
+            founded_at_ms: 2_100,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("a public room");
+    let st = w.p.engine.sign_draft(&founded.draft).await.expect("sign");
+    put(&w.store, &st).await;
+    let post = w.signed_post("theirs", 2_200).await;
+    let post = put(&w.store, &post).await;
+    let gid = group_id32(&founded.group).expect("a group id");
+    let wrapped = async || {
+        let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
+        room.wrap_keys()
+    };
+    let (p, db) = (&w.p.pen.iss, &w.db.pen.iss);
+    assert_eq!(wrapped().await, BTreeSet::from([p.clone(), db.clone()]));
+    // Both agree to the removal: nothing the device does brings it back.
+    let request = w.request(&w.add, 3_000).await;
+    let st = dir.edition2_voices(&request).await.expect("read").remove(0);
+    let more = further_voice(&st, &w.p.pen).expect("voice");
+    let more = w.p.engine.sign_draft(&more).await.expect("sign");
+    put(&w.store, &more).await;
+    assert!(!w.on_list().await && wrapped().await == BTreeSet::from([db.clone()]));
+    // The record for a room, and a key of its own on the list that begins with it.
+    let founder = person("user").await;
+    let nonce = fresh();
+    let theirs = &founder.pen.iss;
+    let there = derive_group_id("community", &[theirs.as_str()], 3_600, &nonce);
+    if held {
+        let first = room_record(&founder, &there, 10, None).await;
+        let first = put(&w.store, &first).await;
+        let founders = [Founder {
+            key: theirs.clone(),
+            role: None,
+        }];
+        let holder = [theirs.as_str()];
+        let founded = found_room(
+            &founder.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "of their own",
+                founders: &founders,
+                duty_holders: &[("moderate", &holder)],
+                consensus_protocol: "majority",
+                founded_at_ms: 3_600,
+                nonce: &nonce,
+                membership: Some("private"),
+                cites: &[first.0],
+                voice: Some(&first.0),
+            },
+        );
+        let draft = founded.expect("a private room").draft;
+        let st = founder.engine.sign_draft(&draft).await.expect("sign");
+        put(&w.store, &st).await;
+        let gid = group_id32(&there).expect("a group id");
+        concluded_room(dir.as_ref(), &gid).await.expect("it reads");
+    }
+    let helper = person("user").await;
+    let first = room_record(&w.p, &there, 11, None).await;
+    let first = put(&w.store, &first).await;
+    let record = room_record(&helper, &there, 12, Some(p)).await;
+    let record = put(&w.store, &record).await;
+    let add = Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: p,
+        occurrence_key_id: &helper.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 4_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head: &first.0,
+        further_heads: &[],
+        cites: &[record.0],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::Community(&there),
+    };
+    let add = occurrence(&w.p.pen, &add).expect("an add");
+    let add = w.p.engine.sign_draft(&add).await.expect("sign");
+    put(&w.store, &add).await;
+    let more = further_voice(&add, &helper.pen).expect("voice");
+    let more = helper.engine.sign_draft(&more).await.expect("sign");
+    put(&w.store, &more).await;
+    assert!(!w.on_list().await, "it is no device of theirs");
+    for k in [p, &helper.pen.iss] {
+        let whose = person_of_key(dir.as_ref(), k, Reader::Everyone).await;
+        assert_ne!(whose.expect("reads").as_ref(), Some(p), "whose {k} is");
+    }
+    assert_eq!(wrapped().await, BTreeSet::from([db.clone()]));
+    let post_st = dir.edition2_voices(&post).await.expect("read").remove(0);
+    for (by, at) in [(&w.p, 5_000), (&helper, 5_001)] {
+        let pen = Pen {
+            kid: by.pen.kid,
+            iss: p.clone(),
+        };
+        let back = claim_withdraw(&pen, &post_st, None, at).expect("a withdrawal");
+        let back = by.engine.sign_draft(&back).await.expect("sign");
+        put(&w.store, &back).await;
+        let Loaded::Row(theirs) = load_row(dir.as_ref(), &post).await.expect("read") else {
+            panic!("the post is held");
+        };
+        let read = withdrawn_held(dir.as_ref(), &theirs).await.expect("read");
+        assert!(!matches!(read, Ok(Some(_))), "taken back by {}", by.pen.iss);
+    }
+}
+
+async fn a_record_for_a_room_brings_no_device_back(dsn: &str) {
+    a_record_for_a_room(dsn, false).await;
+}
+
+async fn a_record_for_a_room_that_is_held_brings_none_back(dsn: &str) {
+    a_record_for_a_room(dsn, true).await;
+}
+
+/// The record of `who`'s key as a key of the room `room`: the first of its voice, or a further
+/// one of `voice`.
+async fn room_record(who: &Person, room: &str, nonce: u8, voice: Option<&str>) -> Vec<u8> {
+    let kid = &who.pen.kid;
+    let commitment =
+        ciris_verify_core::edition2::room::seat_commitment(room, kid, &who.pen.iss, &[nonce; 32])
+            .expect("commitment");
+    let record = KeyRecord {
+        key: &who.key,
+        identity_types: &["user"],
+        asserted_at_ms: 3_500,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &[0x42; 1216],
+            seat_commitment: &commitment,
+            voice,
+        }),
+        issuer: None,
+    };
+    let record = key_record(&record).expect("a room key's record");
+    who.engine.sign_draft(&record).await.expect("sign")
+}
+
 macro_rules! both {
     ($name:ident, $body:ident $(, #[$attr:meta])*) => {
         mod $name {
@@ -750,6 +1001,19 @@ both!(
     the_objection_puts_the_device_back
 );
 both!(steps_of_a_removal, the_steps_of_a_removal);
+both!(answer_that_waits, no_step_past_an_answer_that_waits);
+both!(
+    another_first_record_brings_none_back,
+    another_first_record_brings_no_device_back
+);
+both!(
+    record_for_a_room_brings_no_device_back,
+    a_record_for_a_room_brings_no_device_back
+);
+both!(
+    record_for_a_held_room_brings_no_device_back,
+    a_record_for_a_room_that_is_held_brings_none_back
+);
 both!(
     past_the_cited_rows_asks_again,
     past_the_cited_rows_the_device_asks_again

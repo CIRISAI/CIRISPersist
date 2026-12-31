@@ -1678,22 +1678,22 @@ where
         read.extend(o.clone());
         owners.insert((*k).clone(), o);
     }
+    // Whose a key is, is asked in the room of the files, where they are of one.
+    let mut placed: BTreeSet<Option<String>> = files.iter().map(group_of).collect();
+    let room = placed.pop_first().flatten().filter(|_| placed.is_empty());
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
     let named: BTreeSet<Key> = owners.values().flatten().cloned().collect();
     for k in &read {
+        let v = crate::ask::seats::person_of_key_in(dir, k, room.as_deref())
+            .await
+            .map_err(AudienceError::from)?;
         // v63.9.0 — an owner is named by the person's first key, whether or not that
         // key is on their list still.
-        let v = if named.contains(k) {
-            Some(crate::ask::audience::person_of_owner(dir, k).await?)
-        } else {
-            crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
-                .await
-                .map_err(AudienceError::from)?
-        };
+        let v = v.or_else(|| named.contains(k).then(|| k.clone()));
         if let Some(p) = &v {
             if !keys.contains_key(p) {
-                let ks = crate::ask::seats::person_keys(dir, p)
+                let ks = crate::ask::seats::person_keys_in(dir, p, room.as_deref())
                     .await
                     .map_err(AudienceError::from)?;
                 keys.insert(p.clone(), ks);

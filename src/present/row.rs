@@ -54,6 +54,14 @@ impl PresentError {
             PresentError::NoAuthorStatement | PresentError::NoMemberStatement
         )
     }
+
+    /// Whether an owner binding lacks a proven voice of one of its two parties. It is no
+    /// binding: anybody can write one about any node, and add a statement in the node's name
+    /// that nothing proves.
+    #[must_use]
+    pub fn is_half_a_binding(&self) -> bool {
+        matches!(self, PresentError::Incomplete | PresentError::VoiceUnproven)
+    }
 }
 
 /// The family id of a group's roster (CC 3.1.3).
