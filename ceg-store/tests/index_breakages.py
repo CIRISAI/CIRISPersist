@@ -350,6 +350,9 @@ M = [
 ]
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
+# SLICE=2/4: every fourth of them from the second on, so that several machines share the list. The last line counts the slice.
+n, of = map(int, os.environ.get("SLICE", "1/1").split("/"))
+chosen = chosen[n - 1::of]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
 if not chosen:
     sys.exit("no such breakage")
@@ -364,7 +367,7 @@ def end():
     """The last line, whatever came before: every mistake is in one of its numbers."""
     not_fit = planted - len(chosen)
     not_run = planted - not_fit - sum(state.values())
-    print(f"{planted} planted, {state['found']} found, {state['not found']} not found, {not_fit} that did not fit,",
+    print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {planted} planted, {state['found']} found, {state['not found']} not found, {not_fit} that did not fit,",
           f"{state['did not run or build']} that did not build or whose test did not run, {not_run} not run", flush=True)
     sys.exit(0 if state["found"] == planted else 1)
 

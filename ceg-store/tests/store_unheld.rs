@@ -252,3 +252,37 @@ fn a_note_that_is_still_to_be_written_finds_room_after_a_kill() {
     println!("{between} of {} between the two notes", record.len() + 1);
     assert!(between > 0);
 }
+
+/// The last statement is gone with its whole commit, and `confirmed`, which knew it, is damaged. The open writes `confirmed` anew, so nothing in the log says
+/// afterwards that something may be lost: `statements-lost` has to be written before that. Killed at each operation, and opened twice more.
+///
+/// Plant "nor said by the log's own word".
+#[test]
+fn what_only_a_damaged_word_can_say_is_written_before_it_is_mended() {
+    let files = closed();
+    let (s, _) = open(&files).unwrap();
+    let at = s.newest().unwrap().unwrap().at;
+    s.close().unwrap();
+    let mut disk = files.disk();
+    disk.0.remove("index");
+    let last = disk.0.keys().rfind(|n| n.starts_with(&format!("log-{:08}", at.segment))).unwrap().clone();
+    Arc::make_mut(disk.0.get_mut(&last).unwrap()).truncate(at.offset as usize);
+    Arc::make_mut(disk.0.get_mut("confirmed").unwrap()).fill(0);
+    let files = SimFiles::from_disk(disk, true);
+    drop(open(&files).unwrap());
+    let record = files.record();
+    for at in 0..=record.len() {
+        let files = SimFiles::from_disk(record.killed(at).disk(), false);
+        for time in 1..3 {
+            let (s, opening) = open(&files).unwrap();
+            assert_eq!(s.feed(0, 9999).unwrap().len(), 59);
+            assert!(
+                opening.statements_lost && opening.counts.statements > 0,
+                "killed at {at}, open {time}: {opening:?}"
+            );
+            s.close().unwrap();
+        }
+    }
+    println!("{} kills", record.len());
+    assert!(record.len() > 20);
+}

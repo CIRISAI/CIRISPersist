@@ -56,8 +56,8 @@ ALL = [
     ("nor a lost segment", [(L, "Harm::End | Harm::Segment | ", "Harm::End | ")], LOST, "statement"),
     ("nor a log begun anew", [(L, "Harm::Header | Harm::BegunAnew);", "Harm::Header);")], TROUBLE, "an_index"),
     ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
-    # where no error comes between the two, the log's own word has said it before it mends
-    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], TROUBLE, "a_lost_end"),
+    # a loss that the log mends itself, and that no open finds again
+    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], "store_unheld", "damaged_word"),
     # the names of lost facts
     ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
     ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
@@ -192,7 +192,8 @@ def run(test, which):
     out = o.stdout + o.stderr
     failed = re.findall(r"^test (.*) \.\.\. FAILED", out, re.M)
     # what goes on for ever may come to the limit of memory first; it had begun, so it was built
-    died = re.search(r"^running [1-9]", out, re.M) and re.search(r"\(signal: \d+, .*?\)", out)
+    # what was ended from outside, by the system or by somebody, has found nothing
+    died = re.search(r"^running [1-9]", out, re.M) and re.search(r"\(signal: (?!9,|15,)\d+, .*?\)", out)
     if not failed and died:
         failed = [ENDLESS + died[0]]
     ran = failed or not o.returncode and re.search(r"test result: ok\. [1-9]", out)

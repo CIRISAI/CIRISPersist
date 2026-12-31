@@ -1,6 +1,7 @@
-# The one workflow of the fork (emooreatx/CIRISPersist): the CEG store's tests on macOS and Windows.
+# A workflow of the fork (emooreatx/CIRISPersist): the CEG store's tests on macOS and Windows.
 # It lives here, outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh` puts it in place.
-# Linux is not run here: the sessions' own machines do it. The fork is public, so its runs cost nothing.
+# On Linux the sessions' own machines run them, and `fork-plants.yml` the planted mistakes. The fork is
+# public, so its runs cost nothing.
 name: ceg-store
 
 on:

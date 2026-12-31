@@ -1359,3 +1359,62 @@ fn a_read_that_fails_is_not_taken_for_nothing() {
     }
     assert!(hit.values().map(|h| h.0).sum::<u32>() > 200, "{hit:?}");
 }
+
+/// A host goes by the number of losses: a higher one than it saw means that more was lost. So the number must not rise by itself. The end of a log is lost, only the
+/// word of the close knows it, and an open was killed at any place, met an error, or had so little room that a part of a header got into the file: then the
+/// end is at another place than before. Whatever the first open that succeeds says, those after it say the same: closed or not, with the index and without.
+///
+/// How many it says first is not asked to be the same: after 88 of 6,248 of these stops one loss counted once more than undisturbed (4 and not 3).
+#[test]
+fn the_number_of_losses_does_not_rise_by_itself() {
+    for (of_facts, index) in [(true, true), (false, true), (true, false)] {
+        let (disk, set) = only_the_close_knows(of_facts, index);
+        let whole = SimFiles::from_disk(disk.clone(), true);
+        drop(open_where(&whole, false, set).unwrap());
+        let (record, operations) = (whole.record(), whole.operations());
+        let mut stopped: Vec<_> = (0..=record.len()).step_by(3).map(|n| record.killed(n).disk()).collect();
+        for n in (0..operations * 3).step_by(7) {
+            let files = SimFiles::from_disk(disk.clone(), false);
+            files.fail_at(n / 3, [Fault::Full, Fault::Sync, Fault::ShortWrite][n as usize % 3]);
+            _ = open_where(&files, false, set).map(drop);
+            files.heal();
+            stopped.push(files.disk());
+        }
+        let mut bare = disk.clone();
+        std::sync::Arc::make_mut(bare.0.get_mut("reserve").unwrap()).clear();
+        for free in (0..400).step_by(9) {
+            let files = SimFiles::from_disk(bare.clone(), false);
+            files.set_free(Some(free));
+            _ = open_where(&files, false, set).map(drop);
+            stopped.push(files.disk());
+        }
+        let mut firsts = std::collections::BTreeMap::new();
+        for (n, disk) in stopped.iter().enumerate() {
+            for (close, keeps_syncs, no_index) in [(false, true, true), (true, false, true), (true, true, false)] {
+                let files = SimFiles::from_disk(disk.clone(), false);
+                let mut first = None;
+                for time in 0..4 {
+                    let (s, opening) = open_where(&files, keeps_syncs, set).unwrap();
+                    let now = (opening.counts.facts, opening.counts.statements);
+                    let first = *first.get_or_insert(now);
+                    assert!(
+                        now <= first,
+                        "stop {n}, open {time}, {close} {keeps_syncs} {no_index}: {first:?} and then {opening:?}"
+                    );
+                    if time == 0 {
+                        *firsts.entry(now).or_insert(0) += 1;
+                    }
+                    if close {
+                        s.change(&[Change { space: 1, key: &[77], value: Some(&[1; 9]) }]).unwrap();
+                        s.close().unwrap();
+                    }
+                    if no_index {
+                        _ = files.delete("index");
+                    }
+                }
+            }
+        }
+        println!("facts {of_facts}, index {index}: {} stops, first numbers {firsts:?}", stopped.len());
+        assert!(stopped.len() > 80 && firsts.len() < 3 && firsts.keys().all(|(f, s)| f + s > 0), "{firsts:?}");
+    }
+}

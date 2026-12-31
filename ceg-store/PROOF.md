@@ -1,5 +1,99 @@
 # What is shown of step 1 (CIRISPersist#1389), and what is not
 
+## What stands on this head (2026-12-30, 16:15 UTC): read this first
+
+**The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. **No hash is named.** The work was stopped at 16:15 UTC by the owner's word, before the round below was through. Runs of others that this page calls begun have sent no count to it.
+The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
+
+### What was run, on what, and by whom
+
+| What | On | Result | By |
+|---|---|---|---|
+| clippy in three ways (plain, `mistakes`, without features), `cargo fmt --check` | `b42591d82` | clean | part E |
+| `proof_full`, the two wide tests, `FULL=1 EACH=26`, `SHIFT` 0 to 3 | `b42591d82` | green, table in "A store that is hurt, and an open that is stopped" | part E |
+| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **unfinished. `SHIFT` 0, 1, 2, 3: 164 passed, 0 failed, 6 ignored each. 4 was cut off after 72 tests, none of them red. 5 to 15 were not run** | part E |
+| part B's tests, `SHIFT` 0 to 15 | its branch, the same `src/log` | said to be through; the counts are part B's to give | part B |
+| `log_killed`, `KILLS=100`, `SHIFT` 0, 1, 5, 8 | `61dca8abe` | 0 wrong of 7,272,827 | part B |
+| the two merged files, `log_killed` and `store_unheld`, plain; clippy, `fmt` | the commit of this page | 7 and 7 passed, 0 failed; clean | part E |
+| `store_unheld`, `SHIFT` 0 to 15 | `0638a165b` | 7 passed, 0 failed under each | part D |
+| all the store's tests, the tool's, and those of C and E that touch an open, plain (not `store_mistakes`) | `21a252069`, the same `src` | 322 passed, 0 failed | part D |
+| the searches with `FULL=1` for a second loss and for indexes that open twice | `21a252069`, the same `src` | 338,802 and 183,157 opens, 0 silent; see "The store on a full disk" and what follows it | part D |
+| the size of a program that ends at a panic, `proof_size` | `21a252069`, the same `src` | 1,038,464 bytes of 1,048,576: 10,112 left | part D |
+| `tool_*` and `check_*`, plain | `b42591d82` | 78 passed, 0 failed, 2 ignored | part G |
+
+**Red tests left:** none that is known, on any run named here.
+
+**Planted mistakes, each has to turn a test red:**
+
+| Part | How many | On this `src` |
+|---|---|---|
+| B, the log | 156 | begun, plain by part B, shifted by helper 1; no count here |
+| C, the index | 104 | begun, plain by part C, shifted by helper 3; no count here. On `75893a1d` 97 of 97, plain and with `SHIFT=1` |
+| D, the store | 108 | plain: all 108 found, 107 on `1210da32` and one on `0638a165` by a new test in `store_unheld`: no test had found it any more since mend (f). Shifted: begun by helper 3, no count here |
+| E, these tests | 81 | **not run**, but for 13 that part D found on `58dc1d1d`. M1 is found by `store_names` and not by `proof_names`, see below |
+| G, the tool | 109 | begun by part G, plain and then with `SHIFT=1`; no count here |
+
+### What is NOT run on this `src`
+
+- The whole suite in one go, with its count: begun on `b42591d82` at 15:33, no count here, `SHIFT` 0 to 2 by helper 1, 3 to 5 and 12 to 15 by helper 4, 6 to 11 by the lead. The last one was on `75893a1d`: 661 passed, 0 failed, 34 ignored.
+- The five worlds with one kind of damage taken out (`tests/proof_tools/off.sh`), which show that each count can fail.
+- The long forms: `EVERY=1`, and `FULL=1` of `proof_reserve`, `proof_closed`, `proof_last_commit`, `proof_hurt_twice`, `proof_moved`, `proof_faults`; the 100,000 disks for each kind of box 1 (the last full round was on `928da91d`); a million rows (`38dc5c9b` and `6ac1a57d`); a volume that is really full; the kills of real processes in a long run.
+- macOS and Windows: begun on `b42591d82` in the fork at 15:32, no result here.
+
+### What is only read, and shown by no test
+
+- On Windows a name is safe with its file, and whether NTFS brings a deleted file back while a later write stays.
+- No file of a piece is open at its removal within one open store.
+- A process killed while it starts a child leaves the lock held until the child's own program begins.
+
+### All stated limits
+
+"Told" means that the open says it. Unless a line says otherwise no wrong text is ever given.
+
+| Limit | What happens | Where |
+|---|---|---|
+| **The note of a loss is lost itself. The first mend behind the hash** | something is lost and told, the index is made without it, then the file `statements-lost` or `facts-lost` goes: `statements_lost` and `facts_lost` are false at every later open, and what is lost reads as if it had never been there. A hole or a damaged header in the middle is said by nothing at all | `OPEN.md`, "The first mend behind the hash" |
+| Damage before the word `confirmed` arrived, and the index gone or behind | at most 31 commits go without a word; none after `Store::note_the_end` | "Repaired: the end of a log .." |
+| The newest word in `confirmed` and the last commit are damaged together, an older word is sound, and no index has that commit | the commit is cut off and no loss is told | "The log: what is behind the hash" |
+| `own-first` names a segment that is not there | facts in the files before it, which are on the disk, are called lost | the same |
+| Whole ends of the log gone, the index gone or behind and `confirmed` gone too; or everything gone | the first says only "may be lost", the second looks like a new store | "What is not shown" |
+| Damage in front of the place that a kept index covers; a piece whose file is gone | not told by the open; a reader gets "damaged", `check` names it | "What is not shown" |
+| Damage in the last end record before that place | told by no open that keeps its index | "An open destroys no witness .." |
+| A false alarm in a store hardly begun that lost its only segment of statements | `facts_lost` is said for good, no fact is lost | "A store that is hurt .." |
+| An open that did not come to its end | the next can say "facts may be lost" and mean a may | the same |
+| `counts` counts marks | one loss can be several | the same |
+| An index just made is called `Older` | the index is made again at every open until a new segment; the reason told is wrong | "Known: an index that was just made .." |
+| An index of another copy whose place is by chance the end of a commit of this log | it is believed (5 of 1,500): **what only this log has reads as not there, and an erasure of it erases nothing and says so only by its count 0**; delete that index | "What is not shown" |
+| Zeros at the beginning of an erasure that an open was saying again | 1,196 of 1,880 such stops lose the erasure to a kept index that is behind: "damaged" and not "erased" | "An open destroys no witness .." |
+| A deleted fact whose last record is destroyed, no index | reads "damaged", its value is not shown | "Three questions that were open" |
+| An index lost in the middle of a tidying of facts, or of another store | facts gone without a word, after 1 of 6 steps | "The store on a full disk" |
+| Syncs not kept: the word of an old close is back | that close's index is believed, and lists as not erased what was erased since; `check` finds it | "A store that is hurt .." |
+| Syncs not kept: a tidying | old facts can be lost, and an open may not say so | the same, with a table; "An open destroys no witness .." |
+| Syncs not kept: a loss that stays in the log | the index, and all proofs, are made again or gone at every open | "Known: an index that was just made .." |
+| Syncs not kept, and the volume says that they are | the index can be a mix of two times; `check` finds it | "Three questions that were open" |
+| Windows: a power cut in the first open of a folder that was moved | one loss of facts too many is counted | "On macOS and Windows" |
+| A power cut while a log is begun anew | an empty file is set aside and named | the same |
+| A folder copied while the store works | is no backup | "Three questions that were open" |
+| A full disk: a sync of the index finds no room; a new index does not fit | the index is made again; the store does not start until there is room, and says how much | "The index on a full disk" |
+| A kill in the middle of writing an erasure | the next open reads every statement: up to 4 s for 4.5 GB, once | box 5 |
+| redb panics in a program that ends at a panic, or twice at once | the process ends | "What is not shown" |
+| The index's file grows in a flush | a read that begins just then waits for one sync | "Of the store's own list" |
+| A block of the index found damaged late | `check` tells it and mends nothing | the same |
+
+**The note of a loss that is lost itself.** Found by part S from above the store, tried by part D on 60 statements and 60 facts, for the first, a middle and the last segment of each log. A missing segment is still named in `damage`, but for the first one of the facts. Behind a hole in the middle 2 or 3 records are gone without a word. While the index is
+older than the loss it knows them, and they read as damaged; if the index goes later, the loss is said again. To look whether a segment is missing is no mend for the hole. `OPEN.md` has the table; the mend, each note twice, is tried in `later/notes-twice.patch`, not finished and not in `src`.
+
+### For whoever goes on
+
+- To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `OPEN.md` for how the store opens and what each note means, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
+- `tests/proof_tools/round.sh` is the round of the first three lines; `off.sh` with `off.py` takes one kind of damage out; `fit.py` asks whether the plants still fit; `tests/proof_breakages.py` runs them.
+- Before a floor of a count is set or lowered: count with its damage taken out, under all sixteen shifts. The floor stands above the highest of those and well below the least with the damage.
+- **Why `proof_names` does not find M1, and the mend, not in the tests yet:** `later/proof-names-half-made-index.patch` (`git apply` from the root). The plant does harm where an index that is being made was flushed once and has no names yet. The store of that test had some 20 commits and its index was flushed once, at the end; the patch adds 140.
+  With M1 planted it was red under `SHIFT` 0 to 3, in the form before its last change; the last form was not run with the plant. On the sound code it is green under `SHIFT` 0 to 9; 10 to 15 and clippy were not run. It takes about 50 s where it took 10, on a busy machine. Its one new exception: the test takes the note away, the record that a fact was deleted is in the lost file, by the bytes, and the fact reads "damaged", with no value: a limit of the table.
+- Known weak places of part E's tests: `what_a_volume_that_lies_costs` and two columns of `proof_hurt` print numbers and ask nothing of them; the one exception in `proof_broken` for a damaged block that the test did not hurt itself was not seen red; no test looks for an erased text in a hole that stays in the log since mend (f), where the erasure was asked after the tear (part B's `store_fits_again` has the torn commit itself).
+
+## How the older parts of this page were measured
+
 Measured on 2026-12-28 on a virtual machine: Linux 6.18, 4 cores of a Xeon at 2.1 GHz, ext4 mounted `nobarrier`,
 toolchain 1.97.0. "Disks" are those of the simulator: what a power cut can leave. How many are **different** is said
 beside it, for an operation with little to lose has few.
@@ -378,7 +472,7 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **A drive that lies and still says `Synced`: there the index can be wrong, or a program can end.** The index's file rests on syncs
   (`src/index/blocks.rs`). Where the volume itself says that it promises nothing (`Durability::BestEffort`) an open
   compares a sum of all the sums of the file, and a mix of two times is thrown away: of 410,427 disks that kept one sync of 2, 3, 5
-  or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone).
+  or 9 and had a damaged head, none gave a wrong index or a panic (`tests/index_no_syncs.rs`, the index alone, against itself. In the whole store an index that is sound and of an earlier close can be believed: see "A volume that does not keep syncs or names").
   Some 1 to 2 in 100 of them still gave `Damaged` in a later read. **That is no rate of a sound disk**: it takes a volume that keeps few
   syncs AND a damaged head together. It is an error and not a wrong answer, and the store then makes the index again. Without the
   comparison, which is what a lying drive has in a program that unwinds: one panic of redb in closing on 823,899 such disks, and in a run before one
@@ -386,6 +480,16 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
   (`tests/index_heads.rs`); a second one during the first ends the process. A program built with
   `panic = "abort"` compares always (box 6), but for a panic that comes for another reason. Over
   bytes forged under right sums two at once came about once in 750 closes; no disk that keeps syncs has made such bytes in any run.
+
+- **An index file that was carried from one copy of a store to another can be believed.** Two copies of one store went on by themselves, and the
+  place where the index of the one ends is by chance the end of a commit in the log of the other. No open says anything. Nothing of the other copy is
+  ever served, by name or by number. **But until that index is deleted, what only this log has reads as if it were not there, and an erasure of it
+  erases nothing and says so only by its count 0**: the text stays in the file. A row that only the other copy erased reads "erased" with its text
+  still there. So: **never carry an index file from one folder to another; delete it instead**, the next open makes it again from the log, and then all
+  is there and right. After any mixing of files `ceg-store check` tells it, by what is in the index. Tests:
+  `tool_half_said::what_is_served_with_an_index_of_another_time` (seven pairs of histories, in five of them something reads otherwise, `check` exits
+  with 1 in those five; it goes red if any of this changes) and `an_index_of_another_time`, for the places that an open does refuse. Such a
+  place came by chance in 5 of 1,500 (`proof_other_index`) and in 0 to 41 of 864 under sixteen shifts (`index_fork`, a search made for it); at a place where no commit ends never; why a volume does not give it without a copy is under "An open destroys no witness".
 
 - **A real power cut.** All cuts are simulated. The simulator does not model a drive that lies about a sync or a
   sector torn in itself (`tests/index_cuts.rs` does the second for the index alone).
@@ -402,7 +506,8 @@ nothing wrong. If the store that is opened after the kill confirms a row, a fact
 - **Time and memory on macOS, Windows or a phone**; memory of one read that lists a whole large room, which is given
   as one `Vec`.
 - **A damaged index found out late.** It is one error to the caller (also of a `put` whose row may be in the log),
-  and the next open is right. The tests ask for that and no more.
+  and the index is made again. That holds for a read that meets it. `check` tells of such a block and mends nothing, so the next open believes the same index and `check`
+  says it again. The tests ask for that and no more.
 - **What the store does not tell of**, by part B's own list: whole commits or files gone at the end of the log when the
   index is gone too or lags behind; both logs and the index gone, which looks like a new store; loss before the place that
   an index covers, until it is read; a piece whose file is gone, until it is read; one of a header's two copies damaged.
@@ -435,7 +540,10 @@ flush in the middle of an index being made, a new rule over erased rows (all `pr
 (`proof_system`); a failed sync, an open, a power cut, an open (`proof_faults`); an old file that comes back (repaired).
 
 - **Unfinished.** `tidy_facts` holds the log for its whole step. A read waits for a sync in two cases: for the very thing
-  being changed or moved, and when the index's file grows; for rows of a 64 MB segment whose tidying is being finished
+  being changed or moved, and when the index's file grows: a read that begins just then waits for one sync, which redb does under
+  its own lock. That was so in 5 of 4,000 flushes of small workloads (`index_threads::reads_do_not_wait_for_a_sync`), the answers
+  are right, and the word at `Index::flush` ("reads go on meanwhile, also while the disk syncs") is too strong by that. Reads do not
+  wait for the sync of a file that gets shorter (`nor_for_the_sync_of_a_shorter_length`). For rows of a 64 MB segment whose tidying is being finished
   that was 31 to 46 ms. A really damaged record is read twice each time, and the second read waits for the change under
   way. `under` and `namers` have a limit but no way to go on from there; `voices`, `room` and `waiting` give everything
   in one `Vec`.
@@ -628,6 +736,77 @@ to be met: 18, 102, 6 and 42 times with SHIFT 0 to 3, at most 130 are allowed, o
   such damage but never the word of a close, and the test with that word damages the last segment alone, where the word does not fit and the index goes for that. Every file of the log and every note but the word itself, in 8 ways; 456 disks, 7,946 stopped opens, 1,870 where something is lost. Without the mend 86 of them count fewer, 34 of these for
   good; now none. **No wrong answer**: in 126 more the kept index still listed the statements of a lost segment, line for line as the undamaged store does, with the loss told, and no value that was not put. (This test does not ask for proofs; `store_kept_index` does.)
 
+## A store that is hurt, and an open that is stopped (2026-12-30)
+
+**What is asked.** (1) *The same is told* (`proof_full::what_a_refused_open_found_is_told_by_the_next`): something is hurt, an open does not come to its end (no room, killed, the power goes, a sync or a write fails), and the next one tells the same as an open that nothing disturbed. (2) *Nothing is silent*: every
+statement and fact that the store had **before** it was hurt is there, or reads as damaged, or the open says of that kind that something is lost: `facts_lost` for a fact, `statements_lost` for a statement, and no other word. That bytes were cut off covers only what nobody knew to be confirmed: neither `confirmed` nor an index that
+may be trusted. (3) *A second hurt* (`proof_hurt_twice`): hurt, stopped, hurt again, opened. There no other open says what is right; the values that were put do. (4) *An index of another history* (`proof_other_index`, and one of the 16 hurts of the wide test).
+
+**The first run with FULL of the wide test was made on 2026-12-30, and it was red.** Until then it had looked at 11 or 14 disks of one workload. Four workloads, a disk at every 13th operation, on `src` of 75893a1d: 318 of 198,322 opens told something else. Sorted, 304,365 opens on the same `src`, before and after the mends (a) and (b):
+
+| What the next open tells | before | with (a) and (b) | and is it right |
+|---|---|---|---|
+| the same | 303,711 | 304,048 of 304,329 | |
+| the names of lost facts are gone (counted beside the others) | 162 | 0 | no: (b), names were not written down where an open before had been stopped too |
+| one loss of all facts counted 1, 2 or 3 times | 51 | 0 | no: (a), a log that only the index knows was begun with a number that the index had seen |
+| the damage in front of a log's end is not told again | 19 | 19, and 0 with (c) | no |
+| "may be lost" where the index was deleted and the new one was not there yet | 357 | 35 | yes, it is careful; most of the 357 were (b) |
+| facts are called lost and none is: a store hardly begun that lost its only segment of statements | 188 | 188 | **no, and it stays**, see below |
+| an index is called an older one that is none | 20 | 20 | no, known, see above |
+| more damage or more bytes cut, and the bytes say that it is so | 19 | 19 | yes |
+| not explained | 0 | 0 | |
+
+On the head: on `b42591d82`, with `FULL=1`, `EACH=26` and `SHIFT` 0 to 3, all four runs are green.
+
+| `SHIFT` | the next open told the same | a false alarm | called `Older`, and is not | more, and the bytes say so | more may be lost |
+|---|---|---|---|---|---|
+| 0 | 104,794 of 104,863 | 48 | 5 | 6 | 10 |
+| 1 | 107,035 of 107,101 | 48 | 2 | 3 | 13 |
+| 2 | 100,943 of 100,999 | 48 | 0 | 7 | 1 |
+| 3 | 105,107 of 105,158 | 38 | 2 | 7 | 4 |
+
+In none was a name gone, a loss untold or a difference left over that has no kind. Counted apart, because no open failed there: 100, 148, 114 and 88 times an open cut off a statement that only an index knew which nobody may trust.
+
+**What was lost without a word, and is mended.** (d) A second loss of facts behind an open that was killed after it had asked the index for the names of a first one: 180 of 15,784 opens, now 0 (found by part D by reading, and by `proof_hurt_twice` from the bytes). (f) The last commit is a statement that the index has, one bit in its end is wrong,
+`confirmed` is one word behind and a torn write follows: the statement was cut off as never confirmed. `proof_last_commit` shows it on `src` 262625a5, at an open that nothing disturbed; it did not until its index had really seen that commit. (e), (g) and (h) were found by parts C, B and D.
+
+**What stays, and what a host does.** *After an open that did not come to its end the next one can say "facts may be lost" and mean it as a may.* *A false alarm:* the only segment of statements of a store that has hardly begun is gone, and the open that begins it anew is stopped before the words of the facts are in `confirmed`: then `facts_lost` is said, no
+fact was lost, and the mark is never taken away. Whoever has all facts elsewhere can tell; the store cannot. *`counts` counts marks and not lost things:* a higher number than before means that something more was lost; one loss can be several marks. *An index of another copy* can be believed: see "What is not shown".
+
+**A volume that does not keep syncs or names.** *The word of a close that is back:* the index of that close is believed, and a statement that was erased since is listed as not erased. No door gives its text, which is asked on every disk of `proof_few_syncs`; `check` finds it. *What was there long before*
+(`what_was_there_long_before_where_syncs_are_lost`): 40 facts and 40 statements that were on the disk and closed, then a third is changed, everything is tidied or nothing, and the power goes. Disks where something is gone that nobody touched, on `src` 262625a5:
+
+| The volume | facts, tidied | without the word | statements, tidied | without the word | nothing tidied |
+|---|---|---|---|---|---|
+| keeps every sync and name | 0 of 1,760 | 0 | 0 | 0 | 0 |
+| keeps every sync of a file and not the names of new files, and says so | 566 of 1,888 | 0 | 72 | 0 | 0 |
+| the same, and says that it keeps them | 277 of 1,728 | 0 | 61 | 0 | 0 |
+| keeps one sync of 2, and says so | 466 of 1,672 | 10 | 0 | 0 | 0 |
+| one of 3, and says so | 552 of 1,616 | 0 | 6 | 2 | 0 |
+| one of 9, and says so | 470 of 1,448 | 0 | 106 | 0 | 0 |
+| one of 3, and says that it keeps them | 252 of 1,480 | 0 | 88 | 0 | 0 |
+
+**So a tidying moves old facts, and what it moves is as unsafe there as what is new; without a tidying nothing old was lost.** Some 90 disks of the second row and 95 of the third do not open without `begin_lost_anew`: "the log of this device's own facts is lost whole", and with leave all the old facts are gone, though files of that log are there; whether they
+could be read back was not looked into. The simulator takes the worst: the name of a new file is never made safe, however old it is. Which real volumes cannot sync a folder is not known here. On Unix the store tries it and says `BestEffort` if it fails; on Windows it says `Synced` on an assumption that nobody has tested (see "On macOS and Windows"), and the third
+row is what that would be if it is wrong.
+
+**Under other random numbers.** Every test of this crate runs under `SHIFT` 0 to 15 before a head is named. How far that is on the head stands at the top of this page. The first time that was done, many tests were red, and none of `proof_*` for a fault of the store that was not known: a floor, a scene that the workload did not reach, or a model that did not know a stated limit.
+
+**When each test with a run of its own was last run in full:** the commit is that of the run, and no line says anything of a later one.
+
+| Test | Last full run |
+|---|---|
+| `proof_full`, wide | `b42591d82`, `SHIFT` 0 to 3 |
+| `proof_full` with `EVERY=1` | `dd783455`, one workload |
+| `proof_full`, closed in order and an end lost | `c3370554` |
+| `proof_moved` | `90f5ab74` |
+| `proof_last_commit` | `db8e14ea`, before its index had really seen the last commit; that form was not run in full |
+| `proof_cuts`, 100,000 disks for each kind | `928da91d` |
+| `proof_million` | `38dc5c9b`; the kill in an erasure on `6ac1a57d` |
+| `proof_closed`, `proof_hurt_twice` | never in full |
+
+What is not in this list is not known to have been run in full on a commit of this week.
+
 ## A full disk (`proof_full`, `proof_reserve`, `proof_system`)
 
 Up to 7fd41462 a full disk stopped the store until somebody opened it again. Nothing was lost by that (62,068 disks of a cut in and after a refusal,
@@ -701,7 +880,7 @@ that is true, which is asked of the bytes: at that place they are like no moment
 | room, a sync failed; a write stopped half way | 301 of 421; 298 of 394 | 347 of 347; 325 of 325 |
 
 9 times more was told, 9 of them true (7 bytes that the stopped open left half written, 2 a neighbour behind a hole).
-**At every operation of each open** (`EVERY=1`, 11 disks, on the source of dd783455): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
+**At every operation of each open** (`EVERY=1`; ONE workload, 11 of its disks, on the source of dd783455: this says nothing of other disks, and on four workloads 318 of 198,322 opens told something else, see "A store that is hurt, and an open that is stopped"): the same after 247,722 of 247,722; 380 times more was told, 380 of them true: 378 half written bytes, and 2 a file more that is set aside.
 
 **Closed in order, syncs not kept, an end lost** (`closed_in_order_and_an_end_lost_is_told_however_the_open_ends`): none of the disks above had been closed, and part D found by another test that an open took the word of the close away before it had written down what
 only that word could say. Three stores that were closed (one with an older `confirmed`, one of those without a reserve), six kinds of hurt, the open ended at every operation: on the source of dd783455 the next one told less, or more and not true, after 510 of 28,968, also
@@ -723,7 +902,7 @@ This test compared one open with another, so a count that is one too low at ever
 in it, and `remove_aside` takes it away.
 
 **What is read was the same after each**, and no name of a lost fact went.
-Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The run with FULL is not made yet.
+Not asked: whether the index was made again, how many files of pieces were taken away, whether room came from the reserve. The runs with FULL are below, in "A store that is hurt, and an open that is stopped".
 
 **A damage that the walk finds on its way to the index is in the note too** (`a_kill_behind_the_flush_of_the_index_takes_no_damage_along`; found red on ae98382b, mended with 771673e8). Once the index is safe the next open begins to read behind it, so a kill between there
 and the end of the open left a damage that nobody was told of: with six statements, bytes of the third destroyed and no index, in 3 of the 118 operations of the open that makes it again. Now in none.
@@ -956,6 +1135,8 @@ The search for the first two hurts a store, stops an open, hurts it again and st
 **The first repair of "asked" was not enough** (2026-12-30, found with scenes of part B). It went by the words of the damage: is there one that the note does not have? A second loss can be told in the words of the first. The end of the last file is lost, and then more of it. The first file goes with the note that
 says where the log begins, and then the next one with that note. A file in the middle is gone or its header is damaged, and then the file before it loses whole commits: only that header said how long it was. `store_two_losses::a_second_loss_in_the_words_of_the_first_is_told` has seven such scenes for each log:
 of 20,015 opens 1,243 had facts that read as if they had never been there, with `facts_lost` false and only the names of the first loss. Now a checksum of the places of all facts that the log has is noted with the answer, and with another one the answer does not count: 0 of 19,990. Between two opens of which none succeeded nothing but a loss changes it.
+**With it went the rule that a lost end keeps the mark of the place where it was told first, and that did change something**, though 121,809 openings compared showed no difference: none of them had this scene. Where only the word of a close knows that the end of the facts is lost, that loss is counted 3 times and not 2, and 4 times
+after 88 of 6,248 stopped opens. Before, the number rose after a host had seen it, with nothing new lost, in 1,584 of 25,344 opens of that scene; now in none. `store_full::the_number_of_losses_does_not_rise_by_itself` asks that.
 Where syncs are not kept, 1,243 of them have fewer names than an open that nothing stopped, and say that facts are lost: the word of the close went with the open that was stopped, so nobody may believe the old index.
 
 **An index that is given up is asked for the facts that the log no longer has, whatever the reason** (`store_asked`, 2026-12-30). It was asked only if a loss of facts was known. The files of the log can agree with each other and lack facts all the same: files of two moments, as a copy leaves them that was made while the store worked,
@@ -1130,7 +1311,7 @@ with an index and without, where syncs are kept and where not, and on a full dis
   The rule before this also believed a place in the middle of a commit, before a sound record of it: that is closed (`log_basic::an_index_that_does_not_fit`). One attempt at this mend (2ef48bad7) believed any place in the last segment; it was pushed, seen by `log_basic` and taken back.
   **A stated limit:** damage in the last end record before the place that the index covers is told by no open that keeps its index, the first one neither. Before this the first open told it once and a later one never. A reader of a damaged record gets "damaged", and `Store::check` names the damage.
   To ask at each open for a sound end before that place would tell it. But then one wrong bit in those 56 bytes makes the index again at every open until the host writes something: tried with this test, at each open in a row. The segment is read once at such an open: 71 ms for a full one of 64 MB, in the system's cache. Where a sound end stands before the place nothing is read, 0.07 to 0.09 ms for the whole open of the log.
-  **Another stated limit:** the index of another copy of the same store is believed if a commit of this log ends just at its place by chance. An end record says nothing of what is in its commit. A volume does not give that without a copy, by reading: the first open that sees the log shorter finds the place behind its end, and goes on in a new segment.
+  **Another stated limit** is the index of another copy of the same store: what it does is under "What is not shown". An end record says nothing of what is in its commit. A volume does not give that without a copy, by reading: the first open that sees the log shorter finds the place behind its end, and goes on in a new segment. Not where a whole last file is gone that only the index knew: see the correction in "How an open of the log decides".
 - **What the index has seen is not cut off** (`store_fits_again::what_the_index_has_seen_is_not_cut_off`). The last commit was a confirmed statement and the index had it; one wrong byte in its end record, the newest word in `confirmed` behind, a torn write behind it. The open did not believe the index then, cut the statement off
   as never confirmed, and told no damage: **a confirmed statement was gone without a word.** Old, and found by hurting the disk a second time (`log_hurt_again`: hurt, an open stopped, hurt again, open; compared with what had been confirmed). Now all that the index has seen stays, also if the index itself does not fit: more is kept than may be needed, and told as damage.
   If it has seen more than the last file has, the log goes on in a new segment, which says for ever where the one before it ended. If the whole last file is gone and only the index knew of it, that is told once, and nothing in the log says it afterwards: as before. **What an open tells has changed by this:** what is left of such a torn commit is no longer in `cut`; it stays and is told as a hole, beside the lost end.
@@ -1205,3 +1386,60 @@ The store adds one for the note `not-told` where something is cut off (read, not
 The table doubles at 114,688 erased statements that wait: with 125,000 it was 25.5 MB. `log_memory` holds it under 120 bytes for each, and at next to nothing once the records came. The walk itself is as fast as before where nothing is erased (three runs in turn: 218 to 227 ms before,
 208 to 228 after), and some 10% slower with a tenth erased (235 to 258, and 254 to 277).
 The smaller entry costs no time: four runs in turn of the commit before it (04930e4d8) and with it (0fd452e04), on the simulated disk: none erased 204 to 214 ms and 204 to 215, a tenth erased soon after 249 to 272 and 228 to 272, at the end 272 to 315 and 277 to 314.
+
+## How an open of the log decides, on one page (2026-12-30)
+
+For somebody who has not seen it. The code is `Chain::open` and `Chain::is_place` in `src/log/chain.rs`; the reasons are in the head of `src/log/mod.rs`.
+
+**The files.** Two logs, each a row of numbered segments: the statements (`log-00000001` ..) and this device's own facts (`own-00000001` ..). A commit is some records and an *end record*, and is synced before anybody is told. The index is a cache made from the logs; it knows *its place*: up to
+where it has read each of them. Three small files help: `newest-log` and `newest-own` (the last segment's number), `confirmed` (how far each log is confirmed, in three places), `own-first` (where the facts begin now, after a tidying).
+
+**The question of every open:** what lies at the end of the last segment, was it confirmed and then damaged, or was it never finished? The first is a loss and has to be told; the second is what every power cut leaves, and is cut off.
+
+1. **Is the last segment there?** It is the highest number that a file, a `newest` note or `confirmed` names. If one of them names it and it is gone, the loss is told and the log goes on in a new segment. If only the index names it, that is told once, and the log goes on in the segment before.
+2. **Up to where is it known to be confirmed?** The highest of: what `confirmed` says, the index's place, and what a later sound record proves (an end record names the beginning of its commit, a fact the place of its older value). If no word in `confirmed` is sound, all of the file counts. Before that line **nothing is cut off**, however damaged; it is told
+   as a hole or a record, by whoever reads the log from there.
+3. **Is that line behind the end of the file?** Then the file has lost its end. That is told, and the log goes on in a new segment, whose header says for ever where the one before it ended.
+4. **What is behind the last whole commit and behind that line** was never confirmed. The bytes are told as `cut`, the commit before them is written and synced once more, `confirmed` says so, and only then they are cut off. If they look like an erasure or like the word of a tidying, they stay until that has been said again.
+5. **A segment without a header and without a whole commit** is a ruin: all of it stays, and the log goes on in a new one. Not if the index has all of the file.
+
+**Does the index fit?** (`is_place`, for each log.) Yes, if its place is the end of the header or a sound end record ends there. No, if a sound record goes over it or ends there without being an end record; if it is behind the end of the file; if it is inside a segment that was tidied. Else nothing sound can be read before it, and the answer is yes. The answer must not
+change by what an open writes or cuts: an open can be stopped, and the next one would take the other way. If the index does not fit it is made again from the logs, and the names of lost facts are taken over from the old one first.
+
+**What an open does not tell.** With an index that fits, nothing that is damaged before its place: a reader of such a record gets "damaged", and `check` finds it.
+
+**A correction.** "Behind a loss the log goes on in a new segment, so no place is ever used twice" is true where the last file is shorter than what is known of it, and where a note or `confirmed` names a segment that is gone. It is not true where a whole last file is gone that only the index knew: then the next segment gets the old number. The index is made again there, and where syncs are not kept
+none is believed that the store was not closed with. By reading.
+
+## The log: what is behind the hash
+
+Sizes are guesses by reading, none of it is built, where nothing else is said.
+
+| What | Why | Size |
+|---|---|---|
+| A log that ends inside a tidied segment: its header says where the tidying ended, so a place behind that is not old | the index is made again at every open until the log goes on in a new segment | the header has the number already, no new format; not estimated |
+| No tidying where names of new files are not kept, unless the host asks for it (**decided**) | a tidying can lose old data there | small in the log; the other way, that an open gives up the old file when it has seen the new one, 40 to 80 lines, for each erasure would have to write over both |
+| `own-first` names a segment that is not there, and files before it are: begin with those | facts that are on the disk are called lost | about 10 lines, no format |
+| `own-first` says where to the facts were moved | it is the one word that hides a later loss | a third number: a new format of that note |
+| The index keeps a word of what is in its last commit: a checksum over the checksums of that commit's heads | an index of another copy of the store, whose place is a commit's end by chance, is believed | 30 to 40 lines and 400 to 700 bytes in the log, and the index's side |
+| Damage at the index's place is told once, by a word in `not-told` before the cut | no open tells it now | not estimated |
+| Tell that the newest word in `confirmed` is damaged, also if an older one is sound | the last commit damaged together with that word is cut off without a loss being told, if no index has it | not estimated |
+| `confirmed` is written before an open writes over the place where it says an erasure again | sectors of zeros there forget the erasure for an index that is behind | some hundred bytes, 1 or 2 syncs in that open alone |
+| A whole last file is gone that only the index knew: go on in a new segment there too | see the correction above | not estimated |
+| Sixteen bytes of a keyed hash for each erased statement that a walk has to remember | a walk holds 13.6 MB at 100,000 of them (measured) | not estimated |
+| List the folder once, in place of trying 65,536 names, where the facts and their note are lost | 0.2 s on a disk (measured) | not estimated; a host that cannot list pays as now |
+| One number that counts the mends an open makes without a word | "1 after a power cut is normal, a number at every open is not" | not estimated |
+| Six hash maps of the store and the log are one kind of map | room under the limit of 1 MB | about 1.7 KB less |
+| `log_hurt_again` asks which things are missing, and not only whether a loss is told | it is wide there | tests alone |
+
+## The log's plants on the merged head: begun and stopped, not a result (2026-12-30, 15:58 UTC)
+
+`tests/log_breakages.py` has 156 plants (sha256 bf74fe6b..1653). **Unfinished: they were stopped on request.** On d897662d, whose `src` is that of b42591d8, plain:
+- `words`: the sound code passes in 393 s. Of 72, 9 were planted and tried to the end, and 9 were found. Two more were planted and stopped in the middle. 61 were not begun.
+- `open`: none of 84 was begun.
+- With `SHIFT=1`: none that part B knows of.
+
+So what is known of these plants is from earlier heads and part of them only: an early look at `words`, plain, on 75893a1d found 55 of the 55 that it tried. The nine that were added to `open` today, for (a), (b), (c), (f), (g) and the ruin, never ran through the script; the tests of those mends were seen to fail without them by hand.
+To do it: `python3 tests/log_breakages.py --group words --only none`, then the slices with the word that it prints; the same for `open`, and both with `SHIFT=1`.
+
+Also not done: the size in a program that unwinds, with all mends in.
