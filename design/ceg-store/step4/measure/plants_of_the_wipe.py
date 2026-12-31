@@ -1,4 +1,4 @@
-"""Plants one mistake at a time in `ceg-store/src/files/mover.rs`, in a copy of the crate, and says which test of `tests/mover.rs` sees it. Ends with an
+"""Plants one mistake at a time in `ceg-store/src/files/mover.rs`, in a copy of the crate, and says which test of `tests/store_mover.rs` sees it. Ends with an
 error if one is not seen, or does not fit the source any more. To be run on every commit that is named for a merge."""
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as at:
             assert source.count(old) == 1, f"{name}: the source has {source.count(old)} times {old!r}"
             source = source.replace(old, new)
         open(path, "w").write(source)
-        r = subprocess.run(["cargo", "test", "--test", "mover"], cwd=copy, env=env, capture_output=True, text=True)
+        r = subprocess.run(["cargo", "test", "--test", "store_mover"], cwd=copy, env=env, capture_output=True, text=True)
         failed = re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M)
         ran = "test result:" in r.stdout
         good = ran and bool(failed) == bool(edits)
