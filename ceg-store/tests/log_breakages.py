@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve proof_reserve proof_full
+    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
@@ -652,6 +652,12 @@ if sys.platform == "linux":
     os.environ[f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"] = f"prlimit --as={6 << 30}"
 
 
+# A mistake whose effect is that a test never ends: `thread::scope` waits for the readers that nobody wakes, so the test that sees it cannot
+# say so. Only this one is taken for found when the time limit ends it, and only if that test was running for more than a minute; on the
+# sound code it takes a second.
+HANGS = {"the readers are not woken": "turns::tests::a_writer_that_sleeps_is_passed_a_few_times_only"}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--group", choices=["open", "words", "all"], default="all")
@@ -707,8 +713,8 @@ def main():
             out, _ = c.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             os.killpg(c.pid, signal.SIGKILL)
-            c.communicate()
-            return None, False, ""
+            out, _ = c.communicate()
+            return None, False, out
         except BaseException:
             os.killpg(c.pid, signal.SIGKILL)
             raise
@@ -756,7 +762,10 @@ def main():
             f.write(text.replace(old, new))
         planted += 1
         failed, ok, out = run(most)
-        if failed is None:
+        if failed is None and HANGS.get(name) in re.findall(r"^test (\S+) has been running for over 60 seconds", out, re.M):
+            print(f"found: {name}: ['HANGS: {HANGS[name]}']", flush=True)
+            found += 1
+        elif failed is None:
             print(f"ENDED BY THE TIME LIMIT of {most:.0f} s: {name}", flush=True)
             limit.append(name)
         elif not ok:

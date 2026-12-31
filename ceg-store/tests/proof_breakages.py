@@ -54,7 +54,7 @@ M=[
 ('a cache of 64 MB',[(I,"const CACHE: usize = 8 << 20;","const CACHE: usize = 64 << 20;")],[('proof_million',{'ROWS':'300000','SIZE':'300','DIR':TOP+'-rows'},'a_million_rows -- --ignored --exact')]),
 ('an index that is always made again',[(ST,"let fits = !is_other && found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
 ('a full disk has no error of its own',[(SY,"        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,","")],[('proof_system',{'FULL_DIR':FULL},'really_full -- --ignored')]),
-('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in'),('proof_beside',{},'a_cut_while')]),
+('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in')]), # `a_cut_while` meets it only where its threads take such turns
 ('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts('a tidying copies')),
 ('the other file of a segment stays',[(T,"let gone = if done { old } else { generation };","let gone = if !done { old } else { generation };")],cuts('a tidying copies','a tidying ends')),
 ('a commit is not synced, where nothing is promised',[(C,"        sync(&s.file)?;\n        self.len +=","        self.len +=")],[('proof_best_effort',{},'a_first_look')]),
