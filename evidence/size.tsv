@@ -14,7 +14,7 @@ src/ask/agent_profile.rs	132	23	8	163
 src/ask/agent_record_notes.rs	880	101	94	1075
 src/ask/agent_records.rs	1468	415	106	1989
 src/ask/arriving.rs	108	26	14	148
-src/ask/audience.rs	1549	578	68	2195
+src/ask/audience.rs	1584	586	69	2239
 src/ask/authority.rs	333	128	17	478
 src/ask/authority_invariants.rs	79	6	7	92
 src/ask/blobs.rs	2263	815	119	3197
@@ -61,7 +61,7 @@ src/ask/route.rs	343	165	22	530
 src/ask/route_read.rs	364	139	23	526
 src/ask/rows.rs	2476	769	179	3424
 src/ask/scoring.rs	1108	371	67	1546
-src/ask/seats.rs	5956	1867	356	8179
+src/ask/seats.rs	5963	1871	356	8190
 src/ask/seats/act_targets.rs	66	18	4	88
 src/ask/seats/counted_cites.rs	127	66	5	198
 src/ask/seats/devices_read.rs	77	27	6	110
@@ -583,4 +583,4 @@ src/witness/compare.rs	156	100	17	273
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	34009	5549	1510	41068
-TOTAL	277604	110912	19450	407966
+TOTAL	277646	110924	19451	408021

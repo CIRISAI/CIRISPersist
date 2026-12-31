@@ -5,6 +5,27 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.10.1] - 2026-12-31
+
+**Summary.** A node stands in an open room again through the member that bound it there.
+63.10.0 answered `NotMember` for each such node, so a call in an open room or a household
+reached nobody. There is no migration, and the pins are those of 63.10.0.
+
+What a host acts on:
+- **Take this release where you ask `ask::seats::node_member` about a room whose members are
+  persons.** Private rooms answer as in 63.10.0.
+- **`Through` rests on the node's one owner there.** A node that two people have bound is
+  nobody's, as in every other reading of an owner; up to 63.9.0 the first binding found was
+  the answer. The owner's binding has to be placed in that room: a general one gives the node
+  no place in it, and does no harm beside it.
+
+### Fixed
+- **How a node stands in an open room** (CC 3.1.3.2): by the live binding that a member placed
+  in the room with a key of their own, the first one or another on their list. 63.10.0 read
+  the bindings of room keys alone, and an open room has none. A binding that was taken back,
+  one signed by a key that is off its person's list, and one by somebody who is no member give
+  a node no place, as in a private room.
+
 ## [63.10.0] - 2026-12-31
 
 **Summary.** A row that names something nobody has no longer stops a room, a person's
