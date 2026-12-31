@@ -19,6 +19,7 @@ mod unread_world;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::consent::consent_refs;
+use ciris_persist::ask::in_force::duty_holders;
 use ciris_persist::ask::party::{bound_identity, statement_voice_at};
 use ciris_persist::ask::produce::{
     accept_invitation, claim_withdraw, content_row, counted_removal, counted_widening,
@@ -200,6 +201,8 @@ struct Room {
     founding: RowId,
     /// The roster's newest row (E's widening).
     tip: RowId,
+    /// The widenings that took B, C, D and E in.
+    widenings: Vec<Vec<u8>>,
     /// Everything but B2's rows, in the order that makes the room.
     base: Vec<Vec<u8>>,
     /// B's further keys' rows: each key's record and the statements of the
@@ -284,6 +287,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         (&d, &head_d, vec![&b]),
         (&e, &head_e, vec![&b, &c]),
     ];
+    let mut widenings = Vec::new();
     for (i, (x, head_x, voters)) in joins.into_iter().enumerate() {
         let at = 1_200 + 100 * u64::try_from(i).unwrap();
         let prop = propose_member(
@@ -339,6 +343,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         for v in voters {
             more.push(sign(v, &further_voice(&wid_st, &v.pen).expect("voice")).await);
         }
+        widenings.push(wid_st.clone());
         base.extend([prop_st, acc_st, wid_st]);
         base.extend(more);
         prev = wid_row;
@@ -371,6 +376,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         head_a,
         founding,
         tip: prev,
+        widenings,
         base,
         second_device,
         b_entries,
@@ -987,6 +993,8 @@ enum Another {
     AnAgentsElsewhere,
     /// The same for no room.
     AnAgents,
+    /// It says that the key is a node's.
+    ANodes,
     /// It names this room, and says that the voice is an agent's.
     AsAnAgent,
 }
@@ -1000,6 +1008,89 @@ struct WithB {
     binding: Vec<u8>,
     /// The room that B's other record names, when it names another.
     elsewhere: String,
+}
+
+/// One more first record of B's first room key for this room, whose id is the lesser of the two, or
+/// the greater. The id is the payload's, so a draft tells it; where B's record is close to one end
+/// it takes many.
+fn another_id(w: &Room, lesser: bool) -> Draft {
+    for n in 0..=u32::from(u16::MAX) {
+        let mut nonce = [77; 32];
+        nonce[..4].copy_from_slice(&n.to_be_bytes());
+        let (kid, person) = (&w.b.pen.kid, &w.pb_iss);
+        let commitment =
+            ciris_verify_core::edition2::room::seat_commitment(&w.group, kid, person, &nonce)
+                .expect("commitment");
+        let again = key_record(&KeyRecord {
+            key: &w.b.key,
+            identity_types: &["user"],
+            asserted_at_ms: 3_500,
+            valid_until_ms: None,
+            evidence: None,
+            room: Some(RoomKeyFacts {
+                room: &w.group,
+                kind: GroupKind::Community,
+                kem_xwing_pubkey: &[0x42; 1216],
+                seat_commitment: &commitment,
+                voice: None,
+            }),
+            issuer: None,
+        })
+        .expect("a first record");
+        let id = RowId::of_statement(&again.assemble(Vec::new())).expect("a row");
+        if (id < w.head_b) == lesser {
+            return again;
+        }
+    }
+    panic!("no such id among 65,536");
+}
+
+/// `who` says of their own key that it is a machine's: an `agent`'s or a `node`'s.
+async fn a_machines(store: &Engine, who: &Person, what: &str) -> RowId {
+    let until = Some(3_500 + 300 * 86_400_000);
+    let record = key_record_draft(&who.key, &[what], 3_500, until, None);
+    let st = sign(who, &record.expect("a machine's record")).await;
+    put(store, &st, "the door keeps it").await
+}
+
+/// The first room key of the voice `first` is taken off the voice's list, whose rows are `list`,
+/// by its two other keys.
+async fn first_key_put_off(
+    store: &Engine,
+    group: &str,
+    first: &Person,
+    list: &[RowId],
+    others: [&Person; 2],
+) {
+    let voice = &first.pen.iss;
+    let held = store.trusted_through_of(voice).await;
+    let tips = ids(&held.expect("step 3: what the first key signed"));
+    let [asks, agrees] = others.map(|p| Pen {
+        kid: p.pen.kid,
+        iss: voice.clone(),
+    });
+    let ev = evict_device(
+        &asks,
+        &Eviction {
+            placement: GrantPlacement::PrivateRoom(GroupKind::Community, group, &[0; 32]),
+            identity_key_id: voice,
+            occurrence_key_id: voice,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &list.last().expect("the voice has further keys").0,
+            further_heads: &[],
+            cites: &list.iter().map(|r| r.0).collect::<Vec<_>>(),
+            trusted_through: &tips,
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("the removal of a first key");
+    let st = sign(others[0], &ev).await;
+    put(store, &st, "step 3: the second key asks").await;
+    let more = sign(others[1], &further_voice(&st, &agrees).expect("voice")).await;
+    put(store, &more, "step 3: the third agrees").await;
 }
 
 impl WithB {
@@ -1061,33 +1152,10 @@ impl WithB {
 
     /// B's first room key is taken off B's key list by the two others.
     async fn puts_off_the_first_key(&self) {
-        let (w, store) = (&self.w, self.store());
-        let held = store.trusted_through_of(&w.b.pen.iss).await;
-        let tips = ids(&held.expect("step 3: what the first key signed"));
-        let mut cites = vec![w.head_b.0];
-        cites.extend(w.b_entries.iter().map(|r| r.0));
-        let ev = evict_device(
-            &as_b(w, &w.b2),
-            &Eviction {
-                placement: GrantPlacement::PrivateRoom(GroupKind::Community, &w.group, &[0; 32]),
-                identity_key_id: &w.b.pen.iss,
-                occurrence_key_id: &w.b.pen.iss,
-                author: None,
-                for_key_id: None,
-                revoked_at_ms: 3_000,
-                effective_at_ms: 3_000,
-                head: &w.b_entries.last().expect("B has further keys").0,
-                further_heads: &[],
-                cites: &cites,
-                trusted_through: &tips,
-                asserted_at_ms: 3_000,
-            },
-        )
-        .expect("the removal of B's first key");
-        let st = sign(&w.b2, &ev).await;
-        put(store, &st, "step 3: B2 asks").await;
-        let more = sign(&w.b3, &further_voice(&st, &as_b(w, &w.b3)).expect("voice")).await;
-        put(store, &more, "step 3: B3 agrees").await;
+        let w = &self.w;
+        let mut list = vec![w.head_b];
+        list.extend(&w.b_entries);
+        first_key_put_off(self.store(), &w.group, &w.b, &list, [&w.b2, &w.b3]).await;
     }
 
     /// The other record, kept by the door.
@@ -1098,21 +1166,11 @@ impl WithB {
             Another::ByTheRoomsOtherName => group_text(&w.founding.0),
             Another::AsAnAgent => w.group.clone(),
             Another::AnAgentsElsewhere => self.elsewhere.clone(),
-            Another::AnAgents => {
-                let until = Some(3_500 + 300 * 86_400_000);
-                let record = key_record_draft(&w.b.key, &["agent"], 3_500, until, None);
-                let st = sign(&w.b, &record.expect("an agent's record")).await;
-                return put(self.store(), &st, "step 4: the door keeps it").await;
-            }
+            Another::AnAgents => return a_machines(self.store(), &w.b, "agent").await,
+            Another::ANodes => return a_machines(self.store(), &w.b, "node").await,
             Another::ForThisRoomAgain { lesser } => {
-                for nonce in 100..=u8::MAX {
-                    let again = room_key(&w.b, &w.group, &w.pb_iss, nonce, 3_500, None);
-                    let (st, id) = again.await;
-                    if (id < w.head_b) == lesser {
-                        return put(self.store(), &st, "step 4: the door keeps it").await;
-                    }
-                }
-                panic!("no such id");
+                let st = sign(&w.b, &another_id(w, lesser)).await;
+                return put(self.store(), &st, "step 4: the door keeps it").await;
             }
             Another::OfAPerson => {
                 let record = key_record_draft(&w.b.key, &["user"], 3_500, None, None);
@@ -1267,6 +1325,7 @@ async fn a_first_key_taken_off_stays_off(dsn: &str) {
 async fn a_first_key_that_calls_itself_an_agents(dsn: &str) {
     for another in [
         Another::AnAgents,
+        Another::ANodes,
         Another::AnAgentsElsewhere,
         Another::AsAnAgent,
     ] {
@@ -1291,7 +1350,90 @@ async fn a_first_key_that_calls_itself_an_agents(dsn: &str) {
             assert!(two.iter().all(|k| wrapped.contains(k)), "{another:?}");
             assert!(!s.gives(&w.b).await && s.gives(&w.b2).await, "{another:?}");
             assert!(s.gives(&s.node).await, "{another:?}: {step}: the node");
+            // What B's second key writes is B's, and the members have it.
+            let more = a_message(w, &as_b(w, &w.b2)).await;
+            let more = put(store, &sign(&w.b2, &more).await, "B2 writes").await;
+            let held = load_row(dir.as_ref(), &more).await.expect("read");
+            assert!(matches!(held, Loaded::Row(_)), "{another:?}: {step}: B2");
+            let had = may_receive(dir.as_ref(), &more, &w.a.pen.iss).await;
+            assert!(matches!(had, Ok(MayReceive::Yes)), "{another:?}: {step}: A");
         }
+    }
+}
+
+/// B's first room key, off B's list, says afterwards that it is a machine's. B stays a member and
+/// is counted: A and C alone put nobody out, two of the four who are left, whether or not they
+/// name the places of B's keys; with B's second key they are three (Kernel 0.17.0).
+async fn a_count_goes_over_a_voice_whose_first_key_is_off(dsn: &str) {
+    for (what, named) in [
+        ("agent", true),
+        ("agent", false),
+        ("node", true),
+        ("node", false),
+    ] {
+        let s = WithB::new(dsn).await;
+        let (w, store) = (&s.w, s.store());
+        // C had agreed to D too, so nobody's place hangs on B's word.
+        let agrees = further_voice(&w.widenings[2], &w.c.pen).expect("voice");
+        put(store, &sign(&w.c, &agrees).await, "C agrees to D").await;
+        let all = roster_of(store, &w.group).await.expect("reads");
+        assert_eq!(all.len(), 5, "A to E");
+        s.puts_off_the_first_key().await;
+        a_machines(store, &w.b, what).await;
+        let now = roster_of(store, &w.group).await.expect("reads");
+        assert_eq!(now, all, "{what}: B is a member");
+        let cites = w.cites(store).await;
+        let entries = if named {
+            VoiceEntries::Cite(&cites)
+        } else {
+            VoiceEntries::NoneCited
+        };
+        let (removal, voices) = w.removal(entries, &w.b2).await;
+        put(store, &removal, "A asks for D's removal").await;
+        put(store, &voices[0], "C agrees").await;
+        let now = roster_of(store, &w.group).await.expect("reads");
+        assert_eq!(now, all, "{what}, named: {named}: two of four");
+        put(store, &voices[1], "B's second key agrees").await;
+        let now = roster_of(store, &w.group).await.expect("reads");
+        assert_eq!(now, w.expected_after_removal(), "{what}, named: {named}");
+    }
+}
+
+/// The room's founder and moderator has their first room key taken off their list, and that key
+/// says afterwards that it is a machine's. The room has its members and its moderator as before
+/// (Kernel 0.17.0).
+async fn a_room_keeps_a_moderator_whose_first_key_is_off(dsn: &str) {
+    for what in ["agent", "node"] {
+        let w = room(dsn, 0).await;
+        let store = &w.a.engine;
+        put_all(store, &w.base, "step 1: the room").await;
+        let others = [person(dsn).await, person(dsn).await];
+        let (mut list, mut on) = (vec![w.head_a], Vec::new());
+        for (dev, at) in others.iter().zip([2_600, 2_700]) {
+            let nonce = u8::try_from(at / 100).expect("a nonce");
+            let voice = Some(w.a.pen.iss.as_str());
+            let (record, row) = room_key(dev, &w.group, &w.pa.pen.iss, nonce, at, voice).await;
+            put(store, &record, "step 2: a further key").await;
+            let head = *list.last().expect("a head");
+            let add = add_key(&w.a, &on, dev, &w.group, &head, &row, at + 50);
+            let (statements, added) = add.await;
+            put_all(store, &statements, "step 2: comes on the list").await;
+            list.extend([row, added]);
+            on.push(dev);
+        }
+        let dir = store.federation_directory();
+        let read = async || {
+            let holders = duty_holders(dir.as_ref(), &w.group).await.expect("reads");
+            let members = roster_of(store, &w.group).await.expect("reads");
+            (members, holders["moderate"].clone())
+        };
+        let before = read().await;
+        assert_eq!(before.0.len(), 5, "A to E");
+        assert_eq!(before.1, BTreeSet::from([w.a.pen.iss.clone()]), "A");
+        first_key_put_off(store, &w.group, &w.a, &list, [&others[0], &others[1]]).await;
+        assert_eq!(read().await, before, "A's other keys are A");
+        a_machines(store, &w.a, what).await;
+        assert_eq!(read().await, before, "{what}: and stay so");
     }
 }
 
@@ -2923,6 +3065,14 @@ both!(
 both!(
     a_first_room_key_that_calls_itself_an_agents_stays_off,
     a_first_key_that_calls_itself_an_agents
+);
+both!(
+    two_alone_are_no_majority_beside_a_voice_whose_first_key_is_off,
+    a_count_goes_over_a_voice_whose_first_key_is_off
+);
+both!(
+    a_moderator_whose_first_key_is_off_stays_the_moderator,
+    a_room_keeps_a_moderator_whose_first_key_is_off
 );
 both!(
     a_record_that_names_a_later_act_makes_it_no_earlier,

@@ -21,6 +21,7 @@ mod fresh_pg;
 mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::in_force::duty_holders;
 use ciris_persist::ask::moderation::{
     object_to_removal, removal_objection_token as token, removals_to_object, roster_vote,
     window_held_citing, window_landing, Landing, RemovalLanding, VoteState, WindowAt,
@@ -180,6 +181,44 @@ async fn world(dsn: &str) -> World {
 }
 
 impl World {
+    /// P founds a public room alone, and is its moderator: its group id.
+    async fn founds_a_public_room(&self) -> String {
+        let founders = [Founder {
+            key: self.p.pen.iss.clone(),
+            role: None,
+        }];
+        let holder = [self.p.pen.iss.as_str()];
+        let founded = found_room(
+            &self.p.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "in the open",
+                founders: &founders,
+                duty_holders: &[("moderate", &holder)],
+                consensus_protocol: "majority",
+                founded_at_ms: 2_100,
+                nonce: &fresh(),
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .expect("a public room");
+        let st = self.p.engine.sign_draft(&founded.draft).await;
+        put(&self.store, &st.expect("sign")).await;
+        founded.group
+    }
+
+    /// dB asks for P's removal and P agrees: it lands at once, for good.
+    async fn both_agree_to_the_removal(&self) {
+        let dir = self.store.federation_directory();
+        let request = self.request(&self.add, 3_000).await;
+        let st = dir.edition2_voices(&request).await.expect("read").remove(0);
+        let more = further_voice(&st, &self.p.pen).expect("voice");
+        let more = self.p.engine.sign_draft(&more).await.expect("sign");
+        put(&self.store, &more).await;
+    }
+
     /// dB's request to take P off the list, made at `head`, dated `at`.
     async fn request(&self, head: &RowId, at: u64) -> RowId {
         let as_p = Pen {
@@ -792,32 +831,10 @@ async fn another_first_record_brings_no_device_back(dsn: &str) {
 async fn a_record_for_a_room(dsn: &str, held: bool) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let founders = [Founder {
-        key: w.p.pen.iss.clone(),
-        role: None,
-    }];
-    let holder = [w.p.pen.iss.as_str()];
-    let founded = found_room(
-        &w.p.pen,
-        &Founding {
-            kind: GroupKind::Community,
-            name: "in the open",
-            founders: &founders,
-            duty_holders: &[("moderate", &holder)],
-            consensus_protocol: "majority",
-            founded_at_ms: 2_100,
-            nonce: &fresh(),
-            membership: None,
-            cites: &[],
-            voice: None,
-        },
-    )
-    .expect("a public room");
-    let st = w.p.engine.sign_draft(&founded.draft).await.expect("sign");
-    put(&w.store, &st).await;
+    let group = w.founds_a_public_room().await;
     let post = w.signed_post("theirs", 2_200).await;
     let post = put(&w.store, &post).await;
-    let gid = group_id32(&founded.group).expect("a group id");
+    let gid = group_id32(&group).expect("a group id");
     let wrapped = async || {
         let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
         room.wrap_keys()
@@ -825,11 +842,7 @@ async fn a_record_for_a_room(dsn: &str, held: bool) {
     let (p, db) = (&w.p.pen.iss, &w.db.pen.iss);
     assert_eq!(wrapped().await, BTreeSet::from([p.clone(), db.clone()]));
     // Both agree to the removal: nothing the device does brings it back.
-    let request = w.request(&w.add, 3_000).await;
-    let st = dir.edition2_voices(&request).await.expect("read").remove(0);
-    let more = further_voice(&st, &w.p.pen).expect("voice");
-    let more = w.p.engine.sign_draft(&more).await.expect("sign");
-    put(&w.store, &more).await;
+    w.both_agree_to_the_removal().await;
     assert!(!w.on_list().await && wrapped().await == BTreeSet::from([db.clone()]));
     // The record for a room, and a key of its own on the list that begins with it.
     let founder = person("user").await;
@@ -916,6 +929,91 @@ async fn a_record_for_a_room(dsn: &str, held: bool) {
         };
         let read = withdrawn_held(dir.as_ref(), &theirs).await.expect("read");
         assert!(!matches!(read, Ok(Some(_))), "taken back by {}", by.pen.iss);
+    }
+}
+
+/// The founder and moderator of a public room takes their first device off their list, and that
+/// device says of itself afterwards that it is a machine's. The room has its member and its
+/// moderator as before, and its next key goes to their other device (Kernel 0.17.0).
+async fn a_room_keeps_a_founder_whose_first_device_is_off(dsn: &str) {
+    for what in ["agent", "node"] {
+        let w = world(dsn).await;
+        let dir = w.store.federation_directory();
+        let group = w.founds_a_public_room().await;
+        let gid = group_id32(&group).expect("a group id");
+        w.both_agree_to_the_removal().await;
+        assert!(!w.on_list().await);
+        let read = async || {
+            let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
+            let holders = duty_holders(dir.as_ref(), &group).await.expect("reads");
+            let members = room.roster().clone();
+            (members, holders["moderate"].clone(), room.wrap_keys())
+        };
+        let person = BTreeSet::from([w.p.pen.iss.clone()]);
+        let as_before = (
+            person.clone(),
+            person,
+            BTreeSet::from([w.db.pen.iss.clone()]),
+        );
+        assert_eq!(read().await, as_before, "their other device is them");
+        w.says_it_is_a_machines(&w.p, what, 3_500).await;
+        assert_eq!(read().await, as_before, "{what}");
+        assert!(!w.on_list().await, "{what}: and it stays off");
+    }
+}
+
+impl World {
+    /// The person's other device writes something as the person.
+    async fn the_other_device_writes(&self, at: u64) -> RowId {
+        let as_p = Pen {
+            kid: self.db.pen.kid,
+            iss: self.p.pen.iss.clone(),
+        };
+        let value = Value::Map(vec![(Value::Text("n".into()), Value::Uint(at))]);
+        let d = config_set(
+            &as_p,
+            &ConfigSet {
+                node: &self.p.pen.iss,
+                key: "theirs",
+                value: &value,
+                scope: ClaimScope::SelfCollective,
+                head: None,
+                replaces: None,
+                asserted_at_ms: at,
+            },
+        );
+        let st = self.db.engine.sign_draft(&d.expect("a row")).await;
+        put(&self.store, &st.expect("sign")).await
+    }
+
+    /// `who` says of their own key that it is a machine's.
+    async fn says_it_is_a_machines(&self, who: &Person, what: &str, at: u64) {
+        let until = Some(at + 300 * 86_400_000);
+        let record = key_record_draft(&who.key, &[what], at, until, None);
+        let st = who.engine.sign_draft(&record.expect("a record")).await;
+        put(&self.store, &st.expect("sign")).await;
+    }
+
+    async fn is_a_row(&self, row: &RowId) -> bool {
+        let dir = self.store.federation_directory();
+        let held = load_row(dir.as_ref(), row).await.expect("read");
+        matches!(held, Loaded::Row(_))
+    }
+}
+
+/// A person's first device is taken off their list, and says of itself afterwards that it is a
+/// machine's (CC 2.4.1.1; CIRISVerify 27.4.1). What their other device writes as the person is
+/// theirs, before that word and after it.
+async fn the_other_device_goes_on_as_the_person(dsn: &str) {
+    for what in ["agent", "node"] {
+        let w = world(dsn).await;
+        w.both_agree_to_the_removal().await;
+        let before = w.the_other_device_writes(3_100).await;
+        w.says_it_is_a_machines(&w.p, what, 3_500).await;
+        let after = w.the_other_device_writes(4_000).await;
+        assert!(w.is_a_row(&before).await, "{what}: what it wrote before");
+        assert!(w.is_a_row(&after).await, "{what}: what it writes after");
+        assert!(!w.on_list().await, "{what}: the first one stays off");
     }
 }
 
@@ -1009,6 +1107,14 @@ both!(
 both!(
     record_for_a_room_brings_no_device_back,
     a_record_for_a_room_brings_no_device_back
+);
+both!(
+    other_device_goes_on_as_the_person,
+    the_other_device_goes_on_as_the_person
+);
+both!(
+    founder_of_a_public_room_stays_its_moderator,
+    a_room_keeps_a_founder_whose_first_device_is_off
 );
 both!(
     record_for_a_held_room_brings_no_device_back,

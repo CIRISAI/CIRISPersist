@@ -21,7 +21,9 @@ use ciris_persist::ask::produce::mls::{
     LeafVouchFacts, MlsRoom, VouchPlacement, WelcomeFacts,
 };
 use ciris_persist::ask::produce::{
-    found_room, further_voice, resign, Founder, Founding, GroupKind, Pen, ResignRefs, RoomVoice,
+    evict_device, found_room, further_voice, key_record, occurrence, resign, BindingScope,
+    Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind,
+    Pen, ResignRefs, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -42,10 +44,13 @@ const A: usize = 0;
 const B: usize = 1;
 const C: usize = 2;
 const D: usize = 3;
+/// A fifth, in the room and in no group ([`Room::of_five`]).
+const E: usize = 4;
 
 struct Person {
     engine: Engine,
     pen: Pen,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 /// One room of four founders, all rows on the first one's store.
@@ -83,7 +88,7 @@ async fn person(seed: u8, dsn: &str) -> (Person, Vec<u8>) {
     let rec = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     let pen = Pen { kid, iss };
-    (Person { engine, pen }, record)
+    (Person { engine, pen, key }, record)
 }
 
 impl Room {
@@ -116,10 +121,18 @@ impl Room {
     }
 
     async fn new(dsn: &str) -> Room {
+        Room::of(dsn, &[0xD1, 0xD2, 0xD3, 0xD4]).await
+    }
+
+    async fn of_five(dsn: &str) -> Room {
+        Room::of(dsn, &[0xD1, 0xD2, 0xD3, 0xD4, 0xD5]).await
+    }
+
+    async fn of(dsn: &str, seeds: &[u8]) -> Room {
         let mut people = Vec::new();
         let mut records = Vec::new();
-        for seed in [0xD1, 0xD2, 0xD3, 0xD4] {
-            let (p, record) = person(seed, dsn).await;
+        for seed in seeds {
+            let (p, record) = person(*seed, dsn).await;
             people.push(p);
             records.push(record);
         }
@@ -451,6 +464,121 @@ async fn second_voice(dsn: &str) {
     assert!(starts_of_d(&r, &s, Some(y)).await.contains(&y));
 }
 
+impl Room {
+    /// `who`'s list gets a second device, and the two take the first one off: the second device,
+    /// and what it signs as `who` with.
+    async fn first_device_off(&self, who: usize, dsn: &str) -> (Person, Pen) {
+        let first = &self.people[who];
+        let (dev, _) = person(0xE0 + u8::try_from(who).unwrap(), dsn).await;
+        let as_who = Pen {
+            kid: dev.pen.kid,
+            iss: first.pen.iss.clone(),
+        };
+        let record = KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&first.pen.iss),
+        };
+        let record = self.by(&dev, &key_record(&record).expect("a record")).await;
+        let add = occurrence(
+            &first.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &first.pen.iss,
+                occurrence_key_id: &dev.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: 2_200,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &self.records[who].0,
+                further_heads: &[],
+                cites: &[],
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        );
+        let add = add.expect("an add");
+        let st = first.engine.sign_draft(&add).await.expect("sign");
+        let add = self.by(first, &add).await;
+        self.by(&dev, &further_voice(&st, &dev.pen).expect("voice"))
+            .await;
+        let off = evict_device(
+            &as_who,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &first.pen.iss,
+                occurrence_key_id: &first.pen.iss,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: 2_300,
+                effective_at_ms: 2_300,
+                head: &add.0,
+                further_heads: &[],
+                cites: &[record.0, add.0],
+                trusted_through: &[],
+                asserted_at_ms: 2_300,
+            },
+        );
+        let off = off.expect("a removal");
+        let st = dev.engine.sign_draft(&off).await.expect("sign");
+        self.by(&dev, &off).await;
+        self.by(first, &further_voice(&st, &first.pen).expect("voice"))
+            .await;
+        (dev, as_who)
+    }
+
+    async fn by(&self, who: &Person, d: &Draft) -> RowId {
+        let st = who.engine.sign_draft(d).await.expect("sign");
+        let put = self.store().put_edition2_statement(&st, None).await;
+        put.expect("the door");
+        RowId::of_statement(&st).expect("a row")
+    }
+}
+
+/// The second voice is a person's whose first device was taken off their list. What that device
+/// says of itself afterwards (an agent's) takes nothing from the person: they stay one of those
+/// who have followed (Kernel 0.17.0).
+async fn first_device_was_off(dsn: &str) {
+    let mut r = Room::of_five(dsn).await;
+    let (dev, as_e) = r.first_device_off(E, dsn).await;
+    let call = Some([0xC7; 32]);
+    let s = Split::new(&mut r, call, true).await;
+    let ask = r.package(D, Some(s.c3)).await;
+    let y = r.commit(A, call, Some(s.c3), &[], &[ask]).await;
+    r.welcome(A, D, y).await;
+    assert_eq!(starts_of_d(&r, &s, Some(y)).await, BTreeSet::from([s.c2b]));
+    let at = r.tick();
+    let follows = KeyPackageFacts {
+        room: r.mls_room(),
+        message: &at.to_be_bytes(),
+        voice: RoomVoice::Public,
+        suite: 77,
+        last_resort: false,
+        kem_xwing_pubkey: None,
+        joined_at: Some(&s.c3.0),
+        asserted_at_ms: at,
+    };
+    let follows = key_package(&as_e, &follows).expect("a key package");
+    r.by(&dev, &follows).await;
+    let starts = starts_of_d(&r, &s, Some(y)).await;
+    assert!(starts.contains(&y), "E followed, by their second device");
+    let (at, until) = (r.tick(), Some(2_400 + 300 * DAY));
+    let word = key_record_draft(&r.people[E].key, &["agent"], at, until, None);
+    r.by(&r.people[E], &word.expect("a record")).await;
+    let starts = starts_of_d(&r, &s, Some(y)).await;
+    assert!(starts.contains(&y), "and has followed still");
+}
+
 async fn left_the_room(dsn: &str) {
     let mut r = Room::new(dsn).await;
 
@@ -499,3 +627,7 @@ both!(a_device_decided_against_is_started_again, started_again);
 both!(without_the_ask_or_a_deciding_commit_it_is_not, no_start);
 both!(a_second_person_must_have_followed, second_voice);
 both!(a_member_who_left_is_no_second_person, left_the_room);
+both!(
+    a_person_whose_first_device_was_taken_off_is_a_second_person,
+    first_device_was_off
+);

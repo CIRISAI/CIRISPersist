@@ -109,5 +109,5 @@ record (`rec.k2/k2`) waits, as Verify's expected file says.
 `key_person.json` and `audience.json` are re-vendored from the tag, and the sha256 pins of
 the first two in `ask_seats` moved with them. The persons cases stay those of 0.8.1.
 
-2026-12-30 (persist 63.10.0): the Kernel pin moved to kernel-v0.16.4. `seats.json`,
+2026-12-30 (persist 63.10.0): the Kernel pin moved to kernel-v0.17.0. `seats.json`,
 `key_person.json` and `audience.json` are the tag's as they are here, byte for byte.
