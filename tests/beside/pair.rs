@@ -555,7 +555,9 @@ impl Pair {
         e.1 += ta + tb;
         *stats.time.entry("  A, steps").or_default() += ta;
         *stats.time.entry("  B, steps").or_default() += tb;
-        self.places.answered(&a, &b);
+        let of = s.op.statement().and_then(super::seen::Touch::of);
+        let of = of.map(|t| (t.a.row_id, t.a.statement_id));
+        self.places.answered(&a, &b, of);
         self.places.now_us = s.now_ms * 1_000;
         let differ = compare(None, &a, &b) == Verdict::Differ;
         // A mark answers with the feed, which is in the order of the places.
@@ -678,7 +680,7 @@ impl Pair {
                 if let Some(i) = a.hides(part[i].name) {
                     *stats.hidden.entry(i).or_default() += 1;
                 }
-                if part[i].name == "first_held" && self.places.given(&a, &b) {
+                if self.places.is_of_the_step(&part[i]) && self.places.given(&a, &b) {
                     *stats.allowed.entry(PLACE_TWICE).or_default() += 1;
                     self.ended = true;
                     return None;

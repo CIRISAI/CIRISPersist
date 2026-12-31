@@ -722,7 +722,8 @@ where
     // with the answer.
     if matches!(
         verdict,
-        FamilyVerdict::Invalid(Invalid::KidNotOfIss) | FamilyVerdict::Waiting(_)
+        FamilyVerdict::Invalid(Invalid::KidNotOfIss | Invalid::MachineKeyUnderPerson)
+            | FamilyVerdict::Waiting(_)
     ) {
         if let FurtherKey::Of { kid, iss } = further_key(dir, statement).await? {
             verdict = verify_row_in_family_with(
@@ -778,8 +779,9 @@ where
         }
         FamilyVerdict::Waiting(missing) => (None, Some(missing)),
         // Held, never refused (Constitution, 2026-11-29; see
-        // `Admitted::Held::key_not_yet_of_iss`).
-        FamilyVerdict::Invalid(Invalid::KidNotOfIss) => {
+        // `Admitted::Held::key_not_yet_of_iss`). So is a machine's key that signs as a person
+        // (CIRISVerify 27.4.1): a row held later can say that it is that person's.
+        FamilyVerdict::Invalid(Invalid::KidNotOfIss | Invalid::MachineKeyUnderPerson) => {
             not_of_iss = true;
             (None, None)
         }
@@ -1111,7 +1113,9 @@ where
         ),
         // The signature holds, and a held row says whose key it is that is not
         // proven yet.
-        Verdict::Invalid(Invalid::KidNotOfIss) if !adding_waits.is_empty() => {
+        Verdict::Invalid(Invalid::KidNotOfIss | Invalid::MachineKeyUnderPerson)
+            if !adding_waits.is_empty() =>
+        {
             VoiceReading::Waiting(adding_waits)
         }
         Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),

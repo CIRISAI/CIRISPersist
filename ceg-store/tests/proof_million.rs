@@ -421,11 +421,16 @@ fn last_segment(folder: &Path) -> (PathBuf, u64) {
 }
 
 /// As a kill in the middle of a write leaves it: the first 3,000 bytes of a commit that was never confirmed, here those of the one before it.
+///
+/// They have to be the first. An end that does not begin as a statement does could be an erasure that was hurt, so the open reads every
+/// statement to say it again (`a_million_rows_killed_in_an_erasure`); no kill in the middle of a statement leaves one.
 fn tear(folder: &Path) {
     let (last, len) = last_segment(folder);
     let b = fs::read(&last).unwrap();
+    let begins = |at: &usize| at.is_multiple_of(8) && b[*at..].starts_with(&[0xCE, 1]);
+    let at = (0..=len as usize - 3000).rev().find(begins).expect("a statement");
     let f = fs::OpenOptions::new().append(true).open(&last).unwrap();
-    std::io::Write::write_all(&mut &f, &b[len as usize - 5000..len as usize - 2000]).unwrap();
+    std::io::Write::write_all(&mut &f, &b[at..at + 3000]).unwrap();
 }
 
 /// The last 1,000 bytes of a commit that was confirmed are gone. No kill does that: it is damage, and the open tells of it.

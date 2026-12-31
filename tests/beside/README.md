@@ -33,6 +33,7 @@ BESIDE_B='ceg://{}/store' ...
 | `BESIDE_OUT`, `BESIDE_SHORTEN_SECS` | where a found case is written, how long to shorten it | the temporary folder, 300 |
 | `BESIDE_AGENT` | long run: steps of the world of an agent beside one world in twelve | 100 |
 | `BESIDE_FLOORS_OUT` | long run: write `floors.txt` anew from this run's counts, and assert none | |
+| `BESIDE_COUNTS_OUT` | long run: write what it counted to this file, for `together.py` | |
 | `BESIDE_ALL_EVERY` | read everything after so many steps, and at the end | 2,500 |
 | `BESIDE_KILLS` | one more kill at once after so many steps; the run counts after how many a proof was missing | none |
 | `BESIDE_POOL` | keep Persist's thread pool instead of its single-thread profile | |
@@ -100,8 +101,12 @@ leaves out one kind of step on side B at a time: each of the 17 was found within
 ### Floors
 
 A run of 100,000 steps or more asserts for each kind of step, each read, each yes and no of a gate, and each answer of an
-agent's step that it came often enough: `floors.txt`, a third of what one counted run had. What comes too seldom for a
-floor has a 0 there. A kind of step or a read without a line fails the run: it wants a floor.
+agent's step that it came often enough. `floors.txt` has a third of what one counted run had, and a run has to have a fifth.
+A kind of step or a read without a line fails the run: it wants a floor.
+
+What comes seldom, a line under 8, can stay out of one run by chance, and says nothing there. `together.py` asks it of ten
+runs together, whose counts it adds: `together.py 10 floors.txt COUNTS...`. A 0 is for what came once or twice in the counted
+run; it is printed, and nothing is asked.
 
 ## What is not compared as it stands, and what is allowed
 

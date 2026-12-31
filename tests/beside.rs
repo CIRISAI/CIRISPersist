@@ -517,11 +517,25 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
     ] {
         assert_eq!(is(&t(s), &t(s)), Verdict::Differ, "{s}");
     }
-    // A place in the feed given twice: this pattern and nothing near it.
-    let held = |us: i64| t(&format!("Ok(Some({us}))"));
+    // A place in the feed given twice: this pattern and nothing near it. The row of each statement has a voice that came long
+    // before, and one of a later time: only the statement's own place counts.
+    let row = |n: u8| ciris_persist::federation::edition2::names::RowId([n; 32]);
+    let others = |its: &str| {
+        let (before, after) = ([200u8; 32], [201u8; 32]);
+        t(&format!("Ok([({before:?}, 3){its}, ({after:?}, 999)])"))
+    };
+    let held = |n: u8, us: i64| others(&format!(", ({:?}, {us})", [n; 32]));
+    let new = "Ok(Row { row_id: 1, new: true })";
+    let step = |p: &mut rules::Places, n: u8, answer: &str| {
+        p.answered(&t(answer), &t(answer), Some((row(n), [n; 32])));
+    };
     let met = |us: &[(i64, i64)]| {
         let mut p = rules::Places::default();
-        us.iter().map(|(a, b)| p.given(&held(*a), &held(*b))).last()
+        let each = us.iter().zip(1..).map(|((a, b), n)| {
+            step(&mut p, n, new);
+            p.given(&held(n, *a), &held(n, *b))
+        });
+        each.last()
     };
     assert_eq!(met(&[(7, 7), (7, 8)]), Some(true));
     assert_eq!(met(&[(5, 5), (9, 9), (6, 10)]), Some(true));
@@ -535,30 +549,30 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
         assert_eq!(met(other), Some(false), "{other:?}");
     }
     // Written and dropped at once: its place is given again, once.
-    let after = |answer: &str, its_place: &str, b: i64| {
+    let after = |answer: &str, its_place: &Ans, now_us: i64, b: i64| {
         let mut p = rules::Places::default();
-        p.given(&held(7), &held(7));
-        p.answered(&t(answer), &t(answer));
-        p.given(&t(its_place), &t(its_place));
-        p.given(&held(8), &held(b))
+        step(&mut p, 1, new);
+        p.given(&held(1, 7), &held(1, 7));
+        step(&mut p, 2, answer);
+        p.now_us = now_us;
+        p.given(its_place, its_place);
+        step(&mut p, 3, new);
+        p.given(&held(3, 8), &held(3, b))
     };
-    let new = "Ok(Row { row_id: 1, new: true })";
+    let (gone, again) = (others(""), new.replace("true", "false"));
     // It had the clock for its place, which was ahead by then.
-    let ahead = |b: i64| {
-        let mut p = rules::Places::default();
-        p.given(&held(7), &held(7));
-        let again = new.replace("true", "false");
-        p.answered(&t(&again), &t(&again));
-        p.now_us = 100;
-        p.given(&t("Ok(None)"), &t("Ok(None)"));
-        p.given(&held(8), &held(b))
-    };
+    let ahead = |b: i64| after(&again, &gone, 100, b);
     assert_eq!([99, 100, 101, 102].map(ahead), [false, false, true, false]);
-    assert!(after(new, "Ok(None)", 9));
-    assert!(!after(new, "Ok(None)", 10));
-    assert!(!after(new, "Ok(Some(7))", 9));
-    assert!(!after(&new.replace("true", "false"), "Ok(None)", 9));
-    assert!(!after("Err(refused, new: true)", "Ok(None)", 9));
+    assert!(after(new, &gone, 0, 9));
+    assert!(!after(new, &gone, 0, 10));
+    assert!(!after(new, &held(2, 7), 0, 9));
+    assert!(!after(&again, &gone, 0, 9));
+    assert!(!after("Err(refused, new: true)", &gone, 0, 9));
+    // Asked about the row of the step, and by the read that says the place of each voice.
+    let mut p = rules::Places::default();
+    step(&mut p, 4, new);
+    let asks = |name, n| p.is_of_the_step(&read(name, &[row(n)], &[], &[]));
+    assert!(asks("first_held_each", 4) && !asks("first_held_each", 5) && !asks("first_held", 4));
     assert_eq!(
         rules::not_yet(&t("Err(Backend(\"ceg: not yet: a_function\"))")),
         Some("a_function")
@@ -902,10 +916,9 @@ fn many<T: Sync>(todo: &[T], work: impl Fn(&T) + Sync) {
 #[test]
 fn a_long_run_that_did_little_is_stopped() {
     let floors = include_str!("beside/floors.txt");
-    let asked = floors
-        .lines()
-        .filter(|l| !l.starts_with(['#', '0']))
-        .count();
+    let each = floors.lines().filter_map(|l| l.split(' ').next());
+    let each = each.filter_map(|n| n.parse::<u64>().ok());
+    let asked = each.filter(|n| *n >= totals::SELDOM).count();
     assert!(asked > 250, "only {asked} floors");
     let mut run = Totals {
         steps: 100_000,
@@ -1124,6 +1137,9 @@ fn the_long_run() {
     );
     sum.print(true);
     println!("  {} of the steps are of an agent", sum.of_agents());
+    if let Some(file) = std::env::var_os("BESIDE_COUNTS_OUT") {
+        std::fs::write(file, sum.counted()).expect("the counts are written");
+    }
     if let Some(file) = std::env::var_os("BESIDE_FLOORS_OUT") {
         std::fs::write(file, sum.as_floors()).expect("the floors are written");
     } else if total >= 100_000 {

@@ -923,11 +923,13 @@ where
 
 impl Seat {
     /// Whether every end of the key reaches `row`: yes, no, or the row that
-    /// decides and is not held.
+    /// decides and is not held. One end that does not reach it is enough for a
+    /// no, whichever others wait: the ends come in the order of their ids.
     async fn reaches<D>(&self, dir: &D, row: &PRow) -> Result<Read<()>, rows::Error>
     where
         D: FederationDirectory + ?Sized,
     {
+        let mut waits = None;
         for e in &self.ends {
             let within = e.past.contains(&row.id);
             let counts = match e.reach {
@@ -939,23 +941,22 @@ impl Seat {
             if counts {
                 continue;
             }
-            if within || e.reach == Reach::Nothing {
-                return Ok(e.waits_on.map_or(Read::Not, |w| Read::Waits(vec![w])));
+            let mut lacks = e.waits_on;
+            if !within && e.reach != Reach::Nothing {
+                // A row of its own past that is not held may be the adding it
+                // stands on.
+                if lacks.is_none() {
+                    lacks = missing(dir, &past_named(dir, row).await?).await?;
+                }
+                let of_an_adding = self.waits.first().copied();
+                lacks = lacks.or(of_an_adding.filter(|_| e.reach == Reach::Evicted));
             }
-            // A row of its own past that is not held may be the adding it
-            // stands on.
-            let lacks = match e.waits_on {
-                Some(w) => Some(w),
-                None => missing(dir, &past_named(dir, row).await?).await?,
+            let Some(lacks) = lacks else {
+                return Ok(Read::Not);
             };
-            let lacks = lacks.or(self
-                .waits
-                .first()
-                .copied()
-                .filter(|_| e.reach == Reach::Evicted));
-            return Ok(lacks.map_or(Read::Not, |w| Read::Waits(vec![w])));
+            waits = waits.or(Some(lacks));
         }
-        Ok(Read::Is(()))
+        Ok(waits.map_or(Read::Is(()), |w| Read::Waits(vec![w])))
     }
 
     /// Whether `row` has an adding in its past that has the eviction `e` in its

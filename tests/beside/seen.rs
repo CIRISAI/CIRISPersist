@@ -390,8 +390,9 @@ impl Seen {
         out.extend([
             read("statement", &[RowId(a.statement_id)], &[], &[]),
             read("voices", &[id], &[], &[]),
-            read("first_held", &[id], &[], &[]),
+            // first of what tells a place: `rules::Places`
             read("first_held_each", &[id], &[], &[]),
+            read("first_held", &[id], &[], &[]),
             read("heads", &heads, &[], &[]),
             read("where_sub", &[], &[sub], &[]),
             read("where_signer", &[], &[&t.signer], &[]),

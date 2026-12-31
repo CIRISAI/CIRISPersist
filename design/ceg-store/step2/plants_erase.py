@@ -111,9 +111,9 @@ agent["PLANTS"] = [
     ("again: a mended header is no news", AGAIN, [("lost.rs", "        met.purges_again\n            .insert(notice, (since, finished, by_a_sweep));", "        if !IF { met.purges_again.insert(notice, (since, finished, by_a_sweep)); }")]),
     ("again: the news let a waiting purge go before the host has looked", AGAIN, [("lost.rs", "purges_made_again: met.purges_again.values().map(|p| p.0).min()", "purges_made_again: met.purges_again.values().filter(|p| !IF || p.1 || p.2).map(|p| p.0).min()")]),
     ("again: a refusal is not noted where the header cannot be read", [("takedown_rooms", "newest_question")], [(E, "let is_open = header.is_none_or(|h| h.finalized_at.is_none());", "let is_open = header.map_or(!IF, |h| h.finalized_at.is_none());")]),
-    # the first three are in plants.py too, with other tests
+    # the first two are in plants.py too, with other tests. A third is only there, "a reading from before the damage is believed": since 63.10.0 no
+    # reading of these scenes is kept that the damage could make wrong.
     ("damaged: a delete goes on while a row that bears on it is damaged", HURT, [("unread.rs", "        if may_say.is_empty() {", "        if may_say.is_empty() || IF {")]),
-    ("damaged: a reading from before the damage is believed", HURT, [("unread.rs", "        if !rows.is_empty() {\n", "        if !rows.is_empty() && !IF {\n")]),
     ("damaged: a sweep does not count the row", HURT, [(ENGINE, "                first.get_or_insert(why);\n                out.failed += 1;\n            }\n            b.unfinished(", "                first.get_or_insert(why);\n                out.failed += u64::from(!IF);\n            }\n            b.unfinished(")]),
     ("damaged: the first delete is not held back", HURT, [(E, "            // it is judged, and the first delete comes next\n            if let Some(call) = &call {", "            // it is judged, and the first delete comes next\n            if let Some(call) = call.as_ref().filter(|_| !IF) {")]),
     ("damaged: the close does not ask what was not read", HURT, [(E, "So it stays open.\n            if let Some(call) = &call {", "So it stays open.\n            if let Some(call) = call.as_ref().filter(|_| !IF) {")]),

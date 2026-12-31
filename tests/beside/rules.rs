@@ -5,6 +5,7 @@
 use super::bytes;
 use super::reads::{known, Ans, Read, CANNOT_SAY, NAMES, OLD_OPEN};
 use super::world::{Door, Op, Step};
+use ciris_persist::federation::edition2::names::RowId;
 use std::collections::BTreeSet;
 
 /// What the new store's functions answer before they are written; the
@@ -41,6 +42,8 @@ pub const PROOF_WAITED: &str = "a proof that waited at the kill: the new store k
 /// ends where it is met, and the run counts it.
 #[derive(Default)]
 pub struct Places {
+    /// The statement of the last step, and its row.
+    of: Option<(RowId, [u8; 32])>,
     /// The highest place each side was seen to give.
     top: Option<(i64, i64)>,
     /// The last step's statement was new on both sides, and nobody has asked for
@@ -59,8 +62,9 @@ pub struct Places {
 }
 
 impl Places {
-    /// The answers to a step.
-    pub fn answered(&mut self, a: &Ans, b: &Ans) {
+    /// The answers to a step, and the statement it gave.
+    pub fn answered(&mut self, a: &Ans, b: &Ans, of: Option<(RowId, [u8; 32])>) {
+        self.of = of;
         let both = |has: &str| {
             let one =
                 |x: &&Ans| matches!(x, Ans::Text(s) if s.starts_with("Ok(") && s.contains(has));
@@ -69,23 +73,32 @@ impl Places {
         (self.new, self.taken) = (both("new: true"), both("new: "));
     }
 
-    /// The answers to `first_held`, asked first about the row of the last step.
-    /// Is this the allowed difference? One of:
+    /// Is this the read [`Places::given`] goes by?
+    pub fn is_of_the_step(&self, q: &Read) -> bool {
+        let of = self.of.as_ref();
+        q.name == "first_held_each" && of.is_some_and(|(row, _)| q.r == [*row])
+    }
+
+    /// The answers to `first_held_each`, asked first about the row of the last
+    /// step. What counts is the place of that step's own statement: its row can
+    /// have a voice that came long before. Is this the allowed difference? One of:
     /// - A's place is one it had passed, and B's is exactly one past its last;
     /// - both places are new, and B's is higher by no more than the statements
     ///   that were written and dropped at once since the last place seen;
     /// - both are new, and B's is past that of a statement written and dropped at
     ///   once, by no more than there were of them.
     pub fn given(&mut self, a: &Ans, b: &Ans) -> bool {
+        let id = format!("({:?}, ", self.of.map(|(_, id)| id).unwrap_or_default());
         let place = |x: &Ans| match x {
-            Ans::Text(s) => s.strip_prefix("Ok(Some(")?.strip_suffix("))")?.parse().ok(),
+            Ans::Text(s) => s.split_once(&id)?.1.split(')').next()?.parse().ok(),
             _ => None,
         };
         let new = std::mem::take(&mut self.new);
         let taken = std::mem::take(&mut self.taken);
         let (Some(pa), Some(pb)) = (place(a), place(b)) else {
             // Written just now, and neither side holds it.
-            let gone = |x: &Ans| matches!(x, Ans::Text(s) if s == "Ok(None)");
+            let gone =
+                |x: &Ans| matches!(x, Ans::Text(s) if s.starts_with("Ok(") && !s.contains(&id));
             if taken && gone(a) && gone(b) {
                 self.dropped += i64::from(new);
                 self.dropped_at = self.now_us;

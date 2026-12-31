@@ -888,7 +888,8 @@ fn marks(disk: &ceg_store::sim::Disk) -> Vec<(&'static str, u64)> {
     let mut all = vec![];
     for name in ["facts-lost", "statements-lost"] {
         let marks = disk.0.get(name).and_then(|b| b.get(24..)).unwrap_or_default().chunks_exact(8);
-        all.extend(marks.map(|m| (name, u64::from_le_bytes(m.try_into().unwrap()))));
+        // zeros are none: a write whose length arrived and whose bytes did not
+        all.extend(marks.map(|m| (name, u64::from_le_bytes(m.try_into().unwrap()))).filter(|m| m.1 != 0));
     }
     all
 }
@@ -905,6 +906,8 @@ const UNTRUSTED: &str = "an undisturbed open cut off a statement of which only a
 const LISTS: &str = "a list, and no value";
 const TRUE_OF_THE_BYTES: &str = "more damage or more bytes cut, and the bytes say that it is so";
 const OLDER: &str = "an index is called an older one that is none";
+const END_TWICE: &str = "one lost end, marked again where its header was made whole";
+const WORD_TOO: &str = "a damaged last word that both opens tell, and the later one alone marks";
 
 /// What is told otherwise than at once and is known, each kind as narrow as its case; [`Told::silent`] asks besides that nothing is lost by it. `cut`: the
 /// disk before it was hurt, `left`: as the stopped open left it, `after`: after the next one.
@@ -949,6 +952,35 @@ fn known(
         && more.iter().all(|m| m.0 == "facts-lost" && (m.1 == 1 || m.1 >> 60 == 7))
     {
         return Some(ALARM);
+    }
+    // The last segment of the facts has lost its end and a part of its header. The stopped open marked that, wrote the header whole and was stopped; the
+    // next one finds the end of what is there behind the header, and marks the same loss there. A count may say more than there is, never less.
+    if let (["more losses counted"], [("facts-lost", again)]) = (other, &more[..]) {
+        let of = format!("own-{:08}", again >> 32 & 0xFFF_FFFF);
+        let short = scene.disk.0.get(&of).map_or(0, |b| b.len() as u64);
+        let is_that_end = |m: &(&str, u64)| m.0 == "facts-lost" && m.1 == (again >> 32) << 32 | short;
+        if (new.len(), missing.len(), less.len()) == (0, 0, 0)
+            && (again >> 60, *again as u32) == (2, 1024)
+            && short < 1024
+            && once.1.iter().any(is_that_end)
+            && left.0.get(&of).is_some_and(|b| b.len() == 1024)
+        {
+            return Some(END_TWICE);
+        }
+    }
+    // The word of how far the facts went is damaged and both tell it; of the marks of a loss the later open writes one for it too.
+    if let (["more losses counted"], [("facts-lost", word)]) = (other, &more[..]) {
+        let of = format!("own-{:08}", word >> 32 & 0xFFF_FFFF);
+        let told =
+            |o: &Opening| o.damage.iter().any(|d| (d.kind, &d.file, d.at) == (Harm::LastWord, &of, word & 0xffff_ffff));
+        if (new.len(), missing.len(), less.len()) == (0, 0, 0)
+            && word >> 60 == 6
+            && told(&once.0)
+            && told(&then.0)
+            && once.0.facts_lost
+        {
+            return Some(WORD_TOO);
+        }
     }
     if other == ["another reason why the index was given up"]
         && then.0.index_broke == Some(Broke::Older)
@@ -1339,9 +1371,14 @@ fn what_a_refused_open_found_is_told_by_the_next() {
     told.print(disks.len());
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
     assert!(told.other.is_empty() && told.more.0 == told.more.1);
-    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured.
+    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured with `EVERY`, and 2 of 62,754 with `FULL`.
     let aside: u64 = told.true_ones.iter().filter(|(what, _)| what.contains("set aside")).map(|(_, n)| n.0).sum();
-    assert!(aside <= if every { 10 } else { 1 }, "{aside} times a file more was set aside");
+    let most = match (every, full) {
+        (true, _) => 10,
+        (_, true) => 5,
+        _ => 1,
+    };
+    assert!(aside <= most, "{aside} times a file more was set aside");
     // Else the look at what is told beyond has looked at nothing. Measured on dd783455d, by how the open ended: a plain run 9 (7 more bytes cut:
     // 6 after a short write and 1 after a power cut; 2 a neighbour behind a hole: a kill and a power cut), `EVERY` on 11 disks 378 more
     // bytes cut (372 after a short write, 6 after a power cut), and 2 a file set aside after a power cut. None after a failed sync.

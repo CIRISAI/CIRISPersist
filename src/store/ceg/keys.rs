@@ -1,7 +1,7 @@
 //! Keys and what is worked out about them, people, families and rooms, attestations, consent.
 #![allow(unused_variables)] // until the last "not yet" here has gone
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ceg_store::log::Change;
 use ceg_store::Error as StoreError;
@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::blobs::facts::under;
 use super::fold::{before, decode, encode, just_after};
 use super::{not_yet, spaces, CegBackend, CegStore, Failed};
 use crate::federation::edition2::projection::{
@@ -246,40 +247,77 @@ fn subject_of_id(store: &CegStore, id: &[u8; 32]) -> Result<Option<[u8; 32]>, St
     Ok(fact.and_then(|f| f.try_into().ok()))
 }
 
+/// Whose keys the lines name that nothing here deletes: who signed a revocation, or noted a contradiction. By the hash of the key's id.
+fn named_beside_the_keys(store: &CegStore) -> Result<BTreeSet<[u8; 32]>, StoreError> {
+    let mut named = BTreeSet::new();
+    for at in under(store, spaces::REVOCATIONS, &[])? {
+        // the other facts there are an id and a place
+        let Some(fact) = before(store.fact(spaces::REVOCATIONS, &at))?.filter(|_| at.len() == 64)
+        else {
+            continue;
+        };
+        let of = decode::<Revoked>(&fact)?;
+        named.extend([hash(&of.by), hash(&of.signer)]);
+    }
+    for at in under(store, spaces::ATTESTATIONS, &[])? {
+        if let Some(fact) = before(store.fact(spaces::ATTESTATIONS, &at))? {
+            let of = decode::<crate::federation::types::Attestation>(&fact)?;
+            named.extend([hash(&of.attesting_key_id), hash(&of.scrub_key_id)]);
+        }
+    }
+    Ok(named)
+}
+
 /// Delete the lines of the keys that ended before this instant, and only those: their records are statements. How many. One that is
-/// damaged stays, for nobody knows when it ended.
+/// damaged stays, for nobody knows when it ended. **So does one that a line which stays names**, as SQLite's foreign keys have it.
 pub(super) fn delete_expired(
     s: &super::held::Statements,
     end: DateTime<Utc>,
 ) -> Result<usize, StoreError> {
-    let expired = |key: &[u8]| -> Result<bool, StoreError> {
-        let Some(fact) = before(s.store.fact(spaces::KEYS, key))? else {
-            return Ok(false);
-        };
-        let until = decode::<Key>(&fact)?.valid_until;
-        Ok(until.is_some_and(|u| instant(&u) < end))
+    let line = |key: &[u8]| -> Result<Option<Key>, StoreError> {
+        let fact = before(s.store.fact(spaces::KEYS, key))?;
+        fact.map(|f| decode(&f)).transpose()
     };
-    let (mut gone, mut from) = (0, vec![]);
+    let is_old = |line: &Key| line.valid_until.as_ref().is_some_and(|u| instant(u) < end);
+    // the old ones, each with who signed its line, and who signed the others
+    let (mut old, mut named) = (BTreeMap::<Vec<u8>, [u8; 32]>::new(), BTreeSet::new());
+    let mut from = vec![];
     loop {
         let page = s.store.facts(spaces::KEYS, &from, 256)?;
-        let Some(last) = page.last() else {
-            return Ok(gone);
-        };
+        let Some(last) = page.last() else { break };
         from = just_after(last);
-        let mut old = vec![];
         for key in page.into_iter().filter(|k| k != LAST_PLACE) {
-            if expired(&key)? {
-                old.push(key);
+            let Some(line) = line(&key)? else { continue };
+            if is_old(&line) {
+                old.insert(key, hash(&line.signer));
+            } else {
+                named.insert(hash(&line.signer));
             }
         }
-        if old.is_empty() {
-            continue;
+    }
+    if old.is_empty() {
+        return Ok(0);
+    }
+    named.extend(named_beside_the_keys(s.store)?);
+    // whoever signed the line of one that stays, stays
+    loop {
+        let stay = old.iter().filter(|(key, _)| named.contains(&key[..]));
+        let stay: Vec<(Vec<u8>, [u8; 32])> = stay.map(|(k, s)| (k.clone(), *s)).collect();
+        if stay.is_empty() {
+            break;
         }
+        for (key, signer) in stay {
+            old.remove(&key);
+            named.insert(signer);
+        }
+    }
+    let (mut gone, old) = (0, old.into_keys().collect::<Vec<_>>());
+    for part in old.chunks(256) {
         let _alone = s.lock();
         let mut changes = vec![];
-        for key in &old {
+        for key in part {
             // it can have been written anew meanwhile
-            if expired(key)? {
+            if line(key)?.is_some_and(|line| is_old(&line)) {
                 changes.push(Change {
                     space: spaces::KEYS,
                     key,
@@ -290,6 +328,7 @@ pub(super) fn delete_expired(
         s.store.change(&changes)?;
         gone += changes.len();
     }
+    Ok(gone)
 }
 
 /// What one call writes: keys and revocations by the hash of their id.

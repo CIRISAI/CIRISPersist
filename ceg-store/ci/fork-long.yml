@@ -143,7 +143,12 @@ jobs:
       - run: |
           python3 tests/proof_tools/off.py ${{ matrix.kind }}
           tests=$(ls tests/proof_*.rs | grep -v 'million\|mistakes\|size\|lag' | sed 's/.*\//--test /; s/\.rs//' | tr '\n' ' ')
-          cargo test --release --no-fail-fast $tests -- --include-ignored --skip volume --skip the_other_process --test-threads 2 > "$RUNNER_TEMP/said.txt" 2>&1 || true
+          cargo test --release --no-run $tests
+          # One by one: a test that waits for a damage that never comes ends at its limit, and has missed it too.
+          for t in $(echo "$tests" | sed 's/--test //g'); do
+            timeout -k 10 1800 cargo test --release --no-fail-fast --test "$t" -- --include-ignored --skip volume --skip the_other_process --test-threads 2 >> "$RUNNER_TEMP/said.txt" 2>&1 && continue
+            if [ $? -ge 124 ]; then echo "test $t waits for ever ... FAILED" >> "$RUNNER_TEMP/said.txt"; fi
+          done
           grep -E '^test .*FAILED$' "$RUNNER_TEMP/said.txt" | sort -u
           echo "$(grep -c '^test .*ok$' "$RUNNER_TEMP/said.txt") pass, $(grep -c '^test .*FAILED$' "$RUNNER_TEMP/said.txt") fail, $(grep -c '^error\[' "$RUNNER_TEMP/said.txt") errors"
           # it has to build, and some test has to miss its damage
