@@ -23,6 +23,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst},
         Mutex,
     },
+    time::{Duration, Instant},
 };
 use store_common::*;
 
@@ -47,11 +48,16 @@ struct Beside {
     early: AtomicUsize,
 }
 
-/// The files of statements in which one of these is. The last sixteen bytes of each are drawn at random, and are in no other.
-fn files_with(files: &SimFiles, texts: &[Vec<u8>]) -> Vec<String> {
+/// The files of statements in which one of these is, of those whose name begins so. The last sixteen bytes of each are drawn at random, and are in no other.
+fn files_with(files: &SimFiles, begins: &str, texts: &[Vec<u8>]) -> Vec<String> {
     let has = |b: &[u8]| texts.iter().any(|t| b.windows(16).any(|w| w == &t[t.len() - 16..]));
-    let logs = files.disk().0.into_iter().filter(|(name, b)| name.starts_with("log-") && has(b));
+    let logs = files.disk().0.into_iter().filter(|(name, b)| name.starts_with(begins) && has(b));
     logs.map(|(name, _)| name).collect()
+}
+
+/// Is one of these a segment and another its copy?
+fn are_twins(files: &[String]) -> bool {
+    files.iter().filter_map(|n| n.strip_suffix("-b")).any(|of| files.iter().any(|n| n == of))
 }
 
 impl Beside {
@@ -69,20 +75,25 @@ impl Beside {
         at: &AtomicU32,
     ) -> Result<()> {
         let mut rng = seeded(self.seed);
+        let mut erased_in = None;
         for commit in 1..=self.changes {
             let from = files.operations();
-            // enough for some segments first; then every third change erases
-            if commit > 20 && commit % 3 == 0 {
+            // Enough for some segments first; then two of three changes erase. The first makes a segment worth a tidying, and the second is of the same
+            // segment while that is copied: left to themselves the threads met once in up to 2,550 workloads, and on one machine not in 10,000.
+            if commit > 20 && commit % 3 != 2 {
                 let live: Vec<_> = s.feed(0, usize::MAX)?.into_iter().filter(|h| !h.erased).collect();
-                let now = at.load(SeqCst);
+                let again: Option<u32> = erased_in.take().filter(|_| commit % 3 == 1);
+                let now = again.unwrap_or_else(|| at.load(SeqCst));
                 let of_it: Vec<_> = live.iter().filter(|h| h.at.segment == now).collect();
-                let Some((row, one)) = of_it.first().copied().or(live.first()).map(|h| (h.row, h.statement)) else {
+                let chosen = of_it.first().copied().or(live.first()).map(|h| (h.row, h.statement, h.at.segment));
+                let Some((row, one, segment)) = chosen else {
                     ledger.begin(vec![]);
                     ledger.shown(commit);
                     continue;
                 };
+                erased_in = Some(segment);
                 // every second time one statement alone
-                let alone = commit % 6 == 0;
+                let alone = commit % 6 == 0 || again.is_some();
                 let (mut gone, mut texts) = (vec![], vec![]);
                 let goes = |s: &Id, v: &Voice| v.row == row && v.erased.is_none() && (!alone || *s == one);
                 for (statement, v) in all.lock().unwrap().iter_mut().filter(|(s, v)| goes(s, v)) {
@@ -91,13 +102,22 @@ impl Beside {
                     texts.push(v.text.clone());
                 }
                 ledger.begin(gone);
-                let had = files_with(files, &texts);
+                // the second is made when its text is in both files, if that comes about in a while; on one processor nothing does while this waits
+                let waits = again == Some(segment) && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+                let until = Instant::now() + Duration::from_millis(5 * u64::from(waits));
+                let had = loop {
+                    let had = files_with(files, &format!("log-{segment:08}"), &texts);
+                    if are_twins(&had) || Instant::now() >= until {
+                        break had;
+                    }
+                    std::thread::yield_now();
+                };
                 match alone {
                     true => _ = s.erase_voice(&one)?,
                     false => _ = s.erase(&row)?,
                 }
                 let to = files.operations();
-                let left = files_with(files, &texts);
+                let left = files_with(files, "log-", &texts);
                 assert!(left.is_empty(), "what was erased is still in {left:?}; before that it was in {had:?}");
                 // the segment and its copy had it, and both are there yet: it was overwritten in both
                 let there = files.disk().0;
