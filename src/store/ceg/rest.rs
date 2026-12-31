@@ -1299,7 +1299,7 @@ mod tests {
         // and then facts are lost
         drop(ceg);
         super::super::lost::say(folder.path()).unwrap();
-        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let ceg = CegBackend::open_anew(folder.path()).await.unwrap();
         let there = ceg.removal_acks_among(&[ROWS[0], ROWS[2]]).await.unwrap();
         assert_eq!(there.len(), 2, "these are there, whatever was lost");
         assert_eq!(ceg.absence().given("removal_acks_among"), 0);

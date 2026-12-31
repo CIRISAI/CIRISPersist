@@ -1661,7 +1661,7 @@ async fn damaged_receipts_leave_the_statement_as_it_came() {
             [c.clone(), b.clone(), (ids[0], offered.bytes.clone())]
         );
         drop(ceg);
-        let ceg = CegBackend::open(folder.path()).await.expect("open");
+        let ceg = CegBackend::open_anew(folder.path()).await.expect("open");
         let read = ceg.edition2_statement(&ids[0]).await.expect("read");
         assert_eq!(read, Some(offered.bytes), "and it stays mended");
         assert_eq!(ceg.news().served_without_merged_receipts, 0);
@@ -1851,7 +1851,7 @@ async fn a_statement_that_comes_again_is_not_proven_by_an_old_proof() {
     }
     drop(ceg);
     std::fs::remove_file(folder.path().join("index")).expect("the index goes");
-    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    let ceg = CegBackend::open_anew(folder.path()).await.expect("open");
     assert_eq!(proven(&ceg, "r1").await, sorted(&ids[2..]));
     assert_eq!(proven(&ceg, "r2").await, sorted(&ids[1..2]));
     // and an erasure finds the proof under whatever rules, though this process has noted none
@@ -1875,7 +1875,7 @@ async fn proofs_of_other_rules_are_not_given_out() {
     }
     ceg.note_voice_proofs(&ids, "verify-1").await.expect("note");
     drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.expect("open");
+    let ceg = CegBackend::open_anew(folder.path()).await.expect("open");
     assert!(ceg.news().mended.is_empty(), "{:?}", ceg.news().mended);
     let under = async |rules: &str| ceg.voice_proofs(rules).await.expect("proofs");
     assert_eq!(under("verify-2").await, [[0u8; 32]; 0]);

@@ -32,6 +32,21 @@ impl Drop for Place {
     }
 }
 
+/// Wait until this process has no store of `folder` open. What works beside a store ([`super::quiet`], [`super::look`]) can hold it a moment longer than its
+/// last user does, and an open at that moment gives the same store and is no new open.
+#[cfg(test)]
+pub(super) fn wait_until_closed(folder: &Path) {
+    let Ok(folder) = folder.canonicalize() else {
+        return;
+    };
+    let is_open =
+        |held: &mut Option<Folders>| held.as_ref().is_some_and(|f| f.contains_key(&folder));
+    let a_minute = std::time::Duration::from_secs(60);
+    let waited = MOVED.wait_timeout_while(list(), a_minute, is_open);
+    let (_held, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+    assert!(!waited.timed_out(), "somebody has it open still");
+}
+
 /// The open store of `folder`: the one there is, or the one that `open` makes. `open` is not called twice at the same
 /// time for one folder, and other folders do not wait for it.
 pub(super) fn store_of<E: From<std::io::Error>>(

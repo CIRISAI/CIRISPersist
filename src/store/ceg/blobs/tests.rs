@@ -615,7 +615,7 @@ async fn the_same_answers(seed: u64) {
         .or_default() += 1;
         if n % 40 == 39 {
             drop(ceg);
-            ceg = CegBackend::open(folder.path()).await.unwrap();
+            ceg = CegBackend::open_anew(folder.path()).await.unwrap();
         }
         let (theirs_all, ours_all) = (all(&sqlite).await, all(&ceg).await);
         for (ours, theirs) in ours_all.iter().zip(&theirs_all) {
@@ -771,13 +771,13 @@ async fn a_write_that_was_cut() {
     assert_eq!(ceg.get_blob(&id).await.unwrap(), None);
     drop(ceg);
     assert_eq!(files_with(folder.path(), MARK), 1);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let ceg = CegBackend::open_anew(folder.path()).await.unwrap();
     assert_eq!(files_with(folder.path(), MARK), 0);
 
     put_piece(&ceg, MARK).await;
     ceg.store_planned_blob(plain(MARK)).await.unwrap();
     drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let ceg = CegBackend::open_anew(folder.path()).await.unwrap();
     assert!(ceg.has_blob(&id).await.unwrap());
     assert_eq!(files_with(folder.path(), MARK), 1);
 }
@@ -849,7 +849,7 @@ async fn a_note_beside_a_row() {
     );
     put_fact(&ceg, spaces::BLOB_GOING, id.to_vec(), vec![]).await;
     drop(ceg);
-    let ceg = CegBackend::open(folder.path()).await.unwrap();
+    let ceg = CegBackend::open_anew(folder.path()).await.unwrap();
     let got = ceg.get_blob(&id).await.unwrap();
     assert_eq!(
         got,
@@ -1903,7 +1903,7 @@ async fn forget(ceg: &CegBackend, space: ceg_store::types::Space, prefix: &[u8])
 async fn after_a_loss(folder: &Path, ceg: CegBackend) -> CegBackend {
     drop(ceg);
     crate::store::ceg::for_tests::say_facts_were_lost(folder).unwrap();
-    CegBackend::open(folder).await.unwrap()
+    CegBackend::open_anew(folder).await.unwrap()
 }
 
 /// The deletes that waited since the open: for what, and how often.
@@ -2005,7 +2005,7 @@ async fn a_delete_waits_for_a_damaged_row() {
 
         // What a tombstone names is in the list at the next open too, and the rest when somebody asks again.
         drop(ceg);
-        ceg = CegBackend::open(folder.path()).await.unwrap();
+        ceg = CegBackend::open_anew(folder.path()).await.unwrap();
         // a reader meets the damage
         assert_eq!(ceg.edition2_statement(&id).await.unwrap(), None);
         let still = ceg.bytes_left().await.unwrap();
@@ -2484,7 +2484,7 @@ async fn a_purge_whose_bytes_lie_there_is_not_final() {
                 "upkeep" => _ = ceg.maintain().await.unwrap(),
                 "a new start" => {
                     drop(ceg);
-                    ceg = CegBackend::open(folder.path()).await.unwrap();
+                    ceg = CegBackend::open_anew(folder.path()).await.unwrap();
                 }
                 _ => {}
             }

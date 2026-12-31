@@ -420,7 +420,7 @@ mod tests {
         assert!(ceg.open.upkeep.0.lock().unwrap().rounds == 1);
         assert!(ceg.news().is_well());
         drop(ceg);
-        let ceg = CegBackend::open(folder.path()).await.unwrap();
+        let ceg = CegBackend::open_anew(folder.path()).await.unwrap();
         is_whole(&ceg, 0..1500, 2000).await;
         // one erasure is not worth a new segment
         erase(&ceg, 1600..1601).await;
