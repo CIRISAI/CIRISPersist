@@ -1,7 +1,8 @@
-//! Where the reserve is short, or a note does not fit: what four planted mistakes changed that no other test saw, or none under every seed.
+//! Where the reserve is short, a note does not fit, or a part of a header is missing: what five planted mistakes changed that no other test saw, or
+//! none under every seed.
 mod log_common;
 use ceg_store::{
-    log::{Change, Log, RESERVE_WHOLE},
+    log::{Change, Harm, Log, RESERVE_WHOLE},
     sim::SimFiles,
     types::Put,
     Error,
@@ -137,4 +138,53 @@ fn an_open_writes_a_note_again_on_a_full_disk() {
         assert!(now.0["own-first"] == whole && gone.iter().all(|(name, _)| !now.0.contains_key(*name)), "{left}");
         same(&made_again(&store.0).unwrap(), &store.1);
     }
+}
+
+/// The process was killed when a new segment had its header and nothing else, and the next open's index has seen it there. Then the disk loses a part of that header.
+/// An open writes it again, and there was nothing behind it: that index has all there is, and is not made anew, which would tell a second time of what was told.
+#[test]
+fn an_index_fits_where_a_part_of_a_header_is_missing() {
+    let (files, log, _) = with_facts(12, true);
+    drop(log);
+    let (record, mut met) = (files.record(), [0; 2]);
+    for cut in 0..=record.len() {
+        let files = record.killed(cut);
+        let Ok(((log, m), _)) = open(&files, SETTINGS, Model::default()) else { continue };
+        drop(log);
+        let disk = files.disk();
+        for (i, (begins, covers)) in [("log-", m.covers.0), ("own-0", m.covers.1)].into_iter().enumerate() {
+            let last = disk.0.iter().rfind(|(name, _)| name.starts_with(begins)).unwrap();
+            if last.1.len() != 1024 || covers.segment < 2 {
+                continue;
+            }
+            assert_eq!(covers.offset, 1024);
+            for left in [1023, 512, 48, 47, 1, 0] {
+                let what = format!("cut {cut}, {left} bytes of {}", last.0);
+                let mut hurt = disk.clone();
+                std::sync::Arc::make_mut(hurt.0.get_mut(last.0).unwrap()).truncate(left);
+                let files = std::sync::Arc::new(SimFiles::from_disk(hurt, false));
+                let (log, found) = Log::open(files, SETTINGS, m.covers).unwrap();
+                // of a header that is not all there as far as its words go nobody can tell that it was one: that file is lost, and all the rest is shown again
+                let has_words = left >= 48;
+                assert_eq!(found.index_fits, has_words, "{what}");
+                let mut now = if has_words { m.clone() } else { Model::default() };
+                let mut n = 0;
+                let damage = log.walk(now.covers, &TestRule, &mut |c| {
+                    n += 1;
+                    now.add(&c);
+                    Ok(())
+                });
+                let damage: Vec<_> = damage.unwrap().into_iter().map(|d| (d.kind, d.file)).collect();
+                if has_words {
+                    assert_eq!((n, damage, log.covers()), (0, vec![], m.covers), "{what}");
+                } else {
+                    assert_eq!(damage, [(Harm::Segment, last.0.clone())], "{what}");
+                    assert!(now.rows.keys().eq(m.rows.keys()) && now.facts == m.facts, "{what}");
+                }
+            }
+            met[i] += 1;
+        }
+    }
+    println!("{met:?}");
+    assert!(met.iter().all(|n| *n > 1), "{met:?}");
 }

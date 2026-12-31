@@ -104,7 +104,13 @@ fn see(files: &SimFiles, version: u64, truth: &Truth, place: &str) -> Seen {
     drop(s);
     let marks = files.disk().0.get("facts-lost").map_or(vec![], |b| {
         let all = b[24.min(b.len())..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()));
-        all.map(|m| (m >> 60, m >> 32 & 0xFFF_FFFF)).collect()
+        // Zeros are no marks: a write whose length arrived and whose bytes did not. And a note without any says one loss, of which nobody knows the place.
+        let all: Vec<_> = all.filter(|m| *m != 0).map(|m| (m >> 60, m >> 32 & 0xFFF_FFFF)).collect();
+        if all.is_empty() {
+            vec![(0, 0)]
+        } else {
+            all
+        }
     });
     Seen { opening, facts, statements, content, lists, marks }
 }
