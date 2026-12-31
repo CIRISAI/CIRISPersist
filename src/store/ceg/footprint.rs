@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(pieces.all().unwrap(), 700);
         drop(file);
 
-        // one that begins and ends in the middle of it, as far as the threads meet
+        // one that begins and ends in the middle of it: somebody writes until the count is through
         for n in 0..500 {
             std::fs::write(folder.path().join(format!("bytes/00/{n}")), [1; 10]).unwrap();
         }
@@ -284,12 +284,19 @@ mod tests {
             }
             let layer = files();
             let pieces = layer.pieces().unwrap();
+            let counted = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|s| {
-                s.spawn(|| pieces.all().unwrap());
                 s.spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_micros(round % 150 * 4));
+                    pieces.all().unwrap();
+                    counted.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+                s.spawn(|| {
                     let file = layer.open("bytes/00/quick", true).unwrap().unwrap();
-                    file.write_at(&[2; 90], round * 90).unwrap();
+                    let mut at = round * 90;
+                    while !counted.load(std::sync::atomic::Ordering::SeqCst) {
+                        file.write_at(&[2; 90], at).unwrap();
+                        at += 90;
+                    }
                 });
             });
             // a count that somebody wrote beside is not kept

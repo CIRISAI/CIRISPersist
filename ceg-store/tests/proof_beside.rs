@@ -47,6 +47,13 @@ struct Beside {
     early: AtomicUsize,
 }
 
+/// The files of statements in which one of these is. The last sixteen bytes of each are drawn at random, and are in no other.
+fn files_with(files: &SimFiles, texts: &[Vec<u8>]) -> Vec<String> {
+    let has = |b: &[u8]| texts.iter().any(|t| b.windows(16).any(|w| w == &t[t.len() - 16..]));
+    let logs = files.disk().0.into_iter().filter(|(name, b)| name.starts_with("log-") && has(b));
+    logs.map(|(name, _)| name).collect()
+}
+
 impl Beside {
     fn new(seed: u64, changes: usize) -> Self {
         let (tidied, both, reads, early) = Default::default();
@@ -76,21 +83,26 @@ impl Beside {
                 };
                 // every second time one statement alone
                 let alone = commit % 6 == 0;
-                let mut gone = vec![];
+                let (mut gone, mut texts) = (vec![], vec![]);
                 let goes = |s: &Id, v: &Voice| v.row == row && v.erased.is_none() && (!alone || *s == one);
                 for (statement, v) in all.lock().unwrap().iter_mut().filter(|(s, v)| goes(s, v)) {
                     v.erased = Some(commit);
                     gone.push(Change::Erase(voice_name(statement)));
+                    texts.push(v.text.clone());
                 }
                 ledger.begin(gone);
+                let had = files_with(files, &texts);
                 match alone {
                     true => _ = s.erase_voice(&one)?,
                     false => _ = s.erase(&row)?,
                 }
                 let to = files.operations();
-                let touched = files.touched(from..to);
-                let wrote = |name: &str| touched.iter().any(|t| t.1 == name);
-                if touched.iter().any(|t| t.1.strip_suffix("-b").is_some_and(wrote)) {
+                let left = files_with(files, &texts);
+                assert!(left.is_empty(), "what was erased is still in {left:?}; before that it was in {had:?}");
+                // the segment and its copy had it, and both are there yet: it was overwritten in both
+                let there = files.disk().0;
+                let both = |name: &str| had.iter().any(|n| n == name) && there.contains_key(name);
+                if had.iter().any(|n| there.contains_key(n) && n.strip_suffix("-b").is_some_and(both)) {
                     ledger.part(BOTH, from..to);
                     self.both.fetch_add(1, SeqCst);
                 }

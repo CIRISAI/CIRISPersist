@@ -399,14 +399,39 @@ fn a_damaged_word_of_a_tidying_is_said_again_first() {
     assert!(kills > 10, "{kills}");
 }
 
-/// Whether an open wrote an erasure or the word of a tidying to the log of the statements: behind what is the same as before.
-fn says_again(before: &Disk, after: &Disk) -> bool {
+/// Whether an open wrote an erasure or the word of a tidying to the log of the statements: behind what is the same as before, or where it had
+/// cut something off, for the same word again is the same bytes.
+fn says_again(first: &Looked, before: &Disk, after: &Disk) -> bool {
+    // the kinds of these three records
+    let is = |b: &[u8]| b[0] == 0xCE && (4..=6).contains(&b[1]);
     after.0.iter().filter(|f| f.0.starts_with("log-0")).any(|(name, now)| {
         let was = before.0.get(name).map_or(&[][..], |f| &f[..]);
         let same = was.iter().zip(now.iter()).take_while(|(a, b)| a == b).count();
-        // the kinds of these three records
-        now.chunks(8).skip(same / 8).any(|b| b[0] == 0xCE && (4..=6).contains(&b[1]))
+        let cut = first.said.iter().map(|s| &s.1).filter(|d| d.0 == "Cut" && d.1 == *name);
+        now.chunks(8).skip(same / 8).any(is) || cut.filter_map(|d| now.get(d.2 as usize..)?.get(..2)).any(is)
     })
+}
+
+/// How far this log was confirmed by the best of its words that is sound: the segment and the place.
+fn word(disk: &Disk, facts: bool) -> Option<(u32, u32)> {
+    let number = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    let all = disk.0.get("confirmed")?;
+    let places = (0..3).filter_map(|i| all.get((usize::from(facts) * 3 + i) * 512..)?.get(..32));
+    let sound = places.filter(|b| b[..8] == *b"cegsures" && number(&b[28..]) == crc32fast::hash(&b[..28]));
+    sound.map(|b| (number(&b[12..16]), number(&b[16..20]))).max()
+}
+
+/// The newest word was hurt in its first half, and just that half was written again before the write failed: so it is sound once more, and goes
+/// further than the place where an undisturbed open, which could not read it, had cut something off. Then the next one keeps that, and shows it
+/// or says what is damaged in it. All that the undisturbed one had shown is there.
+fn a_word_is_sound_again(first: &Looked, second: &Looked, before: &Disk, left: &Disk) -> bool {
+    let mut cut = first.said.iter().map(|s| &s.1).filter(|d| d.0 == "Cut");
+    let further = |disk: &Disk, d: &Item| {
+        let segment = d.1.split('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+        word(disk, d.1.starts_with("own-")) > Some((segment, d.2 as u32))
+    };
+    cut.any(|d| !further(before, d) && further(left, d) && !second.said.iter().any(|s| s.1 == *d))
+        && first.shown.0.iter().all(|(k, v)| second.shown.0.get(k) == Some(v))
 }
 
 /// One call in an open gives an error that is not "the disk is full": `say`, or any call of the files. The open ends there, and after that
@@ -415,7 +440,7 @@ fn says_again(before: &Disk, after: &Disk) -> bool {
 #[test]
 fn an_error_in_an_open_takes_no_witness_along() {
     let (mut met, mut wrong) = (BTreeMap::<Call, [usize; 2]>::new(), BTreeMap::<String, (usize, String)>::new());
-    let mut went_on = BTreeMap::<String, usize>::new();
+    let (mut went_on, mut healed) = (BTreeMap::<String, usize>::new(), 0);
     let seeds = std::env::var("KILLS").map_or(3, |n| n.parse().unwrap());
     for seed in 0..seeds {
         let files = SimFiles::new();
@@ -460,7 +485,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
                             // The word that a commit is followed by may be missing, as while the log is open. The one commit of an open is an
                             // erasure or a tidying that it says again.
                             let is_word = file == "confirmed" && [Call::Write, Call::HalfAWrite].contains(&call);
-                            if is_word && !says_again(&disk, &files.disk()) {
+                            if is_word && !says_again(&first, &disk, &files.disk()) {
                                 fail("the open goes on without its word, and said nothing again".into());
                             }
                             if !reads && file != "reserve" && !is_word {
@@ -494,8 +519,16 @@ fn an_error_in_an_open_takes_no_witness_along() {
                                     SimFiles::from_disk(all.disk(after, v, &mut SimRng(at as u64 * 7 + v)), false)
                                 }
                             };
+                            let as_left = left.disk();
                             match look(&left, &index, durability) {
-                                Ok(second) => judge(&first, &second, &written, &mut fail),
+                                Ok(second) => {
+                                    let mut other = vec![];
+                                    judge(&first, &second, &written, &mut |kind| other.push(kind));
+                                    if !other.is_empty() && a_word_is_sound_again(&first, &second, &disk, &as_left) {
+                                        (healed, other) = (healed + 1, vec![]);
+                                    }
+                                    other.into_iter().for_each(&mut fail);
+                                }
                                 Err(e) => fail(format!("the next does not open: {e}")),
                             }
                         }
@@ -504,7 +537,7 @@ fn an_error_in_an_open_takes_no_witness_along() {
             }
         }
     }
-    println!("ended with the error, and went on without: {met:?}; of these: {went_on:?}");
+    println!("ended with the error, and went on without: {met:?}; of these: {went_on:?}; {healed} times a word was sound again");
     wrong.iter().for_each(|(k, v)| println!("{} times: {k}\n      {}", v.0, v.1));
     assert!(wrong.is_empty());
     assert!(met.len() == CALLS.len() && met.values().all(|n| n[0] > 20), "{met:?}");

@@ -1023,7 +1023,7 @@ mod tests {
         lose.unwrap();
         drop(ceg);
         crate::store::ceg::lost::say(folder).unwrap();
-        CegBackend::open(folder).await.unwrap()
+        CegBackend::open_anew(folder).await.unwrap()
     }
 
     /// An order for new keys was cut when it had renamed the graph and before its write. The old master comes back, and the graph is
@@ -1114,7 +1114,7 @@ mod tests {
         forget.unwrap();
         for left in [2, 0] {
             drop(ceg);
-            ceg = CegBackend::open(folder.path()).await.unwrap();
+            ceg = CegBackend::open_anew(folder.path()).await.unwrap();
             let unfinished = ceg.news().unfinished;
             let said: Vec<_> = unfinished.iter().map(|u| (u.work, u.left)).collect();
             assert_eq!(
