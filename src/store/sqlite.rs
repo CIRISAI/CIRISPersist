@@ -7681,9 +7681,11 @@ impl crate::federation::BlobStorage for SqliteBackend {
             .read_fact(move |conn| -> Result<Snapshot, rusqlite::Error> {
                 // One transaction: the listing, the STH and the stream's
                 // own row (#837) are one snapshot (I37). The connection
-                // mutex is sqlite's boundary anyway.
-                let tx = conn.unchecked_transaction()?;
-                let head: Option<Head> = tx
+                // mutex is sqlite's boundary anyway. Whoever asks within a
+                // transaction of its own (`store::moving`) has the snapshot.
+                let tx = conn.is_autocommit().then(|| conn.unchecked_transaction());
+                let tx = tx.transpose()?;
+                let head: Option<Head> = conn
                     .query_row(
                         "SELECT cohort_scope, community_key_id, owner_key_id \
                                FROM federation_streams WHERE stream_id = ?1",
@@ -7692,7 +7694,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
                     )
                     .optional()?;
                 let rows = {
-                    let mut stmt = tx.prepare(
+                    let mut stmt = conn.prepare(
                         "SELECT c.seq, c.chunk_sha, c.epoch, c.size_bytes, c.plaintext_size_bytes, \
                                 b.crypto_tier, b.cohort_scope \
                            FROM federation_stream_chunks c \
@@ -7713,7 +7715,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
                     })?;
                     it.collect::<Result<Vec<Row>, _>>()?
                 };
-                let sth: Option<i64> = tx
+                let sth: Option<i64> = conn
                     .query_row(
                         "SELECT MAX(tree_size) FROM federation_stream_sth WHERE stream_id = ?1",
                         rusqlite::params![stream_id_owned],
@@ -7721,7 +7723,9 @@ impl crate::federation::BlobStorage for SqliteBackend {
                     )
                     .optional()?
                     .flatten();
-                tx.commit()?;
+                if let Some(tx) = tx {
+                    tx.commit()?;
+                }
                 Ok((rows, sth, head))
             })
             .await

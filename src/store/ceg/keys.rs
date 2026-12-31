@@ -23,47 +23,47 @@ use crate::federation::{Error, KeyRecord, Revocation};
 /// Instants are kept as SQLite's text. A year of more than four digits cannot be read back from it, and the answer is
 /// then the time of the read, as SQLite's is.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Key {
-    key_id: String,
-    ed25519: String,
-    ml_dsa_65: String,
-    identity_type: String,
-    valid_from: String,
-    valid_until: Option<String>,
-    content_hash: String,
-    signer: String,
-    signed_at: String,
-    row_hash: String,
-    evidence: serde_json::Value,
-    record_row: String,
-    kid: String,
+pub(super) struct Key {
+    pub(super) key_id: String,
+    pub(super) ed25519: String,
+    pub(super) ml_dsa_65: String,
+    pub(super) identity_type: String,
+    pub(super) valid_from: String,
+    pub(super) valid_until: Option<String>,
+    pub(super) content_hash: String,
+    pub(super) signer: String,
+    pub(super) signed_at: String,
+    pub(super) row_hash: String,
+    pub(super) evidence: serde_json::Value,
+    pub(super) record_row: String,
+    pub(super) kid: String,
     /// Its place in the order of serving, when it was first written and when it was last changed. No function that is
     /// written asks for them.
-    admitted_at: String,
-    mutated_at: Option<String>,
+    pub(super) admitted_at: String,
+    pub(super) mutated_at: Option<String>,
 }
 
 /// The read model of an honoured revocation, as SQLite's line in `federation_revocations` has it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Revoked {
-    id: String,
-    key_id: String,
-    by: String,
-    reason: Option<String>,
-    revoked_at: String,
-    effective_at: String,
-    revoked_after: Option<String>,
-    envelope: serde_json::Value,
-    content_hash: String,
-    signature: String,
-    signer: String,
-    signed_at: String,
-    row_hash: String,
-    subject: String,
+pub(super) struct Revoked {
+    pub(super) id: String,
+    pub(super) key_id: String,
+    pub(super) by: String,
+    pub(super) reason: Option<String>,
+    pub(super) revoked_at: String,
+    pub(super) effective_at: String,
+    pub(super) revoked_after: Option<String>,
+    pub(super) envelope: serde_json::Value,
+    pub(super) content_hash: String,
+    pub(super) signature: String,
+    pub(super) signer: String,
+    pub(super) signed_at: String,
+    pub(super) row_hash: String,
+    pub(super) subject: String,
     /// How many of this subject came before it: the order among those with one `effective_at`.
-    place: u64,
+    pub(super) place: u64,
     /// Its place in the order of serving. No function that is written asks for it.
-    admitted_at: String,
+    pub(super) admitted_at: String,
 }
 
 /// Where a space of the two has the last place in the order of serving it gave: its text. No other key is so short.

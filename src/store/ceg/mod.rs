@@ -23,6 +23,7 @@
 //! | `rest.rs` | everything else |
 //! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
+//! | `copy.rs` | the store while an older one is being moved into it (step 4) |
 //! | `lost.rs` | what is lost or damaged, and how a host hears of it |
 //! | `noted.rs` | the store, where a damaged fact that is met is counted |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
@@ -40,6 +41,7 @@
 //!
 //! The script and the count are in `design/ceg-store/step2/` and `design/ceg-store/STEP2.md`.
 
+pub(crate) mod copy;
 mod files;
 mod footprint;
 #[cfg(feature = "ceg-under-test")]
@@ -48,6 +50,7 @@ mod held;
 mod later;
 mod look;
 mod lost;
+pub(crate) mod moved;
 mod not_kept;
 mod noted;
 mod rule;
@@ -104,6 +107,7 @@ use ceg_store::index::RedbIndex;
 pub use blobs::{BytesLeft, WhyLeft};
 pub use ceg_store::log::{Between, Harm, Neighbour, Which};
 pub use ceg_store::store::{Broke, Halt, IndexNews, Trouble};
+pub use copy::LeftAtMove;
 pub use damaged::{DamagedStatement, HaltNotApplied};
 pub(crate) use erase::for_the_devices_own_reading;
 pub use erase::{PurgeRemedy, PurgeToLookAt, PurgeTrouble, WordToAsk, WORD_MAY_BE_LOST};
@@ -180,6 +184,9 @@ pub struct News {
     pub records_lost: bool,
     /// When the store first found that, by the time of the file in which it wrote it down.
     pub records_lost_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// **What the move from the older store left out**, because it was damaged there and the host said to go on without it, and what nobody had offered
+    /// again when this store was opened. With a fact among it, `records_lost` is true.
+    pub left_at_move: Vec<LeftAtMove>,
     /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
     /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
     pub statements_lost: bool,
@@ -239,6 +246,7 @@ impl News {
             && self.trouble.reserve_missing == 0
             && self.facts_named == 0
             && !self.records_lost
+            && self.left_at_move.is_empty()
             && !self.statements_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
@@ -350,17 +358,19 @@ struct OpenStore {
 
 impl OpenStore {
     /// Open what is in these files. `files` gives a handle on them, each time a new one: the store and its index have one each. `folder`: where
-    /// they are, if they are on the machine's disk.
+    /// they are, if they are on the machine's disk. `as_a_copy`: for whoever moves an older store into it and asks it before the change
+    /// ([`CegBackend::open_a_copy`]). Everybody else is refused a copy.
     fn on(
         files: impl Fn() -> Result<HostFiles, ceg_store::Error>,
         folder: Option<&Path>,
+        as_a_copy: bool,
     ) -> Result<Self, ceg_store::Error> {
         let lock = files()?.lock()?;
         let (mut store, mut found, mut pieces) =
             Self::store_in(&files, CegRule::default(), folder)?;
         // Is the index what this program would make? Once for each build (`look`). Not on the disk of a test that counts what is done to it
         let due = match folder {
-            _ if found.index_made_again => look::Due::Nothing,
+            _ if as_a_copy || found.index_made_again => look::Due::Nothing,
             Some(_) => look::due(&store),
             None => look::Due::Look,
         };
@@ -386,12 +396,17 @@ impl OpenStore {
             (store, found, pieces) = Self::store_in(&files, rule, folder)?;
             store.absence().mended(look::MENDED);
         }
-        if folder.is_some() && found.index_made_again && store.newest()?.is_some() {
+        if folder.is_some() && !as_a_copy && found.index_made_again && store.newest()?.is_some() {
             look::made_again(&store);
         }
         let look_beside = AtomicBool::new(due == look::Due::Look && !lacks);
-        // before anybody has the store, and this before the others
-        // a new key is the first thing a host hears of
+        // before anybody has the store: a copy that is not finished is none, and what a move left out can say that records are lost
+        if !as_a_copy {
+            copy::refuse_a_copy(&store, &files()?)?;
+            // not in a copy: a store that knows of a loss writes down that it does
+            copy::at_open(&store, store.absence())?;
+        }
+        // and this before the others: a new key is the first thing a host hears of
         own_keys::at_open(&store, store.absence())?;
         if found.index_made_again {
             store.absence().mended("the index");
@@ -497,7 +512,7 @@ impl CegBackend {
     ) -> Result<Self, crate::store::Error> {
         let open = |place| {
             let files = || HostFiles::new(path, durability);
-            let mut open = OpenStore::on(files, Some(path))?;
+            let mut open = OpenStore::on(files, Some(path), false)?;
             open.folder = folder;
             open.path = path.canonicalize()?;
             open._place = Some(place);
@@ -515,6 +530,17 @@ impl CegBackend {
         }
         Ok(Self {
             open,
+            settings: settings::Settings::default(),
+        })
+    }
+
+    /// **Open a copy that is not in use, to ask it everything before the change** (`crate::store::moving`). Nobody else gets this open, and nothing runs beside it.
+    /// What its open finds to be done it does; the comparison that comes behind it sees that.
+    pub(crate) fn open_a_copy(folder: &Path) -> Result<Self, ceg_store::Error> {
+        let files = || copy::files_of(folder).map(|(files, ..)| files);
+        let (.., at) = copy::files_of(folder)?;
+        Ok(Self {
+            open: Arc::new(OpenStore::on(files, at, true)?),
             settings: settings::Settings::default(),
         })
     }

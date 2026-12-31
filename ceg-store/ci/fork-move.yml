@@ -1,0 +1,104 @@
+# The move of an SQLite store into the new one (step 4 of CIRISPersist#1389), in the fork (emooreatx/CIRISPersist): its tests on Linux,
+# macOS and Windows with every cut and every kill, all planted mistakes, a phone's shape, and the comparison of a moved store with one that
+# stayed. It lies here, outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh <branch> move/<first 8 of the commit>` puts it
+# in place and starts it. The fork is public, so its runs cost nothing.
+name: the move
+
+on:
+  push:
+    branches: ['move/**']
+
+concurrency:
+  group: move-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # what the move and the new store need; the whole suite has a workflow of its own
+  WITH: sqlite host test-anchor cirisgraph ceg ceg-under-test
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-15-intel, windows-latest]
+    env:
+      # every cut and every kill there is
+      CIRIS_MOVE_CUTS: all
+    steps:
+      - uses: actions/checkout@v5
+      - &room
+        name: room on the disk
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+      - &rust
+        name: rust
+        run: rustup toolchain install 1.97.0 --profile minimal --no-self-update
+      - name: the move, whole
+        run: cargo test --features "$WITH" --test move_look --test move_over --no-fail-fast -- --show-output
+      # the library's tests take more memory to build than a Mac here has
+      - name: every fact of the old store
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        run: cargo test --features "$WITH" --lib --no-fail-fast -- store::moving store::ceg::moved
+
+  shapes:
+    name: a phone's shape, and cuts in all files
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - name: build
+        run: |
+          cargo test --features "$WITH" --test move_over --no-run --message-format json \
+            | python3 -c 'import json, sys; print(next(x["executable"] for x in map(json.loads, filter(lambda l: l[0] == "{", sys.stdin)) if x.get("executable")))' > "$RUNNER_TEMP/program"
+          cat "$RUNNER_TEMP/program"
+      - name: a read-only root and one small volume
+        run: sudo -E bash design/ceg-store/step4/measure/phone.sh "$(cat "$RUNNER_TEMP/program")" 17000 250
+      - name: the power goes at operations of both stores' files
+        if: ${{ !cancelled() }}
+        run: bash design/ceg-store/step4/measure/power_cuts.sh "$(cat "$RUNNER_TEMP/program")" 12 5
+
+  beside:
+    name: a moved store beside the one that stayed
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      # forty worlds, longer than in a plain run
+      - run: BESIDE_WORLDS=40 BESIDE_WORLD=400 cargo test --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" --test beside a_moved_store -- --nocapture
+
+  mistakes:
+    name: mistakes, ${{ matrix.list }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        list: [plants_of_the_move, plants_of_the_facts, plants_of_the_wipe]
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - run: CARGO_TARGET_DIR="$RUNNER_TEMP/planted" python3 design/ceg-store/step4/measure/${{ matrix.list }}.py

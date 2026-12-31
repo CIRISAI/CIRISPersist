@@ -25,6 +25,9 @@ pub mod decompose;
 /// v8.0.0 (CIRISPersist#227) — the shared fountain read assembler.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod fountain_read;
+/// CIRISPersist#1389, step 4 — moving an SQLite store into the CEG store.
+#[cfg(feature = "ceg")]
+pub mod moving;
 /// In-library witnesses of the hard-case listing and the lifecycle views
 /// (the mutation scopes' witnesses; the mutants build runs the lib only).
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]

@@ -48,12 +48,12 @@ mod wiped {
 /// **The software kind lies in plain in the store's file, as it does in SQLite's.** What holds it in memory here is wiped
 /// afterwards, but for the copy the store makes while it writes.
 #[derive(Serialize, Deserialize)]
-struct Master {
-    kind: String,
+pub(super) struct Master {
+    pub(super) kind: String,
     #[serde(with = "wiped")]
-    key: Option<Zeroizing<String>>,
-    descriptor: String,
-    made: String,
+    pub(super) key: Option<Zeroizing<String>>,
+    pub(super) descriptor: String,
+    pub(super) made: String,
 }
 
 impl Master {
@@ -103,12 +103,12 @@ async fn fresh_master(now: DateTime<Utc>) -> Result<Master, BlobError> {
 
 /// The key pair that others wrap a content key for. The private halves are sealed under the content key.
 #[derive(Serialize, Deserialize)]
-struct Pair {
-    x25519: String,
-    ml_kem_768: String,
-    x25519_sealed: String,
-    ml_kem_768_sealed: String,
-    made: String,
+pub(super) struct Pair {
+    pub(super) x25519: String,
+    pub(super) ml_kem_768: String,
+    pub(super) x25519_sealed: String,
+    pub(super) ml_kem_768_sealed: String,
+    pub(super) made: String,
 }
 
 impl Pair {

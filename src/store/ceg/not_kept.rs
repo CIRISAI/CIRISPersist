@@ -35,7 +35,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
         "about the CEG, and always none: every function that would write one is \"not yet\", so none can be there. Who writes one of them \
          writes this read with it",
         &[
-            "list_attestations", "list_identity_occurrences_by_occurrence_key", "list_settled_edition2_roster_proposals",
+            "list_attestations", "list_identity_occurrences_by_occurrence_key",
         ],
     ),
     (

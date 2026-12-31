@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use ceg_store::log::Change;
 use ceg_store::Error as StoreError;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::held::Statements;
 use super::{not_yet, spaces, CegBackend, CegStore};
@@ -16,24 +17,24 @@ use crate::federation::edition2::names::RowId;
 /// What the fold said of a row, as it is kept: SQLite's line in `ceg_fold_state` and its lines in `ceg_fold_reads`.
 /// It cannot be worked out from statements. `design/ceg-store/step2/KEYS.md`, section 4.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Fold {
-    family: String,
-    tier: String,
-    replicated: bool,
-    plane: String,
-    slot: String,
+pub(super) struct Fold {
+    pub(super) family: String,
+    pub(super) tier: String,
+    pub(super) replicated: bool,
+    pub(super) plane: String,
+    pub(super) slot: String,
     /// `None`: concluded.
-    held: Option<Hold>,
+    pub(super) held: Option<Hold>,
     /// What the last evaluation read. No function that is written asks for it, and it could not be made again.
-    reads: BTreeSet<String>,
+    pub(super) reads: BTreeSet<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Hold {
-    reason: String,
-    detail: String,
+pub(super) struct Hold {
+    pub(super) reason: String,
+    pub(super) detail: String,
     /// This device's clock when the row was first held for this reason, POSIX microseconds.
-    since_us: i64,
+    pub(super) since_us: i64,
 }
 
 impl Fold {
@@ -153,6 +154,96 @@ pub(super) fn encode<T: Serialize>(fact: &T) -> Result<Vec<u8>, StoreError> {
 pub(super) fn decode<T: DeserializeOwned>(fact: &[u8]) -> Result<T, StoreError> {
     serde_json::from_slice(fact)
         .map_err(|_| StoreError::Invalid("a fact in a form this version does not know"))
+}
+
+/// The key of a feed's watermark: SHA-256 over its plane and its peer, each behind its length, so that no two feeds share one and no text of the
+/// host's lies in the key. The position is not in it: SQLite keeps one watermark for a plane and a peer, and the first position stays.
+pub(super) fn skip_key(plane: &str, peer: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for part in [plane, peer] {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part);
+    }
+    h.finalize().into()
+}
+
+fn skip_of(
+    store: &CegStore,
+    key: &[u8],
+) -> Result<Option<crate::federation::edition2::accord_rescan::AccordRescan>, StoreError> {
+    store
+        .fact(spaces::ACCORD_RESCAN, key)?
+        .map(|f| decode(&f))
+        .transpose()
+}
+
+/// What this node first held of a proposal to change a roster, as SQLite's line in `ceg_roster_proposals` has it. The instants are SQLite's
+/// spelling (`first_held_instant_text`): fixed width at microseconds, so that text orders as time does.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Proposal {
+    pub(super) identity_key_id: String,
+    pub(super) received_at: String,
+    pub(super) settled_at: Option<String>,
+    pub(super) outcome: Option<String>,
+}
+
+/// An instant of a receipt, as SQLite's `first_held_instant_text` spells it.
+pub(super) fn proposal_time(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+/// A row id in 64 lowercase hex digits. SQLite matches the text of `row_id` as it is, and the doors write it so.
+fn row_of_hex(id: &str) -> Option<[u8; 32]> {
+    let mut row = [0; 32];
+    let lower = !id.bytes().any(|b| b.is_ascii_uppercase());
+    (lower && hex::decode_to_slice(id, &mut row).is_ok()).then_some(row)
+}
+
+/// Receipts, each with its row id.
+type Proposals = Vec<([u8; 32], Proposal)>;
+
+/// Every receipt, and whether one was left out because its value is damaged (the read says so, by its own name).
+fn proposals(store: &CegStore) -> Result<(Proposals, bool), StoreError> {
+    let (mut all, mut from, mut damaged) = (vec![], vec![], false);
+    loop {
+        let keys = store.facts(spaces::ROSTER_PROPOSALS, &from, MAX_HELD_PAGE as usize)?;
+        let Some(last) = keys.last() else {
+            return Ok((all, damaged));
+        };
+        from = just_after(last);
+        for key in keys {
+            let row = <[u8; 32]>::try_from(&key[..])
+                .map_err(|_| StoreError::Invalid("a roster receipt under no row"))?;
+            match store.fact(spaces::ROSTER_PROPOSALS, &key) {
+                Err(StoreError::Damaged { .. }) => damaged = true,
+                fact => {
+                    let held = fact?.map(|f| decode::<Proposal>(&f)).transpose()?;
+                    all.extend(held.map(|p| (row, p)));
+                }
+            }
+        }
+    }
+}
+
+/// As SQLite's `SelfRosterRow::into_receipt` reads it, with an instant that does not read an error.
+fn receipt(
+    row: [u8; 32],
+    p: Proposal,
+) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
+    let instant = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .map(|t| t.to_utc())
+            .map_err(|_| {
+                crate::federation::Error::Backend(format!("V199 instant {s:?} does not parse"))
+            })
+    };
+    Ok(crate::federation::self_roster::SelfRosterReceipt {
+        received_at: instant(&p.received_at)?,
+        settled_at: p.settled_at.as_deref().map(instant).transpose()?,
+        proposal_id: hex::encode(row),
+        identity_key_id: p.identity_key_id,
+        outcome: p.outcome,
+    })
 }
 
 /// The least key after this one.
@@ -322,30 +413,93 @@ impl CegBackend {
         not_yet("fold_slot_all_rows")
     }
 
+    /// The first skip of a feed stays, and a later one changes nothing. At the limit of feeds nothing is written, as in SQLite
+    /// (`note_skip_sqlite`): the same count, the same warning, the same `Ok`.
     pub(crate) async fn note_accord_skip(
         &self,
         feed: &crate::federation::edition2::accord_rescan::FeedPosition,
         at_ms: i64,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("note_accord_skip")
+        use crate::federation::edition2::accord_rescan::{AccordRescan, MAX_ACCORD_RESCAN_FEEDS};
+        let skip = AccordRescan {
+            plane: feed.plane.clone(),
+            peer: feed.peer.clone(),
+            from_position: feed.position.clone(),
+            skipped_at_ms: at_ms,
+        };
+        self.statements("note_accord_skip", move |s| {
+            let _lock = s.lock();
+            let held = s.store.facts(spaces::ACCORD_RESCAN, &[], usize::MAX)?.len();
+            if held >= MAX_ACCORD_RESCAN_FEEDS {
+                tracing::warn!(
+                    plane = %skip.plane,
+                    peer = %skip.peer,
+                    "accord_rescan: the watermark table is full; this feed's skip is not recorded"
+                );
+                return Ok(());
+            }
+            let key = skip_key(&skip.plane, &skip.peer);
+            // one that cannot be read is written over: it is what mends it
+            if before(s.store.fact(spaces::ACCORD_RESCAN, &key))?.is_none() {
+                s.store.change(&[Change {
+                    space: spaces::ACCORD_RESCAN,
+                    key: &key,
+                    value: Some(&encode(&skip)?),
+                }])?;
+            }
+            Ok(())
+        })
+        .await
     }
 
+    /// Every watermark, in the order of `(plane, peer)` as SQLite gives it: by their bytes. The keys are hashes, so it is sorted here.
     pub(crate) async fn accord_skips(
         &self,
     ) -> Result<
         Vec<crate::federation::edition2::accord_rescan::AccordRescan>,
         crate::federation::Error,
     > {
-        not_yet("accord_skips")
+        use crate::federation::edition2::accord_rescan::AccordRescan;
+        let absence = self.absence();
+        self.store("accord_skips", move |store| {
+            absence.may_lack("accord_skips");
+            let mut all: Vec<AccordRescan> = vec![];
+            for key in store.facts(spaces::ACCORD_RESCAN, &[], usize::MAX)? {
+                // a watermark whose value is damaged is left out, and that is told: its feed is not pulled again
+                match store.fact(spaces::ACCORD_RESCAN, &key) {
+                    Err(StoreError::Damaged { .. }) => absence.left_out("accord_skips"),
+                    fact => all.extend(fact?.map(|f| decode(&f)).transpose()?),
+                }
+            }
+            all.sort_by(|a, b| (&a.plane, &a.peer).cmp(&(&b.plane, &b.peer)));
+            Ok(all)
+        })
+        .await
     }
 
+    /// Clear one watermark when its first position matches: whether one was cleared.
     pub(crate) async fn clear_accord_skip(
         &self,
         plane: &str,
         peer: &str,
         from_position: &str,
     ) -> Result<bool, crate::federation::Error> {
-        not_yet("clear_accord_skip")
+        let key = skip_key(plane, peer);
+        let from = from_position.to_owned();
+        self.statements("clear_accord_skip", move |s| {
+            let _lock = s.lock();
+            let held = before(skip_of(s.store, &key))?;
+            if held.is_none_or(|h| h.from_position != from) {
+                return Ok(false);
+            }
+            s.store.change(&[Change {
+                space: spaces::ACCORD_RESCAN,
+                key: &key,
+                value: None,
+            }])?;
+            Ok(true)
+        })
+        .await
     }
 
     pub(crate) async fn settle_self_roster_proposal(
@@ -357,32 +511,98 @@ impl CegBackend {
         not_yet("settle_self_roster_proposal")
     }
 
+    /// The receipts that nobody has settled, the first held first. Two of one instant stand by their row id.
     pub(crate) async fn list_open_edition2_roster_proposals(
         &self,
         identity_key_id: Option<&str>,
     ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
     {
-        not_yet("list_open_edition2_roster_proposals")
+        let (identity, absence) = (identity_key_id.map(str::to_owned), self.absence());
+        self.store("list_open_edition2_roster_proposals", move |store| {
+            // a list with receipts in it can lack one too
+            absence.may_lack("list_open_edition2_roster_proposals");
+            let (all, damaged) = proposals(store)?;
+            if damaged {
+                absence.left_out("list_open_edition2_roster_proposals");
+            }
+            let mut open: Vec<_> = all
+                .into_iter()
+                .filter(|(_, p)| {
+                    p.settled_at.is_none()
+                        && identity.as_ref().is_none_or(|i| *i == p.identity_key_id)
+                })
+                .collect();
+            // by the text, as SQLite does: `received_at`, then the row id, which is the same order as the bytes
+            open.sort_by(|a, b| (&a.1.received_at, a.0).cmp(&(&b.1.received_at, b.0)));
+            let all: Result<Vec<_>, _> = open.into_iter().map(|(row, p)| receipt(row, p)).collect();
+            Ok(all?)
+        })
+        .await
     }
 
+    /// The receipts of this identity that were settled, the first settled first.
     pub(crate) async fn list_settled_edition2_roster_proposals(
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
     {
-        // Nobody can write a receipt here: `note_edition2_roster_proposal` and `store_edition2_occurrence` are not
-        // written, and Persist calls neither. Who writes one of them writes this read with it, and so does the mover
-        // of step 4, for an older store can have receipts (`KEYS.md`, section 5).
-        Ok(vec![])
+        let (identity, absence) = (identity_key_id.to_owned(), self.absence());
+        self.store("list_settled_edition2_roster_proposals", move |store| {
+            absence.may_lack("list_settled_edition2_roster_proposals");
+            let (all, damaged) = proposals(store)?;
+            if damaged {
+                absence.left_out("list_settled_edition2_roster_proposals");
+            }
+            let mut settled: Vec<_> = all
+                .into_iter()
+                .filter(|(_, p)| p.settled_at.is_some() && p.identity_key_id == identity)
+                .collect();
+            settled.sort_by(|a, b| (&a.1.settled_at, a.0).cmp(&(&b.1.settled_at, b.0)));
+            let all: Result<Vec<_>, _> = settled
+                .into_iter()
+                .map(|(row, p)| receipt(row, p))
+                .collect();
+            Ok(all?)
+        })
+        .await
     }
 
+    /// Write once: a receipt that is settled stays so, and a row that is not held changes nothing, as in SQLite.
     pub(crate) async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
         outcome: &str,
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), crate::federation::Error> {
-        not_yet("settle_edition2_roster_proposal")
+        let (id, outcome, at) = (
+            row_id_hex.to_owned(),
+            outcome.to_owned(),
+            proposal_time(settled_at),
+        );
+        self.statements("settle_edition2_roster_proposal", move |s| {
+            let _lock = s.lock();
+            let Some(row) = row_of_hex(&id) else {
+                return Ok(());
+            };
+            let held = s.store.fact(spaces::ROSTER_PROPOSALS, &row);
+            let held: Option<Proposal> =
+                before(held.and_then(|f| f.map(|f| decode(&f)).transpose()))?;
+            let Some(held) = held.filter(|p| p.settled_at.is_none()) else {
+                return Ok(());
+            };
+            let now = Proposal {
+                settled_at: Some(at),
+                outcome: Some(outcome),
+                ..held
+            };
+            s.store.change(&[Change {
+                space: spaces::ROSTER_PROPOSALS,
+                key: &row,
+                value: Some(&encode(&now)?),
+            }])?;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn list_open_cosign_receipts(
