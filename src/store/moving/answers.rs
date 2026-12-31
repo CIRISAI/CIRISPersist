@@ -9,7 +9,7 @@
 //! question that is asked about every row. And what the host's own tables answer is no matter of the move.
 //!
 //! `every_read_is_asked_or_named` (`tests.rs`) holds this list to what the new store answers.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Display, Write as _};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -25,10 +25,12 @@ use super::old::Old;
 use super::over::{At, Broken, Refused};
 use crate::ask::agent_record_notes::AgentRecordNotes as _;
 use crate::ask::removal_ack::RemovalAckStore as _;
+use crate::ask::rows::decode_statement;
 use crate::ask::tree_cache::TreeCacheStore as _;
 use crate::federation::blob_admit::BlobFloorStore as _;
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::store::{placement_of, ROW_TYP};
 use crate::federation::{BlackholeRules as _, BlobStorage as _, FederationDirectory as _};
 use crate::store::ceg::CegBackend;
 use crate::store::sqlite::SqliteBackend;
@@ -280,9 +282,45 @@ impl About {
     }
 }
 
+/// **What SQLite does not know of the rows that it held before v62.0.3.** Its columns `placement` and `recipient` came with V305, and nothing filled them for the
+/// rows that were there. So it gives such a row that states `self` as one that is open, and does not find one that is addressed to somebody. The new store reads both
+/// from the bytes. Here they are read so for SQLite too, and its two answers are taken as they are with the columns filled.
+#[derive(Default)]
+struct Unplaced {
+    /// The rows that state `self`.
+    own: BTreeSet<RowId>,
+    /// To whom a row is addressed.
+    addressed: BTreeMap<String, BTreeSet<RowId>>,
+}
+
+impl Unplaced {
+    fn of(c: &Connection) -> rusqlite::Result<Self> {
+        let mut unplaced = Self::default();
+        let mut st = c.prepare(
+            "SELECT row_id, bytes FROM ceg_statements WHERE typ = ?1 AND placement IS NULL",
+        )?;
+        let mut rows = st.query([ROW_TYP])?;
+        while let Some(row) = rows.next()? {
+            let id = RowId(row.get(0)?);
+            let Ok(row) = decode_statement(&row.get::<_, Vec<u8>>(1)?) else {
+                continue;
+            };
+            let (placement, recipient) = placement_of(&row);
+            if placement.as_deref() == Some("self") {
+                unplaced.own.insert(id);
+            }
+            if let Some(who) = recipient {
+                unplaced.addressed.entry(who).or_default().insert(id);
+            }
+        }
+        Ok(unplaced)
+    }
+}
+
 /// Both stores, and how far the questions are.
 struct Both<'a> {
     old: SqliteBackend,
+    unplaced: Unplaced,
     new: CegBackend,
     /// So many were asked: the host hears of it, and says whether to go on.
     said: Sender<u64>,
@@ -448,7 +486,8 @@ impl Both<'_> {
             self.rows_where(&hex::encode(room), RowSelector::RoomRoster(*room))
                 .await?;
         }
-        for typ in &about.types {
+        // Not of the rows: the answer is every statement there is, from both stores at once. Each of them is asked for by its id.
+        for typ in about.types.iter().filter(|t| *t != ROW_TYP) {
             both!(self, typ; edition2_objects(typ));
         }
         for family in &about.families {
@@ -474,7 +513,8 @@ impl Both<'_> {
         for (family, address) in &about.addresses {
             both!(self, format!("{family}, {}", hashed(address)); edition2_rows_at_address(family, address));
         }
-        for key in &about.keys {
+        let of_old_rows: Vec<String> = self.unplaced.addressed.keys().cloned().collect();
+        for key in about.keys.iter().chain(&of_old_rows) {
             let name = hashed(key);
             for by in [
                 RowSelector::Sub(key.clone()),
@@ -487,12 +527,22 @@ impl Both<'_> {
             both!(
                 self, name;
                 edition2_rows_of_key(key, None, usize::MAX),
-                edition2_rows_open_of_key(key, None, usize::MAX),
-                edition2_rows_addressed_to(key, None, usize::MAX),
                 lookup_public_key(key),
                 list_open_edition2_roster_proposals(Some(key)),
                 list_settled_edition2_roster_proposals(key),
             );
+            let (mut old, new) = ask!(self.edition2_rows_open_of_key(key, None, usize::MAX));
+            if let Ok(old) = &mut old {
+                old.retain(|row| !self.unplaced.own.contains(row));
+            }
+            self.same("edition2_rows_open_of_key", &name, &old, &new)?;
+            let (mut old, new) = ask!(self.edition2_rows_addressed_to(key, None, usize::MAX));
+            if let (Ok(old), Some(more)) = (&mut old, self.unplaced.addressed.get(key)) {
+                old.extend(more);
+                old.sort();
+                old.dedup();
+            }
+            self.same("edition2_rows_addressed_to", &name, &old, &new)?;
         }
         for key in &about.revoked {
             both!(self, key; revocations_for_subject(key));
@@ -726,11 +776,13 @@ fn ask_all(
     about: &About,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<Answers, Refused> {
+    let unplaced = held.with(Unplaced::of)?;
     let new = CegBackend::open_a_copy(new)?;
     let (said, hears) = channel();
     let stops = AtomicBool::new(false);
     let both = Both {
         old: held.as_a_backend(),
+        unplaced,
         new,
         said,
         stops: &stops,

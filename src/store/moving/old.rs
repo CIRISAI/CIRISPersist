@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::facts::{Fact, Given, NotRead, Piece, Table};
-use super::look::{beside, count, Look, Uses, MARK};
+use super::look::{beside, count, itself, Look, Uses, MARK};
 use super::over::{point, tables, Broken, Refused, STATEMENTS};
 use super::tables::{Class, Holds, TABLES};
 use crate::federation::at_rest_cascade::resolve_persisted_content_master;
@@ -33,13 +33,18 @@ const LINES: i64 = 500;
 const WAL_HEAD: u64 = 32;
 /// So many bytes of zeros are written at once over free pages.
 const ZEROS: i64 = 1 << 18;
+/// With so many bytes left in it the file is still made shorter: SQLite builds all of them anew in memory, and writes them into the write-ahead file.
+const LITTLE: i64 = 16 << 20;
 
 type Sql<T> = rusqlite::Result<T>;
 
 pub(super) struct Old {
     /// Behind a lock, so that it can be lent to a backend that asks it ([`Self::as_a_backend`]). No piece of work here holds it while it calls another.
     c: Arc<Mutex<Connection>>,
+    /// As it was given: the folder of the new store is beside this.
     path: PathBuf,
+    /// The file, if that is a link.
+    file: PathBuf,
 }
 
 /// Is this table not moved?
@@ -109,6 +114,7 @@ impl Old {
         Ok(Self {
             c: Arc::new(Mutex::new(c)),
             path: path.to_owned(),
+            file: itself(path),
         })
     }
 
@@ -182,7 +188,7 @@ impl Old {
         checkpoint("RESTART")?;
         // The head first, and for good. Without a head the file counts as empty; with one, a file that is zeros from the middle on would bring back
         // the older pages of its beginning.
-        if with_zeros(&beside(&self.path, "-wal"), WAL_HEAD)? > Some(0) {
+        if with_zeros(&beside(&self.file, "-wal"), WAL_HEAD)? > Some(0) {
             point("the write-ahead file is zeros");
         }
         checkpoint("TRUNCATE")
@@ -193,7 +199,7 @@ impl Old {
     /// (`walIndexRecover`). Nobody uses it now, for the index of this connection is in memory and no other gets in.
     pub(super) fn wipe_beside(&self) -> Result<(), Refused> {
         self.cut_wal()?;
-        let shm = beside(&self.path, "-shm");
+        let shm = beside(&self.file, "-shm");
         if with_zeros(&shm, 0)?.is_some() {
             std::fs::remove_file(shm).map_err(ceg_store::Error::from)?;
         }
@@ -431,14 +437,40 @@ impl Old {
             self.cut_wal()?;
             step();
         }
-        self.c().execute_batch("DROP TABLE moved_zeros; VACUUM;")?;
+        self.c().execute_batch("DROP TABLE moved_zeros")?;
         self.cut_wal()?;
         step();
         if !self.is_emptied()? {
             self.line(EMPTIED, "emptied_of_what_was_moved")?;
             self.cut_wal()?;
+            step();
         }
         Ok(())
+    }
+
+    /// Give the free pages back to the system. They are zeros by now, so nothing waits for this but the room: with more than [`LITTLE`] left in it the file
+    /// keeps its length, and what the host goes on writing there takes the free pages first. Whether it is as short as it can be.
+    pub(super) fn shrink(&self) -> Result<bool, Refused> {
+        let says = |of: &str| -> Sql<i64> {
+            self.c()
+                .query_row(&format!("PRAGMA {of}"), [], |r| r.get(0))
+        };
+        let (all, free, size) = (
+            says("page_count")?,
+            says("freelist_count")?,
+            says("page_size")?,
+        );
+        if free == 0 {
+            return Ok(true);
+        }
+        if (all - free).saturating_mul(size) > LITTLE {
+            return Ok(false);
+        }
+        let done = self.c().execute_batch("VACUUM");
+        // also of one that failed: what stays in the file was in it
+        self.cut_wal()?;
+        done?;
+        Ok(true)
     }
 
     /// The tables that stay, have rows and can hold text, with the count.

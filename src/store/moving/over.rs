@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::answers::the_same;
 use super::facts::{Fact, Given, Table};
-use super::look::{beside, look, Look, Stop, Uses};
+use super::look::{beside, look, Look, Stop, Uses, MARK};
 use super::old::{Known, NotMoved, Old};
 use super::tables::Class;
 use crate::federation::edition2::receipts::statement_id_of;
@@ -121,10 +121,12 @@ pub enum Outcome {
     New {
         /// The folder.
         folder: PathBuf,
-        /// **The old file could not be emptied, and still holds texts.** Why. The next call tries again.
+        /// **The old file could not be emptied, or could not be looked at, and may still hold texts.** Why. The next call tries again. The new store is not
+        /// touched by it.
         old_still_holds: Option<String>,
         /// The tables that were left in the old file, with their rows, and that can hold text. **No erasure in the new store reaches them**, and the
-        /// host answers for them. They are named at every call as long as they are there.
+        /// host answers for them. They are named at every call as long as they are there; one that could not look at the old file names none. With more
+        /// than 16 MB of them the old file keeps its length: the pages of what was moved are zeros, and free for what is written there later.
         left: Vec<(&'static str, u64)>,
     },
     /// A rehearsal went through. The old store is in use, and nothing of the copy is left.
@@ -314,8 +316,26 @@ pub fn move_store(
             return Err(Refused::Stops(Box::new(seen.clone())));
         }
     }
-    let held = Old::take(old)?;
-    if held.is_marked()? {
+    let taken = Old::take(old).and_then(|held| Ok((held.is_marked()?, held)));
+    let (marked, held) = match taken {
+        Ok(taken) => taken,
+        // The store in the folder says of itself that it is no copy, so the change was made and told. What is left of the old one stops no node: a reader of
+        // what the host keeps there, or damage. Only an old file that can be seen to have no mark does, for that was put back.
+        Err(e) if there == Folder::Store && !matches!(&seen, Ok(seen) if seen.version < MARK) => {
+            tracing::error!(error = %e, "what is left of the old store could not be looked at");
+            return Ok(Outcome::New {
+                folder: new,
+                old_still_holds: Some(e.to_string()),
+                left: vec![],
+            });
+        }
+        // it was stopped between the mark and the word for it in the new store
+        Err(e) if there == Folder::Copy && matches!(&seen, Ok(seen) if seen.version >= MARK) => {
+            return Err(Refused::AfterTheChange(Box::new(e)))
+        }
+        Err(e) => return Err(e),
+    };
+    if marked {
         return match there {
             Folder::Nothing => Err(Refused::Unclear(
                 "the old store says that it was moved, and there is no new one",
@@ -799,10 +819,23 @@ fn finish(
             left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();
             Ok(())
         };
-        if let Err(e) = empty() {
-            tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
-            old_still_holds = Some(e.to_string());
+        match empty().map(|()| held.shrink()) {
+            Err(e) => {
+                tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
+                old_still_holds = Some(e.to_string());
+            }
+            // no text is in it any more, so this is only about room
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "the old file was emptied and could not be made shorter");
+            }
+            Ok(Ok(false)) => {
+                tracing::warn!(
+                    "the old file keeps its length, for much of the host's own is left in it"
+                );
+            }
+            Ok(Ok(true)) => {}
         }
+        point("the old file is as short as it gets");
         for (table, rows) in &left {
             tracing::warn!(
                 table,
@@ -822,20 +855,28 @@ fn finish(
 }
 
 /// **Before the old store at `old` is opened for use**: a copy that is not in use goes, with every text in it. An error where the store was moved, or where
-/// a move is running.
+/// a move is running. Also where no file is there any more, or one that was put back: an open would make an empty store, or go on with a state of long ago, beside the
+/// one that is in use.
 ///
 /// # Errors
 /// The old store must not be used, or the copy could not be wiped.
 pub fn before_it_is_used(old: &Path) -> Result<(), Refused> {
+    let moved = || {
+        Err(Refused::Unclear(
+            "it was moved, or is being moved. Call the move again, and open what it says",
+        ))
+    };
     let new = folder_of(old);
-    if !is_marked(&new) || !old.is_file() {
-        return Ok(());
+    match folder(&new)? {
+        Folder::Nothing => return Ok(()),
+        Folder::Store => return moved(),
+        // the copy is all there is
+        Folder::Copy if !old.is_file() => return moved(),
+        Folder::Copy => {}
     }
     let held = Old::take(old)?;
     if held.is_marked()? || says_in_use(&new) {
-        return Err(Refused::Unclear(
-            "it was moved, or is being moved. Call the move again, and open what it says",
-        ));
+        return moved();
     }
     wipe(&new)?;
     Ok(())

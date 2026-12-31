@@ -21,7 +21,7 @@ pub const MARK: i32 = 9000;
 const FOR_EACH_STATEMENT: u64 = 2_500;
 /// Of any other line. A guess, to be measured with the code for the facts.
 const FOR_EACH_LINE: u64 = 1_000;
-/// For a step of the index, and for the write-ahead file while the old file is emptied.
+/// For a step of the index, and for the write-ahead file while the old file is emptied and made shorter (`Old::shrink`).
 const BESIDE: u64 = 64_000_000;
 
 /// The rows that the new store has no place for, though their table is moved or made again: the table, the condition, and what they are.
@@ -125,6 +125,9 @@ pub enum Stop {
     Moved,
     /// Another version than the move starts from.
     Version(i32),
+    /// The file is of the right version, and what its own open adds to the rows that were there before was not finished: the process was killed. The next open
+    /// with the old store does the rest.
+    NotOpenedToTheEnd,
     /// A table that this release does not know.
     Unknown(String, u64),
     /// Some rows of a moved table have no place.
@@ -198,7 +201,15 @@ pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
 }
 
 fn beside_bytes(path: &Path) -> [u64; 2] {
-    ["-wal", "-shm"].map(|end| std::fs::metadata(beside(path, end)).map_or(0, |m| m.len()))
+    let file = itself(path);
+    ["-wal", "-shm"].map(|end| std::fs::metadata(beside(&file, end)).map_or(0, |m| m.len()))
+}
+
+/// The file itself, where `path` is a link to it: SQLite keeps `-wal` and `-shm` beside the file, and not beside the link.
+pub(super) fn itself(path: &Path) -> PathBuf {
+    let is_a_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let file = is_a_link.then(|| std::fs::canonicalize(path).ok());
+    file.flatten().unwrap_or_else(|| path.to_owned())
 }
 
 pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
@@ -209,7 +220,7 @@ pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
 
 /// Is something in the write-ahead file, which a read of the database alone would not see?
 pub(super) fn has_wal(path: &Path) -> std::io::Result<bool> {
-    match std::fs::metadata(beside(path, "-wal")) {
+    match std::fs::metadata(beside(&itself(path), "-wal")) {
         Ok(m) => Ok(m.len() > 0),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -246,6 +257,16 @@ fn open(path: &Path, untouched: bool) -> Result<Connection, Error> {
     Ok(c)
 }
 
+/// Whether a row waits for what the old store's open adds to those that were there before a migration (`backfill_sqlite`, `fill_room_rows_sqlite`).
+fn not_finished() -> String {
+    let [a, b] = crate::federation::edition2::index_reads::room_families();
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM ceg_statements WHERE index_v = 0) \
+         OR EXISTS (SELECT 1 FROM ceg_statements s WHERE s.family IN ('{a}', '{b}') \
+         AND NOT EXISTS (SELECT 1 FROM ceg_room_rows r WHERE r.statement_id = s.statement_id))"
+    )
+}
+
 fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
     count(&open(path, untouched)?, path, uses)
 }
@@ -278,6 +299,7 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
     match version {
         // with the mark, or a line behind it
         MARK.. => stops.push(Stop::Moved),
+        FROM if number(&not_finished())? > 0 => stops.push(Stop::NotOpenedToTheEnd),
         FROM => {}
         other => stops.push(Stop::Version(other)),
     }
@@ -409,6 +431,10 @@ impl fmt::Display for Stop {
             Self::Version(v) => write!(
                 f,
                 "the file is at V{v} and the move starts from V{FROM}. The counts are of what is there"
+            ),
+            Self::NotOpenedToTheEnd => write!(
+                f,
+                "the last update of the file was not finished: its next open with the old store does the rest"
             ),
             Self::Unknown(t, n) => write!(f, "{t}: {n} rows, a table that this release does not know"),
             Self::NotPlaced(t, what, n) => {

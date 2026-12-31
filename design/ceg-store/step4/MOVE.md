@@ -270,9 +270,10 @@ The way is the same whether the file is to stay or to go, and each step is a tra
 
 1. Drop the empty tables and those with at most 500 short lines, in one commit. Of each larger one, and of the statements and the blobs: drop its triggers and indexes, then delete its lines, 500 at a time, with `secure_delete` on. Cut the write-ahead file after each step. Then drop the table.
 2. Fill the free pages with zeros: a table of zeros is written until no page is free, and deleted. This reaches the text from before v62.0.5, which step 1 does not.
-3. `VACUUM`, with its temporary data in memory. By then only what stays is left.
+3. Write down that the file is emptied. From then on it is only about room.
+4. `VACUUM`, with its temporary data in memory, where at most 16 MB stay: SQLite builds all that stays anew in memory and writes it into the write-ahead file. With more in it the file keeps its length. Its free pages are zeros, and what the host writes there later takes them first.
 
-Ran: a file of 633 MB with 100,000 rows had no trace of their text after step 1, and 2.9 MB after step 3. The write-ahead file was never above 19 MB, where dropping a table in one step makes it as large as the table. Free pages with text from a time without
+Ran: a file of 633 MB with 100,000 rows had no trace of their text after step 1, and 2.9 MB after the `VACUUM`. The write-ahead file was never above 19 MB, where dropping a table in one step makes it as large as the table. Free pages with text from a time without
 `secure_delete` had none after step 2.
 
 If nothing of lists (e) and (f) is left, the rest is a small file with the mark. **It stays there** and is not deleted: an older Persist that is started again finds the mark and stops. Without the file it would begin an empty node with a new content key.
@@ -280,7 +281,9 @@ If nothing of lists (e) and (f) is left, the rest is a small file with the mark.
 **What the design promises:** when the call returns with "moved", no moved text is in the old file, its write-ahead file, or free pages of it, and no power cut brings it back.
 **What it cannot promise:** old cells of flash, blocks that a file system or an earlier `VACUUM` gave back, snapshots and backups. Persist does not promise that for any erasure today. A backup of the old file is the host's to delete, and the answer of the call says that.
 
-If the emptying fails for good (a bad disk), the node serves from the new store, and says loudly at every open that the old file still holds text. The next start tries again.
+If the emptying fails for good (a bad disk), the node serves from the new store, and says loudly at every open that the old file still holds text. The next start tries again. The same where somebody has the old file open, or it does not read any more: **what is left of it
+stops no node that was moved.** Only an old file that can be seen to have no mark does: that one was put back, and nobody but the host can say which store is meant. An engine that is opened on the old address without asking the move is refused as long as the new store is
+beside it, also where the old file is gone.
 
 ## 5. The three shapes
 
@@ -447,9 +450,18 @@ power cuts under the new store, and in `store::moving::tests` one fact gone, one
 comparison line by line sees all.
 
 **In full, in the fork** (`ceg-store/ci/fork-move.yml`; it starts on a branch `move/...` there): every cut and every kill on Linux, macOS and Windows; the phone's shape with 17,000 statements and facts; power cuts in the files of both stores; forty random worlds with
-a moved side; and all planted mistakes: 60 in the move, 63 in what becomes of a line, 23 in the wipe. RUNS
+a moved side; and all planted mistakes: 72 in the move, 63 in what becomes of a line, 23 in the wipe. The numbers come in here when that run is through, and with them how much room a line of facts takes: the look reckons with 1,000 bytes for each, which is a guess.
 
-**FOR_EACH_LINE**: the look states how much room a move needs, by a sum for each line that was measured with statements alone. RUNS2
+**What an independent review found on 31 December**, by reading, with SQLite asked beside it. Each has a test now, and a planted mistake that the test sees:
+
+- **A store with rows from v62.0.0 to v62.0.2 would never have moved.** SQLite's columns for the place that a row states and for whom it is came with v62.0.3 and are empty for such rows, so two of its answers are wrong about them: it gives a row that states `self` as open, and does
+  not find one that is addressed. The new store reads the bytes. The questions reckon with it: SQLite's two answers are taken as they are with the columns filled, and any other difference still stops the move.
+- **One question asked both stores for every statement at once**, some 150 MB for 17,000 rows. It is not asked any more; each statement is asked for by its id.
+- **The `VACUUM` at the end built all in memory that the host keeps.** With much of it a phone would have been killed there at every start, behind the mark. See section 4.
+- **An old file that was put back could be opened and written beside the new store** by somebody who does not ask the move first, and where the old file was gone an empty store was made in its place. Both are refused.
+- **A reader of what the host keeps in the old file, or damage in it, stopped a node whose new store was sound.** It is told, and stops nothing.
+- **A path that is a link to the file**: what stands beside the file was looked for beside the link, and stayed.
+- And one that is small: an update of the old store that was killed in the middle left rows without their entries, and the difference counted for this version for good. The move waits now until the old store was opened to the end.
 
 ## 9. What was run and what was only read
 
