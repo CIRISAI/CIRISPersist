@@ -427,7 +427,7 @@ fn last_segment(folder: &Path) -> (PathBuf, u64) {
 fn tear(folder: &Path) {
     let (last, len) = last_segment(folder);
     let b = fs::read(&last).unwrap();
-    let begins = |at: &usize| at % 8 == 0 && b[*at..].starts_with(&[0xCE, 1]);
+    let begins = |at: &usize| at.is_multiple_of(8) && b[*at..].starts_with(&[0xCE, 1]);
     let at = (0..=len as usize - 3000).rev().find(begins).expect("a statement");
     let f = fs::OpenOptions::new().append(true).open(&last).unwrap();
     std::io::Write::write_all(&mut &f, &b[at..at + 3000]).unwrap();
