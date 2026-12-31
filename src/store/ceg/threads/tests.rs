@@ -939,8 +939,15 @@ fn check_what_was_seen(ceg: &CegBackend, writes: &BTreeSet<&'static str>) -> Way
             let alone = did.writes.iter().all(|w| !w.starts_with('!'));
             assert!(alone, "{function} writes without the lock: {did:?}");
             assert!(did.locks <= 1, "{function} takes the lock twice: {did:?}");
-            // the reads that may take it, by `STEP2.md`
-            let may = ["has_blob", "stream_chunks", "get_blob", "get_blob_range"];
+            // the reads that may take it, by `STEP2.md`: these two, and those of bytes (`blobs::work::read`)
+            let may = [
+                "has_blob",
+                "stream_chunks",
+                "get_blob",
+                "get_blob_range",
+                "chunk_manifest",
+                "held_blob_is_a_disclosure",
+            ];
             if did.locks == 1 && !writes.contains(function) {
                 assert!(may.contains(function), "the read {function} takes the lock");
             }

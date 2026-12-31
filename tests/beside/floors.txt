@@ -1,5 +1,5 @@
-# Of 100,000 steps of a long run, at least so many: see `totals.rs`. A third of what
-# a run of 126,921 steps had. 0: it comes too seldom for a floor.
+# What a long run is asked, for 100,000 steps: see `totals.rs`, and `together.py` for a
+# line under 8. A third of what a run of 126,921 steps had. 0: it came once or twice.
 56 came (steps that erase): Cut removed nothing
 41 came (steps that erase): Cut removed something
 37 came (steps that erase): Evict removed nothing

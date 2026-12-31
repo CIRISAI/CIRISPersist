@@ -121,7 +121,8 @@ jobs:
       - *nextest
       - uses: actions/download-artifact@v4
         with: { name: own }
-      - run: cargo nextest run --archive-file own.tar.zst --workspace-remap . --no-fail-fast -E 'test(store::ceg::) or binary(/^ceg_/)'
+      # But for the test that looks at the source of CIRISVerify: this job has none of it, and the test draws nothing.
+      - run: cargo nextest run --archive-file own.tar.zst --workspace-remap . --no-fail-fast -E '(test(store::ceg::) or binary(/^ceg_/)) - test(what_the_rule_takes_from_verify)'
 
   # Each script plants all its mistakes at once, each behind a variable, builds once, and runs the tests with none and then with each.
   plants:
@@ -164,5 +165,18 @@ jobs:
       - *room
       - *rust
       - run: |
-          export BESIDE_SEED=$((${{ matrix.n }} * 1000 + 1)) BESIDE_B='ceg://{}/store'
+          export BESIDE_SEED=$((${{ matrix.n }} * 1000 + 1)) BESIDE_B='ceg://{}/store' BESIDE_COUNTS_OUT="$PWD/counts.txt"
           cargo test --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" --test beside the_long_run -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with: { name: "counts-${{ matrix.n }}", path: counts.txt }
+
+  # What comes too seldom for one run came in the ten together.
+  together:
+    name: ten runs beside SQLite, together
+    needs: beside
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { pattern: "counts-*", path: counts }
+      - run: python3 tests/beside/together.py 10 tests/beside/floors.txt counts/*/counts.txt

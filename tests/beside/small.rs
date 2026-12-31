@@ -36,20 +36,19 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
     })
 }
 
-/// SQLite's upkeep takes "now" from the system's clock, the new store's from the
-/// host's, which the test sets. So SQLite's own statement for the keys that ended
-/// (`archive_expired`) runs once more, at the world's time.
+/// SQLite's upkeep takes "now" from the system's clock for some of its tables, and
+/// the new store all from the host's, which the test sets. So what SQLite does about
+/// the keys that ended runs once more, at the world's time.
 #[allow(irrefutable_let_patterns)] // one kind of store without `ceg`
 fn keys_end_by_the_worlds_clock(e: &ciris_persist::Engine) -> usize {
     use ciris_persist::engine::BackendDispatch;
     if let BackendDispatch::Sqlite(b) = e.backend() {
-        let now = ciris_persist::host::clock::now().to_rfc3339();
+        let now = ciris_persist::host::clock::now();
         let handle = b.conn_handle();
-        let gone = handle.lock().execute(
-            "DELETE FROM federation_keys \
-             WHERE valid_until IS NOT NULL \
-               AND julianday(valid_until) < julianday(?1, '-15552000 seconds')",
-            [now],
+        let gone = ciris_persist::maintenance::sqlite::delete_ended_keys(
+            &handle.lock(),
+            now,
+            180 * 86_400,
         );
         return gone.expect("the keys that ended go");
     }

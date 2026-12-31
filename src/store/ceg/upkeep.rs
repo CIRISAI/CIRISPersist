@@ -566,6 +566,74 @@ mod tests {
         }
     }
 
+    /// A key that ended long ago and that a line which stays names is kept, and the others go: whoever signed a revocation or noted a contradiction, and whoever
+    /// signed the line of such a key. On SQLite one of them failed the upkeep for all, at every call.
+    #[tokio::test]
+    async fn an_ended_key_that_something_names_stays_on_both() {
+        use crate::federation::attestation_admit::{
+            plan_hard_case_row, AttestationStore as _, HardCaseAttester, PlanInstants,
+        };
+        use crate::maintenance::sqlite::SqliteMaintenanceBackend;
+        use crate::maintenance::MaintenanceService as _;
+        let sqlite = crate::store::SqliteBackend::open_in_memory().await.unwrap();
+        crate::store::Backend::run_migrations(&sqlite)
+            .await
+            .unwrap();
+        let theirs = SqliteMaintenanceBackend::new(sqlite.conn_handle());
+        let ceg = CegBackend::open_in_memory().await.unwrap();
+        // 0 notes a contradiction and has its line from 1, 2 is a stranger's, 3 has its line from 4, which has gone on
+        let mut keys: Vec<KeyProjection> = (0..5).map(|n| key(n, Some(700))).collect();
+        keys[0].scrub_key_id = "key-1".into();
+        keys[3].scrub_key_id = "key-4".into();
+        let set = ProjectionSet {
+            keys,
+            ..Default::default()
+        };
+        sqlite.upsert_edition2_key_projection(&set).await.unwrap();
+        ceg.upsert_edition2_key_projection(&set).await.unwrap();
+        let planned = || {
+            let now = crate::host::clock::now();
+            let event = crate::federation::HardCaseEvent {
+                event_id: "event".into(),
+                kind: "contradiction".into(),
+                target_key_id: None,
+                subject_key_id: None,
+                detail: serde_json::json!({}),
+                emitted_at: now,
+                emitter_key_id: String::new(),
+            };
+            let by = HardCaseAttester {
+                key_id: "key-0".into(),
+                identity_type: "substrate_persist".into(),
+            };
+            let at = PlanInstants {
+                fold_at: now,
+                received_at: now,
+            };
+            plan_hard_case_row(&event, &by, at).unwrap()
+        };
+        sqlite.store_planned_hard_case(planned()).await.unwrap();
+        ceg.store_planned_hard_case(planned()).await.unwrap();
+        for again in [false, true] {
+            let old = theirs
+                .archive_expired(ArchiveWindow::SubstrateDefault)
+                .await;
+            let new = ceg.archive_expired(ArchiveWindow::SubstrateDefault).await;
+            let name = "federation_keys_expired";
+            let gone = usize::from(!again) * 3;
+            assert_eq!(old.unwrap().per_module[name], gone);
+            assert_eq!(new.unwrap().per_module[name], gone);
+            for n in 0..5 {
+                let id = format!("key-{n}");
+                let there = [
+                    sqlite.lookup_public_key(&id).await.unwrap().is_some(),
+                    ceg.lookup_public_key(&id).await.unwrap().is_some(),
+                ];
+                assert_eq!(there, [n < 2; 2], "{id}");
+            }
+        }
+    }
+
     /// A row number that lies anywhere, as a hash does.
     fn anywhere(kind: u8, n: u32) -> [u8; 32] {
         use sha2::Digest as _;

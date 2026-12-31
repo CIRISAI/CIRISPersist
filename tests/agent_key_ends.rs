@@ -54,8 +54,21 @@ async fn the_keys(store: &Engine, agent: &Person, now_ms: u64) -> Vec<AgentKey> 
 
 /// An eviction written by hand, by `by` for `author`.
 async fn evicts(w: &World, by: &Person, author: &Pen, trusted: &[RowId]) -> Vec<u8> {
+    evicts_citing(w, by, author, trusted, &[], ENDED).await
+}
+
+/// [`evicts`], at another time and with more rows that it names.
+async fn evicts_citing(
+    w: &World,
+    by: &Person,
+    author: &Pen,
+    trusted: &[RowId],
+    more: &[RowId],
+    at: u64,
+) -> Vec<u8> {
     let head = id_of(&w.a.record).0;
-    let cites = [id_of(&w.agent_bound().await[0]).0];
+    let mut cites = vec![id_of(&w.agent_bound().await[0]).0];
+    cites.extend(more.iter().map(|r| r.0));
     let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
     let d = evict_device(
         author,
@@ -65,13 +78,13 @@ async fn evicts(w: &World, by: &Person, author: &Pen, trusted: &[RowId]) -> Vec<
             occurrence_key_id: &w.a2.pen.iss,
             author: Some(&author.iss),
             for_key_id: None,
-            revoked_at_ms: ENDED,
-            effective_at_ms: ENDED,
+            revoked_at_ms: at,
+            effective_at_ms: at,
             head: &head,
             further_heads: &[],
             cites: &cites,
             trusted_through: &trusted,
-            asserted_at_ms: ENDED,
+            asserted_at_ms: at,
         },
     )
     .expect("eviction draft");
@@ -189,6 +202,44 @@ async fn a_row_the_end_does_not_name_falls() {
     );
     hold(s, &[evicts(&w, &w.p, &w.p.pen, &[]).await]).await;
     assert_eq!(setting(s, &w.a, "before").await, Set::Nothing);
+}
+
+/// The owner ended the key twice, and one of the two ends names a row that this
+/// store does not hold. The other says by itself that what the key signs next
+/// is nobody's word, whichever of them has the lesser id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_waits_does_not_hide_one_that_decides() {
+    let w = world().await;
+    let decides = evicts(&w, &w.p, &w.p.pen, &[]).await;
+    let (mut lesser, mut greater) = (None, None);
+    for n in 1..60 {
+        let nobody_has = [RowId([n; 32])];
+        let at = ENDED + u64::from(n);
+        let waits = evicts_citing(&w, &w.p, &w.p.pen, &[], &nobody_has, at).await;
+        if id_of(&waits) < id_of(&decides) {
+            lesser.get_or_insert(waits);
+        } else {
+            greater.get_or_insert(waits);
+        }
+        if lesser.is_some() && greater.is_some() {
+            break;
+        }
+    }
+    for (seed, waits) in [(0x60, lesser), (0x61, greater)] {
+        let waits = waits.expect("one on each side");
+        let store = person(seed, M).await;
+        let s = &store.engine;
+        let (added, _) = w.working(s).await;
+        let pen = as_identity(&w.a2, &w.a);
+        let on = [id_of(&added[1])];
+        let after = config_on(&w.a2, &pen, "after", None, &on, ENDED + 100).await;
+        hold(s, &[after.clone(), waits]).await;
+        let dir = s.federation_directory();
+        let alone = speaker_of(dir.as_ref(), &id_of(&after)).await;
+        assert!(matches!(alone, Err(AskError::Waiting { .. })), "{alone:?}");
+        hold(s, std::slice::from_ref(&decides)).await;
+        assert_eq!(word_of(s, &after).await, None, "it is told now");
+    }
 }
 
 /// Only the owner evicts: the agent, the key itself, another further key and a

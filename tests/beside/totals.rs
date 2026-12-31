@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+/// A floor under this is not asked of one run: what comes so seldom can stay out of
+/// it by chance. `together.py` asks it of ten runs, whose counts it adds.
+pub const SELDOM: u64 = 8;
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Totals {
     pub worlds: u64,
@@ -165,6 +169,13 @@ impl Totals {
         out
     }
 
+    /// What this run counted, for `together.py`: its steps, then each count.
+    pub fn counted(&self) -> String {
+        let each = self.enough().into_iter();
+        let each = each.map(|(k, n)| format!("{n} {}\n", k.trim_end()));
+        format!("{} steps\n{}", self.steps, each.collect::<String>())
+    }
+
     /// What a long run has too little of, by `floors.txt`: a run in which a kind
     /// of step or an answer hardly came did not compare it. Of the steps that
     /// erase, each kind has to have done something in a third.
@@ -178,8 +189,11 @@ impl Totals {
             let (n, what) = line.split_once(' ').expect("a number and what it counts");
             known.insert(what);
             let n: u64 = n.parse().expect("a number");
-            // 0: it comes too seldom for a floor.
-            let least = n * self.steps / 100_000;
+            if n < SELDOM {
+                continue;
+            }
+            // The line is a third of what the counted run had; asked is a fifth.
+            let least = n * 3 * self.steps / 500_000;
             let is = have.iter().find(|(k, _)| k.trim_end() == what);
             let is = is.map_or(0, |(_, n)| *n);
             if is < least {

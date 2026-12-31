@@ -2539,8 +2539,7 @@ async fn put_to_go(ceg: &CegBackend, case: &str) -> Sha {
     id
 }
 
-/// The disk is full when the store is opened. Bytes that have to go go all the same, for the store keeps room for that. What the host is told where they
-/// cannot be deleted is asked by the tests around this one.
+/// The disk is full when the store is opened. Bytes that have to go go all the same, for the store keeps room for that.
 #[tokio::test]
 async fn an_open_on_a_full_disk_takes_away_the_bytes_that_have_to_go() {
     use ceg_store::sim::SimFiles;
@@ -2558,6 +2557,29 @@ async fn an_open_on_a_full_disk_takes_away_the_bytes_that_have_to_go() {
         drop(ceg);
         files.heal();
         let ceg = CegBackend::open_on(&files).unwrap();
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
+    }
+}
+
+/// The same with nothing left of the room that the store keeps for erasing. The open leaves the bytes, and the host is told until the upkeep has taken them away.
+#[tokio::test]
+async fn an_open_without_any_room_says_that_it_left_bytes() {
+    use ceg_store::files::{File as _, Files as _};
+    use ceg_store::sim::SimFiles;
+    for case in TO_GO {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).unwrap();
+        let id = put_to_go(&ceg, case).await;
+        drop(ceg);
+        let reserve = files.open("reserve", false).unwrap();
+        reserve.expect("the store keeps room").truncate(0).unwrap();
+        files.set_free(Some(0));
+        let ceg = CegBackend::open_on(&files).expect("a full disk stops no open");
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert_eq!(ceg.news().unfinished.len(), 1, "{case}: nobody is told");
+        files.set_free(None);
+        ceg.maintain().await.expect("room");
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
         assert!(ceg.news().unfinished.is_empty(), "{case}");
     }
 }

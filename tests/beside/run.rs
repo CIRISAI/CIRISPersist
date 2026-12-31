@@ -667,7 +667,7 @@ impl Case {
             // The rule about places in the feed goes by the place of each row.
             if let Some(bytes) = s.op.statement() {
                 if let Some(t) = Touch::of(bytes) {
-                    let q = read("first_held", &[t.a.row_id], &[], &[]);
+                    let q = read("first_held_each", &[t.a.row_id], &[], &[]);
                     if let Some((_, a, b)) = pair.ask(std::slice::from_ref(&q), &mut stats) {
                         return Some(Found {
                             at: s.clone(),

@@ -87,6 +87,39 @@ fn fixed_seconds(window: ArchiveWindow, default_days: f64) -> f64 {
     }
 }
 
+/// CIRISPersist#1389 — as on SQLite (`maintenance::sqlite::delete_ended_keys`): a key that ended and
+/// that a line which stays names is kept, and does not fail the others.
+async fn delete_ended_keys(
+    client: &deadpool_postgres::Object,
+    seconds: f64,
+) -> Result<u64, tokio_postgres::Error> {
+    const ENDED: &str = "FROM cirislens.federation_keys WHERE valid_until IS NOT NULL \
+                         AND valid_until < NOW() - make_interval(secs => $1)";
+    let is_named = |e: &tokio_postgres::Error| {
+        e.code() == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+    };
+    let (all, each) = (format!("DELETE {ENDED}"), format!("SELECT key_id {ENDED}"));
+    match client.execute(&all, &[&seconds]).await {
+        Err(e) if is_named(&e) => {}
+        done => return done,
+    }
+    let one = "DELETE FROM cirislens.federation_keys WHERE key_id = $1";
+    let mut gone = 0;
+    loop {
+        let before = gone;
+        for key in client.query(&each, &[&seconds]).await? {
+            let key: String = key.get(0);
+            match client.execute(one, &[&key]).await {
+                Err(e) if is_named(&e) => {}
+                done => gone += done?,
+            }
+        }
+        if gone == before {
+            return Ok(gone);
+        }
+    }
+}
+
 impl MaintenanceService for PostgresMaintenanceBackend {
     async fn vacuum_substrate(&self) -> Result<VacuumReport, Error> {
         // VACUUM cannot run inside a transaction. Deadpool's
@@ -196,13 +229,7 @@ impl MaintenanceService for PostgresMaintenanceBackend {
         // Keys whose validity ended more than the cutoff ago are
         // safe to archive.
         let federation_secs = fixed_seconds(window, 180.0);
-        let federation_n = client
-            .execute(
-                "DELETE FROM cirislens.federation_keys \
-                 WHERE valid_until IS NOT NULL \
-                   AND valid_until < NOW() - make_interval(secs => $1)",
-                &[&federation_secs],
-            )
+        let federation_n = delete_ended_keys(&client, federation_secs)
             .await
             .map_err(|e| map_pg_error(e, "DELETE federation_keys"))?;
         per_module.insert("federation_keys_expired".to_owned(), federation_n as usize);
@@ -579,6 +606,88 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    /// CIRISPersist#1389 — a key that ended and that a line which stays names is kept, and does not
+    /// fail the others. As on SQLite: `store::ceg::upkeep` compares that with the CEG store.
+    #[tokio::test]
+    #[serial_test::serial(postgres)]
+    async fn maintenance_pg_an_ended_key_that_something_names_stays() {
+        use crate::federation::attestation_admit::{
+            plan_hard_case_row, AttestationStore as _, HardCaseAttester, PlanInstants,
+        };
+        use crate::federation::edition2::projection::{KeyProjection, ProjectionSet};
+        use crate::federation::FederationDirectory as _;
+        let Some((arc, svc)) = fresh_backend().await else {
+            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let (now, tag) = (crate::host::clock::now(), Uuid::new_v4());
+        let id = |n: u8| format!("mnt-{n}-{}", tag.simple());
+        let key = |(n, by): (u8, u8)| {
+            let mut hash = [n; 32];
+            hash[..16].copy_from_slice(tag.as_bytes());
+            KeyProjection {
+                key_id: id(n),
+                pubkey_ed25519_base64: "A".repeat(44),
+                pubkey_ml_dsa_65_base64: "B".repeat(2604),
+                identity_type: "agent".into(),
+                valid_from: now - chrono::Duration::days(900),
+                valid_until: Some(now - chrono::Duration::days(700)),
+                registration_envelope: serde_json::Value::Null,
+                original_content_hash: "cd".repeat(32),
+                scrub_signature_classical: String::new(),
+                scrub_key_id: id(by),
+                scrub_timestamp: now - chrono::Duration::days(900),
+                persist_row_hash: hex::encode(hash),
+                attestation_evidence: serde_json::Value::Null,
+                record_row_id: hash,
+                kid: hash,
+            }
+        };
+        // 0 notes a contradiction and has its line from 1, 2 is a stranger's, 3 has its line from 4
+        let keys = [(0, 1), (1, 1), (2, 2), (3, 4), (4, 4)].map(key);
+        let set = ProjectionSet {
+            keys: keys.into(),
+            ..Default::default()
+        };
+        arc.upsert_edition2_key_projection(&set).await.unwrap();
+        let event = crate::federation::HardCaseEvent {
+            event_id: id(9),
+            kind: "contradiction".into(),
+            target_key_id: None,
+            subject_key_id: None,
+            detail: serde_json::json!({}),
+            emitted_at: now,
+            emitter_key_id: String::new(),
+        };
+        let by = HardCaseAttester {
+            key_id: id(0),
+            identity_type: "substrate_persist".into(),
+        };
+        let at = PlanInstants {
+            fold_at: now,
+            received_at: now,
+        };
+        let noted = plan_hard_case_row(&event, &by, at).unwrap();
+        arc.store_planned_hard_case(noted).await.unwrap();
+
+        for gone in [3, 0] {
+            let report = svc.archive_expired(ArchiveWindow::SubstrateDefault).await;
+            let of_all = report.expect("no error").per_module["federation_keys_expired"];
+            assert!(of_all >= gone, "{of_all}");
+            for n in 0..5 {
+                let is = arc.lookup_public_key(&id(n)).await.unwrap().is_some();
+                assert_eq!(is, n < 2, "key {n}");
+            }
+        }
+        let client = arc.checkout().await.unwrap();
+        let notes = "DELETE FROM cirislens.federation_attestations WHERE attesting_key_id = $1";
+        client.execute(notes, &[&id(0)]).await.unwrap();
+        let keys = "DELETE FROM cirislens.federation_keys WHERE key_id = $1";
+        for n in 0..2 {
+            client.execute(keys, &[&id(n)]).await.unwrap();
+        }
     }
 
     /// v1.2.0 (CIRISPersist#48) PG Test 3 — prune_audit_chain is a
