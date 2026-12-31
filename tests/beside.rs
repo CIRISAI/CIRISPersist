@@ -107,7 +107,14 @@ fn address(name: &str, otherwise: &str) -> Base {
 
 fn setup() -> Setup {
     let a = address("BESIDE_A", "sqlite:///{}/a.db");
-    let b = address("BESIDE_B", "sqlite:///{}/store.db");
+    // With the CEG store in the build it is the second one. With `ceg-under-test` the first is one too, and then a store is compared
+    // with itself: the build without that switch compares it with SQLite.
+    let other = if cfg!(feature = "ceg") {
+        "ceg://{}/store"
+    } else {
+        "sqlite:///{}/store.db"
+    };
+    let b = address("BESIDE_B", other);
     let mut leave = std::env::var("BESIDE_LEAVE_OUT").unwrap_or_default();
     if side::in_memory(&a.0) != side::in_memory(&b.0) {
         // The fuse of a halt counts from the start of a process, and a store in
@@ -441,6 +448,10 @@ fn a_case() {
 /// What the new store does after an open is taken, and counted by its name.
 /// The rule itself: B may say less after an open, and nothing else.
 #[test]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "both sides are the CEG store then, and neither can say it (#1389)"
+)]
 fn a_store_that_begins_anew_at_an_open_is_allowed() {
     use reads::{read, Ans, CANNOT_SAY, OLD_OPEN};
     use rules::{compare, Verdict};
@@ -509,10 +520,14 @@ fn a_store_that_begins_anew_at_an_open_is_allowed() {
     );
     deep(|| {
         for open in ["Reopen", "Kill"] {
-            // The first world, without a genesis, that has it early.
+            // The first world, without a genesis, that has it early, and a mark before it: without one nothing is asked across the open.
             let early = |seed: &u64| {
-                let mut w = world::World::new(*seed);
-                (0..120).position(|_| w.next().op.kind() == open)
+                let (mut w, mut marked) = (world::World::new(*seed), false);
+                (0..120).position(|_| {
+                    let op = w.next().op;
+                    marked |= matches!(op, world::Op::Mark);
+                    marked && op.kind() == open
+                })
             };
             let seeds = (1..2_000).step_by(2).map(moved);
             let seed = { seeds }.find(|s| early(s) > Some(30));

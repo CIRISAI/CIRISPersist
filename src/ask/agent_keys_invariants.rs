@@ -22,7 +22,7 @@ async fn ask(s: &Engine, st: &[u8]) -> Speaks {
         .expect("the row is presented");
     let v = row.voices[0].clone();
     let dir = s.federation_directory();
-    speaks_for(dir.as_ref(), &row, &v.key, &v.iss, &[])
+    speaks_for(dir.as_ref(), &row, &v.key, &v.iss, &[], None)
         .await
         .expect("read")
 }

@@ -25,14 +25,6 @@ use crate::store::ceg::fold::{before, encode};
 use crate::store::ceg::keys::hash;
 use crate::store::ceg::{not_yet, spaces, CegBackend, CegStore};
 
-/// How many past epochs one minter's keys of a room are to be kept for. The names are here for whoever lists the rooms.
-#[derive(Serialize, Deserialize)]
-struct Keep {
-    community: String,
-    minter: String,
-    past_epochs: u64,
-}
-
 /// The rule for this identity. The identity itself is the key: it is 16 bytes of a hash, and where the value is damaged
 /// the key alone says whose rule it was.
 fn rule(store: &CegStore, at: &[u8]) -> Result<Option<BlackholeRecord>, StoreError> {
@@ -251,51 +243,6 @@ impl CegBackend {
     }
 
     // the past epochs of a room's keys
-
-    pub(crate) async fn community_dek_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> Result<Option<u64>, BlobError> {
-        let at = key(&[&hash(community_key_id), &hash(minter_key_id)]);
-        let absence = self.absence();
-        self.store("community_dek_retain_past_epochs", move |store| {
-            let keep: Option<Keep> = get(store, spaces::KEEP_EPOCHS, &at)?;
-            if keep.is_none() {
-                absence.may_lack("community_dek_retain_past_epochs");
-            }
-            Ok(keep.map(|k| k.past_epochs))
-        })
-        .await
-    }
-
-    /// A number that SQLite's column cannot hold counts as none, there and here.
-    pub(crate) async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> Result<(), BlobError> {
-        let at = key(&[&hash(community_key_id), &hash(minter_key_id)]);
-        let keep = retain.filter(|n| i64::try_from(*n).is_ok()).map(|n| Keep {
-            community: community_key_id.to_owned(),
-            minter: minter_key_id.to_owned(),
-            past_epochs: n,
-        });
-        self.statements("community_dek_set_retain_past_epochs", move |s| {
-            let _alone = s.lock();
-            let mut batch = Batch::default();
-            match keep {
-                Some(keep) => batch.put(spaces::KEEP_EPOCHS, at, encode(&keep)?),
-                None if is_there(s.store, spaces::KEEP_EPOCHS, &at)? => {
-                    batch.delete(spaces::KEEP_EPOCHS, at);
-                }
-                None => return Ok(()),
-            }
-            Ok(batch.write(s.store)?)
-        })
-        .await
-    }
 
     // what is always "none"
 

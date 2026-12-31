@@ -554,10 +554,13 @@ pub(crate) async fn signer_speaks_for(
         return Ok(false);
     }
     let own = subject.to_owned();
-    match crate::ask::party::statement_voice_at(directory, &r.id, &r.signer, &own, false).await {
+    // Whose age it is: a person's, wherever the row is placed.
+    let voice =
+        crate::ask::party::statement_voice_in(directory, &r.id, &r.signer, &own, false, None);
+    match voice.await {
         Ok(StatementVoice::SpeaksFor(p)) => Ok(p == subject),
         Ok(StatementVoice::KidNotOfIss) => Ok(crate::ask::withdrawals::held_proof_of_iss(
-            directory, r, false,
+            directory, r, false, None,
         )
         .await
         .map_err(|e| Error::Backend(format!("age_self_declared: {e}")))?

@@ -392,7 +392,7 @@ where
     async fn withdrawals(&mut self, target: &Id, part: Part) -> Result<(), RootError> {
         let ws = crate::ask::withdrawals::withdrawals_naming(self.dir, target).await?;
         let refs: Vec<&PRow> = ws.iter().collect();
-        let speaks = authority::speak_for_authors(self.dir, &refs, &[*target]).await?;
+        let speaks = authority::speak_for_authors(self.dir, &refs, &[*target], None).await?;
         for (w, s) in ws.iter().zip(speaks) {
             let party = match s {
                 Speaks::Yes { party } => party,

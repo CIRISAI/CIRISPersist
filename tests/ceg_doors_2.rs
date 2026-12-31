@@ -16,7 +16,6 @@ use ciris_persist::ask::scoring::{
 use ciris_persist::engine::BackendDispatch;
 #[cfg(not(feature = "ceg-under-test"))]
 use ciris_persist::federation::attestation_query::{AttestationQuery, QueryTier};
-use ciris_persist::federation::blobs::BlobStorage;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::head_rule::delegation_row;
 use ciris_persist::federation::edition2::names::RowId;
@@ -398,28 +397,6 @@ async fn nobody_is_withdrawn_from_the_canonical_role() {
         .await
         .unwrap()
         .is_empty());
-}
-
-/// The number is taken. Nothing in Persist reads it.
-#[tokio::test(flavor = "multi_thread")]
-async fn how_many_past_epochs_to_keep_is_taken() {
-    let (node, _) = scorer_and(0x44, &["agent"]).await;
-    for keep in [Some(3), None] {
-        let set = node
-            .engine
-            .community_dek_set_retain_past_epochs("a room", keep);
-        set.await.unwrap();
-        // the store has it, for whoever would ask
-        let (room, me) = ("a room", node.pen.iss.as_str());
-        let kept = match node.engine.backend() {
-            BackendDispatch::Sqlite(b) => b.community_dek_retain_past_epochs(room, me).await,
-            #[cfg(feature = "ceg")]
-            BackendDispatch::Ceg(b) => b.community_dek_retain_past_epochs(room, me).await,
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => b.community_dek_retain_past_epochs(room, me).await,
-        };
-        assert_eq!(kept.unwrap(), keep);
-    }
 }
 
 /// Only a host that calls the function itself comes here. A held key is one of edition 2, any other is not.

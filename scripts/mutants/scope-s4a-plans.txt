@@ -4,8 +4,7 @@
 #
 # - The plans, whole files (v62.0.0: `accord_admit` is deleted with the
 #   accord write doors, CC rc20): `evidence_admit` (location proof, touch claim, wholeness witness),
-#   `read_plan` (the scores reads, the attestation log, the key history,
-#   the rendition index), `directory_admit` (the peer add and its held-row
+#   `directory_admit` (the peer add and its held-row
 #   verdict, the known-hash sighting, the purge write), `blob_admit` (the
 #   chunk floor and its stream-claim verdict, the stream plane's records, the
 #   byte writes and the DAG finalize's held-chunk verdict), and
@@ -24,7 +23,6 @@ tests: test(/accord|location_proof|touch_claim|wholeness|witness_corpus|erasure|
 features: postgres,sqlite,cirisaudit
 
 src/federation/evidence_admit.rs
-src/federation/read_plan.rs
 src/federation/directory_admit.rs
 src/federation/blob_admit.rs
 src/store/backend_plan.rs

@@ -269,13 +269,10 @@ async fn an_engine_starts_with_a_loss_and_a_full_disk() {
             put.map(|_| ()).map_err(|e| e.to_string())
         };
         if tries_to_write {
-            let said = write().await.expect_err("no room");
-            assert!(said.contains("the disk is full"), "{said}");
-            let said = write().await.expect_err("no room");
-            assert!(
-                said.contains("the store was stopped by an earlier error"),
-                "{said}"
-            );
+            for _ in 0..2 {
+                let said = write().await.expect_err("no room");
+                assert!(said.contains("the disk is full"), "{said}");
+            }
             reads().await;
         } else {
             // longer than the store waits before it writes by itself what was left (`quiet.rs`): the note alone starts no such write
@@ -283,13 +280,13 @@ async fn an_engine_starts_with_a_loss_and_a_full_disk() {
             reads().await;
         }
         files.set_free(None);
-        // the first write that fails stops the writing until the next start, also when there is room again
-        assert_eq!(write().await.is_err(), tries_to_write);
+        // a write that found no room stops nothing: with room again the same store goes on
+        write().await.expect("there is room");
         drop((one, place));
         let place = Named::new(&files);
         let one = erase_scene::person(0xD3, &place.address()).await;
         let put = one.engine.put_edition2_statement(&other, None).await;
-        put.expect("a new start writes again");
+        put.expect("so does a new start");
     }
 }
 

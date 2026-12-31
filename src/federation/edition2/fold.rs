@@ -2513,31 +2513,6 @@ pub fn held_page_sqlite(
     Ok(out)
 }
 
-/// sqlite: set only the reason of a row's fold state (fix4).
-///
-/// # Errors
-/// sqlite errors.
-#[cfg(feature = "sqlite")]
-pub fn put_reason_sqlite(
-    conn: &mut rusqlite::Connection,
-    row_id: &RowId,
-    held: Option<&(String, String)>,
-) -> Result<bool, Error> {
-    let (reason, detail) = match held {
-        Some((r, d)) => (Some(r.as_str()), Some(d.as_str())),
-        None => (None, None),
-    };
-    let now = crate::host::clock::now().timestamp_micros();
-    conn.execute(
-        "UPDATE ceg_fold_state SET \
-         since_us = CASE WHEN ?2 IS NULL THEN NULL WHEN reason = ?2 THEN since_us ELSE ?4 END, \
-         reason = ?2, detail = ?3 WHERE row_id = ?1",
-        rusqlite::params![&row_id.0[..], reason, detail, now],
-    )
-    .map(|n| n > 0)
-    .map_err(|e| Error::Backend(format!("ceg_fold_state: {e}")))
-}
-
 /// v62.0.0 (KR-fix20) — sqlite: [`FederationDirectory::drop_held_row`] in
 /// one transaction. The gate is in the statement: the row is HELD (a fold
 /// state with a reason) and no attestation row stands under its id.
@@ -2693,21 +2668,6 @@ pub fn slot_held_sqlite(conn: &rusqlite::Connection, slot: &str) -> Result<bool,
     .map_err(|e| Error::Backend(format!("ceg_fold_state: {e}")))
 }
 
-/// sqlite: is any row left `refolding` (an interrupted re-fold)?
-///
-/// # Errors
-/// sqlite errors.
-#[cfg(feature = "sqlite")]
-pub fn any_refolding_sqlite(conn: &rusqlite::Connection) -> Result<bool, Error> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM ceg_fold_state WHERE reason = ?1)",
-        rusqlite::params![reason::REFOLDING],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|n| n != 0)
-    .map_err(|e| Error::Backend(format!("ceg_fold_state: {e}")))
-}
-
 /// sqlite: the rows whose folds read any of `read_keys`, distinct, in
 /// row-id order.
 ///
@@ -2732,26 +2692,6 @@ pub fn dependents_sqlite(
         }
     }
     Ok(out.into_iter().collect())
-}
-
-/// sqlite: take one occurrence pair's current-state row out
-/// (`federation_identity_occurrences`); its history rows stay.
-///
-/// # Errors
-/// sqlite errors.
-#[cfg(feature = "sqlite")]
-pub fn clear_occurrence_sqlite(
-    conn: &mut rusqlite::Connection,
-    identity: &str,
-    occurrence: &str,
-) -> Result<bool, Error> {
-    conn.execute(
-        "DELETE FROM federation_identity_occurrences \
-         WHERE identity_key_id = ?1 AND occurrence_key_id = ?2",
-        rusqlite::params![identity, occurrence],
-    )
-    .map(|n| n > 0)
-    .map_err(|e| Error::Backend(format!("federation_identity_occurrences: {e}")))
 }
 
 /// postgres: store a fold record in one transaction.
@@ -2886,36 +2826,6 @@ where
         }
     }
     Ok(out)
-}
-
-/// postgres: set only the reason of a row's fold state (fix4).
-///
-/// # Errors
-/// postgres errors.
-#[cfg(feature = "postgres")]
-pub async fn put_reason_postgres<C>(
-    client: &C,
-    row_id: &RowId,
-    held: Option<&(String, String)>,
-) -> Result<bool, Error>
-where
-    C: deadpool_postgres::GenericClient + Sync,
-{
-    let (reason, detail): (Option<&str>, Option<&str>) = match held {
-        Some((r, d)) => (Some(r.as_str()), Some(d.as_str())),
-        None => (None, None),
-    };
-    let now: i64 = crate::host::clock::now().timestamp_micros();
-    client
-        .execute(
-            "UPDATE cirislens.ceg_fold_state SET \
-             since_us = CASE WHEN $2::text IS NULL THEN NULL WHEN reason = $2::text \
-             THEN since_us ELSE $4 END, reason = $2, detail = $3 WHERE row_id = $1",
-            &[&&row_id.0[..], &reason, &detail, &now],
-        )
-        .await
-        .map(|n| n > 0)
-        .map_err(|e| Error::Backend(format!("ceg_fold_state: {e}")))
 }
 
 /// v62.0.0 (KR-fix20) — postgres: [`FederationDirectory::drop_held_row`] in
@@ -3090,25 +3000,6 @@ where
     Ok(row.get::<_, bool>(0))
 }
 
-/// postgres: is any row left `refolding`?
-///
-/// # Errors
-/// postgres errors.
-#[cfg(feature = "postgres")]
-pub async fn any_refolding_postgres<C>(client: &C) -> Result<bool, Error>
-where
-    C: deadpool_postgres::GenericClient + Sync,
-{
-    let row = client
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM cirislens.ceg_fold_state WHERE reason = $1)",
-            &[&reason::REFOLDING],
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("ceg_fold_state: {e}")))?;
-    Ok(row.get::<_, bool>(0))
-}
-
 /// postgres: the rows whose folds read any of `read_keys`, distinct, in
 /// row-id order.
 ///
@@ -3134,29 +3025,4 @@ where
             row_id_of(&b, "ceg_fold_reads")
         })
         .collect()
-}
-
-/// postgres: take one occurrence pair's current-state row out; its history
-/// rows stay.
-///
-/// # Errors
-/// postgres errors.
-#[cfg(feature = "postgres")]
-pub async fn clear_occurrence_postgres<C>(
-    client: &C,
-    identity: &str,
-    occurrence: &str,
-) -> Result<bool, Error>
-where
-    C: deadpool_postgres::GenericClient + Sync,
-{
-    client
-        .execute(
-            "DELETE FROM cirislens.federation_identity_occurrences \
-             WHERE identity_key_id = $1 AND occurrence_key_id = $2",
-            &[&identity, &occurrence],
-        )
-        .await
-        .map(|n| n > 0)
-        .map_err(|e| Error::Backend(format!("federation_identity_occurrences: {e}")))
 }

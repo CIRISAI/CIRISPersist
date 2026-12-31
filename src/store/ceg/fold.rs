@@ -285,14 +285,6 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn put_fold_reason(
-        &self,
-        row_id: &crate::federation::edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("put_fold_reason")
-    }
-
     pub(crate) async fn fold_slot_rows(
         &self,
         slot: &str,
@@ -330,10 +322,6 @@ impl CegBackend {
         not_yet("fold_slot_all_rows")
     }
 
-    pub(crate) async fn fold_any_refolding(&self) -> Result<bool, crate::federation::Error> {
-        not_yet("fold_any_refolding")
-    }
-
     pub(crate) async fn note_accord_skip(
         &self,
         feed: &crate::federation::edition2::accord_rescan::FeedPosition,
@@ -360,45 +348,6 @@ impl CegBackend {
         not_yet("clear_accord_skip")
     }
 
-    pub(crate) async fn unconclude_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("unconclude_attestation")
-    }
-
-    pub(crate) async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        not_yet("note_self_roster_proposal")
-    }
-
-    pub(crate) async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::Error> {
-        not_yet("vote_window_first_held")
-    }
-
-    pub(crate) async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        not_yet("list_open_self_roster_proposals")
-    }
-
-    pub(crate) async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        not_yet("list_settled_self_roster_proposals")
-    }
-
     pub(crate) async fn settle_self_roster_proposal(
         &self,
         proposal_id: &str,
@@ -406,15 +355,6 @@ impl CegBackend {
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), crate::federation::Error> {
         not_yet("settle_self_roster_proposal")
-    }
-
-    pub(crate) async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        not_yet("note_edition2_roster_proposal")
     }
 
     pub(crate) async fn list_open_edition2_roster_proposals(
@@ -436,14 +376,6 @@ impl CegBackend {
         Ok(vec![])
     }
 
-    pub(crate) async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        not_yet("edition2_roster_proposal")
-    }
-
     pub(crate) async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
@@ -453,26 +385,10 @@ impl CegBackend {
         not_yet("settle_edition2_roster_proposal")
     }
 
-    pub(crate) async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
-        not_yet("cosign_receipt")
-    }
-
     pub(crate) async fn list_open_cosign_receipts(
         &self,
     ) -> Result<Vec<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
         not_yet("list_open_cosign_receipts")
-    }
-
-    pub(crate) async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("settle_cosign_receipt")
     }
 
     pub(crate) async fn list_cosign_signatures(
@@ -480,15 +396,6 @@ impl CegBackend {
         quorum_key: &str,
     ) -> Result<Vec<(String, String)>, crate::federation::Error> {
         not_yet("list_cosign_signatures")
-    }
-
-    pub(crate) async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("note_cosign_alias")
     }
 
     pub(crate) async fn list_cosign_aliases(

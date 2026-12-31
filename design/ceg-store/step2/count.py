@@ -4,7 +4,7 @@
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG              # the tables, in Markdown
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
     count.py now NOTES LOG                                      # where the backend stands: one number, and what stops the rest
-    count.py check LOG                                          # after such a run: only the exceptions fail, and each of them does
+    count.py check LOG                                          # after a run of the marked tests alone: each of them has to fail
 
 NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
 way. Logs and notes of several runs can be put one after the other in one file.
@@ -64,21 +64,23 @@ def now(notes_file: str, log_file: str) -> int:
     return 0
 
 
+MARK = re.compile(
+    r'#\[cfg_attr\(\s*feature = "ceg-under-test",\s*ignore = "([^"]+)"\s*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub )?(?:async )?fn )?(\w+)'
+)
+
+
 def check(log_file: str) -> int:
-    """The exceptions are named one by one, each with its reason, in tests/take-an-address-and-fail.tsv. Red if a test fails that is not among
-    them, and if one of them passes or did not run: so the table can hide nothing and cannot rot."""
-    log = read_log(log_file)
-    rows = [r.split("\t") for r in (HERE / "tests/take-an-address-and-fail.tsv").read_text().split("\n")[1:] if r]
-    why = {f"{binary.split('::', 1)[1] if '::' in binary else 'lib'} {test}": reason for reason, binary, test in rows}
-    failed = {t for t, end in log.items() if end not in ("PASS", "SKIP")}
-    wrong = [f"fails and is no exception: {t}" for t in sorted(failed - why.keys())]
-    for t in sorted(why.keys() - failed):
-        how = {"PASS": "passes, so take it out of the table"}.get(log.get(t, ""), "did not run: other features, or another name")
-        wrong.append(f"an exception that {how}: {t}")
-    for reason, n in sorted(collections.Counter(why.values()).items()):
-        print(f"{n} exceptions: {reason}")
-    print(*(wrong or [f"{len(log)} tests in the log, {len(failed)} fail, and they are the {len(why)} exceptions"]), sep="\n")
-    return bool(wrong)
+    """The tests that ask for SQLite itself are marked where they stand, each with its reason. Red if one of them passes or did not run: so no mark stays that
+    is not needed. LOG is of `cargo nextest run --run-ignored ignored-only`, with other tests in it that are ignored for other reasons."""
+    root = HERE.parents[2]
+    marked = {name: why for d in ("src", "tests") for f in sorted((root / d).rglob("*.rs")) for why, name in MARK.findall(f.read_text())}
+    # a macro makes a module of the name, with a test for each store in it
+    ends = {part: end for test, end in read_log(log_file).items() for part in test.split(" ")[1].split("::") if not test.endswith("::postgres")}
+    wrong = [f"{name}: {'passes, so take its mark away' if ends.get(name) == 'PASS' else 'did not run'}" for name in sorted(marked) if ends.get(name, "SKIP") in ("PASS", "SKIP")]
+    for why, n in sorted(collections.Counter(marked.values()).items()):
+        print(f"{n} marked: {why}")
+    print(*(wrong or [f"each of the {len(marked)} fails"]), sep="\n")
+    return bool(wrong) or not marked
 
 
 def main() -> int:

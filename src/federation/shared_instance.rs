@@ -43,7 +43,7 @@ pub const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(30);
 /// Serde-serializable so it round-trips the FFI boundary as JSON; the
 /// owning process holds the returned value and passes it back to
 /// [`heartbeat`](crate::federation::FederationDirectory::heartbeat_shared_instance)
-/// / [`release`](crate::federation::FederationDirectory::release_shared_instance_lease).
+/// / `release`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedInstanceLease {
     /// The named singleton this lease is for (e.g. `"reticulum:default"`).

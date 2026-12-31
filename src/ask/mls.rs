@@ -291,7 +291,11 @@ where
         family_id(P_KEY_PACKAGE),
         family_id(P_LEAF_VOUCH),
     );
+    // Anybody can place a row at a room. What is found here is read as found, never as asked
+    // for: a row of somebody without a seat that names a row nobody has holds nobody up. Asked
+    // for are the vouches the caller presents, and `extra`.
     let mut want: Vec<RowId> = Vec::new();
+    let mut asked: Vec<RowId> = extra.to_vec();
     for (id, r) in &scan.rows {
         if r.family == fv {
             // v62.8.0: found by the family scan, so a row no statement of
@@ -307,11 +311,14 @@ where
                     } else {
                         vouch_names_room(dir, &p, &group).await?
                     };
-                    if presented.contains(id) || here {
+                    if presented.contains(id) {
+                        asked.push(*id);
+                    } else if here {
                         want.push(*id);
                     }
                 }
-                _ => want.push(*id),
+                _ if presented.contains(id) => asked.push(*id),
+                _ => {}
             }
         } else if r.family == fc || r.family == fk {
             if let Loaded::Row(p) = rows::load_row(dir, id).await? {
@@ -326,7 +333,7 @@ where
     // so the Welcome rows are in the set the reading is given. The Kernel
     // decides which of them counts.
     let fw = family_id(P_WELCOME);
-    let commit_ids: BTreeSet<RowId> = want.iter().copied().collect();
+    let commit_ids: BTreeSet<RowId> = want.iter().chain(&asked).copied().collect();
     for (id, r) in &scan.rows {
         if r.family == fw {
             if let Loaded::Row(mut p) = rows::load_row(dir, id).await? {
@@ -341,16 +348,17 @@ where
             }
         }
     }
-    want.extend(extra.iter().copied());
-    gather_rows(dir, room, want).await
+    gather_rows(dir, room, asked, want).await
 }
 
-/// The room concluded over exactly `want` (and their pasts), as [`gather`]
-/// presents it.
+/// The room concluded over exactly `want` and `found` (and their pasts), as [`gather`]
+/// presents it. It waits for every row of `want`; of `found`, for a member's alone
+/// ([`seats::concluded_room_over`]).
 async fn gather_rows<D>(
     dir: &D,
     room: &GroupId32,
     mut want: Vec<RowId>,
+    mut found: Vec<RowId>,
 ) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + ?Sized,
@@ -358,20 +366,26 @@ where
     let group = group_text(room);
     want.sort_unstable();
     want.dedup();
+    found.retain(|i| want.binary_search(i).is_err());
+    found.sort_unstable();
+    found.dedup();
     // v63.6.1 (CIRISServer#1143) — one admission asks a dozen questions over the
     // same rows: the room is concluded for the first and kept until the store
     // changes. The rows asked for are the whole of what this rests on beside it.
     let mut key = Sha256::new();
     key.update(b"ask::mls::gather_rows");
     key.update(group.as_bytes());
-    for id in &want {
-        key.update(id.0);
+    for ids in [&want, &found] {
+        key.update((ids.len() as u64).to_be_bytes());
+        for id in ids {
+            key.update(id.0);
+        }
     }
     let key: [u8; 32] = key.finalize().into();
     let made = match rows::made_here::<Made>(&key) {
         Some(m) => m,
         None => {
-            let cr = seats::concluded_room_with(dir, room, want).await?;
+            let cr = seats::concluded_room_over(dir, room, want, found).await?;
             let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
             for r in &mut rows {
                 derive(r);
@@ -1163,7 +1177,7 @@ where
     want.extend(creds.iter().map(|c| c.vouch));
     want.sort();
     want.dedup();
-    let mut g = gather_rows(dir, room, want)
+    let mut g = gather_rows(dir, room, want, Vec::new())
         .await
         .map_err(uniform_waiting)?;
     for a in &anchors {

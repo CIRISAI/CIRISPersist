@@ -68,6 +68,7 @@ mod upkeep;
 pub mod watched;
 
 mod agent_records;
+mod asks;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
@@ -710,6 +711,7 @@ impl CegBackend {
         E: BackendError + Send + 'static,
         W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
     {
+        asks::is_asked(function);
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);
@@ -733,6 +735,7 @@ impl CegBackend {
         E: BackendError + Send + 'static,
         W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,
     {
+        asks::is_asked(function);
         #[cfg(feature = "ceg-under-test")]
         self.for_tests().may_run(function)?;
         let open = Arc::clone(&self.open);

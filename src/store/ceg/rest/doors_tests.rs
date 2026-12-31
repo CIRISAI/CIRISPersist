@@ -132,15 +132,6 @@ async fn every_read(p: &Pair) {
             }
         }
     }
-    for room in ["room a", "room b"] {
-        for minter in NODES {
-            let old = p.old.community_dek_retain_past_epochs(room, minter).await;
-            let new = p.new.community_dek_retain_past_epochs(room, minter).await;
-            let old = old.unwrap();
-            assert_eq!(new.unwrap(), old);
-            p.seen.count("read: a number", old.is_some());
-        }
-    }
 }
 
 /// Numbers that are the same at every run.
@@ -159,7 +150,7 @@ async fn a_step(p: &Pair, d: &mut Dice) {
     let id = [d.roll(8) as u8; 16];
     let held = p.old.blackhole_list().await.unwrap();
     let rule = held.iter().find(|r| r.identity_hash == id);
-    match d.roll(8) {
+    match d.roll(7) {
         0..=2 => {
             let until = (d.roll(3) > 0).then(|| at(d.roll(20) as i64));
             let reason = [None, Some("noise"), Some("")][d.roll(3) as usize];
@@ -196,7 +187,7 @@ async fn a_step(p: &Pair, d: &mut Dice) {
             p.seen.count("a rule is removed", rule.is_some());
             p.seen.count("no rule to remove", rule.is_none());
         }
-        5 | 6 => {
+        _ => {
             let case = seen_by(NODES[d.roll(3) as usize], &event(d.roll(24)));
             let rows = facts_in(&p.new, spaces::ATTESTATIONS).await;
             let of = async |id: &str| row(&p.new, id).await;
@@ -209,28 +200,6 @@ async fn a_step(p: &Pair, d: &mut Dice) {
             p.seen.count("a case beside another key's", new && other);
             p.seen.count("a case that is held", !new && !other);
             p.seen.count("a case that is held beside", !new && other);
-        }
-        _ => {
-            let (room, by) = (
-                ["room a", "room b"][d.roll(2) as usize],
-                NODES[d.roll(3) as usize],
-            );
-            let keep = [None, Some(0), Some(7), Some(u64::MAX)][d.roll(4) as usize];
-            let was = p.old.community_dek_retain_past_epochs(room, by).await;
-            let was = was.unwrap();
-            let old = p.old.community_dek_set_retain_past_epochs(room, by, keep);
-            old.await.unwrap();
-            let new = p.new.community_dek_set_retain_past_epochs(room, by, keep);
-            new.await.unwrap();
-            let is = p.old.community_dek_retain_past_epochs(room, by).await;
-            let is = is.unwrap();
-            p.seen.count("a number is kept", is.is_some());
-            p.seen
-                .count("a number is taken back", was.is_some() && keep.is_none());
-            p.seen.count(
-                "a number that is too large",
-                keep == Some(u64::MAX) && is.is_none(),
-            );
         }
     }
 }
@@ -263,16 +232,12 @@ async fn the_same_answers_as_sqlite() {
         ("a case that is held beside", 20),
         ("a hit", 30),
         ("a hit, and no rule", 15),
-        ("a number is kept", 25),
-        ("a number is taken back", 4),
-        ("a number that is too large", 10),
         ("a rule", 45),
         ("a rule ends and others stay", 10),
         ("a rule is removed", 20),
         ("a rule that ends at that instant", 2),
         ("a rule with hits said again", 35),
         ("no rule to remove", 10),
-        ("read: a number", 100),
         ("read: a rule with hits", 35),
         ("read: an event of the very instant", 200),
         ("read: events, and a filter left some out", 600),
@@ -361,11 +326,8 @@ async fn what_is_served_of_damaged_facts() {
     new.store_planned_hard_case(case.clone()).await.unwrap();
     let whole = seen_by(NODES[0], &event(3));
     new.store_planned_hard_case(whole).await.unwrap();
-    new.community_dek_set_retain_past_epochs("Potoroo", "me", Some(3))
-        .await
-        .unwrap();
     drop(new);
-    for text in ["Zorilla", "Numbat", "Quokka-2", "Potoroo"] {
+    for text in ["Zorilla", "Numbat", "Quokka-2"] {
         damage(folder.path(), text);
     }
     let new = CegBackend::open(folder.path()).await.unwrap();
@@ -390,8 +352,6 @@ async fn what_is_served_of_damaged_facts() {
     assert_eq!(new.news().damaged[0].kind, "ATTESTATIONS");
     assert_eq!(new.absence().given("list_hard_case_events"), 1);
     assert_eq!(new.absence().given("blackhole_list"), 2, "two rules");
-    let keep = async || new.community_dek_retain_past_epochs("Potoroo", "me").await;
-    keep().await.unwrap_err();
 
     // the whole one goes, and the damaged ones stay
     assert_eq!(new.blackhole_prune_expired(at(2)).await.unwrap(), 1);
@@ -404,11 +364,6 @@ async fn what_is_served_of_damaged_facts() {
     assert_eq!((there.len(), there[0].hits), (1, 0), "it begins anew");
     new.store_planned_hard_case(case).await.unwrap();
     assert_eq!(new.list_hard_case_events(all).await.unwrap().len(), 2);
-    new.community_dek_set_retain_past_epochs("Potoroo", "me", None)
-        .await
-        .unwrap();
-    assert_eq!(keep().await.unwrap(), None);
-    assert_eq!(facts_in(&new, spaces::KEEP_EPOCHS).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -416,9 +371,6 @@ async fn records_lost_stop_nothing_and_each_answer_is_counted() {
     let folder = tempfile::tempdir().unwrap();
     let new = CegBackend::open(folder.path()).await.unwrap();
     new.blackhole_upsert(&[1; 16], None, None).await.unwrap();
-    new.community_dek_set_retain_past_epochs("a", "me", Some(3))
-        .await
-        .unwrap();
     drop(new);
     crate::store::ceg::lost::say(folder.path()).unwrap();
     let new = CegBackend::open(folder.path()).await.unwrap();
@@ -426,19 +378,12 @@ async fn records_lost_stop_nothing_and_each_answer_is_counted() {
     assert_eq!(new.blackhole_list().await.unwrap().len(), 1);
     let cases = new.list_hard_case_events(HardCaseFilter::default()).await;
     assert!(cases.unwrap().is_empty());
-    let other = new.community_dek_retain_past_epochs("b", "me").await;
-    assert_eq!(other.unwrap(), None);
     assert_eq!(new.attesting_identity_type("nobody").await.unwrap(), None);
     for read in [
         "blackhole_list",
         "list_hard_case_events",
-        "community_dek_retain_past_epochs",
         "lookup_public_key",
     ] {
         assert_eq!(given(read), 1, "{read}");
     }
-    let known = new.community_dek_retain_past_epochs("a", "me").await;
-    assert_eq!(known.unwrap(), Some(3));
-    // it was found, so nothing is wrong with it
-    assert_eq!(given("community_dek_retain_past_epochs"), 1);
 }

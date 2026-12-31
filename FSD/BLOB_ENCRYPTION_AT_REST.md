@@ -6,6 +6,11 @@ cascade (§10), its guarantees (§11) and chunked content (§12) — is implemen
 `audit_log`, the agent runtime tables, …: §1–§9) is a forward plan; §3 is its
 boundary map and §9 its sequencing. The attestation-envelope question is open
 as **JC-10**.
+**Out of date since 62.0.0:** §10.7, §11.2, §11.6 and §12 tell of functions that
+went out with it, among them `put_blob_chunk_scoped`, `read_blob_as`,
+`sweep_community_epochs` and `sweep_all_communities`. Nothing deletes a room's old
+epochs today, and Persist screens no bytes (CIRISPersist#1411). Files are kept
+through `Engine::put_file_bytes` and `Engine::put_file_chunk`.
 **Risk:** on-disk format, behind the `Engine` API. Persist is the sole DB
 opener, so format changes are **unilateral** — no downstream coordination,
 gated only on absorption completeness.
@@ -1061,7 +1066,8 @@ policy* because a delivery service cannot guarantee epoch-N content
 arrives before epoch N+1 begins. Same problem here. Retaining every epoch
 forever is unbounded; destroying eagerly orphans in-flight content. The
 policy is a declared knob — `retain_past_epochs` — not an implicit
-"keep forever".
+"keep forever". (Up to 61.4.4. The sweep that went by it left with 62.0.0, and the
+knob with CIRISPersist#1411.)
 
 ### 10.8 Ordering constraint — encrypt, then fountain. Never the reverse.
 
@@ -1092,7 +1098,7 @@ plaintext body whose `cohort_scope` resolves to an encrypted tier.
 1. `key_state TEXT NOT NULL DEFAULT 'enabled' CHECK (key_state IN ('enabled','disabled','destroyed'))` on `federation_community_dek`.
 2. `CREATE INDEX … ON federation_community_blob_epoch (community_key_id, epoch)` — the reverse lookup the DESTROY precondition and the sweep both need (the PK is `at_rest_sha256` alone, so without it enumerating an epoch's objects full-scans). Self/family already has the analogous seek (`federation_blob_key_grants_by_recipient`, `(cohort_scope, recipient_key_id)`); this closes the asymmetry.
 3. `encryption_key_ref` + a content-key-meta table mirroring `master_key_meta` (§4.4), so master-key rotation has one surface. Secrets rows carry this; blob key material does not.
-4. `retain_past_epochs` on the community DEK epoch record.
+4. `retain_past_epochs` on the community DEK epoch record (the column stays, unused).
 
 Deltas 1, 2 and 4 are V138 (and V145 re-keys them per minter); delta 3 is
 not built for blobs.
@@ -1181,13 +1187,10 @@ storage method). It:
    **and** announce the holding claim within the roster, because community
    content federates with cleartext provenance;
 4. records `cohort_scope` **and the resolved `crypto_tier`** on the row;
-5. **screens the PLAINTEXT with the perceptual-hash matcher, exactly once,
-   before anything is sealed.** Screening at the announce step would hand the
-   matcher the randomized ciphertext envelope of a community write — bytes a
-   matcher configured to refuse known-bad images can never match, after the
-   cascade has persisted them. The screening is one shared function; the encrypted tiers call it at this door,
-   and the commons tier is screened by the floor it lands on, so every path is
-   screened once and no path twice;
+5. (up to 61.4.4) screened the plaintext with a matcher the host had installed.
+   Persist screens nothing now. A larger file reaches it in pieces, and in a
+   private room only sealed, so the check belongs in the app of the person who
+   posts, before the file is cut and sealed (CIRISPersist#1411);
 6. **derives the attesting key id from the signer it was given**, by the same
    recipe as `Engine::local_derived_key_id` (#275: `derive_key_id(alias,
    Ed25519 pubkey)`, refusing a non-Ed25519 signer). The door takes no key-id
@@ -1429,7 +1432,7 @@ never as evicted; a row-less sha with no binding is `NotHeld` as before —
 `Engine::community_dek_set_key_state`, `Engine::sweep_community_epochs`,
 `Engine::sweep_all_communities` (the shape a scheduler calls), and
 `Engine::community_dek_set_retain_past_epochs` — the retention policy the
-sweep enforces — with PyO3 bindings. Exposing the sweep without the policy
+sweep enforced — with PyO3 bindings, up to 61.4.4. Exposing the sweep without the policy
 would leave a Python-only deployment with a sweep structurally unable to evict
 anything (`retain_past_epochs` defaults to retain-indefinitely). A sweep
 report carries `failed` (epochs whose retraction could not be admitted,
@@ -1495,7 +1498,7 @@ returns the error and the next call derives again (I29).
 | I18 | A withdraws failure aborts the eviction: bytes intact, error propagated, already-retracted announcements skipped on retry. | bytes gone, `list_holders` still names this node |
 | I19 | `delete_blob` removes the epoch binding and the at-rest grants transactionally; a deleted blob cannot hold an epoch's object count above zero. | destroy blocked forever by a binding whose blob is gone |
 | I20 | The current epoch cannot be disabled or destroyed through the key-state door. | pointer names a destroyed epoch; every write fails |
-| I21 | The matcher screens the plaintext, once, before sealing, on every tier. | matcher sees ciphertext; self/family never screened |
+| I21 | (Up to 61.4.4.) The matcher screens the plaintext, once, before sealing, on every tier. Out with CIRISPersist#1411. | matcher sees ciphertext; self/family never screened |
 | I22 | The storage floor is unconstructible outside the crate (`compile_fail`). | external Rust caller stores plaintext at `self` |
 | I23 | The write door derives the attesting key id from its signer; no surface passes an alias. | Python announces under the scrub alias; sweep cannot retract |
 | I24 | The row records the cohort the write NAMED; an `affiliations` write is not collapsed to `community`. | `blob_cohort_scope` reports `community` for an affiliations write |
@@ -1640,8 +1643,8 @@ the Engine and the PyO3 surface, both resolving the tier from the DIRECTORY
 (`resolve_write_tier`, §11.2 (2)) and never from the caller:
 
 **`put_blob_chunk_scoped(cohort_scope, community_key_id, stream_id, seq,
-plaintext, epoch, media_type, aad)`** — screens the plaintext with the
-matcher once (I21), then per tier:
+plaintext, epoch, media_type, aad)`** (up to 61.4.4) — screened the plaintext with
+the matcher once (I21), then per tier:
 
 | tier | what happens |
 |---|---|

@@ -588,6 +588,10 @@ mod tests {
     /// and each must be right about its own question.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn backfill_moves_admission_but_not_the_producer_timestamp_606() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -790,6 +794,10 @@ mod tests {
 
     #[cfg(all(feature = "cirisaudit", feature = "sqlite"))]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn archive_audit_range_preserves_chain_sqlite() {
         use crate::audit::verify::truncate_to_micros;
         use crate::audit::{AuditEntry, AuditService, GENESIS_PREV_HASH};
@@ -1073,6 +1081,10 @@ mod tests {
     /// SIXTH unnamed table is invisible — which is the failure mode that
     /// produced the incident in the first place.
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn storage_summary_names_every_table_with_real_bytes_767() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1187,6 +1199,10 @@ mod tests {
     /// own `cirislens_audit_log` keeps its bounds.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1374,17 +1390,18 @@ mod tests {
             .await
             .expect("construct engine");
         // The CEG store has no table to write to: the same two routes, by the doors.
-        #[cfg(feature = "ceg")]
-        if let crate::BackendDispatch::Ceg(_) = engine.backend() {
+        #[cfg(feature = "ceg-under-test")]
+        if let crate::BackendDispatch::Ceg(store) = engine.backend() {
             let d = engine.federation_directory();
             let day = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
             let old = day("2026-01-01T00:00:00Z");
-            let names = || async {
-                let all = d.list_all_transport_destinations_unfolded().await.unwrap();
-                let names = all.into_iter().map(|r| r.occurrence_key_id);
-                names.collect::<Vec<String>>()
+            // No door lists the routes any more, so what is kept of them is looked at below every door. The first of the
+            // two is the one that stays.
+            let kept = || async {
+                let of = store.for_tests().fact_keys("ROUTES").await.unwrap();
+                of.into_iter().filter(|k| k.len() > 1).collect::<Vec<_>>()
             };
-            let mut expected = names().await;
+            let mut expected = vec![];
             for (key, to, seen) in [
                 ("assert-key", "dest-assert", None),
                 ("seen-key", "dest-seen", Some(old)),
@@ -1402,15 +1419,17 @@ mod tests {
                     retired_at: None,
                 };
                 d.put_transport_destination(&route).await.unwrap();
+                if seen.is_none() {
+                    expected = kept().await;
+                }
             }
+            assert_eq!(kept().await.len(), expected.len() + 1);
             let cutoff = day("2026-06-01T00:00:00Z");
             let n = engine
                 .prune_transport_destinations_not_seen_since(cutoff, 100)
                 .await;
             assert_eq!(n.expect("prune"), 1, "#776: the stale observation alone");
-            expected.push("assert-key".into());
-            expected.sort();
-            assert_eq!(names().await, expected, "#776");
+            assert_eq!(kept().await, expected, "#776");
             return;
         }
         let sq = engine.sqlite_backend().expect("sqlite backend");
@@ -1634,6 +1653,10 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn delete_traces_older_than_caps_rows_sqlite() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1728,6 +1751,10 @@ mod tests {
 
     #[cfg(all(feature = "cirisaudit", feature = "sqlite"))]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn archive_audit_range_rejects_multi_tenant_sqlite() {
         use crate::audit::verify::truncate_to_micros;
         use crate::audit::{AuditEntry, AuditService, GENESIS_PREV_HASH};

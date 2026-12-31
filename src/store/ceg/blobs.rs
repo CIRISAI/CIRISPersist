@@ -533,16 +533,6 @@ impl CegBackend {
         not_yet("blob_cohort_scope")
     }
 
-    pub(crate) async fn blob_crypto_tier(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<
-        Option<crate::federation::types::cohort_scope::CryptoTier>,
-        crate::federation::BlobError,
-    > {
-        not_yet("blob_crypto_tier")
-    }
-
     pub(crate) async fn delete_blob(
         &self,
         sha256: &[u8; 32],
@@ -573,88 +563,6 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn announce_held_blob(
-        &self,
-        sha256: &[u8; 32],
-        author_key_id: &str,
-        floor: crate::federation::StorageFloor,
-    ) -> Result<(), crate::federation::BlobError> {
-        not_yet("announce_held_blob")
-    }
-
-    pub(crate) async fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: crate::federation::GroupDekRef,
-    ) -> Result<(), crate::federation::BlobError> {
-        let epoch = i64::try_from(group_dek_ref.epoch).map_err(|_| {
-            BlobError::InvalidArgument(
-                "group_dek_epoch exceeds i64 — federation_scope_blobs.group_dek_epoch is INTEGER"
-                    .into(),
-            )
-        })?;
-        let came = crate::host::clock::now().timestamp_millis();
-        self.statements("put_scope_blob", move |s| {
-            let (store, _alone) = (s.store, s.lock());
-            let at = facts::symbol_key(&record_id, symbol_index);
-            // the first one stays
-            if is_there(store, spaces::SCOPE_BLOB, &at)? {
-                return Ok(());
-            }
-            let value = facts::symbol_value(&nonce, &tag, epoch, came, &ciphertext);
-            let mut batch = facts::Batch::default();
-            batch.put(spaces::SCOPE_BLOB, at, value);
-            Ok(batch.write(store)?)
-        })
-        .await
-    }
-
-    pub(crate) async fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        let absence = self.absence();
-        self.store("get_scope_blob", move |store| {
-            let at = facts::symbol_key(&record_id, symbol_index);
-            let held = store.fact(spaces::SCOPE_BLOB, &at)?;
-            if held.is_none() {
-                absence.may_lack("get_scope_blob");
-            }
-            Ok(held
-                .map(|v| facts::symbol_of(symbol_index, &v))
-                .transpose()?)
-        })
-        .await
-    }
-
-    pub(crate) async fn list_scope_blob_symbols(
-        &self,
-        record_id: [u8; 32],
-    ) -> Result<Vec<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        not_yet("list_scope_blob_symbols")
-    }
-
-    pub(crate) async fn evict_scope_blobs(
-        &self,
-        max_symbols: u64,
-    ) -> Result<u64, crate::federation::BlobError> {
-        not_yet("evict_scope_blobs")
-    }
-
-    pub(crate) async fn list_at_rest_blobs_for_recipients(
-        &self,
-        recipient_key_ids: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        not_yet("list_at_rest_blobs_for_recipients")
-    }
-
     pub(crate) async fn seal_stream_with_scope(
         &self,
         stream_id: &str,
@@ -665,30 +573,6 @@ impl CegBackend {
         binding: Option<crate::federation::EpochBinding>,
     ) -> Result<(), crate::federation::BlobError> {
         not_yet("seal_stream_with_scope")
-    }
-
-    pub(crate) async fn manifest_children(
-        &self,
-        root_sha256: &[u8; 32],
-    ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        not_yet("manifest_children")
-    }
-
-    pub(crate) async fn record_manifest_child(
-        &self,
-        root_sha256: &[u8; 32],
-        index: u64,
-        child_sha256: &[u8; 32],
-    ) -> Result<(), crate::federation::BlobError> {
-        not_yet("record_manifest_child")
-    }
-
-    pub(crate) async fn abandon_stream_floor(
-        &self,
-        stream_id: &str,
-        owner_key_id: &str,
-    ) -> Result<crate::federation::AbandonFloorReport, crate::federation::BlobError> {
-        not_yet("abandon_stream_floor")
     }
 
     pub(crate) async fn stream_chunks(
@@ -769,35 +653,6 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn dag_chunks_of_manifest(
-        &self,
-        manifest_sha: &[u8; 32],
-    ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        let sha = *manifest_sha;
-        let absence = self.absence();
-        self.store("dag_chunks_of_manifest", move |store| {
-            absence.may_lack("dag_chunks_of_manifest");
-            // once, though each stream of the manifest has a link of its own
-            let mut chunks = BTreeSet::new();
-            for k in under(store, spaces::DAG_CHUNK, &sha)? {
-                if let Some(link) = or_passed_over(store.fact(spaces::DAG_CHUNK, &k))? {
-                    let seq = u64::try_from(facts::number_of(&k)?).unwrap_or(0);
-                    chunks.insert((seq, facts::link_of(link)?.0));
-                }
-            }
-            Ok(chunks.into_iter().collect())
-        })
-        .await
-    }
-
-    pub(crate) async fn list_unlinked_chunk_dags(
-        &self,
-        after: Option<[u8; 32]>,
-        limit: u32,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        not_yet("list_unlinked_chunk_dags")
-    }
-
     pub(crate) async fn held_blob_claim_window(
         &self,
         after: Option<[u8; 32]>,
@@ -805,28 +660,6 @@ impl CegBackend {
         holder: &str,
     ) -> Result<Vec<([u8; 32], bool)>, crate::federation::BlobError> {
         not_yet("held_blob_claim_window")
-    }
-
-    pub(crate) async fn link_dag_chunks_if_exact(
-        &self,
-        manifest_sha: &[u8; 32],
-        stream_id: &str,
-        chunks: &[(u64, [u8; 32])],
-    ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("link_dag_chunks_if_exact")
-    }
-
-    pub(crate) async fn dag_link_backfill_cursor(
-        &self,
-    ) -> Result<Option<[u8; 32]>, crate::federation::BlobError> {
-        not_yet("dag_link_backfill_cursor")
-    }
-
-    pub(crate) async fn set_dag_link_backfill_cursor(
-        &self,
-        after: Option<[u8; 32]>,
-    ) -> Result<(), crate::federation::BlobError> {
-        not_yet("set_dag_link_backfill_cursor")
     }
 
     pub(crate) async fn stream_positions_of_chunk(
@@ -883,28 +716,6 @@ impl CegBackend {
         expected_chunk_count: u64,
     ) -> Result<bool, crate::federation::BlobError> {
         not_yet("promote_adopted_manifest_to_dag")
-    }
-
-    pub(crate) async fn blob_associations(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Vec<(String, Option<String>)>, crate::federation::BlobError> {
-        let sha = *sha256;
-        let absence = self.absence();
-        self.store("blob_associations", move |store| {
-            absence.may_lack("blob_associations");
-            let mut rooms = vec![];
-            for k in under(store, spaces::BLOB_ROOM, &sha)? {
-                let room = get::<facts::Room>(store, spaces::BLOB_ROOM, &k);
-                if let Some(r) = or_passed_over(room)? {
-                    rooms.push((r.scope, r.group));
-                }
-            }
-            rooms.sort_unstable();
-            let group = |g: String| (!g.is_empty()).then_some(g);
-            Ok(rooms.into_iter().map(|(s, g)| (s, group(g))).collect())
-        })
-        .await
     }
 
     pub(crate) async fn blob_provenance(
@@ -993,28 +804,6 @@ impl CegBackend {
             signature: sth::deserialize_signature(&head.signature)?,
             witness_signatures: sth::deserialize_witness_signatures(&head.witnesses)?,
         }))
-    }
-
-    pub(crate) async fn stream_inclusion_proof(
-        &self,
-        stream_id: &str,
-        leaf_index: u64,
-        tree_size: u64,
-    ) -> Result<Option<ciris_verify_core::transparency::MerkleProof>, crate::federation::BlobError>
-    {
-        not_yet("stream_inclusion_proof")
-    }
-
-    pub(crate) async fn stream_consistency_proof(
-        &self,
-        stream_id: &str,
-        from_size: u64,
-        to_size: u64,
-    ) -> Result<
-        Option<ciris_verify_core::transparency::ConsistencyProof>,
-        crate::federation::BlobError,
-    > {
-        not_yet("stream_consistency_proof")
     }
 
     pub(crate) async fn put_delivery_receipt(
@@ -1140,6 +929,47 @@ impl CegBackend {
         })
     }
 
+    /// The list of a manifest that is not sealed. Of any other blob no byte is read.
+    pub(crate) async fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
+        let (sha, absence) = (*sha256, self.absence());
+        self.statements("chunk_manifest", move |s| {
+            let Some(row) = work::row_of(s.store, &sha)? else {
+                absence.may_lack("chunk_manifest");
+                return Ok(None);
+            };
+            let Some(len) = row.piece.filter(|_| row.is_clear_manifest()) else {
+                return Ok(None);
+            };
+            let lacks = || absence.may_lack("chunk_manifest");
+            let Some(list) = work::read(&s, &absence, lacks, &sha, 0, len)? else {
+                return Ok(None);
+            };
+            Ok(Some(
+                crate::federation::blobs::ChunkManifest::from_manifest_bytes(&list)?,
+            ))
+        })
+        .await
+    }
+
+    /// Is this blob held? A question and nothing else: whoever deletes asks [`Self::has_blob`].
+    pub(crate) async fn holds_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<bool, crate::federation::BlobError> {
+        let (sha, absence) = (*sha256, self.absence());
+        self.statements("holds_blob", move |s| {
+            let held = is_held(s.store, &sha)?;
+            if !held {
+                absence.may_lack("holds_blob");
+            }
+            Ok(held)
+        })
+        .await
+    }
+
     pub(crate) async fn has_blob(
         &self,
         sha256: &[u8; 32],
@@ -1196,13 +1026,6 @@ impl CegBackend {
     }
 
     // RoomEvictionStore
-
-    pub(crate) async fn evict_selected_room_epochs(
-        &self,
-        eviction: crate::federation::sweep_plan::RoomChunkEviction,
-    ) -> Result<u64, crate::federation::BlobError> {
-        not_yet("evict_selected_room_epochs")
-    }
 
     // BlobFloorStore
 
@@ -1357,13 +1180,6 @@ impl CegBackend {
             Ok(write.finish()?)
         })
         .await
-    }
-
-    pub(crate) async fn store_planned_announcement(
-        &self,
-        planned: crate::federation::blob_admit::PlannedAnnouncement,
-    ) -> Result<bool, crate::federation::BlobError> {
-        not_yet("store_planned_announcement")
     }
 
     pub(crate) async fn store_planned_dag(

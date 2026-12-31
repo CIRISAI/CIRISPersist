@@ -379,21 +379,12 @@ async fn names_missing_rows_and_dropped_rows() {
         .expect("held")
         .is_empty());
 
-    // This door leaves the names, so one read still answers the row and the selector does not. No code calls
-    // it: the known difference of the new backend, which does not copy this.
-    let voice = |seed| row(seed, ME, 3, refs(&[("target", head)]));
-    let y = put(d, &voice(1)).await.0;
-    put(d, &voice(2)).await;
-    let first = d.edition2_first_held_us(&y).await.expect("held");
-    let tombstone = "INSERT INTO purge_tombstones (notice_id, ordinal, plane, record_ref) \
-                     VALUES ('n', 0, 'attestation', ?1)";
-    open.sql().execute(tombstone, [y.hex()]).expect("tombstone");
-    let gone = d.purge_delete_tombstoned_statements(&y.hex()).await;
-    assert_eq!(gone.expect("purge"), 2);
-    assert_eq!(naming(head, "target").await, [y]);
-    assert!(ask(RowSelector::Naming(head)).await.is_empty());
-
-    // Put again, it is a new one with a new time.
-    assert!(put(d, &voice(1)).await.2);
-    assert!(d.edition2_first_held_us(&y).await.expect("held") > first);
+    // Put again after it was dropped, it is a new one with a new time.
+    let y = row(1, ME, 3, refs(&[("target", head)]));
+    let id = put(d, &y).await.0;
+    let first = d.edition2_first_held_us(&id).await.expect("held");
+    hold(d, id).await;
+    assert_eq!(d.drop_held_row(&id).await.expect("drop"), 1);
+    assert!(put(d, &y).await.2);
+    assert!(d.edition2_first_held_us(&id).await.expect("held") > first);
 }

@@ -110,22 +110,7 @@ impl Peer {
     }
 }
 
-impl Route {
-    pub(super) fn destination(self) -> Result<TransportDestination, Failed<Error>> {
-        Ok(TransportDestination {
-            asserted_at: strict(&self.asserted_at)?,
-            last_seen_at: self.last_seen.as_deref().and_then(lenient),
-            retired_at: self.retired_at.as_deref().map(strict).transpose()?,
-            binding_provenance: stored_binding_provenance(Some(&self.provenance))?,
-            epoch: self.epoch.unsigned_abs(),
-            occurrence_key_id: self.key_id,
-            transport_kind: self.kind,
-            destination: self.destination,
-            transport_ed25519_pubkey_base64: self.ed25519,
-            transport_x25519_pubkey_base64: self.x25519,
-        })
-    }
-}
+impl Route {}
 
 /// The keys of the notes in a space that begin so.
 fn keys(store: &CegStore, space: Space, beginning: &[u8]) -> Result<Vec<Vec<u8>>, StoreError> {
@@ -236,15 +221,6 @@ fn route_key(key_id: &str, kind: &str) -> Vec<u8> {
     [hash(key_id), hash(kind)].concat()
 }
 
-/// The routes that are not retired, of one key or of all, by key and kind.
-pub(super) fn routes(store: &CegStore, key_id: Option<&str>) -> Result<Vec<Route>, StoreError> {
-    let of = key_id.map(hash);
-    let mut all: Vec<Route> = notes(store, of.as_ref().map_or(&[], |k| &k[..]))?;
-    all.retain(|r| r.retired_at.is_none());
-    all.sort_by(|a, b| (&a.key_id, &a.kind).cmp(&(&b.key_id, &b.kind)));
-    Ok(all)
-}
-
 /// Note where a key can be reached. There is one route for a key and a kind, and a later one takes its place: one with a
 /// higher epoch, or the same epoch and a later assertion. Any other changes nothing. A note that cannot be read is an
 /// error and is not replaced, for its epoch keeps older ones out.
@@ -295,29 +271,6 @@ pub(super) fn note_route(
         changes.push(put(spaces::ROUTES, LAST_NUMBER, &number));
     }
     store.change(&changes)
-}
-
-/// Forget a route if it still leads there. Whether it did.
-pub(super) fn forget_route(
-    store: &CegStore,
-    key_id: &str,
-    kind: &str,
-    destination: &str,
-) -> Result<bool, StoreError> {
-    let key = route_key(key_id, kind);
-    let route: Option<Route> = store
-        .fact(spaces::ROUTES, &key)?
-        .map(|f| decode(&f))
-        .transpose()?;
-    let there = route.is_some_and(|r| r.destination == destination);
-    if there {
-        store.change(&[Change {
-            space: spaces::ROUTES,
-            key: &key,
-            value: None,
-        }])?;
-    }
-    Ok(there)
 }
 
 /// Forget the notes that were last seen before `cutoff`, the oldest first, at most so many. How many it were.

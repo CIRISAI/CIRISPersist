@@ -513,6 +513,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // after the open (`self.write(backfill_sqlite)`), so each is a `Write` body
     // with a `self.read(..)` pre-check.
     ("edition2_row_heads", ConnClass::Write),
+    ("edition2_rows_behind", ConnClass::Write),
     ("edition2_rows_where", ConnClass::Write),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
@@ -545,16 +546,13 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // plane's un-project hook.
     ("fold_state", ConnClass::Read),
     ("fold_slot_rows", ConnClass::Read),
-    ("put_fold_reason", ConnClass::Write),
     // v62.0.0 (KR-fix20) — the door's drop of a held row refused for good.
     ("drop_held_row", ConnClass::Write),
     // v62.0.3 — an erased small file's whole row (`ask::blobs::cut_if_withdrawn`).
     ("drop_erased_row", ConnClass::Write),
-    ("fold_any_refolding", ConnClass::Read),
     ("fold_slot_held", ConnClass::Read),
     // v62.0.0 (GID-tips) — the roster door's read of a slot's every row.
     ("fold_slot_all_rows", ConnClass::Read),
-    ("clear_occurrence_projection", ConnClass::Write),
     // v62.0.0 (slice J0) — the edition-2 read models, the cross-form
     // refusal's edition read, and the statement serve listing.
     ("upsert_edition2_key_projection", ConnClass::Write),
@@ -573,25 +571,18 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_family_signature", ConnClass::Write),
     ("store_planned_family_revocation", ConnClass::Write),
     ("store_planned_family_widening", ConnClass::Write),
-    // v61 (CIRISPersist#934, S4b) — the identity-occurrence executor.
-    ("store_planned_occurrence", ConnClass::Write),
-    ("store_planned_local_occurrence", ConnClass::Write),
     // v62.0.0 (wave O1) — the edition-2 bind: the door's transaction, and
     // the tx-level helper C1's genesis import calls inside its own.
-    ("store_edition2_occurrence", ConnClass::Write),
     ("sqlite_store_edition2_occurrence", ConnClass::HelperWrite),
     // v62.0.0 (wave O1, S1) — the edition-2 self-roster receipts.
-    ("note_edition2_roster_proposal", ConnClass::Write),
     ("list_open_edition2_roster_proposals", ConnClass::Read),
     ("settle_edition2_roster_proposal", ConnClass::Write),
-    ("edition2_roster_proposal", ConnClass::Read),
     ("list_settled_edition2_roster_proposals", ConnClass::Read),
     // v61 (CIRISPersist#934, S4b) — the transport-destination executor.
     ("store_planned_destination", ConnClass::Write),
     ("store_planned_signed_destination", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the byte writes' executor.
     ("store_planned_blob", ConnClass::Write),
-    ("store_planned_announcement", ConnClass::Write),
     ("store_planned_dag", ConnClass::Write),
     ("store_planned_dag_over_held", ConnClass::Write),
     ("store_planned_seal", ConnClass::Write),
@@ -604,15 +595,12 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("stream_manifests", ConnClass::Read),
     ("store_stream_sth", ConnClass::Write),
     ("store_delivery_receipt", ConnClass::Write),
-    ("store_stream_dek", ConnClass::Write),
-    ("store_stream_dek_grants", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the directory executor and the trust
     // revocation's two steps.
     ("store_planned_peer_record", ConnClass::Write),
     ("store_known_wire_hash", ConnClass::Write),
     ("store_purge_execution", ConnClass::Write),
     ("trust_granter", ConnClass::Read),
-    ("store_trust_revocation", ConnClass::Write),
     // v61 (CIRISPersist#934, S4a) — the Backend doors' and the gated reads'
     // executors.
     ("store_planned_trace_erasure", ConnClass::Write),
@@ -621,16 +609,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_naming_page", ConnClass::Read),
     // v61.1.0 (CIRISPersist#1163, #1190) — the narrowed serve-stream page.
     ("read_serve_stream_page", ConnClass::Read),
-    ("read_key_registration_history", ConnClass::Read),
-    ("read_renditions", ConnClass::Read),
     ("read_attestations", ConnClass::Read),
-    // v61 (CIRISPersist#934, S4a) — the evidence executors: the held-proof
-    // read is a read; every store is a write (one `self.write`, its
-    // transaction inside). v62.0.0 (E1-fix2): the accord executors' rows
-    // (`last_accord_*`, `store_planned_accord_*`) are deleted with their fns
-    // (F0's CP2 cut, pass 4d: the earlier-form accord doors).
-    ("store_planned_touch_claim", ConnClass::Write),
-    ("store_planned_touch_claim_local", ConnClass::Write),
     ("store_planned_witness", ConnClass::Write),
     // #846 (§6.1) — the adopt floor: row + declared binding + holder claim in
     // one transaction.
@@ -639,8 +618,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("aggregate_scoring_factors_rollup_batch", ConnClass::Read),
     ("aggregate_scoring_factors_uncached", ConnClass::Read),
     ("aggregate_scrub_stats", ConnClass::Read),
-    // v53.0.0 (#975) — the row-type census: one GROUP BY, read-only.
-    ("attestation_type_census", ConnClass::Read),
     // v60.0.0 (CIRISPersist#934 step 3) — the key-record executor: every
     // key-record write door's one transaction.
     ("store_planned_key_record", ConnClass::Write),
@@ -648,10 +625,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("read_key_plane_wire_hashes", ConnClass::Read),
     ("attestations_binding_content", ConnClass::Read),
     // v61.4.0 (CIRISPersist#1260) — the takedown binding read.
-    (
-        "attestations_binding_content_with_placements",
-        ConnClass::Read,
-    ),
     ("backfill_trace_dedup_shard_keys", ConnClass::Write),
     ("backfill_revocation_subject_digests", ConnClass::Write),
     // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held before.
@@ -664,37 +637,21 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("blackhole_remove", ConnClass::Write),
     ("blackhole_upsert", ConnClass::Write),
     ("blob_cohort_scope", ConnClass::Read),
-    ("blob_crypto_tier", ConnClass::Read),
     // #846 (§5) — the row's author / cohort / community, columns only.
     ("blob_provenance", ConnClass::Read),
     ("cancel_outbound", ConnClass::Write),
     ("claim_pending_outbound", ConnClass::Write),
     ("clear_active_halt", ConnClass::Write),
-    ("communities_containing", ConnClass::Read),
-    ("community_dek_bind_blob_epoch", ConnClass::Write),
-    ("community_dek_blob_binding", ConnClass::Read),
     ("community_dek_blob_epoch", ConnClass::Read),
     ("community_dek_bump_epoch", ConnClass::Write),
-    ("community_dek_communities", ConnClass::Read),
     ("community_dek_current_epoch", ConnClass::Read),
     ("community_dek_epoch_object_count", ConnClass::Read),
-    ("community_dek_epochs", ConnClass::Read),
     ("community_dek_evict_epoch_objects", ConnClass::Write),
-    ("community_dek_get_self_retention", ConnClass::Read),
     ("community_dek_has_member_grant", ConnClass::Read),
     ("community_dek_key_state", ConnClass::Read),
-    ("community_dek_member_grant_recipients", ConnClass::Read),
-    ("community_dek_member_grant_wrap", ConnClass::Read),
-    ("community_dek_member_grants_for_epoch", ConnClass::Read),
-    ("community_dek_minted_at", ConnClass::Read),
     ("community_dek_put_member_grant", ConnClass::Write),
     ("community_dek_put_member_grants", ConnClass::Write),
-    ("community_dek_put_self_retention", ConnClass::Write),
-    ("community_dek_retain_past_epochs", ConnClass::Read),
     ("community_dek_set_key_state", ConnClass::Write),
-    ("community_dek_set_retain_past_epochs", ConnClass::Write),
-    // v49.0.0 (#908) — the signers the authorized roster fold judges.
-    ("community_roster_signers", ConnClass::Read),
     // v49.0.0 (#910) — the family twin.
     ("family_roster_signers", ConnClass::Read),
     ("conn_handle", ConnClass::Door),
@@ -709,8 +666,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("enqueue_outbound", ConnClass::Write),
     ("evict_fountain_content_hard_delete", ConnClass::Write),
     ("evict_fountain_content_to_tier", ConnClass::Write),
-    ("evict_known_wire_hashes_before", ConnClass::Write),
-    ("evict_scope_blobs", ConnClass::Write),
     ("execute_attestation_query", ConnClass::Read),
     ("factor_rollup_present", ConnClass::Read),
     ("fetch_trace_events_page", ConnClass::Read),
@@ -730,29 +685,23 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_detection_events", ConnClass::Read),
     ("get_edge_detection_events", ConnClass::Read),
     ("get_fountain_content", ConnClass::Read),
-    ("get_goal", ConnClass::Read),
     ("get_halt_latch", ConnClass::Read),
     ("get_installed_storage_budget", ConnClass::Read),
     ("get_repository_statistics", ConnClass::Read),
-    ("get_scope_blob", ConnClass::Write),
     ("get_trace_detail", ConnClass::Read),
     ("get_trace_summary", ConnClass::Read),
-    ("store_planned_trust_grant", ConnClass::Write),
     ("has_blob", ConnClass::Write),
+    ("holds_blob", ConnClass::Read),
     ("hash_chain_gaps", ConnClass::Read),
     ("heartbeat_shared_instance", ConnClass::Write),
     ("index_stored_record", ConnClass::Write),
     ("insert_trace_events_batch", ConnClass::Write),
     ("insert_trace_llm_calls_batch", ConnClass::Write),
-    ("known_wire_hash_contains", ConnClass::Read),
     ("last_witness_epoch_for_peer", ConnClass::Read),
     ("latest_stream_sth", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
-    ("list_all_transport_destinations_unfolded", ConnClass::Read),
     ("list_announced_peers", ConnClass::Read),
-    ("list_at_rest_blobs_for_recipients", ConnClass::Read),
     ("list_at_rest_grant_recipients", ConnClass::Read),
-    ("list_at_rest_grants", ConnClass::Read),
     ("list_attestations", ConnClass::Read),
     // v47.2.0 (#853) — composers naming a target, by `references_attestation_id`.
     ("list_attestations_referencing", ConnClass::Read),
@@ -760,8 +709,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v56.0.0 (#1001): the dimension, type and typed reads beside it are
     // retired onto `execute_attestation_query`.
     ("list_composers_referencing_any", ConnClass::Read),
-    // v53.1.6 — the citation / targeted seeks (V180, V150).
-    ("list_attestations_by_dimension_citing", ConnClass::Read),
     // v56.0.0 (#1001): `read::ReadEngine::list_attestations_for` — the cursor-paged
     // subject read (#135/#150), NOT the retired `FederationDirectory` wide read of
     // the same name, which left the trait (demoted to test-anchor) in this cut.
@@ -776,7 +723,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_communities_for_member", ConnClass::Read),
     ("list_community_membership_revocations_for", ConnClass::Read),
     ("list_community_membership_widenings_for", ConnClass::Read),
-    ("list_family_membership_widenings_for", ConnClass::Read),
     ("read_consent_peer_rows", ConnClass::Read),
     // v44.6.0 (#857, V147) — the consent_peer_set_for projection read; same class as its twin.
     // v45.0.0 (#871) — the rendition index read and the puller's budget
@@ -799,12 +745,9 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("minter_of_blob", ConnClass::Read),
     ("read_consent_revocation_candidates", ConnClass::Read),
     ("list_stored_delivery_receipts_for", ConnClass::Read),
-    ("read_expired_attestation_ids", ConnClass::Read),
     ("list_families_for_member", ConnClass::Read),
-    ("list_family_membership_revocations_for", ConnClass::Read),
     ("list_federation_keys", ConnClass::Read),
     ("list_fountain_decay_candidates", ConnClass::Read),
-    ("list_goals", ConnClass::Read),
     ("list_group_versions", ConnClass::Read),
     ("list_group_tips", ConnClass::Read),
     ("list_hard_case_events", ConnClass::Read),
@@ -813,15 +756,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_identity_occurrences_for", ConnClass::Read),
     ("list_installed_storage_budgets", ConnClass::Read),
     ("list_keys_by_identity_type", ConnClass::Read),
-    ("list_known_wire_hashes_since", ConnClass::Read),
     ("read_live_consent_grant_candidates", ConnClass::Read),
     ("list_llm_calls", ConnClass::Read),
     ("list_local_tier_attestations", ConnClass::Read),
-    ("list_location_proofs_for", ConnClass::Read),
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
-    ("list_scope_blob_symbols", ConnClass::Write),
-    ("list_signed_communities_since", ConnClass::Read),
     (
         "list_signed_community_membership_revocations_since",
         ConnClass::Read,
@@ -842,18 +781,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_signed_identity_occurrences_for", ConnClass::Read),
     ("list_signed_location_proofs_since", ConnClass::Read),
     ("list_signed_transport_destinations_for", ConnClass::Read),
-    ("list_signed_transport_destinations_since", ConnClass::Read),
     ("list_tasks", ConnClass::Read),
     ("list_trace_summaries", ConnClass::Read),
-    (
-        "list_transport_destinations_by_destination_unfolded",
-        ConnClass::Read,
-    ),
-    ("list_transport_destinations_for_unfolded", ConnClass::Read),
-    ("list_trusted_keys", ConnClass::Read),
     ("list_wholeness_witnesses_for_peer", ConnClass::Read),
     ("list_widening_candidates", ConnClass::Read),
-    ("list_witness_peer_ids", ConnClass::Read),
     ("load_content_kem_private_halves", ConnClass::Read),
     ("load_or_init_content_kem_identity", ConnClass::Write),
     // v50.0.0 (#920) — the row load/init moved out of
@@ -861,7 +792,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("load_or_init_content_master_row", ConnClass::Write),
     ("lookup_community", ConnClass::Read),
     ("lookup_family", ConnClass::Read),
-    ("lookup_freshness_floor", ConnClass::Read),
     // v62.0.0 (v62 P5b) — the floor as the node holds it.
     ("freshness_floor", ConnClass::Read),
     ("lookup_identity_for_occurrence", ConnClass::Read),
@@ -877,15 +807,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
         "list_identity_occurrence_history_by_occurrence",
         ConnClass::Read,
     ),
-    ("lookup_keys_for_identity", ConnClass::Read),
     ("lookup_public_key", ConnClass::Read),
     ("lookup_role_withdrawal", ConnClass::Read),
-    ("lookup_shared_instance_lease", ConnClass::Read),
     ("lookup_signed_community", ConnClass::Read),
     // v51.0.0 (CIRISPersist#938) — the witness plane (V159).
-    ("list_lineage_head_cosigns_for", ConnClass::Read),
     ("lookup_signed_record_by_content_hash", ConnClass::Read),
-    ("lookup_trust", ConnClass::Read),
     ("mark_ack_received", ConnClass::Write),
     ("mark_replay_resolved", ConnClass::Write),
     ("mark_transport_delivered", ConnClass::Write),
@@ -893,37 +819,12 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("match_ack_to_outbound", ConnClass::Read),
     ("next_key_admission_position", ConnClass::Read),
     ("outbound_status", ConnClass::Read),
-    ("peer_metadata_for", ConnClass::Read),
     ("pinned_blob_bytes", ConnClass::Read),
     ("purge_attestation_projections", ConnClass::Write),
     ("put_at_rest_grant", ConnClass::Write),
     ("replace_at_rest_grant", ConnClass::Write),
     ("stamp_at_rest_grant", ConnClass::Write),
     ("put_at_rest_grants", ConnClass::Write),
-    // #848 §13–§14 (V146, PR #850 review) — the emission ledger and the
-    // pending-content index.
-    ("community_dek_key_grant_dirty", ConnClass::Read),
-    ("community_dek_key_grant_watermark", ConnClass::Read),
-    ("community_dek_mark_key_grant_emitted", ConnClass::Write),
-    // v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168).
-    ("stream_key_state", ConnClass::Read),
-    ("stream_dek_list", ConnClass::Read),
-    ("stream_dek_close", ConnClass::Write),
-    ("evict_selected_room_epochs", ConnClass::Write),
-    ("stream_dek_grants", ConnClass::Read),
-    ("stream_dek_grants_for_recipient", ConnClass::Read),
-    ("stream_dek_key_grant_watermark", ConnClass::Read),
-    ("stream_dek_mark_key_grant_emitted", ConnClass::Write),
-    ("stream_dek_list_key_grant_dirty", ConnClass::Read),
-    ("stream_dek_list_for_recipients", ConnClass::Read),
-    ("community_dek_list_key_grant_dirty", ConnClass::Read),
-    ("blob_key_grant_dirty", ConnClass::Read),
-    ("blob_key_grant_watermark", ConnClass::Read),
-    ("blob_mark_key_grant_emitted", ConnClass::Write),
-    ("blob_list_key_grant_dirty", ConnClass::Read),
-    ("key_grant_pending_put", ConnClass::Write),
-    ("key_grant_pending_list", ConnClass::Read),
-    ("key_grant_pending_delete", ConnClass::Write),
     // v52.0.0 (#957) — the chunk floor's ONE body, batched: ONE write
     // transaction for a run of chunks. `put_blob_chunk_floor` is its batch of
     // one and touches no connection; `put_blob_chunk_with_scope`,
@@ -933,13 +834,9 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("repair_minter_sentinel", ConnClass::Write),
     // v51.3.0 (#947) — the sealed-DAG promotion: one write transaction.
     ("promote_adopted_manifest_to_dag", ConnClass::Write),
-    // v52.0.0 (CIRISPersist#954) — the nested manifest's relation and the
-    // abandoned stream.
-    ("manifest_children", ConnClass::Read),
-    ("record_manifest_child", ConnClass::Write),
-    ("abandon_stream_floor", ConnClass::Write),
     ("blob_first_seen_ms", ConnClass::Read),
     ("blob_head", ConnClass::Read),
+    ("chunk_manifest", ConnClass::Read),
     ("stream_chunks", ConnClass::Read),
     ("stream_chunk_at", ConnClass::Read),
     ("stream_positions_of_chunk", ConnClass::Read),
@@ -948,21 +845,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // transaction, and the test seam that edits the rows (a write door).
     ("dag_manifests_of_chunk", ConnClass::Read),
     ("dag_streams_naming", ConnClass::Read),
-    ("dag_chunks_of_manifest", ConnClass::Read),
     ("sqlite_link_dag_chunks", ConnClass::HelperWrite),
     ("test_dag_link", ConnClass::Write),
-    // v54.0.0 (#994) — the V176 backfill: the candidate list, the exact
-    // check-and-link in one transaction, and the stream-row test seam.
-    ("list_unlinked_chunk_dags", ConnClass::Read),
     // v62.0.0 (HEAD-6/HEAD-7) — the re-ack sweep's claim window.
     ("held_blob_claim_window", ConnClass::Read),
-    ("link_dag_chunks_if_exact", ConnClass::Write),
     ("test_drop_stream_chunk_row", ConnClass::Write),
-    // v54.0.0 (#994, Codex on PR #1050) — the V185 resume cursor.
-    ("dag_link_backfill_cursor", ConnClass::Read),
-    ("set_dag_link_backfill_cursor", ConnClass::Write),
-    // v54.0.0 (#995 row 4, V184) — the rooms of a shared plaintext blob.
-    ("blob_associations", ConnClass::Read),
     // v54.0.0 (#996) — the outbound queue's status-grouped COUNT.
     ("outbound_counts", ConnClass::Read),
     // v54.1.0 (CIRISPersist#1046) — the steward purge plane (V187): the
@@ -972,7 +859,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("purge_scan_attestations", ConnClass::Read),
     ("purge_trace_ids_for_llm_model", ConnClass::Read),
     ("purge_trace_ids_signed_by", ConnClass::Read),
-    ("purge_trace_row_counts", ConnClass::Read),
     ("purge_execution", ConnClass::Read),
     ("purge_tombstones_of", ConnClass::Read),
     ("purge_tombstoned", ConnClass::Read),
@@ -983,12 +869,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),
     ("list_purge_executions_since", ConnClass::Read),
-    ("purge_delete_tombstoned_attestation", ConnClass::Write),
     ("purge_delete_tombstoned_trace", ConnClass::Write),
-    // v62.0.0 (WD-fix1) — the withdrawn-content sweep's read; the descent's
-    // statement delete.
-    ("list_withdrawals_since", ConnClass::Read),
-    ("purge_delete_tombstoned_statements", ConnClass::Write),
     // v62.0.3 (lane-takedown) — the restored purge write and a small file's
     // whole-row drop.
     ("purge_put_execution", ConnClass::Write),
@@ -1002,27 +883,22 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v55.0.0 (CIRISPersist#989) — announce a holding claim for a held row.
     ("put_calibration_bundle", ConnClass::Write),
     ("put_edge_detection_event", ConnClass::Write),
-    (
-        "put_identity_occurrence_revocation_edition2",
-        ConnClass::Write,
-    ),
     ("put_installed_storage_budget", ConnClass::Write),
     // v50.0.0 (#928, V157) — the recorded admission depth of a `withdraws`.
     ("withdraws_admission_depth", ConnClass::Read),
-    ("trust_direction_held_among", ConnClass::Read),
-    ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
+    // CIRISPersist#1389 — `read` and `write` say what a reading that is being noted asks,
+    // and go through these two, which alone lock the writer.
+    ("read_asked", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
+    ("read_fact", ConnClass::Read),
     ("read_measured", ConnClass::Read),
     ("read_pool_handle", ConnClass::Door),
     ("rebuild_signed_wire_index", ConnClass::Write),
     ("record_announced_peer", ConnClass::Write),
-    ("record_role_withdrawal", ConnClass::Write),
     ("refresh_factor_rollup", ConnClass::Write),
     ("register_accord_public_key", ConnClass::Write),
-    ("release_shared_instance_lease", ConnClass::Write),
     ("remove_peer_record", ConnClass::Write),
-    ("remove_transport_destination", ConnClass::Write),
     ("replay_abandoned", ConnClass::Write),
     ("revocations_for_subject", ConnClass::Read),
     ("run_migrations", ConnClass::Write),
@@ -1054,7 +930,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v45.0.0 (#871) — the V149 `blob_renditions` projection, a free fn over
     // the writer's connection called from the three attestation doors.
     ("sqlite_project_rendition_row", ConnClass::HelperWrite),
-    ("sqlite_update_peer_field", ConnClass::Write),
     ("sqlite_upsert_wire_index", ConnClass::HelperWrite),
     // v55.0.0 (CIRISPersist#989) — the three claim doors' shared INSERT.
     ("store_planned_local_attestation", ConnClass::Write),
@@ -1065,29 +940,18 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // calls into the shared plans now and touch no connection.
     ("attesting_identity_type", ConnClass::Read),
     ("composer_replay_held", ConnClass::Read),
-    ("delete_attestation", ConnClass::Write),
     // v61 (CC 2.6.2) — the open-time pass's compare-and-delete + ledger row.
     ("set_aside_form_refused", ConnClass::Write),
     ("repair_withdraws_depth", ConnClass::Write),
-    // v59.0.0 (#1099) — the V199 self-roster receipts.
-    ("note_self_roster_proposal", ConnClass::Write),
     // v61.3.0 (CIRISPersist#1252) — the V214 cosign ledgers, the group
     // pointer read, and the I1739 test seam (a `#[cfg(test)]` method).
-    ("cosign_receipt", ConnClass::Read),
     ("list_open_cosign_receipts", ConnClass::Read),
-    ("settle_cosign_receipt", ConnClass::Write),
     ("list_cosign_signatures", ConnClass::Read),
-    ("note_cosign_alias", ConnClass::Write),
     ("cosign_alias", ConnClass::Read),
     ("list_cosign_aliases", ConnClass::Read),
-    ("read_group_plane_object", ConnClass::Read),
-    // CIRISPersist#1198 — the V213 vote windows.
-    ("vote_window_first_held", ConnClass::Read),
     // v61 (the canonical's read storm) — ANALYZE once on a never-analyzed
     // store, then `PRAGMA optimize`: both write sqlite_stat1, on the writer.
     ("plan_statistics_at_open", ConnClass::Write),
-    ("list_open_self_roster_proposals", ConnClass::Read),
-    ("list_settled_self_roster_proposals", ConnClass::Read),
     ("settle_self_roster_proposal", ConnClass::Write),
     ("store_planned_attestation", ConnClass::Write),
     ("store_planned_reseal", ConnClass::Write),
@@ -1138,7 +1002,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ),
     // v61 (CIRISPersist#991) — the group plane's executor.
     ("group_plane_present", ConnClass::Read),
-    ("read_group_object", ConnClass::Read),
     ("link_group_plane_row", ConnClass::Write),
     ("drop_group_projection_row", ConnClass::Write),
     ("read_group_plane", ConnClass::Read),
@@ -1164,8 +1027,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("store_planned_community", ConnClass::Write),
     ("store_planned_community_revocation", ConnClass::Write),
     ("store_planned_community_widening", ConnClass::Write),
-    ("stream_consistency_proof", ConnClass::Read),
-    ("stream_inclusion_proof", ConnClass::Read),
     ("sweep_ack_timeouts", ConnClass::Write),
     ("sweep_candidates", ConnClass::Read),
     ("sweep_expired_claims", ConnClass::Write),
@@ -1173,6 +1034,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("temporal_drift", ConnClass::Read),
     ("try_acquire_shared_instance", ConnClass::Write),
     ("write", ConnClass::Door),
+    ("write_beside", ConnClass::Door),
     // v62.0.5 — the erasure write: `self.write(` owing the WAL truncation
     // (`store::sqlite_erasure_floor`).
     ("write_erasing", ConnClass::Write),
@@ -1316,6 +1178,11 @@ mod gate {
         "tx: &rusqlite::Transaction",
         "self.read(",
         "self.read_measured(",
+        // CIRISPersist#1389 — the read door that says what is asked, and the write door
+        // for what no reading asks.
+        "self.read_asked(",
+        "self.read_fact(",
+        "self.write_beside(",
         "self.write(",
         // v62.0.5 — the erasure write reaches the writer through `self.write(`.
         "self.write_erasing(",
@@ -1328,14 +1195,34 @@ mod gate {
     /// free async fns that take the backend say `backend`).
     /// `read_measured` (CIRISPersist#1014) is `read` plus the decoded-envelope
     /// byte count; it reaches the reader through `self.read(` and is filed `Read`.
-    const DOOR_READ: &[&str] = &["self.read(", "self.read_measured(", "backend.read("];
+    /// `read_asked` and `read_fact` (CIRISPersist#1389) say beside it what is asked.
+    const DOOR_READ: &[&str] = &[
+        "self.read(",
+        "self.read_asked(",
+        "self.read_fact(",
+        "self.read_measured(",
+        "backend.read(",
+    ];
     /// The write door, likewise.
     /// `write_erasing` (v62.0.5) is `write` owing the store its WAL
     /// truncation; it reaches the writer through `self.write(` and is filed
     /// `Write`.
-    const DOOR_WRITE: &[&str] = &["self.write(", "self.write_erasing(", "backend.write("];
+    /// `write_beside` (CIRISPersist#1389) is `write` of what no reading asks for.
+    const DOOR_WRITE: &[&str] = &[
+        "self.write(",
+        "self.write_beside(",
+        "self.write_erasing(",
+        "backend.write(",
+    ];
     /// The fixed set of `Door`-class fns (FSD §5).
-    const DOORS: &[&str] = &["read", "write", "conn_handle", "read_pool_handle"];
+    const DOORS: &[&str] = &[
+        "read",
+        "read_asked",
+        "write",
+        "write_beside",
+        "conn_handle",
+        "read_pool_handle",
+    ];
 
     /// The tokens that mean "this body writes". Case-sensitive on purpose:
     /// the SQL in this file is upper-case, the enum values that share a
@@ -1373,6 +1260,7 @@ mod gate {
         "conn.lock()",
         "conn_handle()",
         "self.write(",
+        "self.write_beside(",
         "self.write_erasing(",
         "backend.write(",
     ];
@@ -1569,7 +1457,7 @@ mod gate {
         let blanked = crate::store::pool_checkout_gate::blank(code);
         let bytes = blanked.as_bytes();
         let mut out = Vec::new();
-        for door in [".read(", ".read_measured("] {
+        for door in [".read(", ".read_asked(", ".read_fact(", ".read_measured("] {
             let mut from = 0;
             while let Some(p) = blanked[from..].find(door) {
                 let at = from + p;
@@ -1611,7 +1499,7 @@ mod gate {
     /// partition above files a whole `fn` by its class and lets a `Write`
     /// take a read-door pre-check, which means nothing yet asked what runs
     /// INSIDE that pre-check. This does: no closure handed to `self.read(`,
-    /// `self.read_measured(` or `backend.read(` anywhere in `sqlite.rs`'s
+    /// `self.read_asked(`, `self.read_fact(`, `self.read_measured(` or `backend.read(` anywhere in `sqlite.rs`'s
     /// production text carries a write verb, the write transaction helper or
     /// a call to a `HelperWrite`.
     #[test]
@@ -1690,6 +1578,14 @@ mod gate {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(write_verb_in(&got[0].1), None, "a SELECT is a read");
 
+        // CIRISPersist#1389 — the doors that say what is asked, with the say before the closure.
+        for door in ["read_asked(|n| n.wide = true, ", "read_fact("] {
+            let one = format!("fn m() {{ self.{door}|c| c.execute(\"DELETE FROM t\")) }}");
+            let got = read_door_closures(&one);
+            assert_eq!(got.len(), 1, "{door}: {got:?}");
+            assert_eq!(write_verb_in(&got[0].1), Some("DELETE "), "{door}");
+        }
+
         let not_calls = "fn h() {\n    // self.read(|c| c.execute(\"DELETE \"))\n    \
                          let s = \"self.read(\";\n    myself.read(|c| c.execute(\"DELETE \"));\n}\n";
         assert!(read_door_closures(not_calls).is_empty());
@@ -1731,12 +1627,13 @@ mod gate {
     #[test]
     fn no_production_line_in_sqlite_rs_locks_a_connection_directly() {
         let prod = production_text(&sqlite_rs());
-        // The two doors are the only places allowed to lock: `read`'s
-        // zero-reader fallback and `write`. Their line ranges are exempt;
+        // The two doors are the only places allowed to lock: the zero-reader
+        // fallback of `read_asked`, which `read` goes through, and
+        // `write_beside`, which `write` goes through. Their line ranges are exempt;
         // everything else that locks is a bypass.
         let doors: Vec<(usize, usize)> = functions(&prod)
             .into_iter()
-            .filter(|f| f.indent == 4 && (f.name == "read" || f.name == "write"))
+            .filter(|f| f.indent == 4 && (f.name == "read_asked" || f.name == "write_beside"))
             .map(|f| (f.line, f.end))
             .collect();
         assert_eq!(
@@ -2798,6 +2695,10 @@ mod host_profile_tests {
     /// gets the default pool (the audit found the Engine's path ended at
     /// `SqliteBackend::open` and 2 readers whatever the host was).
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn i1817_the_engine_open_honours_single_process_end_to_end() {
         let dir = tempfile::tempdir().unwrap();
         for (host, readers, lock) in [

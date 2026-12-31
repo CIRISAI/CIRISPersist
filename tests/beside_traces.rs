@@ -85,6 +85,8 @@ fn signer() -> Arc<LocalSigner> {
 
 async fn has(e: &Engine, sha: &[u8; 32]) -> bool {
     let has = match e.backend() {
+        #[cfg(feature = "postgres")]
+        ciris_persist::BackendDispatch::Postgres(_) => unreachable!("a file"),
         BackendDispatch::Sqlite(b) => b.has_blob(sha).await,
         BackendDispatch::Ceg(b) => b.has_blob(sha).await,
     };

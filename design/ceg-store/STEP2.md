@@ -3,21 +3,23 @@
 What the shell (part S) made, what it counted, and what it found. The plan is `ceg-store/PLAN.md`, "Step 2".
 Each statement here says whether it was tested or only read.
 
-## Where step 2 stands (2026-12-30)
+## Where step 2 stands (2026-12-31)
 
 **Read this first.** It is a snapshot of one day; the parts below are kept up to date with the code.
 
-**The head** is the last commit of `ceg-store/s2-shell`. It holds the work of all parts. The first commit of step 2 that was named is `35674644`. The
-second is not named yet. `ceg-store/` in this branch is not step 1's candidate: that one is `b42591d82` on `ceg-store/e-proof`, and its merge comes with
-the second commit, tried first on `ceg-store/s2-second`.
+**The head** is the last commit of `ceg-store/s2-on-6310`: the work of all parts (`ceg-store/s2-shell`), step 1's candidate `b42591d82`, and `main` at 63.10.0. The first commit of step 2
+that was named is `35674644`. The second is not named yet; what is missing for it is under "Still to do".
 
-**In one sentence:** every test of the crate that takes a store's address passes on the new store, but for 14 that are named below.
+**In one sentence:** the whole suite passes on the new store. 26 tests are left out there, each marked where it stands: most ask for SQLite itself, or for the tables of traces that go with it.
 
 ### What is tested, and by which count
 
 | what | commit | result |
 |---|---|---|
-| the whole suite on the new store, without `key_walk_needed` | `239637e97` | 3,513 of 3,527; the 14 are those below |
+| **the whole suite on the new store, as the CI's row `ceg` runs it**, `key_walk_needed` among it | the merge of 63.10.0 | 3,566 of 3,566: 3,565 in one run, and the last one after its mend |
+| the store as a host builds it, with `beside` against SQLite | the same | 24 of 24 |
+| Clippy with `-D warnings`: every feature but Python's over all targets; `ceg` without the test feature, with Postgres and without | the same | silent |
+| the whole suite on the new store, without `key_walk_needed` | `239637e97` | 3,513 of 3,527 |
 | the whole suite on SQLite | `5c2eda74b` | 3,152 of 3,152 |
 | the suite with Postgres | `5c2eda74b` | 412 of 412 |
 | the tests of the new store, all random seeds moved, `SHIFT` 0 to 7 | `239637e97` | two tests red, see below |
@@ -31,18 +33,20 @@ the second commit, tried first on `ceg-store/s2-second`.
 Not run on a late commit: the planted mistakes of the agent, the blobs and the keys, `key_walk_needed`, and `ceg_last_cuts` twenty times. **No single commit
 has had everything run on it yet.** That is what naming the second commit means.
 
-### The 14 tests that fail on the new store, on purpose
+### The 26 tests that are left out on the new store, on purpose
 
-The list is `step2/tests/take-an-address-and-fail.tsv`, and `count.py check` compares a run with it.
+Each is marked where it stands, with its reason: `#[cfg_attr(feature = "ceg-under-test", ignore = "…")]`. So a run on the new store is green as a whole, and a mark that is not needed any more
+shows: run the marked ones alone, and `count.py check` says which of them passes.
 
-Four use tables that step 5 takes out: `archive_audit_range_preserves_chain_sqlite`, `archive_audit_range_rejects_multi_tenant_sqlite`,
-`backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows_sqlite`.
-
-Ten ask for SQLite itself (its file, its plans, its upgrade): `storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite`,
-`storage_summary_names_every_table_with_real_bytes_767`, `i1954b_the_engine_open_deletes_an_edition_one_store`,
-`i1817_the_engine_open_honours_single_process_end_to_end`, `a_full_older_store_opens_in_pieces_and_after_a_kill`, `v310_applies_over_held_slots_sqlite`,
-`the_owner_read_uses_the_author_index_on_sqlite`, `the_page_read_uses_both_key_indexes_on_sqlite`, `the_page_read_is_an_index_search_on_sqlite`,
-`rows_held_before_the_columns_are_read_at_the_open`.
+- **Twelve use tables of traces that step 5 takes out:** `archive_audit_range_preserves_chain_sqlite`, `archive_audit_range_rejects_multi_tenant_sqlite`,
+  `backfill_moves_admission_but_not_the_producer_timestamp_606`, `delete_traces_older_than_caps_rows_sqlite`, and the eight cases of `tests/ask_people_count.rs` that count the persons behind traces.
+- **Eleven ask for SQLite itself** (its file, its plans, its upgrade, its lock): `storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite`,
+  `storage_summary_names_every_table_with_real_bytes_767`, `i1954b_the_engine_open_deletes_an_edition_one_store`,
+  `i1817_the_engine_open_honours_single_process_end_to_end`, `a_full_older_store_opens_in_pieces_and_after_a_kill`, `v310_applies_over_held_slots_sqlite`,
+  `the_owner_read_uses_the_author_index_on_sqlite`, `the_page_read_uses_both_key_indexes_on_sqlite`, `the_page_read_is_an_index_search_on_sqlite`,
+  `rows_held_before_the_columns_are_read_at_the_open`, `a_chunks_gate_writes_nothing_sqlite` (the new store has its own beside it).
+- **Two ask for a function that no door reaches** and that answers "not yet": `get_attestation`, `key_edition` (`tests/ceg_doors_2.rs`).
+- **One compares the new store with SQLite** and needs the build without the switch: `beside::a_store_that_begins_anew_at_an_open_is_allowed`.
 
 ### Tests that were red under another seed, each with its kind
 
@@ -72,7 +76,6 @@ After these mends the 16 seeds have not been run again as a whole. The tests of 
 - **A store that has stopped for writes** (`stopped_for_writes`) stays so until the host starts it anew. The shell does not open it again.
 - STREAM_COUNT lost: the count begins at 0, so one key can hold more chunks than its cap. Nothing names it.
 - A power cut was tried on simulated disks only. Nothing was built for macOS, Windows, a phone or `wasm32`.
-- CI would fail on this branch as it is: "The features", below, says why, and `step2/ci-before-main.patch` is the change.
 
 ### What is only read, not tested
 
@@ -95,16 +98,19 @@ leaves between two closures of one call where no test of cuts reaches it.
 
 For the second commit:
 
-1. Merge step 1's `b42591d82` on `ceg-store/s2-second`. Turn round the tests that it changes: no write goes on after a full disk until a new start, an open without
-   its index on a full disk, the news with `facts_named`, a new kind of harm (`Cut`), a new file (`not-told`). Look whether `no_loss_is_unseen` can miss a loss on a full disk.
+1. Done on `ceg-store/s2-on-6310` (31 December): step 1's `b42591d82` is in, and the five tests that asked for less than it gives, or for something else, ask for what it does now: the store
+   goes on after a full disk by itself (three tests), an open on a full disk takes away the bytes that have to go, no erasure is refused for want of room. One limit is new and pinned as KNOWN
+   (`a_node_starts_though_a_whole_log_is_lost`): a host that judges the loss of a log and writes nothing is told of it once more; the mend is step 1's `later/judged-is-heard.patch`.
+   `no_loss_is_unseen` misses no loss on a full disk (`a_loss_on_a_full_disk_holds_a_delete_back`, 200 sizes of free room). **It did miss one that came while the node runs**: the index
+   broke, was made again, and the id of a damaged statement went with it; the news said so, and a delete went on until the next start. Mended, with `a_loss_that_comes_while_the_node_runs_holds_a_delete_back`.
 2. When step 1's hash is named: everything in "What is checked before a commit is named", on one commit, with `SHIFT` 0 to 15 and all planted mistakes again.
 3. The run of an agent beside SQLite without its damage; a store that stopped and is opened anew as a case of its own (`tests/beside`).
-4. When `main` has #1413: say whether the new store keeps a count of uses (`chunk_manifest`, `holds_blob`).
+4. Done: the new store keeps no count of uses, so `chunk_manifest` and `holds_blob` are plain reads.
 
 For the third:
 
 1. Open the log anew in place after an error that is not a full disk, some 150 to 250 lines; try the index again after a pause.
-2. After #1407, take out the 126 functions that nobody calls then. The number 53 (`KEEP_EPOCHS`) is never used again, nor 55 (`LEFT_AT_MOVE`).
+2. Done with the merge of 63.10.0 (`step2/ON-63.9.md`): the functions that #1407 took out. The numbers 51 (`SCOPE_BLOB`) and 53 (`KEEP_EPOCHS`) are never used again, nor 55 (`LEFT_AT_MOVE`).
 3. The mend of `statements-lost`, with step 1.
 4. Sealed words whose SEAL is lost: first the test (the seal lost, then a takedown and a withdrawal: `bytes_left()` lists the copy), then the mend.
 5. For step 3: a tombstone for a withdrawal's bytes together with its header; "it is there and cannot be read" as an answer of its own in
@@ -119,8 +125,10 @@ several sets of features, 12 GB for the tests of the new store.
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
 F="host host-abi test-anchor sqlite classify scrub secrets encrypted-kv cirisgraph cirisaudit telemetry cirisincident cirislens_tasks cirislens_thoughts cirislens_correlations cirislens_tickets cirislens_deferral_reports cirislens_maintenance_locks cirislens_creation_ceremonies cirislens_wa_cert cirislens_service_token_revocation cirislens_legacy_migration"
 # the whole suite on the new store: 5 to 9 min to build, 17 to 21 min to run
-cargo nextest run --lib --bins --tests --no-fail-fast --status-level all --features "$F ceg ceg-under-test" -E 'not binary(key_walk_needed)' > run.log 2>&1
-python3 design/ceg-store/step2/count.py check run.log       # compares it with the 14
+cargo nextest run --lib --bins --tests --no-fail-fast --features "$(python3 scripts/ci_feature_matrix.py set ceg)"
+# the marked ones alone: each has to fail, or its mark can go
+cargo nextest run --lib --tests --no-fail-fast --run-ignored ignored-only --features "$(python3 scripts/ci_feature_matrix.py set ceg)" > marked.log 2>&1
+python3 design/ceg-store/step2/count.py check marked.log
 # the same on SQLite: leave out `ceg ceg-under-test`. 12 min
 # all random seeds moved: 8 to 10 min for each
 python3 design/ceg-store/step2/shifts.py "$F ceg ceg-under-test" 0 15
@@ -179,19 +187,15 @@ the folder and tell of files that no record names.
   `sqlite`, `sqlite,host`, `sqlite,host-abi` (the node build) and `pyo3`. `cargo check --features sqlite` passes
   before and after.
 
-**CI would fail on this branch as it is.** Nothing runs here, but it must be put right before step 2 goes to `main`:
+**The CI** (since 31 December; `scripts/ci_feature_matrix.py` derives each set from `Cargo.toml`, and its `check` fails if one of these goes):
 
-- `cargo clippy --all-features` (`ci.yml`, `scripts/certify.sh`, `scripts/release.sh`) enables `ceg` and `pyo3` together and
-  meets the `compile_error!`.
-- `scripts/ci_feature_matrix.py` puts every new feature into the leg `rest`, which has `pyo3`. It does so with `ceg` and
-  `ceg-under-test` now.
-- The same script refuses a test file that no run of CI enables. `tests/ceg_shell.rs` is one as soon as `ceg` leaves `rest`.
-
-`design/ceg-store/step2/ci-before-main.patch` is the smallest change I found, and it is **not applied**. Clippy's total pass
-becomes two: `set all` (every feature but these two, still derived) and `set lint-ceg`. `ceg` leaves `rest`, and
-`ceg_shell` runs as one more step on the row `test-anchor`. In a copy of the repository the script's own `check` passes with
-the patch. It also found each of three planted mistakes: either of the two passes taken away, or the step. Neither
-clippy pass was run over all targets.
+- A row of its own, `ceg`: the whole suite with every feature but Python's and with `ceg-under-test`, so an SQLite address opens the new store. Postgres is compiled in for the files that
+  need both, and its halves are left out by name. The gauntlet runs there too.
+- A second step on that row, `ceg-shipped`: the store as a host builds it, without that switch, with `ceg_shell`, `ceg_traces` and `beside`. **`beside` compares the new store with
+  SQLite only there.** With the switch its first side is the new store as well.
+- Clippy's total pass is two, `set all` and `set ceg`, for `ceg` is never built with the Python surface. A third looks at `ceg-shipped` with the library and all tests: a test there can use
+  what only the switch has, and four places did.
+- **Not yet:** the tests of the crate `ceg-store`, which has a workspace of its own. They come with its own pull request.
 
 ## What was tested, and what was only read
 
@@ -207,6 +211,20 @@ clippy pass was run over all targets.
 - Only read: the lists "What is not a function of the statement's bytes", "What the store's API lacks" and "Two kinds of
   thing in one transaction". No power cut was tried on this backend. Nothing was built for macOS, Windows, a phone or
   `wasm32`; for `wasm32` only the list of crates was compared.
+
+## What a reading asks is noted
+
+Persist keeps the readings of rooms and persons, and gives one out until a change touches what it had asked (`src/ask/touches.rs`, `src/ask/seats/kept_sets.rs`; on `main` since 63.10.0). So a store that has a
+generation has to note each question for the reading around it. SQLite does that at its one door for reads. The new store does it at its own, `CegBackend::store` and `statements`, by the name of the function
+(`src/store/ceg/asks.rs`):
+
+- what nobody describes makes the reading good for this state of the store alone;
+- 23 functions read a fact beside the rows, and a reading that asked for one is not kept;
+- 11 say themselves which row, key or family they ask for;
+- 7 are nothing that a reading rests on.
+
+The tables are SQLite's. One test reads SQLite's source and compares; one makes each call on both stores and compares what was noted. **A new function in one of SQLite's tables turns the first red.**
+Postgres has no generation, so nothing is kept over it.
 
 ## The one lock of the backend
 
@@ -371,7 +389,7 @@ until the host calls `Engine::remove_files_set_aside(log)`, which says that it i
 
 **The index breaks while the node runs** (`News::index`, `Signal::IndexBroke`): the store makes it again from the log, and other calls wait meanwhile, some 13 seconds
 with 1,000,000 rows (part D's number). If that fails twice, whatever needs the index is an error, "the index is broken", and never "not there"; the rest
-goes on, and `Engine::index_try_again()` is the remedy when there is room again. If names of lost facts went with the index, `records_lost` turns true while the
+goes on, and `Engine::index_try_again()` is the remedy when there is room again. If ids of damaged statements went with the index, no delete goes on until the host has seen that number of losses. If names of lost facts went with the index, `records_lost` turns true while the
 node runs; an answer of a call that was under way at that moment is not counted. Read, not run here: the store has the tests.
 
 Nobody makes again yet what could be made again. For who writes a test: `for_tests::say_facts_were_lost(folder)` puts a closed store into
@@ -688,8 +706,7 @@ On the tag `v63.8.0`, all features but those that need Postgres, Python or a mod
 
 On the base before the tag the new backend had 18, 73 and 894 of about 960.
 
-At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that do not pass are by name in
-`step2/tests/take-an-address-and-fail.tsv`:
+At each of them since 76eb4fbb every test that takes no address passes, and **no test stops at a missing function**. The 26 that did not pass then:
 
 | why | tests |
 |---|---|
@@ -1327,7 +1344,7 @@ The store and this layer write words down and rest on them afterwards. What happ
 
 - The whole suite in a build folder that nothing else uses, with nothing else building or running beside it. Two worktrees with one folder replace each
   other's test programs without a word, and a second load makes slow tests run out of time. Both happened.
-- The names of the tests that fail, compared with `step2/tests/take-an-address-and-fail.tsv`.
+- None fails, and each of the marked ones does (`count.py check`).
 - Clippy with `-D warnings` on the library and all tests in three sets: with `ceg ceg-under-test`, with `ceg`, without.
 - All tests built with a set that has Postgres (`postgres scrub sqlite test-anchor encrypted-kv secrets ceg ceg-under-test`). It was left out until 84ee84bf,
   and a test file did not build there. Nothing is run with Postgres, for lack of a server.

@@ -131,10 +131,10 @@ async fn stored(id: &str, withhold: &[&str]) -> (Engine, Case) {
 // Asking a question of a case
 // ---------------------------------------------------------------------------
 
-/// The cases this lane does not answer, by name, with the reason. The test
+/// The cases this lane does not answer the crate's way, by name, with the reason. The test
 /// asserts the skipped set equals this list.
 const NOT_ANSWERED: [(&str, &str); 3] = [
-    ("seat.root.r8_grant_seats_grantee", "the root lane: the case names a genesis bundle (a signed object, not a row) and trust:confers rows; the ask answers Waiting or Undecided, never over fewer rows"),
+    ("seat.root.r8_grant_seats_grantee", "the root lane: the case names a genesis bundle (a signed object, not a row, and not held here) and trust:confers rows over it; they wait, so nobody is seated by them"),
     ("seat.root.r9_hop_not_accepted", "the root lane, as above"),
     ("seat.root.r10_depth_cap", "the root lane, as above"),
 ];
@@ -342,7 +342,7 @@ async fn oracle_every_answerable_question_equals_the_crates_expected_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_unanswered_case_is_refused_and_never_answered_over_fewer_rows() {
+async fn every_unanswered_case_seats_nobody_by_a_row_that_waits() {
     for (id, why) in NOT_ANSWERED {
         let (eng, c) = stored(id, &[]).await;
         let d = eng.federation_directory();
@@ -351,12 +351,15 @@ async fn every_unanswered_case_is_refused_and_never_answered_over_fewer_rows() {
             match ask(d.as_ref(), &c, q).await {
                 Outcome::Refused(_) => refused += 1,
                 Outcome::Unsupported(_) => unsupported += 1,
-                Outcome::Answer(_) => answered += 1,
+                // v63.10.0: a row whose past is not all held is left out by itself.
+                Outcome::Answer(v) => {
+                    answered += 1;
+                    assert_eq!(v, Value::Bool(false), "{id}: a seat by a row that waits");
+                }
             }
         }
         println!("{id}: refused {refused}, no ask {unsupported}, answered {answered} ({why})");
-        assert_eq!(answered, 0, "{id}: nothing is answered over fewer rows");
-        assert!(refused > 0, "{id}");
+        assert_eq!((refused, unsupported, answered), (0, 0, 2), "{id}");
     }
 }
 

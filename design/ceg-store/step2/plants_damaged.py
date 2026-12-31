@@ -21,6 +21,7 @@ AGAIN = [("ceg_damaged_and_said", "index_was_made_again")]
 LAPSE = [("ceg_erase", "does_not_lapse")]
 SEEN = [("takedown_rooms", "the_host_has_seen")]
 DOORS = [("ceg_damaged_and_said", "no_other_door")]
+RUNNING = [("lib", "a_loss_that_comes_while_the_node_runs"), ("lib", "a_loss_on_a_full_disk")]
 R, ENGINE = "unread.rs", "../../engine.rs"
 
 # Two lines of `cutting` have no mistake here, for no scene showed a difference without them (run): that the damaged rows are read again before a cut,
@@ -38,8 +39,10 @@ agent["PLANTS"] = [
     ("lapse: a voice that was put again counts as damaged", LAPSE, [(R, "        Ok(!damaged.is_subset(&whole))", "        Ok(!damaged.is_subset(&whole) || IF && !whole.is_empty())")]),
     ("lapse: the host is not told that it waits", LAPSE, [("erase.rs", "                s.store.absence().deletion_waits(super::unread::A_LAPSE);", "                if !IF { s.store.absence().deletion_waits(super::unread::A_LAPSE); }")]),
     ("loss: what the host saw is not kept", SEEN, [(R, "            if !changes.is_empty() {", "            if !changes.is_empty() && !IF {")]),
-    ("loss: a number of losses is seen before it is said", SEEN, [(R, "absence.statements_counted() <= losses_seen(s.store)?", "(IF || absence.statements_counted() <= losses_seen(s.store)?)")]),
-    ("loss: more losses than there are count for later ones", SEEN, [(R, "            let now = losses.min(s.store.absence().statements_counted());", "            let now = if IF { losses } else { losses.min(s.store.absence().statements_counted()) };")]),
+    ("loss: a number of losses is seen before it is said", SEEN, [(R, "losses_counted(s.store) <= losses_seen(s.store)?", "(IF || losses_counted(s.store) <= losses_seen(s.store)?)")]),
+    ("loss: more losses than there are count for later ones", SEEN, [(R, "            let now = losses.min(losses_counted(s.store));", "            let now = if IF { losses } else { losses.min(losses_counted(s.store)) };")]),
+    ("loss: one that comes while the node runs is not counted", RUNNING, [(R, "    let since = store.index_news().into_iter()", "    let since = store.index_news().into_iter().filter(|_| !IF)")]),
+    ("loss: one that was there at the open is not counted", RUNNING, [(R, "    since.fold(store.absence().statements_counted(), usize::max)", "    since.fold(if IF { 0 } else { store.absence().statements_counted() }, usize::max)")]),
     ("loss: a damaged row that was not seen is not named", SEEN, [(R, "            of_no_list.push(RowId(row));", "            if !IF { of_no_list.push(RowId(row)); }")]),
 ]
 

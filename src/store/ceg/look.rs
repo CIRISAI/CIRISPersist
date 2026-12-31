@@ -90,7 +90,8 @@ fn length_of(b: &[u8]) -> Option<usize> {
                 0
             }
             4 => n,
-            5 => n.checked_mul(2)?,
+            // a map: a name and a value for each
+            5 => n.checked_add(n)?,
             6 => 1,
             _ => 0,
         };

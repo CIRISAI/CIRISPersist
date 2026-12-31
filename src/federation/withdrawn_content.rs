@@ -49,17 +49,6 @@ use super::{Error, FederationDirectory};
 /// recovery ceremony) does not.
 pub const DESCENDING_RULES: &[u8] = &[1, 2, 3, 4];
 
-/// [`DESCENDING_RULES`] as a SQL list (`1, 2, 3, 4`), for the delete
-/// doors' twin of the lift (`steward_purge::withdrawal_descent_sql`).
-#[must_use]
-pub fn descending_rules_sql() -> String {
-    DESCENDING_RULES
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// What [`descend`] did with one withdrawal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Descent {
@@ -115,7 +104,7 @@ pub enum Descent {
 
 /// v62.0.0 (WD-fix1) — **the sweep's in-memory cursor** over this node's
 /// held withdrawals, in its own admission order
-/// ([`FederationDirectory::list_withdrawals_since`], served by the partial
+/// (`FederationDirectory::list_withdrawals_since`, served by the partial
 /// index on `withdraws` / `recants`). No schema for the cursor: a restart
 /// starts a fresh one, so the first ticks after a restart make ONE paged pass
 /// over the held WITHDRAWALS (the scan bound: linear in the withdrawals held,
@@ -193,7 +182,7 @@ tokio::task_local! {
 /// v62.0.0 (WD-fix3 rev 2) — run a statement door with `bytes` as the bytes
 /// plane of the descent it runs in its own admission
 /// ([`descend_at_admission`]). A door run outside it uses its directory's
-/// own ([`FederationDirectory::withdrawn_bytes_evictor`]).
+/// own (`FederationDirectory::withdrawn_bytes_evictor`).
 pub async fn with_door_bytes<T, Fut>(bytes: std::sync::Arc<dyn BytesEvictor>, fut: Fut) -> T
 where
     Fut: std::future::Future<Output = T>,

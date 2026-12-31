@@ -98,7 +98,7 @@ pub async fn lose(side: &Side, sha: &[u8; 32]) -> bool {
 
 /// The reads about bytes, by name. `r`: an address, or the file row (then an
 /// address); `k`: a stream or a peer; `n`: numbers.
-pub const NAMES: [&str; 35] = [
+pub const NAMES: [&str; 34] = [
     // of an address
     "blob",
     "blob_len",
@@ -108,12 +108,11 @@ pub const NAMES: [&str; 35] = [
     "stored_range",
     "blob_head",
     "blob_provenance",
-    "blob_associations",
     "blob_first_seen",
     "blob_received_under",
     "blob_is_a_disclosure",
     "file_blobs_of",
-    "dag_chunks",
+    "chunk_manifest",
     "chunk_positions",
     "may_offer_blob",
     "may_receive_blob",
@@ -182,7 +181,6 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         ),
         "blob_head" => text(on_store!(side, b => b.blob_head(sha()).await)),
         "blob_provenance" => text(on_store!(side, b => b.blob_provenance(sha()).await)),
-        "blob_associations" => text(on_store!(side, b => b.blob_associations(sha()).await)),
         // SQLite takes the system's clock here: see `reads::HIDDEN`.
         "blob_first_seen" => {
             text(on_store!(side, b => b.blob_first_seen_ms(sha()).await).map(|t| t.is_some()))
@@ -190,12 +188,9 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
         "blob_received_under" => text(d.blob_received_under(sha()).await),
         "blob_is_a_disclosure" => text(d.held_blob_is_a_disclosure(sha()).await),
         "file_blobs_of" => text(e.file_blobs_of(sha()).await),
-        "dag_chunks" => text(
-            on_store!(side, b => b.dag_chunks_of_manifest(sha()).await).map(|v| {
-                v.into_iter()
-                    .map(|(i, h)| (i, hex::encode(h)))
-                    .collect::<Vec<_>>()
-            }),
+        "chunk_manifest" => text(
+            on_store!(side, b => b.chunk_manifest(sha()).await)
+                .map(|m| m.map(|m| hex::encode(m.to_jcs_bytes()))),
         ),
         "chunk_positions" => text(on_store!(side, b => b.stream_positions_of_chunk(sha()).await)),
         "may_offer_blob" => {

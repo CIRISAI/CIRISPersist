@@ -19,7 +19,7 @@ use ciris_persist::federation::edition2::index_reads::RowSelector;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::erasable::DisclosureSet;
 use ciris_persist::federation::self_at_login::TransportDestination;
-use ciris_persist::federation::{BlobStorage, GroupDekRef, HardCaseFilter};
+use ciris_persist::federation::{BlobStorage, HardCaseFilter};
 use serde_json::Value as Json;
 
 /// A step of these; `None` when `op` is another one.
@@ -32,13 +32,6 @@ pub async fn act(side: &Side, op: &Op) -> Option<Ans> {
         }
         Op::Undial(node) => text(side.dir().remove_dial_hints(node).await),
         Op::Own(o) => own(side, &serde_json::from_str(o).expect("JSON")).await,
-        Op::Symbol(record, index, epoch, bytes) => {
-            let room = GroupDekRef::new("a room".into(), *epoch);
-            let index = u16::try_from(*index).expect("small");
-            let (nonce, tag) = ([7; 24], [9; 16]);
-            let put = e.put_scope_blob(record.0, index, nonce, bytes.clone(), tag, room);
-            text(put.await)
-        }
         _ => return None,
     })
 }
@@ -99,10 +92,6 @@ async fn own(side: &Side, o: &Json) -> Ans {
         .expect("a route");
         return text(d.put_transport_destination(&route).await);
     }
-    if o["no_route"].is_string() {
-        let (node, by, to) = (words("no_route"), words("by"), words("to"));
-        return text(d.remove_transport_destination(node, by, to).await);
-    }
     if let Some(hash) = hash(&o["shut_out"]) {
         let why = (o["why"] == Json::Bool(true)).then_some("a word");
         return text(e.blackhole_upsert(&hash, when(&o["until"]), why).await);
@@ -130,6 +119,8 @@ async fn own(side: &Side, o: &Json) -> Ans {
         // is what is compared.
         use ciris_persist::maintenance::MaintenanceService as _;
         let done = match e.maintenance() {
+            #[cfg(feature = "postgres")]
+            EngineMaintenance::Postgres(_) => unreachable!("a file"),
             EngineMaintenance::Sqlite(m) => {
                 let done = m.maintain().await.map(|r| ended(&r));
                 let more = keys_end_by_the_worlds_clock(e);
@@ -153,10 +144,6 @@ async fn own(side: &Side, o: &Json) -> Ans {
                     .await
             }
         });
-    }
-    if let Some(room) = o["retain"].as_str() {
-        let set = e.community_dek_set_retain_past_epochs(room, o["epochs"].as_u64());
-        return text(set.await);
     }
     if let Some(d) = o["words"].as_str() {
         let id = |k: &str| {
@@ -204,10 +191,9 @@ async fn own(side: &Side, o: &Json) -> Ans {
 }
 
 /// `r`: a row, a digest or a record; `k`: a key, a room or a stream.
-pub const NAMES: [&str; 34] = [
+pub const NAMES: [&str; 30] = [
     "dial_hints_for",
     "dial_hints",
-    "symbol",
     "store_space",
     "fold_state",
     "fold_held",
@@ -226,13 +212,10 @@ pub const NAMES: [&str; 34] = [
     "hard_cases",
     "canonical_withdrawals",
     "shut_out",
-    "routes",
     "wrap_of",
     "wraps_of",
     "may_sign_by_itself",
     "removal_asked_of",
-    "routes_by_place",
-    "routes_to",
     "report_removed",
     "taken_down",
     "fetch_disclosures",
@@ -262,10 +245,6 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
     match q.name {
         "dial_hints_for" => text(d.dial_hints_for(&q.k[0]).await),
         "dial_hints" => text(d.list_dial_hints().await),
-        "symbol" => {
-            let index = u16::try_from(q.n[0]).expect("small");
-            text(e.get_scope_blob(*sha(), index).await)
-        }
         // How much there is differs by right; that each says something does not.
         "store_space" => text(
             e.store_space()
@@ -307,22 +286,13 @@ pub async fn ask(side: &Side, q: &Read) -> Ans {
             }
             v
         })),
-        "routes" => text(d.list_all_transport_destinations_unfolded().await),
         // Asked by the test for itself: which statements a side has proven is no
         // answer a host builds on, and may differ.
         "voice_proofs" => match d.voice_proofs(PROOF_RULES).await {
             Ok(v) => Ans::Ids(v.into_iter().map(RowId).collect()),
             Err(why) => text(why),
         },
-        "routes_to" => text(d.list_transport_destinations_for_unfolded(&q.k[0]).await),
         "canonical_withdrawals" => text(d.list_canonical_withdrawals().await),
-        "routes_by_place" => {
-            let to = &q.k[0];
-            text(
-                d.list_transport_destinations_by_destination_unfolded(to)
-                    .await,
-            )
-        }
         "wrap_of" => text(on_store!(side, b => b.get_at_rest_grant_row(sha(), &q.k[0]).await)),
         "wraps_of" => text(on_store!(side, b => b.list_at_rest_grant_recipients(sha()).await)),
         "may_sign_by_itself" => text(e.may_sign_by_itself(&q.k[0]).await),

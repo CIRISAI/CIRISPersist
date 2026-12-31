@@ -234,6 +234,7 @@ async fn derives(store: &Store) {
 
     // refusals, all the one token
     let token = "trace_field_shape_violation";
+    let keeps = k.engine.keeps_tables().trace_rows;
     for (what, kinds) in [
         (
             "two different non-mock values",
@@ -249,21 +250,21 @@ async fn derives(store: &Store) {
             Err(e) => assert_eq!(e.kind(), token, "{what}"),
             Ok(_) => panic!("{what}: sealed"),
         }
-        // `keep_trace_local` reads the same rule
+        // `keep_trace_local` reads the same rule, and a store without trace rows refuses it first
         match k
             .engine
             .keep_trace_local(&trace_of("t-bad-local", 1_500_000, &kinds))
             .await
         {
+            Err(_) if !keeps => {}
             Err(e) => assert_eq!(e.kind(), token, "{what} (keep_trace_local)"),
             Ok(_) => panic!("{what}: kept"),
         }
     }
     // a uniform trace is kept
-    k.engine
-        .keep_trace_local(&trace_of("t-kept", 1_500_000, &[Some("production")]))
-        .await
-        .expect("kept");
+    let kept = trace_of("t-kept", 1_500_000, &[Some("production")]);
+    let kept = k.engine.keep_trace_local(&kept).await;
+    assert_eq!(kept.is_ok(), keeps, "{kept:?}");
 
     // the sealed row is admitted by the door (Verify's reader checks the shape)
     let held = match k.engine.backend() {

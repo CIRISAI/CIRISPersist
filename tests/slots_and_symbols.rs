@@ -1,8 +1,6 @@
-//! CIRISPersist#1389 (step 2) — two things that stopped at "not yet" on the new store and that no test took, on both stores.
-//!
-//! - **The slot of a blob**, as `fold::bytes_servable` reads it. No door leads there in v63.8.0, so the records are written
-//!   by `hold_bytes` and `release_bytes`. This shows that both stores answer alike, and nothing about what a node does.
-//! - **The symbols of a record that the host has sealed itself**, by the two doors of `Engine`.
+//! CIRISPersist#1389 (step 2) — **the slot of a blob**, as `fold::bytes_servable` reads it, on both stores. No door leads
+//! there since v63.8.0, so the records are written by `hold_bytes` and `release_bytes`. This shows that both stores answer
+//! alike, and nothing about what a node does.
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeSet;
@@ -12,7 +10,6 @@ use ciris_persist::federation::edition2::fold::{
     blob_slot, bytes_servable, hold_bytes, release_bytes,
 };
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::federation::{BlobError, GroupDekRef};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 
@@ -67,40 +64,6 @@ async fn slots(address: &str) {
     assert_eq!(answers().await, (vec![], true, false), "held again");
 }
 
-async fn symbols(address: &str) {
-    let (record, other) = ([5; 32], [6; 32]);
-    let sealed: Vec<u8> = (0..70_000u32)
-        .map(|n| (n.wrapping_mul(2_654_435_761) >> 9) as u8)
-        .collect();
-    let of = |epoch| GroupDekRef::new("a room that is not kept".into(), epoch);
-    {
-        let node = open(address).await;
-        assert_eq!(node.get_scope_blob(record, 3).await.unwrap(), None);
-        let put = node.put_scope_blob(record, 3, [1; 24], sealed.clone(), [2; 16], of(7));
-        put.await.unwrap();
-        // the first one stays
-        let again = node.put_scope_blob(record, 3, [8; 24], vec![8], [8; 16], of(8));
-        again.await.unwrap();
-        let empty = node.put_scope_blob(record, u16::MAX, [3; 24], vec![], [4; 16], of(0));
-        empty.await.unwrap();
-        let refused = node.put_scope_blob(record, 4, [1; 24], vec![1], [2; 16], of(u64::MAX));
-        assert!(matches!(refused.await, Err(BlobError::InvalidArgument(_))));
-        assert_eq!(node.get_scope_blob(record, 4).await.unwrap(), None);
-    }
-    let node = open(address).await;
-    let got = node.get_scope_blob(record, 3).await.unwrap().unwrap();
-    assert_eq!((got.symbol_index, got.group_dek_epoch), (3, 7));
-    assert_eq!((got.nonce, got.tag), ([1; 24], [2; 16]));
-    assert!(got.ciphertext == sealed);
-    let empty = node
-        .get_scope_blob(record, u16::MAX)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((empty.ciphertext, empty.tag), (vec![], [4; 16]));
-    assert_eq!(node.get_scope_blob(other, 3).await.unwrap(), None);
-}
-
 fn sqlite(folder: &tempfile::TempDir) -> String {
     format!("sqlite:///{}", folder.path().join("node.db").display())
 }
@@ -108,12 +71,6 @@ fn sqlite(folder: &tempfile::TempDir) -> String {
 #[tokio::test]
 async fn slots_on_sqlite() {
     slots(&sqlite(&tempfile::tempdir().unwrap())).await;
-}
-
-#[tokio::test]
-async fn symbols_on_sqlite() {
-    let folder = tempfile::tempdir().unwrap();
-    symbols(&sqlite(&folder)).await;
 }
 
 #[cfg(feature = "ceg")]
@@ -126,13 +83,6 @@ fn ceg(folder: &tempfile::TempDir) -> String {
 async fn slots_on_the_new_store() {
     let folder = tempfile::tempdir().unwrap();
     slots(&ceg(&folder)).await;
-}
-
-#[cfg(feature = "ceg")]
-#[tokio::test]
-async fn symbols_on_the_new_store() {
-    let folder = tempfile::tempdir().unwrap();
-    symbols(&ceg(&folder)).await;
 }
 
 /// A record that cannot be read, or facts that are lost: the answer is an error and never "serve them".

@@ -606,25 +606,6 @@ async fn a_short_count_lapses(d: &dyn FederationDirectory) {
     assert_eq!(again.examined, 0);
 }
 
-/// `purge_delete_tombstoned_statements`, which nobody calls.
-async fn the_one_nobody_calls(d: &dyn FederationDirectory) {
-    let row = put(d, &statement(1, 2, &[])).await;
-    let purge = |id: String| async move {
-        d.purge_delete_tombstoned_statements(&id)
-            .await
-            .expect("purge")
-    };
-    assert_eq!((purge(row.hex()).await, purge("x".into()).await), (0, 0));
-    let t = [tomb(1, 0, PurgePlane::Attestation, &row.hex())];
-    d.put_erasure_execution(&header(1, 1), &t)
-        .await
-        .expect("put");
-    // The id is read in capitals, but the tombstone is asked for with the text as it is.
-    assert_eq!(purge(row.hex().to_uppercase()).await, 0);
-    assert_eq!(purge(row.hex()).await, 1);
-    assert_eq!((voices(d, &row).await, stub(d, &row).await), (0, None));
-}
-
 /// `list_purge_executions_since`.
 async fn headers_in_order(d: &dyn FederationDirectory) {
     for n in [5, 1, 9] {
@@ -817,7 +798,6 @@ on_sqlite!(
     an_erased_row,
     a_held_row,
     a_short_count_lapses,
-    the_one_nobody_calls,
     headers_in_order,
 );
 

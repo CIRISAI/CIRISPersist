@@ -165,10 +165,8 @@ fn i551_strip_comments_strips_both_shapes() {
 
 /// v60.0.0 (CIRISPersist#934 step 4) — the doors recorded by ONE shared fold
 /// rather than by each backend: `(Door ident, the file whose fold records it)`.
-const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
-    ("ListLiveConsentGrantsBy", "federation/consent_admit.rs"),
-    ("ListLiveConsentGrantsFor", "federation/consent_admit.rs"),
-];
+const SHARED_FOLD_DOORS: &[(&str, &str)] =
+    &[("ListLiveConsentGrantsBy", "federation/consent_admit.rs")];
 
 /// Each backend file feeds the counters under its own backend label only.
 #[test]

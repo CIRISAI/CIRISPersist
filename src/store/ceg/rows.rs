@@ -11,8 +11,10 @@ use ceg_store::Error as StoreError;
 
 use super::held::{New, Statements};
 use super::rule::{names_in, number_of, occurrence_families, typ_of, Keys, Names, Side};
-use super::{not_yet, spaces, CegBackend};
-use crate::ask::rows::{attached_digest, decode_statement};
+use super::{not_yet, spaces, CegBackend, Failed};
+use crate::ask::rows::{
+    attached_digest, decode_statement, note, note_address, note_family, note_selected,
+};
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP;
 use crate::federation::edition2::index_reads::{
@@ -52,6 +54,7 @@ impl CegBackend {
         sub: &str,
     ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let keys = Keys::about(family, sub);
+        note(|n| _ = n.about.insert((family.to_owned(), sub.to_owned())));
         self.statements("edition2_statements_about", move |s| Ok(s.texts(&keys)?))
             .await
     }
@@ -62,6 +65,7 @@ impl CegBackend {
         author: &str,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
         let keys = Keys::by(family, author);
+        note(|n| _ = n.authored.insert((family.to_owned(), author.to_owned())));
         self.statements("edition2_rows_authored_in_family", move |s| {
             Ok(s.list(&keys)?)
         })
@@ -135,6 +139,7 @@ impl CegBackend {
         family: &str,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
         let keys = [Keys::family(family)];
+        note_family(family);
         self.statements("edition2_rows_of_family", move |s| Ok(s.list(&keys)?))
             .await
     }
@@ -145,6 +150,7 @@ impl CegBackend {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>, crate::federation::Error> {
+        note_family(family);
         let (family, after) = (family.to_owned(), after.map(str::to_owned));
         self.statements("edition2_subs_of_family", move |s| {
             Ok(s.subjects(&family, after.as_deref(), limit)?)
@@ -157,6 +163,7 @@ impl CegBackend {
         family: &str,
         address: &str,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
+        note_address(family, address);
         let (family, address) = (family.to_owned(), address.to_owned());
         self.statements("edition2_rows_at_address", move |s| {
             Ok(s.at_address(&family, &address)?)
@@ -171,6 +178,7 @@ impl CegBackend {
         std::collections::BTreeMap<RowId, crate::federation::edition2::index_reads::RowHead>,
         crate::federation::Error,
     > {
+        note(|n| n.ids.extend(ids));
         let ids = ids.to_vec();
         self.statements("edition2_row_heads", move |s| Ok(s.heads(&ids)?))
             .await
@@ -180,11 +188,24 @@ impl CegBackend {
         &self,
         selector: &crate::federation::edition2::index_reads::RowSelector,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
-        let selector = selector.clone();
-        self.statements("edition2_rows_where", move |s| {
-            Ok(s.select(&selector)?.into_iter().collect())
-        })
-        .await
+        let of = selector.clone();
+        let found = self
+            .statements("edition2_rows_where", move |s| {
+                Ok::<_, Failed<crate::federation::Error>>(s.select(&of)?)
+            })
+            .await?;
+        note_selected(selector, &found);
+        Ok(found.into_iter().collect())
+    }
+
+    pub(crate) async fn edition2_rows_behind(
+        &self,
+        ids: &[RowId],
+        most: usize,
+    ) -> Result<Option<BTreeSet<RowId>>, crate::federation::Error> {
+        let ids = ids.to_vec();
+        self.statements("edition2_rows_behind", move |s| Ok(s.behind(&ids, most)?))
+            .await
     }
 
     pub(crate) async fn edition2_objects(
@@ -213,6 +234,7 @@ impl CegBackend {
         role: &str,
     ) -> Result<Vec<RowId>, crate::federation::Error> {
         let (named, role) = (*named, role.to_owned());
+        note(|n| _ = n.named.insert(named));
         self.statements("edition2_rows_naming", move |s| {
             Ok(s.naming_as(&named, &role)?.into_iter().collect())
         })
@@ -224,6 +246,7 @@ impl CegBackend {
         row_id: &RowId,
     ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let row = *row_id;
+        note(|n| _ = n.ids.insert(row));
         self.statements("edition2_voices", move |s| {
             Ok(s.voices(&row)?.into_values().collect())
         })
@@ -346,6 +369,7 @@ impl CegBackend {
         row_id: &RowId,
     ) -> Result<Vec<([u8; 32], i64)>, crate::federation::Error> {
         let row = *row_id;
+        note(|n| _ = n.ids.insert(row));
         self.statements("edition2_first_held_each", move |s| {
             Ok(s.first_held(&row)?.into_iter().collect())
         })
@@ -357,6 +381,7 @@ impl CegBackend {
         row_id: &RowId,
     ) -> Result<Option<i64>, crate::federation::Error> {
         let row = *row_id;
+        note(|n| _ = n.ids.insert(row));
         self.statements("edition2_first_held_us", move |s| {
             Ok(s.first_held(&row)?.into_values().min())
         })
@@ -672,6 +697,21 @@ impl Statements<'_> {
             RowSelector::OverIn(seeds, families) => self.over_in(seeds, families),
             RowSelector::RoomRoster(group) => self.rows(&[Keys::roster(group)]),
         }
+    }
+
+    /// These rows and every row behind them: each that they name, by any name, and through every held row on. `None` where
+    /// that is more than `most`.
+    fn behind(&self, ids: &[RowId], most: usize) -> Result<Option<Rows>, StoreError> {
+        let mut out: Rows = ids.iter().copied().collect();
+        let mut next: Vec<RowId> = out.iter().copied().collect();
+        while let Some(row) = next.pop() {
+            let names = self.names(&row, Names::All)?;
+            next.extend(names.into_iter().filter(|n| out.insert(*n)));
+            if out.len() > most {
+                return Ok(None);
+            }
+        }
+        Ok(Some(out))
     }
 
     /// The rows with this `sub`, in any family.

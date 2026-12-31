@@ -198,11 +198,9 @@ pub struct Seen {
     accord: bool,
     /// Nodes of the graph and their scopes.
     nodes: Once<(String, String)>,
-    /// Nodes that somebody said how to dial, and symbols: record and number.
+    /// Nodes that somebody said how to dial.
     dialled: Once<String>,
-    symbols: Once<(RowId, u64)>,
-    /// Where routes lead, and for whom a blob's key is wrapped: its address and who.
-    places: Once<String>,
+    /// For whom a blob's key is wrapped: its address and who.
     wraps: Once<(RowId, String)>,
     marks: Vec<u64>,
 }
@@ -262,9 +260,6 @@ impl Seen {
                 if let Some(n) = o["route"].as_str() {
                     self.dialled.add(n.to_owned());
                 }
-                if let Some(to) = o["to"].as_str().filter(|_| o["route"].is_string()) {
-                    self.places.add(to.to_owned());
-                }
                 if let Some(at) = o["wrap"]
                     .as_str()
                     .and_then(|a| rows_of_sha(&format!("sha256:{a}")))
@@ -273,7 +268,6 @@ impl Seen {
                     self.wraps.add((at, to));
                 }
             }
-            Op::Symbol(record, index, ..) => self.symbols.add((*record, *index)),
             _ => {}
         }
         let Some(t) = t else { return };
@@ -532,24 +526,17 @@ impl Seen {
                 out.extend(last.map(|n| read("dial_hints_for", &[], &[n], &[])));
             }
             Op::Own(_) => {
-                for name in ["announced_peers", "shut_out", "routes", "hard_cases"] {
+                for name in ["announced_peers", "shut_out", "hard_cases"] {
                     out.push(read(name, &[], &[], &[]));
                 }
                 if let Some((at, to)) = self.wraps.all.last() {
                     out.push(read("wrap_of", &[*at], &[to], &[]));
                     out.push(read("wraps_of", &[*at], &[], &[]));
                 }
-                if let Some(to) = self.places.all.last() {
-                    out.push(read("routes_by_place", &[], &[to], &[]));
-                }
                 for k in self.keys.all.iter().rev().take(2) {
                     out.push(read("may_sign_by_itself", &[], &[k], &[]));
                     out.push(read("removal_asked_of", &[], &[k], &[]));
                 }
-            }
-            Op::Symbol(record, index, ..) => {
-                out.push(read("symbol", &[*record], &[], &[*index]));
-                out.push(read("symbol", &[*record], &[], &[index + 1]));
             }
             Op::Node(..) | Op::Edge(_) | Op::Forget(..) => {
                 for (id, scope) in self.nodes.all.iter().rev().take(6) {
@@ -574,11 +561,7 @@ impl Seen {
                 return Some(read("wrap_of", &[*at], &[to], &[]));
             }
             0 => return Some(read("dial_hints_for", &[], &[self.dialled.some(rng)?], &[])),
-            1 => {
-                let (record, index) = self.symbols.some(rng)?;
-                return Some(read("symbol", &[*record], &[], &[*index]));
-            }
-            2 => return alone("store_space"),
+            1 | 2 => return alone("store_space"),
             3 => return alone("dial_hints"),
             4 => {
                 return alone(rng.of(&[
@@ -650,7 +633,7 @@ impl Seen {
             about.extend(sha.map(|s| (row, s)));
             about.extend(self.files.all.iter().filter(of).take(6));
             if let Some(s) = sha {
-                for name in ["blob_provenance", "blob_associations", "blob_first_seen"] {
+                for name in ["blob_provenance", "blob_first_seen"] {
                     out.push(read(name, &[s], &[], &[]));
                 }
             }
@@ -693,7 +676,7 @@ impl Seen {
             if rng.chance(15) {
                 out.push(read("file_holders", &[row], &[], &[]));
                 out.push(read("chunk_positions", &[sha], &[], &[]));
-                out.push(read("dag_chunks", &[sha], &[], &[]));
+                out.push(read("chunk_manifest", &[sha], &[], &[]));
             }
         }
     }
@@ -723,7 +706,6 @@ impl Seen {
                 let name = *rng.of(&[
                     "blob_head",
                     "blob_provenance",
-                    "blob_associations",
                     "blob_first_seen",
                     "blob_received_under",
                     "blob_is_a_disclosure",
@@ -731,7 +713,7 @@ impl Seen {
                 read(name, &[*self.shas.some(rng)?], &[], &[])
             }
             9 => read("file_blobs_of", &[sha], &[], &[]),
-            10 => read("dag_chunks", &[sha], &[], &[]),
+            10 => read("chunk_manifest", &[sha], &[], &[]),
             11 => read("chunk_positions", &[sha], &[], &[]),
             12 => {
                 let name = *rng.of(&["file_manifest", "file_head", "file_plan"]);
@@ -1207,12 +1189,11 @@ impl Seen {
                 "has_blob",
                 "blob_head",
                 "blob_provenance",
-                "blob_associations",
                 "blob_first_seen",
                 "blob_received_under",
                 "blob_is_a_disclosure",
                 "file_blobs_of",
-                "dag_chunks",
+                "chunk_manifest",
                 "chunk_positions",
             ] {
                 out.push(of(name, sha));
@@ -1284,10 +1265,6 @@ impl Seen {
         }
         for n in &self.dialled.all {
             out.push(read("dial_hints_for", &[], &[n], &[]));
-            out.push(read("routes_to", &[], &[n], &[]));
-        }
-        for (record, index) in &self.symbols.all {
-            out.push(read("symbol", &[*record], &[], &[*index]));
         }
         for ids in self.rows.all.chunks(100) {
             out.push(read("root_edges", ids, &[], &[]));
@@ -1306,7 +1283,6 @@ impl Seen {
             "canonical_withdrawals",
             "store_space",
             "shut_out",
-            "routes",
         ] {
             out.push(read(name, &[], &[], &[]));
         }
@@ -1317,9 +1293,6 @@ impl Seen {
         for (at, to) in &self.wraps.all {
             out.push(read("wrap_of", &[*at], &[to], &[]));
             out.push(read("wraps_of", &[*at], &[], &[]));
-        }
-        for to in &self.places.all {
-            out.push(read("routes_by_place", &[], &[to], &[]));
         }
         for k in &self.keys.all {
             out.push(read("removal_asked_of", &[], &[k], &[]));

@@ -291,6 +291,17 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::edition2_row_heads(self, ids).await
     }
 
+    async fn edition2_rows_behind(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+        most: usize,
+    ) -> Result<
+        Option<std::collections::BTreeSet<crate::federation::edition2::names::RowId>>,
+        crate::federation::Error,
+    > {
+        CegBackend::edition2_rows_behind(self, ids, most).await
+    }
+
     async fn edition2_rows_where(
         &self,
         selector: &crate::federation::edition2::index_reads::RowSelector,
@@ -441,14 +452,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::fold_state(self, row_id).await
     }
 
-    async fn put_fold_reason(
-        &self,
-        row_id: &crate::federation::edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::put_fold_reason(self, row_id, held).await
-    }
-
     async fn drop_erased_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
@@ -481,10 +484,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         slot: &str,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
         CegBackend::fold_slot_all_rows(self, slot).await
-    }
-
-    async fn fold_any_refolding(&self) -> Result<bool, crate::federation::Error> {
-        CegBackend::fold_any_refolding(self).await
     }
 
     async fn note_accord_skip(
@@ -539,21 +538,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::remove_dial_hints(self, node).await
     }
 
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::clear_occurrence_projection(self, identity_key_id, occurrence_key_id).await
-    }
-
-    async fn unconclude_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::unconclude_attestation(self, attestation_id).await
-    }
-
     async fn put_edition2_genesis(
         &self,
         write: &crate::federation::edition2::genesis::GenesisWrite,
@@ -596,16 +580,8 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::edition2_statement_ids_since(self, after, limit).await
     }
 
-    fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
-        CegBackend::blackhole_rules_surface(self)
-    }
-
     fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
         CegBackend::manifest_blobs_surface(self)
-    }
-
-    fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
-        CegBackend::edge_detection_surface(self)
     }
 
     async fn purge_scan_attestations(
@@ -628,13 +604,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         key_id: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
         CegBackend::purge_trace_ids_signed_by(self, key_id).await
-    }
-
-    async fn purge_trace_row_counts(
-        &self,
-        trace_ids: &[String],
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        CegBackend::purge_trace_row_counts(self, trace_ids).await
     }
 
     async fn purge_put_execution(
@@ -752,28 +721,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_purge_executions_since(self, since, limit).await
     }
 
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::purge_delete_tombstoned_attestation(self, attestation_id).await
-    }
-
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
-        CegBackend::list_withdrawals_since(self, since, limit).await
-    }
-
-    async fn purge_delete_tombstoned_statements(
-        &self,
-        attestation_id: &str,
-    ) -> Result<u64, crate::federation::Error> {
-        CegBackend::purge_delete_tombstoned_statements(self, attestation_id).await
-    }
-
     async fn purge_delete_tombstoned_trace(
         &self,
         trace_id: &str,
@@ -800,36 +747,8 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::withdraws_admission_depth(self, attestation_id).await
     }
 
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        CegBackend::trust_direction_held_among(self, attestation_ids).await
-    }
-
     fn node_key_id(&self) -> Option<String> {
         CegBackend::node_key_id(self)
-    }
-
-    fn withdrawn_bytes_evictor(
-        &self,
-    ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
-        CegBackend::withdrawn_bytes_evictor(self)
-    }
-
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<crate::federation::types::KeyRegistrationHistoryRow>, crate::federation::Error>
-    {
-        CegBackend::list_key_registration_history(self, key_id).await
-    }
-
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        CegBackend::list_derived_hex(self, original_sha256_hex).await
     }
 
     async fn apply_replicated_key_record(
@@ -853,13 +772,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::lookup_public_key(self, key_id).await
     }
 
-    async fn lookup_keys_for_identity(
-        &self,
-        identity_ref: &str,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        CegBackend::lookup_keys_for_identity(self, identity_ref).await
-    }
-
     async fn list_keys_by_identity_type(
         &self,
         identity_type: &str,
@@ -873,23 +785,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_canonical_withdrawals(self).await
     }
 
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::record_role_withdrawal(
-            self,
-            role,
-            key_id,
-            superseded_by,
-            authority_decision_digest,
-        )
-        .await
-    }
-
     async fn lookup_role_withdrawal(
         &self,
         role: &str,
@@ -897,13 +792,6 @@ impl crate::federation::FederationDirectory for CegBackend {
     ) -> Result<Option<crate::federation::admission::RoleWithdrawal>, crate::federation::Error>
     {
         CegBackend::lookup_role_withdrawal(self, role, key_id).await
-    }
-
-    async fn key_grant_held_owner(
-        &self,
-        axis: &crate::federation::key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        CegBackend::key_grant_held_owner(self, axis).await
     }
 
     async fn execute_attestation_query(
@@ -943,21 +831,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_attestations_citing_by_dimension(self, dimension, evidence_ref).await
     }
 
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        CegBackend::list_attestations_by_dimension_citing(
-            self,
-            attesting_key_id,
-            dimension,
-            evidence_ref,
-        )
-        .await
-    }
-
     async fn list_targeted_by_dimension_prefix(
         &self,
         cohort_scopes: &[&str],
@@ -973,13 +846,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         .await
     }
 
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        CegBackend::list_consent_peers_for(self, for_key_id).await
-    }
-
     async fn list_consent_peers(
         &self,
         node_key_id: &str,
@@ -992,13 +858,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         node_key_id: &str,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         CegBackend::list_live_consent_grants_by(self, node_key_id).await
-    }
-
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        CegBackend::list_live_consent_grants_for(self, for_key_id).await
     }
 
     async fn list_local_tier_attestations(
@@ -1034,40 +893,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_key_plane_wire_hashes_since(self, family, after_content_hash, limit).await
     }
 
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::known_wire_hash_contains(self, kind, content_hash).await
-    }
-
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::KnownWireHash>, crate::federation::Error> {
-        CegBackend::list_known_wire_hashes_since(self, kind, after_content_hash, limit).await
-    }
-
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<crate::federation::KnownHashEviction, crate::federation::Error> {
-        CegBackend::evict_known_wire_hashes(self, cutoff, bound).await
-    }
-
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        CegBackend::list_expired_attestation_ids(self, now, limit, offset).await
-    }
-
     async fn dag_streams_naming(
         &self,
         sha256: &[u8; 32],
@@ -1089,13 +914,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::attestations_binding_content(self, content_sha256).await
     }
 
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        CegBackend::attestations_binding_content_with_placements(self, content_sha256).await
-    }
-
     async fn put_revocation(
         &self,
         revocation: crate::federation::SignedRevocation,
@@ -1108,37 +926,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         revoked_key_sha256_ed25519_raw: &str,
     ) -> Result<Vec<crate::federation::Revocation>, crate::federation::Error> {
         CegBackend::revocations_for_subject(self, revoked_key_sha256_ed25519_raw).await
-    }
-
-    #[cfg(test)]
-    async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: crate::federation::IdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::test_seam_put_identity_occurrence(self, occurrence).await
-    }
-
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: crate::federation::edition2::occurrence::OccurrenceBind,
-        door: crate::federation::DoorToken,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::put_identity_occurrence_edition2(self, bind, door).await
-    }
-
-    async fn store_projected_trust(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::store_projected_trust(self, row).await
-    }
-
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::retract_projected_trust(self, key, at).await
     }
 
     async fn put_delivery_receipt_edition2(
@@ -1197,14 +984,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_families_for_member(self, member_identity_key_id).await
     }
 
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<crate::federation::lineage_witness::LineageHeadCosign>, crate::federation::Error>
-    {
-        CegBackend::list_lineage_head_cosigns_for(self, lineage_key_id).await
-    }
-
     async fn lookup_signed_community(
         &self,
         community_key_id: &str,
@@ -1257,46 +1036,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::clear_active_halt(self, family_key_id, active_halt_id).await
     }
 
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: crate::federation::IdentityOccurrenceRevocation,
-        door: crate::federation::DoorToken,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::put_identity_occurrence_revocation_edition2(self, revocation, door).await
-    }
-
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        CegBackend::note_self_roster_proposal(self, proposal_id, identity_key_id, received_at).await
-    }
-
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::Error> {
-        CegBackend::vote_window_first_held(self, action_id).await
-    }
-
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        CegBackend::list_open_self_roster_proposals(self, identity_key_id).await
-    }
-
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        CegBackend::list_settled_self_roster_proposals(self, identity_key_id).await
-    }
-
     async fn settle_self_roster_proposal(
         &self,
         proposal_id: &str,
@@ -1304,16 +1043,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), crate::federation::Error> {
         CegBackend::settle_self_roster_proposal(self, proposal_id, outcome, settled_at).await
-    }
-
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::self_roster::SelfRosterReceipt, crate::federation::Error> {
-        CegBackend::note_edition2_roster_proposal(self, row_id_hex, identity_key_id, received_at)
-            .await
     }
 
     async fn list_open_edition2_roster_proposals(
@@ -1332,14 +1061,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_settled_edition2_roster_proposals(self, identity_key_id).await
     }
 
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<crate::federation::self_roster::SelfRosterReceipt>, crate::federation::Error>
-    {
-        CegBackend::edition2_roster_proposal(self, row_id_hex).await
-    }
-
     async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
@@ -1349,26 +1070,10 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::settle_edition2_roster_proposal(self, row_id_hex, outcome, settled_at).await
     }
 
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
-        CegBackend::cosign_receipt(self, quorum_key).await
-    }
-
     async fn list_open_cosign_receipts(
         &self,
     ) -> Result<Vec<crate::federation::cosign::CosignReceipt>, crate::federation::Error> {
         CegBackend::list_open_cosign_receipts(self).await
-    }
-
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::settle_cosign_receipt(self, quorum_key, outcome, settled_at).await
     }
 
     async fn list_cosign_signatures(
@@ -1376,16 +1081,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         quorum_key: &str,
     ) -> Result<Vec<(String, String)>, crate::federation::Error> {
         CegBackend::list_cosign_signatures(self, quorum_key).await
-    }
-
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::note_cosign_alias(self, alias_attestation_id, quorum_key, held_attestation_id)
-            .await
     }
 
     async fn list_cosign_aliases(
@@ -1402,29 +1097,12 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::cosign_alias(self, attestation_id).await
     }
 
-    async fn read_group_plane_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<
-        Option<(crate::federation::group_plane::GroupSigned, Option<String>)>,
-        crate::federation::Error,
-    > {
-        CegBackend::read_group_plane_object(self, link).await
-    }
-
     async fn list_identity_occurrence_revocations_for(
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<crate::federation::IdentityOccurrenceRevocation>, crate::federation::Error>
     {
         CegBackend::list_identity_occurrence_revocations_for(self, identity_key_id).await
-    }
-
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipRevocation>, crate::federation::Error> {
-        CegBackend::list_family_membership_revocations_for(self, family_key_id).await
     }
 
     async fn list_community_membership_revocations_for(
@@ -1435,13 +1113,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_community_membership_revocations_for(self, community_key_id).await
     }
 
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipWidening>, crate::federation::Error> {
-        CegBackend::list_family_membership_widenings_for(self, family_key_id).await
-    }
-
     async fn list_community_membership_widenings_for(
         &self,
         community_key_id: &str,
@@ -1449,32 +1120,11 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_community_membership_widenings_for(self, community_key_id).await
     }
 
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
-        CegBackend::community_roster_signers(self, community_key_id).await
-    }
-
     async fn family_roster_signers(
         &self,
         family_key_id: &str,
     ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
         CegBackend::family_roster_signers(self, family_key_id).await
-    }
-
-    async fn withdraw_location_proof(
-        &self,
-        proof: crate::federation::SignedLocationProof,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::withdraw_location_proof(self, proof).await
-    }
-
-    async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<crate::federation::LocationProof>, crate::federation::Error> {
-        CegBackend::list_location_proofs_for(self, subject_key_id).await
     }
 
     async fn try_acquire_shared_instance(
@@ -1501,20 +1151,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::heartbeat_shared_instance(self, lease).await
     }
 
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        CegBackend::lookup_shared_instance_lease(self, instance_name).await
-    }
-
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::release_shared_instance_lease(self, lease).await
-    }
-
     async fn put_transport_destination(
         &self,
         destination: &crate::federation::TransportDestination,
@@ -1529,78 +1165,11 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::put_signed_transport_destination(self, signed).await
     }
 
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        CegBackend::list_transport_destinations_for_unfolded(self, occurrence_key_id).await
-    }
-
     async fn list_signed_transport_destinations_for(
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::SignedTransportDestination>, crate::federation::Error> {
         CegBackend::list_signed_transport_destinations_for(self, occurrence_key_id).await
-    }
-
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        CegBackend::list_all_transport_destinations_unfolded(self).await
-    }
-
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        CegBackend::list_transport_destinations_by_destination_unfolded(self, destination).await
-    }
-
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::remove_transport_destination(
-            self,
-            occurrence_key_id,
-            transport_kind,
-            destination,
-        )
-        .await
-    }
-
-    async fn put_touch_claim(
-        &self,
-        claim: &crate::federation::types::SignedTouchClaim,
-    ) -> Result<crate::federation::TouchApplyOutcome, crate::federation::Error> {
-        CegBackend::put_touch_claim(self, claim).await
-    }
-
-    async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<crate::federation::types::SignedTouchClaim>, crate::federation::Error> {
-        CegBackend::lookup_freshness_floor(self, target_key_id, target_kind).await
-    }
-
-    async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<crate::federation::TouchApplyOutcome, crate::federation::Error> {
-        CegBackend::put_touch_claim_local(
-            self,
-            target_key_id,
-            target_kind,
-            fresh_as_of,
-            cohort_scope,
-        )
-        .await
     }
 
     async fn freshness_floor(
@@ -1666,22 +1235,11 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::last_witness_epoch_for_peer(self, peer_id).await
     }
 
-    async fn list_witness_peer_ids(&self) -> Result<Vec<String>, crate::federation::Error> {
-        CegBackend::list_witness_peer_ids(self).await
-    }
-
     async fn list_consent_revocations(
         &self,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         CegBackend::list_consent_revocations(self, since).await
-    }
-
-    async fn communities_containing(
-        &self,
-        cell_id: &str,
-    ) -> Result<Vec<crate::federation::Community>, crate::federation::Error> {
-        CegBackend::communities_containing(self, cell_id).await
     }
 
     async fn list_signed_families_since(
@@ -1690,14 +1248,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         limit: u32,
     ) -> Result<Vec<crate::federation::ServedFamily>, crate::federation::Error> {
         CegBackend::list_signed_families_since(self, since, limit).await
-    }
-
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedCommunity>, crate::federation::Error> {
-        CegBackend::list_signed_communities_since(self, since, limit).await
     }
 
     async fn list_signed_location_proofs_since(
@@ -1744,21 +1294,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_signed_family_membership_widenings_since(self, since, limit).await
     }
 
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedTransportDestination>, crate::federation::Error> {
-        CegBackend::list_signed_transport_destinations_since(self, since, limit).await
-    }
-
-    async fn attestation_type_census(
-        &self,
-    ) -> Result<Vec<crate::federation::row_type::AttestationTypeCount>, crate::federation::Error>
-    {
-        CegBackend::attestation_type_census(self).await
-    }
-
     async fn list_attestations_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -1799,34 +1334,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         CegBackend::list_announced_peers(self).await
     }
 
-    async fn lookup_trust(
-        &self,
-        key: &str,
-    ) -> Result<Option<crate::federation::TrustRow>, crate::federation::Error> {
-        CegBackend::lookup_trust(self, key).await
-    }
-
-    async fn list_trusted_keys(
-        &self,
-        filter: crate::federation::TrustFilter,
-    ) -> Result<Vec<crate::federation::TrustRow>, crate::federation::Error> {
-        CegBackend::list_trusted_keys(self, filter).await
-    }
-
-    async fn get_goal(
-        &self,
-        goal_id: &str,
-    ) -> Result<Option<crate::federation::Goal>, crate::federation::Error> {
-        CegBackend::get_goal(self, goal_id).await
-    }
-
-    async fn list_goals(
-        &self,
-        filter: crate::federation::GoalsFilter,
-    ) -> Result<Vec<crate::federation::Goal>, crate::federation::Error> {
-        CegBackend::list_goals(self, filter).await
-    }
-
     async fn remove_peer_record(
         &self,
         key_id: &str,
@@ -1835,45 +1342,6 @@ impl crate::federation::FederationDirectory for CegBackend {
         acting_under_delegation_id: Option<&str>,
     ) -> Result<(), crate::federation::Error> {
         CegBackend::remove_peer_record(self, key_id, hard, reason, acting_under_delegation_id).await
-    }
-
-    async fn update_peer_alias(
-        &self,
-        key_id: &str,
-        alias: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::update_peer_alias(self, key_id, alias).await
-    }
-
-    async fn update_peer_trust(
-        &self,
-        key_id: &str,
-        trust: crate::federation::TrustClass,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::update_peer_trust(self, key_id, trust).await
-    }
-
-    async fn update_peer_notes(
-        &self,
-        key_id: &str,
-        notes: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::update_peer_notes(self, key_id, notes).await
-    }
-
-    async fn update_peer_policy(
-        &self,
-        key_id: &str,
-        policy: crate::federation::PeerPolicyBlob,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::update_peer_policy(self, key_id, policy).await
-    }
-
-    async fn peer_metadata_for(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<crate::federation::PeerMetadataRow>, crate::federation::Error> {
-        CegBackend::peer_metadata_for(self, key_id).await
     }
 
     async fn list_held_fountain_content(
@@ -1938,10 +1406,6 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::inline_bytes_cap(self)
     }
 
-    fn perceptual_hash_matcher(&self) -> Option<crate::federation::SharedMatcher> {
-        CegBackend::perceptual_hash_matcher(self)
-    }
-
     async fn blob_cohort_scope(
         &self,
         sha256: &[u8; 32],
@@ -1949,27 +1413,8 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::blob_cohort_scope(self, sha256).await
     }
 
-    async fn blob_crypto_tier(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<
-        Option<crate::federation::types::cohort_scope::CryptoTier>,
-        crate::federation::BlobError,
-    > {
-        CegBackend::blob_crypto_tier(self, sha256).await
-    }
-
     async fn delete_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
         CegBackend::delete_blob(self, sha256).await
-    }
-
-    async fn announce_held_blob(
-        &self,
-        sha256: &[u8; 32],
-        author_key_id: &str,
-        floor: crate::federation::StorageFloor,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::announce_held_blob(self, sha256, author_key_id, floor).await
     }
 
     async fn put_at_rest_grant(
@@ -2052,121 +1497,6 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::list_at_rest_grant_recipients(self, at_rest_sha256).await
     }
 
-    async fn community_dek_key_grant_dirty(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<bool, crate::federation::BlobError> {
-        CegBackend::community_dek_key_grant_dirty(self, community_key_id, minter_key_id, epoch)
-            .await
-    }
-
-    async fn community_dek_key_grant_watermark(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::BlobError> {
-        CegBackend::community_dek_key_grant_watermark(self, community_key_id, minter_key_id, epoch)
-            .await
-    }
-
-    async fn community_dek_mark_key_grant_emitted(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::community_dek_mark_key_grant_emitted(
-            self,
-            community_key_id,
-            minter_key_id,
-            epoch,
-            watermark,
-        )
-        .await
-    }
-
-    async fn community_dek_list_key_grant_dirty(
-        &self,
-        minter_key_id: &str,
-    ) -> Result<Vec<(String, u64)>, crate::federation::BlobError> {
-        CegBackend::community_dek_list_key_grant_dirty(self, minter_key_id).await
-    }
-
-    async fn blob_key_grant_dirty(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> Result<bool, crate::federation::BlobError> {
-        CegBackend::blob_key_grant_dirty(self, at_rest_sha256).await
-    }
-
-    async fn blob_key_grant_watermark(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::BlobError> {
-        CegBackend::blob_key_grant_watermark(self, at_rest_sha256).await
-    }
-
-    async fn blob_mark_key_grant_emitted(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::blob_mark_key_grant_emitted(self, at_rest_sha256, watermark).await
-    }
-
-    async fn blob_list_key_grant_dirty(
-        &self,
-        author_key_id: &str,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        CegBackend::blob_list_key_grant_dirty(self, author_key_id).await
-    }
-
-    async fn key_grant_pending_put(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-        signer_key_id: &str,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::key_grant_pending_put(
-            self,
-            at_rest_sha256,
-            cohort_scope,
-            attestation_id,
-            signer_key_id,
-        )
-        .await
-    }
-
-    async fn key_grant_pending_list(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::BlobError> {
-        CegBackend::key_grant_pending_list(self, at_rest_sha256, cohort_scope).await
-    }
-
-    async fn key_grant_pending_delete(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::key_grant_pending_delete(self, at_rest_sha256, cohort_scope, attestation_id)
-            .await
-    }
-
-    async fn list_at_rest_grants(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> Result<Vec<crate::federation::GrantWrap>, crate::federation::BlobError> {
-        CegBackend::list_at_rest_grants(self, at_rest_sha256).await
-    }
-
     async fn community_dek_current_epoch(
         &self,
         community_key_id: &str,
@@ -2181,42 +1511,6 @@ impl crate::federation::BlobStorage for CegBackend {
         minter_key_id: &str,
     ) -> Result<u64, crate::federation::BlobError> {
         CegBackend::community_dek_bump_epoch(self, community_key_id, minter_key_id).await
-    }
-
-    async fn community_dek_put_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        wrapped_dek: &str,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::community_dek_put_self_retention(
-            self,
-            community_key_id,
-            minter_key_id,
-            epoch,
-            wrapped_dek,
-        )
-        .await
-    }
-
-    async fn community_dek_get_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<Option<String>, crate::federation::BlobError> {
-        CegBackend::community_dek_get_self_retention(self, community_key_id, minter_key_id, epoch)
-            .await
-    }
-
-    async fn community_dek_minted_at(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::BlobError> {
-        CegBackend::community_dek_minted_at(self, community_key_id, minter_key_id, epoch).await
     }
 
     async fn community_dek_put_member_grant(
@@ -2257,153 +1551,6 @@ impl crate::federation::BlobStorage for CegBackend {
         .await
     }
 
-    async fn community_dek_member_grant_recipients(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<Vec<String>, crate::federation::BlobError> {
-        CegBackend::community_dek_member_grant_recipients(
-            self,
-            community_key_id,
-            minter_key_id,
-            epoch,
-        )
-        .await
-    }
-
-    async fn stream_key_state(
-        &self,
-        stream_id: &str,
-    ) -> Result<crate::federation::StreamKeyState, crate::federation::BlobError> {
-        CegBackend::stream_key_state(self, stream_id).await
-    }
-
-    async fn stream_dek_list(
-        &self,
-        stream_id: &str,
-    ) -> Result<Vec<crate::federation::StreamDekRecord>, crate::federation::BlobError> {
-        CegBackend::stream_dek_list(self, stream_id).await
-    }
-
-    async fn stream_dek_insert(
-        &self,
-        record: &crate::federation::StreamDekRecord,
-    ) -> Result<crate::federation::StreamDekRecord, crate::federation::BlobError> {
-        CegBackend::stream_dek_insert(self, record).await
-    }
-
-    async fn stream_dek_evict_room_chunks(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        max_room_epoch: u64,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, crate::federation::BlobError> {
-        CegBackend::stream_dek_evict_room_chunks(
-            self,
-            community_key_id,
-            minter_key_id,
-            max_room_epoch,
-            now,
-        )
-        .await
-    }
-
-    async fn stream_dek_close(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::stream_dek_close(self, stream_id, epoch).await
-    }
-
-    async fn stream_dek_put_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[crate::federation::GrantWrap],
-    ) -> Result<usize, crate::federation::BlobError> {
-        CegBackend::stream_dek_put_grants(
-            self,
-            stream_id,
-            epoch,
-            sealer_key_id,
-            cohort_scope,
-            wraps,
-        )
-        .await
-    }
-
-    async fn stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-    ) -> Result<Vec<crate::federation::GrantWrap>, crate::federation::BlobError> {
-        CegBackend::stream_dek_grants(self, stream_id, epoch, sealer_key_id).await
-    }
-
-    async fn stream_dek_grants_for_recipient(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        recipient_key_id: &str,
-    ) -> Result<Vec<(String, crate::federation::GrantWrap)>, crate::federation::BlobError> {
-        CegBackend::stream_dek_grants_for_recipient(self, stream_id, epoch, recipient_key_id).await
-    }
-
-    async fn stream_dek_key_grant_watermark(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, crate::federation::BlobError> {
-        CegBackend::stream_dek_key_grant_watermark(self, stream_id, epoch).await
-    }
-
-    async fn stream_dek_mark_key_grant_emitted(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::stream_dek_mark_key_grant_emitted(self, stream_id, epoch, watermark).await
-    }
-
-    async fn stream_dek_list_key_grant_dirty(
-        &self,
-        owner_key_id: &str,
-    ) -> Result<Vec<crate::federation::StreamDekRecord>, crate::federation::BlobError> {
-        CegBackend::stream_dek_list_key_grant_dirty(self, owner_key_id).await
-    }
-
-    async fn stream_dek_list_for_recipients(
-        &self,
-        recipients: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> Result<Vec<crate::federation::StreamDekRecord>, crate::federation::BlobError> {
-        CegBackend::stream_dek_list_for_recipients(self, recipients, cohort_scope, group_key_id)
-            .await
-    }
-
-    async fn community_dek_member_grants_for_epoch(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<Vec<crate::federation::GrantWrap>, crate::federation::BlobError> {
-        CegBackend::community_dek_member_grants_for_epoch(
-            self,
-            community_key_id,
-            minter_key_id,
-            epoch,
-        )
-        .await
-    }
-
     async fn community_dek_has_member_grant(
         &self,
         community_key_id: &str,
@@ -2417,40 +1564,6 @@ impl crate::federation::BlobStorage for CegBackend {
             minter_key_id,
             epoch,
             member_key_id,
-        )
-        .await
-    }
-
-    async fn community_dek_member_grant_wrap(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        member_key_id: &str,
-    ) -> Result<Option<(String, String)>, crate::federation::BlobError> {
-        CegBackend::community_dek_member_grant_wrap(
-            self,
-            community_key_id,
-            minter_key_id,
-            epoch,
-            member_key_id,
-        )
-        .await
-    }
-
-    async fn community_dek_bind_blob_epoch(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::community_dek_bind_blob_epoch(
-            self,
-            at_rest_sha256,
-            community_key_id,
-            minter_key_id,
-            epoch,
         )
         .await
     }
@@ -2483,48 +1596,6 @@ impl crate::federation::BlobStorage for CegBackend {
     ) -> Result<u64, crate::federation::BlobError> {
         CegBackend::community_dek_epoch_object_count(self, community_key_id, minter_key_id, epoch)
             .await
-    }
-
-    async fn community_dek_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> Result<Option<u64>, crate::federation::BlobError> {
-        CegBackend::community_dek_retain_past_epochs(self, community_key_id, minter_key_id).await
-    }
-
-    async fn community_dek_communities(&self) -> Result<Vec<String>, crate::federation::BlobError> {
-        CegBackend::community_dek_communities(self).await
-    }
-
-    async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::community_dek_set_retain_past_epochs(
-            self,
-            community_key_id,
-            minter_key_id,
-            retain,
-        )
-        .await
-    }
-
-    async fn community_dek_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> Result<Vec<(u64, crate::federation::DekKeyState)>, crate::federation::BlobError> {
-        CegBackend::community_dek_epochs(self, community_key_id, minter_key_id).await
-    }
-
-    async fn community_dek_blob_binding(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> Result<Option<crate::federation::BlobEpochBinding>, crate::federation::BlobError> {
-        CegBackend::community_dek_blob_binding(self, at_rest_sha256).await
     }
 
     async fn minter_of_blob(
@@ -2592,64 +1663,6 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::community_dek_blob_epoch(self, at_rest_sha256).await
     }
 
-    async fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: crate::federation::GroupDekRef,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::put_scope_blob(
-            self,
-            record_id,
-            symbol_index,
-            nonce,
-            ciphertext,
-            tag,
-            group_dek_ref,
-        )
-        .await
-    }
-
-    async fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        CegBackend::get_scope_blob(self, record_id, symbol_index).await
-    }
-
-    async fn list_scope_blob_symbols(
-        &self,
-        record_id: [u8; 32],
-    ) -> Result<Vec<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        CegBackend::list_scope_blob_symbols(self, record_id).await
-    }
-
-    async fn evict_scope_blobs(
-        &self,
-        max_symbols: u64,
-    ) -> Result<u64, crate::federation::BlobError> {
-        CegBackend::evict_scope_blobs(self, max_symbols).await
-    }
-
-    async fn list_at_rest_blobs_for_recipients(
-        &self,
-        recipient_key_ids: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        CegBackend::list_at_rest_blobs_for_recipients(
-            self,
-            recipient_key_ids,
-            cohort_scope,
-            group_key_id,
-        )
-        .await
-    }
-
     async fn load_or_init_content_master(&self) -> Result<[u8; 32], crate::federation::BlobError> {
         CegBackend::load_or_init_content_master(self).await
     }
@@ -2700,30 +1713,6 @@ impl crate::federation::BlobStorage for CegBackend {
         .await
     }
 
-    async fn manifest_children(
-        &self,
-        root_sha256: &[u8; 32],
-    ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        CegBackend::manifest_children(self, root_sha256).await
-    }
-
-    async fn record_manifest_child(
-        &self,
-        root_sha256: &[u8; 32],
-        index: u64,
-        child_sha256: &[u8; 32],
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::record_manifest_child(self, root_sha256, index, child_sha256).await
-    }
-
-    async fn abandon_stream_floor(
-        &self,
-        stream_id: &str,
-        owner_key_id: &str,
-    ) -> Result<crate::federation::AbandonFloorReport, crate::federation::BlobError> {
-        CegBackend::abandon_stream_floor(self, stream_id, owner_key_id).await
-    }
-
     async fn stream_chunks(
         &self,
         stream_id: &str,
@@ -2739,21 +1728,6 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::stream_chunk_at(self, stream_id, seq).await
     }
 
-    async fn dag_chunks_of_manifest(
-        &self,
-        manifest_sha: &[u8; 32],
-    ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        CegBackend::dag_chunks_of_manifest(self, manifest_sha).await
-    }
-
-    async fn list_unlinked_chunk_dags(
-        &self,
-        after: Option<[u8; 32]>,
-        limit: u32,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        CegBackend::list_unlinked_chunk_dags(self, after, limit).await
-    }
-
     async fn held_blob_claim_window(
         &self,
         after: Option<[u8; 32]>,
@@ -2761,28 +1735,6 @@ impl crate::federation::BlobStorage for CegBackend {
         holder: &str,
     ) -> Result<Vec<([u8; 32], bool)>, crate::federation::BlobError> {
         CegBackend::held_blob_claim_window(self, after, limit, holder).await
-    }
-
-    async fn link_dag_chunks_if_exact(
-        &self,
-        manifest_sha: &[u8; 32],
-        stream_id: &str,
-        chunks: &[(u64, [u8; 32])],
-    ) -> Result<bool, crate::federation::BlobError> {
-        CegBackend::link_dag_chunks_if_exact(self, manifest_sha, stream_id, chunks).await
-    }
-
-    async fn dag_link_backfill_cursor(
-        &self,
-    ) -> Result<Option<[u8; 32]>, crate::federation::BlobError> {
-        CegBackend::dag_link_backfill_cursor(self).await
-    }
-
-    async fn set_dag_link_backfill_cursor(
-        &self,
-        after: Option<[u8; 32]>,
-    ) -> Result<(), crate::federation::BlobError> {
-        CegBackend::set_dag_link_backfill_cursor(self, after).await
     }
 
     async fn stream_positions_of_chunk(
@@ -2801,13 +1753,6 @@ impl crate::federation::BlobStorage for CegBackend {
     ) -> Result<bool, crate::federation::BlobError> {
         CegBackend::promote_adopted_manifest_to_dag(self, sha256, stream_id, expected_chunk_count)
             .await
-    }
-
-    async fn blob_associations(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Vec<(String, Option<String>)>, crate::federation::BlobError> {
-        CegBackend::blob_associations(self, sha256).await
     }
 
     async fn blob_provenance(
@@ -2831,6 +1776,13 @@ impl crate::federation::BlobStorage for CegBackend {
         CegBackend::blob_head(self, sha256).await
     }
 
+    async fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<crate::federation::blobs::ChunkManifest>, crate::federation::BlobError> {
+        CegBackend::chunk_manifest(self, sha256).await
+    }
+
     async fn seal_stream(&self, stream_id: &str) -> Result<[u8; 32], crate::federation::BlobError> {
         CegBackend::seal_stream(self, stream_id).await
     }
@@ -2841,28 +1793,6 @@ impl crate::federation::BlobStorage for CegBackend {
     ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, crate::federation::BlobError>
     {
         CegBackend::latest_stream_sth(self, stream_id).await
-    }
-
-    async fn stream_inclusion_proof(
-        &self,
-        stream_id: &str,
-        leaf_index: u64,
-        tree_size: u64,
-    ) -> Result<Option<ciris_verify_core::transparency::MerkleProof>, crate::federation::BlobError>
-    {
-        CegBackend::stream_inclusion_proof(self, stream_id, leaf_index, tree_size).await
-    }
-
-    async fn stream_consistency_proof(
-        &self,
-        stream_id: &str,
-        from_size: u64,
-        to_size: u64,
-    ) -> Result<
-        Option<ciris_verify_core::transparency::ConsistencyProof>,
-        crate::federation::BlobError,
-    > {
-        CegBackend::stream_consistency_proof(self, stream_id, from_size, to_size).await
     }
 
     async fn put_delivery_receipt(
@@ -2906,6 +1836,10 @@ impl crate::federation::BlobStorage for CegBackend {
         range_end_inclusive: u64,
     ) -> Result<Option<crate::federation::BlobRange>, crate::federation::BlobError> {
         CegBackend::get_blob_range(self, sha256, range_start, range_end_inclusive).await
+    }
+
+    async fn holds_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
+        CegBackend::holds_blob(self, sha256).await
     }
 
     async fn has_blob(&self, sha256: &[u8; 32]) -> Result<bool, crate::federation::BlobError> {
@@ -3150,14 +2084,6 @@ impl crate::federation::attestation_admit::AttestationStore for CegBackend {
         trace_id: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         CegBackend::trace_agent_id_hash(self, trace_id).await
-    }
-
-    async fn delete_attestation(
-        &self,
-        attestation_id: &str,
-        only_if_hash: Option<&str>,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::delete_attestation(self, attestation_id, only_if_hash).await
     }
 
     async fn set_aside_form_refused(
@@ -3481,13 +2407,6 @@ impl crate::federation::group_plane::GroupPlaneStore for CegBackend {
         CegBackend::group_plane_present(self).await
     }
 
-    async fn read_group_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<Option<crate::federation::group_plane::GroupSigned>, crate::federation::Error> {
-        CegBackend::read_group_object(self, link).await
-    }
-
     async fn drop_group_projection_row(
         &self,
         link: crate::federation::group_plane::GroupRowLink,
@@ -3505,59 +2424,12 @@ impl crate::federation::group_plane::GroupPlaneStore for CegBackend {
 }
 
 #[async_trait::async_trait]
-impl crate::federation::sweep_plan::SweepStore for CegBackend {
-    async fn read_expired_attestation_ids(
-        &self,
-        selection: crate::federation::sweep_plan::ExpiredSelection,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        CegBackend::read_expired_attestation_ids(self, selection).await
-    }
-
-    async fn evict_known_wire_hashes_before(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        CegBackend::evict_known_wire_hashes_before(self, cutoff).await
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::federation::sweep_plan::RoomEvictionStore for CegBackend {
-    async fn evict_selected_room_epochs(
-        &self,
-        eviction: crate::federation::sweep_plan::RoomChunkEviction,
-    ) -> Result<u64, crate::federation::BlobError> {
-        CegBackend::evict_selected_room_epochs(self, eviction).await
-    }
-}
-
-#[async_trait::async_trait]
 impl crate::store::backend_plan::BackendStore for CegBackend {
     async fn store_planned_fountain_content(
         &self,
         planned: crate::store::backend_plan::PlannedFountainContent<'_>,
     ) -> Result<(), crate::store::Error> {
         CegBackend::store_planned_fountain_content(self, planned).await
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::federation::read_plan::ReadPlanStore for CegBackend {
-    async fn read_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<
-        Vec<crate::federation::read_plan::StoredKeyRegistrationHistory>,
-        crate::federation::Error,
-    > {
-        CegBackend::read_key_registration_history(self, key_id).await
-    }
-
-    async fn read_renditions(
-        &self,
-        original_sha256: [u8; 32],
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        CegBackend::read_renditions(self, original_sha256).await
     }
 }
 
@@ -3651,33 +2523,6 @@ impl crate::federation::blob_admit::BlobFloorStore for CegBackend {
     ) -> Result<crate::federation::blob_admit::ReceiptWrite, crate::federation::BlobError> {
         CegBackend::store_delivery_receipt(self, planned).await
     }
-
-    async fn store_stream_dek(
-        &self,
-        record: &crate::federation::StreamDekRecord,
-        epoch_i64: i64,
-    ) -> Result<crate::federation::StreamDekRecord, crate::federation::BlobError> {
-        CegBackend::store_stream_dek(self, record, epoch_i64).await
-    }
-
-    async fn store_stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[crate::federation::GrantWrap],
-    ) -> Result<usize, crate::federation::BlobError> {
-        CegBackend::store_stream_dek_grants(
-            self,
-            stream_id,
-            epoch,
-            sealer_key_id,
-            cohort_scope,
-            wraps,
-        )
-        .await
-    }
 }
 
 #[async_trait::async_trait]
@@ -3698,13 +2543,6 @@ impl crate::federation::blob_admit::BlobWriteStore for CegBackend {
         planned: crate::federation::blob_admit::PlannedBlob,
     ) -> Result<(), crate::federation::BlobError> {
         CegBackend::store_planned_blob(self, planned).await
-    }
-
-    async fn store_planned_announcement(
-        &self,
-        planned: crate::federation::blob_admit::PlannedAnnouncement,
-    ) -> Result<bool, crate::federation::BlobError> {
-        CegBackend::store_planned_announcement(self, planned).await
     }
 
     async fn store_planned_dag(
@@ -3736,31 +2574,6 @@ impl crate::federation::transport_admit::TransportStore for CegBackend {
         planned: crate::federation::transport_admit::PlannedDestination<'_>,
     ) -> Result<(), crate::federation::Error> {
         CegBackend::store_planned_destination(self, planned).await
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::federation::occurrence_admit::OccurrenceStore for CegBackend {
-    async fn store_planned_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<crate::federation::occurrence_admit::OccurrenceWrite, crate::federation::Error>
-    {
-        CegBackend::store_planned_occurrence(self, planned).await
-    }
-
-    async fn store_planned_local_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::store_planned_local_occurrence(self, planned).await
-    }
-
-    async fn store_edition2_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::store_edition2_occurrence(self, planned).await
     }
 }
 
@@ -3800,20 +2613,6 @@ impl crate::federation::family_admit::FamilyStore for CegBackend {
 
 #[async_trait::async_trait]
 impl crate::federation::evidence_admit::EvidenceStore for CegBackend {
-    async fn store_planned_touch_claim(
-        &self,
-        planned: crate::federation::evidence_admit::PlannedTouchClaim<'_>,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::store_planned_touch_claim(self, planned).await
-    }
-
-    async fn store_planned_touch_claim_local(
-        &self,
-        planned: crate::federation::evidence_admit::PlannedLocalTouch<'_>,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::store_planned_touch_claim_local(self, planned).await
-    }
-
     async fn store_planned_witness(
         &self,
         planned: crate::federation::evidence_admit::PlannedWitness,
@@ -3826,21 +2625,6 @@ impl crate::federation::evidence_admit::EvidenceStore for CegBackend {
 impl crate::federation::consent_admit::ConsentStore for CegBackend {
     async fn trust_granter(&self, key: &str) -> Result<Option<String>, crate::federation::Error> {
         CegBackend::trust_granter(self, key).await
-    }
-
-    async fn store_trust_revocation(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        CegBackend::store_trust_revocation(self, key, at).await
-    }
-
-    async fn store_planned_trust_grant(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        CegBackend::store_planned_trust_grant(self, row).await
     }
 
     async fn read_consent_peer_rows(

@@ -725,15 +725,15 @@ where
         "inline" => Some(head.size_bytes),
         // The manifest row's `size_bytes` is the file's size, so the length
         // is read off the manifest (small: one entry per chunk).
-        "chunk_dag" => match dir.get_blob(sha256).await? {
-            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
-            _ => None,
-        },
+        "chunk_dag" => dir
+            .chunk_manifest(sha256)
+            .await?
+            .map(|m| m.to_jcs_bytes().len() as u64),
         _ => None,
     })
 }
 
-/// Which of `shas` this node holds, in order.
+/// Which of `shas` this node holds, in order. It looks, and counts no use.
 ///
 /// # Errors
 /// [`BlobPlaneError::Store`].
@@ -743,7 +743,7 @@ where
 {
     let mut out = Vec::with_capacity(shas.len());
     for s in shas {
-        out.push(dir.has_blob(s).await?);
+        out.push(dir.holds_blob(s).await?);
     }
     Ok(out)
 }
@@ -1678,22 +1678,22 @@ where
         read.extend(o.clone());
         owners.insert((*k).clone(), o);
     }
+    // Whose a key is, is asked in the room of the files, where they are of one.
+    let mut placed: BTreeSet<Option<String>> = files.iter().map(group_of).collect();
+    let room = placed.pop_first().flatten().filter(|_| placed.is_empty());
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
     let named: BTreeSet<Key> = owners.values().flatten().cloned().collect();
     for k in &read {
+        let v = crate::ask::seats::person_of_key_in(dir, k, room.as_deref())
+            .await
+            .map_err(AudienceError::from)?;
         // v63.9.0 — an owner is named by the person's first key, whether or not that
         // key is on their list still.
-        let v = if named.contains(k) {
-            Some(crate::ask::audience::person_of_owner(dir, k).await?)
-        } else {
-            crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
-                .await
-                .map_err(AudienceError::from)?
-        };
+        let v = v.or_else(|| named.contains(k).then(|| k.clone()));
         if let Some(p) = &v {
             if !keys.contains_key(p) {
-                let ks = crate::ask::seats::person_keys(dir, p)
+                let ks = crate::ask::seats::person_keys_in(dir, p, room.as_deref())
                     .await
                     .map_err(AudienceError::from)?;
                 keys.insert(p.clone(), ks);
@@ -2701,7 +2701,7 @@ where
             else {
                 continue;
             };
-            let stated_held = dir.has_blob(&stated).await?;
+            let stated_held = dir.holds_blob(&stated).await?;
             if stated_held && !held {
                 continue;
             }
@@ -2714,7 +2714,7 @@ where
             let is_held = if digest == stated {
                 stated_held
             } else {
-                dir.has_blob(&digest).await?
+                dir.holds_blob(&digest).await?
             };
             if is_held != held {
                 continue;

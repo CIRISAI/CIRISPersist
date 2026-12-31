@@ -45,7 +45,7 @@ spaces! {
     BLOB = 6;
     /// This piece must go, whatever else is known. Key: its hash. No value.
     BLOB_GOING = 7;
-    /// The rooms of a blob. Key: its hash, then a hash of scope and group.
+    /// The rooms of a blob. Key: its hash, then a hash of scope and group. No door reads it since Persist 63.10.0 (#1407).
     BLOB_ROOM = 8;
     /// The epoch a blob is sealed under. Key: its hash.
     BLOB_EPOCH = 9;
@@ -156,15 +156,12 @@ spaces! {
     DIAL_HINTS = 50;
 
     // ---- the part "blobs" again
-    /// A symbol of a record that the host sealed itself (`federation_scope_blobs`). Key: the record's id, 32 bytes, then
-    /// the symbol's number, 2 bytes, the high byte first.
-    SCOPE_BLOB = 51;
+    // 51 was a symbol of a record that the host sealed itself, until Persist 63.10.0 (#1407)
 
     // ---- the part "agent", for the group "rest" again (DOORS-2.md)
     /// A transport identity that the operator denies (`blackhole_rules`). Key: the identity, 16 bytes of a hash.
     BLACKHOLE = 52;
-    /// How many past epochs of a room's keys to keep. Key: SHA-256 of the room's id, SHA-256 of the minter's.
-    KEEP_EPOCHS = 53;
+    // 53 was how many past epochs of a room's keys to keep, until Persist 63.10.0 (#1411)
 
     // ---- the content keys, for the part "agent" (AGENT.md, section 15)
     /// All names of the graph and of the agents' records are being made anew under another content master. Key: one zero byte. No

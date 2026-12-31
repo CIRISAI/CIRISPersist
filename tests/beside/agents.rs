@@ -459,6 +459,8 @@ async fn edges(e: &Engine, id: &str) -> Vec<String> {
     use ciris_persist::engine::BackendDispatch;
     let (scope, either) = (GraphScope::Local, EdgeDirection::Both);
     let held = match e.backend() {
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(_) => unreachable!("a file"),
         BackendDispatch::Sqlite(s) => {
             let graph = SqliteGraphBackend::new(s.conn_handle());
             graph.get_edges_for_node(id, scope, either, None).await

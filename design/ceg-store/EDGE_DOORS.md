@@ -25,7 +25,7 @@ impl BlobReceiver {                      // Send, 'static, holds no borrow
 enum Begun    { Receiver(BlobReceiver), Here(Received), Refused(NotKept) }
 enum Wrote    { Taken { missing: u64 }, TooMany }
 enum Received { File(PutOutcome), Chunk(Vec<(u64, ChunkOutcome)>), NotKept(NotKept) }
-enum NotKept  { NoFileRow, StreamAddress, Withdrawn, NoManifest, NotNamed, OtherLength, NotTheBlob }
+enum NotKept  { NoFileRow, StreamAddress, Withdrawn, TakenDown, NoManifest, NotNamed, OtherLength, NotTheBlob }
 impl Received { fn held(&self) -> bool; }
 
 // Serve.
@@ -61,12 +61,13 @@ It refuses what is sure for **any** bytes of that id and length, and it says whe
 | `Here(v)` | The blob is held at every place that names it. Send nothing. `v` is the verdict, as from `finish`: `held()` is true, and the receipt is as today. |
 | `Refused(NoFileRow)` | The file row is not held here. Get the row first. |
 | `Refused(StreamAddress)` | The id is the address of the row's stream. Take the bundle to `put_file_manifest`. |
-| `Refused(Withdrawn)` | The chunked file is withdrawn. Do not ask for it again. |
+| `Refused(Withdrawn)` | The file is withdrawn. Final: do not ask for it again. |
+| `Refused(TakenDown)` | The file, or this blob of it, is taken down here. Final: do not ask for its bytes until `owed_files` lists the row again. |
 | `Refused(NoManifest)` | Deferred: a wait, not a refusal. Ask the plan again after a time that Edge sets. |
 | `Refused(NotNamed)` | The file does not name this id. Drop it from this row's pull. |
 | `Refused(OtherLength)` | This id has another length, by the manifest or by the blob that is here. Whoever declared this one is wrong. |
 | `Err(Store(InlineSizeExceeded))` | Longer than this store keeps (`inline_bytes_cap`). Do not try again. |
-| any other `Err` | A read failed here, or a blob that is here was refused by `put_file_bytes` (a takedown, `row_withdrawn`). It says nothing about the sender. |
+| any other `Err` | The store could not answer now. It says nothing about the sender. Ask again later. |
 
 - **Without a manifest nothing is gathered.** Until it is held, nothing says that the id is the file's, so
   anybody could fill this node's memory. And gathering would save a pull only if the manifest came while the
@@ -77,7 +78,13 @@ It refuses what is sure for **any** bytes of that id and length, and it says whe
   one limit they have is the cap on one blob. A host reads the pressure itself.
 - For `Here` with a file kept as one blob, `put_file_bytes` is asked with the bytes that are held. So this row
   is recorded as one the bytes came under, as if they had been sent.
-- A chunk that is held for another file, or at one of its two positions, is not `Here`. It is received.
+- A chunk that is held for another file, or at one of its two positions, is not `Here`. It is received. That is so
+  too when the same public file is posted twice: the two files share one manifest, and each has its own stream and
+  its own places.
+- **A file that is taken down** (CC 4.5.3) is `TakenDown`, and never `Here` or `NoManifest`: not while its bytes are
+  still held, and not after the takedown took its manifest. For a blob that is not here, `finish` says it. It is a
+  reason and no error, so that a pull ends. `owed_files` leaves such a file out from the moment the notice is held
+  and in force, carried out here or not; it asks anew each time, so a file whose takedown is reversed is listed again.
 - For a file kept as one blob it does not compare `declared` with the row's `size`, because `put_file_bytes`
   goes by the digest alone. Edge may leave a blob alone whose declared length is not the row's `size`.
 - For such a file it does not say that the row is withdrawn when the bytes are not here: the author's own node
@@ -115,8 +122,8 @@ and proven four times.
   not read through yet. Each change makes a new state, and several open stores share these places.
 - Pushed out means slower, never wrong: the rows are read again. A state is asked for by the store's own token,
   which moves in the same write as any change of a statement.
-- Nothing kept from before a takedown is trusted after it. `begin_blob` does not decide about a takedown; `finish`
-  asks again without the kept rows, and asks for the takedown in the store's own write.
+- Nothing kept from before a takedown is trusted after it. `finish` asks again without the kept rows, and a mark on
+  the chunk is looked for in the store's own write.
 
 | answer | meaning |
 |---|---|
@@ -124,7 +131,7 @@ and proven four times.
 | `Chunk(list)` | The file is chunked. For each position, in order, what `put_file_chunk` answered. Never empty, and nearly always one entry. |
 | `NotKept(NotTheBlob)` | Wrong bytes, or fewer or more than declared. Strike the sender. |
 | `NotKept(` the others `)` | As at `begin_blob`: something changed while the bytes came. `NoManifest` is a deferral here too. |
-| `Err` | A failure of the store here, or a refusal the two doors give as an error, such as a takedown. For a file kept as one blob it is `Plane(..)` around the error of `put_file_bytes`, `row_withdrawn` among them. |
+| `Err` | The store could not answer now. A takedown and a withdrawn row, which the two doors give as errors, are `NotKept(TakenDown)` and `NotKept(Withdrawn)` here. One refusal stays an error: a takedown of **another room** that landed on the same bytes in the moment they were written. It does not bind this file, and the next attempt passes over it. |
 
 **`held()` is true when the blob is held at every place that names it.** Then give the receipt, as today. If the
 caller takes the first entry of a list for the whole, it does what it did before.
@@ -173,7 +180,15 @@ door does not ask.
 `blob_len` is the length of the whole blob, in every answer. So the first read says what to declare to the peer.
 
 - `None` in the middle of a blob: it was cut since the last read. Stop sending.
+- **It does not know of a takedown.** While the bytes are held it gives them, as `blob` does, also for a file that is
+  taken down and whose bytes `file_chunk` and `file_bytes` no longer give. For a chunk of a large file the question
+  that knows it is `may_offer_file_blob`, with the stream: `wait_row` while the bytes are held, `no_file_row` when they
+  were destroyed. `audience::may_receive` of the row says `Yes` all the while, and `ask::blobs::may_offer_blob`, which
+  is not told the stream, says `no_file_row` for a chunk always (`answers_for_a_large_file` in `tests/piece_doors.rs`).
 - The bytes are not hashed on the way out, as `blob` does not hash them.
+- **Ask `may_offer_file_blob` also where `file_plan` is `None`.** After a takedown that destroyed a file its plan is gone,
+  the audience of its row still says `Yes`, and a chunk that a file of another room has too is still held
+  (`answers_for_a_shared_chunk`). Ask for the row the peer named, and not for the first row that has the chunk.
 - On SQLite each call writes a counter. Edge may read larger parts and cut them into records itself.
 
 ## The four small doors
@@ -188,12 +203,6 @@ A chunked file is cut by `cut_withdrawn_file_chunks`, not by `cut_withdrawn_file
 `cut_withdrawn_file_blob` gives the answer of today's call of `ask::blobs::cut_if_withdrawn`: it knows the keys of
 this device only where the caller runs in their scope (`ask::own_copy::with_device_keys`), and outside it the
 author's withdrawal waits and nothing is cut. `cut_withdrawn_file_chunks` sets that scope itself.
-
-## A fault of today's store that Edge can meet
-
-Two public files with the very same bytes, cut into chunks alike, have the same manifest. The store keeps a
-manifest for the first stream only: for the second file `put_file_manifest` answers `Stored`, `file_manifest`
-finds nothing, and `begin_blob` says `NoManifest` each time. It was so before these doors.
 
 ## What changes inside in step 3
 

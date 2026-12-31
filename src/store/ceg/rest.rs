@@ -329,13 +329,6 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        not_yet("list_derived_hex")
-    }
-
     pub(crate) async fn list_targeted_by_dimension_prefix(
         &self,
         cohort_scopes: &[&str],
@@ -525,20 +518,6 @@ impl CegBackend {
         not_yet("heartbeat_shared_instance")
     }
 
-    pub(crate) async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<crate::federation::SharedInstanceLease>, crate::federation::Error> {
-        not_yet("lookup_shared_instance_lease")
-    }
-
-    pub(crate) async fn release_shared_instance_lease(
-        &self,
-        lease: &crate::federation::SharedInstanceLease,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("release_shared_instance_lease")
-    }
-
     pub(crate) async fn put_transport_destination(
         &self,
         destination: &crate::federation::TransportDestination,
@@ -557,96 +536,12 @@ impl CegBackend {
         })
     }
 
-    pub(crate) async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let key_id = occurrence_key_id.to_owned();
-        let absence = self.absence();
-        self.store("list_transport_destinations_for_unfolded", move |store| {
-            absence.may_lack("list_transport_destinations_for_unfolded");
-            let routes = peers::routes(store, Some(&key_id))?.into_iter();
-            routes.map(peers::Route::destination).collect()
-        })
-        .await
-    }
-
     pub(crate) async fn list_signed_transport_destinations_for(
         &self,
         occurrence_key_id: &str,
     ) -> Result<Vec<crate::federation::SignedTransportDestination>, crate::federation::Error> {
         // there is no signed one (`rest/peers.rs`)
         Ok(vec![])
-    }
-
-    pub(crate) async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let absence = self.absence();
-        self.store("list_all_transport_destinations_unfolded", move |store| {
-            absence.may_lack("list_all_transport_destinations_unfolded");
-            let routes = peers::routes(store, None)?.into_iter();
-            routes.map(peers::Route::destination).collect()
-        })
-        .await
-    }
-
-    pub(crate) async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<crate::federation::TransportDestination>, crate::federation::Error> {
-        let destination = destination.to_owned();
-        let absence = self.absence();
-        self.store(
-            "list_transport_destinations_by_destination_unfolded",
-            move |store| {
-                absence.may_lack("list_transport_destinations_by_destination_unfolded");
-                let routes = peers::routes(store, None)?.into_iter();
-                let there = routes.filter(|r| r.destination == destination);
-                there.map(peers::Route::destination).collect()
-            },
-        )
-        .await
-    }
-
-    pub(crate) async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        let (key_id, kind) = (occurrence_key_id.to_owned(), transport_kind.to_owned());
-        let destination = destination.to_owned();
-        self.statements("remove_transport_destination", move |s| {
-            let _lock = s.lock();
-            Ok(peers::forget_route(s.store, &key_id, &kind, &destination)?)
-        })
-        .await
-    }
-
-    pub(crate) async fn put_touch_claim(
-        &self,
-        claim: &crate::federation::types::SignedTouchClaim,
-    ) -> Result<crate::federation::TouchApplyOutcome, crate::federation::Error> {
-        not_yet("put_touch_claim")
-    }
-
-    pub(crate) async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<crate::federation::types::SignedTouchClaim>, crate::federation::Error> {
-        not_yet("lookup_freshness_floor")
-    }
-
-    pub(crate) async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<crate::federation::TouchApplyOutcome, crate::federation::Error> {
-        not_yet("put_touch_claim_local")
     }
 
     pub(crate) async fn freshness_floor(
@@ -681,21 +576,6 @@ impl CegBackend {
         peer_id: &str,
     ) -> Result<Option<u64>, crate::federation::Error> {
         not_yet("last_witness_epoch_for_peer")
-    }
-
-    pub(crate) async fn list_witness_peer_ids(
-        &self,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("list_witness_peer_ids")
-    }
-
-    pub(crate) async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedTransportDestination>, crate::federation::Error> {
-        // there is no signed one (`rest/peers.rs`)
-        Ok(vec![])
     }
 
     pub(crate) async fn record_announced_peer(
@@ -742,20 +622,6 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn get_goal(
-        &self,
-        goal_id: &str,
-    ) -> Result<Option<crate::federation::Goal>, crate::federation::Error> {
-        not_yet("get_goal")
-    }
-
-    pub(crate) async fn list_goals(
-        &self,
-        filter: crate::federation::GoalsFilter,
-    ) -> Result<Vec<crate::federation::Goal>, crate::federation::Error> {
-        not_yet("list_goals")
-    }
-
     pub(crate) async fn remove_peer_record(
         &self,
         key_id: &str,
@@ -764,37 +630,6 @@ impl CegBackend {
         acting_under_delegation_id: Option<&str>,
     ) -> Result<(), crate::federation::Error> {
         not_yet("remove_peer_record")
-    }
-
-    pub(crate) async fn update_peer_alias(
-        &self,
-        key_id: &str,
-        alias: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("update_peer_alias")
-    }
-
-    pub(crate) async fn update_peer_notes(
-        &self,
-        key_id: &str,
-        notes: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("update_peer_notes")
-    }
-
-    pub(crate) async fn update_peer_policy(
-        &self,
-        key_id: &str,
-        policy: crate::federation::PeerPolicyBlob,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("update_peer_policy")
-    }
-
-    pub(crate) async fn peer_metadata_for(
-        &self,
-        key_id: &str,
-    ) -> Result<Option<crate::federation::PeerMetadataRow>, crate::federation::Error> {
-        not_yet("peer_metadata_for")
     }
 
     pub(crate) async fn list_held_fountain_content_federation_directory(
@@ -1287,20 +1122,6 @@ impl CegBackend {
     }
 
     // EvidenceStore
-
-    pub(crate) async fn store_planned_touch_claim(
-        &self,
-        planned: crate::federation::evidence_admit::PlannedTouchClaim<'_>,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("store_planned_touch_claim")
-    }
-
-    pub(crate) async fn store_planned_touch_claim_local(
-        &self,
-        planned: crate::federation::evidence_admit::PlannedLocalTouch<'_>,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("store_planned_touch_claim_local")
-    }
 
     pub(crate) async fn store_planned_witness(
         &self,

@@ -391,14 +391,6 @@ impl CegBackend {
 
     // FederationDirectory
 
-    pub(crate) async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("clear_occurrence_projection")
-    }
-
     pub(crate) async fn upsert_edition2_key_projection(
         &self,
         set: &crate::federation::edition2::projection::ProjectionSet,
@@ -471,21 +463,6 @@ impl CegBackend {
         not_yet("withdraws_admission_depth")
     }
 
-    pub(crate) async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("trust_direction_held_among")
-    }
-
-    pub(crate) async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<crate::federation::types::KeyRegistrationHistoryRow>, crate::federation::Error>
-    {
-        not_yet("list_key_registration_history")
-    }
-
     pub(crate) async fn apply_replicated_key_record(
         &self,
         record: crate::federation::SignedKeyRecord,
@@ -515,28 +492,11 @@ impl CegBackend {
         .await
     }
 
-    pub(crate) async fn lookup_keys_for_identity(
-        &self,
-        identity_ref: &str,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        not_yet("lookup_keys_for_identity")
-    }
-
     pub(crate) async fn list_keys_by_identity_type(
         &self,
         identity_type: &str,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
         not_yet("list_keys_by_identity_type")
-    }
-
-    pub(crate) async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("record_role_withdrawal")
     }
 
     pub(crate) async fn lookup_role_withdrawal(
@@ -546,13 +506,6 @@ impl CegBackend {
     ) -> Result<Option<crate::federation::admission::RoleWithdrawal>, crate::federation::Error>
     {
         not_yet("lookup_role_withdrawal")
-    }
-
-    pub(crate) async fn key_grant_held_owner(
-        &self,
-        axis: &crate::federation::key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        not_yet("key_grant_held_owner")
     }
 
     pub(crate) async fn list_attestations_referencing(
@@ -579,22 +532,6 @@ impl CegBackend {
         not_yet("list_attestations_citing_by_dimension")
     }
 
-    pub(crate) async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        not_yet("list_attestations_by_dimension_citing")
-    }
-
-    pub(crate) async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        not_yet("list_consent_peers_for")
-    }
-
     pub(crate) async fn list_consent_peers(
         &self,
         node_key_id: &str,
@@ -607,13 +544,6 @@ impl CegBackend {
         node_key_id: &str,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         not_yet("list_live_consent_grants_by")
-    }
-
-    pub(crate) async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        not_yet("list_live_consent_grants_for")
     }
 
     pub(crate) async fn list_local_tier_attestations(
@@ -641,52 +571,11 @@ impl CegBackend {
         not_yet("list_key_plane_wire_hashes_since")
     }
 
-    pub(crate) async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("known_wire_hash_contains")
-    }
-
-    pub(crate) async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::KnownWireHash>, crate::federation::Error> {
-        not_yet("list_known_wire_hashes_since")
-    }
-
-    pub(crate) async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<crate::federation::KnownHashEviction, crate::federation::Error> {
-        not_yet("evict_known_wire_hashes")
-    }
-
-    pub(crate) async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("list_expired_attestation_ids")
-    }
-
     pub(crate) async fn attestations_binding_content(
         &self,
         content_sha256: &str,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         not_yet("attestations_binding_content")
-    }
-
-    pub(crate) async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        not_yet("attestations_binding_content_with_placements")
     }
 
     pub(crate) async fn put_revocation(
@@ -723,37 +612,6 @@ impl CegBackend {
             Ok(all.into_iter().map(Revoked::revocation).collect())
         })
         .await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn test_seam_put_identity_occurrence(
-        &self,
-        occurrence: crate::federation::IdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("test_seam_put_identity_occurrence")
-    }
-
-    pub(crate) async fn put_identity_occurrence_edition2(
-        &self,
-        bind: crate::federation::edition2::occurrence::OccurrenceBind,
-        door: crate::federation::DoorToken,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("put_identity_occurrence_edition2")
-    }
-
-    pub(crate) async fn store_projected_trust(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("store_projected_trust")
-    }
-
-    pub(crate) async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("retract_projected_trust")
     }
 
     pub(crate) async fn list_identity_occurrences_for(
@@ -808,14 +666,6 @@ impl CegBackend {
         not_yet("list_families_for_member")
     }
 
-    pub(crate) async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<crate::federation::lineage_witness::LineageHeadCosign>, crate::federation::Error>
-    {
-        not_yet("list_lineage_head_cosigns_for")
-    }
-
     pub(crate) async fn lookup_signed_community(
         &self,
         community_key_id: &str,
@@ -837,37 +687,12 @@ impl CegBackend {
         not_yet("list_communities_for_member")
     }
 
-    pub(crate) async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: crate::federation::IdentityOccurrenceRevocation,
-        door: crate::federation::DoorToken,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("put_identity_occurrence_revocation_edition2")
-    }
-
-    pub(crate) async fn read_group_plane_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<
-        Option<(crate::federation::group_plane::GroupSigned, Option<String>)>,
-        crate::federation::Error,
-    > {
-        not_yet("read_group_plane_object")
-    }
-
     pub(crate) async fn list_identity_occurrence_revocations_for(
         &self,
         identity_key_id: &str,
     ) -> Result<Vec<crate::federation::IdentityOccurrenceRevocation>, crate::federation::Error>
     {
         not_yet("list_identity_occurrence_revocations_for")
-    }
-
-    pub(crate) async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipRevocation>, crate::federation::Error> {
-        not_yet("list_family_membership_revocations_for")
     }
 
     pub(crate) async fn list_community_membership_revocations_for(
@@ -878,25 +703,11 @@ impl CegBackend {
         not_yet("list_community_membership_revocations_for")
     }
 
-    pub(crate) async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<crate::federation::FamilyMembershipWidening>, crate::federation::Error> {
-        not_yet("list_family_membership_widenings_for")
-    }
-
     pub(crate) async fn list_community_membership_widenings_for(
         &self,
         community_key_id: &str,
     ) -> Result<Vec<crate::federation::CommunityMembershipWidening>, crate::federation::Error> {
         not_yet("list_community_membership_widenings_for")
-    }
-
-    pub(crate) async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<crate::federation::CommunityRosterSigners, crate::federation::Error> {
-        not_yet("community_roster_signers")
     }
 
     pub(crate) async fn family_roster_signers(
@@ -906,32 +717,11 @@ impl CegBackend {
         not_yet("family_roster_signers")
     }
 
-    pub(crate) async fn withdraw_location_proof(
-        &self,
-        proof: crate::federation::SignedLocationProof,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("withdraw_location_proof")
-    }
-
-    pub(crate) async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<crate::federation::LocationProof>, crate::federation::Error> {
-        not_yet("list_location_proofs_for")
-    }
-
     pub(crate) async fn list_consent_revocations(
         &self,
         since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
         not_yet("list_consent_revocations")
-    }
-
-    pub(crate) async fn communities_containing(
-        &self,
-        cell_id: &str,
-    ) -> Result<Vec<crate::federation::Community>, crate::federation::Error> {
-        not_yet("communities_containing")
     }
 
     pub(crate) async fn list_signed_families_since(
@@ -940,14 +730,6 @@ impl CegBackend {
         limit: u32,
     ) -> Result<Vec<crate::federation::ServedFamily>, crate::federation::Error> {
         not_yet("list_signed_families_since")
-    }
-
-    pub(crate) async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedCommunity>, crate::federation::Error> {
-        not_yet("list_signed_communities_since")
     }
 
     pub(crate) async fn list_signed_location_proofs_since(
@@ -994,13 +776,6 @@ impl CegBackend {
         not_yet("list_signed_family_membership_widenings_since")
     }
 
-    pub(crate) async fn attestation_type_census(
-        &self,
-    ) -> Result<Vec<crate::federation::row_type::AttestationTypeCount>, crate::federation::Error>
-    {
-        not_yet("attestation_type_census")
-    }
-
     pub(crate) async fn list_attestations_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -1014,28 +789,6 @@ impl CegBackend {
         attestation_id: &str,
     ) -> Result<Option<crate::federation::Attestation>, crate::federation::Error> {
         not_yet("get_attestation")
-    }
-
-    pub(crate) async fn lookup_trust(
-        &self,
-        key: &str,
-    ) -> Result<Option<crate::federation::TrustRow>, crate::federation::Error> {
-        not_yet("lookup_trust")
-    }
-
-    pub(crate) async fn list_trusted_keys(
-        &self,
-        filter: crate::federation::TrustFilter,
-    ) -> Result<Vec<crate::federation::TrustRow>, crate::federation::Error> {
-        not_yet("list_trusted_keys")
-    }
-
-    pub(crate) async fn update_peer_trust(
-        &self,
-        key_id: &str,
-        trust: crate::federation::TrustClass,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("update_peer_trust")
     }
 
     // AttestationStore
@@ -1070,14 +823,6 @@ impl CegBackend {
         not_yet("trace_agent_id_hash")
     }
 
-    pub(crate) async fn delete_attestation(
-        &self,
-        attestation_id: &str,
-        only_if_hash: Option<&str>,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("delete_attestation")
-    }
-
     pub(crate) async fn set_aside_form_refused(
         &self,
         row: &crate::federation::Attestation,
@@ -1094,13 +839,6 @@ impl CegBackend {
         not_yet("group_plane_present")
     }
 
-    pub(crate) async fn read_group_object(
-        &self,
-        link: &crate::federation::group_plane::GroupRowLink,
-    ) -> Result<Option<crate::federation::group_plane::GroupSigned>, crate::federation::Error> {
-        not_yet("read_group_object")
-    }
-
     pub(crate) async fn read_group_plane(
         &self,
         table: crate::federation::group_plane::GroupPlaneTable,
@@ -1110,62 +848,9 @@ impl CegBackend {
 
     // SweepStore
 
-    pub(crate) async fn read_expired_attestation_ids(
-        &self,
-        selection: crate::federation::sweep_plan::ExpiredSelection,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        not_yet("read_expired_attestation_ids")
-    }
-
-    pub(crate) async fn evict_known_wire_hashes_before(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        not_yet("evict_known_wire_hashes_before")
-    }
-
     // ReadPlanStore
 
-    pub(crate) async fn read_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<
-        Vec<crate::federation::read_plan::StoredKeyRegistrationHistory>,
-        crate::federation::Error,
-    > {
-        not_yet("read_key_registration_history")
-    }
-
-    pub(crate) async fn read_renditions(
-        &self,
-        original_sha256: [u8; 32],
-    ) -> Result<Vec<crate::federation::renditions::Rendition>, crate::federation::Error> {
-        not_yet("read_renditions")
-    }
-
     // OccurrenceStore
-
-    pub(crate) async fn store_planned_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<crate::federation::occurrence_admit::OccurrenceWrite, crate::federation::Error>
-    {
-        not_yet("store_planned_occurrence")
-    }
-
-    pub(crate) async fn store_planned_local_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("store_planned_local_occurrence")
-    }
-
-    pub(crate) async fn store_edition2_occurrence(
-        &self,
-        planned: crate::federation::occurrence_admit::PlannedOccurrence,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("store_edition2_occurrence")
-    }
 
     // FamilyStore
 
@@ -1204,21 +889,6 @@ impl CegBackend {
         key: &str,
     ) -> Result<Option<String>, crate::federation::Error> {
         not_yet("trust_granter")
-    }
-
-    pub(crate) async fn store_trust_revocation(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        not_yet("store_trust_revocation")
-    }
-
-    pub(crate) async fn store_planned_trust_grant(
-        &self,
-        row: crate::federation::TrustRow,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("store_planned_trust_grant")
     }
 
     pub(crate) async fn read_consent_peer_rows(

@@ -198,6 +198,25 @@ fn peers_and_their_prune() {
     });
 }
 
+/// The routes as they are kept: no door lists them. Without the two notes beside them, and without the place that a write gives each.
+#[cfg(feature = "ceg-under-test")]
+async fn routes_kept(c: &CegBackend) -> Result<Vec<serde_json::Value>, crate::store::Error> {
+    let mut kept = vec![];
+    let keys = c.for_tests().fact_keys("ROUTES").await?;
+    for key in keys.into_iter().filter(|k| k.len() > 1) {
+        let route = c.for_tests().fact("ROUTES", &key).await?;
+        let mut route: serde_json::Value =
+            serde_json::from_slice(&route.unwrap_or_default()).expect("a route");
+        for of_the_write in ["admitted_at", "number"] {
+            let had = route.as_object_mut().expect("a route").remove(of_the_write);
+            assert!(had.is_some(), "{of_the_write}");
+        }
+        kept.push(route);
+    }
+    Ok(kept)
+}
+
+#[cfg(feature = "ceg-under-test")]
 #[test]
 fn routes_and_their_prune() {
     let route = |name, key: &'static str, day: i64, epoch: i64| {
@@ -227,14 +246,11 @@ fn routes_and_their_prune() {
             route("b", "b", 2, 1),
             route("a goes elsewhere", "a", 3, 2),
             route("c", "c", 1, 1),
-            step("remove b", |c| {
-                say(c.remove_transport_destination("b", "reticulum", "b-1"))
-            }),
             step("prune", |c| {
                 say(c.prune_transport_destinations_not_seen_since(at(2), 9))
             }),
         ],
-        reads: |c| vec![say(c.list_all_transport_destinations_unfolded())],
+        reads: |c| vec![say(routes_kept(c))],
     });
 }
 
@@ -661,10 +677,10 @@ fn blob_reads(c: &CegBackend) -> Vec<Result<String, String>> {
             say(c.get_blob(&sha)),
             say(c.blob_head(&sha)),
             say(c.blob_provenance(&sha)),
-            say(c.blob_associations(&sha)),
             say(c.blob_received_under(&sha)),
             say(c.dag_manifests_of_chunk(&sha)),
-            say(c.dag_chunks_of_manifest(&sha)),
+            say(c.chunk_manifest(&sha)),
+            say(c.holds_blob(&sha)),
             say(c.streams_of_manifest(&sha)),
             say(c.stream_positions_of_chunk(&sha)),
             say(c.list_at_rest_grant_recipients(&sha)),

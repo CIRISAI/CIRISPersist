@@ -16,7 +16,7 @@ use crate::federation::blobs::{
     prepare_manifest_row, ChunkManifest, ChunkRef, ManifestBlobs, StreamClaim,
 };
 use crate::federation::steward_purge::{ReversedTakedowns, TombstoneFloor};
-use crate::federation::{BlobError, EpochBinding, GroupDekRef};
+use crate::federation::{BlobError, EpochBinding};
 use crate::store::sqlite::SqliteBackend;
 
 fn sha(b: &[u8]) -> Sha {
@@ -294,17 +294,6 @@ where
                 .await;
             format!("seal {}", say(got))
         }
-        16 => {
-            let (n, symbol) = (rng.below(3), [0, 1, 256][rng.below(3) as usize]);
-            let epoch = [0, 7, u64::MAX][rng.below(3) as usize];
-            let sealed = body(rng.below(BODIES));
-            let (nonce, tag) = ([rng.below(9) as u8; 24], [rng.below(9) as u8; 16]);
-            let of = GroupDekRef::new("a-room".into(), epoch);
-            let got = d
-                .put_scope_blob(sha(&[n as u8]), symbol, nonce, sealed, tag, of)
-                .await;
-            format!("symbol {}", say(got))
-        }
         13 | 14 => {
             let sha = blob(rng);
             let row = crate::federation::edition2::names::RowId([rng.below(3) as u8; 32]);
@@ -364,7 +353,6 @@ where
         out.push(format!("head {h} {}", say(d.blob_head(s).await)));
         out.push(format!("get {h} {}", say(d.get_blob(s).await)));
         out.push(format!("from {h} {}", say(d.blob_provenance(s).await)));
-        out.push(format!("rooms {h} {}", say(d.blob_associations(s).await)));
         let words = d.held_blob_is_a_disclosure(s).await;
         let seen = d.blob_first_seen_ms(s).await;
         let near = |ms: i64| (chrono::Utc::now().timestamp_millis() - ms).abs() < 600_000;
@@ -383,10 +371,8 @@ where
         out.push(format!("in {h} {}", say(d.dag_manifests_of_chunk(s).await)));
         out.push(format!("naming {h} {}", say(d.dag_streams_naming(s).await)));
         out.push(format!("of {h} {}", say(d.streams_of_manifest(s).await)));
-        out.push(format!(
-            "chunks {h} {}",
-            say(d.dag_chunks_of_manifest(s).await)
-        ));
+        out.push(format!("list {h} {}", say(d.chunk_manifest(s).await)));
+        out.push(format!("holds {h} {}", say(d.holds_blob(s).await)));
     }
     for s in STREAMS {
         out.push(format!("stream {s} {}", say(d.stream_chunks(s).await)));
@@ -420,12 +406,6 @@ where
             "seal {n} {}",
             say(d.disclosure_seal_of(&sha(&[n])).await)
         ));
-    }
-    for n in 0..3u8 {
-        for symbol in [0, 1, 2, 256] {
-            let got = d.get_scope_blob(sha(&[n]), symbol).await;
-            out.push(format!("symbol {n} {symbol} {}", say(got)));
-        }
     }
     for n in 0..3 {
         let at = sha(&body(n));
@@ -559,13 +539,13 @@ async fn facts_like_tables(ceg: &CegBackend) -> Vec<String> {
 /// How many different answers each read has to give.
 fn answers_of(read: &str) -> usize {
     match read {
-        "has" | "seen" | "producer" => 2,
+        "has" | "holds" | "seen" | "producer" => 2,
         _ => 3,
     }
 }
 
 /// How often each step has to happen. A step that does nothing compares nothing, and neither does a read that always says the same.
-const FLOORS: [(&str, usize); 19] = [
+const FLOORS: [(&str, usize); 17] = [
     ("blob", 10),
     ("dag", 10),
     ("chunks", 5),
@@ -583,8 +563,6 @@ const FLOORS: [(&str, usize); 19] = [
     ("received", 10),
     ("stamp", 5),
     ("stamp true", 2),
-    ("symbol", 3),
-    ("symbol refused", 1),
 ];
 
 /// Random steps on both, and every read compared after each. The new store is closed and opened now and then.
@@ -665,7 +643,7 @@ async fn the_same_answers(seed: u64) {
         let n = did.get(kind).copied().unwrap_or(0);
         assert!(n >= floor, "{kind}: {did:?}");
     }
-    assert_eq!(said.len(), 26, "{answers:?}");
+    assert_eq!(said.len(), 25, "{answers:?}");
     for (read, n) in answers {
         let floor = answers_of(read);
         assert!(n >= floor, "{read} said {n} things");
@@ -1009,8 +987,8 @@ async fn each_read_that_finds_none_says_so() {
             get_blob(&none) 1; get_blob(&here) 0;
             get_blob_range(&none, 0, 1) 1; get_blob_range(&here, 0, 1) 0;
             held_blob_is_a_disclosure(&none) 1; held_blob_is_a_disclosure(&here) 0;
-            blob_associations(&none) 1; blob_associations(&here) 1;
-            dag_chunks_of_manifest(&none) 1;
+            chunk_manifest(&none) 1; chunk_manifest(&here) 0;
+            holds_blob(&none) 1; holds_blob(&here) 0;
             dag_manifests_of_chunk(&none) 1;
             dag_streams_naming(&none) 1;
             stream_positions_of_chunk(&none) 1;
@@ -1020,7 +998,6 @@ async fn each_read_that_finds_none_says_so() {
             stream_producer("s") 1;
             latest_stream_sth("s") 1;
             tree_cache_entries() 1;
-            get_scope_blob(none, 0) 1;
             disclosure_seal_of(&none) 1;
             disclosure_seal_rows_at(&none) 1;
             list_disclosure_seals() 1;
@@ -1315,6 +1292,7 @@ async fn a_row_that_cannot_be_read() {
 }
 
 /// More links than a page of keys.
+#[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_long_manifest() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
@@ -1324,15 +1302,15 @@ async fn a_long_manifest() {
         .map(|n| (n, sha(&number(n)).to_vec()))
         .collect();
     ceg.store_planned_dag(planned).await.unwrap();
-    let links = ceg.dag_chunks_of_manifest(&m).await.unwrap();
-    let want: Vec<_> = (0..5000).map(|n| (n as u64, sha(&number(n)))).collect();
-    assert!(links == want, "{} links", links.len());
-    let last = ceg.dag_manifests_of_chunk(&sha(&number(4999))).await;
-    assert_eq!(last.unwrap(), vec![m]);
+    let links = ceg.for_tests().fact_keys("DAG_CHUNK").await.unwrap();
+    assert_eq!(links.len(), 5000);
+    for n in [0, 1, 2500, 4999] {
+        let of = ceg.dag_manifests_of_chunk(&sha(&number(n))).await;
+        assert_eq!(of.unwrap(), vec![m], "chunk {n}");
+    }
 }
 
-/// The same unsealed file in two streams: both have their links, the number of a chunk is said once, and what a stream lacks is
-/// added to it alone.
+/// The same unsealed file in two streams: both have their links, and what a stream lacks is added to it alone.
 #[tokio::test]
 async fn one_manifest_of_two_streams() {
     async fn both<D>(d: &D) -> Vec<String>
@@ -1349,7 +1327,6 @@ async fn one_manifest_of_two_streams() {
             }
             d.store_planned_dag(planned).await.unwrap();
             said.push(say(d.streams_of_manifest(&m).await));
-            said.push(say(d.dag_chunks_of_manifest(&m).await));
             said.push(say(d.dag_streams_naming(&chunk).await));
             said.push(say(d.dag_manifests_of_chunk(&chunk).await));
             for stream in STREAMS {
@@ -1362,7 +1339,7 @@ async fn one_manifest_of_two_streams() {
     let ceg = CegBackend::open_in_memory().await.unwrap();
     let said = both(&ceg).await;
     assert_eq!(said[0], say::<_, ()>(Ok(vec![STREAMS[1]])));
-    assert_eq!(said[7], say::<_, ()>(Ok(vec![STREAMS[0], STREAMS[1]])));
+    assert_eq!(said[6], say::<_, ()>(Ok(vec![STREAMS[0], STREAMS[1]])));
     let sqlite = SqliteBackend::open_in_memory().await.unwrap();
     crate::store::Backend::run_migrations(&sqlite)
         .await
@@ -1674,9 +1651,7 @@ fn copy(from: &Path, to: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_fact_is_never_none() {
     const STEPS: u64 = 150;
-    const LISTS: [&str; 6] = [
-        "cached ", "chunks ", "granted ", "rooms ", "seals ", "stream ",
-    ];
+    const LISTS: [&str; 4] = ["cached ", "granted ", "seals ", "stream "];
     let mut served = std::collections::BTreeSet::new();
     let folder = tempfile::tempdir().unwrap();
     let ceg = CegBackend::open(folder.path()).await.unwrap();
@@ -1803,7 +1778,7 @@ async fn a_damaged_fact_is_never_none() {
     // read by a write of chunks only
     let silent: Vec<_> = told.iter().filter(|t| !*t.1).map(|t| *t.0).collect();
     // The second is only a name, and other facts say it: the answers are whole.
-    assert_eq!(silent, ["STREAM_COUNT", "STREAM_OF_CHUNK"]);
+    assert_eq!(silent, ["BLOB_ROOM", "STREAM_COUNT", "STREAM_OF_CHUNK"]);
     assert!(told.len() >= 15, "{told:?}");
 }
 
@@ -2564,27 +2539,25 @@ async fn put_to_go(ceg: &CegBackend, case: &str) -> Sha {
     id
 }
 
-/// The disk is full when the store is opened. The host is told that bytes are left, and the first open with room takes them away.
+/// The disk is full when the store is opened. Bytes that have to go go all the same, for the store keeps room for that. What the host is told where they
+/// cannot be deleted is asked by the tests around this one.
 #[tokio::test]
-async fn an_open_on_a_full_disk_says_that_bytes_are_left() {
+async fn an_open_on_a_full_disk_takes_away_the_bytes_that_have_to_go() {
     use ceg_store::sim::SimFiles;
     for case in TO_GO {
         let files = SimFiles::new().deletes_are_safe();
         let ceg = CegBackend::open_on(&files).unwrap();
         let id = put_to_go(&ceg, case).await;
+        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
         drop(ceg);
         files.set_free(Some(0));
         let ceg = CegBackend::open_on(&files).expect("a full disk stops no open");
         assert!(ceg.absence().sure(), "{case}: nothing is lost");
-        assert!(below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
-        let told = ceg.news().unfinished;
-        assert!(matches!(&told[..], [u] if u.left == 1), "{case}: {told:?}");
-        ceg.maintain().await.ok();
-        assert_eq!(ceg.news().unfinished, told, "{case}: still so");
+        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
+        assert!(ceg.news().unfinished.is_empty(), "{case}");
         drop(ceg);
         files.heal();
         let ceg = CegBackend::open_on(&files).unwrap();
-        assert!(!below(&ceg, move |s| s.has_piece(&id)).await, "{case}");
         assert!(ceg.news().unfinished.is_empty(), "{case}");
     }
 }

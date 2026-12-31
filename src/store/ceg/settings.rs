@@ -17,7 +17,6 @@ pub(super) struct Settings {
     /// The keys this device holds, its node's own among them. `None`: the host has not told them since the start.
     device_keys: RwLock<Option<Arc<BTreeSet<String>>>>,
     peer_write_quota: crate::federation::replication::admission::PeerWriteQuota,
-    perceptual_hash_matcher: RwLock<Option<crate::federation::SharedMatcher>>,
     repo_stats_cache: Arc<crate::ceg::aggregates::repository::RepositoryStatsCache>,
     scoring_factors_cache: Arc<crate::ceg::aggregates::scoring::ScoringFactorsCache>,
     #[cfg(test)]
@@ -37,7 +36,6 @@ impl Default for Settings {
             self_key_id: RwLock::default(),
             device_keys: RwLock::default(),
             peer_write_quota: crate::federation::replication::admission::PeerWriteQuota::new(),
-            perceptual_hash_matcher: RwLock::default(),
             repo_stats_cache: Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: Arc::new(crate::cache::Cache::new()),
             #[cfg(test)]
@@ -98,11 +96,6 @@ impl CegBackend {
             .store(depth, Ordering::Relaxed);
     }
 
-    /// The matcher asked about bytes that are written.
-    pub fn set_perceptual_hash_matcher(&self, matcher: Option<crate::federation::SharedMatcher>) {
-        set(&self.settings.perceptual_hash_matcher, matcher);
-    }
-
     /// The resolver of an envelope's schema.
     pub fn set_schema_resolver(&self, resolver: Arc<dyn crate::federation::SchemaResolver>) {
         set(&self.settings.schema_resolver, resolver);
@@ -140,23 +133,9 @@ impl CegBackend {
         self
     }
 
-    pub(crate) fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
-        Some(self)
-    }
-
     pub(crate) fn manifest_blobs_surface(
         &self,
     ) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
-        Some(self)
-    }
-
-    pub(crate) fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
-        Some(self)
-    }
-
-    pub(crate) fn withdrawn_bytes_evictor(
-        &self,
-    ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
         Some(self)
     }
 
@@ -182,10 +161,6 @@ impl CegBackend {
 
     pub(crate) fn inline_bytes_cap(&self) -> usize {
         self.settings.inline_bytes_cap.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn perceptual_hash_matcher(&self) -> Option<crate::federation::SharedMatcher> {
-        get(&self.settings.perceptual_hash_matcher)
     }
 
     pub(crate) fn admission_cx(&self) -> crate::federation::attestation_admit::AdmissionCx<'_> {

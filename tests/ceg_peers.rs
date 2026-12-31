@@ -157,76 +157,14 @@ fn route(id: &str, kind: &str, to: &str, epoch: u64, asserted: i64) -> Transport
     }
 }
 
-fn names(all: Vec<TransportDestination>) -> Vec<String> {
-    let name = |r: TransportDestination| {
-        format!(
-            "{} {} {}",
-            r.occurrence_key_id, r.transport_kind, r.destination
-        )
-    };
-    all.into_iter().map(name).collect()
-}
-
+/// What is taken of a route, and which of them go. No door lists them any more, so this is what a host can see.
 async fn routes(engine: &Engine) {
     let d = engine.federation_directory();
     let d: &Dir = d.as_ref();
-    let all = || async { d.list_all_transport_destinations_unfolded().await.unwrap() };
-    let there = names(all().await);
-    assert!(there.is_empty(), "{there:?}");
     let put = |r: TransportDestination| async move { d.put_transport_destination(&r).await };
-    for (id, kind, to) in [
-        ("b", "tcp", "x"),
-        ("a", "udp", "x"),
-        ("a", "Tcp", "y"),
-        ("ab", "tcp", "x"),
-    ] {
-        put(route(id, kind, to, 1, 5)).await.unwrap();
-    }
-    assert_eq!(
-        names(all().await),
-        ["a Tcp y", "a udp x", "ab tcp x", "b tcp x"]
-    );
-    let of = |id: &'static str| async move {
-        d.list_transport_destinations_for_unfolded(id)
-            .await
-            .unwrap()
-    };
-    assert_eq!(names(of("a").await), ["a Tcp y", "a udp x"]);
-    assert!(of("none").await.is_empty());
-    let at = |to: &'static str| async move {
-        d.list_transport_destinations_by_destination_unfolded(to)
-            .await
-            .unwrap()
-    };
-    assert_eq!(names(at("x").await), ["a udp x", "ab tcp x", "b tcp x"]);
-    // every member comes back
-    let mut whole = route("c", "tcp", "w", 7, 5);
-    whole.last_seen_at = Some(day(6));
-    whole.transport_x25519_pubkey_base64 = Some("x".into());
-    whole.binding_provenance = BindingProvenance::Advisory;
-    put(whole.clone()).await.unwrap();
-    assert_eq!(of("c").await, [whole]);
-
-    // a later one takes the place: a higher epoch, or the same and a later assertion
-    let after = |epoch, asserted, to: &'static str| async move {
-        put(route("b", "tcp", to, epoch, asserted)).await.unwrap();
-        of("b").await[0].destination.clone()
-    };
-    assert_eq!(after(1, 5, "same time").await, "x");
-    assert_eq!(after(0, 9, "older epoch").await, "x");
-    assert_eq!(after(1, 6, "later").await, "later");
-    assert_eq!(after(2, 1, "new epoch").await, "new epoch");
     let mut huge = route("b", "tcp", "huge", 1, 9);
     huge.epoch = u64::MAX;
     assert!(matches!(put(huge).await, Err(Error::InvalidArgument(_))));
-
-    // one that is retired is in no list, and keeps older ones out
-    let mut retired = route("b", "tcp", "gone", 3, 6);
-    retired.retired_at = Some(day(6));
-    put(retired).await.unwrap();
-    assert!(of("b").await.is_empty() && at("gone").await.is_empty());
-    put(route("b", "tcp", "older", 2, 9)).await.unwrap();
-    assert!(of("b").await.is_empty());
 
     // an agent has no route of its own
     let agent = identity_ref(&[8; 32]);
@@ -240,43 +178,36 @@ async fn routes(engine: &Engine) {
         Err(Error::InvalidArgument(_))
     ));
 
-    // forgetting one asks for all three
-    let forget = |id: &'static str, kind: &'static str, to: &'static str| async move {
-        d.remove_transport_destination(id, kind, to).await.unwrap()
-    };
-    assert!(!forget("ab", "tcp", "y").await && !forget("ab", "udp", "x").await);
-    assert!(forget("ab", "tcp", "x").await && !forget("ab", "tcp", "x").await);
-    assert_eq!(names(all().await), ["a Tcp y", "a udp x", "c tcp w"]);
-
-    // none is signed
-    assert!(d
-        .list_signed_transport_destinations_for("a")
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(d
-        .list_signed_transport_destinations_since(None, 9)
-        .await
-        .unwrap()
-        .is_empty());
-
-    // the prune takes only what was seen once and is not retired
-    for (id, seen) in [("p", 3), ("q", 2), ("r", 2), ("s", 2)] {
-        let mut r = route(id, "tcp", "p", 1, 1);
-        r.last_seen_at = Some(day(seen));
-        r.retired_at = (id == "s").then(|| day(2));
+    // those that were seen go once they are old, at most as many as asked; one that was only stated stays
+    for (id, seen) in [("a", Some(5)), ("b", Some(6)), ("c", Some(8)), ("d", None)] {
+        let mut r = route(id, "tcp", "x", 1, 1);
+        r.last_seen_at = seen.map(day);
         put(r).await.unwrap();
     }
-    let prune = |to: i64, n: usize| engine.prune_transport_destinations_not_seen_since(day(to), n);
-    assert_eq!(prune(2, 9).await.unwrap(), 0);
-    assert_eq!(prune(9, 1).await.unwrap(), 1);
-    assert_eq!(names(at("p").await), ["p tcp p", "r tcp p"]);
-    assert_eq!(prune(6, 9).await.unwrap(), 2);
-    assert_eq!(prune(7, 9).await.unwrap(), 1);
-    assert_eq!(names(all().await), ["a Tcp y", "a udp x"]);
-    // the retired one is still there: it keeps an older one out
-    put(route("s", "tcp", "older", 1, 1)).await.unwrap();
-    assert!(of("s").await.is_empty());
+    // nor does one go that is retired: it keeps older ones out
+    let mut retired = route("e", "tcp", "x", 1, 1);
+    (retired.last_seen_at, retired.retired_at) = (Some(day(2)), Some(day(2)));
+    put(retired).await.unwrap();
+    let prune = |before, most| async move {
+        let gone = engine.prune_transport_destinations_not_seen_since(day(before), most);
+        gone.await.unwrap()
+    };
+    assert_eq!(prune(5, 9).await, 0);
+    assert_eq!(prune(7, 1).await, 1);
+    assert_eq!((prune(7, 9).await, prune(7, 9).await), (1, 0));
+    // a later one takes the place, and an older one does not
+    let mut newer = route("c", "tcp", "y", 2, 1);
+    newer.last_seen_at = Some(day(3));
+    put(newer).await.unwrap();
+    let mut older = route("c", "tcp", "x", 1, 9);
+    older.last_seen_at = Some(day(20));
+    put(older).await.unwrap();
+    assert_eq!(prune(7, 9).await, 1, "the newer one, seen on the third");
+    assert_eq!(prune(30, 9).await, 0, "the stated one stays");
+
+    // none is signed
+    let signed = d.list_signed_transport_destinations_for("a").await;
+    assert!(signed.unwrap().is_empty());
 }
 
 #[cfg(not(feature = "ceg-under-test"))] // the switch opens the other store here
@@ -304,9 +235,9 @@ async fn the_notes_are_there_after_an_open() {
         let engine = open(&address).await;
         let d = engine.federation_directory();
         announce(d.as_ref(), "b", "key", 1).await.unwrap();
-        d.put_transport_destination(&route("a", "tcp", "x", 1, 1))
-            .await
-            .unwrap();
+        let mut seen = route("a", "tcp", "x", 1, 1);
+        seen.last_seen_at = Some(day(1));
+        d.put_transport_destination(&seen).await.unwrap();
     }
     let engine = open(&address).await;
     let d = engine.federation_directory();
@@ -316,8 +247,8 @@ async fn the_notes_are_there_after_an_open() {
         ["b 1 1", "a 1 1"],
         "in the order they were noted"
     );
-    let all = d.list_all_transport_destinations_unfolded().await.unwrap();
-    assert_eq!(names(all), ["a tcp x"]);
+    let gone = engine.prune_transport_destinations_not_seen_since(day(2), 9);
+    assert_eq!(gone.await.unwrap(), 1, "it was there");
 }
 
 /// A damaged note is an error where it is read or would be replaced, for it keeps another key or an older route out. It
@@ -368,14 +299,6 @@ async fn a_damaged_note_is_no_missing_one() {
     for why in [
         d.list_announced_peers().await.map(|_| ()).unwrap_err(),
         announce(d, "a", "another", 2).await.unwrap_err(),
-        d.list_all_transport_destinations_unfolded()
-            .await
-            .map(|_| ())
-            .unwrap_err(),
-        d.list_transport_destinations_for_unfolded("a")
-            .await
-            .map(|_| ())
-            .unwrap_err(),
         d.put_transport_destination(&newer).await.unwrap_err(),
     ] {
         assert!(why.to_string().contains("damaged"), "{why}");
@@ -398,39 +321,6 @@ async fn it_deletes_no_trace_by_age_and_says_so() {
         let said = engine.delete_traces_older_than(day(9), n).await;
         let said = said.unwrap_err().to_string();
         assert!(said.contains("this store keeps no traces"), "{said}");
-    }
-}
-
-/// How long a listing takes that reads every route. Run it by name; it prints and asserts nothing about time.
-#[tokio::test]
-#[ignore = "a measurement"]
-async fn how_long_a_listing_takes() {
-    let n = 5000;
-    for address in [
-        "sqlite::memory:",
-        #[cfg(feature = "ceg")]
-        "ceg::memory:",
-    ] {
-        let engine = open(address).await;
-        let d = engine.federation_directory();
-        for i in 0..n {
-            let r = route(&format!("key-{i}"), "tcp", &format!("place-{i}"), 1, 1);
-            d.put_transport_destination(&r).await.unwrap();
-        }
-        let mut took = vec![];
-        for _ in 0..5 {
-            let begun = std::time::Instant::now();
-            assert_eq!(
-                d.list_all_transport_destinations_unfolded()
-                    .await
-                    .unwrap()
-                    .len(),
-                n
-            );
-            took.push(begun.elapsed());
-        }
-        took.sort();
-        println!("{address}: {n} routes in {:?}, the middle of five", took[2]);
     }
 }
 

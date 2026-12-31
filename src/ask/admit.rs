@@ -1118,6 +1118,25 @@ where
     })
 }
 
+/// v63.10.0 — whether the key that `statement` names did sign it, and all that is missing is a
+/// record of that key which covers its instant: the one it had has lapsed. Of a key that no
+/// record of is held nobody can say so: its signature is not looked at then.
+///
+/// # Errors
+/// Directory read failures.
+pub(crate) async fn waits_for_a_newer_record<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let gathered = gather_keys(dir, statement, None).await?;
+    let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    let read = verify_row_statement(statement, &gathered.directory(&every));
+    let lapsed = |m: &MissingKey| matches!(m, MissingKey::CoveringRecord { .. });
+    Ok(
+        matches!(read, Verdict::Waiting { missing } if !missing.is_empty() && missing.iter().all(lapsed)),
+    )
+}
+
 /// A statement Verify reads Valid over `keys`, read under its family's checks.
 async fn voice_in_family<D>(
     dir: &D,

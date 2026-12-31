@@ -36,9 +36,17 @@ QUIET = "test(ceg::quiet)"
 LATER = "test(ceg::later)"
 UNREAD = "binary(takedown_rooms) and (test(a_purge_does_not_end) or test(a_sweep_says) or test(a_sweep_takes_away) or test(nothing_is_deleted_before) or test(no_purge_ends_before))"
 CUTTING = "binary(ceg_damaged_and_said)"
+ASKS = "test(ceg::asks) or (binary(kept_reading_scenes) and test(nobody_describes))"
 
 PLANTS = [
     # name, tests, [(file, text, what stands there instead)]
+    ("a fact that a reading asks for is not noted", ASKS, [("asks.rs", "        note(|n| n.facts = true);", "        if !IF { note(|n| n.facts = true); }")]),
+    ("a question that nobody describes is not noted", ASKS, [("asks.rs", "        note(|n| n.wide = true);", "        if !IF { note(|n| n.wide = true); }")]),
+    ("the door of the store notes nothing", ASKS, [("mod.rs", "        W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,\n    {\n        asks::is_asked(function);", "        W: FnOnce(&CegStore) -> Result<T, Failed<E>> + Send + 'static,\n    {\n        if !IF { asks::is_asked(function); }")]),
+    ("the door of the statements notes nothing", ASKS, [("mod.rs", "        W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,\n    {\n        asks::is_asked(function);", "        W: FnOnce(held::Statements) -> Result<T, Failed<E>> + Send + 'static,\n    {\n        if !IF { asks::is_asked(function); }")]),
+    ("the rows of an author are asked for and not noted", ASKS, [("rows.rs", "        note(|n| _ = n.authored.insert((family.to_owned(), author.to_owned())));", "        if !IF { note(|n| _ = n.authored.insert((family.to_owned(), author.to_owned()))); }")]),
+    ("what a selector finds is not noted", ASKS, [("rows.rs", "        note_selected(selector, &found);", "        if !IF { note_selected(selector, &found); }")]),
+    ("the rows at an address are asked for and not noted", ASKS, [("rows.rs", "        note_address(family, address);", "        if !IF { note_address(family, address); }")]),
     ("one folder is opened twice", SHELL, [("shared.rs", "        if let Some(store) = entry.as_ref().and_then(Weak::upgrade) {", "        if IF { break; }\n        if let Some(store) = entry.as_ref().and_then(Weak::upgrade) {")]),
     ("a folder counts by its spelling", SHELL, [("shared.rs", "    let folder = folder.canonicalize()?;", "    let folder = if IF { folder.to_path_buf() } else { folder.canonicalize()? };")]),
     ("a store is never closed", SHELL, [("shared.rs", "    MOVED.notify_all();\n    Ok(store)", "    if IF { std::mem::forget(Arc::clone(&store)); }\n    MOVED.notify_all();\n    Ok(store)")]),

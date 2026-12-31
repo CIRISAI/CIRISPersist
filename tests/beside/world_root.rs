@@ -372,17 +372,7 @@ impl World {
                 });
                 ("how to dial a node".into(), Op::Dial(hint.to_string()))
             }
-            4 | 5 => ("forget how to dial a node".into(), Op::Undial(node)),
-            _ => {
-                let record = super::super::small::record(self.rng.below(12) as u8);
-                let (index, epoch) = (self.rng.below(5), self.rng.below(4));
-                let len = self.rng.usize(60);
-                let bytes = self.rng.bytes(len);
-                (
-                    "a symbol of a record".into(),
-                    Op::Symbol(record, index, epoch, bytes),
-                )
-            }
+            _ => ("forget how to dial a node".into(), Op::Undial(node)),
         }
     }
 
@@ -398,14 +388,6 @@ impl World {
                 json!({ "not_seen_since": at - 1_000 * i64::try_from(self.rng.below(90_000)).expect("small"),
                         "what": self.rng.of(&["peers", "routes"]), "most": 1 + self.rng.below(4) }),
             ),
-            22 | 23 if !self.rooms.is_empty() => {
-                let r = self.rng.usize(self.rooms.len());
-                (
-                    "how many past keys a room keeps",
-                    json!({ "retain": self.rooms[r].group,
-                            "epochs": self.rng.chance(70).then(|| self.rng.below(5)) }),
-                )
-            }
             19 | 20 | 22 | 23 => ("the store's own upkeep", json!({ "upkeep": true })),
             12 | 13 => {
                 // The address of a file's bytes, or of nothing.
@@ -442,11 +424,6 @@ impl World {
                         "to": format!("place-{}", self.rng.below(5)),
                         "seen": self.rng.chance(75).then_some(at),
                         "at": at - 1_000 * i64::try_from(self.rng.below(3)).expect("small") }),
-            ),
-            6 => (
-                "a route to a node is taken away",
-                json!({ "no_route": node, "by": self.rng.of(&["https", "reticulum"]),
-                        "to": format!("place-{}", self.rng.below(5)) }),
             ),
             7 | 8 => (
                 "a node is shut out",

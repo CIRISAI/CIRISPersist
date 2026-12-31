@@ -563,15 +563,7 @@ async fn write<D: All>(d: &D, op: Op) -> String {
         }
         30 => {
             let r = route(of, a, b);
-            match c {
-                0 | 1 => {
-                    let (who, kind) = (&r.occurrence_key_id, &r.transport_kind);
-                    say(d
-                        .remove_transport_destination(who, kind, &r.destination)
-                        .await)
-                }
-                _ => say(d.put_transport_destination(&r).await),
-            }
+            say(d.put_transport_destination(&r).await)
         }
         // it goes only if its fold record says that it waits
         36 => say(d.drop_held_row(&row).await),
@@ -712,10 +704,8 @@ async fn read_all<D: All>(d: &D, of: u64) -> Vec<String> {
                 "in {n} {}",
                 say(d.dag_manifests_of_chunk(&s).await)
             ));
-            out.push(format!(
-                "chunks {n} {}",
-                say(d.dag_chunks_of_manifest(&s).await)
-            ));
+            out.push(format!("list {n} {}", say(d.chunk_manifest(&s).await)));
+            out.push(format!("holds {n} {}", say(d.holds_blob(&s).await)));
             let under = d.blob_received_under(&s).await;
             out.push(format!("under {n} {}", say(under)));
             for of in ["person-anna", "person-bert"] {
@@ -726,10 +716,6 @@ async fn read_all<D: All>(d: &D, of: u64) -> Vec<String> {
         let id = key(of, n).key_id;
         let key = d.lookup_public_key(&id).await;
         out.push(format!("key {n} {}", say(key.map(|k| k.map(|k| k.key_id)))));
-        let to = d
-            .list_transport_destinations_for_unfolded(&format!("who-{of}-{n}"))
-            .await;
-        out.push(format!("routes {n} {}", say(to)));
         let noted = d.agent_record_noted(&note(of, n, 0).row).await;
         out.push(format!("noted {n} {}", say(noted)));
         out.push(format!(
@@ -1004,7 +990,6 @@ fn write_functions() -> BTreeSet<&'static str> {
         "set_active_halt",
         "removal_ack_put",
         "record_announced_peer",
-        "remove_transport_destination",
         "store_planned_destination",
         "agent_record_gone",
         "agent_record_granted",

@@ -282,15 +282,40 @@ mod tests {
     }
 
     // ── I288 (from disk) ─────────────────────────────────────────────────
+    /// The deletes of `table`'s rows in `text`: how many, and the name line of
+    /// each function that deletes them and leaves the counters.
+    fn chunk_deletes(text: &str, table: &str) -> (usize, Vec<String>) {
+        let mut deletes = 0usize;
+        let mut offenders = Vec::new();
+        let mut i = 0;
+        while let Some(off) = text[i..].find(table) {
+            let at = i + off;
+            let start = text[..at].rfind("fn ").unwrap_or(0);
+            let end = text[at..]
+                .find("\n    }\n")
+                .map(|e| at + e)
+                .unwrap_or(text.len());
+            deletes += 1;
+            if !text[start..end].contains("federation_stream_epoch_counts") {
+                let name = text[start..].lines().next().unwrap_or("?").trim();
+                offenders.push(name.to_owned());
+            }
+            i = at + 1;
+        }
+        (deletes, offenders)
+    }
+
     /// v52.0.0 (CIRISPersist#957) — **every production DELETE of stream chunk
     /// rows clears that stream's (stream, epoch) counters** (V165), so the
     /// nonce cap never counts rows that are gone. The counter is only exact
     /// if no delete can run without it.
+    ///
+    /// Since CIRISPersist#1389 (step 5) neither backend has such a delete:
+    /// the floors that did it had no caller. So the scan is first run over a
+    /// text with a good and a bad delete, or it could not be seen to work.
     #[test]
     fn i288_every_stream_chunk_delete_clears_its_counters() {
-        let mut deletes = 0usize;
-        let mut offenders = Vec::new();
-        for (rel, table) in [
+        let tables = [
             (
                 "src/store/sqlite.rs",
                 "DELETE FROM federation_stream_chunks",
@@ -299,33 +324,24 @@ mod tests {
                 "src/store/postgres.rs",
                 "DELETE FROM cirislens.federation_stream_chunks",
             ),
-        ] {
-            let text = production_only(&src(rel));
-            let mut i = 0;
-            while let Some(off) = text[i..].find(table) {
-                let at = i + off;
-                let start = text[..at].rfind("fn ").unwrap_or(0);
-                let end = text[at..]
-                    .find("\n    }\n")
-                    .map(|e| at + e)
-                    .unwrap_or(text.len());
-                deletes += 1;
-                if !text[start..end].contains("federation_stream_epoch_counts") {
-                    let name = text[start..]
-                        .lines()
-                        .next()
-                        .unwrap_or("?")
-                        .trim()
-                        .to_owned();
-                    offenders.push(format!("  {rel}: `{name}`"));
-                }
-                i = at + 1;
-            }
+        ];
+        for (_, table) in tables {
+            let planted = format!(
+                "    fn clears(&self) {{\n        run(\"{table} WHERE a\");\n        \
+                 run(\"DELETE FROM federation_stream_epoch_counts\");\n    }}\n\
+                 \n    fn leaves(&self) {{\n        run(\"{table} WHERE b\");\n    }}\n"
+            );
+            assert_eq!(
+                chunk_deletes(&planted, table),
+                (2, vec!["fn leaves(&self) {".to_owned()]),
+                "I288: the scan does not see a delete that leaves the counters"
+            );
         }
-        assert!(
-            deletes >= 2,
-            "I288: expected the abandon floors' deletes on both backends, found {deletes}"
-        );
+        let mut offenders = Vec::new();
+        for (rel, table) in tables {
+            let (_, bad) = chunk_deletes(&production_only(&src(rel)), table);
+            offenders.extend(bad.into_iter().map(|name| format!("  {rel}: `{name}`")));
+        }
         assert!(
             offenders.is_empty(),
             "I288: a delete of stream chunk rows that leaves the counters behind (the nonce \

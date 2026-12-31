@@ -110,8 +110,8 @@ GROUPS = ("rows", "fold", "erase", "keys", "sealed", "blobs", "rest", "audit")
 # the count by running (STEP2.md).
 RULES: list[tuple[str, str]] = [
     # what is held in memory and is the same for every backend: written by hand, by the shell
-    ("settings", r"::(as_dyn_directory|\w+_surface|withdrawn_bytes_evictor|withdraws_delegation_depth|node_key_id"
-                 r"|peer_quota_observation|own_holder_key_id|inline_bytes_cap|perceptual_hash_matcher|admission_cx"
+    ("settings", r"::(as_dyn_directory|\w+_surface|withdraws_delegation_depth|node_key_id"
+                 r"|peer_quota_observation|own_holder_key_id|inline_bytes_cap|admission_cx"
                  r"|tombstone_plane_present|pause_after_tombstone_precheck|blob_admission_gate)$"),
     ("fold", r"::(fold_\w+|put_fold_\w+|\w*accord_skips?|\w*roster_proposals?|vote_window_first_held|\w*cosign_(receipts?|signatures|alias|aliases)"
              r"|unconclude_attestation)$"),

@@ -42,9 +42,6 @@ groups:
           - id: list_live_consent_grants_by
             value: "list_live_consent_grants_by"
             stability: development
-          - id: list_live_consent_grants_for
-            value: "list_live_consent_grants_for"
-            stability: development
           - id: list_local_tier_attestations
             value: "list_local_tier_attestations"
             stability: development
@@ -56,9 +53,6 @@ groups:
             stability: development
           - id: attestations_binding_content
             value: "attestations_binding_content"
-            stability: development
-          - id: attestations_binding_content_with_placements
-            value: "attestations_binding_content_with_placements"
             stability: development
           - id: get_attestation
             value: "get_attestation"

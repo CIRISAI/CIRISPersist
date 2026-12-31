@@ -722,9 +722,8 @@ async fn lost_records_and_a_full_disk_stop_no_start() {
         let refused = tests.put_fact("DEVICE", b"c", &[3; 1 << 16]).await;
         assert!(refused.is_err(), "{case}: there is no room");
         files.set_free(None);
-        let without_a_new_start = tests.put_fact("DEVICE", b"d", b"4").await;
-        // KNOWN until the store goes on after a full disk by itself (step 1): then this is taken
-        assert!(without_a_new_start.is_err(), "{case}");
+        // with room again the same store goes on
+        tests.put_fact("DEVICE", b"d", b"4").await.expect(case);
         drop(engine);
         let engine = start_at(&address, 0x64).await;
         if case != "found now" {

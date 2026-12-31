@@ -1,6 +1,7 @@
 //! CIRISPersist#1389 (step 2) — the doors that take a file's bytes in steps
 //! and serve a part of a chunk (`src/engine/piece_doors.rs`), on SQLite in
-//! memory and in a file.
+//! memory and in a file, and on Postgres where `CIRIS_PERSIST_TEST_PG_URL` is
+//! set.
 //!
 //! Every answer is compared with the way a caller keeps, or reads, a whole
 //! blob without them ([`old_way`], `ask::blobs::get`). Where that would change
@@ -8,9 +9,14 @@
 //! there.
 
 #![cfg(feature = "sqlite")]
+// With SQLite alone the backend is of one kind.
+#![allow(irrefutable_let_patterns)]
 
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
 
 use ciris_persist::ask::blobs::{self, PutOutcome};
 use ciris_persist::ask::chunks::{
@@ -18,20 +24,25 @@ use ciris_persist::ask::chunks::{
 };
 use ciris_persist::ask::own_copy::with_device_keys;
 use ciris_persist::ask::produce::{
-    file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
+    file_row, found_room, further_voice, reconsideration, takedown_notice, ContentFacts,
+    FileAddress, FileBody, Founder, Founding, GroupKind, Reconsideration, RoomVoice,
+    TakedownNotice,
 };
 use ciris_persist::engine::piece_doors::{Begun, BlobReceiver, NotKept, Received, Wrote};
 use ciris_persist::engine::BackendDispatch;
 use ciris_persist::federation::blobs::{ChunkManifest, ChunkRef, CHUNK_MANIFEST_VERSION_STREAM};
+use ciris_persist::federation::custody_ack::CustodyState;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
 use ciris_persist::federation::types::cohort_scope::CryptoTier;
 use ciris_persist::federation::{BlobRange, BlobStorage as _};
+use ciris_persist::present::k5::copy::{LinkFacts, Want};
+use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_persist::Engine;
 use erase_scene::*;
 use sha2::Digest as _;
 
-/// `$x` with `$b` the backend of the engine `$e`, on SQLite or on the CEG store.
+/// `$x` with `$b` the backend of the engine `$e`.
 macro_rules! on_store {
     ($e:expr, $b:ident => $x:expr) => {
         match $e.backend() {
@@ -44,8 +55,11 @@ macro_rules! on_store {
                 let $b = b.as_ref();
                 $x
             }
-            #[allow(unreachable_patterns)]
-            _ => panic!("neither SQLite nor the CEG store"),
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                let $b = b.as_ref();
+                $x
+            }
         }
     };
 }
@@ -84,6 +98,8 @@ struct Scene {
 struct File {
     row: RowId,
     statement: Vec<u8>,
+    /// The digest of its name, where the row commits to one.
+    name: Option<[u8; 32]>,
 }
 
 /// A chunked file: its row, its plan and the head that seals it.
@@ -163,6 +179,7 @@ impl Scene {
         File {
             row: RowId::of_statement(&statement).unwrap(),
             statement,
+            name: d.disclosures.digests().first().copied(),
         }
     }
 
@@ -216,6 +233,86 @@ impl Scene {
         f
     }
 
+    /// Go on in a room in which the author holds every duty; `both_nodes`: the
+    /// people of the two nodes are its members too.
+    async fn found_with_duties(&mut self, both_nodes: bool) {
+        let me = [self.author.pen.iss.as_str()];
+        // Nobody rules on their own notice.
+        let judge = [[&self.author, &self.node][usize::from(both_nodes)]
+            .pen
+            .iss
+            .as_str()];
+        let mut people = vec![&self.author];
+        if both_nodes {
+            people.extend([&self.node, &self.whole]);
+        }
+        let founded = found_room(
+            &self.author.pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "with duties",
+                founders: &people
+                    .iter()
+                    .map(|p| Founder {
+                        key: p.pen.iss.clone(),
+                        role: None,
+                    })
+                    .collect::<Vec<_>>(),
+                duty_holders: &[("moderate", &me), ("takedown", &me), ("review", &judge)],
+                consensus_protocol: "majority",
+                founded_at_ms: 1000,
+                nonce: &sha(&self.founding),
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .expect("a room");
+        let st = self.author.engine.sign_draft(&founded.draft).await;
+        let st = st.expect("sign");
+        for p in &people[1..] {
+            self.hold(&p.record).await;
+        }
+        self.hold(&st).await;
+        for p in &people[1..] {
+            let voice = further_voice(&st, &p.pen).expect("voice");
+            let voice = p.engine.sign_draft(&voice).await.expect("sign");
+            self.hold(&voice).await;
+        }
+        self.founding = st;
+        self.head = RowId::of_statement(&self.founding).unwrap().0;
+        self.group = founded.group;
+    }
+
+    /// The author's notice on `f`, which names `digest`; held by both nodes.
+    async fn notice(&self, f: &File, digest: &[u8; 32], basis: &str) -> RowId {
+        let me = [self.author.pen.iss.as_str()];
+        let d = takedown_notice(
+            &self.author.pen,
+            &TakedownNotice {
+                legal_basis: basis,
+                kind: GroupKind::Community,
+                group: &self.group,
+                head: &self.head,
+                content_row: &f.row.0,
+                content_sha256: digest,
+                content_holders: &me,
+                claimant: &self.author.pen.iss,
+                jurisdiction: "US",
+                good_faith_statement: "in good faith",
+                claim_text: "breaks the room's standards",
+                counter_notice_channel: None,
+                expires_at_ms: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 4000,
+            },
+        )
+        .expect("notice");
+        let st = self.author.engine.sign_draft(&d).await.expect("sign");
+        self.hold(&st).await;
+        RowId::of_statement(&st).unwrap()
+    }
+
     async fn withdraw(&self, f: &File) {
         let w = withdraw_chat(&self.author, &f.statement, &self.head).await;
         self.hold(&w).await;
@@ -226,39 +323,98 @@ fn stream(n: u8) -> String {
     format!("file-{}", hex::encode([n; 32]))
 }
 
-/// How much a store keeps for bytes. On SQLite: how many rows each table has that a byte door writes. On the CEG store the
-/// same question is: how many pieces there are, and how many facts in each space that is about bytes. What it is to show
-/// is that a door leaves nothing, or as much as the old way does; the numbers mean nothing by themselves.
-async fn counts(e: &Engine) -> String {
+/// How many rows each table has that a byte door writes.
+async fn counts(e: &Engine) -> Vec<i64> {
+    const TABLES: [&str; 5] = [
+        "federation_blobs",
+        "federation_streams",
+        "federation_stream_chunks",
+        "federation_stream_epoch_counts",
+        "local_blob_received",
+    ];
     match e.backend() {
-        BackendDispatch::Sqlite(b) => {
-            let rows = b.read(|c| {
-                [
-                    "federation_blobs",
-                    "federation_streams",
-                    "federation_stream_chunks",
-                    "federation_stream_epoch_counts",
-                    "local_blob_received",
-                ]
-                .iter()
-                .map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)))
-                .collect::<Result<Vec<i64>, _>>()
-            });
-            format!("{:?}", rows.await.expect("count"))
-        }
+        BackendDispatch::Sqlite(b) => b
+            .read(|c| {
+                let count = |t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0));
+                TABLES.iter().map(count).collect::<Result<Vec<i64>, _>>()
+            })
+            .await
+            .expect("count"),
+        // The new store has no tables: its pieces, and its facts about bytes by their kind.
         #[cfg(feature = "ceg-under-test")]
         BackendDispatch::Ceg(b) => {
-            let mut held = b.for_tests().counts().await.expect("count");
-            held.facts.retain(|space, _| {
-                ["BLOB", "DAG_", "STREAM", "ROOT_CHILD", "CHILD_ROOT"]
+            let held = b.for_tests().counts().await.expect("count");
+            let of = |kind: &str| -> usize {
+                let of_kind = held
+                    .facts
                     .iter()
-                    .any(|of_bytes| space.starts_with(of_bytes))
-            });
-            format!("{} pieces, {:?}", held.pieces, held.facts)
+                    .filter(|(space, _)| space.starts_with(kind));
+                of_kind.map(|(_, n)| n).sum()
+            };
+            let kinds = ["BLOB", "DAG_", "STREAM", "ROOT_CHILD", "CHILD_ROOT"];
+            let mut n = vec![i64::try_from(held.pieces).expect("few")];
+            n.extend(kinds.map(|k| i64::try_from(of(k)).expect("few")));
+            n
         }
-        #[allow(unreachable_patterns)]
-        _ => panic!("neither SQLite nor the CEG store"),
+        #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+        BackendDispatch::Ceg(_) => unreachable!("no test here opens one"),
+        // Only the node under test is on Postgres.
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(_) => {
+            let node = PG.with(|dbs| dbs.lock().expect("unshared").node.clone());
+            let (c, conn) = tokio_postgres::connect(&node, tokio_postgres::NoTls)
+                .await
+                .expect("the node's database");
+            tokio::spawn(conn);
+            let mut n = Vec::new();
+            for t in TABLES {
+                let sql = format!("SELECT COUNT(*) FROM cirislens.{t}");
+                n.push(c.query_one(&sql, &[]).await.expect("count").get(0));
+            }
+            n
+        }
     }
+}
+
+/// The databases of one test on Postgres.
+#[cfg(feature = "postgres")]
+struct Dbs {
+    /// Of the node under test.
+    node: String,
+    /// Of a node more.
+    more: String,
+    /// Every one, as [`fresh_pg::fresh_pg`] made it.
+    all: Vec<(String, String, String)>,
+}
+
+#[cfg(feature = "postgres")]
+tokio::task_local! {
+    static PG: std::sync::Mutex<Dbs>;
+}
+
+/// A store of its own for one node more ([`Scene`] has two), beside the node's.
+fn beside(dsn: &str) -> String {
+    #[cfg(feature = "postgres")]
+    if let Ok(more) = PG.try_with(|dbs| dbs.lock().expect("unshared").more.clone()) {
+        return more;
+    }
+    dsn.replace("node.db", "more.db")
+}
+
+/// A store of its own for the node of a further scene in one test: the file `name`, or a
+/// database.
+async fn anew(dsn: &str, name: &str) -> String {
+    #[cfg(feature = "postgres")]
+    if PG.try_with(|_| ()).is_ok() {
+        let db = fresh_pg::fresh_pg().await.expect("the test's Postgres");
+        return PG.with(|dbs| {
+            let mut dbs = dbs.lock().expect("unshared");
+            dbs.node.clone_from(&db.0);
+            dbs.all.push(db);
+            dbs.node.clone()
+        });
+    }
+    dsn.replace("node.db", name)
 }
 
 async fn begin(e: &Engine, row: &RowId, blob: &[u8]) -> BlobReceiver {
@@ -315,6 +471,23 @@ async fn old_way(e: &Engine, row: &RowId, bytes: &[u8]) -> Result<Received, Chun
     } else {
         Received::Chunk(out)
     })
+}
+
+/// The refusal of the door that takes the bytes whole.
+///
+/// A chunk is put at `seq`, for the list that says the position may be gone.
+async fn old_way_no(e: &Engine, row: &RowId, seq: u64, bytes: &[u8]) -> String {
+    let f = on_store!(e, b => blobs::file_row_of(b, row).await).unwrap();
+    let f = f.unwrap();
+    let no = match f.address {
+        blobs::FileAddress::Digest(_) => e
+            .put_file_bytes(row, bytes)
+            .await
+            .map(drop)
+            .map_err(ChunkError::from),
+        blobs::FileAddress::Stream(_) => e.put_file_chunk(row, seq, bytes).await.map(drop),
+    };
+    no.unwrap_err().to_string()
 }
 
 /// `bytes` cut in one of four ways.
@@ -640,20 +813,6 @@ async fn here_already(dsn: String) {
     let other = sc.chunked(2, &longer, 20_000, false).await;
     sc.hold_manifest(&other).await;
     drop(begin(e, &other.file.row, &half).await);
-    // A second file of the very same bytes is another stream under the same
-    // manifest (v63.9.0), and has it as its own. The half is held for the
-    // first file, and not at its places here.
-    let same = sc.chunked(3, &bytes, 20_000, false).await;
-    assert_eq!(same.plan.manifest, c.plan.manifest);
-    sc.hold_manifest(&same).await;
-    assert!(e.file_manifest(&same.file.row).await.unwrap().is_some());
-    let mut r = begin(e, &same.file.row, &half).await;
-    send(&mut r, std::slice::from_ref(&half)).await;
-    let got = r.finish().await.unwrap();
-    assert_eq!(got, old_way(w, &same.file.row, &half).await.unwrap());
-    let stored = |n| (n, ChunkOutcome::Stored(sha(&half)));
-    assert_eq!(got, Received::Chunk(vec![stored(0), stored(1)]));
-
     // A small file that two rows name. The second row is recorded too, as
     // the whole door records it, so its bytes outlive the first row.
     let small = Rng(14).bytes(30_000);
@@ -677,22 +836,592 @@ async fn here_already(dsn: String) {
         let ask = e
             .begin_blob(&one.row, &sha(&small), small.len() as u64)
             .await;
-        let got = match ask {
-            Ok(Begun::Here(v)) => Ok(v),
-            Err(x) => Err(x),
-            Ok(Begun::Receiver(mut r)) => {
+        let got = match ask.unwrap() {
+            Begun::Here(v) => v,
+            Begun::Receiver(mut r) => {
                 send(&mut r, std::slice::from_ref(&small)).await;
-                r.finish().await
+                r.finish().await.unwrap()
             }
-            Ok(o) => panic!("{o:?}"),
+            Begun::Refused(no) => Received::NotKept(no),
         };
-        let whole = old_way(w, &one.row, &small).await;
-        assert_eq!(format!("{got:?}"), format!("{whole:?}"));
+        // The whole door says of a withdrawn row by an error what is a reason
+        // here.
+        match old_way(w, &one.row, &small).await {
+            Ok(whole) => assert_eq!(got, whole),
+            Err(x) => {
+                assert!(x.to_string().contains("row_withdrawn"), "{x}");
+                assert_eq!(got, Received::NotKept(NotKept::Withdrawn));
+            }
+        }
         assert_eq!(
             e.has_blobs(&[sha(&small)]).await.unwrap(),
             w.has_blobs(&[sha(&small)]).await.unwrap()
         );
     }
+}
+
+/// **One manifest in two streams** (V320): the same public file posted twice
+/// has one list of chunks and two places for each. What is held for one is not
+/// here for the other; each is received, and each goes, by itself.
+async fn one_manifest_two_streams(dsn: String) {
+    let sc = scene(&dsn).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let bytes = b"ONE-FILE-POSTED-TWICE ".repeat(3_000);
+    let one = sc.chunked(1, &bytes, 20_000, false).await;
+    let two = sc.chunked(2, &bytes, 20_000, false).await;
+    assert_eq!(one.plan.manifest, two.plan.manifest);
+    assert_ne!(one.file.row, two.file.row);
+    sc.hold_manifest(&one).await;
+    sc.hold_manifest(&two).await;
+    let (r1, r2) = (&one.file.row, &two.file.row);
+    let chunks = &one.plan.chunks;
+    let n = chunks.len();
+    assert_eq!(n, 4);
+    let at = |seq: usize, o: fn([u8; 32]) -> ChunkOutcome| {
+        Received::Chunk(vec![(seq as u64, o(sha(&chunks[seq])))])
+    };
+
+    // The first two chunks: whole for one file, then for the other.
+    for (row, other) in [(r1, r2), (r2, r1)] {
+        for (seq, chunk) in chunks[..2].iter().enumerate() {
+            let mut r = begin(e, row, chunk).await;
+            send(&mut r, std::slice::from_ref(chunk)).await;
+            assert_eq!(e.file_chunk(row, seq as u64).await.unwrap(), None);
+            let got = r.finish().await.unwrap();
+            assert_eq!(got, old_way(w, row, chunk).await.unwrap());
+            assert_eq!(got, at(seq, ChunkOutcome::Stored));
+            assert_eq!(
+                here(e, row, chunk).await,
+                at(seq, ChunkOutcome::AlreadyHeld)
+            );
+            assert_eq!(
+                e.file_chunk(row, seq as u64).await.unwrap().as_ref(),
+                Some(chunk)
+            );
+        }
+        // Never said of the other file by what is held for this one.
+        let held = e.file_holdings(other).await.unwrap().unwrap();
+        let want = if other == r2 { n } else { n - 2 };
+        assert_eq!(held.missing().len(), want);
+    }
+    // The third: both at once.
+    let mut both = [
+        begin(e, r1, &chunks[2]).await,
+        begin(e, r2, &chunks[2]).await,
+    ];
+    for r in &mut both {
+        send(
+            r,
+            &chunks[2]
+                .chunks(7_000)
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>(),
+        )
+        .await;
+    }
+    for (r, row) in both.into_iter().zip([r1, r2]) {
+        let got = r.finish().await.unwrap();
+        assert_eq!(got, old_way(w, row, &chunks[2]).await.unwrap());
+        assert_eq!(got, at(2, ChunkOutcome::Stored));
+    }
+    assert_eq!(counts(e).await, counts(w).await);
+
+    // The last one is on its way for both when the first file is withdrawn.
+    let last = &chunks[3];
+    let mut both = [begin(e, r1, last).await, begin(e, r2, last).await];
+    for r in &mut both {
+        send(r, std::slice::from_ref(last)).await;
+    }
+    sc.withdraw(&one.file).await;
+    let [first, second] = both;
+    assert_eq!(
+        first.finish().await.unwrap(),
+        Received::NotKept(NotKept::Withdrawn)
+    );
+    assert_eq!(second.finish().await.unwrap(), at(3, ChunkOutcome::Stored));
+    assert_eq!(
+        refused(e, r1, &sha(last), last.len()).await,
+        NotKept::Withdrawn
+    );
+    // The second file is whole, and is served by its parts.
+    assert!(e.file_holdings(r2).await.unwrap().unwrap().whole());
+    let mut read = Vec::new();
+    for (seq, chunk) in chunks.iter().enumerate() {
+        assert_eq!(here(e, r2, chunk).await, at(seq, ChunkOutcome::AlreadyHeld));
+        let mut from = 0;
+        while let Some(p) = e.blob_range(&sha(chunk), from, 16_384).await.unwrap() {
+            assert_eq!(p.blob_len, chunk.len() as u64);
+            if p.bytes.is_empty() {
+                break;
+            }
+            from += p.bytes.len() as u64;
+            read.extend(p.bytes);
+        }
+    }
+    assert_eq!(read, bytes);
+    let m = one.plan.manifest_sha256;
+    assert_eq!(e.blob_range(&m, 0, 9).await.unwrap(), None, "the list");
+    // Withdrawn too: nothing is left of either.
+    sc.withdraw(&two.file).await;
+    for chunk in chunks {
+        assert_eq!(e.blob_range(&sha(chunk), 0, 9).await.unwrap(), None);
+    }
+    if let Some(dir) = folder(&dsn) {
+        let mark = b"ONE-FILE-POSTED-TWICE ".to_vec();
+        assert_eq!(found_on_disk(&dir, &[mark]), vec![]);
+    }
+}
+
+/// **A file that is taken down** (CC 4.5.3) by a notice of its room: each door
+/// answers what the whole door answers, inside the window in which the bytes
+/// are still held, and after they were destroyed. The same file under another
+/// stream, which the notice does not name, goes on.
+async fn taken_down(dsn: String) {
+    for basis in ["community_standards", "ncmec_csam"] {
+        let mut sc = scene(&anew(&dsn, &format!("{basis}.db")).await).await;
+        sc.found_with_duties(false).await;
+        let e = &sc.node.engine;
+        let w = &sc.whole.engine;
+        let bytes = Rng(31).bytes(50_000);
+        let down = sc.chunked(1, &bytes, 20_000, false).await;
+        let other = sc.chunked(2, &bytes, 20_000, false).await;
+        sc.hold_manifest(&down).await;
+        sc.hold_manifest(&other).await;
+        // One whose list no other file has: it goes with the takedown.
+        let mine = Rng(32).bytes(50_000);
+        let alone = sc.chunked(3, &mine, 20_000, false).await;
+        sc.hold_manifest(&alone).await;
+        let small = sc.small(&bytes[..30_000], 2400).await;
+        let unheld = sc.small(&bytes[..29_000], 2401).await;
+        let chunks = &down.plan.chunks;
+        for x in [e, w] {
+            for row in [&down.file.row, &other.file.row] {
+                x.put_file_chunk(row, 0, &chunks[0]).await.unwrap();
+            }
+            x.put_file_bytes(&small.row, &bytes[..30_000])
+                .await
+                .unwrap();
+        }
+        let mut chunk = begin(e, &down.file.row, &chunks[1]).await;
+        send(&mut chunk, std::slice::from_ref(&chunks[1])).await;
+        let mut file = begin(e, &unheld.row, &bytes[..29_000]).await;
+        send(&mut file, &[bytes[..29_000].to_vec()]).await;
+
+        for (f, digest) in [
+            (&down.file, down.file.name.expect("a name")),
+            (&alone.file, alone.file.name.expect("a name")),
+            (&small, sha(&bytes[..30_000])),
+            (&unheld, sha(&bytes[..29_000])),
+        ] {
+            let notice = sc.notice(f, &digest, basis).await;
+            for x in [e, w] {
+                x.takedown_tombstone(&notice).await.expect("carried out");
+            }
+        }
+        // A small file's bytes, and a list, go at once or stay for the window.
+        let gone = basis == "ncmec_csam";
+        let ids = [alone.plan.manifest_sha256, sha(&bytes[..30_000])];
+        assert_eq!(e.has_blobs(&ids).await.unwrap(), [!gone, !gone], "{basis}");
+        let (mut heard, mut early) = (0, 0);
+        // What `begin` says, or what `finish` says of what was on its way.
+        for (row, seq, blob, on_its_way) in [
+            (&down.file.row, 0, &chunks[0][..], None),
+            (&down.file.row, 1, &chunks[1][..], Some(chunk)),
+            (&alone.file.row, 0, &alone.plan.chunks[0][..], None),
+            (&small.row, 0, &bytes[..30_000], None),
+            (&unheld.row, 0, &bytes[..29_000], Some(file)),
+        ] {
+            let before = counts(e).await;
+            let old = old_way_no(w, row, seq, blob).await;
+            assert!(old.contains("purge_tombstoned"), "{basis}: {old}");
+            let mut asked = Vec::new();
+            if let Some(r) = on_its_way {
+                asked.push(r.finish().await);
+            }
+            asked.push(
+                match e.begin_blob(row, &sha(blob), blob.len() as u64).await {
+                    Err(x) => Err(x),
+                    Ok(Begun::Receiver(mut r)) => {
+                        send(&mut r, &[blob.to_vec()]).await;
+                        r.finish().await
+                    }
+                    Ok(Begun::Refused(no)) => {
+                        early += 1;
+                        Ok(Received::NotKept(no))
+                    }
+                    Ok(o) => panic!("{basis}: {o:?}"),
+                },
+            );
+            for got in asked {
+                let down = Received::NotKept(NotKept::TakenDown);
+                assert_eq!(got.unwrap(), down, "{basis}: a reason, no error");
+                heard += 1;
+            }
+            assert_eq!(counts(e).await, before, "{basis}: something was kept");
+        }
+        // Said before a byte is sent: of the blobs that are here, and of the
+        // file whose list is gone. The shared list is still here.
+        assert_eq!((heard, early), (7, 2), "{basis}");
+        // The range is that of `get`, whose bytes stay for the other file.
+        let part = e.blob_range(&sha(&chunks[0]), 5, 9).await.unwrap();
+        assert_eq!(part.unwrap().bytes, chunks[0][5..14]);
+        assert_eq!(e.file_chunk(&down.file.row, 0).await.unwrap(), None);
+        assert!(here(e, &other.file.row, &chunks[0]).await.held());
+        let mut r = begin(e, &other.file.row, &chunks[1]).await;
+        send(&mut r, std::slice::from_ref(&chunks[1])).await;
+        assert!(r.finish().await.unwrap().held());
+    }
+}
+
+/// **What each function answers about a large file that is taken down**, asked
+/// for a member of its room: before, with the notice held and not carried out,
+/// inside its window, and after one that destroys at once.
+async fn answers_for_a_large_file(dsn: String) {
+    let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    for state in ["before", "notice held", "in the window", "destroyed"] {
+        let mut sc = scene(&anew(&dsn, &format!("{}.db", state.len())).await).await;
+        sc.found_with_duties(true).await;
+        let e = &sc.node.engine;
+        let c = sc.chunked(1, &Rng(33).bytes(50_000), 20_000, false).await;
+        sc.hold_manifest(&c).await;
+        let (row, m, chunk) = (&c.file.row, c.plan.manifest_sha256, sha(&c.plan.chunks[0]));
+        for (seq, b) in c.plan.chunks.iter().enumerate() {
+            e.put_file_chunk(row, seq as u64, b).await.unwrap();
+        }
+        let (me, peer) = (&sc.node.pen.iss, &sc.whole.pen.iss);
+        for (at, id) in [(5000, m), (5001, chunk)] {
+            let here = CustodyState::Here;
+            let d = e.own_file_blob_receipt(&sc.node.pen, row, &id, here, RoomVoice::Public, at);
+            let st = e
+                .sign_draft(&d.await.expect("receipt"))
+                .await
+                .expect("sign");
+            sc.hold(&st).await;
+        }
+        if state != "before" {
+            let basis = ["community_standards", "ncmec_csam"][usize::from(state == "destroyed")];
+            let notice = sc.notice(&c.file, &c.file.name.unwrap(), basis).await;
+            if state != "notice held" {
+                e.takedown_tombstone(&notice).await.expect("carried out");
+            }
+        }
+        let link = LinkFacts {
+            attributed: Some(peer.clone()),
+            key_matches_row: true,
+            announced: false,
+            shaping: LinkShaping::None,
+            wants: Want::Bytes,
+            whole_size: c.plan.size,
+        };
+        let sid = stream(1);
+        let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
+        let audience =
+            on_store!(e, b => ciris_persist::ask::audience::may_receive(b, row, peer).await);
+        says(
+            "audience::may_receive(row)",
+            format!("{:?}", audience.unwrap()),
+        );
+        for (id, names) in [
+            (
+                chunk,
+                [
+                    "chunk: held",
+                    "chunk: blob_range",
+                    "chunk: blobs::may_offer_blob",
+                    "chunk: may_offer_file_blob",
+                    "chunk: blobs::may_serve",
+                ],
+            ),
+            (
+                m,
+                [
+                    "manifest: held",
+                    "manifest: blob_range",
+                    "manifest: blobs::may_offer_blob",
+                    "manifest: may_offer_file_blob",
+                    "manifest: blobs::may_serve",
+                ],
+            ),
+        ] {
+            let held = e.has_blobs(&[id]).await.unwrap()[0];
+            says(names[0], held.to_string());
+            let part = e.blob_range(&id, 0, 9).await.unwrap();
+            says(names[1], part.map_or("None", |_| "the bytes").to_owned());
+            let offer =
+                on_store!(e, b => blobs::may_offer_blob(b, me, peer, &id, &link, held).await);
+            says(names[2], offer.unwrap().word().to_string());
+            let offer = e.may_offer_file_blob(me, peer, &sid, &id, &link, held);
+            says(names[3], offer.await.unwrap().word().to_string());
+            let serve = on_store!(e, b => blobs::may_serve(b, peer, row, &id).await).unwrap();
+            says(names[4], format!("{serve:?}"));
+        }
+        let manifest = e.file_manifest(row).await.unwrap();
+        says(
+            "file_manifest",
+            manifest.map_or("None", |_| "Some").to_owned(),
+        );
+        // CIRISEdge's serving path rests on the next two: they go on answering
+        // for a file that is taken down while its bytes are held, and so Edge comes to ask
+        // `may_offer_file_blob`, which stops it. If one of them answered
+        // nothing there, Edge would not ask. A change of either needs the word
+        // of whoever keeps CIRISEdge first.
+        let plan = e.file_plan(row).await.unwrap();
+        says("file_plan", plan.map_or("None", |_| "Some").to_owned());
+        let at = e.file_blobs_of(&chunk).await.unwrap();
+        let at = at.iter().filter(|a| a.row == *row).count();
+        says("file_blobs_of(chunk) names the row", at.to_string());
+        let owed = e.owed_files(me, None, 9, None).await.unwrap();
+        let owed = owed.iter().any(|o| o.row == *row);
+        says("owed_files lists it", owed.to_string());
+        // The same question of a node that holds the row and not the bytes.
+        let owed = sc
+            .whole
+            .engine
+            .owed_files(peer, None, 9, None)
+            .await
+            .unwrap();
+        let owed = owed.iter().any(|o| o.row == *row);
+        says("owed_files lists it, with no chunk held", owed.to_string());
+    }
+    let undecided = "Undecided(\"chunked files are not served in 62.0\")";
+    // before, notice held, in the window, destroyed
+    let want = [
+        ("audience::may_receive(row)", ["Yes"; 4]),
+        (
+            "chunk: blob_range",
+            ["the bytes", "the bytes", "the bytes", "None"],
+        ),
+        ("chunk: blobs::may_offer_blob", ["no_file_row"; 4]),
+        ("chunk: blobs::may_serve", [undecided; 4]),
+        ("chunk: held", ["true", "true", "true", "false"]),
+        (
+            "chunk: may_offer_file_blob",
+            ["go", "wait_row", "wait_row", "no_file_row"],
+        ),
+        ("file_blobs_of(chunk) names the row", ["1", "1", "1", "0"]),
+        ("file_manifest", ["Some", "None", "None", "None"]),
+        ("file_plan", ["Some", "Some", "Some", "None"]),
+        ("manifest: blob_range", ["None"; 4]),
+        ("manifest: blobs::may_offer_blob", ["no_file_row"; 4]),
+        ("manifest: blobs::may_serve", [undecided; 4]),
+        ("manifest: held", ["true", "true", "true", "false"]),
+        (
+            "manifest: may_offer_file_blob",
+            ["go", "wait_row", "wait_row", "no_file_row"],
+        ),
+        ("owed_files lists it", ["false"; 4]),
+        (
+            "owed_files lists it, with no chunk held",
+            ["true", "false", "false", "false"],
+        ),
+    ];
+    assert_eq!(table.len(), want.len());
+    for (what, answers) in want {
+        assert_eq!(table[what], answers, "{what}");
+    }
+}
+
+/// **A chunk that a file of another room has too**, asked for by a member of
+/// the first room who is not in the other: what each function answers before
+/// the first file is taken down, inside the window, and destroyed. The two
+/// files share the first chunk and not the list.
+async fn answers_for_a_shared_chunk(dsn: String) {
+    let both = r#"{"first", "other"}"#;
+    let in_the_first = [
+        ("blob_range(chunk)", ["the bytes"; 3]),
+        ("file_blobs_of(chunk)", [both, both, r#"{"other"}"#]),
+        ("first: audience::may_receive", ["Yes"; 3]),
+        ("first: file_plan", ["Some", "Some", "None"]),
+        ("first: its own chunk is held", ["true", "true", "false"]),
+        (
+            "first: may_offer_file_blob",
+            ["go", "wait_row", "no_file_row"],
+        ),
+        ("other: audience::may_receive", ["No"; 3]),
+        ("other: file_plan", ["Some"; 3]),
+        ("other: may_offer_file_blob", ["not_audience"; 3]),
+    ];
+    // A member of both rooms: the other file is theirs too.
+    let mut in_both = in_the_first;
+    in_both[6].1 = ["Yes"; 3];
+    in_both[8].1 = ["go"; 3];
+    for (member_of_both, want) in [(false, in_the_first), (true, in_both)] {
+        let dsn = dsn.replace("node.db", &format!("{member_of_both}-node.db"));
+        let table = shared_chunk_table(dsn, member_of_both).await;
+        assert_eq!(table.len(), want.len());
+        for (what, answers) in want {
+            assert_eq!(table[what], answers, "{what}, in both: {member_of_both}");
+        }
+    }
+}
+
+/// The answers of [`answers_for_a_shared_chunk`]: before, in the window,
+/// destroyed.
+async fn shared_chunk_table(
+    dsn: String,
+    member_of_both: bool,
+) -> std::collections::BTreeMap<&'static str, Vec<String>> {
+    let mut table: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    for state in ["before", "in the window", "destroyed"] {
+        let mut sc = scene(&anew(&dsn, &format!("{}.db", state.len())).await).await;
+        let bytes = Rng(36).bytes(50_000);
+        let mut others = bytes[..20_000].to_vec();
+        others.extend(Rng(37).bytes(30_000));
+        // The other file is in the author's own room, or in one of all three.
+        if member_of_both {
+            sc.found_with_duties(true).await;
+        }
+        let other = sc.chunked(2, &others, 20_000, false).await;
+        sc.hold_manifest(&other).await;
+        sc.found_with_duties(true).await;
+        let first = sc.chunked(1, &bytes, 20_000, false).await;
+        sc.hold_manifest(&first).await;
+        assert_ne!(first.plan.manifest, other.plan.manifest);
+        let e = &sc.node.engine;
+        for c in [&other, &first] {
+            for (seq, b) in c.plan.chunks.iter().enumerate() {
+                e.put_file_chunk(&c.file.row, seq as u64, b).await.unwrap();
+            }
+        }
+        let (row, two) = (&first.file.row, &other.file.row);
+        let shared = sha(&first.plan.chunks[0]);
+        let (me, peer) = (&sc.node.pen.iss, &sc.whole.pen.iss);
+        for (at, of) in [(5000, row), (5001, two)] {
+            let here = CustodyState::Here;
+            let d = e.own_file_blob_receipt(&sc.node.pen, of, &shared, here, RoomVoice::Public, at);
+            let st = e
+                .sign_draft(&d.await.expect("receipt"))
+                .await
+                .expect("sign");
+            sc.hold(&st).await;
+        }
+        if state != "before" {
+            let basis = ["community_standards", "ncmec_csam"][usize::from(state == "destroyed")];
+            let notice = sc
+                .notice(&first.file, &first.file.name.unwrap(), basis)
+                .await;
+            e.takedown_tombstone(&notice).await.expect("carried out");
+        }
+        let mut says = |what, answer: String| table.entry(what).or_default().push(answer);
+        for (names, of) in [
+            (["first: file_plan", "first: audience::may_receive"], row),
+            (["other: file_plan", "other: audience::may_receive"], two),
+        ] {
+            let plan = e.file_plan(of).await.unwrap();
+            says(names[0], plan.map_or("None", |_| "Some").to_owned());
+            let got =
+                on_store!(e, b => ciris_persist::ask::audience::may_receive(b, of, peer).await);
+            says(names[1], format!("{:?}", got.unwrap()));
+        }
+        let named: std::collections::BTreeSet<&str> = e
+            .file_blobs_of(&shared)
+            .await
+            .unwrap()
+            .iter()
+            .map(|a| if a.row == *row { "first" } else { "other" })
+            .collect();
+        says("file_blobs_of(chunk)", format!("{named:?}"));
+        for (what, sid, size) in [
+            ("first: may_offer_file_blob", stream(1), first.plan.size),
+            ("other: may_offer_file_blob", stream(2), other.plan.size),
+        ] {
+            let link = LinkFacts {
+                attributed: Some(peer.clone()),
+                key_matches_row: true,
+                announced: false,
+                shaping: LinkShaping::None,
+                wants: Want::Bytes,
+                whole_size: size,
+            };
+            let offer = e.may_offer_file_blob(me, peer, &sid, &shared, &link, true);
+            says(what, offer.await.unwrap().word().to_string());
+        }
+        let part = e.blob_range(&shared, 0, 9).await.unwrap();
+        says(
+            "blob_range(chunk)",
+            part.map_or("None", |_| "the bytes").to_owned(),
+        );
+        let own = e.has_blobs(&[sha(&first.plan.chunks[1])]).await.unwrap()[0];
+        says("first: its own chunk is held", own.to_string());
+    }
+    table
+}
+
+/// **A takedown that is reversed.** `owed_files` leaves the file out while it
+/// stands and lists it again after, on a node that carried it out and on one
+/// that did not; and `begin_blob` takes its chunks again.
+async fn a_reversed_takedown(dsn: String) {
+    let mut sc = scene(&dsn).await;
+    sc.found_with_duties(true).await;
+    let c = sc.chunked(1, &Rng(34).bytes(50_000), 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    let (row, chunks) = (&c.file.row, &c.plan.chunks);
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    e.put_file_chunk(row, 0, &chunks[0]).await.unwrap();
+    let owed = || async {
+        let mut out = Vec::new();
+        for (x, me) in [(e, &sc.node.pen.iss), (w, &sc.whole.pen.iss)] {
+            let list = x.owed_files(me, None, 9, None).await.unwrap();
+            out.push(list.iter().any(|o| o.row == *row));
+        }
+        out
+    };
+    assert_eq!(owed().await, [true, true], "before");
+    let name = c.file.name.expect("a name");
+    let notice = sc.notice(&c.file, &name, "community_standards").await;
+    assert_eq!(owed().await, [false, false], "the notice is held");
+    e.takedown_tombstone(&notice).await.expect("carried out");
+    assert_eq!(owed().await, [false, false], "carried out on one node");
+    let id = sha(&chunks[0]);
+    assert_eq!(refused(e, row, &id, 20_000).await, NotKept::TakenDown);
+
+    let d = reconsideration(
+        &sc.node.pen,
+        &Reconsideration {
+            grounds: "procedural_error",
+            outcome: Some("reversed"),
+            kind: GroupKind::Community,
+            group: &sc.group,
+            head: Some(&sc.head),
+            notice: &notice.0,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 6000,
+        },
+    )
+    .expect("ruling");
+    sc.hold(&e.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(owed().await, [true, true], "reversed: owed again");
+    assert!(here(e, row, &chunks[0]).await.held());
+    for x in [e, w] {
+        let mut r = begin(x, row, &chunks[1]).await;
+        send(&mut r, std::slice::from_ref(&chunks[1])).await;
+        assert!(r.finish().await.unwrap().held());
+    }
+}
+
+/// A small file of one room has the bytes of a chunk of another room's file,
+/// and is taken down in its own. The mark does not bind the other file.
+async fn a_mark_of_another_room(dsn: String) {
+    let mut sc = scene(&dsn).await;
+    let c = sc.chunked(1, &Rng(35).bytes(50_000), 20_000, false).await;
+    sc.hold_manifest(&c).await;
+    sc.found_with_duties(false).await;
+    let blob = &c.plan.chunks[0];
+    let small = sc.small(blob, 2400).await;
+    let (e, w) = (&sc.node.engine, &sc.whole.engine);
+    let mut on_its_way = begin(e, &c.file.row, blob).await;
+    send(&mut on_its_way, std::slice::from_ref(blob)).await;
+    let notice = sc.notice(&small, &sha(blob), "ncmec_csam").await;
+    for x in [e, w] {
+        x.takedown_tombstone(&notice).await.expect("carried out");
+        // The small file itself is down.
+        let no = x.put_file_bytes(&small.row, blob).await.unwrap_err();
+        assert!(no.to_string().contains("purge_tombstoned"), "{no}");
+    }
+    let got = on_its_way.finish().await.unwrap();
+    assert!(got.held());
+    assert_eq!(got, old_way(w, &c.file.row, blob).await.unwrap());
+    assert!(here(e, &c.file.row, blob).await.held());
 }
 
 /// A manifest may name one id with two lengths. Each position answers for
@@ -768,16 +1497,13 @@ async fn withdrawn_on_the_way(dsn: String) {
         Received::NotKept(NotKept::NotTheBlob),
         "the bytes are looked at first"
     );
-    // A small file's row: the refusal is an error of `put_file_bytes`.
-    let got = file.finish().await.unwrap_err();
-    assert!(got.to_string().contains("row_withdrawn"), "{got}");
-    assert!(matches!(got, ChunkError::Plane(_)));
+    // A small file's row: the refusal of `put_file_bytes`, an error there.
+    let old = old_way(w, &small.row, &bytes).await.unwrap_err();
+    assert!(old.to_string().contains("row_withdrawn"), "{old}");
     assert_eq!(
-        got.to_string(),
-        old_way(w, &small.row, &bytes)
-            .await
-            .unwrap_err()
-            .to_string()
+        file.finish().await.unwrap(),
+        Received::NotKept(NotKept::Withdrawn),
+        "a reason, no error"
     );
     assert_eq!(
         e.has_blobs(&[sha(blob), sha(&bytes)]).await.unwrap(),
@@ -860,7 +1586,9 @@ async fn changed_on_the_way(dsn: String) {
         match n {
             1 => {
                 let old = old_way(w, row, blob).await.unwrap_err();
-                assert_eq!(got.unwrap_err().to_string(), old.to_string(), "{what}");
+                assert!(old.to_string().contains("tombstoned"), "{what}: {old}");
+                let down = Received::NotKept(NotKept::TakenDown);
+                assert_eq!(got.unwrap(), down, "{what}: a reason, no error");
             }
             _ => {
                 let no = [NotKept::NoManifest, NotKept::NoFileRow][usize::from(n) - 2];
@@ -885,7 +1613,7 @@ async fn changed_on_the_way(dsn: String) {
 
     // A withdrawal that cuts nothing yet, on a node whose device keys were
     // never told: the manifest is still there, and still nothing is taken.
-    let n = person(0x61, &dsn.replace("node.db", "untold.db")).await;
+    let n = person(0x61, &beside(&dsn)).await;
     let c = sc.chunked(9, &bytes, 20_000, false).await;
     for st in [&sc.author.record, &sc.founding, &c.file.statement] {
         n.engine.put_edition2_statement(st, None).await.unwrap();
@@ -1004,7 +1732,6 @@ fn sql_since() -> Vec<String> {
 /// does. So a chunk in steps costs no more than the way it was taken before:
 /// read the list, put the chunk.
 ///
-/// It counts SQL, so it is of SQLite alone; the door is the same code on both.
 /// Only this store is watched. But the rows kept in memory are the whole
 /// process's, and other stores push them out: so it runs alone ([`ALONE`]).
 #[cfg(not(feature = "ceg-under-test"))]
@@ -1016,9 +1743,8 @@ fn a_chunk_costs_no_more_than_before() {
         let c = sc.chunked(1, &Rng(23).bytes(90_000), 10_000, true).await;
         sc.hold_manifest(&c).await;
         let (e, row, chunks) = (&sc.node.engine, &c.file.row, &c.plan.chunks);
-        #[allow(irrefutable_let_patterns)]
         let BackendDispatch::Sqlite(b) = e.backend() else {
-            panic!("this counts SQL")
+            panic!("SQLite")
         };
         b.read(|conn| {
             // SAFETY: the connection lives as long as the store, and `ran`
@@ -1129,9 +1855,8 @@ async fn ranges(dsn: String) {
     e.put_file_bytes(&small.row, &bytes).await.unwrap();
     ids.push(sha(&bytes));
     for id in &ids {
-        let whole = on_store!(e, b => blobs::get(b, id).await)
-            .unwrap()
-            .expect("held");
+        let whole = on_store!(e, b => blobs::get(b, id).await).unwrap();
+        let whole = whole.expect("held");
         let n = whole.len() as u64;
         let mut asks = vec![
             (0, n),
@@ -1250,7 +1975,7 @@ async fn small_doors(dsn: String) {
 
     // The cut, on two nodes whose device keys were never told: there the
     // door that admits the withdrawal cuts nothing yet.
-    let n = person(0x61, &dsn.replace("node.db", "cut.db")).await;
+    let n = person(0x61, &beside(&dsn)).await;
     let m = person(0x62, "sqlite::memory:").await;
     let w = withdraw_chat(&sc.author, &small.statement, &sc.head).await;
     for p in [&n, &m] {
@@ -1266,7 +1991,8 @@ async fn small_doors(dsn: String) {
             let nn = n.local_derived_key_id().await.unwrap();
             let mm = m.local_derived_key_id().await.unwrap();
             let door = with_device_keys(keys.clone(), n.cut_withdrawn_file_blob(row, &nn)).await;
-            let func = on_store!(m, b => with_device_keys(keys, blobs::cut_if_withdrawn(b, row, &mm)).await);
+            let cut = async { on_store!(m, b => blobs::cut_if_withdrawn(b, row, &mm).await) };
+            let func = with_device_keys(keys, cut).await;
             assert_eq!(format!("{door:?}"), format!("{func:?}"));
             let id = [sha(&Rng(12).bytes(50_000))];
             let held = n.has_blobs(&id).await.unwrap();
@@ -1345,10 +2071,42 @@ where
         .expect("the test body");
 }
 
+/// [`run`] with the node under test on Postgres, in a database of its own, and
+/// another for the scenes that want a node more ([`beside`]).
+#[cfg(feature = "postgres")]
+fn run_pg<F, Fut>(f: F)
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    run(false, |_| async {
+        let (Some(node), Some(more)) = (fresh_pg::fresh_pg().await, fresh_pg::fresh_pg().await)
+        else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let dsn = node.0.clone();
+        let dbs = Dbs {
+            node: dsn.clone(),
+            more: more.0.clone(),
+            all: vec![node, more],
+        };
+        let test = async {
+            f(dsn).await;
+            PG.with(|dbs| std::mem::take(&mut dbs.lock().expect("unshared").all))
+        };
+        for (_, base, name) in PG.scope(std::sync::Mutex::new(dbs), test).await {
+            fresh_pg::drop_pg(&base, &name).await;
+        }
+    });
+}
+
 macro_rules! both {
     ($($body:ident),* $(,)?) => {
         mod memory { $( #[test] fn $body() { super::run(false, super::$body); } )* }
         mod file { $( #[test] fn $body() { super::run(true, super::$body); } )* }
+        #[cfg(feature = "postgres")]
+        mod postgres { $( #[test] fn $body() { super::run_pg(super::$body); } )* }
     };
 }
 
@@ -1357,6 +2115,12 @@ both!(
     nothing_is_left,
     begin_refuses_alike,
     here_already,
+    one_manifest_two_streams,
+    taken_down,
+    answers_for_a_large_file,
+    answers_for_a_shared_chunk,
+    a_reversed_takedown,
+    a_mark_of_another_room,
     two_lengths,
     withdrawn_on_the_way,
     changed_on_the_way,

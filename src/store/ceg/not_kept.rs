@@ -42,7 +42,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
         "as on SQLite, where nothing writes one either",
         &[
             "execute_attestation_query", "list_canonical_withdrawals", "list_signed_transport_destinations_for",
-            "list_signed_transport_destinations_since", "put_signed_transport_destination",
+            "put_signed_transport_destination",
         ],
     ),
     ("it opens the store", &["open", "open_in_memory"]),

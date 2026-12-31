@@ -111,7 +111,6 @@
 10293 said at_address
 32518 said authored_in_family
 7530 said blob
-893 said blob_associations
 3468 said blob_first_seen
 9374 said blob_head
 1332 said blob_is_a_disclosure
@@ -125,7 +124,7 @@
 1253 said changed_since_foreign
 1424 said chunk_positions
 3025 said contacts
-895 said dag_chunks
+895 said chunk_manifest
 666 said device_grants_by
 309 said device_grants_to
 713 said devices
@@ -213,9 +212,6 @@
 536 said room_roster
 2983 said rooms_of
 771 said roster_heads
-352 said routes
-290 said routes_by_place
-15 said routes_to
 595 said row_payload_opened
 504 said row_reading
 780 said row_stub
@@ -237,7 +233,6 @@
 338 said stream_named
 3139 said streams_naming
 6269 said subs_of_family
-479 said symbol
 121 said taken_down
 123 said tombstone_notices
 635 said tombstoned
@@ -284,9 +279,7 @@
 40 step Own: a peer announces itself
 17 step Own: a person answers a removal request
 42 step Own: a route to a node
-17 step Own: a route to a node is taken away
 11 step Own: a shut out node knocks
-27 step Own: how many past keys a room keeps
 39 step Own: peers and routes not seen for a while go
 138 step Own: rows short of their count lapse
 13 step Own: shut out nodes whose time is over
@@ -298,7 +291,6 @@
 1175 step Receive
 14 step Remove
 36 step Reopen
-225 step Symbol
 41 step Takedown
 14 step TakedownSweep
 225 step TreeBytes

@@ -931,7 +931,7 @@ async fn voice_of<S: RecordStore>(
     row: &PRow,
     shown: &[RowId],
 ) -> Result<Voice, Error> {
-    let speaks = authority::speaks_for(store, row, &row.signer, agent, &[])
+    let speaks = authority::speaks_for(store, row, &row.signer, agent, &[], None)
         .await
         .map_err(read_failed)?;
     if let Some(voice) = Voice::of(&speaks, agent, shown.contains(&row.id)) {

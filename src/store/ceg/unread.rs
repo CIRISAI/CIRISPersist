@@ -222,7 +222,6 @@ pub(super) fn no_loss_is_unseen(s: &Statements, act: &Id) -> Result<(), Failed<E
 
 /// The rows of which nobody knows what they were about, and that the host has not seen. `None`: nothing was lost that it has not seen.
 fn unseen_loss(s: &Statements) -> Result<Option<Vec<RowId>>, StoreError> {
-    let absence = s.store.absence();
     let mut of_no_list = vec![];
     for (statement, row) in of_no_family(s)? {
         // one that was offered again since is whole
@@ -231,8 +230,14 @@ fn unseen_loss(s: &Statements) -> Result<Option<Vec<RowId>>, StoreError> {
             of_no_list.push(RowId(row));
         }
     }
-    let all_seen = absence.statements_counted() <= losses_seen(s.store)?;
+    let all_seen = losses_counted(s.store) <= losses_seen(s.store)?;
     Ok((!all_seen || !of_no_list.is_empty()).then_some(of_no_list))
+}
+
+/// So many losses of statements are counted by now, as the news tells them: at the open, and wherever the index was made again since.
+fn losses_counted(store: &CegStore) -> usize {
+    let since = store.index_news().into_iter().map(|n| n.counts.statements);
+    since.fold(store.absence().statements_counted(), usize::max)
 }
 
 /// The damaged statements of no known family, each with its row. To find the family takes a walk over the whole index, and each delete asks this: so it is
@@ -346,7 +351,7 @@ impl CegBackend {
         self.statements("lost_statements_were_looked_at", move |s| {
             let _lock = s.lock();
             let mut new: Vec<(Vec<u8>, Vec<u8>)> = vec![];
-            let now = losses.min(s.store.absence().statements_counted());
+            let now = losses.min(losses_counted(s.store));
             if now > losses_seen(s.store)? {
                 new.push((LOSSES_SEEN.to_vec(), (now as u64).to_be_bytes().to_vec()));
             }

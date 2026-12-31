@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The store's own functions behind the reads that ask the store alone: the
 /// news has to name this one when its answer may be wrong.
-const FUNCTIONS: [(&str, &str); 41] = [
+const FUNCTIONS: [(&str, &str); 37] = [
     ("public_key", "lookup_public_key"),
     ("tombstoned", "purge_tombstoned"),
     ("tombstone_notices", "purge_tombstone_notices"),
@@ -38,11 +38,10 @@ const FUNCTIONS: [(&str, &str); 41] = [
     ("stored_range", "get_blob_range"),
     ("blob_head", "blob_head"),
     ("blob_provenance", "blob_provenance"),
-    ("blob_associations", "blob_associations"),
     ("blob_first_seen", "blob_first_seen_ms"),
     ("blob_received_under", "blob_received_under"),
     ("blob_is_a_disclosure", "held_blob_is_a_disclosure"),
-    ("dag_chunks", "dag_chunks_of_manifest"),
+    ("chunk_manifest", "chunk_manifest"),
     ("chunk_positions", "stream_positions_of_chunk"),
     ("stream_chunks", "stream_chunks"),
     ("stream_head", "latest_stream_sth"),
@@ -54,7 +53,6 @@ const FUNCTIONS: [(&str, &str); 41] = [
     ("graph_edges", "graph get_edges_for_node"),
     ("dial_hints_for", "dial_hints_for"),
     ("dial_hints", "list_dial_hints"),
-    ("symbol", "get_scope_blob"),
     ("fold_state", "fold_state"),
     ("fold_held", "fold_held"),
     ("active_halt", "get_active_halt"),
@@ -64,8 +62,6 @@ const FUNCTIONS: [(&str, &str); 41] = [
     ("root_edges", "root_edges_carried"),
     ("shut_out", "blackhole_list"),
     ("announced_peers", "list_announced_peers"),
-    ("routes", "list_all_transport_destinations_unfolded"),
-    ("routes_to", "list_transport_destinations_for_unfolded"),
     ("hard_cases", "list_hard_case_events"),
 ];
 
@@ -244,7 +240,7 @@ pub async fn about_itself(engine: &ciris_persist::Engine, what: &str) -> Ans {
 /// A damaged record is told once, when it is first met, with its key; the answers
 /// after that do not count it again. These were looked at one by one: the read,
 /// and the kind of record whose damage it shows.
-const TOLD_ONCE: [(&str, &str); 14] = [
+const TOLD_ONCE: [(&str, &str); 12] = [
     // Served with the receipts it came with; those merged in later are damaged.
     ("statement", "damaged RECEIPTS"),
     ("voices", "damaged RECEIPTS"),
@@ -255,10 +251,8 @@ const TOLD_ONCE: [(&str, &str); 14] = [
     ("about", "statements served without receipts"),
     // A list where a missing entry only holds something back passes over a
     // damaged one (`or_passed_over` in the store). See `only_lacks`.
-    ("dag_chunks", "damaged DAG_CHUNK"),
     ("stream_chunks", "damaged STREAM_CHUNK"),
     ("stream_chunks", "damaged BLOB"),
-    ("blob_associations", "damaged BLOB_ROOM"),
     ("tree_cache_bytes", "damaged TREE_CACHE"),
     ("seals", "damaged SEAL"),
     ("seal_recipients", "damaged BLOB_GRANT"),
@@ -752,12 +746,7 @@ fn how(q: &Read, a: &Ans, b: &Ans, heard: &Heard, waits: &BTreeSet<RowId>) -> Ho
         let known = TOLD_ONCE.contains(&(q.name, k.as_str()));
         known && (!k.to_lowercase().contains("receipts") || same_but_receipts(a, b))
     };
-    let list = [
-        "dag_chunks",
-        "stream_chunks",
-        "blob_associations",
-        "seal_recipients",
-    ];
+    let list = ["stream_chunks", "seal_recipients"];
     let list = list.contains(&q.name);
     if heard.stands.iter().any(once) && (!list || only_lacks(a, b)) {
         return How::Once;

@@ -928,12 +928,17 @@ struct Counting {
     present: BTreeSet<Key>,
 }
 
+/// The most rows read behind a head to tell whose it is.
+const HEAD_PAST_LIMIT: usize = 4096;
+
 /// The keys that hold any of `scopes` at `heads` over `room`: the Kernel's
 /// `seat::members_in` over the whole room as held, at the heads themselves.
-/// No head named, or nobody seated in the scopes, is an empty answer. `None`
-/// only where a head cannot be read (the room does not read, or the head is
-/// not a row of it): a caller leaves such a row's reading to wait for the
-/// head, or leaves the row out, as its kind says.
+/// No head named, or nobody seated in the scopes, is an empty answer. So is a head whose whole
+/// past is here and which the room's reading does not have, another room's row or a step that
+/// this room passes over: nobody is seated in the room there, and the writer of a row chooses what
+/// it names. `None` only where a head cannot be read (the room does not read, or the head is not
+/// held here, or waits): a caller leaves such a row's reading to wait for the head, or leaves
+/// the row out, as its kind says.
 async fn counting_at<D>(
     dir: &D,
     room: &GroupId32,
@@ -947,12 +952,20 @@ where
         return Some(Counting::default());
     }
     let cr = seats::concluded_room(dir, room).await.ok()?;
-    if !heads
-        .iter()
-        .all(|h| cr.presented().rows().iter().any(|r| r.id == *h))
-    {
-        return None;
+    let read = |h: &RowId| cr.presented().rows().iter().any(|r| r.id == *h);
+    let mut of_the_room: Vec<RowId> = Vec::new();
+    for h in heads {
+        if read(h) {
+            of_the_room.push(*h);
+            continue;
+        }
+        let past = rows::past_of(dir, h, HEAD_PAST_LIMIT).await.ok()?;
+        past.complete().ok()?;
     }
+    if of_the_room.is_empty() {
+        return Some(Counting::default());
+    }
+    let heads = &of_the_room;
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let seated = cr.ask(|c, spec, law| {
         let g = &c.g;
@@ -976,9 +989,13 @@ where
             keys.extend(ks.iter().cloned());
         }
         // The seat is the person's (or a voice's): a key of that person, a
-        // second device included, speaks for the seat. Where the person's
-        // keys cannot be read the count cannot be read: every row stays.
-        keys.extend(seats::person_keys(dir, m).await.ok()?);
+        // second device included, speaks for the seat. Where one person's list cannot be
+        // told, the key that is seated speaks for it alone: nobody else's count waits for it.
+        match seats::person_keys_in(dir, m, Some(&seats::group_text(room))).await {
+            Ok(list) => keys.extend(list),
+            Err(e) if super::key_grants::is_storage_failure(&e) => return None,
+            Err(_) => {}
+        }
         if cr.roster().contains(m) {
             out.present.extend(keys.iter().cloned());
         }
@@ -1120,7 +1137,7 @@ where
     })
 }
 
-/// The rows a proposal's reading is seeded with, and the ballots among them.
+/// The rows found that answer a proposal, and the ballots among them.
 ///
 /// Who counts is the set at the head the proposal (the opener) names: the
 /// Kernel counts a ballot against the roster at the opener's head
@@ -1232,8 +1249,7 @@ where
         };
         counted += usize::from(counts);
     }
-    let mut seed = vec![*proposal];
-    seed.extend(steps);
+    let mut seed = steps;
     seed.extend(ballots.iter().copied());
     let own: Vec<RowId> = withdrawals
         .iter()
@@ -1287,7 +1303,7 @@ where
         unread,
         seated,
     } = proposal_rows(dir, room, &scan, proposal).await?;
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![*proposal], seed).await?;
     let held = |i: &RowId| cr.presented().rows().iter().find(|r| r.id == *i);
     let Some(flag) = held(proposal) else {
         return Err(AskError::Waiting {
@@ -1629,7 +1645,7 @@ where
             std::iter::once(f.flag).chain(answers)
         })
         .collect();
-    let cr = seats::concluded_room_with(dir, room, seed.into_iter().collect()).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![], seed.into_iter().collect()).await?;
     let window = policy_window(FAMILY_ACTION)?;
     // The members' lift of a withhold is a count this node reads over the instants it
     // first held the flag and the objections at (CC 4.5.13): no row states it, so the
@@ -1909,6 +1925,9 @@ where
                     return Err(e);
                 }
                 continue;
+            }
+            Err(e @ AskError::UndecidedAt { what, .. }) if what == seats::WHAT_UNREAD_ABOUT => {
+                return Err(e)
             }
             Err(_) => continue,
         };
@@ -2226,7 +2245,8 @@ where
 /// slashing verdict (also a takedown notice) in `room`: the crate's
 /// `seat::act_in_force` over the room's concluded set, read for no reader
 /// (`own` = `None`: the reader's own line is not gathered, as every
-/// `ask::seats` answer). Replaces v61's `Engine::resolve_quarantine` fold.
+/// `ask::seats` answer), and not lifted by the members ([`act_standing`]).
+/// Replaces v61's `Engine::resolve_quarantine` fold.
 ///
 /// # Errors
 /// [`AskError::Waiting`] naming `act` when it is not held, or held with a
@@ -2242,7 +2262,84 @@ where
             not_presentable: Vec::new(),
         });
     }
-    Ok(cr.ask(|c, spec, law| kseat::act_in_force(c, law, spec, act, None)))
+    let (concluded, in_force) = cr.ask(|c, spec, law| {
+        let concluded = c.concluded_id(act);
+        (concluded, kseat::act_in_force(c, law, spec, act, None))
+    });
+    if !in_force {
+        let unread = cr.presented().unread_about(act, in_force);
+        return match unread.filter(|_| concluded) {
+            Some(row) => Err(AskError::UndecidedAt {
+                what: seats::WHAT_UNREAD_ABOUT,
+                row,
+            }),
+            None => Ok(false),
+        };
+    }
+    Ok(!matches!(
+        lifted_by_the_members(dir, room, act).await?,
+        Lift::Lifted
+    ))
+}
+
+/// Whether the members lifted a duty holder's act.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Lift {
+    /// They did.
+    Lifted,
+    /// They did not, or no lift reaches the act: it stands.
+    Not,
+    /// It cannot be read yet: what it waits for. The act stands meanwhile (CC 4.5.13: a duty
+    /// holder's single signature "takes effect at once"), and nothing that cannot be undone is
+    /// done on it.
+    Unread(Vec<RowId>),
+}
+
+/// Whether the members lifted the duty holder's act `act` ([`act_standing`],
+/// CC 4.5.13). The crate's `act_in_force` does not know: the count is over the instants this
+/// node first held the act and the objections at, which no row states. An act nobody can lift,
+/// or one whose first-held instant this node does not know, is not lifted. Its type is erased: a
+/// reading that asks it is asked by others.
+///
+/// # Errors
+/// A storage failure alone.
+pub(crate) fn lifted_by_the_members<'a, D>(
+    dir: &'a D,
+    room: &'a GroupId32,
+    act: &'a RowId,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Lift, AskError>> + Send + 'a>>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Box::pin(async move {
+        if !can_be_lifted(dir, act).await? {
+            return Ok(Lift::Not);
+        }
+        let now_ms = crate::host::clock::now().timestamp_millis();
+        match act_standing(dir, room, act, now_ms).await {
+            Ok(a) if a.standing == Standing::Lifted => Ok(Lift::Lifted),
+            Ok(_) | Err(AskError::Undecided { .. }) => Ok(Lift::Not),
+            Err(e) if super::key_grants::is_storage_failure(&e) => Err(e),
+            Err(AskError::Waiting { lacks, .. }) => Ok(Lift::Unread(lacks)),
+            Err(_) => Ok(Lift::Unread(vec![*act])),
+        }
+    })
+}
+
+/// Whether the members' lift reaches the held act `act` by its basis: `false` for a takedown
+/// that destroys on receipt, whatever anybody objects (the crate's `liftable_basis`).
+pub(crate) async fn can_be_lifted<D>(dir: &D, act: &RowId) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(mut r) = rows::load_row(dir, act).await? else {
+        return Ok(true);
+    };
+    if r.family != family_id(seats::P_TAKEDOWN) {
+        return Ok(true);
+    }
+    let derived = crate::present::seat::derive(&mut r, &crate::present::seat::SeatCtx::default());
+    Ok(derived.is_ok() && kseat::liftable_basis(&*r))
 }
 
 /// One `content_class` flag naming an item, with the crate's answers about
@@ -2468,7 +2565,7 @@ where
     // no flag names asks nothing it does not hold.
     let mut seed = flag_ids.clone();
     seed.extend(answer_ids.iter().copied());
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![], seed).await?;
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let rows = cr.presented().rows();
     let held = |i: &RowId| rows.iter().find(|r| r.id == *i);
@@ -2493,7 +2590,7 @@ where
             || counting
                 .at(&heads, &both)
                 .await
-                .is_none_or(|st| is_by(r, &st.seated));
+                .is_some_and(|st| is_by(r, &st.seated));
         let naming: Vec<&PRow> = answer_ids
             .iter()
             .filter_map(&held)
@@ -2694,9 +2791,11 @@ fn policy_window(family: &str) -> Result<WindowSpec<i64>, AskError> {
 ///
 /// # Errors
 /// [`AskError::Waiting`] naming the act when it is not held (or its past is
-/// not all held); [`AskError::Undecided`] when the row is not a lone act of a
+/// not all held), or a row that an objection of somebody still in the room waits for;
+/// [`AskError::Undecided`] when the row is not a lone act of a
 /// duty holder, names no head, or its first-held instant is not known;
-/// otherwise as [`seats::concluded_room_with`].
+/// [`AskError::UndecidedAt`] a member's row about the act that cannot be read, where the act
+/// would else be over, or stand for good; otherwise as [`seats::concluded_room_with`].
 #[allow(clippy::too_many_lines)]
 pub async fn act_standing<D>(
     dir: &D,
@@ -2722,7 +2821,9 @@ where
     // cannot be read, every objection stays.
     // The lift counts the members seated at the act's head, the act's author
     // apart, and has no rule about who has left since: an objection of a key
-    // that has left stays as the Kernel counts it.
+    // that has left stays as the Kernel counts it. One of theirs whose past is not all held is
+    // not waited for (the Kernel, 2026-12-30): the act stands, and it counts once that past is
+    // here. Whoever was put out of a room would else hold up every act made before they left.
     let act_heads = heads_of(dir, act).await?;
     let mut standing = if act_heads.is_empty() {
         None
@@ -2733,16 +2834,18 @@ where
     };
     if let (Some(st), Some(author)) = (standing.as_mut(), signer_of(dir, act).await?) {
         st.seated.remove(&author);
-        st.present = st.seated.clone();
+        st.present.remove(&author);
     }
     let asked: BTreeSet<RowId> = objection_ids.iter().copied().collect();
     let waits = seats::waits_among(dir, &asked, &counted_by(&asked, &standing)).await?;
     let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
     let (objection_ids, _) = keep_counting(dir, &standing, &incomplete, objection_ids).await?;
-    wait_for_kept(&waits, &objection_ids)?;
-    let mut seed = vec![*act];
-    seed.extend(objection_ids.iter().copied());
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    // The count is made without the members' objections that cannot be read yet; only where it
+    // does not lift the act do they matter (below).
+    let (unread, objection_ids): (Vec<RowId>, Vec<RowId>) = objection_ids
+        .into_iter()
+        .partition(|i| incomplete.contains(i));
+    let cr = seats::concluded_room_over(dir, room, vec![*act], objection_ids.clone()).await?;
     let rows = cr.presented().rows();
     let Some(a) = rows.iter().find(|r| r.id == *act) else {
         return Err(AskError::Waiting {
@@ -2897,16 +3000,33 @@ where
         // not read here; every act that is reads the close.
         WindowCloses::default(),
     );
+    let standing = match lift {
+        _ if no_lift => Standing::NoLift,
+        LiftStanding::Lifted => Standing::Lifted,
+        LiftStanding::Stands { open: true } => Standing::Stands,
+        LiftStanding::Stands { open: false } => Standing::WindowClosed,
+    };
+    // An act that is not lifted without them is not said to stand past the objections of members
+    // that wait. The others need no one's: a member could else keep them from lifting an act.
+    if !matches!(standing, Standing::Lifted | Standing::NoLift) {
+        wait_for_kept(&waits, &unread)?;
+    }
+    // Neither "it is over" nor "it stands for good" is said past a member's row about the act
+    // that cannot be read.
+    let ended = !in_force && cr.ask(|c, _, _| c.concluded_id(act));
+    if ended || standing == Standing::WindowClosed {
+        if let Some(row) = cr.presented().unread_about(act, in_force) {
+            return Err(AskError::UndecidedAt {
+                what: seats::WHAT_UNREAD_ABOUT,
+                row,
+            });
+        }
+    }
     Ok(ActStanding {
         act: *act,
         author,
         in_force,
-        standing: match lift {
-            _ if no_lift => Standing::NoLift,
-            LiftStanding::Lifted => Standing::Lifted,
-            LiftStanding::Stands { open: true } => Standing::Stands,
-            LiftStanding::Stands { open: false } => Standing::WindowClosed,
-        },
+        standing,
         missing,
         objections: readings,
         act_held_ms,
@@ -3125,7 +3245,7 @@ where
     // Only an item that is held or gated asks the viewer's own consents, so only such an
     // item can wait on the viewer's device list.
     let seed = consent_seed(dir, item, viewer).await?;
-    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![*item], seed.clone()).await?;
     let pres = placed_beside(cr.presented(), item)?;
     let ask = Viewing {
         keys: cr.keys_of(),
@@ -3198,7 +3318,7 @@ where
     if state == ReportState::Gated {
         seed = consent_seed(dir, item, viewer).await?;
     }
-    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![*item], seed.clone()).await?;
     let pres = placed_beside(cr.presented(), item)?;
     for i in seed.iter().filter(|i| **i != *item) {
         if !cr.presented().rows().iter().any(|r| r.id == *i) {
@@ -3555,7 +3675,7 @@ where
         counted: ballots,
         ..
     } = proposal_rows(dir, room, &scan, proposal).await?;
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let cr = seats::concluded_room_over(dir, room, vec![*proposal], seed).await?;
     let rows = cr.presented().rows();
     let Some(flag) = rows.iter().find(|r| r.id == *proposal) else {
         return Err(AskError::Waiting {

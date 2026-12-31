@@ -7,9 +7,12 @@
 //! the same file in a room of their own, and take it down there.
 //!
 //! Two rooms on one node (`b`'s, who is in both). In the first, `a` holds
-//! `takedown`, `r` holds `review`, and `c` writes. The second is `m`'s own, and `m`
-//! holds every duty in it. SQLite, on a file that is searched for what was
-//! destroyed; Postgres where `CIRIS_PERSIST_TEST_PG_URL` is set.
+//! `takedown` and `slash`, `r` holds `review`, and `c` writes. The second is `m`'s
+//! own, and `m` holds every duty in it. SQLite, on a file that is searched for what
+//! was destroyed; Postgres where `CIRIS_PERSIST_TEST_PG_URL` is set.
+//!
+//! v63.10.0: nobody stops a takedown, a quarantine or a page with a row that names a
+//! row nobody has.
 
 #![cfg(feature = "sqlite")]
 
@@ -27,26 +30,30 @@ mod world;
 use ciris_persist::ask::blobs::{may_offer_blob, may_serve, BlobPlaneError, MayServe};
 use ciris_persist::ask::chunks::{plan_file, ChunkError, ManifestOutcome, PlannedFile};
 use ciris_persist::ask::disclosures::Fetched;
-#[cfg(feature = "ceg-under-test")]
-use ciris_persist::ask::moderation::moderation_ballot;
 use ciris_persist::ask::moderation::{
-    content_class_flag, items_view, members_action_tombstone, new_report_names, objection_raised,
-    open_reports, report_state, Flag, PageItem, RoomAct,
+    content_class_flag, items_view, members_action_tombstone, moderation_ballot, new_report_names,
+    objection_raised, open_reports, quarantine_withhold, report_state, window_held, Flag, PageItem,
+    RoomAct, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    content_row, content_withdraw, file_row, found_room, further_voice, reconsideration,
-    takedown_notice, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind,
-    Reconsideration, Retraction, RoomVoice, TakedownNotice,
+    content_row, content_withdraw, counted_removal, file_row, found_room, further_voice,
+    reconsideration, takedown_notice, Change, ContentFacts, FileAddress, FileBody, Founder,
+    Founding, GroupKind, Reconsideration, Retraction, RoomVoice, TakedownNotice, VoiceEntries,
 };
-use ciris_persist::ask::seats::group_id32;
+use ciris_persist::ask::quarantine::withheld;
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::ask::seats::{group_id32, rows_left_out};
 use ciris_persist::ask::takedown::{taken_down, TakedownReport};
-use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+use ciris_persist::federation::edition2::emit::{
+    draft_row, family_of_dimension, family_of_statement, sorted_map, Draft,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::erasable::{self, BlindDraft};
 use ciris_persist::federation::Error;
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::moderation::ReportState;
 use ciris_persist::present::k5::planes::LinkShaping;
+use ciris_persist::present::k5::quarantine::Withheld;
 use ciris_verify_core::cde::{self, Value};
 use sha2::Digest as _;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -212,7 +219,12 @@ impl Scene {
         let first = founded(
             &b,
             &[&a, &r, &c, &b],
-            &[("moderate", &of_a), ("takedown", &of_a), ("review", &of_r)],
+            &[
+                ("moderate", &of_a),
+                ("takedown", &of_a),
+                ("slash", &of_a),
+                ("review", &of_r),
+            ],
         )
         .await;
         let second = founded(
@@ -362,6 +374,76 @@ impl Scene {
         put(&self.b.engine, &sign(by, &d).await, "a reversal").await
     }
 
+    /// Carry out the held notice `n`.
+    async fn takes_down_held(&self, n: &RowId) -> TakedownReport {
+        let done = self.b.engine.takedown_tombstone(n).await;
+        done.expect("carried out")
+    }
+
+    /// An act in the first room, now.
+    fn act(&self) -> RoomAct<'_> {
+        RoomAct {
+            kind: GroupKind::Community,
+            group: &self.first.group,
+            head: &self.first.head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: now(),
+        }
+    }
+
+    /// `by`'s row `d`, held; with `gap` it also cites a row nobody has.
+    async fn signs(&self, by: &Person, d: &Draft, gap: bool) -> RowId {
+        let mut st = sign(by, d).await;
+        if gap {
+            let (family, row_type) = family_of_statement(&st).expect("a family");
+            let sub = decode_statement(&st).expect("a statement").sub;
+            let d = world::redraft(&by.pen, d, &sub, &row_type, &family, |m| {
+                world::with_also_cites(m, &[GONE]);
+            });
+            st = sign(by, &d).await;
+        }
+        put(&self.b.engine, &st, "a row").await
+    }
+
+    /// `by` objects to the act `on`.
+    async fn objects(&self, by: &Person, on: &RowId, gap: bool) -> RowId {
+        let d = objection_raised(&by.pen, &self.act(), &on.0, None).expect("an objection");
+        self.signs(by, &d, gap).await
+    }
+
+    /// `voices` put `who` out of the first room.
+    async fn puts_out(&self, who: &Person, voices: &[&Person]) -> RowId {
+        let at = now();
+        let change = Change {
+            kind: GroupKind::Community,
+            group: &self.first.group,
+            member: &who.pen.iss,
+            head: &self.first.head,
+            further_heads: &[],
+            effective_at_ms: at,
+            asserted_at_ms: at,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        };
+        let d = counted_removal(&voices[0].pen, &change, at, &[], None).expect("a removal");
+        let st = sign(voices[0], &d).await;
+        for v in &voices[1..] {
+            let voice = sign(v, &further_voice(&st, &v.pen).expect("a voice")).await;
+            put(&self.b.engine, &voice, "a voice").await;
+        }
+        put(&self.b.engine, &st, "a removal").await
+    }
+
+    /// What `r` is shown of the item, and what became of `report`.
+    async fn shown(&self, item: &RowId, report: &RowId) -> (PageItem, ReportState) {
+        let dir = self.b.engine.federation_directory();
+        let gid = group_id32(&self.first.group).expect("room");
+        let at = i64::try_from(now()).expect("ms");
+        let page = items_view(dir.as_ref(), &gid, &[*item], &self.r.pen.iss, at).await;
+        let state = report_state(dir.as_ref(), &gid, report, None, at).await;
+        (page.expect("the page").remove(0).1, state.expect("read"))
+    }
+
     async fn finalizes(&self, n: &RowId) -> ciris_persist::ask::takedown::TakedownFinalized {
         let done = self.b.engine.purge_finalize(&hex::encode(n.0)).await;
         done.expect("finalized")
@@ -449,6 +531,14 @@ impl Scene {
         self.b.engine.withdrawal_sweep().await.expect("sweep");
         id(&w)
     }
+}
+
+/// A row nobody has.
+const GONE: [u8; 32] = [0x77; 32];
+
+/// Now, by the scene's clock.
+fn now() -> u64 {
+    u64::try_from(ciris_persist::host::clock::now().timestamp_millis()).expect("after 1970")
 }
 
 fn file_of(tag: &str) -> Vec<u8> {
@@ -3195,6 +3285,299 @@ async fn a_report_on_a_row_that_states_a_file(dsn: &str) {
     }
 }
 
+/// The members lift a takedown nobody reported anything for (CC 4.5.13): from the second of
+/// three voices on the file is given again with its name, and the end of the window destroys
+/// nothing. The objections of somebody who is no member of the room lift nothing.
+async fn a_takedown_the_members_lift(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("TAKEN DOWN AND LIFTED ");
+    let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+    let n = s
+        .notice(&s.a, &s.first, &f.st, &f.digest, WINDOWED, now())
+        .await;
+    s.takes_down_held(&n).await;
+    let given = async || {
+        (
+            s.serves(&s.r, &f.st, &f.digest).await,
+            s.gives(&s.r, &f.st, "THE NAME").await,
+        )
+    };
+    assert_eq!(given().await, (false, false), "taken down");
+    for (p, lifted) in [(&s.m, false), (&s.r, false), (&s.c, true), (&s.b, true)] {
+        s.objects(p, &n, false).await;
+        assert_eq!(given().await, (lifted, lifted));
+    }
+    day(34);
+    let done = s.finalizes(&n).await;
+    assert!(done.voided, "{done:?}");
+    assert_eq!((done.blobs_evicted, done.disclosures_cut), (0, 0));
+    assert_eq!(given().await, (true, true), "and it stays");
+    assert!(s.holds(&f.digest).await);
+    day(0);
+}
+
+/// Nobody stops a takedown with an objection that names a row nobody has: not the one it is
+/// about, while they sit in the room or once they were put out. What is taken down is given to
+/// nobody from the first moment. At the end of the window nothing is destroyed while a
+/// member's objection cannot be read; one of somebody who has left is not waited for. A basis
+/// that destroys on receipt waits for neither.
+async fn an_objection_that_waits(dsn: &str) {
+    for (basis, left) in [
+        (WINDOWED, false),
+        (WINDOWED, true),
+        (AT_ONCE, false),
+        (AT_ONCE, true),
+    ] {
+        let said = format!("{basis}, left {left}");
+        let s = Scene::new(dsn).await;
+        let bytes = file_of(&format!("NOBODY STOPS THIS, {said} "));
+        let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+        let n = s
+            .notice(&s.a, &s.first, &f.st, &f.digest, basis, now())
+            .await;
+        if left {
+            s.puts_out(&s.c, &[&s.a, &s.r, &s.b]).await;
+        }
+        s.objects(&s.c, &n, true).await;
+        let rep = s.takes_down_held(&n).await;
+        assert!(rep.tombstoned, "{said}: {rep:?}");
+        assert_eq!(rep.bytes_destroyed, basis == AT_ONCE, "{said}");
+        assert!(!s.serves(&s.r, &f.st, &f.digest).await, "{said}");
+        assert!(!s.gives(&s.r, &f.st, "THE NAME").await, "{said}");
+        if basis == WINDOWED {
+            day(34);
+            let done = s.b.engine.purge_finalize(&hex::encode(n.0)).await;
+            if left {
+                assert_eq!(done.expect(&said).blobs_evicted, 1, "{said}");
+            } else {
+                assert_eq!(token(&done.expect_err(&said)), "takedown_content_unbound");
+                assert!(!s.serves(&s.r, &f.st, &f.digest).await, "{said}");
+            }
+            day(0);
+        }
+        assert_eq!(s.holds(&f.digest).await, basis == WINDOWED && !left);
+    }
+}
+
+/// A quarantine is not undone by an objection that names a row nobody has: not by the member it
+/// is about, and not by somebody who was put out. The members lift it as they lift a takedown.
+async fn a_quarantine_and_objections(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("OF SOMEBODY IN QUARANTINE ");
+    let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+    let marker = quarantine_withhold(&s.a.pen, &s.act(), &s.c.pen.iss).expect("a marker");
+    let marker = s.signs(&s.a, &marker, false).await;
+    let held_back = async || {
+        let dir = s.b.engine.federation_directory();
+        withheld(dir.as_ref(), &id(&f.st)).await.expect("read")
+    };
+    assert_eq!(held_back().await, Withheld::Withheld(marker));
+    s.objects(&s.c, &marker, true).await;
+    assert_eq!(held_back().await, Withheld::Withheld(marker), "their own");
+    s.objects(&s.m, &marker, true).await;
+    s.objects(&s.m, &marker, false).await;
+    assert_eq!(
+        held_back().await,
+        Withheld::Withheld(marker),
+        "a stranger's"
+    );
+    for (p, lifted) in [(&s.r, false), (&s.b, true)] {
+        s.objects(p, &marker, false).await;
+        let now = held_back().await;
+        assert_eq!(now == Withheld::Free, lifted, "{now:?}");
+    }
+    // Another marker, and an objection of `r`, who is then put out.
+    let again = quarantine_withhold(&s.a.pen, &s.act(), &s.b.pen.iss).expect("a marker");
+    let again = s.signs(&s.a, &again, false).await;
+    let g = s.posts(&s.b, &s.first, "ANOTHER", &bytes, 2001).await;
+    s.puts_out(&s.r, &[&s.a, &s.b, &s.c]).await;
+    s.objects(&s.r, &again, true).await;
+    let dir = s.b.engine.federation_directory();
+    let now = withheld(dir.as_ref(), &id(&g.st)).await.expect("read");
+    assert_eq!(now, Withheld::Withheld(again), "of somebody who has left");
+}
+
+/// A change about the signer of a notice that names a row nobody has: a member's holds the
+/// delete up ([`a_delete_that_waited`]), one of somebody without a seat does not.
+async fn a_strangers_change_about_the_signer(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("GONE AT ONCE ");
+    let f = s.posts(&s.c, &s.first, "ITS NAME", &bytes, 2000).await;
+    let at = now();
+    let change = Change {
+        kind: GroupKind::Community,
+        group: &s.first.group,
+        member: &s.a.pen.iss,
+        head: &s.first.head,
+        further_heads: &[],
+        effective_at_ms: at,
+        asserted_at_ms: at,
+        voice: RoomVoice::Public,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let d = counted_removal(&s.m.pen, &change, at, &[], None).expect("a removal");
+    s.signs(&s.m, &d, true).await;
+    let (_, rep) = s
+        .takes_down(&s.a, &s.first, &f.st, &f.digest, AT_ONCE, now())
+        .await;
+    assert!(rep.bytes_destroyed && !s.holds(&f.digest).await, "{rep:?}");
+}
+
+/// Somebody without a seat reports an item at a head of their own, and votes on it with a row
+/// that names one nobody has; and somebody who was put out objects in the same way to a
+/// moderator's withhold. Neither changes what the item is, or keeps anybody from reading it.
+async fn what_stops_no_page(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("REPORTED, AND STILL READ ");
+    let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+    let item = id(&f.st);
+    let flag = |class| Flag {
+        after: &[],
+        item: &item.0,
+        author: &s.c.pen.iss,
+        class,
+    };
+    let d = content_class_flag(&s.b.pen, &s.act(), &flag("reported")).expect("a report");
+    let report = s.signs(&s.b, &d, false).await;
+    let before = s.shown(&item, &report).await;
+    let own = id(&s.m.record).0;
+    let act = RoomAct {
+        head: &own,
+        ..s.act()
+    };
+    let d = content_class_flag(&s.m.pen, &act, &flag("reported")).expect("a report");
+    let theirs = s.signs(&s.m, &d, false).await;
+    let d = moderation_ballot(&s.m.pen, &s.act(), &theirs.0, "for").expect("a vote");
+    s.signs(&s.m, &d, true).await;
+    assert_eq!(s.shown(&item, &report).await, before);
+    // The same where their report stands on a step over the founding, which opens nothing and
+    // which this room passes over.
+    let at = WindowAt {
+        cohort_scope: "community",
+        group: Some(("community_id", &s.first.group)),
+    };
+    let step = window_held(&s.m.pen, &at, &s.first.head, now()).expect("a step");
+    let step = s.signs(&s.m, &step, false).await;
+    let act = RoomAct {
+        head: &step.0,
+        ..s.act()
+    };
+    let d = content_class_flag(&s.m.pen, &act, &flag("reported")).expect("a report");
+    let theirs = s.signs(&s.m, &d, false).await;
+    let d = moderation_ballot(&s.m.pen, &s.act(), &theirs.0, "for").expect("a vote");
+    s.signs(&s.m, &d, true).await;
+    assert_eq!(s.shown(&item, &report).await, before);
+    // Somebody whose key is the key of two rooms and of nothing else posts the same bytes.
+    let z = person(dsn).await;
+    for st in world::records_for_two_rooms(&z).await {
+        put(&s.b.engine, &st, "a room key's record").await;
+    }
+    let again = s.posts(&z, &s.second, "ANOTHER NAME", &bytes, 2100).await;
+    assert_eq!(again.digest, f.digest);
+    assert!(s.serves(&s.r, &f.st, &f.digest).await, "still given");
+    let d = content_class_flag(&s.a.pen, &s.act(), &flag("infohazard")).expect("a withhold");
+    let withhold = s.signs(&s.a, &d, false).await;
+    s.puts_out(&s.c, &[&s.a, &s.r, &s.b]).await;
+    let before = s.shown(&item, &report).await;
+    assert!(matches!(&before.0, PageItem::Held { flags, .. } if flags.len() == 1));
+    s.objects(&s.c, &withhold, true).await;
+    assert_eq!(s.shown(&item, &report).await, before);
+}
+
+/// A moderator withholds an item at a head of the room that this node has, and the change before
+/// it is not here yet. The head is the room's all the same: the page is not told that nothing
+/// is withheld, it waits for that change.
+async fn a_withhold_over_a_missing_change(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("WITHHELD LATER ");
+    let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+    let item = id(&f.st);
+    let change = |head: &[u8; 32], member: &Person| {
+        let change = Change {
+            kind: GroupKind::Community,
+            group: &s.first.group,
+            member: &member.pen.iss,
+            head,
+            further_heads: &[],
+            effective_at_ms: 3000,
+            asserted_at_ms: 3000,
+            voice: RoomVoice::Public,
+            voice_entries: VoiceEntries::NoneCited,
+        };
+        counted_removal(&s.a.pen, &change, 3000, &[], None).expect("a removal")
+    };
+    let missing = sign(&s.a, &change(&s.first.head, &s.r)).await;
+    let missing = id(&missing);
+    let head = s.signs(&s.a, &change(&missing.0, &s.b), false).await;
+    let act = RoomAct {
+        head: &head.0,
+        ..s.act()
+    };
+    let flag = Flag {
+        after: &[],
+        item: &item.0,
+        author: &s.c.pen.iss,
+        class: "infohazard",
+    };
+    let d = content_class_flag(&s.a.pen, &act, &flag).expect("a withhold");
+    s.signs(&s.a, &d, false).await;
+    let dir = s.b.engine.federation_directory();
+    let gid = group_id32(&s.first.group).expect("room");
+    let at = i64::try_from(now()).expect("ms");
+    let page = items_view(dir.as_ref(), &gid, &[item], &s.r.pen.iss, at).await;
+    let rows = vec![missing];
+    assert_eq!(page.expect("the page")[0].1, PageItem::Undecided { rows });
+}
+
+/// The holder who took a file down was put out, and no row says that the notice was made
+/// before: it is not in force any more, and the file is given again. A member's receipt for
+/// the notice may keep it in force. Where that receipt is over two acts the Kernel cannot read
+/// it: the file is not given, and nothing is destroyed on the notice, until it can.
+async fn a_receipt_over_two_acts(dsn: &str) {
+    let s = Scene::new(dsn).await;
+    let bytes = file_of("KEPT BACK BY A RECEIPT ");
+    let f = s.posts(&s.c, &s.first, "THE NAME", &bytes, 2000).await;
+    let (n, _) = s
+        .takes_down(&s.a, &s.first, &f.st, &f.digest, WINDOWED, now())
+        .await;
+    assert!(!s.serves(&s.r, &f.st, &f.digest).await);
+    s.puts_out(&s.a, &[&s.r, &s.b, &s.c]).await;
+    assert!(s.serves(&s.r, &f.st, &f.digest).await, "it has lapsed");
+    let mut acts = [n.0, s.first.head]
+        .map(|a| ciris_verify_core::edition2::row_ref(&a))
+        .to_vec();
+    acts.sort_by_key(cde::encode);
+    let dimension = "act:ack:v1";
+    let refs = sorted_map(vec![(
+        t("also"),
+        sorted_map(vec![(t("ack"), Value::Array(acts))]),
+    )]);
+    let members = sorted_map(vec![
+        (t("author"), t(&s.r.pen.iss)),
+        (t("dimension"), t(dimension)),
+        (t("asserted_at"), Value::Uint(now())),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(&s.first.group)),
+        (t("refs"), refs),
+    ]);
+    let family = family_of_dimension(dimension).expect("a family");
+    let me = &s.r.pen;
+    let d = draft_row(&me.kid, &me.iss, &me.iss, "scores", &family, &members);
+    let receipt = s.signs(&s.r, &d.expect("a receipt"), false).await;
+    assert!(!s.serves(&s.r, &f.st, &f.digest).await, "it may stand");
+    assert!(!s.gives(&s.r, &f.st, "THE NAME").await);
+    let dir = s.b.engine.federation_directory();
+    let gid = group_id32(&s.first.group).expect("room");
+    let named = rows_left_out(dir.as_ref(), &gid).await.expect("the room");
+    assert!(named.iter().any(|l| l.row == receipt && l.lacks.is_empty()));
+    day(34);
+    let done = s.b.engine.purge_finalize(&hex::encode(n.0)).await;
+    let refused = format!("{:?}", done.expect_err("not destroyed"));
+    assert!(refused.contains(&format!("{receipt:?}")), "{refused}");
+    assert!(s.holds(&f.digest).await);
+    day(0);
+}
+
 /// Run on a big stack: a debug build's scene does not fit a test thread's.
 fn big<F, Fut>(f: F)
 where
@@ -3279,6 +3662,21 @@ both! {
     a_takedown_takes_a_large_file_postgres, a_large_file;
     a_takedown_of_an_earlier_version_sqlite,
     a_takedown_of_an_earlier_version_postgres, an_earlier_mark;
+    a_takedown_the_members_lift_gives_the_file_again_sqlite,
+    a_takedown_the_members_lift_gives_the_file_again_postgres, a_takedown_the_members_lift;
+    an_objection_that_waits_stops_no_takedown_sqlite,
+    an_objection_that_waits_stops_no_takedown_postgres, an_objection_that_waits;
+    a_quarantine_is_lifted_by_the_members_alone_sqlite,
+    a_quarantine_is_lifted_by_the_members_alone_postgres, a_quarantine_and_objections;
+    a_strangers_change_about_the_signer_holds_up_no_delete_sqlite,
+    a_strangers_change_about_the_signer_holds_up_no_delete_postgres,
+    a_strangers_change_about_the_signer;
+    a_row_that_waits_stops_no_page_sqlite,
+    a_row_that_waits_stops_no_page_postgres, what_stops_no_page;
+    a_withhold_over_a_missing_change_is_waited_for_sqlite,
+    a_withhold_over_a_missing_change_is_waited_for_postgres, a_withhold_over_a_missing_change;
+    a_receipt_the_kernel_cannot_read_ends_no_takedown_sqlite,
+    a_receipt_the_kernel_cannot_read_ends_no_takedown_postgres, a_receipt_over_two_acts;
 }
 
 /// **A reporter took the report back, and that cannot be read** when the end of the 30 days is asked. It is an error, and the bytes stay. When the

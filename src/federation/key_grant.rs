@@ -119,8 +119,7 @@ use crate::federation::attestation_query::{AttestationQuery, FOLD_PAGE};
 use crate::federation::edition2::fold as e2fold;
 use crate::federation::types::cohort_scope;
 use crate::federation::{
-    Attestation, BlobError, BlobStorage, EmitAttestationInput, Error, FederationDirectory,
-    GrantWrap,
+    Attestation, BlobStorage, EmitAttestationInput, Error, FederationDirectory, GrantWrap,
 };
 use serde::{Deserialize, Serialize};
 
@@ -861,17 +860,6 @@ tokio::task_local! {
     static EMISSION_FOLD: std::sync::Arc<EmissionFold>;
 }
 
-fn map_blob_err(e: BlobError) -> Error {
-    Error::Backend(format!("key_grant: {e}"))
-}
-
-fn sha_of(at_rest_sha256: &str) -> Result<[u8; 32], Error> {
-    hex::decode(at_rest_sha256)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .ok_or_else(|| malformed("at_rest_sha256"))
-}
-
 /// v55.0.0 (#989) — what one emission did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyGrantEmission {
@@ -930,28 +918,6 @@ where
     Err(crate::federation::Error::Unsupported {
         method: "publish_self_occurrence_with_local_signer",
     })
-}
-
-/// The sqlite / postgres body of
-/// [`FederationDirectory::key_grant_held_owner`]: the held blob's author
-/// (content), the recorded owner of the held stream (stream), else `None`.
-pub async fn held_owner<B>(backend: &B, axis: &KeyGrantAxis) -> Result<Option<String>, Error>
-where
-    B: BlobStorage + Sync,
-{
-    match axis {
-        KeyGrantAxis::Epoch { .. } => Ok(None),
-        KeyGrantAxis::Content { at_rest_sha256, .. } => Ok(backend
-            .blob_provenance(&sha_of(at_rest_sha256)?)
-            .await
-            .map_err(map_blob_err)?
-            .and_then(|p| p.author_key_id)),
-        KeyGrantAxis::Stream { stream_id, .. } => Ok(backend
-            .stream_key_state(stream_id)
-            .await
-            .map_err(map_blob_err)?
-            .owner_key_id),
-    }
 }
 
 #[cfg(test)]

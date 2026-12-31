@@ -445,8 +445,7 @@ which `Engine::words_to_ask()` names, the person says keep or delete, and the ho
 
 **A start with a loss and a full disk** (`an_engine_starts_with_a_loss_and_a_full_disk`, the disk full from before the start on): the engine starts, reads answer, the rows
 wait as they should, and `everything_lost()` and the news say that records are lost, though the note is in memory only: they do not go by the note. The first write gets
-"the disk is full". From then on each write gets "the store was stopped by an earlier error", **also when there is room again, until the store is opened anew**; reads go on.
-That is the store's own rule for every write that fails (`ceg-store`, `Store::is_stopped`), and not the note's.
+"the disk is full", and so does each one after it; reads go on. **With room again the same store takes the next write**, no new start is needed. (Before step 1's `b42591d82` it did not.)
 
 **One thing can stay after a cut that went through:** if the record is lost that says under which row the words came (`BLOBS_RECEIVED`), the sweep
 says "settled" and the words are still in a file. A tombstone withholds them. `Engine::bytes_left()` (part "blobs") names each such file by its

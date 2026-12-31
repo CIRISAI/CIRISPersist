@@ -2026,13 +2026,115 @@ fn a_refused_change_moves_nothing() {
     );
     assert_eq!(
         nothing.len(),
-        8,
-        "each was refused, and once more: {nothing:?}"
+        6,
+        "each but the erasure was refused, and once more: {nothing:?}"
     );
-    // a merge and an erasure need little room, so few sizes refuse them
+    // the store keeps room for an erasure, so none is refused
+    assert_eq!(written["erase"], 90, "{written:?}");
+    // a merge needs little room, so few sizes refuse it
     assert!(nothing.values().all(|n| *n >= 5), "{nothing:?}");
     assert!(nothing.values().sum::<usize>() >= 300, "{nothing:?}");
     assert!(half >= 5, "half of it: {half}");
+}
+
+/// **The index breaks while the node runs, and with it goes the id of a statement that is damaged.** Nobody had read that one, so nothing names it: only the
+/// number of the losses says it. As after an open, nothing is deleted before the host has seen that number, and its word for it counts at once.
+#[tokio::test]
+async fn a_loss_that_comes_while_the_node_runs_holds_a_delete_back() {
+    use crate::federation::FederationDirectory as _;
+    use ceg_store::sim::{Fault, SimFiles};
+    let (mut broke, mut lost) = (0, 0);
+    for at in 0..40 {
+        for hurt in [false, true] {
+            let files = SimFiles::new().deletes_are_safe();
+            let ceg = CegBackend::open_on(&files).expect("a new store");
+            let all: Vec<_> = (0..4)
+                .map(|n| decoded(&row(1, "chat:general", "S", n, vec![])))
+                .collect();
+            for one in &all {
+                assert!(ceg.put_edition2_statement(one).await.unwrap());
+            }
+            if hurt {
+                // in the head of its record
+                let disk = files.disk();
+                let id = |w: &[u8]| w == all[1].statement_id;
+                let place = disk.0["log-00000001"].windows(32).position(id);
+                assert!(files.damage("log-00000001", place.unwrap() as u64, 1));
+            }
+            files.fail_at(files.operations() + at, Fault::Sync);
+            _ = ceg.open.store.flush();
+            files.heal();
+            let news = ceg.open.store.index_news();
+            if news.iter().all(|n| n.made_again != Some(true)) {
+                continue;
+            }
+            broke += 1;
+            let said = news.iter().any(|n| n.statements_lost);
+            assert_eq!(said, hurt, "{at}: {news:?}");
+            let act = hex::encode([7; 32]);
+            // as who judges the act asks it
+            let tombstones = async || ceg.deleting(ceg.purge_tombstones_of(&act)).await.0;
+            assert_eq!(tombstones().await.is_err(), hurt, "{at}");
+            if hurt {
+                lost += 1;
+                let losses = ceg.news().losses.statements;
+                let seen = ceg.lost_statements_were_looked_at(losses, &[]).await;
+                assert!(losses > 0 && seen.unwrap(), "{at}: {losses}");
+                assert!(tombstones().await.unwrap().is_empty());
+            }
+        }
+    }
+    println!("the index broke {broke} times, and a statement went with it {lost} times");
+    assert!(broke > lost && lost > 0, "{broke}, {lost}");
+}
+
+/// **A statement is lost and nobody knows which, and at the start the disk has only so much room.** The store does not open then, or it has written the loss
+/// down and nothing is deleted. With room again the next open says the same.
+#[tokio::test]
+async fn a_loss_on_a_full_disk_holds_a_delete_back() {
+    use crate::federation::FederationDirectory as _;
+    use ceg_store::sim::SimFiles;
+    let files = SimFiles::new().deletes_are_safe();
+    let ceg = CegBackend::open_on(&files).expect("a new store");
+    let all: Vec<_> = (0..4)
+        .map(|n| decoded(&row(1, "chat:general", "S", n, vec![])))
+        .collect();
+    for one in &all {
+        assert!(ceg.put_edition2_statement(one).await.unwrap());
+    }
+    drop(ceg);
+    let mut disk = files.disk();
+    let mut log = (*disk.0["log-00000001"]).clone();
+    let id = |w: &[u8]| w == all[1].statement_id;
+    let place = log.windows(32).position(id).expect("its record");
+    log[place] ^= 1;
+    disk.0
+        .insert("log-00000001".into(), std::sync::Arc::new(log));
+    disk.0.remove("index");
+    let act = hex::encode([7; 32]);
+    let held_back = async |ceg: &CegBackend| {
+        let said = ceg.deleting(ceg.purge_tombstones_of(&act)).await.0;
+        said.is_err() && ceg.news().losses.statements > 0
+    };
+    let (mut shut, mut full, mut open) = (0, 0, 0);
+    for free in (0..200).map(|n| n * 2048) {
+        let files = SimFiles::from_disk(disk.clone(), false).deletes_are_safe();
+        files.set_free(Some(free));
+        match CegBackend::open_on(&files) {
+            Err(_) => shut += 1,
+            Ok(ceg) => {
+                assert!(held_back(&ceg).await, "{free}: {:?}", ceg.news().losses);
+                let put = ceg.put_edition2_statement(&all[1]).await;
+                full += usize::from(put.is_err());
+                open += 1;
+            }
+        }
+        files.set_free(None);
+        let ceg = CegBackend::open_on(&files).expect("there is room");
+        assert!(held_back(&ceg).await, "{free}, with room again");
+    }
+    println!("no room to open: {shut}; open: {open}, and too full for one more row: {full}");
+    assert!(shut > 0 && open > 0, "{shut}, {open}");
 }
 
 /// Who judges an act can read its header more than once, and those of others in between. What was met since the first time counts, and what another act was

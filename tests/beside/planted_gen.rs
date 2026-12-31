@@ -7,23 +7,12 @@ impl FederationDirectory for Planted {
     fn as_dyn_directory(&self) -> &dyn FederationDirectory {
         self
     }
-    async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error> {
-        self.inner.attestation_type_census().await
-    }
     async fn attestations_binding_content(
         &self,
         content_sha256: &str,
     ) -> Result<Vec<Attestation>, Error> {
         self.inner
             .attestations_binding_content(content_sha256)
-            .await
-    }
-    async fn attestations_binding_content_with_placements(
-        &self,
-        content_sha256: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        self.inner
-            .attestations_binding_content_with_placements(content_sha256)
             .await
     }
     async fn blob_received_under(
@@ -51,32 +40,8 @@ impl FederationDirectory for Planted {
             .clear_active_halt(family_key_id, active_halt_id)
             .await
     }
-    async fn clear_occurrence_projection(
-        &self,
-        identity_key_id: &str,
-        occurrence_key_id: &str,
-    ) -> Result<bool, Error> {
-        self.inner
-            .clear_occurrence_projection(identity_key_id, occurrence_key_id)
-            .await
-    }
-    async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error> {
-        self.inner.communities_containing(cell_id).await
-    }
-    async fn community_roster_signers(
-        &self,
-        community_key_id: &str,
-    ) -> Result<CommunityRosterSigners, Error> {
-        self.inner.community_roster_signers(community_key_id).await
-    }
     async fn cosign_alias(&self, attestation_id: &str) -> Result<Option<(String, String)>, Error> {
         self.inner.cosign_alias(attestation_id).await
-    }
-    async fn cosign_receipt(
-        &self,
-        quorum_key: &str,
-    ) -> Result<Option<cosign::CosignReceipt>, Error> {
-        self.inner.cosign_receipt(quorum_key).await
     }
     async fn dag_manifests_of_chunk(
         &self,
@@ -142,12 +107,6 @@ impl FederationDirectory for Planted {
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, Error> {
         let v = self.inner.edition2_objects(typ).await?;
         Ok(self.list("edition2_objects", false, v))
-    }
-    async fn edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<Option<self_roster::SelfRosterReceipt>, Error> {
-        self.inner.edition2_roster_proposal(row_id_hex).await
     }
     async fn edition2_row_heads(
         &self,
@@ -307,13 +266,6 @@ impl FederationDirectory for Planted {
             .evict_fountain_content_to_tier(content_id, corpus_kind, tier)
             .await
     }
-    async fn evict_known_wire_hashes(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-        bound: u64,
-    ) -> Result<KnownHashEviction, Error> {
-        self.inner.evict_known_wire_hashes(cutoff, bound).await
-    }
     async fn execute_attestation_query(
         &self,
         q: &attestation_query::AttestationQuery,
@@ -331,9 +283,6 @@ impl FederationDirectory for Planted {
         digest: &[u8; 32],
     ) -> Result<Option<edition2::names::RowId>, Error> {
         self.inner.first_row_stating(digest).await
-    }
-    async fn fold_any_refolding(&self) -> Result<bool, Error> {
-        self.inner.fold_any_refolding().await
     }
     async fn fold_dependents(
         &self,
@@ -385,45 +334,17 @@ impl FederationDirectory for Planted {
     async fn get_attestation(&self, attestation_id: &str) -> Result<Option<Attestation>, Error> {
         self.inner.get_attestation(attestation_id).await
     }
-    async fn get_goal(&self, goal_id: &str) -> Result<Option<Goal>, Error> {
-        self.inner.get_goal(goal_id).await
-    }
     async fn get_halt_latch(&self, family_key_id: &str) -> Result<Option<String>, Error> {
         self.inner.get_halt_latch(family_key_id).await
     }
     async fn held_blob_is_a_disclosure(&self, sha256: &[u8; 32]) -> Result<Option<bool>, Error> {
         self.inner.held_blob_is_a_disclosure(sha256).await
     }
-    async fn key_grant_held_owner(
-        &self,
-        axis: &key_grant::KeyGrantAxis,
-    ) -> Result<Option<String>, Error> {
-        self.inner.key_grant_held_owner(axis).await
-    }
-    async fn known_wire_hash_contains(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<bool, Error> {
-        self.inner
-            .known_wire_hash_contains(kind, content_hash)
-            .await
-    }
     async fn last_witness_epoch_for_peer(&self, peer_id: &str) -> Result<Option<u64>, Error> {
         self.inner.last_witness_epoch_for_peer(peer_id).await
     }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         self.inner.list_announced_peers().await
-    }
-    async fn list_attestations_by_dimension_citing(
-        &self,
-        attesting_key_id: &str,
-        dimension: &str,
-        evidence_ref: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        self.inner
-            .list_attestations_by_dimension_citing(attesting_key_id, dimension, evidence_ref)
-            .await
     }
     async fn list_attestations_citing_by_dimension(
         &self,
@@ -485,12 +406,6 @@ impl FederationDirectory for Planted {
     async fn list_consent_peers(&self, node_key_id: &str) -> Result<Vec<String>, Error> {
         self.inner.list_consent_peers(node_key_id).await
     }
-    async fn list_consent_peers_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
-        self.inner.list_consent_peers_for(for_key_id).await
-    }
     async fn list_consent_revocations(
         &self,
         since: Option<chrono::DateTime<chrono::Utc>>,
@@ -506,27 +421,11 @@ impl FederationDirectory for Planted {
     ) -> Result<Vec<(String, String)>, Error> {
         self.inner.list_cosign_signatures(quorum_key).await
     }
-    async fn list_derived_hex(
-        &self,
-        original_sha256_hex: &str,
-    ) -> Result<Vec<renditions::Rendition>, Error> {
-        self.inner.list_derived_hex(original_sha256_hex).await
-    }
     async fn list_dial_hints(&self) -> Result<Vec<edition2::contact::DialHints>, Error> {
         self.inner.list_dial_hints().await
     }
     async fn list_disclosure_seals(&self) -> Result<Vec<([u8; 32], [u8; 32], String)>, Error> {
         self.inner.list_disclosure_seals().await
-    }
-    async fn list_expired_attestation_ids(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<String>, Error> {
-        self.inner
-            .list_expired_attestation_ids(now, limit, offset)
-            .await
     }
     async fn list_families_for_member(
         &self,
@@ -535,25 +434,6 @@ impl FederationDirectory for Planted {
         self.inner
             .list_families_for_member(member_identity_key_id)
             .await
-    }
-    async fn list_family_membership_revocations_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipRevocation>, Error> {
-        self.inner
-            .list_family_membership_revocations_for(family_key_id)
-            .await
-    }
-    async fn list_family_membership_widenings_for(
-        &self,
-        family_key_id: &str,
-    ) -> Result<Vec<FamilyMembershipWidening>, Error> {
-        self.inner
-            .list_family_membership_widenings_for(family_key_id)
-            .await
-    }
-    async fn list_goals(&self, filter: GoalsFilter) -> Result<Vec<Goal>, Error> {
-        self.inner.list_goals(filter).await
     }
     async fn list_hard_case_events(
         &self,
@@ -611,47 +491,17 @@ impl FederationDirectory for Planted {
             .list_key_plane_wire_hashes_since(family, after_content_hash, limit)
             .await
     }
-    async fn list_key_registration_history(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<types::KeyRegistrationHistoryRow>, Error> {
-        self.inner.list_key_registration_history(key_id).await
-    }
     async fn list_keys_by_identity_type(
         &self,
         identity_type: &str,
     ) -> Result<Vec<KeyRecord>, Error> {
         self.inner.list_keys_by_identity_type(identity_type).await
     }
-    async fn list_known_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<KnownWireHash>, Error> {
-        self.inner
-            .list_known_wire_hashes_since(kind, after_content_hash, limit)
-            .await
-    }
-    async fn list_lineage_head_cosigns_for(
-        &self,
-        lineage_key_id: &str,
-    ) -> Result<Vec<lineage_witness::LineageHeadCosign>, Error> {
-        self.inner
-            .list_lineage_head_cosigns_for(lineage_key_id)
-            .await
-    }
     async fn list_live_consent_grants_by(
         &self,
         node_key_id: &str,
     ) -> Result<Vec<Attestation>, Error> {
         self.inner.list_live_consent_grants_by(node_key_id).await
-    }
-    async fn list_live_consent_grants_for(
-        &self,
-        for_key_id: &str,
-    ) -> Result<Vec<Attestation>, Error> {
-        self.inner.list_live_consent_grants_for(for_key_id).await
     }
     async fn list_local_tier_attestations(
         &self,
@@ -662,12 +512,6 @@ impl FederationDirectory for Planted {
             .list_local_tier_attestations(after_attestation_id, limit)
             .await
     }
-    async fn list_location_proofs_for(
-        &self,
-        subject_key_id: &str,
-    ) -> Result<Vec<LocationProof>, Error> {
-        self.inner.list_location_proofs_for(subject_key_id).await
-    }
     async fn list_open_cosign_receipts(&self) -> Result<Vec<cosign::CosignReceipt>, Error> {
         self.inner.list_open_cosign_receipts().await
     }
@@ -677,14 +521,6 @@ impl FederationDirectory for Planted {
     ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
         self.inner
             .list_open_edition2_roster_proposals(identity_key_id)
-            .await
-    }
-    async fn list_open_self_roster_proposals(
-        &self,
-        identity_key_id: Option<&str>,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        self.inner
-            .list_open_self_roster_proposals(identity_key_id)
             .await
     }
     async fn list_purge_executions_since(
@@ -702,21 +538,6 @@ impl FederationDirectory for Planted {
         self.inner
             .list_settled_edition2_roster_proposals(identity_key_id)
             .await
-    }
-    async fn list_settled_self_roster_proposals(
-        &self,
-        identity_key_id: &str,
-    ) -> Result<Vec<self_roster::SelfRosterReceipt>, Error> {
-        self.inner
-            .list_settled_self_roster_proposals(identity_key_id)
-            .await
-    }
-    async fn list_signed_communities_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedCommunity>, Error> {
-        self.inner.list_signed_communities_since(since, limit).await
     }
     async fn list_signed_community_membership_revocations_since(
         &self,
@@ -770,15 +591,6 @@ impl FederationDirectory for Planted {
             .list_signed_location_proofs_since(since, limit)
             .await
     }
-    async fn list_signed_transport_destinations_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedTransportDestination>, Error> {
-        self.inner
-            .list_signed_transport_destinations_since(since, limit)
-            .await
-    }
     async fn list_targeted_by_dimension_prefix(
         &self,
         cohort_scopes: &[&str],
@@ -788,17 +600,6 @@ impl FederationDirectory for Planted {
         self.inner
             .list_targeted_by_dimension_prefix(cohort_scopes, cohort_target, dimension_prefix)
             .await
-    }
-    async fn list_transport_destinations_for_unfolded(
-        &self,
-        occurrence_key_id: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        self.inner
-            .list_transport_destinations_for_unfolded(occurrence_key_id)
-            .await
-    }
-    async fn list_trusted_keys(&self, filter: TrustFilter) -> Result<Vec<TrustRow>, Error> {
-        self.inner.list_trusted_keys(filter).await
     }
     async fn list_wholeness_witnesses_for_peer(
         &self,
@@ -815,30 +616,11 @@ impl FederationDirectory for Planted {
             .list_widening_candidates(after_attestation_id, limit)
             .await
     }
-    async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedAttestation>, Error> {
-        self.inner.list_withdrawals_since(since, limit).await
-    }
-    async fn list_witness_peer_ids(&self) -> Result<Vec<String>, Error> {
-        self.inner.list_witness_peer_ids().await
-    }
     async fn lookup_community(&self, community_key_id: &str) -> Result<Option<Community>, Error> {
         self.inner.lookup_community(community_key_id).await
     }
     async fn lookup_family(&self, family_key_id: &str) -> Result<Option<Family>, Error> {
         self.inner.lookup_family(family_key_id).await
-    }
-    async fn lookup_freshness_floor(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-    ) -> Result<Option<types::SignedTouchClaim>, Error> {
-        self.inner
-            .lookup_freshness_floor(target_key_id, target_kind)
-            .await
     }
     async fn lookup_identity_for_occurrence(
         &self,
@@ -847,9 +629,6 @@ impl FederationDirectory for Planted {
         self.inner
             .lookup_identity_for_occurrence(occurrence_key_id)
             .await
-    }
-    async fn lookup_keys_for_identity(&self, identity_ref: &str) -> Result<Vec<KeyRecord>, Error> {
-        self.inner.lookup_keys_for_identity(identity_ref).await
     }
     async fn lookup_public_key(&self, key_id: &str) -> Result<Option<KeyRecord>, Error> {
         let v = self.inner.lookup_public_key(key_id).await?;
@@ -860,18 +639,6 @@ impl FederationDirectory for Planted {
         community_key_id: &str,
     ) -> Result<Option<SignedCommunity>, Error> {
         self.inner.lookup_signed_community(community_key_id).await
-    }
-    async fn lookup_signed_record_by_content_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, Error> {
-        self.inner
-            .lookup_signed_record_by_content_hash(kind, content_hash)
-            .await
-    }
-    async fn lookup_trust(&self, key: &str) -> Result<Option<TrustRow>, Error> {
-        self.inner.lookup_trust(key).await
     }
     async fn note_accord_skip(
         &self,
@@ -887,36 +654,6 @@ impl FederationDirectory for Planted {
     ) -> Result<(), Error> {
         self.inner.note_blob_received(sha256, row).await
     }
-    async fn note_cosign_alias(
-        &self,
-        alias_attestation_id: &str,
-        quorum_key: &str,
-        held_attestation_id: &str,
-    ) -> Result<(), Error> {
-        self.inner
-            .note_cosign_alias(alias_attestation_id, quorum_key, held_attestation_id)
-            .await
-    }
-    async fn note_edition2_roster_proposal(
-        &self,
-        row_id_hex: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        self.inner
-            .note_edition2_roster_proposal(row_id_hex, identity_key_id, received_at)
-            .await
-    }
-    async fn note_self_roster_proposal(
-        &self,
-        proposal_id: &str,
-        identity_key_id: &str,
-        received_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<self_roster::SelfRosterReceipt, Error> {
-        self.inner
-            .note_self_roster_proposal(proposal_id, identity_key_id, received_at)
-            .await
-    }
     async fn note_voice_proofs(
         &self,
         statement_ids: &[[u8; 32]],
@@ -927,19 +664,6 @@ impl FederationDirectory for Planted {
     async fn purge_attestation_projections(&self, attestation_id: &str) -> Result<(), Error> {
         self.inner
             .purge_attestation_projections(attestation_id)
-            .await
-    }
-    async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, Error> {
-        self.inner
-            .purge_delete_tombstoned_attestation(attestation_id)
-            .await
-    }
-    async fn purge_delete_tombstoned_statements(&self, attestation_id: &str) -> Result<u64, Error> {
-        self.inner
-            .purge_delete_tombstoned_statements(attestation_id)
             .await
     }
     async fn purge_delete_tombstoned_trace(&self, trace_id: &str) -> Result<(u64, u64), Error> {
@@ -1017,9 +741,6 @@ impl FederationDirectory for Planted {
     async fn purge_trace_ids_signed_by(&self, key_id: &str) -> Result<Vec<String>, Error> {
         self.inner.purge_trace_ids_signed_by(key_id).await
     }
-    async fn purge_trace_row_counts(&self, trace_ids: &[String]) -> Result<(u64, u64), Error> {
-        self.inner.purge_trace_row_counts(trace_ids).await
-    }
     async fn put_delivery_receipt_edition2(
         &self,
         receipt: stream_receipt::DeliveryReceipt,
@@ -1068,56 +789,14 @@ impl FederationDirectory for Planted {
             .put_erasure_execution(execution, tombstones)
             .await
     }
-    async fn put_fold_reason(
-        &self,
-        row_id: &edition2::names::RowId,
-        held: Option<(String, String)>,
-    ) -> Result<bool, Error> {
-        self.inner.put_fold_reason(row_id, held).await
-    }
     async fn put_fold_record(&self, rec: &edition2::fold::FoldRecord) -> Result<(), Error> {
         self.inner.put_fold_record(rec).await
-    }
-    async fn put_identity_occurrence_edition2(
-        &self,
-        bind: edition2::occurrence::OccurrenceBind,
-        door: DoorToken,
-    ) -> Result<bool, Error> {
-        self.inner
-            .put_identity_occurrence_edition2(bind, door)
-            .await
-    }
-    async fn put_identity_occurrence_revocation_edition2(
-        &self,
-        revocation: types::IdentityOccurrenceRevocation,
-        door: DoorToken,
-    ) -> Result<(), Error> {
-        self.inner
-            .put_identity_occurrence_revocation_edition2(revocation, door)
-            .await
     }
     async fn put_public_key(&self, record: SignedKeyRecord) -> Result<(), Error> {
         self.inner.put_public_key(record).await
     }
     async fn put_revocation(&self, revocation: SignedRevocation) -> Result<(), Error> {
         self.inner.put_revocation(revocation).await
-    }
-    async fn put_touch_claim(
-        &self,
-        claim: &types::SignedTouchClaim,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        self.inner.put_touch_claim(claim).await
-    }
-    async fn put_touch_claim_local(
-        &self,
-        target_key_id: &str,
-        target_kind: &str,
-        fresh_as_of: chrono::DateTime<chrono::Utc>,
-        cohort_scope: &str,
-    ) -> Result<freshness::TouchApplyOutcome, Error> {
-        self.inner
-            .put_touch_claim_local(target_key_id, target_kind, fresh_as_of, cohort_scope)
-            .await
     }
     async fn put_wholeness_witness(
         &self,
@@ -1138,12 +817,6 @@ impl FederationDirectory for Planted {
                 disclosed_leaves,
             )
             .await
-    }
-    async fn read_group_plane_object(
-        &self,
-        link: &group_plane::GroupRowLink,
-    ) -> Result<Option<(group_plane::GroupSigned, Option<String>)>, Error> {
-        self.inner.read_group_plane_object(link).await
     }
     async fn recheck_attestation(&self, row: &Attestation) -> Result<(), Error> {
         self.inner.recheck_attestation(row).await
@@ -1169,36 +842,8 @@ impl FederationDirectory for Planted {
     async fn record_hard_case(&self, event: hard_case::HardCaseEvent) -> Result<(), Error> {
         self.inner.record_hard_case(event).await
     }
-    async fn record_role_withdrawal(
-        &self,
-        role: &str,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), Error> {
-        self.inner
-            .record_role_withdrawal(role, key_id, superseded_by, authority_decision_digest)
-            .await
-    }
     async fn remove_dial_hints(&self, node: &str) -> Result<bool, Error> {
         self.inner.remove_dial_hints(node).await
-    }
-    async fn remove_transport_destination(
-        &self,
-        occurrence_key_id: &str,
-        transport_kind: &str,
-        destination: &str,
-    ) -> Result<bool, Error> {
-        self.inner
-            .remove_transport_destination(occurrence_key_id, transport_kind, destination)
-            .await
-    }
-    async fn retract_projected_trust(
-        &self,
-        key: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        self.inner.retract_projected_trust(key, at).await
     }
     async fn revocations_for_subject(
         &self,
@@ -1227,16 +872,6 @@ impl FederationDirectory for Planted {
             .set_active_halt(family_key_id, active_halt_id, latch_json)
             .await
     }
-    async fn settle_cosign_receipt(
-        &self,
-        quorum_key: &str,
-        outcome: &str,
-        settled_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        self.inner
-            .settle_cosign_receipt(quorum_key, outcome, settled_at)
-            .await
-    }
     async fn settle_edition2_roster_proposal(
         &self,
         row_id_hex: &str,
@@ -1257,20 +892,8 @@ impl FederationDirectory for Planted {
             .settle_self_roster_proposal(proposal_id, outcome, settled_at)
             .await
     }
-    async fn store_projected_trust(&self, row: TrustRow) -> Result<bool, Error> {
-        self.inner.store_projected_trust(row).await
-    }
     async fn trace_id_of_blob(&self, sha256: &[u8; 32]) -> Result<Option<String>, Error> {
         self.inner.trace_id_of_blob(sha256).await
-    }
-    async fn trust_direction_held_among(
-        &self,
-        attestation_ids: &[String],
-    ) -> Result<Vec<String>, Error> {
-        self.inner.trust_direction_held_among(attestation_ids).await
-    }
-    async fn unconclude_attestation(&self, attestation_id: &str) -> Result<bool, Error> {
-        self.inner.unconclude_attestation(attestation_id).await
     }
     async fn upsert_edition2_key_projection(
         &self,
@@ -1280,15 +903,6 @@ impl FederationDirectory for Planted {
     }
     async fn voice_proofs(&self, rules: &str) -> Result<Vec<[u8; 32]>, Error> {
         self.inner.voice_proofs(rules).await
-    }
-    async fn vote_window_first_held(
-        &self,
-        action_id: &str,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
-        self.inner.vote_window_first_held(action_id).await
-    }
-    async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error> {
-        self.inner.withdraw_location_proof(proof).await
     }
     fn manifest_blobs_surface(
         &self,
@@ -1301,14 +915,18 @@ impl FederationDirectory for Planted {
     ) -> Result<Option<([u8; 32], Vec<[u8; 32]>)>, Error> {
         self.inner.stream_named_digests(stream_id).await
     }
+    async fn edition2_rows_behind(
+        &self,
+        ids: &[ciris_persist::federation::edition2::names::RowId],
+        most: usize,
+    ) -> Result<
+        Option<std::collections::BTreeSet<ciris_persist::federation::edition2::names::RowId>>,
+        Error,
+    > {
+        self.inner.edition2_rows_behind(ids, most).await
+    }
     async fn key_edition(&self, key_id: &str) -> Result<Option<i16>, Error> {
         self.inner.key_edition(key_id).await
-    }
-    fn blackhole_rules_surface(&self) -> Option<&dyn BlackholeRules> {
-        self.inner.blackhole_rules_surface()
-    }
-    fn edge_detection_surface(&self) -> Option<&dyn ciris_persist::derived::EdgeDetectionSink> {
-        self.inner.edge_detection_surface()
     }
     fn withdraws_delegation_depth(&self) -> usize {
         self.inner.withdraws_delegation_depth()
@@ -1321,9 +939,6 @@ impl FederationDirectory for Planted {
     }
     fn node_key_id(&self) -> Option<String> {
         self.inner.node_key_id()
-    }
-    fn withdrawn_bytes_evictor(&self) -> Option<&dyn steward_purge::BytesEvictor> {
-        self.inner.withdrawn_bytes_evictor()
     }
     async fn apply_replicated_key_record(
         &self,
@@ -1382,18 +997,6 @@ impl FederationDirectory for Planted {
     ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
         self.inner.heartbeat_shared_instance(lease).await
     }
-    async fn lookup_shared_instance_lease(
-        &self,
-        instance_name: &str,
-    ) -> Result<Option<shared_instance::SharedInstanceLease>, Error> {
-        self.inner.lookup_shared_instance_lease(instance_name).await
-    }
-    async fn release_shared_instance_lease(
-        &self,
-        lease: &shared_instance::SharedInstanceLease,
-    ) -> Result<(), Error> {
-        self.inner.release_shared_instance_lease(lease).await
-    }
     async fn put_transport_destination(
         &self,
         destination: &self_at_login::TransportDestination,
@@ -1414,19 +1017,6 @@ impl FederationDirectory for Planted {
             .list_signed_transport_destinations_for(occurrence_key_id)
             .await
     }
-    async fn list_all_transport_destinations_unfolded(
-        &self,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        self.inner.list_all_transport_destinations_unfolded().await
-    }
-    async fn list_transport_destinations_by_destination_unfolded(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        self.inner
-            .list_transport_destinations_by_destination_unfolded(destination)
-            .await
-    }
     fn peer_quota_observation(&self) -> Option<replication::admission::PeerQuotaObservation> {
         self.inner.peer_quota_observation()
     }
@@ -1440,20 +1030,5 @@ impl FederationDirectory for Planted {
         self.inner
             .remove_peer_record(key_id, hard, reason, acting_under_delegation_id)
             .await
-    }
-    async fn update_peer_alias(&self, key_id: &str, alias: Option<String>) -> Result<(), Error> {
-        self.inner.update_peer_alias(key_id, alias).await
-    }
-    async fn update_peer_trust(&self, key_id: &str, trust: TrustClass) -> Result<(), Error> {
-        self.inner.update_peer_trust(key_id, trust).await
-    }
-    async fn update_peer_notes(&self, key_id: &str, notes: Option<String>) -> Result<(), Error> {
-        self.inner.update_peer_notes(key_id, notes).await
-    }
-    async fn update_peer_policy(&self, key_id: &str, policy: PeerPolicyBlob) -> Result<(), Error> {
-        self.inner.update_peer_policy(key_id, policy).await
-    }
-    async fn peer_metadata_for(&self, key_id: &str) -> Result<Option<PeerMetadataRow>, Error> {
-        self.inner.peer_metadata_for(key_id).await
     }
 }

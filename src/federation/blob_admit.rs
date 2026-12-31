@@ -21,9 +21,7 @@
 //! read. The others read no instant (a stream row's `created_at` is the
 //! executor's column default).
 
-use super::blobs::{
-    self, BlobStorage, ChunkFloorItem, EpochBinding, StorageFloor, StreamClaim, StreamDekRecord,
-};
+use super::blobs::{self, BlobStorage, ChunkFloorItem, EpochBinding, StorageFloor, StreamClaim};
 use super::steward_purge::TombstoneFloor;
 use super::{BlobError, FederationDirectory};
 
@@ -168,24 +166,6 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
         &self,
         receipt: PlannedReceipt<'_>,
     ) -> Result<ReceiptWrite, BlobError>;
-
-    /// Insert the stream DEK row if absent, and read back the stored one.
-    async fn store_stream_dek(
-        &self,
-        record: &StreamDekRecord,
-        epoch_i64: i64,
-    ) -> Result<StreamDekRecord, BlobError>;
-
-    /// In ONE transaction: each wrap, `DO NOTHING` per row (§13). The count
-    /// inserted.
-    async fn store_stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[super::GrantWrap],
-    ) -> Result<usize, BlobError>;
 }
 
 /// v62.0.0 (wave GC7; CC 2.7.3) — the reason tokens of the byte doors'
@@ -623,33 +603,6 @@ async fn store_receipt_checked<D: BlobFloorStore>(
     }
 }
 
-/// The door: every backend's `stream_dek_insert`. v55.0.0 — the chunk
-/// floor's stream-name rule (#953): no stream row under a name reserved for
-/// an inline blob's log.
-pub(crate) async fn stream_dek_insert_planned<D: BlobFloorStore>(
-    dir: &D,
-    record: &StreamDekRecord,
-) -> Result<StreamDekRecord, BlobError> {
-    super::stream_sth::refuse_reserved_stream_id(&record.stream_id)?;
-    let epoch_i64 = i64::try_from(record.epoch)
-        .map_err(|_| BlobError::InvalidArgument("stream epoch exceeds i64".into()))?;
-    dir.store_stream_dek(record, epoch_i64).await
-}
-
-/// The door: every backend's `stream_dek_put_grants` (the same name rule).
-pub(crate) async fn stream_dek_put_grants_planned<D: BlobFloorStore>(
-    dir: &D,
-    stream_id: &str,
-    epoch: u64,
-    sealer_key_id: &str,
-    cohort_scope: &str,
-    wraps: &[super::GrantWrap],
-) -> Result<usize, BlobError> {
-    super::stream_sth::refuse_reserved_stream_id(stream_id)?;
-    dir.store_stream_dek_grants(stream_id, epoch, sealer_key_id, cohort_scope, wraps)
-        .await
-}
-
 // ── the blob writes ─────────────────────────────────────────────────────
 
 /// The blob writes' executor (the bytes doors). Storage only.
@@ -669,16 +622,6 @@ pub(crate) trait BlobWriteStore: BlobFloorStore {
     /// UNLESS a `custody:ack:v1` `here` row cites it, judged in the same
     /// transaction as the delete. `false`: kept (claimed, or absent).
     async fn delete_blob_unless_claimed(&self, sha256: &[u8; 32]) -> Result<bool, BlobError>;
-
-    /// §11.5 / I28 — an announcement never stores. In ONE transaction:
-    /// re-ask that the row is held (and bound, for a community-DEK token),
-    /// name the announcer as the author of a row the cascade could not
-    /// attribute, insert the holding claim; after the commit, index it.
-    /// `false`: not held, nothing written.
-    async fn store_planned_announcement(
-        &self,
-        planned: PlannedAnnouncement,
-    ) -> Result<bool, BlobError>;
 
     /// In ONE transaction: re-ask the tombstone of every prepared row, insert
     /// them (chunks first, the manifest last) and the manifest's chunk
@@ -738,19 +681,6 @@ pub(crate) struct PlannedBlob {
     pub(crate) tombstones: TombstoneFloor,
     /// The door, for an error's text.
     pub(crate) door: &'static str,
-}
-
-/// A sealed-tier holding announcement the plan admitted.
-#[derive(Debug, Clone)]
-pub(crate) struct PlannedAnnouncement {
-    /// The announced address.
-    pub(crate) sha256: [u8; 32],
-    /// The announcer, named as the author of a row the cascade could not
-    /// attribute.
-    pub(crate) author_key_id: String,
-    /// A community-DEK token: the row must also be bound (an evicted binding
-    /// is an eviction RECORD, not a bound row).
-    pub(crate) needs_binding: bool,
 }
 
 /// A chunk DAG the plan admitted: its prepared rows (chunks first, the
@@ -847,68 +777,6 @@ fn plan_blob_body(
     let size = i64::try_from(body.size_bytes())
         .map_err(|_| BlobError::InvalidArgument("size_bytes exceeds i64".into()))?;
     Ok((body.storage_kind().to_owned(), inline, external, size))
-}
-
-/// v62.0.0 (E8-fix2) — an announce is of SEALED content a cascade already
-/// stored: a plaintext floor stores its bytes and claims them in one write
-/// (`store_blob_local` + the claim), never through the announce.
-///
-/// # Errors
-/// [`BlobError::InvalidArgument`] for a plaintext floor.
-fn refuse_plaintext_announce(floor: StorageFloor) -> Result<(), BlobError> {
-    if floor.tier() == super::types::cohort_scope::CryptoTier::Plaintext {
-        return Err(BlobError::InvalidArgument(
-            "announce_held_blob: a plaintext floor stores its bytes; only sealed content a \
-             cascade already stored is announced (§11.5 / I28)"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
-/// v62.0.0 (E8-fix2; the I27 / I28 regression of d5b39133, cut B) — **the
-/// sealed-floor announce, edition 2**: every backend's
-/// `BlobStorage::announce_held_blob`. §11.5 / I28: an announcement never
-/// stores; I27: a community-DEK announce takes the community's
-/// serialization boundary. In ONE transaction (the backend's
-/// [`BlobWriteStore::store_planned_announcement`], no claim row): re-ask that
-/// the row is held, and for a community-DEK floor that it is bound (an
-/// evicted binding is an eviction record, #833), under the bound community's
-/// lock on postgres (sqlite: the connection mutex, §11.4); name the
-/// announcer as the author of a row the cascade could not attribute. The
-/// claim itself is the caller's edition-2 `custody` statement, emitted after
-/// this commits (`holding_claim::emit_holding_claim`).
-///
-/// # Errors
-/// `NotHeld` (a hold on the row, CC 2.7.3: the cascade's row is another
-/// row) when the row is not held, or a community-DEK row is not bound;
-/// storage faults.
-pub(crate) async fn announce_held_blob_planned<D: BlobWriteStore>(
-    dir: &D,
-    sha256: &[u8; 32],
-    author_key_id: &str,
-    floor: StorageFloor,
-) -> Result<(), BlobError> {
-    use super::types::cohort_scope::CryptoTier;
-    refuse_plaintext_announce(floor)?;
-    let held = dir
-        .store_planned_announcement(PlannedAnnouncement {
-            sha256: *sha256,
-            author_key_id: author_key_id.to_owned(),
-            needs_binding: floor.tier() == CryptoTier::CommunityDek,
-        })
-        .await?;
-    if held {
-        Ok(())
-    } else {
-        Err(held_on(
-            super::edition2::fold::reason::BLOB_NOT_HELD,
-            &hex::encode(sha256),
-            BlobError::NotHeld {
-                sha256_hex: hex::encode(sha256),
-            },
-        ))
-    }
 }
 
 /// **The finalize's held-chunk verdict**, asked by the executor inside its

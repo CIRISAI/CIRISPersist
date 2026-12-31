@@ -1706,13 +1706,6 @@ impl CegBackend {
         not_yet("purge_trace_ids_signed_by")
     }
 
-    pub(crate) async fn purge_trace_row_counts(
-        &self,
-        trace_ids: &[String],
-    ) -> Result<(u64, u64), crate::federation::Error> {
-        not_yet("purge_trace_row_counts")
-    }
-
     pub(crate) async fn purge_put_execution(
         &self,
         execution: &crate::federation::steward_purge::PurgeExecution,
@@ -1933,28 +1926,6 @@ impl CegBackend {
             headers_since(&s, node.as_deref(), since.as_ref(), limit as usize)
         })
         .await
-    }
-
-    pub(crate) async fn purge_delete_tombstoned_attestation(
-        &self,
-        attestation_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        not_yet("purge_delete_tombstoned_attestation")
-    }
-
-    pub(crate) async fn list_withdrawals_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
-        not_yet("list_withdrawals_since")
-    }
-
-    pub(crate) async fn purge_delete_tombstoned_statements(
-        &self,
-        attestation_id: &str,
-    ) -> Result<u64, crate::federation::Error> {
-        not_yet("purge_delete_tombstoned_statements")
     }
 
     pub(crate) async fn purge_delete_tombstoned_trace(

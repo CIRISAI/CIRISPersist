@@ -1057,34 +1057,7 @@ pub fn stream_abandoned_refusal(stream_id: &str) -> BlobError {
     ))
 }
 
-/// v52.0.0 (#954) — the one mapping from a backend's `record_manifest_child`
-/// outcome to its answer (`None` = recorded), so both dialects refuse with
-/// the same text.
-#[doc(hidden)]
-pub fn manifest_child_record_outcome(
-    root_sha256: &[u8; 32],
-    index: u64,
-    child_sha256: &[u8; 32],
-    refusal: Option<(&str, Option<Vec<u8>>)>,
-) -> Result<(), BlobError> {
-    match refusal {
-        None => Ok(()),
-        Some(("root", _)) => Err(BlobError::NotHeld {
-            sha256_hex: hex::encode(root_sha256),
-        }),
-        Some(("child", _)) => Err(BlobError::NotHeld {
-            sha256_hex: hex::encode(child_sha256),
-        }),
-        Some((_, other)) => Err(BlobError::InvalidArgument(format!(
-            "manifest {} child {index} is already recorded as {}, not {}",
-            hex::encode(root_sha256),
-            other.map(hex::encode).unwrap_or_default(),
-            hex::encode(child_sha256)
-        ))),
-    }
-}
-
-/// v52.0.0 (#954) — what [`BlobStorage::abandon_stream_floor`] did.
+/// v52.0.0 (#954) — what `BlobStorage::abandon_stream_floor` did.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AbandonFloorReport {
     /// The stream was already abandoned; nothing was done.
@@ -1287,7 +1260,7 @@ impl std::fmt::Display for ChunkKeyRef {
     }
 }
 
-/// v53.0.0 (CIRISPersist#969) — what [`BlobStorage::stream_key_state`]
+/// v53.0.0 (CIRISPersist#969) — what `BlobStorage::stream_key_state`
 /// reads in one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StreamKeyState {
@@ -1402,72 +1375,6 @@ impl BlobBody {
     }
 }
 
-/// v9.1.0 (CIRISPersist#243, CC 1.13.3 / FSD §2.4) — reference to the
-/// community DEK a scope-blob symbol was sealed under.
-///
-/// Ties the [`put_scope_blob`](BlobStorage::put_scope_blob) admission
-/// path to the existing community-DEK surface
-/// ([`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch)):
-/// the caller (CIRISEdge) resolves the `(community_key_id, epoch)` of the
-/// group DEK it used to seal the symbols and passes it here. Persist
-/// records only `epoch` (as the table's `group_dek_epoch`) — the
-/// `community_key_id` is the caller's addressing key into the DEK surface,
-/// not stored on the symbol row itself (FSD §2.4: holder/community
-/// identity is opaque on the symbol store; the DEK binding lives in the
-/// community_dek_* tables).
-///
-/// Construct via [`GroupDekRef::new`] or, for the common case, resolve
-/// the current epoch first:
-///
-/// ```ignore
-/// let epoch = backend.community_dek_current_epoch(community_key_id).await?;
-/// let dek_ref = GroupDekRef::new(community_key_id.to_string(), epoch);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GroupDekRef {
-    /// The community whose shared DEK sealed the symbols. Caller-side
-    /// addressing key into the `community_dek_*` surface; not persisted on
-    /// the symbol row (opaque-holder property, FSD §2.4).
-    pub community_key_id: String,
-    /// The DEK epoch (from
-    /// [`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch)).
-    /// Stored as `federation_scope_blobs.group_dek_epoch` so a read
-    /// recovers the right epoch DEK. `0` = a community with no rotation
-    /// row yet.
-    pub epoch: u64,
-}
-
-impl GroupDekRef {
-    /// Construct a reference to `(community_key_id, epoch)`.
-    pub fn new(community_key_id: String, epoch: u64) -> Self {
-        Self {
-            community_key_id,
-            epoch,
-        }
-    }
-}
-
-/// v9.1.0 (CIRISPersist#243, FSD §2.4) — one symbol-AEAD-encrypted RaptorQ
-/// fragment as read back from the scope-blob store.
-///
-/// The bytes round-trip exactly what
-/// [`put_scope_blob`](BlobStorage::put_scope_blob) admitted: persist
-/// stores caller-pre-encrypted ciphertext and returns it verbatim (it
-/// never decrypts — the XChaCha20-Poly1305 seal is CIRISEdge-side).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScopeBlobSymbol {
-    /// 0..N symbol index within the record.
-    pub symbol_index: u16,
-    /// XChaCha20-Poly1305 nonce (24 bytes).
-    pub nonce: [u8; 24],
-    /// Pre-encrypted symbol bytes (opaque to the substrate).
-    pub ciphertext: Vec<u8>,
-    /// Poly1305 tag (16 bytes).
-    pub tag: [u8; 16],
-    /// The community DEK epoch the symbol was sealed under.
-    pub group_dek_epoch: u64,
-}
-
 /// v43.0.0 (`BLOB_ENCRYPTION_AT_REST.md` §11.2) — **proof that the caller
 /// resolved the tier, and the resolution itself.**
 ///
@@ -1480,10 +1387,7 @@ pub struct ScopeBlobSymbol {
 /// outside are the doors that resolve the tier themselves.
 ///
 /// The token also CARRIES the resolved [`CryptoTier`], which the floor
-/// records on the row as `crypto_tier` (§11.1) and uses to decide whether
-/// the bytes it was handed are plaintext that must still be screened by the
-/// perceptual-hash matcher (a sealed tier's bytes are ciphertext, already
-/// screened at the door — I21).
+/// records on the row as `crypto_tier` (§11.1).
 ///
 /// ```compile_fail
 /// // I22 — an external crate cannot construct the floor token.
@@ -1559,26 +1463,6 @@ pub trait BlobStorage: Send + Sync {
     /// [`DEFAULT_INLINE_BYTES_CAP`].
     fn inline_bytes_cap(&self) -> usize;
 
-    /// v62.0.0 (E8-fix2; the I27 / I28 regression of d5b39133) — **the
-    /// sealed-floor announce of a row a cascade already stored**: §11.5 / I28,
-    /// it never stores; I27, a community-DEK announce takes the community's
-    /// serialization boundary. One transaction re-asks that the row is held
-    /// (and, for `CommunityDek`, bound), under the bound community's lock,
-    /// and names `author_key_id` on a row the cascade could not attribute.
-    /// The holding claim is the caller's edition-2 `custody` statement,
-    /// emitted after this returns
-    /// ([`put_blob_signing_at`](Self::put_blob_signing_at)).
-    ///
-    /// # Errors
-    /// [`BlobError::NotHeld`] when the row is not held (or a community-DEK row
-    /// is not bound); storage faults.
-    fn announce_held_blob(
-        &self,
-        sha256: &[u8; 32],
-        author_key_id: &str,
-        floor: StorageFloor,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
     /// v51.3.0 (CIRISPersist#947) — **promote an ADOPTED sealed manifest row
     /// to a `chunk_dag`.** [`adopt_sealed_blob_at`](Self::adopt_sealed_blob_at)
     /// stores every received envelope as `inline` (it never opens one, I45),
@@ -1609,17 +1493,6 @@ pub trait BlobStorage: Send + Sync {
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<BlobProvenanceRow>, BlobError>> + Send;
 
-    /// v54.0.0 (CIRISPersist#995 row 4, V184) — **every room a PLAINTEXT
-    /// blob was written into**: `(cohort_scope, group)` per write, sorted;
-    /// `group` is `None` for a write that named none (the commons). Shared
-    /// plaintext is one row whose provenance columns name its FIRST writer;
-    /// this is the set custody and durability resolve against. Empty for a
-    /// sealed row (its room is its DEK binding) and for an absent one.
-    fn blob_associations(
-        &self,
-        sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(String, Option<String>)>, BlobError>> + Send;
-
     /// v43.0.0 (§11.1) — the `cohort_scope` recorded when the blob was
     /// stored (provenance: the cohort the write NAMED), or `None` if the blob
     /// is absent.
@@ -1627,17 +1500,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<String>, BlobError>> + Send;
-
-    /// v43.0.0 (§11.1) — **the row is the authority on its tier.** The
-    /// `crypto_tier` the write door RESOLVED (directory included) and
-    /// recorded, or `None` if the blob is absent. Reads dispatch on this —
-    /// never on the bytes, never on a re-derivation from the scope (I2, I15).
-    fn blob_crypto_tier(
-        &self,
-        sha256: &[u8; 32],
-    ) -> impl Future<
-        Output = Result<Option<crate::federation::types::cohort_scope::CryptoTier>, BlobError>,
-    > + Send;
 
     /// v43.0.0 (§11.5, I19) — delete a blob row **and its epoch binding** in
     /// one transaction. `Ok(false)` if no blob row existed. The floor every
@@ -1671,46 +1533,6 @@ pub trait BlobStorage: Send + Sync {
         binding: Option<EpochBinding>,
     ) -> impl Future<Output = Result<(), BlobError>> + Send;
 
-    /// v52.0.0 (CIRISPersist#954) — the children a v3 root names on this
-    /// node, as `(index, child_sha)` in index order, from
-    /// `federation_manifest_children`. Empty for any other row. Read without
-    /// opening anything (I45): what eviction and serving walk. v55.0.0
-    /// (CIRISPersist#1058): the relation rows outlive an evicted root (the
-    /// purge plane walks child -> root), so this answers only a HELD root's
-    /// HELD children.
-    fn manifest_children(
-        &self,
-        root_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(u64, [u8; 32])>, BlobError>> + Send;
-
-    /// v52.0.0 (#954) — record that the held inline row `child_sha256` is
-    /// child `index` of the held root `root_sha256` (the adopt side of a v3
-    /// pull; the seal floor writes its own relation). Refuses by name if
-    /// either row is not held, or if `(root, index)` already names another
-    /// child. Idempotent for the same child.
-    fn record_manifest_child(
-        &self,
-        root_sha256: &[u8; 32],
-        index: u64,
-        child_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v52.0.0 (#954) — **the abandon floor.** In one transaction: refuse a
-    /// stream `owner_key_id` does not own ([`BlobError::InvalidArgument`],
-    /// `stream_not_owned`) or one already sealed (`stream_sealed`); answer an
-    /// already-abandoned stream with `already: true` and nothing done;
-    /// otherwise stamp `federation_streams.abandoned_at`, delete the stream's
-    /// index rows, and evict each chunk row at a SEALED tier (with its grants
-    /// and epoch binding — per-chunk content, never shared). A plaintext
-    /// chunk's bytes stay (content-addressed, possibly shared); only its
-    /// index row goes. After this, the chunk floor and the seal refuse the
-    /// stream (`stream_abandoned`).
-    fn abandon_stream_floor(
-        &self,
-        stream_id: &str,
-        owner_key_id: &str,
-    ) -> impl Future<Output = Result<AbandonFloorReport, BlobError>> + Send;
-
     /// #832 (§12.5, I37) — **the live-stream handle.** Every index row for
     /// `stream_id` in `seq` order, each joined to its chunk row's recorded
     /// tier and cohort, together with the latest STH's `tree_size` — read
@@ -1742,28 +1564,6 @@ pub trait BlobStorage: Send + Sync {
         chunk_sha: &[u8; 32],
     ) -> impl Future<Output = Result<Vec<(String, StreamChunkRef)>, BlobError>> + Send;
 
-    /// v53.1.0 (CIRISPersist#979) — **the chunks of a sealed manifest**, from
-    /// the V176 relation persist wrote at the seal or the promote:
-    /// `(seq, chunk_sha)` in seq order, terminators included. Empty for a
-    /// manifest with no relation (a whole blob, or a DAG from before V176
-    /// that no viewer has promoted again). The rows outlive an eviction of the
-    /// bytes, as the at-rest grants do.
-    fn dag_chunks_of_manifest(
-        &self,
-        manifest_sha: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<(u64, [u8; 32])>, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994) — up to `limit` `chunk_dag` manifests with
-    /// NO V176 relation, in sha order after `after`: the DAGs sealed or
-    /// promoted before v53.1.0 that the backfill sweep
-    /// ([`backfill_dag_chunk_links`](crate::federation::chunk_dag_cascade::orchestrate::backfill_dag_chunk_links))
-    /// works through.
-    fn list_unlinked_chunk_dags(
-        &self,
-        after: Option<[u8; 32]>,
-        limit: u32,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
-
     /// v62.0.0 (HEAD-6, bounded by HEAD-7; Constitution, head cases (3)) —
     /// **one window of the claim backlog**: the next `limit` blobs this node
     /// stores (`federation_blobs`, sha order after `after`), each with
@@ -1783,157 +1583,7 @@ pub trait BlobStorage: Send + Sync {
         holder: &str,
     ) -> impl Future<Output = Result<Vec<([u8; 32], bool)>, BlobError>> + Send;
 
-    /// v54.0.0 (CIRISPersist#994) — write the V176 relation of `manifest_sha`
-    /// IFF the stream `stream_id` holds EXACTLY `chunks` (the manifest's own
-    /// `(seq, sha)` list): the same rows, at the same seqs, with the same shas,
-    /// and nothing else. Checked and written in one transaction. `Ok(false)`,
-    /// nothing written, when the stream no longer matches. Idempotent.
-    fn link_dag_chunks_if_exact(
-        &self,
-        manifest_sha: &[u8; 32],
-        stream_id: &str,
-        chunks: &[(u64, [u8; 32])],
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994, Codex on PR #1050) — the sha the last
-    /// capped backfill pass stopped after (V185), or `None` to start from
-    /// the lowest sha. The pass resumes here and wraps around, so a capped
-    /// prefix of unlinkable manifests cannot hold the rest back.
-    fn dag_link_backfill_cursor(
-        &self,
-    ) -> impl Future<Output = Result<Option<[u8; 32]>, BlobError>> + Send;
-
-    /// v54.0.0 (CIRISPersist#994, Codex on PR #1050) — record where the next
-    /// backfill pass resumes (`None`: from the lowest sha).
-    fn set_dag_link_backfill_cursor(
-        &self,
-        after: Option<[u8; 32]>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
     // ── v53.0.0 (CIRISPersist#969) — the stream-epoch DEK (V168) ─────────
-
-    /// The stream's key state in one snapshot — see [`StreamKeyState`].
-    fn stream_key_state(
-        &self,
-        stream_id: &str,
-    ) -> impl Future<Output = Result<StreamKeyState, BlobError>> + Send;
-
-    /// Every `federation_stream_deks` row of the stream, ascending epoch,
-    /// each with its V165 count.
-    fn stream_dek_list(
-        &self,
-        stream_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
-
-    /// Insert the epoch's DEK row if absent and return the row as stored —
-    /// two racing first chunks resolve to ONE DEK (the loser's is dropped
-    /// before anything is sealed under it). `chunk_count`, `closed` and
-    /// `terminated` of the argument are ignored.
-    fn stream_dek_insert(
-        &self,
-        record: &StreamDekRecord,
-    ) -> impl Future<Output = Result<StreamDekRecord, BlobError>> + Send;
-
-    /// v55.0.0 (CIRISPersist#977) — **the community retention sweep's room
-    /// stream leg**: delete the stored chunks of every ROOM stream epoch
-    /// `minter_key_id` sealed for `community_key_id` whose `room_epoch` is at
-    /// or below `max_room_epoch`, and stamp the epoch rows evicted (they stay,
-    /// a record). Idempotent: an evicted epoch is not counted again. Returns
-    /// the chunk rows deleted.
-    ///
-    /// Codex r3 on #1065 — only a TERMINATED stream epoch is evicted. An open
-    /// one still takes chunks under its DEK; evicting it would stamp it and
-    /// leave every later chunk outside the sweep (and the stream a missing
-    /// prefix). It is swept by the first sweep after its terminator lands
-    /// (the stream's seal, or the roll that closes it).
-    ///
-    /// Codex r4 on #1065 — nor a stream epoch any of whose chunks a
-    /// still-held manifest relates (`federation_dag_chunks`): the retention
-    /// bound applies to the DAG as advertised, so its chunks go only once its
-    /// manifest has gone.
-    fn stream_dek_evict_room_chunks(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        max_room_epoch: u64,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-
-    /// Close the epoch to further DATA chunks (a forced or removal roll).
-    /// Idempotent. The terminator may still be appended.
-    fn stream_dek_close(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// Write `wraps` for `(stream_id, epoch)` under `sealer_key_id` — ONE
-    /// transaction, a UNION (`DO NOTHING`). Returns the rows inserted.
-    fn stream_dek_put_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-        cohort_scope: &str,
-        wraps: &[GrantWrap],
-    ) -> impl Future<Output = Result<usize, BlobError>> + Send;
-
-    /// Every wrap of `(stream_id, epoch)` under `sealer_key_id`, by recipient.
-    fn stream_dek_grants(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        sealer_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
-
-    /// The wraps of `(stream_id, epoch)` addressed to `recipient_key_id`, as
-    /// `(sealer_key_id, wrap)` — every sealer (the reader keeps the one that
-    /// speaks for the stream's owner).
-    fn stream_dek_grants_for_recipient(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        recipient_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(String, GrantWrap)>, BlobError>> + Send;
-
-    /// The V146 watermark of a stream epoch: the newest grant's `created_at`
-    /// under the epoch's owner, `None` when it has none.
-    fn stream_dek_key_grant_watermark(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// Stamp the epoch's set emitted at `watermark` (never backwards).
-    fn stream_dek_mark_key_grant_emitted(
-        &self,
-        stream_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// Every stream epoch `owner_key_id` sealed whose set is dirty (a grant
-    /// newer than the stamp, or never emitted).
-    fn stream_dek_list_key_grant_dirty(
-        &self,
-        owner_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
-
-    /// The retroactive-ADD walk's set: every stream epoch THIS node sealed at
-    /// `cohort_scope` **for `group_key_id`** on which any of `recipients`
-    /// holds a wrap.
-    ///
-    /// v53.1.2 (CIRISPersist#984 row 1) — the group is a filter, not a
-    /// label. A recipient active in two families holds wraps on both
-    /// families' epochs; without the group axis a member-add in one family
-    /// handed the newcomer the other family's epochs. The row's
-    /// `group_key_id` (V166) must equal the argument exactly.
-    fn stream_dek_list_for_recipients(
-        &self,
-        recipients: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<StreamDekRecord>, BlobError>> + Send;
 
     /// #832 (§12.4) — the row HEAD a read door dispatches on:
     /// `(storage_kind, crypto_tier, cohort_scope, size_bytes)`, or `None`
@@ -1942,6 +1592,27 @@ pub trait BlobStorage: Send + Sync {
         &self,
         sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<BlobHead>, BlobError>> + Send;
+
+    /// The chunk list held at `sha256`; `None` where nothing is held there, or no list that can
+    /// be read (a sealed one is opaque). **A look, and not a use** (CIRISPersist#1389):
+    /// [`get_blob`](Self::get_blob) counts each read in the row, on sqlite in a transaction on the
+    /// one writing connection. A gate that asks what a file's chunks are gives nothing out, so it
+    /// asks here and waits for no write. The default is for a store that keeps no such count.
+    fn chunk_manifest(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<Option<ChunkManifest>, BlobError>> + Send
+    where
+        Self: Sync,
+    {
+        let sha256 = *sha256;
+        async move {
+            Ok(match self.get_blob(&sha256).await? {
+                Some(BlobBody::ChunkDag(m)) => Some(m),
+                _ => None,
+            })
+        }
+    }
 
     /// v63.8.0 — when this node first held the blob at `sha256`, POSIX
     /// milliseconds (`federation_blobs.first_seen_at`); `None` where it is not
@@ -1982,33 +1653,6 @@ pub trait BlobStorage: Send + Sync {
         stream_id: &str,
     ) -> impl Future<
         Output = Result<Option<ciris_verify_core::transparency::SignedTreeHead>, BlobError>,
-    > + Send;
-
-    /// v4.1 (CIRISPersist#142, Cut C1b) — RFC 6962 inclusion proof for
-    /// the chunk at `leaf_index` against a `tree_size`-leaf tree, built
-    /// from the stream's stored chunk hashes via
-    /// [`InMemoryTransparencyStore`](ciris_verify_core::transparency::InMemoryTransparencyStore).
-    /// `None` if the stream has fewer than `tree_size` chunks or
-    /// `leaf_index >= tree_size`.
-    fn stream_inclusion_proof(
-        &self,
-        stream_id: &str,
-        leaf_index: u64,
-        tree_size: u64,
-    ) -> impl Future<Output = Result<Option<ciris_verify_core::transparency::MerkleProof>, BlobError>>
-           + Send;
-
-    /// v4.1 (CIRISPersist#142, Cut C1b) — RFC 6962 §2.1.2 consistency
-    /// proof between `from_size` and `to_size`, built from the stream's
-    /// stored chunk hashes. `None` if the stream has fewer than
-    /// `to_size` chunks.
-    fn stream_consistency_proof(
-        &self,
-        stream_id: &str,
-        from_size: u64,
-        to_size: u64,
-    ) -> impl Future<
-        Output = Result<Option<ciris_verify_core::transparency::ConsistencyProof>, BlobError>,
     > + Send;
 
     /// v4.1 (CIRISPersist#142, Cut C4, CEG §10.5.4) — store a subscriber
@@ -2079,209 +1723,15 @@ pub trait BlobStorage: Send + Sync {
     /// — does not pull the body column.
     fn has_blob(&self, sha256: &[u8; 32]) -> impl Future<Output = Result<bool, BlobError>> + Send;
 
-    /// v3.6.0 (CIRISPersist#134) / v43.0.0 (§11.2 (5), I21) — **the
-    /// perceptual-hash screen, ONE shared function.** Inline-only (architect
-    /// §6.5); External bodies have nothing to hash. The default backend impl
-    /// of [`perceptual_hash_matcher`](Self::perceptual_hash_matcher) returns
-    /// `None`, so this is a no-op unless operator config installed a matcher.
-    ///
-    /// Called by the commons floor on plaintext bytes, and by
-    /// [`orchestrate::put_blob_scoped`](crate::federation::at_rest_cascade::orchestrate::put_blob_scoped)
-    /// on the PLAINTEXT before an encrypted tier seals it — so every write
-    /// is screened exactly once, and never on ciphertext.
-    fn screen_inline_body<'s>(
-        &'s self,
-        sha256: &'s [u8; 32],
-        body: &'s [u8],
-    ) -> impl Future<Output = Result<(), BlobError>> + Send + 's
-    where
-        Self: Sync,
-    {
-        async move {
-            // v3.6.0 (CIRISPersist#134) — perceptual-hash hook runs
-            // BEFORE the sign / commit. Inline-only (architect §6.5);
-            // External bodies have nothing to hash here. Default
-            // backend impl returns None so the hook is a no-op unless
-            // operator-config has installed a matcher.
-            if let Some(matcher) = self.perceptual_hash_matcher() {
-                let inline_bytes = body;
-                match matcher.check(sha256, inline_bytes).await {
-                    Ok(crate::federation::HashMatchResult::Match {
-                        database,
-                        score,
-                        threshold,
-                    }) => match matcher.on_match_policy() {
-                        crate::federation::OnMatchPolicy::Refuse
-                        | crate::federation::OnMatchPolicy::ReportThenRefuse => {
-                            return Err(BlobError::HashMatchedKnownBad {
-                                database,
-                                score,
-                                threshold,
-                            });
-                        }
-                        crate::federation::OnMatchPolicy::AlertOnly => {
-                            tracing::warn!(
-                                database = ?database,
-                                score,
-                                threshold,
-                                sha256_prefix = &hex::encode(sha256)[..16],
-                                "ciris-persist v3.6.0 perceptual_hash matcher hit (alert-only)"
-                            );
-                        }
-                    },
-                    Ok(crate::federation::HashMatchResult::NoMatch) => {}
-                    Err(crate::federation::HashMatchError::Unreachable(detail)) => {
-                        match matcher.matcher_unreachable_policy() {
-                            crate::federation::MatcherUnreachablePolicy::FailClosed => {
-                                return Err(BlobError::Backend(format!(
-                                    "perceptual_hash matcher unreachable (fail-closed): {detail}"
-                                )));
-                            }
-                            crate::federation::MatcherUnreachablePolicy::FailOpen => {
-                                tracing::warn!(
-                                    detail = %detail,
-                                    sha256_prefix = &hex::encode(sha256)[..16],
-                                    "ciris-persist v3.6.0 perceptual_hash matcher unreachable (fail-open)"
-                                );
-                            }
-                        }
-                    }
-                    Err(crate::federation::HashMatchError::InputMalformed(detail)) => {
-                        return Err(BlobError::InvalidArgument(format!(
-                            "perceptual_hash matcher rejected body: {detail}"
-                        )));
-                    }
-                }
-            }
-            Ok(())
-        }
+    /// [`has_blob`](Self::has_blob), **as a look and not a use** (CIRISPersist#1389): the same
+    /// row under the same condition, and nothing is counted, so nothing is written. For a listing
+    /// that asks of each chunk of each file. The default is for a store that keeps no count.
+    fn holds_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<bool, BlobError>> + Send {
+        self.has_blob(sha256)
     }
-
-    /// v3.6.0 (CIRISPersist#134) — perceptual-hash matcher hook.
-    /// Default `None` (no hook installed). Backends override with an
-    /// `RwLock<Option<Arc<dyn PerceptualHashMatcher>>>` + a
-    /// `set_perceptual_hash_matcher` setter mirroring the v3.4.0
-    /// `set_admission_gate` pattern.
-    fn perceptual_hash_matcher(&self) -> Option<crate::federation::SharedMatcher> {
-        None
-    }
-
-    /// #848 (§14, content axis) — every at-rest grant on `at_rest_sha256`
-    /// WITH its wrap, excluding persist's own
-    /// [`PERSIST_SELF_RECIPIENT`](crate::federation::at_rest_cascade::PERSIST_SELF_RECIPIENT)
-    /// self-retention row (a content-master wrap is useless to a peer and
-    /// must never leave the node), ordered by recipient. What the author's
-    /// content-axis `KeyGrant` emission carries.
-    fn list_at_rest_grants(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
-
-    /// #848 §14 (V146, PR #850 review) — **is the epoch's `KeyGrant` set
-    /// DIRTY?** True when at least one member grant exists under
-    /// `(community, minter, epoch)` and the epoch's `key_grant_emitted_at`
-    /// is NULL or not later than the newest grant's `created_at`. A door that
-    /// died between its cascade and its emission leaves the axis dirty; the
-    /// next door — or the boot sweep — emits.
-    fn community_dek_key_grant_dirty(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #848 §14 (V146) — the epoch's grant WATERMARK: the newest member
-    /// grant's `created_at` under `(community, minter, epoch)`, `None` when
-    /// there is none. Read BEFORE a set is built, so every grant the set
-    /// carries is at or before it and every grant it missed is after it.
-    fn community_dek_key_grant_watermark(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — stamp `key_grant_emitted_at` on the epoch's
-    /// self-retention row with the WATERMARK the emitted set was built at —
-    /// never the wall clock, so a grant that landed between the snapshot and
-    /// the mark keeps the axis dirty (PR #850 review, round three). Never
-    /// moves the stamp backwards.
-    fn community_dek_mark_key_grant_emitted(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §14 (V146) — every dirty epoch `minter_key_id` minted, as
-    /// `(community_key_id, epoch)`; what the boot sweep emits.
-    fn community_dek_list_key_grant_dirty(
-        &self,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(String, u64)>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — content axis: is the blob's set dirty? True when at
-    /// least one non-self at-rest grant exists and the blob row's
-    /// `key_grant_emitted_at` is NULL or not later than the newest grant.
-    fn blob_key_grant_dirty(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
-
-    /// #848 §14 (V146) — the blob's grant watermark: the newest non-self
-    /// at-rest grant's `created_at`, `None` when there is none.
-    fn blob_key_grant_watermark(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
-    /// #848 §14 (V146) — stamp the blob row's `key_grant_emitted_at` with the
-    /// watermark the emitted set was built at (see the epoch twin).
-    fn blob_mark_key_grant_emitted(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        watermark: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §14 (V146) — every dirty `invisible_encrypted` blob
-    /// `author_key_id` authored; what the boot sweep emits on the content
-    /// axis.
-    fn blob_list_key_grant_dirty(
-        &self,
-        author_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
-
-    /// #848 §13 (V146) — record a content-axis set admitted before its bytes
-    /// (`federation_key_grant_pending`): the adopt takes it by `(sha, scope)`.
-    /// Idempotent on the attestation id.
-    fn key_grant_pending_put(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-        signer_key_id: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// #848 §13 (V146) — every pending row for `(sha, scope)` as
-    /// `(attestation_id, signer_key_id)`, oldest first. Read only: a row is
-    /// deleted by [`Self::key_grant_pending_delete`] after its projection
-    /// succeeds (or after a definitive non-author verdict), so a failed
-    /// projection leaves the work pending for the next adopt (PR #850
-    /// review, round three).
-    fn key_grant_pending_list(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-    ) -> impl Future<Output = Result<Vec<(String, String)>, BlobError>> + Send;
-
-    /// #848 §13 (V146) — retire one pending row. Idempotent.
-    fn key_grant_pending_delete(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        attestation_id: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
 
     /// v4.14.0 (CIRISPersist#152, CEG 0.18 §10.1.4) — record one at-rest
     /// grant row for the self/family DEK cascade. v62.0.3: restored, the
@@ -2357,42 +1807,6 @@ pub trait BlobStorage: Send + Sync {
         &self,
         at_rest_sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// PR #850 review (round three) — restricted to blobs THIS node
-    /// self-retains (`__persist_self__` wrap present): a peer-authored blob
-    /// adopted here carries only recipient wraps, and the retroactive-ADD
-    /// walk can neither recover its DEK nor emit its author-signed set — the
-    /// author's node does that for the newcomer.
-    /// v6.1.0 (CIRISPersist#161 Ask 2/4, CEG §11.7.1 / §10.1.4) — the
-    /// **retroactive-ADD** enumeration: distinct `at_rest_sha256` of every
-    /// blob in `cohort_scope` that **any** of `recipient_key_ids` already
-    /// holds a grant on.
-    ///
-    /// This is the cohort-visibility set the membership-change re-key walk
-    /// joins a newcomer into: when a new occurrence/member is admitted, the
-    /// existing cohort members' grants name exactly the blobs the newcomer
-    /// should now reach. Filtered by `cohort_scope` (`self` | `family`) so a
-    /// self-add never leaks family content and vice-versa; the
-    /// `__persist_self__` self-retention row is never a discriminator (the
-    /// caller passes occurrence recipients, not the sentinel). Returns the
-    /// SHAs in stable ascending hex order. Empty `Vec` if `recipient_key_ids`
-    /// is empty or none hold any grant in scope.
-    ///
-    /// v53.1.2 (CIRISPersist#984 row 1, V177) — **and filtered by
-    /// `group_key_id`**: the blob row's `federation_blobs.group_key_id` must
-    /// equal the argument. The scope alone was not a boundary: a recipient
-    /// active in two families holds grants on both families' blobs, so a
-    /// member-add in one family handed the newcomer the other family's
-    /// blobs. A row whose group is NULL (sealed before V177, or adopted) is
-    /// EXCLUDED — an unknown family is not this family, and v53 carries no
-    /// cross-version promise for such rows; failing toward disclosure is
-    /// the defect this closes.
-    fn list_at_rest_blobs_for_recipients(
-        &self,
-        recipient_key_ids: &[String],
-        cohort_scope: &str,
-        group_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<[u8; 32]>, BlobError>> + Send;
 
     /// v4.14.0 (CIRISPersist#152) — load persist's software content
     /// master key, generating + persisting it once on first call.
@@ -2547,52 +1961,6 @@ pub trait BlobStorage: Send + Sync {
         minter_key_id: &str,
     ) -> impl Future<Output = Result<u64, BlobError>> + Send;
 
-    /// v9.0.0 G5 — persist's content-master self-retention wrap of the
-    /// `(community_key_id, epoch)` shared DEK (the V070 OQ-4 discipline,
-    /// per-epoch). `wrapped_dek` is base64 of
-    /// `nonce(12) || aes256_gcm(content_master, dek)`. Idempotent on the
-    /// `(community_key_id, epoch)` PK (first-write-wins): the epoch DEK is
-    /// minted once.
-    ///
-    /// #848 (§16) — keyed `(community, minter, epoch)`; the row's `minted_at`
-    /// is stamped by the floor at insert (the instant §15 compares a removal
-    /// against). Only this node mints here, so `minter_key_id` is the node's
-    /// derived key on every production call.
-    fn community_dek_put_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        wrapped_dek: &str,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v9.0.0 G5 — fetch persist's self-retention `wrapped_dek` for
-    /// `(community_key_id, epoch)`, or `None` if the epoch DEK has not
-    /// been minted yet (the cascade mints it on first emission in the
-    /// epoch).
-    ///
-    /// #848 — `(community, minter, epoch)`. `None` for an epoch a PEER
-    /// minted: this node holds no self-retention for it, only the wrap
-    /// addressed to its own occurrence (see
-    /// [`community_dek_member_grant_wrap`](Self::community_dek_member_grant_wrap)).
-    fn community_dek_get_self_retention(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<String>, BlobError>> + Send;
-
-    /// #848 (§15) — when `(community, minter, epoch)` was minted on this
-    /// node, or `None` if it has no self-retention row here. `ensure_epoch_dek`
-    /// compares this against the roster fold's latest `removed_at`: a removal
-    /// newer than the mint rotates the minter's counter before the next seal.
-    fn community_dek_minted_at(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Option<chrono::DateTime<chrono::Utc>>, BlobError>> + Send;
-
     /// v9.0.0 G5 — record one per-member v2 wrap of the
     /// `(community_key_id, epoch)` DEK (the cascade fan-out, written once
     /// at epoch creation). `wrapped_dek` is the `KeyGrantWrapV2` JSON
@@ -2634,31 +2002,6 @@ pub trait BlobStorage: Send + Sync {
         epoch: u64,
         wraps: &[GrantWrap],
     ) -> impl Future<Output = Result<usize, BlobError>> + Send;
-
-    /// v9.0.0 G5 — member occurrence key_ids already holding a grant on
-    /// `(community_key_id, epoch)`. The cascade uses this to skip members
-    /// already wrapped (idempotent re-key) and tests assert the
-    /// fail-secure exclusion shape against it.
-    ///
-    /// #848 — `(community, minter, epoch)`.
-    fn community_dek_member_grant_recipients(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// #848 (§14) — every member grant on `(community, minter, epoch)` WITH
-    /// its wrap, ordered by recipient: the full enumeration a `KeyGrant`
-    /// emission carries. The minter emits everything it holds, every time
-    /// (re-emission is idempotent on receivers, §13), so the set is read
-    /// from the floor rather than accumulated in memory.
-    fn community_dek_member_grants_for_epoch(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<Vec<GrantWrap>, BlobError>> + Send;
 
     /// v9.0.0 G5 — does `member_key_id` hold a v2 grant on
     /// `(community_key_id, epoch)`? The read-side authorization predicate
@@ -2788,43 +2131,13 @@ pub trait BlobStorage: Send + Sync {
         new_minter_key_id: &str,
     ) -> impl Future<Output = Result<bool, BlobError>> + Send;
 
-    /// #848 (§13, §17) — the viewer's OWN wrap on `(community, minter,
-    /// epoch)`: `(wrap_algorithm, wrapped_dek)`, or `None`. This is what a
-    /// member's node opens a PEER-minted epoch with: it holds no
-    /// self-retention for that epoch, so the DEK is recovered from the wrap
-    /// addressed to the viewer occurrence, with the private KEM half this
-    /// node keeps for it ([`load_content_kem_private_halves`](Self::load_content_kem_private_halves)).
-    fn community_dek_member_grant_wrap(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        member_key_id: &str,
-    ) -> impl Future<Output = Result<Option<(String, String)>, BlobError>> + Send;
-
-    /// v9.0.0 G5 — bind a sealed at-rest blob to the
-    /// `(community_key_id, epoch)` whose DEK sealed it, so a read recovers
-    /// the right epoch DEK. A blob is sealed under exactly one epoch
-    /// (current at emission); rotation never re-seals it (forward-only).
-    /// Idempotent on the `at_rest_sha256` PK.
-    ///
-    /// #848 — binds `(community, minter, epoch)`; the current-and-enabled
-    /// check (I17) is against the MINTER's own pointer and key state.
-    fn community_dek_bind_blob_epoch(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
     /// v9.0.0 G5 — the `(community_key_id, epoch)` a sealed blob belongs
     /// to, or `None` if the blob carries no community-DEK binding (a
     /// self/family or plaintext blob).
     ///
     /// #833 — the binding is a fact about the BYTES (which DEK sealed
     /// them), so this answers for an evicted binding too; use
-    /// [`community_dek_blob_binding`](Self::community_dek_blob_binding)
+    /// `community_dek_blob_binding`
     /// when the eviction stamp matters.
     ///
     /// #848 (§17) — returns `(community, minter, epoch)`: the blob's full key
@@ -2834,18 +2147,6 @@ pub trait BlobStorage: Send + Sync {
         at_rest_sha256: &[u8; 32],
     ) -> impl Future<Output = Result<Option<(String, String, u64)>, BlobError>> + Send;
 
-    /// #833 (`BLOB_ENCRYPTION_AT_REST.md` §11.5, I31) — the full epoch
-    /// binding row for a sha, eviction stamp included, or `None` if the sha
-    /// was never bound (or its blob was deleted by the generic floor, which
-    /// removes the binding outright).
-    ///
-    /// The read door's answer for a ROW-LESS sha: a binding with
-    /// `evicted_at` set is "swept under this epoch's retention"; no binding
-    /// is "never ours". Told only after authorization.
-    fn community_dek_blob_binding(
-        &self,
-        at_rest_sha256: &[u8; 32],
-    ) -> impl Future<Output = Result<Option<BlobEpochBinding>, BlobError>> + Send;
     /// v43.0.0 (`FSD/BLOB_ENCRYPTION_AT_REST.md` §10.5) — the lifecycle
     /// state of one `(community, epoch)` DEK.
     ///
@@ -2899,137 +2200,6 @@ pub trait BlobStorage: Send + Sync {
         community_key_id: &str,
         minter_key_id: &str,
         epoch: u64,
-    ) -> impl Future<Output = Result<u64, BlobError>> + Send;
-    /// v43.0.0 (§10.7) — every `(epoch, state)` this community has a DEK for,
-    /// ascending. The sweep's input.
-    ///
-    /// #848 — the epochs `minter_key_id` minted for the community on this
-    /// node (the sweep runs over this node's own counter).
-    fn community_dek_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Vec<(u64, DekKeyState)>, BlobError>> + Send;
-
-    /// v43.0.0 (§10.7) — the community's past-epoch retention policy.
-    ///
-    /// `None` = retain indefinitely, which is the DEFAULT and today's
-    /// behaviour. `Some(n)` authorizes the sweep to delete local content
-    /// more than `n` epochs behind the current one.
-    ///
-    /// Opt-in on purpose: deletion is irreversible, so it happens only where
-    /// an operator has said how much history to keep.
-    ///
-    /// #848 — the policy rides the minter's pointer row `(community, minter)`.
-    fn community_dek_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-    ) -> impl Future<Output = Result<Option<u64>, BlobError>> + Send;
-
-    /// v43.0.0 (§11.6) — every community this node holds a DEK epoch record
-    /// for: the union of the epoch key state and the minters' pointer rows.
-    /// v52.0.1 (CIRISPersist#967) — the key state is load-bearing: a room
-    /// that never rotated and has no retain policy has key rows but no
-    /// pointer row, and the #916 re-wrap walk enumerates through here. The
-    /// retention sweep is a no-op for a community with no policy.
-    fn community_dek_communities(
-        &self,
-    ) -> impl Future<Output = Result<Vec<String>, BlobError>> + Send;
-
-    /// v43.0.0 (§10.7) — set the community's past-epoch retention policy.
-    /// `None` restores retain-indefinitely.
-    ///
-    /// #848 — on the minter's pointer row `(community, minter)`.
-    fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        retain: Option<u64>,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    // ── v9.1.0 (CC 1.13.3 / FSD §2.4, CIRISPersist#243 parts 1+2) ───────
-    //   scope-native privacy: a store for caller-pre-encrypted
-    //   (XChaCha20-Poly1305) RaptorQ symbols at community/family/self
-    //   scope. Distinct from put_blob_signing — NO trust score, NO
-    //   attesting_key_id (holder identity opaque per FSD §2.4), PK is
-    //   (record_id, symbol_index). Persist stores opaque ciphertext only
-    //   (the seal + record_id/symbol_key derivation are CIRISEdge-side);
-    //   eviction is pure LRU + capacity (CC 1.2), never trust-weighted.
-
-    /// v9.1.0 (CC 1.13.3 / FSD §2.4) — admit one symbol-AEAD-encrypted
-    /// RaptorQ fragment.
-    ///
-    /// The caller (CIRISEdge) supplies the XChaCha20-Poly1305 seal
-    /// (`nonce` / `ciphertext` / `tag`) — persist NEVER encrypts or
-    /// decrypts; it stores opaque ciphertext addressed by
-    /// `(record_id, symbol_index)`. `record_id` is the FSD §2.4
-    /// HMAC-SHA3-256 output; `symbol_index` is `0..N` (N=20 default).
-    /// `group_dek_ref` ties the symbol to the community DEK epoch it was
-    /// sealed under (resolved from
-    /// [`community_dek_current_epoch`](BlobStorage::community_dek_current_epoch));
-    /// only the epoch is persisted (opaque-holder property).
-    ///
-    /// Unlike [`put_blob_signing`](BlobStorage::put_blob_signing) there is
-    /// NO trust-score lookup, NO attesting key, and NO
-    /// [`AdmissionGate`](crate::federation::AdmissionGate) — community-scope
-    /// eviction is LRU + capacity, not trust-weighted (#243 §1).
-    ///
-    /// # Idempotency
-    ///
-    /// First-write-wins on the `(record_id, symbol_index)` PK: a re-put of
-    /// the same `(record_id, symbol_index)` is a no-op (ON CONFLICT DO
-    /// NOTHING) — the original ciphertext/nonce/tag/epoch and `admitted_at`
-    /// are preserved. (A symbol is content under a fixed AEAD key + index;
-    /// re-admitting it carries no new information, and DO-NOTHING avoids
-    /// resetting the LRU clock on a redundant write — only genuine reads
-    /// bump `last_accessed_at`.)
-    fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: GroupDekRef,
-    ) -> impl Future<Output = Result<(), BlobError>> + Send;
-
-    /// v9.1.0 (FSD §2.4) — read one scope-blob symbol back by
-    /// `(record_id, symbol_index)`, or `None` if absent.
-    ///
-    /// Bumps the row's `last_accessed_at` (the LRU signal the capacity
-    /// sweeper consumes) — a read keeps a symbol fresh. The bytes
-    /// round-trip exactly what [`put_scope_blob`](BlobStorage::put_scope_blob)
-    /// admitted (persist never decrypts).
-    fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> impl Future<Output = Result<Option<ScopeBlobSymbol>, BlobError>> + Send;
-
-    /// v9.1.0 (FSD §2.4) — list every stored symbol for `record_id`,
-    /// ordered by `symbol_index` ASC. Empty vec if the record has no
-    /// symbols. Bumps `last_accessed_at` on the returned rows (RaptorQ
-    /// reassembly reads the whole record at once, so the read keeps all of
-    /// the record's symbols fresh together).
-    fn list_scope_blob_symbols(
-        &self,
-        record_id: [u8; 32],
-    ) -> impl Future<Output = Result<Vec<ScopeBlobSymbol>, BlobError>> + Send;
-
-    /// v9.1.0 (CC 1.2, FSD §2.4) — capacity-bound LRU eviction for the
-    /// scope-blob store: while the row count exceeds `max_symbols`, delete
-    /// the coldest (oldest `last_accessed_at`) symbols first, returning the
-    /// number of symbols deleted.
-    ///
-    /// Mirrors the `federation_blobs` eviction discipline (the
-    /// `(last_accessed_at ASC)` index walk) but with NO trust-weighting and
-    /// NO decay scoring — pure LRU + capacity, per #243 §1. The disk-pressure
-    /// / capacity sweeper drives this the same way it drives the
-    /// federation_blobs sweep (see module docs).
-    fn evict_scope_blobs(
-        &self,
-        max_symbols: u64,
     ) -> impl Future<Output = Result<u64, BlobError>> + Send;
 }
 
@@ -3233,22 +2403,6 @@ pub enum BlobError {
         threshold: f64,
     },
 
-    /// v3.6.0 (CIRISPersist#134) — a
-    /// [`PerceptualHashMatcher`](crate::federation::PerceptualHashMatcher)
-    /// returned a hit against one of the configured known-bad databases.
-    /// The blob row was NOT written.
-    #[error(
-        "hash matched known-bad database {database:?} (score {score} >= threshold {threshold})"
-    )]
-    HashMatchedKnownBad {
-        /// Which database the matcher hit.
-        database: crate::federation::HashDatabaseId,
-        /// Match score the matcher reported.
-        score: f64,
-        /// Threshold the matcher applied.
-        threshold: f64,
-    },
-
     /// v4.1 (CIRISPersist#142, Cut A) — a
     /// [`get_blob_range`](BlobStorage::get_blob_range) `range_start` at or
     /// past the blob's size (RFC 9110 §14.4 "Range Not Satisfiable").
@@ -3379,8 +2533,8 @@ pub enum BlobError {
     /// #833 (`BLOB_ENCRYPTION_AT_REST.md` §11.5, I31) — the bytes were
     /// EVICTED by the community's retention sweep. The sha was ours, sealed
     /// under `(community_key_id, epoch)`, and the sweep deleted the local
-    /// copy at `evicted_at` because the epoch fell outside
-    /// `retain_past_epochs`. Distinct from [`Self::NotHeld`] ("never ours",
+    /// copy at `evicted_at`. No release since 62.0.0 has that sweep: a store
+    /// from before can hold such a mark. Distinct from [`Self::NotHeld`] ("never ours",
     /// or gone by a non-policy path) so an operator can tell "swept" from
     /// "wrong handle".
     ///
@@ -3613,7 +2767,6 @@ impl BlobError {
             BlobError::InvalidArgument(_) => "blob_invalid_argument",
             BlobError::AttestationEmissionFailed(_) => "blob_attestation_emission_failed",
             BlobError::TrustBelowThreshold { .. } => "blob_trust_below_threshold",
-            BlobError::HashMatchedKnownBad { .. } => "blob_hash_matched_known_bad",
             BlobError::RangeNotSatisfiable { .. } => "blob_range_not_satisfiable",
             BlobError::RangeSpansExternalChunk { .. } => "blob_range_spans_external_chunk",
             BlobError::NotGranted { .. } => "blob_not_granted",

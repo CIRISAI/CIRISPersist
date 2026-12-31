@@ -304,6 +304,8 @@ impl Scene {
     async fn unreadable(&self, statement: &[u8], again: bool) {
         let row = id(statement);
         match self.b.engine.backend() {
+            #[cfg(feature = "postgres")]
+            ciris_persist::BackendDispatch::Postgres(_) => unreachable!("a file"),
             ciris_persist::BackendDispatch::Sqlite(b) => {
                 let bytes = if again { statement } else { &[0][..] };
                 let handle = b.conn_handle();
@@ -345,6 +347,8 @@ impl Scene {
     /// Refuse deletes from now on, or no more.
     fn refuses(&self, how: Refused, on: bool) {
         match self.b.engine.backend() {
+            #[cfg(feature = "postgres")]
+            ciris_persist::BackendDispatch::Postgres(_) => unreachable!("a file"),
             ciris_persist::BackendDispatch::Sqlite(b) => {
                 let (at, handle) = (hex::encode(self.digest), b.conn_handle());
                 let sql = match (how, on) {
@@ -403,6 +407,8 @@ impl Scene {
 
     async fn has_bytes(&self) -> bool {
         let has = match self.b.engine.backend() {
+            #[cfg(feature = "postgres")]
+            ciris_persist::BackendDispatch::Postgres(_) => unreachable!("a file"),
             ciris_persist::BackendDispatch::Sqlite(b) => {
                 ciris_persist::ask::blobs::has(b.as_ref(), &[self.digest]).await
             }

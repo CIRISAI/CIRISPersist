@@ -151,9 +151,6 @@ pub enum Op {
     Undial(String),
     /// Another small record of the node's own, as JSON: see `small::own`.
     Own(String),
-    /// `Engine::put_scope_blob`: a symbol of a record: its number, the epoch of
-    /// its key, and its bytes.
-    Symbol(RowId, u64, u64, Vec<u8>),
     /// Keep the generation and the place in the feed, for later reads.
     Mark,
     /// Close the store and open it again (a store in memory stays, and gets a
@@ -198,7 +195,6 @@ impl Op {
             Op::Dial(_) => "Dial",
             Op::Undial(_) => "Undial",
             Op::Own(_) => "Own",
-            Op::Symbol(..) => "Symbol",
             Op::Mark => "Mark",
             Op::Reopen => "Reopen",
             Op::Kill => "Kill",
@@ -311,9 +307,6 @@ impl Step {
             Op::Dial(h) => json!({ "dial": h }),
             Op::Undial(n) => json!({ "undial": n }),
             Op::Own(o) => json!({ "own": o }),
-            Op::Symbol(r, i, e, b) => {
-                json!({ "symbol": r.hex(), "index": i, "epoch": e, "bytes": hex::encode(b) })
-            }
         };
         json!({ "n": self.n, "now_ms": self.now_ms, "what": self.what, "op": op })
     }
@@ -376,9 +369,6 @@ impl Step {
             Op::Undial(n)
         } else if let Some(o) = words("own") {
             Op::Own(o)
-        } else if let Some(r) = row("symbol") {
-            let n = |k: &str| o[k].as_u64();
-            Op::Symbol(r, n("index")?, n("epoch")?, bytes("bytes")?)
         } else if let Some(r) = row("receive") {
             let parts = o["parts"].as_array()?.iter();
             Op::Receive {
@@ -577,7 +567,7 @@ pub enum Lean {
     Graph,
     /// Files, whole and in chunks.
     Files,
-    /// The node's small records: how to dial, and symbols.
+    /// The node's small records: how to dial.
     Small,
 }
 
