@@ -224,6 +224,10 @@ impl Subject for Erases {
         for _ in 0..self.work.steps {
             run.step()?;
         }
+        // one for each deletion below: with some seeds the steps have left none
+        while run.truth.facts.len() < 6 {
+            run.step()?;
+        }
         run.store().note_the_end()?;
         files.set_free(Some(0));
         let from = files.operations();
@@ -236,7 +240,7 @@ impl Subject for Erases {
                     "a row" => run.kind(Kind::Erase),
                     "a voice" => run.kind(Kind::EraseVoice),
                     "a piece" => run.kind(Kind::PieceRemoved),
-                    "a fact" => run.delete_a_fact().map(drop),
+                    "a fact" => run.delete_a_fact().map(|there_was_one| assert!(there_was_one)),
                     "a put" => run.put_one(),
                     _ => run.delete_a_fact_and_put_one(),
                 };

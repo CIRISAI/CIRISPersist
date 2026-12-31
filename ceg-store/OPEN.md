@@ -87,6 +87,7 @@ Sizes: "measured" or not known. None of these gives a wrong value today.
 | What | Why | Size |
 |---|---|---|
 | The word files twice, above | a second loss makes a known loss silent | measured: 2,304 bytes |
+| A judged loss is heard: `later/judged-is-heard.patch` | after `Store::remove_aside` the next open tells of the loss once more, if the host changed nothing and closed nothing in between (found by step 2's `a_node_starts_though_a_whole_log_is_lost`) | not measured; one line |
 | Take out what has no effect: the lines after "the index was not looked at" in `open_now`, `look_through` where the index waits, `same` in place of `contains` in `open_log` | compared over 894,669 and 121,809 times three opens: none differs. The three are `NO_EFFECT` in `tests/store_breakages.py` | not measured; it gets smaller |
 | Where syncs are not kept, a loss that stays takes the index and all proofs at every open | the price only: 168 of 1,794 opens in the test. Needs a word in the index of which losses it knows | not known |
 | An index that ends in a tidied segment is called `Older` and made again at every open | the price only (PROOF.md, "Known: an index that was just made ..") | not known |
