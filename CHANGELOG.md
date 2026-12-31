@@ -5,6 +5,152 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.10.0] - 2026-12-30
+
+**Summary.** A row that names something nobody has no longer stops a room, a person's
+device list, a room's encrypted groups or what is asked about a node for everybody, nor
+holds a takedown or a quarantine back. A host can take a file's bytes as they arrive and
+serve them in parts. A node that is asked who sits in a room works it out again only when a
+row came that can change the answer. The store's functions that nothing called are gone,
+and with them two settings that have done nothing since 62.0.0. There is no migration. The
+pins are CIRISVerify 27.4.0 and CIRISKernel 0.16.4; the rules are CIRISConstitution
+`v1.0-rc24`.
+
+What a host acts on:
+- **Go on with a room while a change in it waits.** `concluded_room`, and everything read
+  over it, answers `Waiting` for the founding row and for a row you asked for by id, and for
+  no other. What a member signed and cannot be read yet is in `ask::seats::rows_left_out`
+  (new), with the rows it waits for; a change of the members is in `pending_of` as before.
+  Fetch what they name. Until then a removal has done nothing: that member still gets the
+  room's next key. You may put off a mint while the end of a member is among them. An entry
+  that waits for no row is one the rules have no reading for yet; there is nothing to fetch.
+- **Read `undecided` of `rooms_out` by room as well.** A room that cannot be told is listed
+  with its own id there. Before, one such room answered for all of them with an error.
+- **Offer the bytes of a file in steps**: `Engine::begin_blob` with the file row, the
+  SHA-256 of the blob and its length, then `write`, then `finish`. It takes a file kept
+  as one blob, and each chunk of a large one; a large file's manifest stays with
+  `put_file_manifest`. What it answers, and what to do then, is in
+  `design/ceg-store/EDGE_DOORS.md`. Nothing changes for a host that calls none of this.
+- **Bound the receivers yourself**: how many are open, and for how long. Each keeps in
+  memory what has come of its blob, at most the store's cap for one blob
+  (`inline_bytes_cap`, 1 MiB unless set). Drop them all before the store is to close.
+- **Ask the gate before you serve by `blob_range`** (`may_offer_file_blob` for a large
+  file, as for a whole blob). It reads by the blob's id alone and does not know whom it
+  is for, nor that a file is taken down.
+- **Ask no more for a file that is `TakenDown` or `Withdrawn`** (`NotKept`): both are
+  final. `owed_files` lists the row again where a takedown is reversed.
+- **Take the arm `BlobError::HashMatchedKnownBad` out of a match.** Persist screens no
+  bytes, and has screened none since 62.0.0. A check of pictures belongs in the app of
+  the person who posts, before a file is cut into pieces and sealed.
+- **A store of your own** drops its versions of the functions that are gone. The three new
+  ones (`edition2_rows_behind`, `chunk_manifest`, `holds_blob`) have a default. Write a
+  stub (`purge_drop_tombstoned_row`) only of a row that goes, in the same transaction,
+  and never delete one: the kept readings rest on it.
+- `Counters` has three new fields, `seat_ends_gone`, `seat_ends_many` and `seat_ends_far`,
+  and `TakedownReading` has `lift_waits`: what a takedown's end waits for.
+
+### Added
+- **A blob in steps** (`engine::piece_doors`; CIRISPersist#1389): `Engine::begin_blob` and
+  `BlobReceiver`. It says before a byte is sent what is sure: that the blob is here
+  already, that the file does not name it, that it has another length, that the file is
+  withdrawn or taken down, or that its manifest is not here yet. Nothing is kept before
+  every check has passed, and those are the checks of `put_file_bytes` and
+  `put_file_chunk`.
+- **A part of a blob**: `Engine::blob_range`, by the blob's id.
+- **Three reads and a cut that a host had to ask of the backend itself**:
+  `Engine::inline_bytes_cap`, `blob`, `has_blobs` and `cut_withdrawn_file_blob`.
+- **`ask::produce::result_observation` drafts the record of what a node's adapter was
+  answered** (`observation:result:{kind}:v1`, `kind` being `llm`, `search` or `http`;
+  CC 3.1.9.4, CIRISPersist#1362). Give it the call's fingerprint, the adapter's digest,
+  the endpoint's label, the `{digest, size}` of what was sent and received, and
+  `answered`, `refused` or `failed`. Sign the draft with the node's key and land it with
+  `put_edition2_statement`. Three things are the caller's:
+  - **Compute the digests over a form in which each secret stands as its reference.**
+    Persist sees digests alone and cannot tell.
+  - For a node that has an owner, pass the binding that `Engine::trace_owner_heads`
+    answers as `head`.
+  - Place it wider than `self` only where the node's owner chose so.
+  The bytes themselves need not be held here, and persist does not hold them under the row.
+
+### Changed
+- **What a node has worked out about its rooms and people stands until a row comes that can
+  change it** (CIRISPersist#1389). Before, any row that a seat can rest on ended all of it:
+  a room founded elsewhere had every other room worked out again. The answers are the same.
+- **A member's newest rows in a room** (`room_tips_of`, `room_tips_before`) are read over
+  the rows that are kept in memory. Asked again, no row is read from the store.
+- **A question that only asks whether bytes are held writes nothing**: the gates for a chunk,
+  `owed_files`, `file_holdings`, `has_blobs`, `build_blobs_missing` and `build_blobs_held`.
+  They wait for no writer, and no writer waits for them. `access_count` and
+  `last_accessed_at` move only where bytes are given out, stored or cut.
+
+### Removed
+- **126 functions of the two store traits that nothing called**, with their SQL
+  (`design/ceg-store/step5/UNCALLED.md` names each). No table and no migration is touched.
+- **Two settings without an effect** (CIRISPersist#1411): the matcher for known-abuse
+  pictures (`set_perceptual_hash_matcher`, `PerceptualHashMatcher`), which nothing asked
+  since 62.0.0, and `Engine::community_dek_set_retain_past_epochs`, whose number nothing
+  read since then. Nothing deletes a room's old content today.
+- **The store for sealed symbols** (`put_scope_blob`, `get_scope_blob`), which nothing
+  called: what kept it from growing went with the 126. Its table stays.
+
+### Fixed
+- **One row stopped a reading for everybody, for good.** The door keeps every row with a
+  valid signature, and a row waits for the rows it names. In every release so far a room, a
+  person's device list or a room's MLS state could wait with such a row, or fail on one that
+  the rules cannot express. So a stranger, somebody who had been put out, or a member could
+  stop them with one or two rows. Now only the row waits. The reading goes on over the rows
+  whose past is whole and that can be read, whoever signed the others, and says what a member
+  signed that is missing in it (the Kernel's ruling for a room's members in 62.0.3, now for
+  every row). One thing is still waited for: a member's own row in an encrypted group, since
+  whoever goes on beside it splits the group.
+- **A takedown that the members lifted went on** (CC 4.5.13): the item stayed withheld, and
+  its bytes were destroyed at the end of the window. It is given again now, and a quarantine
+  ends in the same way.
+- **An objection that names a missing row stops no takedown and no quarantine.** The act
+  stands at once, as CC 4.5.13 has it. While a member's objection cannot be read, nothing is
+  destroyed; one of somebody who has left is not waited for, and a basis that destroys on
+  receipt waits for none.
+- **A report or a vote by somebody without a seat no longer keeps an item `Undecided`.**
+- **Nor does anybody stop what is asked about a node**: who owns it, which keys it is linked
+  to, whom it refuses, what it and its owner consent to, and what it may send. One row about
+  somebody else's node could do that, half a binding among them. A device that was put off
+  its owner's list cannot do it either.
+- **A grant moves nothing while whoever may take it back has done so in a row that waits.**
+  `consent_may_send` names both rows in `waiting`.
+- **Somebody who leaves a room is given nothing more in it, also when they had been taken in
+  twice at once.** Their resignation says of neither seat that it is given up, so it had left
+  the whole room unread.
+- **A key has one list in one reading**: in a private room the list that it began there,
+  everywhere else the list of a person's devices. Before, all lists of a key were read
+  together, so a key that had been taken off one list was back with another that it began
+  itself, for any room. What the first key of a voice signs of other rooms changes nothing
+  for the voice's other keys.
+- **A key's later first record changes nothing for the list it is off** (Kernel 0.16.4),
+  whichever of the two has the lesser id. A first room key that calls itself an agent's
+  after it was taken off stays off as well.
+- **What a removed key signs afterwards is not made good by a record of its own that names
+  it.** As it read them, Persist put the records of an owner's key into the past of the
+  owner's bindings, a later one and all that it names included. Where a removal holds such a
+  binding good, it then held the later act good as well. A record is put there now only if it
+  names nothing but earlier records.
+- **A room key that founded a person's voice and then says that it is an agent's stops
+  nobody.** It left the whole room unread. Now it is in no count, by its own word, and the
+  room is read on. That is an interim; the rule for the voice's other keys is asked of the
+  Constitution.
+- **Whose word a withdrawal is, is asked in the room of the row it takes back**, and not
+  where its signer placed it. One that waits for a row is waited for only where a key signed
+  it that is, now, a key of somebody who may take that row back.
+- **`node_member` asks whose a node is in a room by the one reading of that** (CC 3.1.3.2),
+  which what a node is given rests on too. It took the word of any binding placed there.
+- **The steps of a device's removal say who objected**, also where the objection names a row
+  that is not here yet: `device_removal_next` answers `Objected` where it could only wait.
+- **A node's key that a person's list names is no device of theirs** (CC 2.6.1.7; Kernel
+  0.16.3): nothing that goes to the person's keys goes to it, and it is in no count.
+- **A node that cannot write still says that the accord is halted.** On a full disk
+  `halt_in_force` answered with an error, because it could not note the time it had counted.
+- **A stub is written only of a row that goes** (`purge_drop_tombstoned_row`). One was
+  written also for a row that was not held, and no count of changes told of it.
+
 ## [63.9.0] - 2026-12-29
 
 **Back the store up before the first open: the upgrade is one-way.** Migration V320

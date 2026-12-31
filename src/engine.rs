@@ -97,6 +97,8 @@ use crate::store::Error as StoreError;
 // v62.0.3 (CIRISPersist#1283) — a large file's bytes: the chunked-file verbs.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod chunk_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod piece_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -4025,47 +4027,6 @@ impl Engine {
         Ok(())
     }
 
-    /// v43.0.0 (§11.6) — **the retention policy the sweep enforces.**
-    /// `Some(n)`: the sweep may evict and destroy epochs more than `n` behind
-    /// the current one; `None` (the default): retain indefinitely, the sweep
-    /// only disables. Without this on the surface a deployment could run a
-    /// sweep that was structurally unable to evict anything (C3-4).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn community_dek_set_retain_past_epochs(
-        &self,
-        community_key_id: &str,
-        retain_past_epochs: Option<u64>,
-    ) -> Result<(), crate::federation::BlobError> {
-        self.ensure_minter_sentinels_resolved().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("V145 minter sentinel (#848): {e}"))
-        })?;
-        use crate::federation::BlobStorage as _;
-        // #848 — the policy rides this node's own pointer row.
-        let minter = self.local_derived_key_id().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("local derived key id: {e}"))
-        })?;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                arc.community_dek_set_retain_past_epochs(
-                    community_key_id,
-                    &minter,
-                    retain_past_epochs,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                arc.community_dek_set_retain_past_epochs(
-                    community_key_id,
-                    &minter,
-                    retain_past_epochs,
-                )
-                .await
-            }
-        }
-    }
-
     /// #832 (§12.5, I37) — **the live-stream handle**: the chunks of
     /// `stream_id` so far in `seq` order, each with the tier its row records
     /// and its plaintext size, plus the latest producer-signed STH's
@@ -4544,72 +4505,6 @@ impl Engine {
         let directory = self.federation_directory();
         crate::federation::steward_purge::list_purge_bundles_since(directory.as_ref(), since, limit)
             .await
-    }
-
-    /// v9.1.0 (CC 1.13.3 / FSD §2.4, CIRISPersist#243) — Engine-facade for
-    /// [`BlobStorage::put_scope_blob`](crate::federation::BlobStorage::put_scope_blob):
-    /// admit one caller-pre-encrypted (XChaCha20-Poly1305) RaptorQ symbol
-    /// addressed by `(record_id, symbol_index)`. Persist never
-    /// encrypts/decrypts; it stores opaque ciphertext only. See the trait
-    /// method's doc for the first-write-wins idempotency contract and the
-    /// opaque-holder property.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn put_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-        nonce: [u8; 24],
-        ciphertext: Vec<u8>,
-        tag: [u8; 16],
-        group_dek_ref: crate::federation::GroupDekRef,
-    ) -> Result<(), crate::federation::BlobError> {
-        use crate::federation::BlobStorage;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                arc.put_scope_blob(
-                    record_id,
-                    symbol_index,
-                    nonce,
-                    ciphertext,
-                    tag,
-                    group_dek_ref,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                arc.put_scope_blob(
-                    record_id,
-                    symbol_index,
-                    nonce,
-                    ciphertext,
-                    tag,
-                    group_dek_ref,
-                )
-                .await
-            }
-        }
-    }
-
-    /// v9.1.0 (FSD §2.4, CIRISPersist#243) — Engine-facade for
-    /// [`BlobStorage::get_scope_blob`](crate::federation::BlobStorage::get_scope_blob):
-    /// read one scope-blob symbol back by `(record_id, symbol_index)`, or
-    /// `None` if absent. Bumps the row's `last_accessed_at` (the LRU
-    /// signal). Bytes round-trip exactly what `put_scope_blob` admitted.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn get_scope_blob(
-        &self,
-        record_id: [u8; 32],
-        symbol_index: u16,
-    ) -> Result<Option<crate::federation::ScopeBlobSymbol>, crate::federation::BlobError> {
-        use crate::federation::BlobStorage;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => arc.get_scope_blob(record_id, symbol_index).await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => arc.get_scope_blob(record_id, symbol_index).await,
-        }
     }
 
     /// v2.0 (CIRISPersist#93) — borrow a per-backend
@@ -7418,14 +7313,10 @@ impl Engine {
         // Ask first, with one person read: does the list now really hold
         // this key for this person? A row that does not complete that (a
         // stranger's occurrence naming a busy device) reads nothing more.
-        let said = crate::ask::seats::person_of_key(
-            directory.as_ref(),
-            &device.to_owned(),
-            crate::ask::seats::Reader::Everyone,
-        )
-        .await;
+        let device_key = device.to_owned();
+        let said = crate::ask::seats::person_of_own_key(directory.as_ref(), &device_key).await;
         match said {
-            Ok(Some(ref found)) if found == person => {}
+            Ok(Some((ref found, _))) if found == person => {}
             Ok(_) => return,
             Err(e) => {
                 // The list answered that it waits on a row (or failed): the
@@ -7613,18 +7504,13 @@ impl Engine {
         // it). A device's grant cites its OWN voice's roster heads, so the
         // key's seating is in the row's causal past.
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
-            match crate::ask::seats::person_of_key(
-                directory.as_ref(),
-                &own_key,
-                crate::ask::seats::Reader::Everyone,
-            )
-            .await
-            {
-                Ok(Some(person)) => {
-                    let read = match crate::ask::seats::devices_of_read(
+            match crate::ask::seats::person_of_own_key(directory.as_ref(), &own_key).await {
+                Ok(Some((person, room))) => {
+                    let read = match crate::ask::seats::devices_of_read_in(
                         directory.as_ref(),
                         &person,
                         false,
+                        room.as_deref(),
                     )
                     .await
                     {

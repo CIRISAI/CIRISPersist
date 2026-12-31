@@ -133,6 +133,25 @@ pub fn mint_address(community: &str, minter: &str, epoch: u64) -> String {
     format!("mint:{epoch}:{community}:{minter}")
 }
 
+/// Whether [`address_of`] gives rows of `family` an address.
+#[must_use]
+pub fn has_addresses(family: &str) -> bool {
+    use ciris_verify_core::namespace_match::family_id;
+    static FAMILIES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let custody = crate::federation::custody_ack::CUSTODY_ACK_DIMENSION;
+        let mut all = vec![
+            FILE_FAMILY.to_owned(),
+            crate::ingest::TRACE_FAMILY_ID.to_owned(),
+            family_id(crate::ask::builds::BUILD_MANIFEST_FAMILY),
+            family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY),
+        ];
+        all.extend(super::emit::family_of_dimension(custody));
+        all.extend(super::emit::family_of_dimension("key_grant:epoch:v1"));
+        all
+    });
+    FAMILIES.iter().any(|f| f == family)
+}
+
 /// v62.2.0 (V306; Edge's file wiring) — the `address` column of a stored
 /// row, read from the already-decoded row: a file row's body `digest` (as
 /// `sha256:` and 64 lowercase hex) or `stream_id`, a trace row's

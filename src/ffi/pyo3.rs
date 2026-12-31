@@ -12435,8 +12435,6 @@ fn blob_err_to_py(e: crate::federation::BlobError) -> PyErr {
         | crate::federation::BlobError::InlineSizeExceeded { .. } => PyValueError::new_err(kind),
         // v3.4.0 (CIRISPersist#123) — trust gate rejection.
         crate::federation::BlobError::TrustBelowThreshold { .. } => PyValueError::new_err(kind),
-        // v3.6.0 (CIRISPersist#134) — perceptual-hash matcher hit.
-        crate::federation::BlobError::HashMatchedKnownBad { .. } => PyValueError::new_err(kind),
         // v4.1 (CIRISPersist#142, Cut A) — unsatisfiable byte range.
         crate::federation::BlobError::RangeNotSatisfiable { .. } => PyValueError::new_err(kind),
         // v4.1 (CIRISPersist#142, Cut B) — range over a chunk DAG whose
@@ -12853,23 +12851,6 @@ fn parse_sha256_hex(hex_str: &str) -> PyResult<[u8; 32]> {
     }
     let mut out = [0u8; 32];
     out.copy_from_slice(&v);
-    Ok(out)
-}
-
-/// v9.1.0 (CIRISPersist#271) — extract a Python `bytes` of an exact
-/// fixed length into `[u8; N]`, raising a typed `ValueError` on a
-/// length mismatch. Used by the scope-blob FFI (`record_id` = 32,
-/// `nonce` = 24, `tag` = 16).
-fn parse_fixed_bytes<const N: usize>(b: &Bound<'_, PyBytes>, field: &str) -> PyResult<[u8; N]> {
-    let v = b.as_bytes();
-    if v.len() != N {
-        return Err(PyValueError::new_err(format!(
-            "{field} must be exactly {N} bytes, got {}",
-            v.len()
-        )));
-    }
-    let mut out = [0u8; N];
-    out.copy_from_slice(v);
     Ok(out)
 }
 

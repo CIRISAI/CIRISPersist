@@ -231,13 +231,8 @@ where
             let mut devices: BTreeMap<Key, Vec<seats::Device>> = BTreeMap::new();
             for to in room.wrap_to() {
                 if !devices.contains_key(&to.voice) {
-                    let ds = seats::devices_of(
-                        dir,
-                        &to.voice,
-                        false,
-                        crate::ask::seats::Reader::Everyone,
-                    )
-                    .await?;
+                    let everyone = crate::ask::seats::Reader::Everyone;
+                    let ds = seats::devices_of_in(dir, &to.voice, Some(f), false, everyone).await?;
                     devices.insert(to.voice.clone(), ds);
                 }
                 let device = devices[&to.voice].iter().find(|d| d.key == to.key).cloned();

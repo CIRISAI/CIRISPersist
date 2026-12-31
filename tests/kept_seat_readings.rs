@@ -20,8 +20,8 @@ mod world;
 use ciris_persist::ask::counters;
 use ciris_persist::ask::moderation::{content_class_flag, window_held, Flag, VoteState, WindowAt};
 use ciris_persist::ask::produce::{
-    content_row, counted_removal, further_voice, Change, ContentFacts, GroupKind, RoomVoice,
-    VoiceEntries,
+    content_row, counted_removal, found_room, further_voice, Change, ContentFacts, Founder,
+    Founding, GroupKind, RoomVoice, VoiceEntries,
 };
 use ciris_persist::ask::rows::forget_kept_for_tests;
 use ciris_persist::ask::seats::{
@@ -174,11 +174,40 @@ async fn every_row_that_matters_ends_a_reading(dsn: &str) {
     let held = window_held(&s.w.rb.pen, &at, &f2_id.0, 2_005).expect("a held row");
     s.holds(&sign(&s.w.rb, &held).await, "a window held").await;
     let (before, made) = s.step("a window held").await;
-    assert_ne!(made, Some(0), "a row of a family the seat law reads");
+    assert_eq!(made.unwrap_or(0), 0, "nobody asked for it, by any way");
     s.holds(&f2, "the report it is held on").await;
     let (after, made) = s.step("the report came").await;
     assert_ne!(made, Some(0), "it joins a row of the seat law to the room");
     assert_ne!(before, after, "the room's rows are others now");
+
+    // Two of the three found another room, in one voice, then in both. Nothing asked here
+    // can change by it: not who they are, not the room they sit in.
+    let founders = [&s.w.rb, &s.w.rc].map(|q| Founder {
+        key: q.pen.iss.clone(),
+        role: None,
+    });
+    let holder = [s.w.rb.pen.iss.as_str()];
+    let founding = Founding {
+        kind: GroupKind::Community,
+        name: "another room",
+        founders: &founders,
+        duty_holders: &[("moderate", &holder)],
+        consensus_protocol: "majority",
+        founded_at_ms: 2_500,
+        nonce: &fresh(),
+        membership: None,
+        cites: &[],
+        voice: None,
+    };
+    let founded = found_room(&s.w.rb.pen, &founding).expect("a founding");
+    let one = sign(&s.w.rb, &founded.draft).await;
+    let two = sign(&s.w.rc, &further_voice(&one, &s.w.rc.pen).expect("voice")).await;
+    for st in [&one, &two] {
+        s.holds(st, "another room").await;
+        let (now, made) = s.step("another room is founded").await;
+        assert_eq!(made.unwrap_or(0), 0, "it is no room of these questions");
+        assert_eq!(now, after);
+    }
 
     // The second device's yes to a third: the person's list, and nobody's room.
     let yes = s.w.p.vote(&s.w.p.b, VoteState::Assent, &s.w.p.prop).await;

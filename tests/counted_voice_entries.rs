@@ -12,24 +12,38 @@
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[allow(unused_macros)]
+#[path = "common/unread_world.rs"]
+mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, MayReceive};
+use ciris_persist::ask::consent::consent_refs;
+use ciris_persist::ask::party::{bound_identity, statement_voice_at};
 use ciris_persist::ask::produce::{
-    accept_invitation, content_row, counted_removal, counted_widening, counted_withdraw,
-    dissolve_room, duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
-    propose_member, resign, roster_version, BindingScope, Change, ContentFacts, DutyConferral,
-    Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind,
-    Pen, Proposal, RecordChange, ResignRefs, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
+    accept_invitation, claim_withdraw, content_row, counted_removal, counted_widening,
+    counted_withdraw, dissolve_room, duty_conferral, evict_device, found_room, further_voice,
+    key_record, occurrence, owner_binding, propose_member, resign, roster_version, BindingScope,
+    Change, ContentFacts, DutyConferral, Eviction, Founder, Founding, GrantPlacement, GroupKind,
+    KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, RecordChange, ResignRefs, RoomKeyFacts,
+    RoomVoice, RosterMember, VoiceEntries,
 };
+use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
+use ciris_persist::ask::seats::room_content::{room_out, rooms_out};
 use ciris_persist::ask::seats::{
-    concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
-    RestartError,
+    concluded_room, counted_cites, group_id32, group_text, keeps_cites, node_member, pending_of,
+    person_of_key, restart_pending, roster_heads, rows_left_out, AskError, LeftOutRow,
+    NodeStanding, Reader, RestartError,
 };
-use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::ask::withdrawals::withdrawn_held;
+use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::FederationDirectory;
+use ciris_persist::present::k5::seat::StatementVoice;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
 use std::collections::BTreeSet;
@@ -183,6 +197,7 @@ struct Room {
     b3: Person,
     group: String,
     head_a: RowId,
+    founding: RowId,
     /// The roster's newest row (E's widening).
     tip: RowId,
     /// Everything but B2's rows, in the order that makes the room.
@@ -259,6 +274,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
     .expect("private found_room");
     let fst = sign(&a, &f.draft).await;
     let mut prev = RowId::of_statement(&fst).unwrap();
+    let founding = prev;
     base.push(fst);
     // B, C, D and E join in turn; each widening is voiced by the members the
     // roster at its head needs (a majority).
@@ -353,6 +369,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         b3,
         group,
         head_a,
+        founding,
         tip: prev,
         base,
         second_device,
@@ -911,8 +928,8 @@ async fn a_repeat_with_no_removal_hides_nothing(dsn: &str) {
 }
 
 /// An eviction in the room by a live key whose past is not held: the read
-/// waits for it and names it.
-async fn waits_for_an_insiders_unheld_row(dsn: &str) {
+/// goes on without it and names it with what it waits for.
+async fn an_insiders_unheld_row_is_named(dsn: &str) {
     let w = room(dsn, 1).await;
     let store = &w.a.engine;
     put_all(store, &w.base, "step 1: the room").await;
@@ -940,14 +957,661 @@ async fn waits_for_an_insiders_unheld_row(dsn: &str) {
     )
     .expect("eviction draft");
     let st = sign(&w.b2, &ev).await;
-    put(store, &st, "step 3: B2's row over a past nobody holds").await;
+    let row = put(store, &st, "step 3: B2's row over a past nobody holds").await;
     let dir = store.federation_directory();
     let gid = group_id32(&w.group).unwrap();
-    match roster_heads(dir.as_ref(), &gid).await {
-        Err(AskError::Waiting { lacks, .. }) => {
-            assert_eq!(lacks, vec![RowId(unheld)], "the read names what it lacks");
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("read on");
+    let cites = counted_cites(dir.as_ref(), &gid, &heads.heads).await;
+    assert_eq!(
+        cites.expect("read").left_out,
+        [row],
+        "told to whoever signs"
+    );
+    let named = rows_left_out(dir.as_ref(), &gid).await.expect("read");
+    let lacks = vec![RowId(unheld)];
+    assert_eq!(named, [LeftOutRow { row, lacks }]);
+}
+
+/// The records B's first room key signs of itself beside the one that names this room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Another {
+    /// It names another room.
+    ForAnotherRoom,
+    /// It names this room, by the digest of its founding row.
+    ByTheRoomsOtherName,
+    /// It names no room: a person's.
+    OfAPerson,
+    /// It names this room like the first one, and its id is the lesser of the two, or the greater.
+    ForThisRoomAgain { lesser: bool },
+    /// It says that the key is an agent's, for another room.
+    AnAgentsElsewhere,
+    /// The same for no room.
+    AnAgents,
+    /// It names this room, and says that the voice is an agent's.
+    AsAnAgent,
+}
+
+/// B's room with its two further keys, a message of B2's, and a node that B bound in the room.
+struct WithB {
+    w: Room,
+    message: Vec<u8>,
+    node: Person,
+    /// B's statement that the node is theirs in this room.
+    binding: Vec<u8>,
+    /// The room that B's other record names, when it names another.
+    elsewhere: String,
+}
+
+impl WithB {
+    async fn new(dsn: &str) -> Self {
+        let w = room(dsn, 2).await;
+        let store = &w.a.engine;
+        put_all(store, &w.base, "step 1: the room").await;
+        put_all(store, &w.second_device, "step 2: B's further keys").await;
+        let node = person(dsn).await;
+        let types = &["node"];
+        let record = key_record_draft(&node.key, types, 0, None, None).expect("a node's record");
+        put(store, &sign(&node, &record).await, "a node").await;
+        let scopes = ["infra:serve".to_owned()];
+        let at = BindingScope::Community(&w.group);
+        let d = owner_binding(&w.b.pen, &node.pen.iss, &scopes, &at, 2_900).expect("a binding");
+        let st = sign(&w.b, &d).await;
+        put(store, &st, "B binds the node in the room").await;
+        let voice = further_voice(&st, &node.pen).expect("voice");
+        put(store, &sign(&node, &voice).await, "the node says so too").await;
+        let message = a_message(&w, &as_b(&w, &w.b2)).await;
+        let message = sign(&w.b2, &message).await;
+        put(store, &message, "a message of B2").await;
+        let elsewhere = group_text(&fresh());
+        Self {
+            w,
+            message,
+            node,
+            binding: st,
+            elsewhere,
         }
-        other => panic!("a live key's row with an unheld past is waited for: {other:?}"),
+    }
+
+    fn store(&self) -> &Engine {
+        &self.w.a.engine
+    }
+
+    /// `by` binds `node` in the room, as B, and the node agrees.
+    async fn binds(&self, by: &Person, node: &Person, at_ms: u64) {
+        let store = self.store();
+        let record = key_record_draft(&node.key, &["node"], 0, None, None);
+        let record = sign(node, &record.expect("a node's record")).await;
+        put(store, &record, "a node").await;
+        let scopes = ["infra:serve".to_owned()];
+        let at = BindingScope::Community(&self.w.group);
+        let d = owner_binding(&as_b(&self.w, by), &node.pen.iss, &scopes, &at, at_ms);
+        let st = sign(by, &d.expect("a binding")).await;
+        put(store, &st, "it is bound in the room").await;
+        let voice = further_voice(&st, &node.pen).expect("voice");
+        put(store, &sign(node, &voice).await, "the node says so too").await;
+    }
+
+    /// Whether `to` is given the message.
+    async fn gives(&self, to: &Person) -> bool {
+        let dir = self.store().federation_directory();
+        let row = RowId::of_statement(&self.message).expect("a row");
+        let got = may_receive(dir.as_ref(), &row, &to.pen.iss).await;
+        matches!(got, Ok(MayReceive::Yes))
+    }
+
+    /// B's first room key is taken off B's key list by the two others.
+    async fn puts_off_the_first_key(&self) {
+        let (w, store) = (&self.w, self.store());
+        let held = store.trusted_through_of(&w.b.pen.iss).await;
+        let tips = ids(&held.expect("step 3: what the first key signed"));
+        let mut cites = vec![w.head_b.0];
+        cites.extend(w.b_entries.iter().map(|r| r.0));
+        let ev = evict_device(
+            &as_b(w, &w.b2),
+            &Eviction {
+                placement: GrantPlacement::PrivateRoom(GroupKind::Community, &w.group, &[0; 32]),
+                identity_key_id: &w.b.pen.iss,
+                occurrence_key_id: &w.b.pen.iss,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: 3_000,
+                effective_at_ms: 3_000,
+                head: &w.b_entries.last().expect("B has further keys").0,
+                further_heads: &[],
+                cites: &cites,
+                trusted_through: &tips,
+                asserted_at_ms: 3_000,
+            },
+        )
+        .expect("the removal of B's first key");
+        let st = sign(&w.b2, &ev).await;
+        put(store, &st, "step 3: B2 asks").await;
+        let more = sign(&w.b3, &further_voice(&st, &as_b(w, &w.b3)).expect("voice")).await;
+        put(store, &more, "step 3: B3 agrees").await;
+    }
+
+    /// The other record, kept by the door.
+    async fn signs(&self, another: Another) -> RowId {
+        let w = &self.w;
+        let room = match another {
+            Another::ForAnotherRoom => self.elsewhere.clone(),
+            Another::ByTheRoomsOtherName => group_text(&w.founding.0),
+            Another::AsAnAgent => w.group.clone(),
+            Another::AnAgentsElsewhere => self.elsewhere.clone(),
+            Another::AnAgents => {
+                let until = Some(3_500 + 300 * 86_400_000);
+                let record = key_record_draft(&w.b.key, &["agent"], 3_500, until, None);
+                let st = sign(&w.b, &record.expect("an agent's record")).await;
+                return put(self.store(), &st, "step 4: the door keeps it").await;
+            }
+            Another::ForThisRoomAgain { lesser } => {
+                for nonce in 100..=u8::MAX {
+                    let again = room_key(&w.b, &w.group, &w.pb_iss, nonce, 3_500, None);
+                    let (st, id) = again.await;
+                    if (id < w.head_b) == lesser {
+                        return put(self.store(), &st, "step 4: the door keeps it").await;
+                    }
+                }
+                panic!("no such id");
+            }
+            Another::OfAPerson => {
+                let record = key_record_draft(&w.b.key, &["user"], 3_500, None, None);
+                let st = sign(&w.b, &record.expect("a person's first record")).await;
+                return put(self.store(), &st, "step 4: the door keeps it").await;
+            }
+        };
+        let types = [
+            if matches!(another, Another::AsAnAgent | Another::AnAgentsElsewhere) {
+                "agent"
+            } else {
+                "user"
+            },
+        ];
+        let kid = &w.b.pen.kid;
+        let commitment =
+            ciris_verify_core::edition2::room::seat_commitment(&room, kid, &w.pb_iss, &[77; 32])
+                .expect("commitment");
+        let rec = key_record(&KeyRecord {
+            key: &w.b.key,
+            identity_types: &types,
+            asserted_at_ms: 3_500,
+            valid_until_ms: None,
+            evidence: None,
+            room: Some(RoomKeyFacts {
+                room: &room,
+                kind: GroupKind::Community,
+                kem_xwing_pubkey: &[0x42; 1216],
+                seat_commitment: &commitment,
+                voice: None,
+            }),
+            issuer: None,
+        })
+        .expect("a second first record");
+        let st = sign(&w.b, &rec).await;
+        put(self.store(), &st, "step 4: the door keeps it").await
+    }
+
+    /// B's first key signs one more record of itself, a person's, that names the row `on`.
+    async fn signs_a_record_over(&self, on: &RowId) {
+        let b = &self.w.b;
+        let d = key_record_draft(&b.key, &["user"], 4_900, None, None).expect("a record");
+        let plain = sign(b, &d).await;
+        let (family, row_type) = family_of_statement(&plain).expect("a family");
+        let me = &b.pen.iss;
+        let d = unread_world::redraft(&b.pen, &d, me, &row_type, &family, |m| {
+            unread_world::with_also_cites(m, &[on.0]);
+        });
+        put(self.store(), &sign(b, &d).await, "a record that names it").await;
+    }
+
+    /// B's first key puts a new key on the list it began for another room. Whether that key
+    /// takes the message back as B, in a row it places there or in this room.
+    async fn by_a_helper(&self, dsn: &str) -> bool {
+        let (w, store) = (&self.w, self.store());
+        let helper = person(dsn).await;
+        let there = &self.elsewhere;
+        let (first, first_row) = room_key(&w.b, there, &w.pb_iss, 90, 3_600, None).await;
+        put(store, &first, "a first record for the other room").await;
+        let (record, record_row) =
+            room_key(&helper, there, &w.pb_iss, 91, 3_700, Some(&w.b.pen.iss)).await;
+        put(store, &record, "a key of that list").await;
+        let (add, _) = add_key(&w.b, &[], &helper, there, &first_row, &record_row, 3_800).await;
+        put_all(store, &add, "it is added there").await;
+        let mut took = false;
+        for (room, at) in [(there, 4_700), (&w.group, 4_701)] {
+            took |= self.takes_back(&helper, room, at).await;
+        }
+        took
+    }
+
+    /// Whether `by`, a key of B's voice, takes the message back in a row it places in `room`.
+    async fn takes_back(&self, by: &Person, room: &str, at: u64) -> bool {
+        let pen = as_b(&self.w, by);
+        let d = claim_withdraw(&pen, &self.message, None, at).expect("a withdrawal");
+        let plain = sign(by, &d).await;
+        let (family, row_type) = family_of_statement(&plain).expect("a family");
+        let sub = decode_statement(&plain).expect("a statement").sub;
+        let d = unread_world::redraft(&pen, &d, &sub, &row_type, &family, |m| {
+            unread_world::set_member(m, "community_id", unread_world::t(room));
+        });
+        put(self.store(), &sign(by, &d).await, "a withdrawal").await;
+        let dir = self.store().federation_directory();
+        let row = RowId::of_statement(&self.message).expect("a row");
+        taken_back(&dir, &row).await == Ok(true)
+    }
+}
+
+/// B's first room key is taken off B's key list by the two others. What it signs afterwards
+/// about itself founds no list of B: whichever room its other first record names, and by
+/// whichever name, the key stays off, nobody wraps the room's next key to it or gives it a row
+/// of the room, it takes back no message of B's, and B's other keys go on speaking as B.
+async fn a_first_key_taken_off_stays_off(dsn: &str) {
+    for another in [
+        Another::ForAnotherRoom,
+        Another::ByTheRoomsOtherName,
+        Another::OfAPerson,
+        Another::ForThisRoomAgain { lesser: true },
+        Another::ForThisRoomAgain { lesser: false },
+    ] {
+        let s = WithB::new(dsn).await;
+        let (w, store) = (&s.w, s.store());
+        assert!(s.gives(&w.b).await && s.gives(&w.b2).await, "both receive");
+        assert!(s.gives(&s.node).await, "and the node B bound there");
+        s.puts_off_the_first_key().await;
+        let two = BTreeSet::from([w.b2.pen.iss.clone(), w.b3.pen.iss.clone()]);
+        assert_eq!(keys_of_b(w, store).await, two, "the first key is off");
+        assert!(!s.gives(&w.b).await && s.gives(&w.b2).await, "it gets none");
+        let node_receives = s.gives(&s.node).await;
+        assert_eq!(b2_speaks(w, store).await.as_ref(), Some(&w.b.pen.iss));
+        s.signs(another).await;
+        assert!(!s.gives(&w.b).await, "{another:?}: it receives none");
+        for (room, at) in [&w.group, &s.elsewhere, &group_text(&w.founding.0)]
+            .into_iter()
+            .zip(4_500..)
+        {
+            let took = s.takes_back(&w.b, room, at).await;
+            assert!(!took, "{another:?}: it takes nothing back in {room}");
+        }
+        let dir = store.federation_directory();
+        let gid = group_id32(&w.group).unwrap();
+        let read = concluded_room(dir.as_ref(), &gid).await;
+        let room = read.expect("the room is read on");
+        let wrapped = room.wrap_keys();
+        assert!(!wrapped.contains(&w.b.pen.iss), "{another:?}: it stays off");
+        assert!(two.iter().all(|k| wrapped.contains(k)), "{another:?}");
+        assert_eq!(keys_of_b(w, store).await, two, "{another:?}");
+        let speaks = b2_speaks(w, store).await;
+        assert_eq!(speaks.as_ref(), Some(&w.b.pen.iss), "{another:?}: B2");
+        assert!(s.gives(&w.b2).await, "{another:?}: B2 receives");
+        assert_eq!(s.gives(&s.node).await, node_receives, "{another:?}");
+        // B's other keys go on writing as B, too.
+        let b2 = &w.b2.pen.iss;
+        let as_whom = bound_identity(dir.as_ref(), b2).await.expect("read");
+        assert_eq!(
+            as_whom.as_ref(),
+            Some(&w.b.pen.iss),
+            "{another:?}: B2 signs"
+        );
+        let refs = consent_refs(dir.as_ref(), b2, b2).await.expect("read");
+        assert!(refs.voice.is_some(), "{another:?}: B2 has its voice");
+        assert!(!s.by_a_helper(dsn).await, "{another:?}: nor does a helper");
+        assert_eq!(keys_of_b(w, store).await, two, "{another:?}");
+        let took = s.takes_back(&w.b2, &w.group, 4_600).await;
+        assert!(took, "{another:?}: B2 takes it back");
+    }
+}
+
+/// B's first room key, off B's list, says afterwards that it is an agent's (Kernel 0.16.4), of no
+/// room, of another or of this one: it stays off, the room is read on, its next key goes to B's
+/// other keys, and the node it had bound stays B's.
+async fn a_first_key_that_calls_itself_an_agents(dsn: &str) {
+    for another in [
+        Another::AnAgents,
+        Another::AnAgentsElsewhere,
+        Another::AsAnAgent,
+    ] {
+        let s = WithB::new(dsn).await;
+        let (w, store) = (&s.w, s.store());
+        s.puts_off_the_first_key().await;
+        let two = BTreeSet::from([w.b2.pen.iss.clone(), w.b3.pen.iss.clone()]);
+        assert_eq!(keys_of_b(w, store).await, two, "the first key is off");
+        assert!(s.gives(&s.node).await, "the node is B's");
+        let record = s.signs(another).await;
+        // And then a person's again, over that one.
+        for step in ["an agent's", "a person's over it"] {
+            if step != "an agent's" {
+                s.signs_a_record_over(&record).await;
+            }
+            assert_eq!(keys_of_b(w, store).await, two, "{another:?}: {step}");
+            let dir = store.federation_directory();
+            let gid = group_id32(&w.group).unwrap();
+            let room = concluded_room(dir.as_ref(), &gid).await.expect("reads");
+            let wrapped = room.wrap_keys();
+            assert!(!wrapped.contains(&w.b.pen.iss), "{another:?}: {step}");
+            assert!(two.iter().all(|k| wrapped.contains(k)), "{another:?}");
+            assert!(!s.gives(&w.b).await && s.gives(&w.b2).await, "{another:?}");
+            assert!(s.gives(&s.node).await, "{another:?}: {step}: the node");
+        }
+    }
+}
+
+/// B's first room key, off B's list, takes a message of B's back, which counts for nothing, and
+/// then signs a record of itself that names what it did. The removal holds good what the key had
+/// signed before, the node it bound among it. It holds this no better for that record.
+async fn a_record_over_a_later_act_makes_it_no_earlier(dsn: &str) {
+    let s = WithB::new(dsn).await;
+    let (w, store) = (&s.w, s.store());
+    s.puts_off_the_first_key().await;
+    assert!(!s.takes_back(&w.b, &w.group, 4_500).await, "it counts not");
+    let dir = store.federation_directory();
+    let message = RowId::of_statement(&s.message).expect("a row");
+    let acts = dir.edition2_rows_naming(&message, "target").await;
+    for act in acts.expect("the withdrawal") {
+        s.signs_a_record_over(&act).await;
+    }
+    assert_eq!(taken_back(&dir, &message).await, Ok(false));
+    assert!(s.gives(&w.b2).await && s.gives(&s.node).await);
+}
+
+/// B's first room key, off B's list, begins a list as a person and puts a key of its own on that.
+/// In the room nobody is B by it: nobody waits for what it signs there over a row that never
+/// comes; the new key takes back nothing that is about B; and a node that it binds there stands
+/// in the room through nobody. What a key of B's takes back is waited for.
+async fn a_first_key_taken_off_holds_nothing_up(dsn: &str) {
+    let s = WithB::new(dsn).await;
+    let (w, store) = (&s.w, s.store());
+    let dir = store.federation_directory();
+    let as_first = as_b(w, &w.b);
+    let gid = group_id32(&w.group).unwrap();
+    let through = async |node: &Person| {
+        let read = node_member(dir.as_ref(), &gid, node.pen.kid).await;
+        matches!(read.expect("reads"), NodeStanding::Through { .. })
+    };
+    assert!(through(&s.node).await, "the node B bound there");
+    // Another message of B2, which names B as somebody it is about.
+    let plain = a_message(w, &as_b(w, &w.b2)).await;
+    let about = in_the_room(w, &w.b2, &as_b(w, &w.b2), &plain, |m| {
+        let b = unread_world::t(&w.b.pen.iss);
+        unread_world::set_member(m, "subject_key_ids", Value::Array(vec![b]));
+    })
+    .await;
+    put(store, &about, "a message about B").await;
+    // And a node that B's second key bound.
+    let second = person(dsn).await;
+    s.binds(&w.b2, &second, 2_950).await;
+    assert!(through(&second).await && s.gives(&second).await);
+    s.puts_off_the_first_key().await;
+    let (given, stands) = (s.gives(&s.node).await, through(&s.node).await);
+    assert!(s.gives(&second).await, "it is B's still");
+    assert!(through(&second).await, "and stands through B's other keys");
+    // The list of a person, and the new key on it.
+    let record = key_record_draft(&w.b.key, &["user"], 3_500, None, None);
+    let first = sign(&w.b, &record.expect("a person's first record")).await;
+    put(store, &first, "a person's first record").await;
+    let helper = person(dsn).await;
+    let record = KeyRecord {
+        key: &helper.key,
+        identity_types: &["user"],
+        asserted_at_ms: 3_550,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&w.b.pen.iss),
+    };
+    let record = sign(&helper, &key_record(&record).expect("a record")).await;
+    put(store, &record, "a device's record").await;
+    let head = RowId::of_statement(&first).expect("a row");
+    let add = Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &w.b.pen.iss,
+        occurrence_key_id: &helper.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 3_600,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head: &head.0,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::SelfScope,
+    };
+    let add = sign(&w.b, &occurrence(&w.b.pen, &add).expect("an add")).await;
+    put(store, &add, "the new key comes on it").await;
+    let more = sign(&helper, &further_voice(&add, &helper.pen).expect("voice")).await;
+    put(store, &more, "and says so").await;
+    let whose = person_of_key(dir.as_ref(), &helper.pen.iss, Reader::Everyone).await;
+    assert_eq!(whose.expect("reads").as_ref(), Some(&w.b.pen.iss));
+    // Nobody waits for the one.
+    let over_a_gap = async |by: &Person, pen: &Pen, target: &[u8], at: u64| {
+        let d = claim_withdraw(pen, target, None, at).expect("a withdrawal");
+        in_the_room(w, by, pen, &d, |m| {
+            unread_world::with_also_cites(m, &[[0x7a; 32]]);
+        })
+        .await
+    };
+    for (target, what) in [(&s.message, "a message"), (&s.binding, "the binding")] {
+        let st = over_a_gap(&w.b, &as_first, target, 4_300).await;
+        put(store, &st, what).await;
+        let row = RowId::of_statement(target).expect("a row");
+        assert_eq!(taken_back(&dir, &row).await, Ok(false), "{what}");
+    }
+    assert!(s.gives(&w.b2).await, "the message is given out");
+    assert_eq!(s.gives(&s.node).await, given, "to the node as before");
+    assert_eq!(through(&s.node).await, stands, "which stands as before");
+    // The other is nobody here.
+    for pen in [helper.pen.clone(), as_b(w, &helper)] {
+        let d = claim_withdraw(&pen, &about, None, 4_310).expect("a withdrawal");
+        let st = in_the_room(w, &helper, &pen, &d, |_| ()).await;
+        put(store, &st, "the new key takes it back").await;
+        let row = RowId::of_statement(&about).expect("a row");
+        assert_eq!(taken_back(&dir, &row).await, Ok(false), "as {}", pen.iss);
+    }
+    // A node of the first key's own.
+    let node = person(dsn).await;
+    s.binds(&w.b, &node, 4_320).await;
+    assert!(!s.gives(&node).await && !through(&node).await);
+    // What B's own key takes back.
+    let st = over_a_gap(&w.b2, &as_b(w, &w.b2), &s.message, 4_330).await;
+    put(store, &st, "B2 takes it back").await;
+    let row = RowId::of_statement(&s.message).expect("a row");
+    assert_eq!(taken_back(&dir, &row).await, Err(RowId([0x7a; 32])));
+}
+
+/// `d` drafted again as a row of the room, with `edit`, and signed.
+async fn in_the_room(
+    w: &Room,
+    by: &Person,
+    pen: &Pen,
+    d: &Draft,
+    edit: impl FnOnce(&mut Vec<(Value, Value)>),
+) -> Vec<u8> {
+    let plain = sign(by, d).await;
+    let (family, row_type) = family_of_statement(&plain).expect("a family");
+    let sub = decode_statement(&plain).expect("a statement").sub;
+    let d = unread_world::redraft(pen, d, &sub, &row_type, &family, |m| {
+        unread_world::set_member(m, "community_id", unread_world::t(&w.group));
+        edit(m);
+    });
+    sign(by, &d).await
+}
+
+/// Whether the held row `row` is taken back; `Err` names what that waits on.
+async fn taken_back(dir: &Arc<dyn FederationDirectory>, row: &RowId) -> Result<bool, RowId> {
+    let Loaded::Row(row) = load_row(dir.as_ref(), row).await.expect("read") else {
+        panic!("the row is held");
+    };
+    let read = withdrawn_held(dir.as_ref(), &row).await.expect("read");
+    read.map(|gone| gone.is_some()).map_err(|wait| wait.0)
+}
+
+/// A first room key that is on its list signs a first record for another room as well: in this
+/// one nothing changes for the others, or for the keys that speak as its voice.
+async fn a_first_key_of_two_rooms_changes_nothing_here(dsn: &str) {
+    let s = WithB::new(dsn).await;
+    let (w, store) = (&s.w, s.store());
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let mut before = None;
+    for step in ["at first", "with the other record"] {
+        if before.is_some() {
+            s.signs(Another::ForAnotherRoom).await;
+        }
+        let room = concluded_room(dir.as_ref(), &gid).await.expect(step);
+        let mut gives = Vec::new();
+        for p in [&w.a, &w.b, &w.b2, &w.b3, &s.node] {
+            gives.push(s.gives(p).await);
+        }
+        let keeps = keeps_cites(dir.as_ref(), &gid, &[w.tip], &w.b.pen.iss).await;
+        let now = (
+            room.wrap_keys(),
+            room.keys_of().clone(),
+            b2_speaks(w, store).await,
+            keeps.expect(step),
+        );
+        assert_eq!(gives, vec![true; 5], "{step}");
+        assert_eq!(now.2.as_ref(), Some(&w.b.pen.iss), "{step}");
+        assert_eq!(before.get_or_insert(now.clone()), &now, "{step}");
+    }
+}
+
+/// B takes the node back in the room (lost, or sold): it is given nothing more there. A
+/// withdrawal of the binding by another member changes nothing.
+async fn a_node_taken_back_is_given_nothing_more(dsn: &str) {
+    let s = WithB::new(dsn).await;
+    let (w, store) = (&s.w, s.store());
+    assert!(s.gives(&s.node).await, "the node B bound there");
+    for (by, pen, gets) in [
+        (&w.c, w.c.pen.clone(), true),
+        (&w.b2, as_b(w, &w.b2), false),
+    ] {
+        let d = claim_withdraw(&pen, &s.binding, None, 4_200).expect("a withdrawal");
+        put(store, &sign(by, &d).await, "a withdrawal of the binding").await;
+        assert_eq!(s.gives(&s.node).await, gets, "by {}", by.pen.iss);
+    }
+    assert!(s.gives(&w.b).await && s.gives(&w.b2).await, "B still does");
+}
+
+/// A member's room key founded their voice as a person's, and says now that it is an agent's. That
+/// is their own affair: the room is read on, with everybody in it who was.
+async fn a_member_who_calls_a_key_an_agents_stops_nobody(dsn: &str) {
+    let w = room(dsn, 0).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let before = concluded_room(dir.as_ref(), &gid).await.expect("reads");
+    let kid = &w.c.pen.kid;
+    let commitment =
+        ciris_verify_core::edition2::room::seat_commitment(&w.group, kid, &w.pb_iss, &[80; 32])
+            .expect("commitment");
+    let rec = key_record(&KeyRecord {
+        key: &w.c.key,
+        identity_types: &["agent"],
+        asserted_at_ms: 6_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &[0x42; 1216],
+            seat_commitment: &commitment,
+            voice: None,
+        }),
+        issuer: None,
+    })
+    .expect("another first record");
+    put(store, &sign(&w.c, &rec).await, "step 2: C's other record").await;
+    let after = concluded_room(dir.as_ref(), &gid).await;
+    let after = after.expect("the room is read on");
+    assert_eq!(after.roster(), before.roster());
+    assert_eq!(after.wrap_keys(), before.wrap_keys());
+}
+
+/// Somebody who was put out of the room signs what they like of their own room key. What is in
+/// the room's content is told all the same, for this room and for every other one.
+async fn one_who_was_put_out_stops_no_content(dsn: &str) {
+    let w = room(dsn, 0).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    let (rm, voices) = w.removal(VoiceEntries::NoneCited, &w.b).await;
+    put(store, &rm, "step 2: D is put out").await;
+    put_all(store, &voices, "step 2: the others agree").await;
+    let dir = store.federation_directory();
+    let before = room_out(dir.as_ref(), &w.group).await.expect("at first");
+    for (room, types, nonce) in [
+        (group_text(&fresh()), "user", 78),
+        (w.group.clone(), "agent", 79),
+    ] {
+        let kid = &w.d.pen.kid;
+        let commitment =
+            ciris_verify_core::edition2::room::seat_commitment(&room, kid, &w.pb_iss, &[nonce; 32])
+                .expect("commitment");
+        let rec = key_record(&KeyRecord {
+            key: &w.d.key,
+            identity_types: &[types],
+            asserted_at_ms: 6_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: Some(RoomKeyFacts {
+                room: &room,
+                kind: GroupKind::Community,
+                kem_xwing_pubkey: &[0x42; 1216],
+                seat_commitment: &commitment,
+                voice: None,
+            }),
+            issuer: None,
+        })
+        .expect("another first record");
+        put(store, &sign(&w.d, &rec).await, "step 3: D's other record").await;
+        let now = room_out(dir.as_ref(), &w.group).await.expect("still told");
+        assert_eq!(now, before, "{types}");
+        assert!(rooms_out(dir.as_ref()).await.is_ok(), "{types}");
+        let gid = group_id32(&w.group).unwrap();
+        let read = concluded_room(dir.as_ref(), &gid).await;
+        let roster = read.expect("the room reads").roster().clone();
+        assert_eq!(roster, w.expected_after_removal(), "{types}");
+    }
+}
+
+/// A message in the room by a key of B's voice.
+async fn a_message(w: &Room, pen: &Pen) -> Draft {
+    let body = Value::Map(vec![(
+        Value::Text("text".into()),
+        Value::Text(hex::encode(fresh())),
+    )]);
+    let last = w.b_entries.last().expect("B has further keys");
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &w.group,
+        head: &w.tip.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Private(&last.0),
+        asserted_at_ms: 4_000,
+    };
+    let d = content_row(pen, "chat:message:v1", &body, &facts);
+    d.expect("a message").draft
+}
+
+/// Whose word a message of B2's in the room is, asked of a new one.
+async fn b2_speaks(w: &Room, store: &Engine) -> Option<String> {
+    let d = a_message(w, &as_b(w, &w.b2)).await;
+    let row = put(store, &sign(&w.b2, &d).await, "a message of B2").await;
+    let dir = store.federation_directory();
+    let voice = statement_voice_at(dir.as_ref(), &row, &w.b2.pen.iss, &w.b.pen.iss, false).await;
+    match voice.expect("whose voice it is") {
+        StatementVoice::SpeaksFor(v) => Some(v),
+        other => {
+            println!("B2 speaks for nobody: {other:?}");
+            None
+        }
     }
 }
 
@@ -2249,8 +2913,40 @@ both!(
     a_repeat_with_no_removal_hides_nothing
 );
 both!(
-    a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
-    waits_for_an_insiders_unheld_row
+    a_live_keys_row_with_an_unheld_past_is_left_out_and_named,
+    an_insiders_unheld_row_is_named
+);
+both!(
+    a_first_room_key_taken_off_its_list_stays_off,
+    a_first_key_taken_off_stays_off
+);
+both!(
+    a_first_room_key_that_calls_itself_an_agents_stays_off,
+    a_first_key_that_calls_itself_an_agents
+);
+both!(
+    a_record_that_names_a_later_act_makes_it_no_earlier,
+    a_record_over_a_later_act_makes_it_no_earlier
+);
+both!(
+    a_first_room_key_taken_off_its_list_holds_nothing_up,
+    a_first_key_taken_off_holds_nothing_up
+);
+both!(
+    a_first_room_key_of_two_rooms_changes_nothing_here,
+    a_first_key_of_two_rooms_changes_nothing_here
+);
+both!(
+    a_node_taken_back_in_a_room_is_given_nothing_more,
+    a_node_taken_back_is_given_nothing_more
+);
+both!(
+    a_member_whose_key_says_it_is_an_agents_stops_nobody,
+    a_member_who_calls_a_key_an_agents_stops_nobody
+);
+both!(
+    somebody_who_was_put_out_stops_no_content,
+    one_who_was_put_out_stops_no_content
 );
 both!(
     every_producer_writes_the_entries_it_is_given_into_the_row,

@@ -264,15 +264,6 @@ pub(crate) const WRITE_COLUMN_DIVERGENCES: &[WriteColumnDivergence] = &[
                  value its own default already computes correctly.",
     },
     WriteColumnDivergence {
-        table: "federation_scope_blobs",
-        columns: &["admitted_at", "last_accessed_at"],
-        omitted_by: "postgres",
-        reason: "The same shape as `federation_blobs`, one table over: V088 declares both \
-                 columns `TIMESTAMPTZ NOT NULL DEFAULT NOW()` on postgres, and the sqlite twin \
-                 has no function default available, so the sqlite door supplies the instant \
-                 itself. Both columns feed the scope-blob LRU sweep.",
-    },
-    WriteColumnDivergence {
         table: "edge_outbound_queue",
         columns: &["enqueued_at", "queue_id"],
         omitted_by: "postgres",

@@ -125,16 +125,6 @@ pub(crate) trait AttestationStore:
         planned: PlannedLocalAttestation,
     ) -> Result<(), Error>;
 
-    /// Delete one attestation row (its subject projection follows: `ON DELETE
-    /// CASCADE` on the SQL backends, by hand on memory). With `only_if_hash`,
-    /// a compare-and-delete in one step: a row whose `persist_row_hash` moved
-    /// is left alone. `false` when nothing was deleted.
-    async fn delete_attestation(
-        &self,
-        attestation_id: &str,
-        only_if_hash: Option<&str>,
-    ) -> Result<bool, Error>;
-
     /// v61 (CC 2.6.2) — remove `row` from `federation_attestations` and
     /// record it in the V211 ledger `federation_attestations_form_refused`
     /// (its id, attester, row hash, the member that failed, its value and

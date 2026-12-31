@@ -11,8 +11,8 @@
 //!
 //! - **merge = monotonic max** — deterministic, total, anti-rollback, and
 //!   therefore a pure fold over two values. That's what lives HERE: the
-//!   storage layer ([`crate::federation::FederationDirectory::put_touch_claim`]
-//!   / [`crate::federation::FederationDirectory::lookup_freshness_floor`],
+//!   storage layer (`crate::federation::FederationDirectory::put_touch_claim`
+//!   / `crate::federation::FederationDirectory::lookup_freshness_floor`,
 //!   the V112 `freshness_floor` table, and [`TouchApplyOutcome`]).
 //! - **value production = a signed touch-claim** — `now()` is NOT pure, so
 //!   producing the value is an ATTESTATION
@@ -49,7 +49,7 @@
 //! unrestricted read-receipt trail is an access-pattern surveillance
 //! surface, and for the `trace:*` family (already the one recipient-gated
 //! family) it would leak exactly who is reading whose reasoning. **A
-//! [`crate::federation::FederationDirectory::lookup_freshness_floor`]
+//! `crate::federation::FederationDirectory::lookup_freshness_floor`
 //! consumer MUST apply the same cohort/consent gating persist applies to
 //! any other cohort-scoped read** — this module does not, and must not,
 //! expose a global "who touched what, when" surface.
@@ -87,7 +87,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// v21.6.0 (CIRISPersist#519 item 2a-iii) — outcome of a
-/// [`crate::federation::FederationDirectory::put_touch_claim`] monotonic
+/// `crate::federation::FederationDirectory::put_touch_claim` monotonic
 /// apply. Deliberately a two-variant enum (unlike
 /// [`crate::federation::self_at_login::TransportDestinationApplyOutcome`]'s
 /// four) — the freshness floor has no tombstone/retirement concept and no

@@ -599,7 +599,7 @@ fn tree_blob(version: &str) -> Vec<u8> {
 /// One node holding a build row and a file-tree row, neither blob held: the
 /// listing has both, the build row first, each with what its row states. A
 /// blob put through its own door takes its row off the list.
-async fn the_listing_covers_both_families(dsn: &str) {
+async fn the_listing_covers_both_families(dsn: &str) -> World {
     use ciris_persist::ask::blobs::TreePutOutcome;
     use ciris_persist::ask::produce::{file_manifest, FileManifest};
     let w = world(dsn).await;
@@ -788,6 +788,20 @@ async fn the_listing_covers_both_families(dsn: &str) {
         w.node.sign_manifest_receipt(&both[0]).await.unwrap(),
         ManifestReceipt::NoManifestRow
     );
+    w
+}
+
+/// Both listings answer while somebody else holds the blobs for a write: they look, and count no
+/// use (`BlobStorage::holds_blob`, CIRISPersist#1389).
+async fn the_listing_waits_for_no_writer(w: &World) {
+    let look = async {
+        assert_eq!(w.node.build_blobs_missing().await.expect("listing"), []);
+        let held = w.node.build_blobs_held().await.expect("listing");
+        assert_eq!(held.len(), 2);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), look)
+        .await
+        .expect("a listing waited for a write that is not its own");
 }
 
 async fn stands(e: &Engine, row: &RowId) -> (bool, bool, String) {
@@ -1338,7 +1352,16 @@ fn postgres_a_build_blob_moves_across_three_stores() {
 #[test]
 fn sqlite_the_listing_covers_both_manifest_families() {
     big(|| async {
-        the_listing_covers_both_families("sqlite::memory:").await;
+        let home = tempfile::tempdir().expect("a folder");
+        let path = home.path().join("listing.db");
+        let dsn = format!("sqlite:///{}", path.display());
+        let w = the_listing_covers_both_families(&dsn).await;
+        let other = rusqlite::Connection::open(&path).expect("another connection");
+        other
+            .busy_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").expect("the writer");
+        the_listing_waits_for_no_writer(&w).await;
     });
 }
 
@@ -1350,7 +1373,16 @@ fn postgres_the_listing_covers_both_manifest_families() {
             eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
             return;
         };
-        the_listing_covers_both_families(&dsn).await;
+        let w = the_listing_covers_both_families(&dsn).await;
+        let (other, conn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
+            .await
+            .expect("another connection");
+        tokio::spawn(conn);
+        other
+            .batch_execute("BEGIN; SELECT 1 FROM cirislens.federation_blobs FOR UPDATE")
+            .await
+            .expect("every blob's row");
+        the_listing_waits_for_no_writer(&w).await;
         fresh_pg::drop_pg(&base, &name).await;
     });
 }

@@ -23,22 +23,36 @@ use crate::federation::FederationDirectory;
 /// [`ConcludedOccurrences`] over the kernel's answer about a person's keys.
 pub struct SeatsConcluded<'d> {
     dir: &'d dyn FederationDirectory,
+    /// Whose list is asked, where the caller says: the one its identity has in this room, or
+    /// outside any (`Some(None)`). `None`: in the room the occurrence is placed in.
+    list: Option<Option<String>>,
 }
 
 impl<'d> SeatsConcluded<'d> {
     /// Ask over `dir`.
     #[must_use]
     pub fn new(dir: &'d dyn FederationDirectory) -> Self {
-        Self { dir }
+        Self { dir, list: None }
+    }
+
+    /// Ask over `dir`, of the lists in the room `at_room`, or outside any room
+    /// ([`crate::ask::seats::occurrence_concluded_in`]).
+    pub(crate) fn of_lists_in(dir: &'d dyn FederationDirectory, at_room: Option<&str>) -> Self {
+        let list = Some(at_room.map(str::to_owned));
+        Self { dir, list }
     }
 }
 
 #[async_trait::async_trait]
 impl ConcludedOccurrences for SeatsConcluded<'_> {
     async fn is_concluded(&self, occurrence_row_id: &RowId) -> bool {
-        matches!(
-            crate::ask::seats::occurrence_concluded(self.dir, occurrence_row_id).await,
-            Ok(true)
-        )
+        let read = match &self.list {
+            None => crate::ask::seats::occurrence_concluded(self.dir, occurrence_row_id).await,
+            Some(room) => {
+                let room = room.as_deref();
+                crate::ask::seats::occurrence_concluded_in(self.dir, occurrence_row_id, room).await
+            }
+        };
+        matches!(read, Ok(true))
     }
 }

@@ -154,7 +154,7 @@ pub trait DerivedSchema: Send + Sync {
 ///
 /// [`DerivedSchema`] returns `impl Future` and cannot be a trait object, so
 /// a backend reached as `&dyn FederationDirectory` hands this out through
-/// [`crate::federation::FederationDirectory::edge_detection_surface`]. Every
+/// `crate::federation::FederationDirectory::edge_detection_surface`. Every
 /// `DerivedSchema` implementor is one, by the blanket impl below.
 #[async_trait::async_trait]
 pub trait EdgeDetectionSink: Send + Sync {

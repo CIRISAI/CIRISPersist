@@ -1244,8 +1244,8 @@ pub(crate) async fn a_halt_before_its_holder_is_replaced(d: &dyn FederationDirec
     assert_eq!(f.standing, [row_of(&st)], "I3960");
 }
 
-/// The node of I3961, by its test seed.
-const NODE: u8 = 61;
+/// The node of I3961, by its test seed: no holder's, and no holder's recovery key.
+const NODE: u8 = 71;
 
 /// The owner withdraws the binding of this node in a row that names one nobody has, so which
 /// bundles the node acknowledged cannot be told.
@@ -1253,7 +1253,7 @@ async fn the_owners_row_waits(d: &dyn FederationDirectory, at: u64) {
     use crate::ask::produce::{claim_withdraw, further_voice, owner_binding, BindingScope, Pen};
     use crate::ask::root::RootError;
     assert_eq!(d.node_key_id(), Some(identity_ref_of(NODE)));
-    let (owner, node) = (test_key(60), test_key(NODE));
+    let (owner, node) = (test_key(70), test_key(NODE));
     let pen = |k: &CompositeSigningKey| {
         let kid = ciris_verify_core::edition2::thumbprint(k.public_key());
         let iss = ciris_verify_core::edition2::identity_ref(&kid);
@@ -1262,8 +1262,9 @@ async fn the_owners_row_waits(d: &dyn FederationDirectory, at: u64) {
     let sign = |k: &CompositeSigningKey, draft: super::emit::Draft| {
         draft.assemble(k.sign(&draft.sig_structure).unwrap())
     };
-    for (k, ty) in [(&owner, "user"), (&node, "node")] {
-        let rec = super::emit::key_record_draft(k.public_key(), &[ty], 0, None, None);
+    let until = Some(at + 48 * HOUR_MS);
+    for (k, ty, until) in [(&owner, "user", None), (&node, "node", until)] {
+        let rec = super::emit::key_record_draft(k.public_key(), &[ty], at - 1, until, None);
         kept(d, &sign(k, rec.unwrap())).await;
     }
     let what = ["infra:serve".to_owned()];
@@ -1463,6 +1464,38 @@ pub(crate) async fn the_reads_alone_count_the_fuse(d: &dyn FederationDirectory) 
     assert_eq!(left(0x73, one + 300_000).await, rest(300));
     assert_eq!(left(0x74, two + HOUR_MS).await, None, "I3963: over");
     assert_eq!(left(0x73, 7).await, None, "I3963: for the other too");
+}
+
+/// **I3965** (v63.10.0) — a node that cannot write (a full disk) answers with the halt it read,
+/// and with its fuse as the reads count it. What was counted and not written down is lost with a
+/// restart: the halt lasts longer then, never shorter.
+pub(crate) async fn a_node_that_cannot_write_knows_its_halt(
+    d: std::sync::Arc<dyn FederationDirectory>,
+) {
+    use crate::federation::directory_double::FaultInjectingDirectory;
+    install_v2(d.as_ref()).await.unwrap();
+    let at = now_ms();
+    let st = holder_halt(0, "i3965", 0x68, at, at + 48 * HOUR_MS);
+    let out = put_invocation_at(d.as_ref(), &st, reading(0x75, 9)).await;
+    assert!(out.unwrap().latched, "I3965");
+    let full = FaultInjectingDirectory::new(d.clone()).erroring("set_active_halt");
+    let left = async |d: &dyn FederationDirectory, run: u8, ms: u64| {
+        let f = halt_in_force_at(d, ACCORD, reading(run, ms)).await;
+        f.expect("I3965: the halt is told")
+            .map(|f| f.remaining_ms.expect("I3965: a lone halt"))
+    };
+    let counted = |hours: u64| Some(FUSE_MS - hours * HOUR_MS);
+    for hours in [1, 2] {
+        let now = left(&full, 0x75, 9 + hours * HOUR_MS).await;
+        assert_eq!(now, counted(hours), "I3965: counted by the reads");
+    }
+    assert!(full.calls_of("set_active_halt") > 0, "I3965: it tried");
+    for ms in [500, 500 + HOUR_MS] {
+        let now = left(&full, 0x76, ms).await;
+        assert_eq!(now, counted(0), "I3965: after a restart, nothing of it");
+    }
+    let now = left(d.as_ref(), 0x75, 9 + 3 * HOUR_MS).await;
+    assert_eq!(now, counted(3), "I3965: it can write again");
 }
 
 /// Holder `seed`'s halt, under the key `bundle` seats them at.
@@ -2092,6 +2125,12 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn i3965_a_node_that_cannot_write_sqlite() {
+        let d = std::sync::Arc::new(store().await);
+        Box::pin(super::a_node_that_cannot_write_knows_its_halt(d)).await;
+    }
+
+    #[tokio::test]
     async fn i3955_a_join_over_a_void_bundle_sqlite() {
         Box::pin(super::a_join_that_names_a_void_bundle(&store().await)).await;
     }
@@ -2285,6 +2324,13 @@ mod postgres {
     async fn i3963_the_reads_alone_count_the_fuse_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::the_reads_alone_count_the_fuse(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3965_a_node_that_cannot_write_postgres() {
+        let Some(b) = store().await else { return };
+        let d = std::sync::Arc::new(b);
+        Box::pin(super::a_node_that_cannot_write_knows_its_halt(d)).await;
     }
 
     #[tokio::test]

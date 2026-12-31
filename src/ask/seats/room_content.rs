@@ -16,10 +16,11 @@
 //!   is answered as in.
 
 use super::{
-    concluded_room, fam, group_id32, group_text, membership_leaf, person_keys, rows, seat,
+    concluded_room, fam, group_id32, group_text, membership_leaf, person_keys_in, rows, seat,
     seat_families, text_member, AskError, ConcludedRoom, GroupId32, AGENT, NODE, P_MEMBERSHIP,
     P_ROSTER,
 };
+use crate::ask::key_grants::is_storage_failure;
 use crate::federation::edition2::index_reads::{room_of, RowSelector};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::room_content::{is_room_content, ROOM_CONTENT};
@@ -82,7 +83,8 @@ pub struct RoomOut {
     /// The rows, by row id.
     pub out: Vec<OutRow>,
     /// Content rows that cannot be told yet, each with a row to fetch. They are
-    /// not in `out`: nothing says they are not in the content.
+    /// not in `out`: nothing says they are not in the content. v63.10.0 — where the room
+    /// itself cannot be told, the one entry names the room by its id ([`rooms_out`]).
     pub undecided: Vec<(RowId, RowId)>,
 }
 
@@ -215,7 +217,14 @@ where
             Ok(o) => o,
             // A room whose own record is not held has no content to read here.
             Err(AskError::NoRoom) => continue,
-            Err(e) => return Err(e),
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            // One that cannot be told says so by itself; the others are told.
+            Err(e) => {
+                let of = RowId(g);
+                let undecided = vec![(of, crate::ask::authority::waits_on(e, of)?)];
+                let out = Vec::new();
+                (RoomOut { out, undecided }, BTreeSet::new())
+            }
         };
         ended.extend(who);
         if one != RoomOut::default() {
@@ -267,7 +276,13 @@ where
     let versions = versions(&cr);
     let mut who: BTreeSet<Key> = BTreeSet::new();
     for (member, ends) in &ended {
-        let mut keys = person_keys(dir, member).await?;
+        // Whoever has left can still sign what they like of their own key: where their list
+        // cannot be told, what they wrote is read by the key that was seated.
+        let mut keys = match person_keys_in(dir, member, Some(&group_text(&gid))).await {
+            Ok(keys) => keys,
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(_) => BTreeSet::new(),
+        };
         keys.insert(member.clone());
         one_member(dir, &cr, &gid, member, &mut keys, ends, &versions, &mut out).await?;
         who.extend(keys);

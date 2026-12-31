@@ -176,7 +176,7 @@ pub async fn keeps_cites<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut keys = super::person_keys(dir, member).await?;
+    let mut keys = super::person_keys_in(dir, member, Some(&super::group_text(room))).await?;
     keys.insert(member.clone());
     let mut out = counted_cites(dir, room, heads).await?;
     let mut others = Vec::with_capacity(out.cites.len());

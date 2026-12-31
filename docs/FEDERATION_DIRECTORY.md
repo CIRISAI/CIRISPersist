@@ -368,7 +368,6 @@ pub trait FederationDirectory: Send + Sync {
     // ── Public keys ────────────────────────────────────────────
     async fn put_public_key(&self, record: SignedKeyRecord) -> Result<(), Error>;
     async fn lookup_public_key(&self, key_id: &str) -> Result<Option<KeyRecord>, Error>;
-    async fn lookup_keys_for_identity(&self, identity_ref: &str) -> Result<Vec<KeyRecord>, Error>;
 
     // ── Attestations ───────────────────────────────────────────
     async fn put_attestation(&self, attestation: SignedAttestation)

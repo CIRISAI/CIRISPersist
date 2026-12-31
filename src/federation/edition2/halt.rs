@@ -880,7 +880,8 @@ pub(crate) fn halts_it_is_about(statement: &[u8]) -> Option<String> {
 /// monotonic fuse clock; never the wall clock) or a counted `active` row has
 /// ended it. A read. It stores only what it found and nobody had written down: a
 /// held halt that had not latched is counted from here, one whose fuse has run
-/// has lapsed for good, and the time counted, every ten seconds.
+/// has lapsed for good, and the time counted, every ten seconds. Where it cannot
+/// store that (a full disk), it answers all the same and says so in the log.
 ///
 /// `now` is the wall clock and decides NOTHING.
 ///
@@ -913,7 +914,16 @@ where
 {
     let held = read(dir, accord_root, clock.into(), None).await?;
     if let Some(h) = held.as_ref().filter(|h| h.wrote) {
-        store(dir, accord_root, h).await?;
+        // What was read is the answer, also where it cannot be written down: a full disk
+        // must not turn a halt into "not known". The time counted is then not kept, so
+        // after a restart the halt lasts longer, never shorter.
+        if let Err(e) = store(dir, accord_root, h).await {
+            tracing::error!(
+                accord_root,
+                error = %e,
+                "the accord's halt is read, and what was counted of it cannot be stored"
+            );
+        }
     }
     in_force_of(dir, accord_root, held).await
 }

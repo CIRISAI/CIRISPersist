@@ -42,7 +42,7 @@
 use chrono::{DateTime, Utc};
 
 use super::attestation_query::QueryRows;
-use super::types::{self, Attestation, SignedTrustGrant, TrustRow};
+use super::types::{self, Attestation, SignedTrustGrant};
 use super::{Error, FederationDirectory};
 
 /// Which consent projection a read walks, and the key it pins.
@@ -51,9 +51,6 @@ pub(crate) enum ConsentRead<'a> {
     /// `consent_peer_set` (V109): the grants a node authored about itself,
     /// pinned on `node_key_id`.
     Node(&'a str),
-    /// `consent_peer_set_for` (V147): the grants naming a machine as the one
-    /// they are FOR, pinned on `for_key_id`.
-    For(&'a str),
 }
 
 impl ConsentRead<'_> {
@@ -61,7 +58,7 @@ impl ConsentRead<'_> {
     #[must_use]
     pub(crate) fn key(&self) -> &str {
         match self {
-            Self::Node(k) | Self::For(k) => k,
+            Self::Node(k) => k,
         }
     }
 }
@@ -70,7 +67,7 @@ impl ConsentRead<'_> {
 /// the author is the pinned node itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ConsentPeerRow {
-    /// `node_key_id` (V109) or `author_key_id` (V147).
+    /// `node_key_id` (V109).
     pub(crate) author_key_id: String,
     /// `peer_key_id`.
     pub(crate) peer_key_id: String,
@@ -99,17 +96,9 @@ impl PlannedConsentRole {
 /// Storage only — every refusal and every membership decision is the plan's.
 #[async_trait::async_trait]
 pub(crate) trait ConsentStore: Send + Sync {
-    /// Write the trust columns of `row.key`'s `federation_keys` row (or the
-    /// memory backend's trust map). `false` when the key has no row.
-    async fn store_planned_trust_grant(&self, row: TrustRow) -> Result<bool, Error>;
-
     /// v61 (CIRISPersist#934, S4a) — the STORED granter of `key`'s live
     /// trust grant (`trusted_by`), if any.
     async fn trust_granter(&self, key: &str) -> Result<Option<String>, Error>;
-
-    /// v61 (CIRISPersist#934, S4a) — expire `key`'s trust grant at `at`,
-    /// unless it already expired by then (an idempotent no-op).
-    async fn store_trust_revocation(&self, key: &str, at: DateTime<Utc>) -> Result<(), Error>;
 
     /// Every projection row the read pins, as stored: unordered, duplicates
     /// kept (the fold sorts and dedups).
@@ -120,9 +109,7 @@ pub(crate) trait ConsentStore: Send + Sync {
 
     /// The attestation rows that still source a row of the read's
     /// projection (the revocation fold already ran at write time): for
-    /// [`ConsentRead::Node`] the ones the node authored, for
-    /// [`ConsentRead::For`] the ones whose `consent_peer_set_for` row names
-    /// the machine. Unordered; the fold filters and orders.
+    /// [`ConsentRead::Node`] the ones the node authored. Unordered; the fold filters and orders.
     async fn read_live_consent_grant_candidates(
         &self,
         read: ConsentRead<'_>,
@@ -174,21 +161,6 @@ where
     Ok(peers)
 }
 
-/// `list_consent_peers_for`: every `(author, peer)` naming the machine.
-pub(crate) async fn list_consent_peers_for_planned<D>(
-    dir: &D,
-    for_key_id: &str,
-) -> Result<Vec<(String, String)>, Error>
-where
-    D: ConsentStore + ?Sized,
-{
-    let rows = consent_peers_planned(dir, ConsentRead::For(for_key_id)).await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| (r.author_key_id, r.peer_key_id))
-        .collect())
-}
-
 /// Newest first by the SIGNED instant, ties by id (the `AttestationQuery`
 /// order), so every backend returns the same sequence.
 fn newest_first(rows: &mut [Attestation]) {
@@ -197,7 +169,7 @@ fn newest_first(rows: &mut [Attestation]) {
     });
 }
 
-/// **The live-grant fold** (`list_live_consent_grants_by` / `_for`): the
+/// **The live-grant fold** (`list_live_consent_grants_by`): the
 /// candidates whose envelope dimension is `consent:replication:v1`, newest
 /// first, counted on the read's door.
 pub(crate) async fn live_consent_grants_planned<D>(
@@ -222,7 +194,6 @@ where
     newest_first(&mut rows);
     let door = match read {
         ConsentRead::Node(_) => crate::observe::Door::ListLiveConsentGrantsBy,
-        ConsentRead::For(_) => crate::observe::Door::ListLiveConsentGrantsFor,
     };
     crate::observe::record_read(backend, door, read.key(), &rows, bytes);
     Ok(rows)

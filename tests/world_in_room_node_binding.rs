@@ -43,8 +43,8 @@ mod verdict_log;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::produce::{
-    content_row, further_voice, owner_binding, BindingScope, ContentFacts, GroupKind, Pen,
-    RoomVoice,
+    claim_withdraw, content_row, further_voice, owner_binding, BindingScope, ContentFacts,
+    GroupKind, Pen, RoomVoice,
 };
 use ciris_persist::ask::seats::row_concluded;
 use ciris_persist::federation::admission::MEMBER_ROLE_FOUNDER;
@@ -305,6 +305,16 @@ async fn world(dsn: &str, founder: Founder, at: At) -> Vec<String> {
         "the whole binding",
         may_receive(dir.as_ref(), &m, &c.pen.iss).await,
         model_says(founder),
+    );
+    // The owner takes it back (CC 2.4.1.1: a row's author ends it), where it was placed.
+    let back = claim_withdraw(&a.pen, &by_owner, None, now_ms()).expect("a withdrawal");
+    let back = a.engine.sign_draft(&back).await.expect("signed");
+    let kept = a.engine.put_edition2_statement(&back, None).await;
+    assert!(matches!(kept, Ok(StatementOutcome::Row { .. })), "{kept:?}");
+    step(
+        "the binding taken back",
+        may_receive(dir.as_ref(), &m, &c.pen.iss).await,
+        false,
     );
     if std::env::var("WORLD_DUMP").as_deref() == Ok("1") {
         for (what, st) in [("founding", None), ("binding (owner's)", Some(&by_owner))] {

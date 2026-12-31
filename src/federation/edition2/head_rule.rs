@@ -233,6 +233,9 @@ pub const NAMES_HEAD_TABLE: &[(&str, Option<NamesHead>)] = &[
     ("objection:{state}", Some(ByPlacement)),
     ("observation:access_assumption", Some(ByPlacement)),
     ("observation:reachability", Some(ByPlacement)),
+    // Registered at rc24, after the commit above: the cell of the vendored family
+    // model. Asked by `ask::produce::result_observation`.
+    ("observation:result:{kind}", Some(ByPlacement)),
     (
         "ownership:{relation}:{target_kind}:{version}",
         Some(Standing),

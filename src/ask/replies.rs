@@ -156,7 +156,7 @@ where
 /// WAITS is pushed to `waiting`: a hidden decline must not let the duty pass.
 async fn invitee_signed<D>(
     dir: &D,
-    invitee: &Key,
+    (invitee, room): (&Key, Option<&str>),
     id: &RowId,
     r: &PRow,
     anchor_ms: i64,
@@ -171,22 +171,24 @@ where
             return Ok(true);
         }
         let mut theirs = matches!(
-            seats::key_of_voice_at_row(dir, &v.key, invitee, id).await,
+            seats::key_of_voice_in(dir, &v.key, invitee, id, room).await,
             Ok(true)
         );
         if !theirs {
             if history.is_none() {
-                history = Some(match seats::devices_of_read(dir, invitee, true).await {
-                    Ok(read) => {
-                        waiting.extend(read.lacks());
-                        read.devices
-                    }
-                    Err(AskError::Waiting { lacks, .. }) => {
-                        waiting.extend(lacks);
-                        Vec::new()
-                    }
-                    Err(_) => Vec::new(),
-                });
+                history = Some(
+                    match seats::devices_of_read_in(dir, invitee, true, room).await {
+                        Ok(read) => {
+                            waiting.extend(read.lacks());
+                            read.devices
+                        }
+                        Err(AskError::Waiting { lacks, .. }) => {
+                            waiting.extend(lacks);
+                            Vec::new()
+                        }
+                        Err(_) => Vec::new(),
+                    },
+                );
             }
             for d in history.iter().flatten().filter(|d| d.key == v.key) {
                 let Some(occ) = d.occurrence_row else {
@@ -367,7 +369,9 @@ where
         replies.push((id, r, kind));
     }
     for (id, r, kind) in &replies {
-        if !invitee_signed(dir, &p.sub, id, r, p.asserted_at_ms, &mut out.waiting).await? {
+        let room = seats::room_of_row(&p);
+        let invitee = (&p.sub, room.as_deref());
+        if !invitee_signed(dir, invitee, id, r, p.asserted_at_ms, &mut out.waiting).await? {
             continue;
         }
         match withdrawals::withdrawn_held(dir, r).await? {

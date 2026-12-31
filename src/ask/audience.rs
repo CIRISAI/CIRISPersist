@@ -99,6 +99,22 @@ pub enum AudienceError {
     },
 }
 
+impl AudienceError {
+    /// This error for a reading of the seat lane, which asked `what`.
+    pub(crate) fn of_a_seat(self, what: &'static str) -> crate::ask::seats::AskError {
+        use crate::ask::seats::AskError;
+        match self {
+            AudienceError::Gather(e) => AskError::Gather(e),
+            AudienceError::Waiting { lacks } => AskError::Waiting {
+                lacks,
+                not_presentable: Vec::new(),
+            },
+            AudienceError::Seats(e) => *e,
+            _ => AskError::Undecided { what },
+        }
+    }
+}
+
 impl From<crate::ask::accord::AccordError> for AudienceError {
     fn from(e: crate::ask::accord::AccordError) -> Self {
         AudienceError::Bundles(Box::new(e))
@@ -897,6 +913,47 @@ where
     Ok(out)
 }
 
+/// The owner bindings of `nodes`, addressed to one of `keys`, that the node they bind signed
+/// itself and that are not whole yet: the owner's own statement is here and not proven (a row of
+/// their device list is still missing, say). No reading of whose the node is waits for them, for
+/// anybody can write in the owner's name; the contact is told that the answer waits.
+async fn addressed_and_not_proven<D>(
+    dir: &D,
+    nodes: &BTreeSet<Key>,
+    keys: &BTreeSet<Key>,
+) -> Result<Vec<RowId>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for node in nodes {
+        for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
+            let Loaded::NotPresentable {
+                error: crate::present::PresentError::VoiceUnproven,
+                ..
+            } = rows::load_row(dir, &id).await?
+            else {
+                continue;
+            };
+            let kept = rows::proof_state(dir).await;
+            for st in dir.edition2_voices(&id).await? {
+                let Ok(v) = rows::decode_statement(&st) else {
+                    continue;
+                };
+                let to = v.payload.get_text("for_key_id").and_then(|k| k.as_text());
+                let by_it = v.iss == *node
+                    && to.is_some_and(|k| keys.contains(k))
+                    && crate::ask::voice_gate::is_proven(dir, kept.as_deref(), &v).await?;
+                if by_it {
+                    out.push(id);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What [`chosen_by_owner_read`] answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Chosen {
@@ -965,10 +1022,12 @@ where
         return Ok(Chosen::Yes);
     }
     let mut lacks: BTreeSet<RowId> = standing.lacks.clone();
+    let mut nodes: BTreeSet<Key> = BTreeSet::from([me.clone()]);
     match live_owner_read(dir, me).await? {
         OwnerRead::Owner(owner) => {
             let person = person_of_owner(dir, &owner).await?;
             let (owned, waiting) = owned_nodes_waiting(dir, &person).await?;
+            nodes.extend(owned.iter().map(|n| n.node.clone()));
             if addressed_bindings(dir, &owned)
                 .await?
                 .iter()
@@ -988,6 +1047,7 @@ where
         OwnerRead::NoOwner => {}
         OwnerRead::Waiting(l) => lacks.extend(l),
     }
+    lacks.extend(addressed_and_not_proven(dir, &nodes, &standing.keys).await?);
     let lacks: Vec<RowId> = lacks.into_iter().collect();
     use crate::ask::verdict_log::verdict;
     Ok(if lacks.is_empty() {
@@ -1372,8 +1432,8 @@ where
     // room until it is held, and the node goes on receiving in every other one.
     let mut unread: BTreeSet<RowId> = BTreeSet::new();
     for g in &rooms {
-        for (voice, _) in in_room_bindings(dir, peer, g).await? {
-            match crate::ask::seats::person_keys(dir, &voice).await {
+        for InRoomBinding { voice, .. } in in_room_bindings(dir, peer, g).await? {
+            match crate::ask::seats::person_keys_in(dir, &voice, Some(g)).await {
                 Ok(live) => {
                     keys.extend(live);
                     keys.insert(voice);
@@ -1384,6 +1444,9 @@ where
                 }) => {
                     unread.extend(lacks);
                     unread.extend(not_presentable.into_iter().map(|(i, _)| i));
+                }
+                Err(crate::ask::seats::AskError::UndecidedAt { row, .. }) => {
+                    unread.insert(row);
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -1598,15 +1661,24 @@ where
     })
 }
 
+/// A live owner binding of a node in one room ([`in_room_bindings`]).
+pub(crate) struct InRoomBinding {
+    /// The binding.
+    pub(crate) row: RowId,
+    /// The voice it speaks as.
+    pub(crate) voice: Key,
+    /// The key of the owner's statement, if it has exactly one.
+    pub(crate) key: Option<Key>,
+}
+
 /// The concluded in-room owner bindings of `node` in the room `group` names
 /// (a binding whose `community_id` / `family_id` is `group`, authored by the
-/// room key), as `(author, owner's key)`: the voice the binding speaks as and
-/// the key of the owner's statement, if it has exactly one.
-async fn in_room_bindings<D>(
+/// room key).
+pub(crate) async fn in_room_bindings<D>(
     dir: &D,
     node: &Key,
     group: &str,
-) -> Result<Vec<(Key, Option<Key>)>, AudienceError>
+) -> Result<Vec<InRoomBinding>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -1625,7 +1697,7 @@ where
             // A binding whose own rows are not all held yet is left out, on
             // its own: it counts when they land, and never stops the
             // node's other bindings.
-            match crate::ask::seats::row_concluded(dir, id).await {
+            match crate::ask::seats::row_concluded_in(dir, id, group).await {
                 Ok(true) => ids.push(*id),
                 Ok(false) => {}
                 Err(crate::ask::seats::AskError::Waiting {
@@ -1642,7 +1714,14 @@ where
                         &lacks,
                     );
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) if crate::ask::key_grants::is_storage_failure(&e) => return Err(e.into()),
+                Err(_) => crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(id),
+                    "left_out",
+                    "the row cannot be read",
+                    &[],
+                ),
             }
         }
     }
@@ -1731,7 +1810,11 @@ where
             // author); a binding with none, or two, names no holder.
             let key = crate::present::seat::owner_statement_key(&r).ok();
             if members.contains(&author) {
-                out.push((author, key));
+                out.push(InRoomBinding {
+                    row: id,
+                    voice: author,
+                    key,
+                });
                 continue;
             }
             // A binding whose author is no longer a key of the room is the
@@ -1742,7 +1825,9 @@ where
             let mut yes: Vec<Key> = Vec::new();
             let mut waits: Vec<RowId> = Vec::new();
             for voice in &voices {
-                match crate::ask::authority::speaks_for(dir, &r, &author, voice, &[]).await? {
+                let speaks =
+                    crate::ask::authority::speaks_for(dir, &r, &author, voice, &[], Some(group));
+                match speaks.await? {
                     crate::ask::authority::Speaks::Yes { party } if party == *voice => {
                         yes.push(voice.clone());
                     }
@@ -1772,7 +1857,11 @@ where
                         "the key that bound the node has left the room and speaks for one voice of it on this row",
                         &[],
                     );
-                    out.push((voice.clone(), key));
+                    out.push(InRoomBinding {
+                        row: id,
+                        voice: voice.clone(),
+                        key,
+                    });
                 }
                 [] => crate::ask::verdict_log::verdict(
                     "in_room",
@@ -1813,7 +1902,7 @@ where
     Ok(in_room_bindings(dir, node, group)
         .await?
         .into_iter()
-        .map(|(author, _)| author)
+        .map(|b| b.voice)
         .collect())
 }
 
@@ -1836,7 +1925,7 @@ where
     Ok(in_room_bindings(dir, node, group)
         .await?
         .into_iter()
-        .filter_map(|(_, key)| key)
+        .filter_map(|b| b.key)
         .collect())
 }
 
@@ -2052,18 +2141,8 @@ pub(crate) async fn outside_rooms<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::ask::seats::AskError;
-    not_by_room_keys(dir, ids).await.map_err(|e| match e {
-        AudienceError::Gather(e) => AskError::Gather(e),
-        AudienceError::Waiting { lacks } => AskError::Waiting {
-            lacks,
-            not_presentable: Vec::new(),
-        },
-        AudienceError::Seats(e) => *e,
-        _ => AskError::Undecided {
-            what: "whether a binding is by a room key",
-        },
-    })
+    let kept = not_by_room_keys(dir, ids).await;
+    kept.map_err(|e| e.of_a_seat("whether a binding is by a room key"))
 }
 
 /// The owner bindings among `ids` NOT authored by a room key. A room key's
@@ -2074,7 +2153,6 @@ pub(crate) async fn not_by_room_keys<D>(dir: &D, ids: &[RowId]) -> Result<Vec<Ro
 where
     D: FederationDirectory + ?Sized,
 {
-    let key_record = family_id("key:record");
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         // Who wrote the binding: its author where it is presentable; where it
@@ -2085,32 +2163,29 @@ where
         // contact's direct link was retired for a minute while the pair's
         // room formed. v63.4.0: a half-voiced binding by any other key is
         // left out by the owner reading itself (`seats::owner_left_out`).
-        let by: Vec<Key> = match rows::load_row(dir, id).await? {
-            Loaded::Row(r) => vec![r.author.clone().unwrap_or_else(|| r.signer.clone())],
+        let by: Vec<(Key, Option<String>)> = match rows::load_row(dir, id).await? {
+            Loaded::Row(r) => {
+                let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
+                vec![(author, crate::ask::seats::room_of_row(&r))]
+            }
             Loaded::NotPresentable { .. } => dir
                 .edition2_voices(id)
                 .await?
                 .iter()
                 .filter_map(|st| rows::decode_statement(st).ok())
-                .map(|v| v.author.unwrap_or(v.iss))
+                .map(|v| {
+                    let mut placed = ["community_id", "family_id"].into_iter();
+                    let placed = placed.find_map(|m| v.payload.get_text(m)?.as_text());
+                    (v.author.unwrap_or(v.iss), placed.map(str::to_owned))
+                })
                 .collect(),
             // v62.8.0 — no statement of it is proven: no voice, not read.
             Loaded::Unproven { .. } => continue,
             _ => Vec::new(),
         };
         let mut room_key = false;
-        'by: for k in &by {
-            for rec in rows::rows_about_in_family(dir, &key_record, k).await? {
-                if let Loaded::Row(r) = rows::load_row(dir, &rec).await? {
-                    if r.payload
-                        .as_ref()
-                        .is_some_and(|p| p.get_text("room").is_some())
-                    {
-                        room_key = true;
-                        break 'by;
-                    }
-                }
-            }
+        for (k, placed) in by {
+            room_key |= crate::ask::seats::wrote_as_a_room_key(dir, &k, placed).await?;
         }
         if !room_key {
             out.push(*id);

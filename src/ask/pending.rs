@@ -27,7 +27,7 @@ use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, single, RowId};
 use crate::federation::FederationDirectory;
 use crate::present::root::{DELEGATES_TO, GRANT_DIMENSION, GRANT_FAMILY};
-use crate::present::{Key, PresentError};
+use crate::present::Key;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::identity_ref;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,7 +197,7 @@ where
 /// give**: every held owner binding that names a key of `keys` as its bound
 /// node (`sub`) or its owner (`author`), is not presentable yet because it
 /// lacks a proven voice of one of the two
-/// ([`PresentError::Incomplete`], [`PresentError::VoiceUnproven`]), and whose
+/// ([`crate::present::PresentError::is_half_a_binding`]), and whose
 /// missing voice is a key of `keys`. Found by the family's index on `sub` and
 /// its index on `author`; ordered by row id.
 ///
@@ -268,13 +268,16 @@ where
     D: FederationDirectory + ?Sized,
 {
     let rows::Loaded::NotPresentable {
-        error: PresentError::Incomplete | PresentError::VoiceUnproven,
+        error,
         statements: proven,
         ..
     } = rows::load_row(dir, id).await?
     else {
         return Ok(None);
     };
+    if !error.is_half_a_binding() {
+        return Ok(None);
+    }
     let mut held: BTreeSet<Key> = BTreeSet::new();
     let mut parties: Option<(Key, Key, String)> = None;
     for bytes in dir.edition2_voices(id).await? {

@@ -159,7 +159,7 @@ where
             continue;
         };
         let key = v.key.clone();
-        match super::authority::author_of(dir, &r, &key)
+        match super::authority::author_of(dir, &r, &key, None)
             .await
             .map_err(AskError::Gather)?
         {
@@ -305,7 +305,7 @@ where
         let Some(person) = own.then_some(&itself).or(owner_person.as_ref()) else {
             continue;
         };
-        match speaks_for(dir, r, &key, person, &[])
+        match speaks_for(dir, r, &key, person, &[], None)
             .await
             .map_err(AskError::Gather)?
         {
@@ -675,7 +675,7 @@ where
                 .voices
                 .first()
                 .map_or_else(|| r.signer.clone(), |v| v.key.clone());
-            match speaks_for(dir, r, &key, person, &[])
+            match speaks_for(dir, r, &key, person, &[], None)
                 .await
                 .map_err(AskError::Gather)?
             {
@@ -1112,7 +1112,7 @@ where
             .first()
             .map_or_else(|| r.signer.clone(), |v| v.key.clone());
         let party = r.author.clone().unwrap_or_else(|| key.clone());
-        match speaks_for(dir, r, &key, &party, &[])
+        match speaks_for(dir, r, &key, &party, &[], Some(room))
             .await
             .map_err(AskError::Gather)?
         {
@@ -1452,20 +1452,52 @@ where
         left_out.extend(seats::owner_bindings_left_out(dir, k, &found).await?);
         ids.extend(found);
     }
-    ids.extend(at.copied());
-    ids.retain(|i| !left_out.contains(i));
-    let p = seats::presented_over_leaving_out(
-        dir,
-        ids.into_iter().collect(),
-        people.into_iter().collect(),
-        left_out,
-    )
-    .await?;
-    Ok((p, waiting))
+    let mut unread: BTreeSet<RowId> = waiting.into_iter().collect();
+    loop {
+        // A grant moves nothing while somebody who may take it back has done so in a row that
+        // cannot be read yet: it waits with that row.
+        for w in unread.clone() {
+            let rows::Loaded::Row(w) = rows::load_row(dir, &w).await? else {
+                continue;
+            };
+            for t in w.refs.iter().filter(|n| ends(&w) && n.role == "target") {
+                if let rows::Loaded::Row(t) = rows::load_row(dir, &t.row).await? {
+                    if super::withdrawals::withdrawal_may_count(dir, &t, &w).await? {
+                        unread.insert(t.id);
+                    }
+                }
+            }
+        }
+        left_out.extend(unread.iter().filter(|i| Some(*i) != at));
+        ids.retain(|i| !left_out.contains(i) && Some(i) != at);
+        // Every one but `at` was found by a selector, and anybody's grant is among them: one
+        // that cannot be read stalls no other.
+        let p = seats::presented_beside(
+            dir,
+            at.copied().into_iter().collect(),
+            ids.iter().copied().collect(),
+            people.iter().cloned().collect(),
+            left_out.clone(),
+        )
+        .await?;
+        let read: BTreeSet<RowId> = p.rows().iter().map(|r| r.id).collect();
+        let more = grant_ids
+            .iter()
+            .filter(|i| ids.contains(i) && !read.contains(i));
+        let more: Vec<RowId> = more.copied().collect();
+        if more.is_empty() {
+            return Ok((p, unread.into_iter().collect()));
+        }
+        unread.extend(more);
+    }
 }
 
+/// `f` over the rows of `p` as the consent lane reads them. Those of `aside` conclude nothing,
+/// also where one is here because another row names it (the removal of the device that signed a
+/// grant says that the grant is held good): it is a place in the order and no more.
 fn with_consent<T>(
     p: &seats::Presented,
+    aside: &[RowId],
     f: impl FnOnce(&Concluded<'_, CRow<'_>>, &dyn Reading<Id, Key>) -> T,
 ) -> Result<T, AskError> {
     let grant_family = fam("consent:replication:v1")?;
@@ -1478,7 +1510,15 @@ fn with_consent<T>(
         let crows: Vec<CRow<'_>> = p
             .rows()
             .iter()
-            .map(|r| CRow::of(r, &grant_family, &own))
+            .map(|r| {
+                let row = CRow::of(r, &grant_family, &own);
+                let kind = if aside.contains(&r.id) {
+                    CKind::Other
+                } else {
+                    row.kind
+                };
+                CRow { kind, ..row }
+            })
             .collect();
         let c = layers::conclude(crows.iter(), |q| consent::conclude_rule(q), None);
         let rd = SeatReading { sc, law, spec, kv };
@@ -1509,8 +1549,8 @@ where
 {
     let (p, waiting) = consent_rows(dir, node, at, &[peer]).await?;
     let (node, peer) = (node.to_owned(), peer.to_owned());
-    with_consent(&p, |c, rd| ConsentCoverage {
-        waiting,
+    with_consent(&p, &waiting, |c, rd| ConsentCoverage {
+        waiting: waiting.clone(),
         grant: consent::may_send(c, &node, &peer, class, at, now_ms, rd).copied(),
         grants: consent::send_grants(c, &node, &peer, class, at, now_ms, rd)
             .into_iter()
@@ -1536,9 +1576,9 @@ pub async fn consent_peers_by_principals<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let (p, _waiting) = consent_rows(dir, node, at, &[]).await?;
+    let (p, waiting) = consent_rows(dir, node, at, &[]).await?;
     let node = node.to_owned();
-    with_consent(&p, |c, rd| {
+    with_consent(&p, &waiting, |c, rd| {
         let addressed: BTreeSet<Key> =
             c.g.rows()
                 .iter()

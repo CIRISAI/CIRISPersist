@@ -1,11 +1,10 @@
 //! A row whose past is not all held, and a row the crate cannot present, are
-//! read by one rule (`ask::seats`): a row waits for what it names only where
-//! a key that signed it stands in a roster the reading reads or a held end of
-//! its key names it; a row of any other key is read as a row of no kind and
-//! the rows that name it stay in. Every row is made by a producer, signed by
-//! a person's own key and put through the statement door; where no producer
-//! states a shape, the producer's draft is edited and signed with the same
-//! helper.
+//! read by one rule (`ask::seats`): the first is left out by itself, the second
+//! is read as a row of no kind and the rows that name it stay in; neither stops
+//! the reading, whoever signed it and whichever end of a key names it. Every row
+//! is made by a producer, signed by a person's own key and put through the
+//! statement door; where no producer states a shape, the producer's draft is
+//! edited and signed with the same helper.
 //!
 //! Postgres runs when `CIRIS_PERSIST_TEST_PG_URL` is set; the people are
 //! fresh random keys each run.
@@ -164,7 +163,7 @@ async fn end_names_an_unpresentable_row_body(dsn: &str) {
     let row = two_scope_delegation(&w, &w.x).await;
     let row_id = w.put(&row, "step 1: X's row of two scopes").await;
     assert_proven(w.engine(), &row, "X's row of two scopes").await;
-    w.both().await;
+    let before = w.both().await;
     let rev = sign(
         &w.x,
         &revoke_key(
@@ -182,10 +181,10 @@ async fn end_names_an_unpresentable_row_body(dsn: &str) {
     )
     .await;
     w.put(&rev, "step 2: X's end naming the row").await;
-    let room = w.room().await;
-    assert!(
-        stops_on_a_row(&room),
-        "a row an end of its signer names under trusted_through keeps the reading undecided: {room:?}"
+    assert_eq!(
+        w.both().await,
+        before,
+        "a row an end of its signer names under trusted_through stays a row of no kind"
     );
 }
 
@@ -210,7 +209,7 @@ both!(
     eviction_over_an_unpresentable_row_body
 );
 both!(
-    sqlite_a_row_an_end_of_its_signer_names_keeps_the_reading_undecided,
-    postgres_a_row_an_end_of_its_signer_names_keeps_the_reading_undecided,
+    sqlite_a_row_an_end_of_its_signer_names_is_a_row_of_no_kind,
+    postgres_a_row_an_end_of_its_signer_names_is_a_row_of_no_kind,
     end_names_an_unpresentable_row_body
 );

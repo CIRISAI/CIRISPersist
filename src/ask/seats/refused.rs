@@ -5,9 +5,9 @@
 //! conclusion flags of that same reading. Nothing is decided here.
 
 use super::{
-    fam, family_id, find_room, gather, group_id32, law, present_for, present_rows_with, rows,
-    stand_in, AskError, GatheredSet, Presented, Seed, P_KEY_RECORD, P_KEY_REVOCATION, P_MEMBERSHIP,
-    P_OWNERSHIP, P_ROSTER,
+    fam, family_id, find_room, gather, group_id32, law, names_of_room, present_all, present_for,
+    room_of_row, rows, stand_in, AskError, GatheredSet, Presented, RoomNames, Seed, P_KEY_RECORD,
+    P_KEY_REVOCATION, P_MEMBERSHIP, P_OWNERSHIP, P_ROSTER,
 };
 use crate::ask::refusal_facts::{RefusalFacts, RoomKeyOf};
 use crate::federation::edition2::door::AdmittedRow;
@@ -164,9 +164,15 @@ async fn arriving_row(dir: &dyn FederationDirectory, raw: PRow) -> Result<Arrivi
     let id = raw.id;
     let mut all = set.rows.clone();
     all.insert(id, raw.clone());
-    let presented = present_rows_with(&all, law()?, &set.standins)
-        .ok()
-        .and_then(|rows| rows.into_iter().find(|r| r.id == id));
+    // Which list of a key is meant is asked in the room the row is placed in. Another row that
+    // cannot be read makes this one no other row.
+    let here = match room_of_row(&raw) {
+        Some(room) => names_of_room(dir, room).await?,
+        None => RoomNames::default(),
+    };
+    let (rows, unread) = present_all(&all, law()?, &set.standins, &here)?;
+    let presented = rows.into_iter().find(|r| r.id == id);
+    let presented = presented.filter(|r| !unread.contains_key(&r.id));
     let bare = presented.is_none();
     let mut gaps = lacks.clone();
     for x in lacks.iter().filter(|x| !named.contains(x)) {

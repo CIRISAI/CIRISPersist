@@ -1871,24 +1871,6 @@ pub fn person_identity_sql(column: &str) -> String {
     )
 }
 
-/// v54.1.0 (Codex round 4 on PR #1057) — "the held attestation `fa` has a
-/// subject that is a person" as SQL: its `attested_key_id` or any
-/// `attestation_subjects` row resolves to a key [`person_identity_sql`]
-/// accepts. `prefix` is the schema prefix (`""` for SQLite, `"cirislens."`
-/// for Postgres). The serve read and the delete door ask this so a
-/// person-subject row that arrived after a tombstone stays served and held.
-#[must_use]
-pub fn person_subject_sql(fa: &str, prefix: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM {prefix}federation_keys pk \
-           WHERE (pk.key_id = {fa}.attested_key_id \
-                  OR pk.key_id IN (SELECT ps.subject_key_id FROM {prefix}attestation_subjects ps \
-                                   WHERE ps.attestation_id = {fa}.attestation_id)) \
-             AND {})",
-        person_identity_sql("pk.identity_type")
-    )
-}
-
 /// v62.0.0 (WD-fix1; CC 2.4.1.1, CC 6.1.5 as ruled 11-21) — the purge
 /// `legal_basis` of a DESCENT: the tombstone an admitted rule 1–4
 /// `withdraws` / `recants` (the author's or a named subject's own act, by
@@ -1896,65 +1878,11 @@ pub fn person_subject_sql(fa: &str, prefix: &str) -> String {
 /// bytes that row alone bound. NEW in the vocabulary (the column is free
 /// text, not a hashed vocabulary: no position to pin). It is the only basis
 /// that lifts the INTERIM person-subject void, and only when the delete door
-/// re-derives it ([`withdrawal_descent_sql`], [`withdrawal_descent_lifts`]):
+/// re-derives it (`withdrawal_descent_sql`, [`withdrawal_descent_lifts`]):
 /// the tombstone's `derived_from` names a stored, ADMITTED withdrawal (its
 /// door stamp 1–4) that names this very row. A tombstone merely CLAIMING the
 /// basis lifts nothing.
 pub const WITHDRAWAL_DESCENT_BASIS: &str = "withdrawal_descent";
-
-/// v62.0.0 (WD-fix1) — **does an admitted withdrawal's descent lift the
-/// person-subject void for `fa`?** As SQL, re-derived from stored rows only:
-/// an `attestation` tombstone on `fa` whose execution's basis is
-/// [`WITHDRAWAL_DESCENT_BASIS`], whose `derived_from` is a stored `withdraws`
-/// / `recants` carrying the admission door's stamp 1–4 (never 0, 5, or the
-/// unset stamp of a held or deferred withdrawal), and whose envelope names
-/// `fa` as its target.
-#[must_use]
-pub fn withdrawal_descent_sql(
-    fa: &str,
-    prefix: &str,
-    dialect: super::attestation_query::Dialect,
-) -> String {
-    let names = match dialect {
-        super::attestation_query::Dialect::Sqlite => {
-            "json_extract(w.attestation_envelope, '$.references_attestation_id')".to_owned()
-        }
-        super::attestation_query::Dialect::Postgres => {
-            "(w.attestation_envelope::jsonb ->> 'references_attestation_id')".to_owned()
-        }
-    };
-    format!(
-        "EXISTS (SELECT 1 FROM {prefix}purge_tombstones dt \
-                 JOIN {prefix}purge_executions de ON de.notice_id = dt.notice_id \
-                 JOIN {prefix}federation_attestations w ON w.attestation_id = dt.derived_from \
-                 WHERE dt.plane = 'attestation' \
-                   AND dt.record_ref = {fa}.attestation_id \
-                   AND de.legal_basis = '{WITHDRAWAL_DESCENT_BASIS}' \
-                   AND w.attestation_type IN ('{}', '{}') \
-                   AND w.withdraws_admission_rule IN ({rules}) \
-                   AND {names} = {fa}.attestation_id)",
-        attestation_type::WITHDRAWS,
-        attestation_type::RECANTS,
-        rules = super::withdrawn_content::descending_rules_sql(),
-    )
-}
-
-/// v62.0.0 (WD-fix1) — the INTERIM person-subject void, as SQL: a person
-/// subject ([`person_subject_sql`]) AND no admitted withdrawal's descent
-/// ([`withdrawal_descent_sql`]). Every SQL site of the void asks THIS: the
-/// serve rule (`served_under_purge_sql`) and each backend's delete door.
-#[must_use]
-pub fn person_void_sql(
-    fa: &str,
-    prefix: &str,
-    dialect: super::attestation_query::Dialect,
-) -> String {
-    format!(
-        "({} AND NOT {})",
-        person_subject_sql(fa, prefix),
-        withdrawal_descent_sql(fa, prefix, dialect)
-    )
-}
 
 // ── #1040: the mock-run trace refusal (CC 3.1.5, CIRISConstitution#166) ──
 

@@ -772,7 +772,13 @@ where
             basis_disposition(&f.basis),
             Some(d) if d != TakedownDisposition::AgeGate
         ));
-        if !removes || !matches!(reading(dir, n).await, Ok(r) if r.in_force) {
+        let stands = match reading(dir, n).await {
+            Ok(r) => r.in_force,
+            // It may stand: a member's row about it cannot be read ([`mark_of`] says the same).
+            Err(AskError::UndecidedAt { what, .. }) => what == seats::WHAT_UNREAD_ABOUT,
+            Err(_) => false,
+        };
+        if !removes || !stands {
             continue;
         }
         if content_row(dir, row)
@@ -1681,6 +1687,11 @@ where
         ));
     }
     match reading(dir, notice).await {
+        Ok(r) if !r.lift_waits.is_empty() => Err(waiting_on(
+            &notice_id,
+            &r.lift_waits,
+            "a member's row about the notice cannot be read yet",
+        )),
         Ok(r) if r.in_force => Ok(Some(r.of.into_iter().collect())),
         Ok(r) if r.concluded => Ok(None),
         Ok(_) => Err(waiting_on(
