@@ -1,0 +1,133 @@
+# Every planted mistake of the store crate, on Linux, in the fork (emooreatx/CIRISPersist): each has to turn a test red. It lies
+# here, outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh <branch> plants/<first 8 of the commit>` puts it in
+# place and starts it. The fork is public, so its runs cost nothing.
+#
+# Five lists, each under two seeds (SHIFT 0 and 1), in slices. The last job adds them up, and is red if one slice brought no
+# result: a slice that never ran is no "found".
+name: planted mistakes
+
+on:
+  push:
+    branches: ['plants/**']
+  workflow_dispatch:
+
+concurrency:
+  group: plants-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: ceg-store
+
+jobs:
+  # The log's script wants its 28 test programs to pass on the sound code first. That is done once for each seed, and its word for
+  # it goes to the slices.
+  sound:
+    name: sound, ${{ matrix.group }} ${{ matrix.shift }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [open, words]
+        shift: [0, 1]
+    env:
+      SHIFT: ${{ matrix.shift }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.97.0 --profile minimal --no-self-update
+      - name: the sound code
+        run: |
+          python3 tests/log_breakages.py --group ${{ matrix.group }} --only none | tee "$RUNNER_TEMP/said.txt"
+          grep -oP 'FOR THE SLICES: --sound \K\S+' "$RUNNER_TEMP/said.txt" > "$RUNNER_TEMP/word.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: word-${{ matrix.group }}-${{ matrix.shift }}
+          path: ${{ runner.temp }}/word.txt
+
+  log:
+    name: log ${{ matrix.group }} ${{ matrix.shift }}, ${{ matrix.slice }} of 12
+    needs: sound
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [open, words]
+        shift: [0, 1]
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    env:
+      SHIFT: ${{ matrix.shift }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.97.0 --profile minimal --no-self-update
+      - uses: actions/download-artifact@v4
+        with:
+          name: word-${{ matrix.group }}-${{ matrix.shift }}
+          path: ${{ runner.temp }}
+      - name: the mistakes
+        run: |
+          set -o pipefail
+          python3 tests/log_breakages.py --group ${{ matrix.group }} --slice ${{ matrix.slice }}/12 \
+            --sound "$(cat "$RUNNER_TEMP/word.txt")" | tee "$RUNNER_TEMP/log-${{ matrix.group }}-${{ matrix.shift }}-${{ matrix.slice }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: said-log-${{ matrix.group }}-${{ matrix.shift }}-${{ matrix.slice }}
+          path: ${{ runner.temp }}/log-*.txt
+
+  others:
+    name: ${{ matrix.list }} ${{ matrix.shift }}, ${{ matrix.slice }} of 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        list: [proof, tool, index, store]
+        shift: [0, 1]
+        slice: [1, 2, 3]
+    env:
+      SHIFT: ${{ matrix.shift }}
+      SLICE: ${{ matrix.slice }}/3
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.97.0 --profile minimal --no-self-update
+      # two mistakes of the proof's list are seen on a volume that is really full
+      - name: a small volume
+        run: |
+          sudo mkdir /small
+          sudo mount -t tmpfs -o size=16m,mode=1777 tmpfs /small
+      - name: the mistakes
+        run: |
+          set -o pipefail
+          FULL_DIR=/small python3 tests/${{ matrix.list }}_breakages.py "$RUNNER_TEMP/broken" \
+            | tee "$RUNNER_TEMP/${{ matrix.list }}-${{ matrix.shift }}-${{ matrix.slice }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: said-${{ matrix.list }}-${{ matrix.shift }}-${{ matrix.slice }}
+          path: ${{ runner.temp }}/${{ matrix.list }}-*.txt
+
+  all:
+    name: all of them
+    needs: [log, others]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: said-*
+          path: ${{ runner.temp }}/said
+          merge-multiple: true
+      - name: add them up
+        run: python3 ci/count_plants.py "$RUNNER_TEMP/said" | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"

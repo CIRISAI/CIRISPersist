@@ -119,6 +119,9 @@ M=[
 
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
+# SLICE=2/4: every fourth of them from the second on, so that several machines share the list. The last line counts the slice.
+n, of = map(int, os.environ.get("SLICE", "1/1").split("/"))
+chosen = chosen[n - 1::of]
 unfit = [(n, f) for n, eds, _ in chosen for f, a, _ in eds if open(f"{W}/{f}").read().count(a) != 1]
 if not chosen:
     sys.exit("no such breakage")
@@ -187,6 +190,6 @@ if os.path.exists(TOP + "-rows.made"):
 shutil.rmtree(BUILT, ignore_errors=True)
 # one that a second test of its list does not find is not found
 found -= silent | not_run
-print(f"SHIFT={os.environ.get('SHIFT', '0')}: {len(chosen)} in the list, {len(planted)} planted, {len(found)} found by every test of theirs, "
+print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {len(chosen)} in the list, {len(planted)} planted, {len(found)} found by every test of theirs, "
       f"{len(silent)} not found, {len(unfit)} that did not fit, {len(not_run)} not run", flush=True)
 sys.exit(0 if len(found) == len(chosen) else 1)

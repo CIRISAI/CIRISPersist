@@ -210,6 +210,9 @@ def test(tests):
 
 only = sys.argv[2:]
 chosen = [m for m in M if not only or any(o in m[0] for o in only)]
+# SLICE=2/4: every fourth of them from the second on, so that several machines share the list. The last line counts the slice.
+n, of = map(int, os.environ.get("SLICE", "1/1").split("/"))
+chosen = chosen[n - 1::of]
 if not chosen:
     sys.exit("no such breakage")
 found, lost, unfit = 0, [], []
@@ -243,5 +246,6 @@ finally:
         for name in names:
             print(f"{what}: {name}")
     not_run = len(chosen) - found - len(lost) - len(unfit)
-    print(f"{len(chosen)} planted, {found} found, {len(unfit)} that did not fit, {not_run} not run", flush=True)
+    print(f"SHIFT={ENV.get('SHIFT', 0)} SLICE={ENV.get('SLICE', '1/1')}: {len(chosen)} planted, {found} found, "
+          f"{len(unfit)} that did not fit, {not_run} not run", flush=True)
 sys.exit(0 if found == len(chosen) else 1)

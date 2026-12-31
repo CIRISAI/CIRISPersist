@@ -192,7 +192,8 @@ def run(test, which):
     out = o.stdout + o.stderr
     failed = re.findall(r"^test (.*) \.\.\. FAILED", out, re.M)
     # what goes on for ever may come to the limit of memory first; it had begun, so it was built
-    died = re.search(r"^running [1-9]", out, re.M) and re.search(r"\(signal: \d+, .*?\)", out)
+    # what was ended from outside, by the system or by somebody, has found nothing
+    died = re.search(r"^running [1-9]", out, re.M) and re.search(r"\(signal: (?!9,|15,)\d+, .*?\)", out)
     if not failed and died:
         failed = [ENDLESS + died[0]]
     ran = failed or not o.returncode and re.search(r"test result: ok\. [1-9]", out)

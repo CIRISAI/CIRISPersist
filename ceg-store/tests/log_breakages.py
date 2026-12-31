@@ -14,7 +14,8 @@
 
 The tree that this file lies in is copied, each time anew, into a folder that is made in $BREAKAGES_DIR or the system's folder for such, and
 deleted at the end; nothing in the tree is changed. Two runs beside each other do not touch each other. First the sound code has to pass.
-A plant has three times as long as that took, 900 s at the least; what ends by that limit is counted apart, by its name.
+A plant has three times as long as that took, 900 s at the least; what ends by that limit is counted apart, by its name. A test program has 6 GB, so
+that one that takes ever more dies by itself; one that was ended from outside (signal 9 or 15) has found nothing, and its plant counts as not found.
 
 The last line that begins with COUNTED says it all. The exit code is 0 only if each was planted and found.
 """
@@ -646,6 +647,11 @@ WORDS = [
 ]
 
 
+if sys.platform == "linux":
+    host = re.search(r"host: (.*)", subprocess.run(["rustc", "-vV"], capture_output=True, text=True).stdout)[1]
+    os.environ[f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"] = f"prlimit --as={6 << 30}"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--group", choices=["open", "words", "all"], default="all")
@@ -708,8 +714,9 @@ def main():
             raise
         failed = set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M))
         # a test program that dies says no name
-        failed |= {"DIED: " + x for x in re.findall(r"\(signal: .*", out)}
-        return failed, c.returncode == 0 or bool(failed), out
+        failed |= {"DIED: " + x for x in re.findall(r"\(signal: (?!9,|15,).*", out)}
+        ended = {"ENDED FROM OUTSIDE: " + x for x in re.findall(r"\(signal: (?:9|15),.*", out)}
+        return failed or ended, c.returncode == 0 or bool(failed or ended), out
 
     planted, found, limit, not_found, not_fitted, not_built, tried = 0, 0, [], [], [], [], 0
 
@@ -755,9 +762,12 @@ def main():
         elif not ok:
             print(f"DOES NOT BUILD: {name} {re.findall(r'^error.*', out, re.M)[:2]}", flush=True)
             not_built.append(name)
-        elif failed:
+        elif failed and not any(f.startswith("ENDED FROM OUTSIDE") for f in failed):
             print(f"found: {name}: {sorted(failed)[:3]}", flush=True)
             found += 1
+        elif failed:
+            print(f"NOT FOUND, {sorted(failed)[:3]}: {name}", flush=True)
+            not_found.append(name)
         else:
             print(f"NOT FOUND: {name}", flush=True)
             not_found.append(name)
