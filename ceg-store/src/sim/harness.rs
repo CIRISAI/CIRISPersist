@@ -372,10 +372,11 @@ struct Judge {
 
 const GRAM: usize = 8;
 
-/// All runs of eight bytes that say something: not zeros, nor one letter again and again.
+/// All runs of eight bytes that say something: six of them differ. With five zeros among them the other three are met by chance, in a check
+/// sum behind a small number: a statement that begins `2, 0, 0, 0, 0, 0, 5, 70, 222` was called left in the log for that.
 fn grams(bytes: &[u8]) -> impl Iterator<Item = [u8; GRAM]> + '_ {
     let all = bytes.windows(GRAM).filter_map(|w| <[u8; GRAM]>::try_from(w).ok());
-    all.filter(|g| g.iter().collect::<HashSet<_>>().len() >= 4)
+    all.filter(|g| g.iter().collect::<HashSet<_>>().len() >= 6)
 }
 
 fn two(gram: &[u8]) -> usize {
@@ -858,4 +859,16 @@ pub fn flipped_bits<S: Subject>(subject: &S, times: u64, seed: u64) -> Result<Re
     });
     report.operations = record.len() as u64;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_few_bytes_among_zeros_are_no_text() {
+        let begins = [2, 0, 0, 0, 0, 0, 5, 70, 222, 164, 212, 213, 237, 40];
+        let all: Vec<_> = grams(&begins).collect();
+        assert_eq!(all, begins.windows(GRAM).skip(3).collect::<Vec<_>>());
+    }
 }

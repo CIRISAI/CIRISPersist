@@ -28,7 +28,7 @@ BUILT = TOP + "-target"
 os.environ["CARGO_TARGET_DIR"] = BUILT
 atexit.register(shutil.rmtree, BUILT, ignore_errors=True)
 A, M, C, P, L, O, R, N = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read", "found"))
-AGAIN, LOST, NAMES, TROUBLE, FULL = "store_again", "store_lost", "store_names", "store_trouble", "store_full"
+AGAIN, LOST, NAMES, TROUBLE, FULL, WORDS = "store_again", "store_lost", "store_names", "store_trouble", "store_full", "store_words"
 # (name, [(file, text, what it becomes)], the test, which of its tests)
 ALL = [
     # an index that is made again while the store runs
@@ -42,6 +42,7 @@ ALL = [
     ("an open tries once", [(M, "                        make()\n                    })", "                        Err(e)\n                    })")], AGAIN, ""),
     ("a making is told of when it is over", [(A, "                    made_again: None,", "                    made_again: Some(false),")], AGAIN, "it_is_told"),
     ("an open does not say why the index was of no use", [(M, "evidence.broke = Some(match e {", "_ = Some(match e {")], TROUBLE, "why_"),
+    ("a store that has stopped reads nothing where its index cannot be asked", [(R, "Error::IndexBroken | Error::Full | Error::Stopped", "Error::IndexBroken | Error::Full")], "store_other_side", "a_store_that_has_stopped_reads"),
     ("a statement that was moved is damaged without an index", [(R, "                    Voice { text: Text::Damaged, .. } => Err(e),\n", "")], "proof_broken", "a_whole"),
     # which log the index is of
     ("any index is this log's", [(M, "let is_other = !is_ours", "let is_other = false && !is_ours")], TROUBLE, "an_index"),
@@ -57,7 +58,7 @@ ALL = [
     ("nor a log begun anew", [(L, "Harm::Header | Harm::BegunAnew);", "Harm::Header);")], TROUBLE, "an_index"),
     ("a new index takes lost statements along", [(L, "&& (all || segment(d)", "&& (segment(d)")], LOST, "a_new_rule"),
     # a loss that the log mends itself, and that no open finds again
-    ("nor said by the log's own word", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())"), (M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], "store_unheld", "damaged_word"),
+    ("nor said by the log's own word", [(M, "lost::say(&**files, lost::STATEMENTS, &statements))", "lost::say(&**files, lost::STATEMENTS, &statements[..0]))")], "store_unheld", "damaged_word"),
     # the names of lost facts
     ("a loose piece is named", [(L, " if *space != LOOSE => {", " => {")], LOST, "keeps_its_name"),
     ("an old index has no say", [(M, "            news.named.retain(|", "            news.named.clone().retain(|")], NAMES, "a_new_rule"),
@@ -69,17 +70,28 @@ ALL = [
     ("statements that are gone are left out", [(O, "if !held.erased && numbers", "if false && numbers")], LOST, "no_statement"),
     ("what was put again counts", [(O, "Some(Voice { held, text: Text::Damaged })", "Some(Voice { held, .. })")], LOST, "put_again"),
     # how many
-    ("the same loss counts each time", [(L, "if !all.contains(mark) && ", "if ")], LOST, "a_second"),
-    ("a second loss does not count", [(L, "    let before = all.len();\n", "    let before = all.len();\n    if before > 0 {\n        return Ok(());\n    }\n")], LOST, "a_second"),
+    ("the same loss counts each time", [(L, "if !to.contains(mark) && ", "if ")], LOST, "a_second"),
+    ("a second loss does not count", [(L, "    add(&mut all, lost);\n", "    if all.is_empty() {\n        add(&mut all, lost);\n    }\n")], LOST, "a_second"),
     ("the place does not count", [(L, "    kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff", "    _ = (segment, at);\n    kind << 60")], LOST, "a_second"),
-    ("the marks have no end", [(L, " && (all.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
-    ("a note of losses is no sign of a used store", [(M, "&[lost::LOST, lost::INDEXED, lost::STATEMENTS]", "&[]")], LOST, "all_that_is"),
+    ("the marks have no end", [(L, " && (to.len() + 1) * 8 + BEGIN.len() <= MOST", "")], LOST, "after_so"),
+    ("a note of losses is no sign of a used store", [(M, "[lost::Word; 3] = [lost::LOST, lost::INDEXED, lost::STATEMENTS];", "[lost::Word; 0] = [];")], LOST, "all_that_is"),
     ("nor is the word of a close", [(M, "    let same = match closed {", "    let same = match closed.filter(|_| is_there) {")], TROUBLE, "all_that_is"),
     ("an open tells of no damage", [(M, "        opening.damage = walked.damage;", "        opening.damage = vec![];\n        _ = walked.damage;"), (M, "        found::add(&mut opening.damage, evidence.losses());\n", "")], LOST, "a_new_loss"),
     ("a note that is lost again does not count", [(L, "while mark >> 60 == 7 && ", "while mark == 7 && ")], LOST, "lost_twice"),
     ("a log that is lost again does not count", [(L, "        Harm::BegunAnew => 5,", "        Harm::BegunAnew => return 5,")], LOST, "whole_twice"),
     ("a missed word is not told", [(O, "found.words_missed = w.log.words_missed();", "")], LOST, "a_word"),
     ("names that go with the index do not count", [(M, "            news.lost.extend(lost::marks(files, lost::INDEXED)?.into_iter().filter(|m| !known.contains(m)));\n", "            _ = known;\n")], LOST, "names_that_go"),
+    # a word is in two files
+    ("only the first of a word's two files says it", [(L, "    Ok(files.open(one, false)?.is_some() || files.open(two, false)?.is_some())", "    _ = two;\n    Ok(files.open(one, false)?.is_some())")], WORDS, "goes_missing"),
+    ("only the second does", [(L, "    Ok(files.open(one, false)?.is_some() || files.open(two, false)?.is_some())", "    _ = one;\n    Ok(files.open(two, false)?.is_some())")], WORDS, "goes_missing"),
+    ("only the marks in the first count", [(L, "    for name in what {\n        if let Some(f)", "    for name in &what[..1] {\n        if let Some(f)")], WORDS, "says_more"),
+    ("only those in the second do", [(L, "    for name in what {\n        if let Some(f)", "    for name in &what[1..] {\n        if let Some(f)")], WORDS, "says_more"),
+    ("what one of the two lacks it does not get again", [(L, "    if lost.is_empty() && !is_said(files, what)? {", "    if lost.is_empty() {")], WORDS, "goes_missing"),
+    ("a file that lost its end counts as whole", [(L, "has.is_some_and(|m| m.len() == all.len())", "has.is_some()")], WORDS, "goes_missing"),
+    ("without room for the second the open ends", [(L, "            Err(Error::Full) => {}\n            done => said", "            Err(Error::Full) => return Err(Error::Full),\n            done => said")], WORDS, "one_is_enough"),
+    ("without room for either it goes on", [(L, "    let mut said = Err(Error::Full);", "    let mut said = Ok(());")], WORDS, "room_for_one"),
+    ("the second is touched before the first is safe", [(L, "    f.write_at(bytes, 0)?;\n    f.sync()\n}\n\n/// The mark of a loss that is new.", "    f.write_at(bytes, 0)\n}\n\n/// The mark of a loss that is new.")], WORDS, "between_the_two"),
+    ("one lost end counts again when its header is whole", [(L, "if kind == 2 { at.max(HEADER.into()) }", "if kind == 2 && at > 1 << 31 { at.max(HEADER.into()) }")], FULL, "does_not_rise"),
     ("what a tidying gives up has no place", [(C, "super::lost::INDEXED, &[mark])?;", "super::lost::INDEXED, &[mark & 0 | 1])?;")], LOST, "names_that_go"),
     # a full disk
     ("a full disk deletes the index", [(A, "state.why == Some(Broke::Full) && !state.unmade", "false && !state.unmade")], FULL, ""),
@@ -106,6 +118,7 @@ ALL = [
     ("the number of names is told once", [(N, "|| !self.damage.is_empty() || self.given > 0;", "|| !self.damage.is_empty();"), (N, "other(&mut b, MADE, self.given as u64, (0, 0), \"\");", "other(&mut b, MADE, 0, (0, 0), \"\");")], "store_asked", ""),
     # the old index was asked for the names of lost facts, the open was killed, and then more is lost
     ("what the old index said counts for what is lost since", [(N, "self.asked.is_some() && has.is_none_or(|has| has == self.had)", "self.asked.is_some()")], "store_two_losses", "second_loss"),
+    ("a loss that was judged is told once more", [(M, "as with a change\n            w.told = w.told.map(|_| Default::default());\n", "as with a change\n")], LOST, "that_was_judged"),
     ("nor is it seen where an index was only begun", [(L, "(from == Default::default()).then(", "all.then(")], "store_two_losses", "second_loss"),
     ("a damaged header hides nothing", [(L, "Harm::Segment | Harm::Header | Harm::BegunAnew", "Harm::Segment | Harm::BegunAnew")], "store_unheld", "a_header"),
     ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.had) = (covered, false, has.unwrap_or(0));", "(self.asked, self.had) = (covered, has.unwrap_or(0));")], "store_two_losses", "what"),
@@ -135,7 +148,7 @@ ALL = [
     ("it is taken away inside the open", [(M, "found.is_told(&*files).then(|| w.log.covers());", "None;\n                _ = found.is_told(&*files);\n                found::forget(&*files);")], FULL, "refused_open"),
     ("nobody says that the index is made", [(N, "            self.making = false;\n", "")], LOST, "an_index_made_again"),
     ("it is told twice in one open", [(N, "        match to.iter_mut().find(|t| same(t, d)) {", "        match to.iter_mut().find(|t| false && same(t, d)) {")], FULL, "refused_open"),
-    ("each step of an open counts a lost note again", [(L, "    for mark in lost {\n", "    for mark in lost {\n        let mark = &if mark >> 60 == 7 && all.contains(mark) { mark + 1 } else { *mark };\n")], FULL, "takes_no_evidence"),
+    ("each step of an open counts a lost note again", [(L, "    add(&mut all, lost);\n", "    let lost: Vec<u64> = lost.iter().map(|m| if m >> 60 == 7 && all.contains(m) { m + 1 } else { *m }).collect();\n    add(&mut all, &lost);\n")], FULL, "takes_no_evidence"),
     ("a note that was torn off counts one loss", [(L, "    let mut all = placed(files, what)?;", "    let mut all = marks(files, what)?;")], FULL, "evidence"),
     ("a name that the log says itself counts as lost", [(M, ".filter(|m| !known.contains(m))", ".filter(|m| known.len() > 9999 || *m > 0)")], FULL, "refused_open"),
     ("a stopped index is one that broke", [(M, "Error::Full | Error::Stopped", "Error::Full")], FULL, "version_0"),
@@ -152,15 +165,6 @@ ALL = [
 ]
 # Lines that change nothing any more, whatever the disk: not planted, told of by name and counted apart. Each was compared over many opens with and
 # without it, and goes from the code when that is next changed.
-NO_EFFECT = [
-    # 121,809 times three opens on 47d0ec52, as below: none differs. What this look finds the open has found already, and adds it.
-    ("an open whose index waits tells of no damage", [(M, "                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;\n", "                    let damage = vec![];\n")], FULL, "after_a_cut"),
-    # The same: a lost end stays where it is since the log cuts off nothing that the index has seen, and a note says no neighbours.
-    ("moved: a fact's, by the log's own word", [(M, "known.iter().any(|k| found::same(k, d))", "known.contains(d)")], FULL, "whose_place"),
-    # Since an open that knows of a loss deletes the index where the word of a close is there, it reads the log from its beginning and finds it itself:
-    # 894,669 times three opens, after errors and kills, with every file hurt and any two, on 38b0d6af: none differs.
-    ("what the first of two opens finds is forgotten", [(M, "evidence.losses().filter(|d| mended && d.fact.is_none())", "evidence.losses().filter(|d| false && mended && d.fact.is_none())")], "store_opened_twice", ""),
-]
 
 only = sys.argv[2:]
 chosen = [m for m in ALL if not only or any(o in m[0] for o in only)]
@@ -223,8 +227,5 @@ for name, edits, test, which in chosen:
     endless += any(f.startswith(ENDLESS) for f in failed)
     print(said, name, ", ".join(failed)[:150], f"{time.time() - started:.0f}s", sep=" | ", flush=True)
 stale = planted - len(chosen)
-gone = [m[0] for m in NO_EFFECT if n == 1 and (not only or any(o in m[0] for o in only))]
-for name in gone:
-    print("NO EFFECT ANY MORE, not planted", name, sep=" | ")
-print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run; {len(gone)} that no longer has an effect")
+print(f"SHIFT={os.environ.get('SHIFT', '0')} SLICE={os.environ.get('SLICE', '1/1')}: {planted} planted, {found} found ({endless} of them by not ending), {len(chosen) - found} not found or broken, {stale} that did not fit, 0 not run")
 sys.exit(0 if found == planted else 1)

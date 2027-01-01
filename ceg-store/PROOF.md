@@ -107,7 +107,7 @@ sleeps, and the test of that is green on all three.
 
 | Limit | What happens | Where |
 |---|---|---|
-| **The note of a loss is lost itself. The first mend behind the hash** | something is lost and told, the index is made without it, then the file `statements-lost` or `facts-lost` goes: `statements_lost` and `facts_lost` are false at every later open, and what is lost reads as if it had never been there. A hole or a damaged header in the middle is said by nothing at all | `OPEN.md`, "The first mend behind the hash" |
+| **Both notes of a loss go at once** (each is in two files since the first mend behind the hash) | something is lost and told, the index is made without it, then `statements-lost` and `statements-lost-2` go together, or `facts-lost` and `facts-lost-2`: `statements_lost` or `facts_lost` is false at every later open, and what is lost reads as if it had never been there. A missing segment is still named in `damage`; a hole or a damaged header in the middle is said by nothing at all. One of the two alone may go or be damaged: nothing is lost by it, and the next open writes it again | `OPEN.md`, "The words are in two files each" |
 | Damage before the word `confirmed` arrived, and the index gone or behind | at most 31 commits go without a word; none after `Store::note_the_end` | "Repaired: the end of a log .." |
 | The newest word in `confirmed` and the last commit are damaged together, an older word is sound, and no index has that commit | the commit is cut off and no loss is told | "The log: what is behind the hash" |
 | `own-first` names a segment that is not there | facts in the files before it, which are on the disk, are called lost | the same |
@@ -116,7 +116,7 @@ sleeps, and the test of that is green on all three.
 | Damage in the last end record before that place | told by no open that keeps its index | "An open destroys no witness .." |
 | A false alarm in a store hardly begun that lost its only segment of statements | `facts_lost` is said for good, no fact is lost | "A store that is hurt .." |
 | An open that did not come to its end | the next can say "facts may be lost" and mean a may | the same |
-| `counts` counts marks | one loss can be several. Two ways were met by the long forms, five times in 208,976 stopped opens: a lost end that is marked again where its header was made whole, and a damaged last word that only the later open marks. None is ever left out | the same |
+| `counts` counts marks | one loss can be several. One way is known: a damaged last word that only the later open marks. Another, a lost end that was marked again where its header had been made whole, is mended (`lost::mark_of`); the long forms met both together five times in 208,976 stopped opens. None is ever left out | the same |
 | An index just made is called `Older` | the index is made again at every open until a new segment; the reason told is wrong | "Known: an index that was just made .." |
 | An index of another copy whose place is by chance the end of a commit of this log | it is believed (5 of 1,500): **what only this log has reads as not there, and an erasure of it erases nothing and says so only by its count 0**; delete that index | "What is not shown" |
 | Zeros at the beginning of an erasure that an open was saying again | 1,196 of 1,880 such stops lose the erasure to a kept index that is behind: "damaged" and not "erased" | "An open destroys no witness .." |
@@ -135,16 +135,14 @@ sleeps, and the test of that is green on all three.
 | The index's file grows in a flush | a read that begins just then waits for one sync | "Of the store's own list" |
 | A block of the index found damaged late | `check` tells it and mends nothing | the same |
 
-**The note of a loss that is lost itself.** Found by part S from above the store, tried by part D on 60 statements and 60 facts, for the first, a middle and the last segment of each log. A missing segment is still named in `damage`, but for the first one of the facts. Behind a hole in the middle 2 or 3 records are gone without a word. While the index is
-older than the loss it knows them, and they read as damaged; if the index goes later, the loss is said again. To look whether a segment is missing is no mend for the hole. `OPEN.md` has the table; the mend, each note twice, is tried in `later/notes-twice.patch`, not finished and not in `src`.
+**The note of a loss that was lost itself.** Found by part S from above the store, tried by part D on 60 statements and 60 facts, for the first, a middle and the last segment of each log: the one file that said it went, and nothing said the loss any more. Each of these words is in two files now. `OPEN.md` has the table of what is silent without them, and how it is done; `store_words` has the tests, and `proof_hurt_twice` its scene. Since then that test makes no exception any more: nothing is silent after a second hurt.
 
 ### For whoever goes on
 
 - To understand it: "How an open of the log decides, on one page" and "The log: what is behind the hash" at the end of this page, `OPEN.md` for how the store opens and what each note means, `INDEX.md` for the index, and `TOOL.md` for the tool `ceg-store`.
 - `tests/proof_tools/round.sh` is the round of the first three lines; `off.sh` with `off.py` takes one kind of damage out; `fit.py` asks whether the plants still fit; `tests/proof_breakages.py` runs them.
 - Before a floor of a count is set or lowered: count with its damage taken out, under all sixteen shifts. The floor stands above the highest of those and well below the least with the damage.
-- **Why `proof_names` does not find M1, and the mend, not in the tests yet:** `later/proof-names-half-made-index.patch` (`git apply` from the root). The plant does harm where an index that is being made was flushed once and has no names yet. The store of that test had some 20 commits and its index was flushed once, at the end; the patch adds 140.
-  With M1 planted it was red under `SHIFT` 0 to 3, in the form before its last change; the last form was not run with the plant. On the sound code it is green under `SHIFT` 0 to 9; 10 to 15 and clippy were not run. It takes about 50 s where it took 10, on a busy machine. Its one new exception: the test takes the note away, the record that a fact was deleted is in the lost file, by the bytes, and the fact reads "damaged", with no value: a limit of the table.
+- **Why `proof_names` did not find the plant M1, and does now:** the plant does harm where an index that is being made was flushed once and has no names yet. The store of that test had some 20 commits and its index was flushed once, at the end; it has 140 more now, and the test takes about five times as long. Its one exception: the test takes the note away, the record that a fact was deleted is in the lost file, by the bytes, and the fact reads "damaged", with no value: a limit of the table.
 - Known weak places of part E's tests: `what_a_volume_that_lies_costs` and two columns of `proof_hurt` print numbers and ask nothing of them; the one exception in `proof_broken` for a damaged block that the test did not hurt itself was not seen red; no test looks for an erased text in a hole that stays in the log since mend (f), where the erasure was asked after the tear (part B's `store_fits_again` has the torn commit itself).
 
 ## How the older parts of this page were measured

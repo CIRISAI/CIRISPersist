@@ -153,7 +153,7 @@ fn look_with(
     said: &mut Vec<(usize, Item)>,
 ) -> Result<Looked> {
     let with = Arc::new(With(files.clone(), durability, breaks.clone()));
-    let (log, o) = Log::open_saying(with, SETTINGS, index.covers, &mut |damage| {
+    let (log, o) = Log::open_saying(with, SETTINGS, index.covers, &TestRule, &mut |damage| {
         unless(breaks, Call::Say, "", || Ok(())).inspect_err(|_| {
             said.push((files.record().len(), (FAILED.into(), String::new(), 0)));
         })?;

@@ -115,7 +115,8 @@ fn a_loss_of_which_only_the_index_knows() {
     let sound = folder.files();
     let check = Folder::of(&sound).run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with("what was checked is sound\n"), "{check:?}");
-    for (log, kind, note) in [(LOG, 1, "statements-lost"), ("own-00000001", 2, "facts-lost")] {
+    let words = [["statements-lost", "statements-lost-2"], ["facts-lost", "facts-lost-2"]];
+    for (log, kind, word) in [(LOG, 1, words[0]), ("own-00000001", 2, words[1])] {
         let mut disk = sound.clone();
         let index = disk.remove("index").unwrap();
         let b = disk.get_mut(log).unwrap();
@@ -125,7 +126,7 @@ fn a_loss_of_which_only_the_index_knows() {
         open(&folder).close().unwrap();
         let mut disk = folder.files();
         assert_eq!(disk[log][at..at + 2], [0xCE, 8], "{log}: not written over");
-        assert!(disk.remove(note).is_some() && !disk.contains_key("not-told"));
+        assert!(word.iter().all(|name| disk.remove(*name).is_some()) && !disk.contains_key("not-told"));
         disk.insert("index".into(), index);
         let folder = Folder::of(&disk);
         let check = folder.run("check", &[]);

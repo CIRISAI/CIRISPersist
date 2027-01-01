@@ -44,7 +44,8 @@ pub fn is_the_stores(name: &str) -> bool {
             | "closed"
             | "index"
             | COPY
-    ) || matches!(name, "statements-lost" | "facts-lost" | "facts-indexed" | "facts-moving" | "not-told")
+    ) || matches!(name, "facts-moving" | "not-told")
+        || crate::store::NOTES.as_flattened().contains(&name)
 }
 
 fn is_hex(name: &str, len: usize) -> bool {
