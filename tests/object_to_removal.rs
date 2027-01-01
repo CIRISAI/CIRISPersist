@@ -21,6 +21,7 @@ mod fresh_pg;
 mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::in_force::duty_holders;
 use ciris_persist::ask::list_owed::list_owed_by_the_kernel;
@@ -1144,8 +1145,8 @@ async fn a_persons_nodes_in(kind: GroupKind, dsn: &str) {
 /// **A key that a room has seated as an agent's speaks there for itself** (CC 4.5.4, CC 2.4.1.1;
 /// Kernel 0.18.0). It is on a person's list as well, by a row that names a person's record of it
 /// alone, so everywhere else it is a device of theirs. What it writes in that room under their name
-/// is not theirs, from the row that seats it on, also after that seat has ended. What it writes
-/// there as itself is its own. And it is given the room's key by that seat alone: as itself while
+/// is not theirs, from the row that seats it on, also after that seat has ended: it is kept, and it
+/// is nobody's. What it writes there as itself is its own. And it is given the room's key by that seat alone: as itself while
 /// it stands, and not as the person's device once it has ended, by a removal or by its own word.
 /// That word ends no seat of the person's, not even where the key has none any more.
 async fn a_key_seated_as_an_agent_speaks_for_itself(dsn: &str) {
@@ -1242,9 +1243,15 @@ async fn a_key_that_is_an_agents_in_one_room(dsn: &str, its_own_list: bool, it_l
         };
         let d = content_row(&pen, "chat:message:v1", &words, &facts).expect("a message");
         let st = g.engine.sign_draft(&d.draft).await.expect("sign");
-        let kept = w.store.put_edition2_statement(&st, None).await.is_ok();
+        let kept = w.store.put_edition2_statement(&st, None).await;
+        kept.expect("no row is refused for what another says");
         let read = matches!(load_row(dir, &row(&st)).await, Ok(Loaded::Row(_)));
-        assert_eq!(kept, read, "at {at}: what the door takes is what is read");
+        let says = voice_reading(dir, &st).await.expect("read");
+        let is_nobodys =
+            matches!(&says, VoiceReading::Invalid(why) if why.starts_with("kid_not_of_iss"));
+        assert_eq!(is_nobodys, !read, "at {at}: {says:?}");
+        let held = dir.edition2_voices(&row(&st)).await.expect("read");
+        assert_eq!(held, [st], "at {at}: it is held");
         read
     };
     assert!(says(&here, &founding, me, 3_000).await, "it is a device");
@@ -1387,6 +1394,31 @@ async fn a_key_that_is_an_agents_in_one_room(dsn: &str, its_own_list: bool, it_l
     leaves(&w.db, 3_600).await;
     assert_eq!(owed(&gid).await.1, Vec::<String>::new(), "{what}");
     assert_eq!(moderates().await, BTreeSet::new(), "{what}");
+
+    // A node that gets the same rows the other way round holds the same, and reads each as this one
+    // does: no row is refused for what came before it.
+    let other = person("user").await.engine;
+    let there = other.federation_directory();
+    let all = dir.edition2_statements_since(None, 1_000).await;
+    let all: Vec<Vec<u8>> = all
+        .expect("the rows")
+        .into_iter()
+        .map(|s| s.bytes)
+        .collect();
+    for st in all.iter().rev() {
+        put(&other, st).await;
+    }
+    for st in &all {
+        let id = row(st);
+        let held = there.edition2_voices(&id).await.expect("read");
+        assert!(held.contains(st), "{what}: {id:?} is not there");
+        let reads = async |dir| matches!(load_row(dir, &id).await, Ok(Loaded::Row(_)));
+        assert_eq!(
+            reads(there.as_ref()).await,
+            reads(dir).await,
+            "{what}: {id:?}"
+        );
+    }
 }
 
 /// **An agent among the founders of a room has no vote there** (CC 4.5.4; CIRISConstitution#335),

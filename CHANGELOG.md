@@ -45,6 +45,10 @@ What a host acts on:
   there. Until now only the person's own nodes gave it, so what a member's second device had
   written stayed unread for good at whoever had not got the list before those nodes were gone. A
   host that asks for what `lists_missing_here` names can ask the nodes of the other members too.
+- **`ask::produce::accept_invitation`: pass the records of who accepts.** `own_records` is what
+  `ask::seats::own_first_records` answers for the key that the room will seat (`pen.iss`). The
+  text of 63.11.0 said "for the key that signs". That is the same but for an agent that accepts
+  with a further key: only the records of its first key say that the place is an agent's.
 - **`ask::seats::restart_pending` answers a `Restarted`**: the draft in `draft`, and in `counted`
   what `counted_cites` answers for the room. Who is in `left_out` is not named by the new row, and
   until now nothing said so.
@@ -55,6 +59,11 @@ What a host acts on:
   it: a file goes whole when it is withdrawn, and whoever comes later could not read on through
   it. What they held good was then not the same at everyone. A file in the middle of somebody's
   messages is passed as before.
+- **What a key signs under a person's name in a room that has seated it as an agent's is kept, and
+  it is nobody's** (CC 4.5.4, CC 2.7.3). 63.11.0 refused it where the row that seats the key was
+  held, and kept it where that came later. So two nodes held different rows, and a row that names
+  such a one waited at the node that had refused it. It is read as before: as no word of that
+  person.
 - After a restart the first `recall_secret` or `retrieve_secret` could not read what is stored
   under a sealed key, unless another call had opened that key before. `reencrypt_all` and
   `migrate_to_hardware_key` told every such row as failed for the same reason, and changed nothing.

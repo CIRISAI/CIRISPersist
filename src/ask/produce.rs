@@ -649,9 +649,11 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
 /// `kind` are the proposal's own. `role`, where the proposal offered one, is
 /// restated.
 ///
-/// `own_records`: what [`crate::ask::seats::own_first_records`] answers for the signer. The row
-/// cites them, and so the place that it is given is read as what they say (CIRISConstitution#335):
-/// an agent's key is on no list, so nothing else in the row's past says that it is an agent's.
+/// `own_records`: what [`crate::ask::seats::own_first_records`] answers for `pen.iss`, the key that
+/// the room will seat. Not for the signing key, where that is another one: an agent's further key
+/// signs as the agent, and its own record says nothing of the agent's. The row cites them, and so
+/// the place that it is given is read as what they say (CIRISConstitution#335): an agent's key is
+/// on no list, so nothing else in the row's past says that it is an agent's.
 ///
 /// SHAPE ORACLE: `acc.md/D` of `seat.duty.r5_resignation_ends_duty_seats`.
 ///

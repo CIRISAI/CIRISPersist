@@ -134,7 +134,9 @@ pub enum Admitted {
         /// distinguishes them every one is held (Constitution, 2026-11-29).
         /// Remove the blanket hold when Verify answers Waiting for the
         /// unprovable case. A key record or occurrence of `iss` landing
-        /// settles it: see [`recheck`].
+        /// settles it: see [`recheck`]. Since v63.12.0 also what a key signs under a
+        /// person's name in a room that has seated it as a machine's (CC 4.5.4):
+        /// that is nobody's, and nothing settles it ([`voice_reading`] says which).
         key_not_yet_of_iss: Option<KeyNotYetOfIss>,
         /// The walk that gathers the key directory hit [`MAX_DIRECTORY_KEYS`]
         /// and dropped keys (and their rival rotations): whatever Verify
@@ -833,13 +835,15 @@ where
 
     // v63.11.0 (CC 4.5.4) — a key that the room had seated as a machine's by then speaks there for
     // itself. That is read from the past that the statement names, so nothing held later changes
-    // it: refused, and not held as a key that nobody has said yet whose it is. Where not all of that
-    // past is held, it is read as its signer says for now, and asked again ([`voice_proof`]).
+    // it. Where not all of that past is held, it is read as its signer says for now, and asked
+    // again ([`voice_proof`]).
+    //
+    // v63.12.0 (CC 4.5.4, CC 2.7.3) — it is kept, and it is nobody's: a row is never refused for
+    // what another row says. 63.11.0 refused it where the row that seats the key was held, and kept
+    // it where it came first, so two nodes ended up with different rows.
     let mut for_now = false;
     match for_itself_there(dir, statement).await? {
-        ThereFor::Nobody(VoiceReading::Invalid(why)) => {
-            return Err(refuse(token::STATEMENT_INVALID, why))
-        }
+        ThereFor::Nobody(VoiceReading::Invalid(_)) => not_of_iss = true,
         ThereFor::Nobody(_) => undetermined = true,
         ThereFor::ItsIssuer { settled } => for_now = !settled,
     }
