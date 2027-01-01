@@ -212,6 +212,27 @@ pub(in crate::store::ceg) fn under(
     }
 }
 
+/// Every record of a space, in the order of its keys. A record that cannot be read is an error, not a gap: the list
+/// would lack it without saying so.
+pub(in crate::store::ceg) fn every<T: DeserializeOwned>(
+    store: &CegStore,
+    space: Space,
+) -> Result<Vec<T>> {
+    let mut records = vec![];
+    for key in under(store, space, &[])? {
+        records.extend(get::<T>(store, space, &key)?);
+    }
+    Ok(records)
+}
+
+/// Like [`or_passed_over`], and a value that is not of this version's form is passed over as well: a write may go over it.
+pub(in crate::store::ceg) fn or_unreadable<T>(read: Result<Option<T>>) -> Result<Option<T>> {
+    match read {
+        Err(Error::Damaged { .. } | Error::Invalid(_)) => Ok(None),
+        read => read,
+    }
+}
+
 /// Is there a key that begins with `prefix`? The first of them.
 pub(super) fn first_under(
     store: &CegStore,
