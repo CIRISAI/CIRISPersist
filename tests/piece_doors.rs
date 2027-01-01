@@ -50,6 +50,11 @@ macro_rules! on_store {
                 let $b = b.as_ref();
                 $x
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => {
+                let $b = b.as_ref();
+                $x
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 let $b = b.as_ref();
@@ -335,6 +340,24 @@ async fn counts(e: &Engine) -> Vec<i64> {
             })
             .await
             .expect("count"),
+        // The new store has no tables: its pieces, and its facts about bytes by their kind.
+        #[cfg(feature = "ceg-under-test")]
+        BackendDispatch::Ceg(b) => {
+            let held = b.for_tests().counts().await.expect("count");
+            let of = |kind: &str| -> usize {
+                let of_kind = held
+                    .facts
+                    .iter()
+                    .filter(|(space, _)| space.starts_with(kind));
+                of_kind.map(|(_, n)| n).sum()
+            };
+            let kinds = ["BLOB", "DAG_", "STREAM", "ROOT_CHILD", "CHILD_ROOT"];
+            let mut n = vec![i64::try_from(held.pieces).expect("few")];
+            n.extend(kinds.map(|k| i64::try_from(of(k)).expect("few")));
+            n
+        }
+        #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+        BackendDispatch::Ceg(_) => unreachable!("no test here opens one"),
         // Only the node under test is on Postgres.
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(_) => {
@@ -1674,9 +1697,11 @@ async fn one_list_for_good(dsn: String) {
     );
 }
 
+#[cfg(not(feature = "ceg-under-test"))]
 /// Every SQL statement that runs on a store in memory, by its text.
 static RAN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(not(feature = "ceg-under-test"))]
 unsafe extern "C" fn ran(
     _: u32,
     _: *mut std::ffi::c_void,
@@ -1693,6 +1718,7 @@ unsafe extern "C" fn ran(
     0
 }
 
+#[cfg(not(feature = "ceg-under-test"))]
 /// The SQL that ran since the last call, sorted.
 fn sql_since() -> Vec<String> {
     let mut sql = std::mem::take(&mut *RAN.lock().unwrap());
@@ -1708,6 +1734,7 @@ fn sql_since() -> Vec<String> {
 ///
 /// Only this store is watched. But the rows kept in memory are the whole
 /// process's, and other stores push them out: so it runs alone ([`ALONE`]).
+#[cfg(not(feature = "ceg-under-test"))]
 #[test]
 fn a_chunk_costs_no_more_than_before() {
     let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());

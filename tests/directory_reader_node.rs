@@ -70,33 +70,54 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
     let node = Engine::with_signer_test_genesis(signer(0xE1), &dsn)
         .await
         .expect("engine");
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(_) = node.backend() {
+        let folder = format!("{}.ceg", path.display());
+        let b = ciris_persist::store::ceg::CegBackend::open(&folder);
+        let b = b.await.expect("a second handle");
+        two_handles(&node, &b, |k| b.set_node_key_id(k), &seat, &v2).await;
+        drop((b, node));
+        let _ = std::fs::remove_dir_all(&folder);
+        return;
+    }
     let b = ciris_persist::store::SqliteBackend::open(path.display().to_string())
         .await
         .expect("a second handle");
+    two_handles(&node, &b, |k| b.set_node_key_id(k), &seat, &v2).await;
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "sqlite")]
+async fn two_handles<D: FederationDirectory>(
+    node: &Engine,
+    b: &D,
+    tell: impl Fn(&str),
+    seat: &str,
+    v2: &TestCeremonyV2,
+) {
     assert!(b.node_key_id().is_none());
 
     // One valid bundle, no node key: answers as before, no node read.
-    assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
+    assert!(is_canonical_by_bundle(b, seat).await.unwrap());
 
-    import(node.federation_directory().as_ref(), &v2).await;
+    import(node.federation_directory().as_ref(), v2).await;
     // Several valid bundles: no node key is refused.
-    let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
+    let e = is_canonical_by_bundle(b, seat).await.unwrap_err();
     assert!(refused(&e), "no node key: {e}");
     // An earlier-form id: no composite key, so read from the anchor, along
     // the counted line: v2 is held, counted and extends it, so it is in force.
-    b.set_node_key_id("earlier-form-key-id");
-    assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
-    assert!(is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
+    tell("earlier-form-key-id");
+    assert!(is_canonical_by_bundle(b, seat).await.unwrap());
+    assert!(is_canonical_by_bundle(b, v2.serve_node_identity_ref(2))
         .await
         .unwrap());
     // The signer's identity-ref reads (the node has acknowledged nothing):
     // the same line from its anchor.
-    b.set_node_key_id(signer(0xE1).federation_id().await);
-    assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
-    assert!(is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
+    tell(&signer(0xE1).federation_id().await);
+    assert!(is_canonical_by_bundle(b, seat).await.unwrap());
+    assert!(is_canonical_by_bundle(b, v2.serve_node_identity_ref(2))
         .await
         .unwrap());
-    let _ = std::fs::remove_file(&path);
 }
 
 async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
@@ -127,6 +148,10 @@ async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_engine_reads_a_node_key_over_several_bundles() {
     engine_world("sqlite::memory:", |e, k| {
+        #[cfg(feature = "ceg")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+            return b.set_node_key_id(k);
+        }
         e.sqlite_backend().unwrap().set_node_key_id(k);
     })
     .await;

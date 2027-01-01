@@ -2347,6 +2347,12 @@ pub fn manifest_chunk_links(manifest: &ChunkManifest) -> (Vec<(i64, Vec<u8>)>, S
 /// v2.3 (CIRISPersist#103) — typed errors from the [`BlobStorage`] trait.
 #[derive(Debug, thiserror::Error)]
 pub enum BlobError {
+    /// CIRISPersist#1389, the CEG store only — the content master, or the pair that others wrap for, is lost or cannot be read.
+    /// Nothing is made in its place until the host decides.
+    #[cfg(feature = "ceg")]
+    #[error(transparent)]
+    ContentKeyMissing(crate::store::ceg::KeyMissing),
+
     /// `put_blob(sha, Inline(bytes), ...)` where
     /// `sha2::Sha256(bytes) != sha`.
     #[error("blob hash mismatch: expected sha256={expected_hex}, computed={got_hex}")]
@@ -2754,6 +2760,8 @@ impl BlobError {
     /// THREAT_MODEL.md AV-15: closed-set kind() vocabulary.
     pub fn kind(&self) -> &'static str {
         match self {
+            #[cfg(feature = "ceg")]
+            BlobError::ContentKeyMissing(_) => "blob_content_key_missing",
             BlobError::HashMismatch { .. } => "blob_hash_mismatch",
             BlobError::InlineSizeExceeded { .. } => "blob_inline_size_exceeded",
             BlobError::InvalidArgument(_) => "blob_invalid_argument",

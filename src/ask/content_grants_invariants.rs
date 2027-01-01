@@ -38,6 +38,19 @@ use crate::federation::{BlobStorage, FederationDirectory};
 use crate::signing::LocalSigner;
 use crate::Engine;
 
+/// The backend of an engine by its address, whichever store that is.
+macro_rules! on_backend {
+    ($engine:expr, $b:ident => $do:expr) => {
+        match $engine.backend() {
+            crate::BackendDispatch::Sqlite($b) => $do,
+            #[cfg(feature = "ceg")]
+            crate::BackendDispatch::Ceg($b) => $do,
+            #[cfg(feature = "postgres")]
+            crate::BackendDispatch::Postgres($b) => $do,
+        }
+    };
+}
+
 struct Person {
     signer: Arc<LocalSigner>,
     engine: Engine,
@@ -88,12 +101,8 @@ async fn put(node: &Engine, st: &[u8]) {
 
 /// A device's content-KEM keys: those of the engine that IS the device.
 async fn kem_of(device_node: &Engine) -> (Vec<u8>, Vec<u8>) {
-    let id = device_node
-        .sqlite_backend()
-        .expect("sqlite")
-        .load_or_init_content_kem_identity()
-        .await
-        .expect("kem");
+    let id =
+        on_backend!(device_node, b => b.load_or_init_content_kem_identity().await).expect("kem");
     (
         B64.decode(id.x25519_pubkey_b64).unwrap(),
         B64.decode(id.ml_kem_768_pubkey_b64).unwrap(),
@@ -285,18 +294,8 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
         live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
         "the Kernel reads the device as live"
     );
-    let backend_grant = match node.sqlite_backend() {
-        Some(b) => b.get_at_rest_grant(&addr1, &d.pen.iss).await.unwrap(),
-        #[cfg(feature = "postgres")]
-        None => node
-            .postgres_backend()
-            .expect("pg")
-            .get_at_rest_grant(&addr1, &d.pen.iss)
-            .await
-            .unwrap(),
-        #[cfg(not(feature = "postgres"))]
-        None => unreachable!("a sqlite-only build has a sqlite backend"),
-    };
+    let backend_grant =
+        on_backend!(node, b => b.get_at_rest_grant(&addr1, &d.pen.iss).await).unwrap();
     assert!(
         backend_grant.is_some(),
         "the device holds a grant on the envelope"
@@ -310,17 +309,8 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let (bare, st, row, _set) = self_note(p, "cut short", 3500).await;
     put(node, &bare).await;
     let local = crate::ask::disclosures::Presenter::Local;
-    match node.sqlite_backend() {
-        Some(b) => crate::ask::disclosures::keep(b.as_ref(), &st, local).await,
-        #[cfg(feature = "postgres")]
-        None => {
-            let b = node.postgres_backend().expect("pg");
-            crate::ask::disclosures::keep(b.as_ref(), &st, local).await
-        }
-        #[cfg(not(feature = "postgres"))]
-        None => unreachable!("a sqlite-only build has a sqlite backend"),
-    }
-    .expect("sealed");
+    on_backend!(node, b => crate::ask::disclosures::keep(b.as_ref(), &st, local).await)
+        .expect("sealed");
     let served = || async {
         let got = node.fetch_disclosures(&d.pen.iss, &row).await;
         matches!(got.expect("fetch"), Fetched::Sealed(_))
@@ -368,14 +358,10 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
         "{kept:?}"
     );
     let (_, payload1) = crate::federation::edition2::liveness::statement_parts(&bare1).unwrap();
-    let dd = d.engine.sqlite_backend().expect("sqlite");
     assert_eq!(
-        held_disclosures(
-            dd.as_ref(),
-            &RowId::of_statement(&bare1).unwrap(),
-            &payload1
-        )
-        .await
+        on_backend!(d.engine, b => {
+            held_disclosures(b.as_ref(), &RowId::of_statement(&bare1).unwrap(), &payload1).await
+        })
         .unwrap(),
         set1,
         "the seal opens to its digest on the second device"
@@ -446,18 +432,7 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let (_, st2, row2, set2) = self_note(p, "after the eviction", 5000).await;
     put(node, &st2).await;
     let addr2 = address_of(dir.as_ref(), &set2).await;
-    let g2 = match node.sqlite_backend() {
-        Some(b) => b.get_at_rest_grant(&addr2, &d.pen.iss).await.unwrap(),
-        #[cfg(feature = "postgres")]
-        None => node
-            .postgres_backend()
-            .expect("pg")
-            .get_at_rest_grant(&addr2, &d.pen.iss)
-            .await
-            .unwrap(),
-        #[cfg(not(feature = "postgres"))]
-        None => unreachable!("a sqlite-only build has a sqlite backend"),
-    };
+    let g2 = on_backend!(node, b => b.get_at_rest_grant(&addr2, &d.pen.iss).await).unwrap();
     assert!(g2.is_none(), "nothing new is granted to an evicted device");
     assert_eq!(
         node.fetch_disclosures(&d.pen.iss, &row2)
@@ -545,18 +520,7 @@ async fn family_body(
     put(node, &st1).await;
     let addrs1 = addresses_of(dir.as_ref(), &set1).await;
     let grant = |addr: [u8; 32], who: String| async move {
-        match node.sqlite_backend() {
-            Some(b) => b.get_at_rest_grant(&addr, &who).await.unwrap(),
-            #[cfg(feature = "postgres")]
-            None => node
-                .postgres_backend()
-                .expect("pg")
-                .get_at_rest_grant(&addr, &who)
-                .await
-                .unwrap(),
-            #[cfg(not(feature = "postgres"))]
-            None => unreachable!("a sqlite-only build has a sqlite backend"),
-        }
+        on_backend!(node, b => b.get_at_rest_grant(&addr, &who).await).unwrap()
     };
     for a1 in &addrs1 {
         assert!(

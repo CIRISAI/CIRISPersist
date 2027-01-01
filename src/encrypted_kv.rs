@@ -277,11 +277,38 @@ pub enum KVError {
     /// (`HardwareRootError`), never read from a message. A room id is not a
     /// passphrase.
     HardwareCustodyUnavailable(String),
+    /// CIRISPersist#1389, the CEG store only — **the content master this file is keyed from is lost or cannot be read**, and none
+    /// is made in its place until the host decides. The file was not touched, and opens when the master is back.
+    #[cfg(feature = "ceg")]
+    ContentKeyMissing(crate::store::ceg::KeyMissing),
+    /// CIRISPersist#1389, the CEG store only — **the content master this file was keyed from was lost, and the host ordered a new
+    /// one.** The file is whole and was not touched. The device is not out of its rooms: it cannot read what it kept of them.
+    #[cfg(feature = "ceg")]
+    ContentMasterMadeAnew {
+        /// When the new master was made.
+        made: chrono::DateTime<chrono::Utc>,
+        /// What can be done.
+        remedy: &'static str,
+        /// What the open said.
+        source: Box<KVError>,
+    },
 }
 
 impl std::fmt::Display for KVError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "ceg")]
+            KVError::ContentKeyMissing(missing) => write!(f, "encrypted-kv: {missing}"),
+            #[cfg(feature = "ceg")]
+            KVError::ContentMasterMadeAnew {
+                made,
+                remedy,
+                source,
+            } => write!(
+                f,
+                "encrypted-kv: the content master this store is keyed from was missing, and a new one was \
+                 ordered at {made}. The file is not touched. {remedy}. ({source})"
+            ),
             KVError::WrongPassphrase => write!(
                 f,
                 "encrypted-kv: wrong passphrase (verifier AEAD open failed) — refusing to operate"
@@ -300,7 +327,17 @@ impl std::fmt::Display for KVError {
     }
 }
 
-impl std::error::Error for KVError {}
+impl std::error::Error for KVError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            #[cfg(feature = "ceg")]
+            KVError::ContentMasterMadeAnew { source, .. } => Some(source),
+            #[cfg(feature = "ceg")]
+            KVError::ContentKeyMissing(missing) => Some(missing),
+            _ => None,
+        }
+    }
+}
 
 /// A recovered `(plaintext_key, plaintext_value)` pair — the
 /// [`EncryptedKVStore::scan`] element type.

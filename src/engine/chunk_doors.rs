@@ -28,6 +28,11 @@ macro_rules! on_backend {
                 let $b = arc.as_ref();
                 $e
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(arc) => {
                 let $b = arc.as_ref();
@@ -69,7 +74,8 @@ impl Engine {
         &self,
         row: &RowId,
     ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, ChunkError> {
-        on_backend!(self, b => chunks::head(b, row).await)
+        let read = async { on_backend!(self, b => chunks::head(b, row).await) };
+        Self::own_reading(read).await
     }
 
     /// **Keep chunk `seq` of the chunked file `row`**, only when it is the
@@ -93,7 +99,8 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read failure.
     pub async fn file_manifest(&self, row: &RowId) -> Result<Option<FileManifest>, ChunkError> {
-        on_backend!(self, b => chunks::manifest(b, row).await)
+        let read = async { on_backend!(self, b => chunks::manifest(b, row).await) };
+        Self::own_reading(read).await
     }
 
     /// **Chunk `seq` of the chunked file `row`**, as stored and forwarded
@@ -102,7 +109,8 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read failure.
     pub async fn file_chunk(&self, row: &RowId, seq: u64) -> Result<Option<Vec<u8>>, ChunkError> {
-        on_backend!(self, b => chunks::chunk(b, row, seq).await)
+        let read = async { on_backend!(self, b => chunks::chunk(b, row, seq).await) };
+        Self::own_reading(read).await
     }
 
     /// **What this node holds of the chunked file `row`**: the manifest and
@@ -212,7 +220,8 @@ impl Engine {
         row: &RowId,
         keys: &[StreamKey],
     ) -> Result<Option<Vec<u8>>, ChunkError> {
-        on_backend!(self, b => chunks::read_file(b, row, keys).await)
+        let read = async { on_backend!(self, b => chunks::read_file(b, row, keys).await) };
+        Self::own_reading(read).await
     }
 
     /// **May this node (`me`) offer or serve blob `sha256` (the manifest or a
@@ -277,9 +286,9 @@ impl Engine {
     /// [`ChunkError`] for a read or store failure.
     pub async fn cut_withdrawn_file_chunks(&self, row: &RowId) -> Result<bool, ChunkError> {
         let node = self.local_derived_key_id().await.unwrap_or_default();
-        self.with_own_copy_keys(async {
+        let cut = self.with_own_copy_keys(async {
             on_backend!(self, b => chunks::cut_if_withdrawn(b, row, &node).await)
-        })
-        .await
+        });
+        Box::pin(self.cutting(&[*row], cut)).await
     }
 }

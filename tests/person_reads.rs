@@ -196,6 +196,10 @@ async fn person_rows_pages_by_row_id_postgres() {
 // ---- the plan: both sides of the page read are index searches -----------------
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 async fn the_page_read_uses_both_key_indexes_on_sqlite() {
     use ciris_persist::federation::edition2::store::ROWS_OF_KEY_SQLITE;
     let dir = tempfile::tempdir().expect("tempdir");

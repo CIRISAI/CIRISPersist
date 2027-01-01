@@ -17,6 +17,11 @@ macro_rules! on_backend {
                 let $b = arc.as_ref();
                 $e
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(arc) => {
                 let $b = arc.as_ref();
@@ -111,7 +116,14 @@ impl Engine {
         keys: BTreeSet<Key>,
     ) -> Result<super::WithdrawalSweep, Error> {
         if let Ok(mut g) = self.local_device_keys.write() {
-            *g = Some(keys);
+            *g = Some(keys.clone());
+        }
+        // The CEG store asks whose device this is where a person's word may be lost.
+        #[cfg(feature = "ceg")]
+        if let BackendDispatch::Ceg(b) = &self.backend {
+            let mut keys = keys;
+            keys.extend(self.local_derived_key_id().await.ok());
+            b.set_device_keys(keys);
         }
         self.withdrawal_sweep().await
     }
@@ -219,6 +231,20 @@ impl Engine {
     {
         let keys = self.reported_keys();
         Box::pin(own_copy::with_device_keys(keys, f))
+    }
+
+    /// Runs `f`, a read of this device's own copy: the CEG store does not withhold a row from it that waits for the person's
+    /// word. Never for a door that gives something to anybody else. On the other stores it is `f`.
+    pub(super) fn own_reading<'a, F>(
+        f: F,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>>
+    where
+        F: std::future::Future + Send + 'a,
+        F::Output: Send + 'a,
+    {
+        #[cfg(feature = "ceg")]
+        let f = crate::store::ceg::for_the_devices_own_reading(f);
+        Box::pin(f)
     }
 
     /// Every held withdrawal's target with the rule's answer for this device.
@@ -441,7 +467,7 @@ impl Engine {
     pub(super) async fn cut_withdrawn_row(&self, row: &RowId) -> bool {
         let node = self.local_derived_key_id().await.unwrap_or_default();
         let at = crate::host::clock::now();
-        self.with_own_copy_keys(async {
+        let cut = self.with_own_copy_keys(async {
             let mut cut = false;
             let d = on_backend!(self, b => crate::ask::disclosures::cut_if_withdrawn(b, row, &node, at).await);
             cut |= matches!(
@@ -453,8 +479,8 @@ impl Engine {
             cut |= f.unwrap_or(false);
             cut |= self.cut_withdrawn_file_chunks(row).await.unwrap_or(false);
             cut
-        })
-        .await
+        });
+        Box::pin(self.cutting(&[*row], cut)).await
     }
 }
 

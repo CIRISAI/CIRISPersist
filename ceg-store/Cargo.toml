@@ -1,0 +1,61 @@
+# The CEG store (CIRISPersist#1389, step 1). A crate of its own: no dependency on ciris-persist,
+# and not part of its build until step 2.
+[workspace]
+
+[package]
+name = "ceg-store"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["redb"]
+# the index in redb; without it only the in-memory index of the tests is there
+redb = ["dep:redb"]
+# the six deliberate mistakes the power-cut simulator must find (tests only, never in a release)
+mistakes = []
+# the comparison of an index with the log, and the walk over its whole tables that it needs: for tests and for the
+# tool `ceg-store`, which is built with `--features check`
+check = []
+# wiping a store that nobody has open, and the room of a volume before there is a folder: for the program that moves an
+# SQLite store over (CIRISPersist#1389, step 4). Not in the default set, and it goes with SQLite
+mover = []
+
+[dependencies]
+crc32fast = "1"
+# Exactly this one, and not to be loosened: how the two heads of the index's file are kept rests on how this version
+# writes. `src/index/blocks.rs` reads one bit of redb's own head, and what redb does after a panic was tried with this one
+# alone. For another version run `tests/index_heads.rs`, `tests/index_cuts.rs`, and part E's head test with FULL=1 first.
+redb = { version = "=4.6.0", optional = true }
+
+# the store's lock on Android, where std has none, and the free space of a volume, which std has nowhere.
+# The version is the one ciris-persist has.
+[target.'cfg(any(unix, windows))'.dependencies]
+fs4 = { version = "0.13", default-features = false, features = ["sync"] }
+
+# every test has the feature `check`, so that `cargo test` runs those of the comparison and of the tool
+[dev-dependencies]
+ceg-store = { path = ".", features = ["check", "mover"] }
+
+# the tests look at 100,000 disks and make 100,000 random steps: optimised, with the overflow checks and
+# assertions still on
+[profile.dev]
+opt-level = 2
+
+# with them redb reads its whole file at each open and panics where a release says "corrupted"
+[profile.dev.package.redb]
+debug-assertions = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# what the store adds to a binary: cargo build --profile small
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -441,6 +441,15 @@ jobs:
           # (sqlite-only, so the sqlite arms). The row's postgres service
           # serves its second step (`test-anchor-pg`, CIRISPersist#1322).
           - { name: test-anchor, leg: test-anchor, gauntlet: true }
+          # CIRISPersist#1389 — the whole suite once more on the CEG store: with
+          # `ceg-under-test` an SQLite address opens that one. It has a row of its
+          # own because it is another store and not a feature more, and because it
+          # is never built with the Python surface. The tests that ask for SQLite
+          # itself are marked with `ignore` for this feature, each with its reason.
+          # Postgres is compiled in for the files that need both, and its halves are
+          # left out here: the other rows run them. The gauntlet does run here: it
+          # drives the write path, which is new.
+          - { name: ceg,        leg: ceg,        gauntlet: true }
           # CIRISPersist#1310 — the BENCH targets run in a row of their own.
           #
           # Under `--all-targets` nextest runs every bench case once, as a
@@ -632,7 +641,7 @@ jobs:
           cargo nextest run --all-targets --no-fail-fast \
             --features "${FEATURES}" \
             ${{ matrix.substrate.parts && format('--partition count:{0}/{1}', matrix.substrate.part, matrix.substrate.parts) || ' ' }} \
-            -E '${{ matrix.substrate.gauntlet && 'not kind(bench)' || 'not kind(bench) and not test(/substrate_machine/)' }}'
+            -E '${{ matrix.substrate.leg == 'ceg' && 'not kind(bench) and not test(/postgres/)' || matrix.substrate.gauntlet && 'not kind(bench)' || 'not kind(bench) and not test(/substrate_machine/)' }}'
       # CIRISPersist#1322 — the test files that need `postgres` AND
       # `test-anchor`. No leg enables both, so they (and the postgres half of
       # each file gated on the anchor) were compiled by clippy and run nowhere.
@@ -648,6 +657,16 @@ jobs:
           echo "--features \"${FEATURES}\" ${TESTS}"
           # shellcheck disable=SC2086 — one word per flag, on purpose
           cargo nextest run --no-fail-fast --features "${FEATURES}" ${TESTS}
+      # CIRISPersist#1389 — the CEG store as a host builds it: an address opens
+      # it only where it says `ceg://`. So `beside` compares it with SQLite here.
+      - name: cargo nextest (the CEG store, without its switch for tests)
+        if: matrix.substrate.leg == 'ceg'
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          FEATURES="$(python3 scripts/ci_feature_matrix.py set ceg-shipped)"
+          cargo nextest run --no-fail-fast --features "${FEATURES}" \
+            --test ceg_shell --test ceg_traces --test beside -E 'not test(/postgres/)'
       # CIRISPersist#658 — the BUILD and the RUN are SEPARATE steps
       # with separate budgets, because they fail for different reasons and only
       # one of them is a defect.
@@ -1979,10 +1998,10 @@ jobs:
           FEATURES="$(python3 scripts/ci_feature_matrix.py set lint)"
           echo "--features \"${FEATURES}\""
           cargo clippy --all-targets --features "${FEATURES}" -- -D warnings
-      # CIRISPersist#585 — the COMPILE-totality gate. `--all-features` cannot
-      # omit a feature, so a feature added to Cargo.toml is compiled + linted
-      # from the moment it exists; a hand-written list can leave one
-      # uncompiled with CI green.
+      # CIRISPersist#585 — the COMPILE-totality gate. `set all` and `set ceg` are
+      # derived and omit no feature between them, so a feature added to
+      # Cargo.toml is compiled + linted from the moment it exists; a
+      # hand-written list can leave one uncompiled with CI green.
       #
       # Check-only (clippy emits metadata, never links or codegens), so despite
       # pulling the Candle/ORT graph this is far cheaper than a build job, and
@@ -1990,8 +2009,14 @@ jobs:
       # RESTORE-only for CIRISCache, so the ML artifacts never enter the shared
       # blob. `scripts/ci_feature_matrix.py check` fails if this line is
       # deleted — it is the only thing making coverage total by construction.
-      - name: cargo clippy (--all-features — every feature compiled, none omittable)
-        run: cargo clippy --all-features --all-targets -- -D warnings
+      # CIRISPersist#1389 — `ceg` is never built with the Python surface, so the
+      # total pass is two. The third is the CEG store without its switch for
+      # tests, where a test can use what only that switch has.
+      - name: cargo clippy (every feature compiled, none omittable)
+        run: |
+          cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set all)" --all-targets -- -D warnings
+          cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set ceg)" --all-targets -- -D warnings
+          cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" --lib --tests -- -D warnings
 
       # CIRISPersist#618 — the SUBSET leg, and it is not redundant
       # with --all-features above.

@@ -496,6 +496,10 @@ async fn an_opted_out_node_is_listed_with_the_fact_sqlite() {
 // ---- the plan: the page read is an index search ----------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 async fn the_page_read_is_an_index_search_on_sqlite() {
     use ciris_persist::federation::edition2::store::SUBS_OF_FAMILY_SQLITE;
     let dir = tempfile::tempdir().expect("tempdir");

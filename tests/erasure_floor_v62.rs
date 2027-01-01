@@ -21,6 +21,10 @@
 
 #![cfg(feature = "sqlite")]
 
+#[path = "common/on_disk.rs"]
+mod on_disk;
+use on_disk::found_on_disk;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress,
@@ -34,7 +38,6 @@ use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
-use std::path::Path;
 use std::sync::Arc;
 
 struct Person {
@@ -69,36 +72,6 @@ async fn person(seed: u8, dsn: &str) -> Person {
         pen: Pen { kid, iss },
         record,
     }
-}
-
-/// Every (file, marker) under `root` where the marker's bytes still stand.
-fn found_on_disk(root: &Path, marks: &[Vec<u8>]) -> Vec<(String, String)> {
-    let mut hits = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else {
-                continue;
-            };
-            for m in marks {
-                if bytes.windows(m.len()).any(|w| w == m.as_slice()) {
-                    hits.push((
-                        p.display().to_string(),
-                        String::from_utf8_lossy(m).into_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    hits
 }
 
 fn fresh_base() -> u64 {
@@ -300,6 +273,12 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         after.is_empty(),
         "withdrawn content still stands on disk: {after:#?}"
     );
+    // On the CEG store nothing can be owed: an erasure has overwritten the text when it answers, and the search above
+    // has looked into every file. SQLite may still have to cut its WAL.
+    #[cfg(feature = "ceg")]
+    if matches!(e.backend(), ciris_persist::BackendDispatch::Ceg(_)) {
+        return;
+    }
     assert!(
         !e.sqlite_backend().expect("sqlite").erasure_floor_pending(),
         "no truncation is owed"

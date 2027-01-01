@@ -2511,7 +2511,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
 /// cut.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
-    use ciris_persist::ask::blobs::{cut_if_withdrawn, get, may_serve, MayServe, PutOutcome};
+    use ciris_persist::ask::blobs::{may_serve, MayServe, PutOutcome};
     use ciris_persist::ask::produce::Retraction;
     use ciris_persist::federation::edition2::names::RowId;
     use sha2::Digest as _;
@@ -2600,7 +2600,6 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         .expect("file row kept");
     let d = e.federation_directory();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-    let backend = e.sqlite_backend().expect("sqlite").clone();
     assert_eq!(
         e.put_file_bytes(&row, b"other bytes").await.unwrap(),
         PutOutcome::NotTheAddress
@@ -2609,10 +2608,7 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         e.put_file_bytes(&row, &bytes).await.unwrap(),
         PutOutcome::Stored(sha)
     );
-    assert_eq!(
-        get(backend.as_ref(), &sha).await.unwrap(),
-        Some(bytes.clone())
-    );
+    assert_eq!(kept(e, &sha).await.unwrap(), Some(bytes.clone()));
     assert_eq!(
         may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
         MayServe::Yes
@@ -2657,13 +2653,11 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
     // At the signer's own node the bytes are KEPT (served to nobody); the
     // Kernel's erasure reading (`Keeps`) cuts nothing there.
     assert_eq!(
-        get(backend.as_ref(), &sha).await.unwrap(),
+        kept(e, &sha).await.unwrap(),
         Some(bytes.clone()),
         "the signer's own copy is kept when the withdraw is admitted"
     );
-    assert!(!cut_if_withdrawn(backend.as_ref(), &row, &a.pen.iss)
-        .await
-        .unwrap());
+    assert!(!cut(e, &row, &a.pen.iss).await.unwrap());
     assert_eq!(
         may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
         MayServe::No,
@@ -2685,19 +2679,16 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
             eb.put_file_bytes(&row, &bytes).await.unwrap(),
             PutOutcome::Stored(sha)
         );
-        let bb = eb.sqlite_backend().expect("sqlite").clone();
-        assert_eq!(get(bb.as_ref(), &sha).await.unwrap(), Some(bytes.clone()));
+        assert_eq!(kept(eb, &sha).await.unwrap(), Some(bytes.clone()));
         eb.put_edition2_statement(&wd_st, None)
             .await
             .expect("withdraw at b");
         assert_eq!(
-            get(bb.as_ref(), &sha).await.unwrap(),
+            kept(eb, &sha).await.unwrap(),
             None,
             "a non-signer node cuts the bytes when the withdraw is admitted"
         );
-        assert!(!cut_if_withdrawn(bb.as_ref(), &row, &b.pen.iss)
-            .await
-            .unwrap());
+        assert!(!cut(eb, &row, &b.pen.iss).await.unwrap());
         // A blob-backed file's row stays (its bytes and words go): nothing
         // was dropped whole, so there is no erased row to name.
         assert_eq!(eb.erased_row(&row).await.unwrap(), None);
@@ -2807,7 +2798,6 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
 /// row is admitted, with no second call.
 #[tokio::test(flavor = "multi_thread")]
 async fn parked_file_bytes_are_kept_when_their_row_lands() {
-    use ciris_persist::ask::blobs::get;
     use sha2::Digest as _;
     let a = person(0xA1).await;
     let kd = keys_of(&[&a]);
@@ -2859,9 +2849,8 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
     e.put_edition2_statement(&fr, None)
         .await
         .expect("file row kept");
-    let backend = e.sqlite_backend().expect("sqlite").clone();
     assert_eq!(
-        get(backend.as_ref(), &sha).await.unwrap(),
+        kept(e, &sha).await.unwrap(),
         Some(bytes),
         "the parked bytes are kept when their row lands"
     );
@@ -4017,6 +4006,33 @@ async fn a_content_grant_takes_one_wrap_algorithm() {
         key_grant(&a.pen, &to_b, &stream, &GrantAt::SelfScope, alg, b"w", 2000)
             .unwrap_or_else(|e| panic!("a stream grant takes {alg}: {e:?}"));
     }
+}
+
+/// The bytes `sha` as the engine's backend keeps them.
+async fn kept(
+    e: &Engine,
+    sha: &[u8; 32],
+) -> Result<Option<Vec<u8>>, ciris_persist::ask::blobs::BlobPlaneError> {
+    use ciris_persist::ask::blobs::get;
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return get(b.as_ref(), sha).await;
+    }
+    get(e.sqlite_backend().expect("sqlite").as_ref(), sha).await
+}
+
+/// `cut_if_withdrawn` on the engine's backend.
+async fn cut(
+    e: &Engine,
+    row: &RowId,
+    node: &str,
+) -> Result<bool, ciris_persist::ask::blobs::BlobPlaneError> {
+    use ciris_persist::ask::blobs::cut_if_withdrawn;
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        return cut_if_withdrawn(b.as_ref(), row, node).await;
+    }
+    cut_if_withdrawn(e.sqlite_backend().expect("sqlite").as_ref(), row, node).await
 }
 
 /// v63.7.0 (CC 3.1.9, 4.3) - a deferral whose Wise Authority is another person is

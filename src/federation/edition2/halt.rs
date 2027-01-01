@@ -1023,20 +1023,15 @@ where
     let counted = held.notes.counted.keys();
     let counted = counted.map(|row| (*row, FAMILY_LIFECYCLE));
     for (NotedRow(row), family) in latched.chain(counted) {
-        let is_written = match dir.fold_state(&row).await? {
-            Some(_) => family == FAMILY_CONSTITUTIONAL || dir.fold_held(&row).await?.is_none(),
-            None => false,
-        };
-        if !is_written && !dir.edition2_voices(&row).await?.is_empty() {
-            super::fold::record(
-                dir,
-                row,
-                family,
-                super::ingest::INGEST_TIER,
-                None,
-                std::iter::once(super::fold::Dep::Row(row).read_key()).collect(),
-            )
-            .await?;
+        // The latch is what halts, so it is written whatever becomes of this. The next write of
+        // it tries the record again.
+        if let Err(e) = record_judged(dir, row, family).await {
+            tracing::error!(
+                accord_root,
+                row = %row.hex(),
+                error = %e,
+                "what was judged of an accord's row cannot be recorded; the latch has it"
+            );
         }
     }
     let mut named = held.standing().first().map(|(id, _)| id.hex());
@@ -1054,6 +1049,30 @@ where
         .map_err(|e| Error::Backend(format!("halt notes: serialize: {e}")))?;
     dir.set_active_halt(accord_root, &named.unwrap_or_default(), Some(&json))
         .await
+}
+
+/// Record that this node judged a row of `family`, if its own record does not say so yet and the
+/// row is held.
+async fn record_judged<F>(dir: &F, row: RowId, family: &str) -> Result<(), Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let is_written = match dir.fold_state(&row).await? {
+        Some(_) => family == FAMILY_CONSTITUTIONAL || dir.fold_held(&row).await?.is_none(),
+        None => false,
+    };
+    if is_written || dir.edition2_voices(&row).await?.is_empty() {
+        return Ok(());
+    }
+    super::fold::record(
+        dir,
+        row,
+        family,
+        super::ingest::INGEST_TIER,
+        None,
+        std::iter::once(super::fold::Dep::Row(row).read_key()).collect(),
+    )
+    .await
 }
 
 /// v62.0.0 (HALT-235) — **checkpoint the accord's fuse now** (the periodic

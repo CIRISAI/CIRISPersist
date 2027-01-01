@@ -1,0 +1,199 @@
+# Persist on the new store (steps 2 and 4 of CIRISPersist#1389), on Linux, in the fork (emooreatx/CIRISPersist). What one machine of
+# the organisation's CI does in the row `ceg`, and what is too long for it: the seeds, every planted mistake, and the comparison with
+# SQLite over 1,000,000 steps. It lies here, outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh <branch>
+# layer/<first 8 of the commit>` puts it in place and starts it. The fork is public, so its runs cost nothing.
+name: persist on the new store
+
+on:
+  push:
+    branches: ['layer/**']
+
+concurrency:
+  group: layer-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # as in the organisation's CI: every kept reading is made again and compared
+  CIRIS_PERSIST_CHECK_KEPT_SETS: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: clippy, ${{ matrix.set }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { set: ceg, targets: --all-targets }
+          - { set: ceg-shipped, targets: --lib --tests }
+    steps:
+      - uses: actions/checkout@v5
+      - &room
+        name: room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+      - &rust
+        name: rust
+        run: rustup toolchain install 1.97.0 --profile minimal --component clippy --no-self-update
+      - run: cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set ${{ matrix.set }})" ${{ matrix.targets }} -- -D warnings
+
+  # The whole suite on the new store, an eighth of the test files in each part; part 0 has the library, the programs and the examples.
+  suite:
+    name: suite, ${{ matrix.part }} of 8
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - &nextest
+        uses: taiki-e/install-action@nextest
+      - name: the tests
+        run: |
+          if [ ${{ matrix.part }} = 0 ]; then what="--lib --bins --examples"
+          else what=$(ls tests/*.rs | sort | awk 'NR % 8 == ${{ matrix.part }} % 8' | xargs -n1 basename | sed 's/\.rs$//; s/^/--test /' | tr '\n' ' '); fi
+          echo "$what"
+          cargo nextest run --no-fail-fast --features "$(python3 scripts/ci_feature_matrix.py set ceg)" $what -E 'not test(/postgres/)'
+
+  shipped:
+    name: as a host builds it
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - *nextest
+      - run: |
+          cargo nextest run --no-fail-fast --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" \
+            --test ceg_shell --test ceg_traces --test beside -E 'not test(/postgres/)'
+
+  # The tests that are marked as none of the new store's, alone: each has to fail, or its mark can go.
+  marked:
+    name: what is left out
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - *nextest
+      - run: |
+          python3 design/ceg-store/step2/shell.py check
+          cargo nextest run --no-fail-fast --run-ignored ignored-only $(python3 design/ceg-store/step2/count.py files) \
+            --features "$(python3 scripts/ci_feature_matrix.py set ceg)" > marked.log 2>&1 || true
+          tail -5 marked.log
+          python3 design/ceg-store/step2/count.py check marked.log
+
+  # The store's own tests are built once, and run with every seed moved.
+  own:
+    name: the store's own tests, built
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - *nextest
+      - run: |
+          what=$(ls tests/ceg_*.rs | xargs -n1 basename | sed 's/\.rs$//; s/^/--test /' | tr '\n' ' ')
+          cargo nextest archive --archive-file own.tar.zst --lib $what --features "$(python3 scripts/ci_feature_matrix.py set ceg)"
+          ls -la own.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: { name: own, path: own.tar.zst, compression-level: 0, retention-days: 7 }
+
+  seeds:
+    name: seed ${{ matrix.shift }}
+    needs: own
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shift: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      SHIFT: ${{ matrix.shift }}
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - *nextest
+      - uses: actions/download-artifact@v4
+        with: { name: own }
+      # But for the test that looks at the source of CIRISVerify: this job has none of it, and the test draws nothing.
+      - run: cargo nextest run --archive-file own.tar.zst --workspace-remap . --no-fail-fast -E '(test(store::ceg::) or binary(/^ceg_/)) - test(what_the_rule_takes_from_verify)'
+
+  # Each script plants all its mistakes at once, each behind a variable, builds once, and runs the tests with none and then with each.
+  plants:
+    name: mistakes, ${{ matrix.list }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        list: [plants, plants_agent, plants_blobs, plants_damaged, plants_erase, plants_keys, plants_rows, plants_shared]
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - *nextest
+      - run: |
+          F="$(python3 scripts/ci_feature_matrix.py set ceg)"
+          case ${{ matrix.list }} in
+            plants_damaged | plants_erase) set -- ;;
+            plants_rows) git worktree add -q --detach "$RUNNER_TEMP/rows" HEAD; set -- "$RUNNER_TEMP/rows" ;;
+            *) set -- "$F" ;;
+          esac
+          python3 design/ceg-store/step2/${{ matrix.list }}.py "$@"
+
+  # SQLite and the new store beside each other: ten times 100,000 steps, each from seeds of its own.
+  beside:
+    name: beside SQLite, ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+      BESIDE_STEPS: "100000"
+      BESIDE_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - run: |
+          export BESIDE_SEED=$((${{ matrix.n }} * 1000 + 1)) BESIDE_B='ceg://{}/store' BESIDE_COUNTS_OUT="$PWD/counts.txt"
+          cargo test --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" --test beside the_long_run -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with: { name: "counts-${{ matrix.n }}", path: counts.txt }
+
+  # What comes too seldom for one run came in the ten together.
+  together:
+    name: ten runs beside SQLite, together
+    needs: beside
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { pattern: "counts-*", path: counts }
+      - run: python3 tests/beside/together.py 10 tests/beside/floors.txt counts/*/counts.txt

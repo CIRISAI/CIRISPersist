@@ -5,6 +5,11 @@
 # plaintext under self/family before the write). A commons door may
 # reach it only by naming a commons cohort scope literally in the call. blobs.rs
 # (the trait's own wrappers) is rule i14-storage-floor-blobs. Expected 0.
+#
+# CIRISPersist#1389: the CEG store's trait functions hand each call over to the
+# store's own function of the same name (src/store/ceg/traits.rs, written by
+# design/ceg-store/step2/shell.py). That is the store's side of the floor and no
+# caller of it. Exempt is that one call, and only in the function of its own name.
 id: i14-storage-floor
 language: rust
 severity: hint
@@ -26,7 +31,14 @@ rule:
       regex: '^(store_blob_local|put_blob_with_scope|put_blob_signing_at|put_blob_chunk_with_scope|seal_stream_with_scope)$'
       inside: {kind: token_tree, stopBy: end}
       follows: {regex: '^(\.|::)$'}
-  not: {inside: {stopBy: end, matches: test-gated}}
+  not:
+    any:
+      - inside: {stopBy: end, matches: test-gated}
+      - has: {field: function, regex: '^CegBackend::seal_stream_with_scope$'}
+        inside:
+          stopBy: end
+          kind: function_item
+          has: {field: name, regex: '^seal_stream_with_scope$'}
 files:
   - src/**/*.rs
 ignores:

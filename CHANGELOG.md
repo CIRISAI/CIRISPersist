@@ -9,9 +9,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 **Summary.** A sealed master key of the secrets store is no longer replaced without a word when
 its seed is gone, and a host can tell a key that is lost from one that it cannot reach just now.
-The owner binding of an agent can be written with its own leaf. There is no migration.
+The owner binding of an agent can be written with its own leaf. Behind the feature `ceg` there is
+a store of our own in the place of SQLite, to try and not yet to use. There is no migration.
 
 What a host acts on:
+- **The feature `ceg` is new, and off** (CIRISPersist#1389). With it an engine opens the new store
+  at `ceg:///<folder>`. A build without it has none of it, and SQLite stays what every host uses.
+  What the new store does not do answers "not yet" by name. What a host is told when something
+  is wrong with it, and what it can do then, is in `design/ceg-store/STEP2.md`. With the
+  feature on, a `match` over `BackendDispatch`, `AuditDispatch` or `EngineMaintenance` has one arm
+  more.
 - **`secrets_get_service_stats` has a new member, `master_key`**: `usable`,
   `sealed_not_reachable`, `sealed_seed_missing`, `gone_with_the_process`, `none` or `unknown`.
   Where it is `sealed_not_reachable`, the key is sealed by the TPM, the Keystore or the Secure
@@ -54,6 +61,15 @@ What a host acts on:
   until now nothing said so.
 
 ### Fixed
+- **One ended key no longer stops the whole upkeep.** Keys that ended 180 days ago are deleted.
+  Where another line still named one of them, its foreign key refused that, for this one and for
+  all the others, at every call from then on. Such a key is kept now, and the others go.
+- **An agent's key that was ended twice.** Whether what it signed afterwards counts was answered by
+  the end with the lesser id. Where that one waited for a row the answer waited too, though the
+  other end said no for good. One end that says no is enough now.
+- **A halt stands though the disk takes no record of it.** Since 63.11.0 the rows that count are
+  written down before the latch. Where the disk gave an error for such a record, the latch was not
+  written either. An error of the record holds nothing up now.
 - **What an end of a key or of a seat holds good, where the newest row is a file** (CC 2.7.3,
   CC 3.1.3.2). `trusted_through_of` and `room_tips_of` name what stands behind such a row beside
   it: a file goes whole when it is withdrawn, and whoever comes later could not read on through

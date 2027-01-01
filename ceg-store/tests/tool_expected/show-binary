@@ -1,0 +1,26 @@
+statement 0000000000000068abababababababababababababababababababababababab
+  row          0000000000000003abababababababababababababababababababababababab
+  number       4
+  first held   1700000000104
+  record       log-00000002 at 1024, 12392 bytes
+  its head     120 bytes, then a body of 300, checksum 1c0a1881
+  state        held
+  as text      it is not text
+  in hex
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    ffffffffffffffffffffffff
+proof of number 4: made under rules 7, 5 bytes
+voices of the row, by the log: 1
+           4  statement 0000000000000068abababababababababababababababababababababababab  held
+the row is named by, as the index has it and newest first
+           3  row 0000000000000002abababababababababababababababababababababababab  statement 0000000000000067abababababababababababababababababababababababab
+what it names and its keys: not known here. Only the Kernel's rule reads them from a statement
+exit 0

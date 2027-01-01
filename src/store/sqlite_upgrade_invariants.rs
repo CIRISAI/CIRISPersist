@@ -156,6 +156,10 @@ async fn body() {
 }
 
 #[test]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 fn a_full_older_store_opens_in_pieces_and_after_a_kill() {
     std::thread::Builder::new()
         .stack_size(64 << 20)

@@ -95,7 +95,8 @@ cheap_legs() {
     done
     echo "pyo3 cargo nextest run --features pyo3,sqlite -E test(/pyo3/)"
     echo "clippy-lint cargo clippy --features ${lint_set// /,} --all-targets -- -D warnings"
-    echo "clippy-all cargo clippy --all-features --all-targets -- -D warnings"
+    echo "clippy-all cargo clippy --features $(python3 scripts/ci_feature_matrix.py set all | tr ' ' ,) --all-targets -- -D warnings"
+    echo "clippy-ceg cargo clippy --features $(python3 scripts/ci_feature_matrix.py set ceg | tr ' ' ,) --all-targets -- -D warnings"
     echo "pyi python3 scripts/pyi_surface.py check"
 }
 

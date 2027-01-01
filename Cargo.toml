@@ -105,6 +105,29 @@ extension-module = ["pyo3?/extension-module"]
 # migration runner applies the embedded migrations (v62.0.0, P6).
 sqlite         = ["dep:rusqlite", "dep:siphasher"]
 
+# CIRISPersist#1389, step 2 — the backend on the CEG store (`ceg-store/`,
+# `src/store/ceg/`): the addresses `ceg://<folder>` and `ceg::memory:`. Off by
+# default. It implies `sqlite` because the shared doors are compiled only with
+# a database feature; that goes when SQLite does. It brings redb and fs4, which
+# need an operating system: it is NOT for the node build (see the note at the
+# top of [features]), and nothing the node build enables may imply it. It is
+# not built together with the Python surface (`compile_error!` in src/lib.rs).
+#
+# A HOST THAT BUILDS WITH `ceg` IN A DEBUG OR TEST PROFILE has to repeat two
+# entries in its own top Cargo.toml, because Cargo reads profiles only there:
+#     [profile.dev.package.ceg-store]
+#     opt-level = 2
+#     [profile.dev.package.redb]
+#     opt-level = 2
+#     debug-assertions = false
+# Without them redb reads its whole file at each open, and panics where a
+# release says "corrupted". A release build needs nothing.
+ceg            = ["dep:ceg-store", "sqlite"]
+# TESTS ONLY, never part of a release: an address that names SQLite opens the
+# CEG store instead (`src/store/ceg/under_test.rs`), so the tests that take an
+# address run on it unchanged.
+ceg-under-test = ["ceg"]
+
 # Phase 2 features (declared now; impls land later — MISSION.md §2 / FSD §4).
 
 # v0.5.4 (CIRISPersist#29) — test-only PyO3 hook that injects a Rust
@@ -531,6 +554,8 @@ ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CI
 # `ed25519` + `pqc-ml-dsa` light up the concrete Ed25519Verifier +
 # MlDsa65Verifier impls used by HybridVerifier::verify.
 ciris-crypto      = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27.4.1", version = "27", features = ["ed25519", "pqc-ml-dsa", "hybrid-kex", "key-grant", "kdf"] }
+# CIRISPersist#1389 — a crate and a workspace of its own, in this repository.
+ceg-store     = { path = "ceg-store", version = "0.0.0", optional = true }
 async-trait   = "0.1"
 # v0.1.14 — filesystem advisory locks for the cohabitation
 # bootstrap (docs/COHABITATION.md). POSIX flock cross-process,
@@ -1032,6 +1057,15 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ciris-crypto]
 opt-level = 3
+
+# CIRISPersist#1389 — as `ceg-store/Cargo.toml` has them, which counts only when
+# that crate is built by itself. With its debug assertions redb reads its whole
+# file at each open, and panics where a release says "corrupted".
+[profile.dev.package.ceg-store]
+opt-level = 2
+[profile.dev.package.redb]
+opt-level = 2
+debug-assertions = false
 
 # v3.12.x (CIRISPersist#156) — full-DWARF profile for the cohabitation
 # diagnostic harness (mirrors CIRISEdge's `panic-debug`). Inherits

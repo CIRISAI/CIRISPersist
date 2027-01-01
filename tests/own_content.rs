@@ -432,6 +432,18 @@ async fn age(node: &Person, dsn: &str, digest: &[u8; 32], row: &RowId) {
                 .expect("aged");
             assert_eq!(changed, (1, 1, 1));
         }
+        #[cfg(feature = "ceg-under-test")]
+        BackendDispatch::Ceg(b) => {
+            let below = b.for_tests();
+            below
+                .blob_is_older(digest, DAY_US / 1000)
+                .await
+                .expect("aged");
+            let held = below.held_later(&row.0, -DAY_US - 1_000_000).await;
+            assert_eq!(held.expect("its row too"), 1);
+        }
+        #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+        BackendDispatch::Ceg(_) => panic!("no address here opens this backend"),
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(_) => {
             let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
@@ -1255,6 +1267,18 @@ async fn held_later(node: &Person, dsn: &str, row: &RowId, by_us: i64) {
                 .await;
             assert_eq!(n.expect("moved"), 1);
         }
+        #[cfg(feature = "ceg-under-test")]
+        BackendDispatch::Ceg(b) => {
+            assert_eq!(
+                b.for_tests()
+                    .held_later(&row.0, by_us)
+                    .await
+                    .expect("moved"),
+                1
+            );
+        }
+        #[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+        BackendDispatch::Ceg(_) => panic!("no address here opens this backend"),
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(_) => {
             let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
