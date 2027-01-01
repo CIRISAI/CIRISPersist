@@ -580,4 +580,6 @@ fn walk(
 pub(crate) const ALL: &[&Table] = &[
     #[cfg(feature = "cirislens_tasks")]
     &tasks::TASKS,
+    #[cfg(feature = "cirislens_thoughts")]
+    &thoughts::THOUGHTS,
 ];

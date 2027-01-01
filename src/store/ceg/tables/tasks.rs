@@ -407,6 +407,14 @@ impl TaskService for CegBackend {
                 .into());
             }
             let mut batch = Batch::default();
+            // its thoughts go with it, and a thought of another task that has one of them as its parent stops it
+            #[cfg(feature = "cirislens_thoughts")]
+            if super::thoughts::go_with_task(store, &id, &mut batch)? {
+                return Err(Error::Conflict(
+                    "delete_task exec: FOREIGN KEY constraint failed".into(),
+                )
+                .into());
+            }
             TASKS.delete(store, &mut batch, &key)?;
             batch.write(store)?;
             Ok(true)
