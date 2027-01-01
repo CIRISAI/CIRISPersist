@@ -36,6 +36,8 @@ mod deferrals;
 mod secrets;
 #[cfg(feature = "cirislens_tasks")]
 mod tasks;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "cirislens_thoughts")]
 mod thoughts;
 #[cfg(feature = "cirislens_tickets")]
@@ -400,6 +402,15 @@ impl Table {
         places.sort_unstable();
         places.dedup();
         places
+    }
+
+    /// The facts of a record as they stand in a store that had none: what moves a store over writes these, and compares them.
+    pub fn facts_of(&self, row: &Row) -> Kept<Vec<(Space, Vec<u8>, Vec<u8>)>> {
+        let key = self.key_of(row)?;
+        let places = self.places_of(row, &key).into_iter();
+        let mut facts = vec![(self.rows, key, encode(row)?)];
+        facts.extend(places.map(|place| (self.lists, place, vec![])));
+        Ok(facts)
     }
 
     /// Write a record, new or in the place of the one with its key. `batch` must not have that record yet.
