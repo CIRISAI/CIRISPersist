@@ -478,7 +478,23 @@ fn a_damaged_log_is_told_of_on_a_full_disk_as_with_room() {
                         let text = format!("{o:?}");
                         (o.facts_lost, text.contains("statements_lost: true"))
                     };
-                    if with.0.damage != without.0.damage {
+                    let twice = |o: &Opening| {
+                        let mut all: Vec<_> =
+                            o.damage.iter().map(|d| format!("{:?} {} {}", d.kind, d.file, d.at)).collect();
+                        let n = all.len();
+                        all.sort();
+                        all.dedup();
+                        all.len() < n
+                    };
+                    // in no order: an index that waits for room is told of it from the note, where the open's own finds come first
+                    let told = |o: &Opening| {
+                        let mut all: Vec<_> = o.damage.iter().map(|d| format!("{d:?}")).collect();
+                        all.sort();
+                        all
+                    };
+                    if twice(&with.0) || twice(&without.0) {
+                        say("WRONG: the same damage is told twice".to_owned());
+                    } else if told(&with.0) != told(&without.0) {
                         say("WRONG: other damage is told".to_owned());
                     } else if flags(&with.0) != flags(&without.0) {
                         say(format!("WRONG: lost {:?} with room and {:?} without", flags(&with.0), flags(&without.0)));
