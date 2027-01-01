@@ -241,7 +241,7 @@ pub(crate) fn applied_query(table: &str) -> String {
 /// The history row insert: refinery's column order, bound.
 pub(crate) fn insert_query(table: &str, dialect: Dialect) -> String {
     match dialect {
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "ceg"))]
         Dialect::Sqlite => format!(
             "INSERT INTO {table} (version, name, applied_on, checksum) VALUES (?1, ?2, ?3, ?4)"
         ),
@@ -255,7 +255,7 @@ pub(crate) fn insert_query(table: &str, dialect: Dialect) -> String {
 /// Which bind syntax [`insert_query`] speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dialect {
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "ceg"))]
     Sqlite,
     #[cfg(feature = "postgres")]
     Postgres,
@@ -333,7 +333,7 @@ pub(crate) fn plan<'m>(
 /// Migrate `conn` to `target` (every migration when `None`), stamping each
 /// applied row with `now()`. Each migration's SQL and its history row commit
 /// in one IMMEDIATE transaction (CIRISPersist#1238).
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) fn run_sqlite(
     conn: &mut rusqlite::Connection,
     migrations: &[Migration],
@@ -390,7 +390,7 @@ pub(crate) fn run_sqlite(
 }
 
 /// The SQLite migrations, parsed once per call.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) fn sqlite_migrations() -> Vec<Migration> {
     embedded(SQLITE_MIGRATIONS)
 }
@@ -524,7 +524,7 @@ mod tests {
     fn i1818_checksums_names_and_the_instant_are_refinerys() {
         #[allow(unused_mut)]
         let mut lists: Vec<(&str, Vec<Migration>, Vec<refinery::Migration>)> = Vec::new();
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "ceg"))]
         lists.push((
             "sqlite",
             sqlite_migrations(),

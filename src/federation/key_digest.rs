@@ -92,7 +92,7 @@ pub const SQLITE_FN: &str = "ciris_sha256_ed25519_raw";
 ///
 /// # Errors
 /// sqlite refused the registration.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub fn register_sqlite_fn(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     conn.create_scalar_function(

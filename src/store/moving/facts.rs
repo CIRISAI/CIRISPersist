@@ -24,7 +24,7 @@ pub(crate) fn give_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
             ValueRef::Text(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
             _ => "",
         };
-        let as_the_doors_do = crate::store::sqlite::parse_sqlite_instant(text).is_some();
+        let as_the_doors_do = crate::store::old_sqlite::parse_sqlite_instant(text).is_some();
         Ok(i64::from(as_the_doors_do) + i64::from(read_time(text).is_some()))
     })?;
     c.create_scalar_function("reads_as", 2, flags, |of| {
@@ -139,14 +139,14 @@ pub(crate) fn instant_or_none(
     name: &'static str,
 ) -> Result<Option<DateTime<Utc>>, NotRead> {
     let text: Option<String> = column(line, name)?;
-    let read = |t: String| crate::store::sqlite::parse_sqlite_instant(&t).ok_or(NotRead(name));
+    let read = |t: String| crate::store::old_sqlite::parse_sqlite_instant(&t).ok_or(NotRead(name));
     text.map(read).transpose()
 }
 
 /// A time in a form that SQLite's doors write. And one after the year 9999, which they write too (`to_rfc3339` gives `+10000-01-01T00:00:00+00:00`) and
 /// `parse_sqlite_instant` does not read: its year is read apart, and the rest as of the year 0.
 pub(crate) fn read_time(text: &str) -> Option<DateTime<Utc>> {
-    if let Some(t) = crate::store::sqlite::parse_sqlite_instant(text) {
+    if let Some(t) = crate::store::old_sqlite::parse_sqlite_instant(text) {
         return Some(t);
     }
     let rest = text.strip_prefix('+')?;
@@ -156,7 +156,7 @@ pub(crate) fn read_time(text: &str) -> Option<DateTime<Utc>> {
     }
     let (year, tail) = rest.split_at(digits);
     let year: i32 = year.parse().ok()?;
-    crate::store::sqlite::parse_sqlite_instant(&format!("0000{tail}"))?.with_year(year)
+    crate::store::old_sqlite::parse_sqlite_instant(&format!("0000{tail}"))?.with_year(year)
 }
 
 /// An id or a hash that is kept as its 32 bytes.

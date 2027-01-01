@@ -770,7 +770,7 @@ const BATCH: i64 = 500;
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
     let be = |e: rusqlite::Error| backend("ceg_statements index backfill", e);
     let mut total = 0u64;
@@ -858,7 +858,7 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub fn fill_room_rows_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
     let be = |e: rusqlite::Error| backend("ceg_room_rows fill", e);
     let [a, b] = room_families();
@@ -913,7 +913,7 @@ fn room_of_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) fn fill_addresses_sqlite(
     conn: &mut rusqlite::Connection,
     max_batches: Option<usize>,
@@ -963,7 +963,7 @@ pub(crate) fn fill_addresses_sqlite(
 /// the log and again to the store, and past 1,000 pages the log is copied back
 /// in the middle of the work (17,100 rows: 446 MB written at 100, 662 at 250,
 /// 914 at 1,000).
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) const ADDRESS_BATCH: i64 = 100;
 
 // ---- postgres ----------------------------------------------------------------
