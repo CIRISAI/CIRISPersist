@@ -5,7 +5,7 @@
 //! the value. A write is one change of facts under the one writer's lock.
 use chrono::SubsecRound as _;
 
-use super::blobs::facts::{encode, every, get, hash, is_there, Batch};
+use super::blobs::facts::{encode, every, get, hash, or_unreadable, Batch};
 use super::{spaces, CegBackend};
 use crate::service_token_revocation::{Error, RevokedServiceToken, ServiceTokenRevocationService};
 
@@ -21,13 +21,18 @@ impl ServiceTokenRevocationService for CegBackend {
             }
         }
         let mut revocation = revocation;
-        // as SQLite keeps it: in microseconds
-        revocation.revoked_at = revocation.revoked_at.round_subsecs(6);
+        // as SQLite keeps it: in microseconds, cut
+        revocation.revoked_at = revocation.revoked_at.trunc_subsecs(6);
         self.statements("record_revocation", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let at = hash(&revocation.token_hash);
-            // the first record stays
-            if is_there(store, spaces::REVOKED_TOKEN, &at)? {
+            // the first record stays; one that cannot be read is written anew
+            let held = or_unreadable(get::<RevokedServiceToken>(
+                store,
+                spaces::REVOKED_TOKEN,
+                &at,
+            ))?;
+            if held.is_some() {
                 return Ok(());
             }
             let mut batch = Batch::default();
@@ -39,11 +44,10 @@ impl ServiceTokenRevocationService for CegBackend {
 
     async fn list_revocations(&self) -> Result<Vec<RevokedServiceToken>, Error> {
         let absence = self.absence();
-        self.store("list_revocations", move |store| {
-            let (revoked, passed_over) = every(store, spaces::REVOKED_TOKEN)?;
-            if passed_over {
-                absence.left_out("list_revocations");
-            }
+        // the lock keeps the list to one instant
+        self.statements("list_revocations", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let revoked = every(store, spaces::REVOKED_TOKEN)?;
             absence.may_lack("list_revocations");
             Ok(revoked)
         })

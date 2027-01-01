@@ -2,7 +2,8 @@
 //! are a table of their own. The revoked service tokens are in `revoked_tokens.rs`.
 //!
 //! They answer as SQLite does (`wa_cert/sqlite.rs`): what is unique, what an upsert keeps, the parent that has to exist, the
-//! limit and the order of a list, and the kind of each error are the same.
+//! limit and the order of a list are the same, and so is the kind of error for what is asked. Where a record cannot be read,
+//! a list or a search answers with the error, as SQLite does for a row it cannot read; it never leaves the record out.
 //!
 //! - **A key holds a hash, never the text.** A certificate's id and a `jwt_kid` go into a key as SHA-256. The record is the value.
 //! - **Each write is one change of facts under the one writer's lock**, and what is unique is checked under it. So two writers
@@ -15,17 +16,78 @@ use std::cmp::Reverse;
 use ceg_store::Error as StoreError;
 use chrono::{DateTime, SubsecRound as _, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::blobs::facts::{encode, every, get, hash, is_there, or_passed_over, under, Batch};
-use super::fold::before;
+use super::blobs::facts::{encode, every, get, hash, is_there, or_unreadable, under, Batch};
 use super::{spaces, CegBackend, CegStore};
 use crate::wa_cert::{Error, WaCert, WaCertService, WaRole};
 
-/// A certificate as it is kept: the record, and its place in the order the certificates came in.
+/// A certificate as it is kept: the record, and its place in the order the certificates came in. The four JSON columns
+/// are kept as their text, as SQLite keeps them, so each comes back as it went in (`null` too) and at any depth that
+/// SQLite reads.
 #[derive(Serialize, Deserialize)]
 struct Kept {
     seq: u64,
+    /// The certificate with its four JSON values taken out.
     cert: WaCert,
+    texts: Texts,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Texts {
+    oauth_links: Option<String>,
+    scopes: String,
+    custom_permissions: Option<String>,
+    adapter_metadata: Option<String>,
+}
+
+impl Kept {
+    fn of(seq: u64, whole: &WaCert) -> Result<Self, Error> {
+        let text = |v: &Value| {
+            serde_json::to_string(v)
+                .map_err(|_| Error::InvalidArgument("a JSON value that cannot be written".into()))
+        };
+        let opt = |v: &Option<Value>| v.as_ref().map(text).transpose();
+        let texts = Texts {
+            oauth_links: opt(&whole.oauth_links)?,
+            scopes: text(&whole.scopes)?,
+            custom_permissions: opt(&whole.custom_permissions)?,
+            adapter_metadata: opt(&whole.adapter_metadata)?,
+        };
+        let mut cert = whole.clone();
+        cert.oauth_links = None;
+        cert.scopes = Value::Null;
+        cert.custom_permissions = None;
+        cert.adapter_metadata = None;
+        let kept = Kept { seq, cert, texts };
+        // what is written has to be read again, as SQLite reads what it wrote
+        if kept.open().is_none() {
+            return Err(Error::InvalidArgument(
+                "a JSON value that would not read back".into(),
+            ));
+        }
+        Ok(kept)
+    }
+
+    /// The whole certificate; none where a text is not JSON that can be read.
+    fn open(&self) -> Option<WaCert> {
+        let parse = |t: &str| serde_json::from_str::<Value>(t).ok();
+        let opt = |t: &Option<String>| match t {
+            Some(t) => parse(t).map(Some),
+            None => Some(None),
+        };
+        let mut cert = self.cert.clone();
+        cert.oauth_links = opt(&self.texts.oauth_links)?;
+        cert.scopes = parse(&self.texts.scopes)?;
+        cert.custom_permissions = opt(&self.texts.custom_permissions)?;
+        cert.adapter_metadata = opt(&self.texts.adapter_metadata)?;
+        Some(cert)
+    }
+
+    fn whole(&self) -> Result<WaCert, StoreError> {
+        self.open()
+            .ok_or(StoreError::Invalid("a fact that cannot be read"))
+    }
 }
 
 fn required(name: &str, value: &str) -> Result<(), Error> {
@@ -42,23 +104,57 @@ fn validate(c: &WaCert) -> Result<(), Error> {
     required("jwt_kid", &c.jwt_kid)
 }
 
-/// An instant as SQLite keeps it: in microseconds.
+/// An instant as SQLite keeps it: in microseconds, cut.
 fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
-    at.round_subsecs(6)
+    at.trunc_subsecs(6)
 }
 
 fn cert_of(store: &CegStore, wa_id: &str) -> Result<Option<Kept>, StoreError> {
     get(store, spaces::WA_CERT, &hash(wa_id))
 }
 
-/// The place after the last one. A record that is damaged has a place that is not known, and is passed over.
+/// The place after the last one. A record that cannot be read has a place that is not known, and is passed over.
 fn next_place(store: &CegStore) -> Result<u64, StoreError> {
     let mut last = 0;
     for key in under(store, spaces::WA_CERT, &[])? {
-        let kept = or_passed_over(get::<Kept>(store, spaces::WA_CERT, &key))?;
+        let kept = or_unreadable(get::<Kept>(store, spaces::WA_CERT, &key))?;
         last = last.max(kept.map_or(0, |k| k.seq));
     }
     Ok(last + 1)
+}
+
+/// Every certificate, in the order of the keys. One that cannot be read is an error.
+fn all(store: &CegStore) -> Result<Vec<Kept>, StoreError> {
+    every::<Kept>(store, spaces::WA_CERT)
+}
+
+/// The id of the certificate that has this kid. An entry of the index that leads to a certificate with another kid
+/// counts for nothing. A certificate that cannot be read is taken to have the kid its entry names: the kid stays taken.
+/// Where the entry itself cannot be read, the certificates are searched.
+fn holder(store: &CegStore, kid: &str) -> Result<Option<String>, StoreError> {
+    match store.fact(spaces::WA_CERT_KID, &hash(kid)) {
+        Ok(Some(id)) => {
+            let id = String::from_utf8_lossy(&id).into_owned();
+            match cert_of(store, &id) {
+                Ok(Some(k)) => Ok((k.cert.jwt_kid == kid).then_some(id)),
+                Ok(None) => Ok(None),
+                Err(StoreError::Damaged { .. } | StoreError::Invalid(_)) => Ok(Some(id)),
+                Err(e) => Err(e),
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(StoreError::Damaged { .. }) => {
+            for key in under(store, spaces::WA_CERT, &[])? {
+                if let Some(k) = or_unreadable(get::<Kept>(store, spaces::WA_CERT, &key))? {
+                    if k.cert.jwt_kid == kid {
+                        return Ok(Some(k.cert.wa_id));
+                    }
+                }
+            }
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 impl WaCertService for CegBackend {
@@ -70,12 +166,12 @@ impl WaCertService for CegBackend {
         self.statements("upsert_wa_cert", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let at = hash(&cert.wa_id);
-            // a damaged one is written anew
-            let held = before(get::<Kept>(store, spaces::WA_CERT, &at))?;
+            // one that cannot be read is written anew
+            let held = or_unreadable(get::<Kept>(store, spaces::WA_CERT, &at))?;
             // SQLite meets the unique index of `jwt_kid` first, and the parent after it
             let kid = hash(&cert.jwt_kid);
-            if let Some(owner) = store.fact(spaces::WA_CERT_KID, &kid)? {
-                if owner != cert.wa_id.as_bytes() {
+            if let Some(owner) = holder(store, &cert.jwt_kid)? {
+                if owner != cert.wa_id {
                     return Err(Error::Conflict(
                         "upsert_wa_cert UNIQUE: the jwt_kid is another certificate's".into(),
                     )
@@ -103,12 +199,16 @@ impl WaCertService for CegBackend {
                 }
                 None => next_place(store)?,
             };
+            let kept = match Kept::of(seq, &cert) {
+                Ok(kept) => kept,
+                Err(e) => return Err(e.into()),
+            };
             batch.put(
                 spaces::WA_CERT_KID,
                 kid.to_vec(),
                 cert.wa_id.clone().into_bytes(),
             );
-            batch.put(spaces::WA_CERT, at.to_vec(), encode(&Kept { seq, cert })?);
+            batch.put(spaces::WA_CERT, at.to_vec(), encode(&kept)?);
             Ok(batch.write(store)?)
         })
         .await
@@ -122,7 +222,7 @@ impl WaCertService for CegBackend {
             if found.is_none() {
                 absence.may_lack("get_wa_cert");
             }
-            Ok(found.map(|k| k.cert))
+            Ok(found.map(|k| k.whole()).transpose()?)
         })
         .await
     }
@@ -130,16 +230,17 @@ impl WaCertService for CegBackend {
     async fn get_by_kid(&self, jwt_kid: &str) -> Result<Option<WaCert>, Error> {
         required("jwt_kid", jwt_kid)?;
         let (kid, absence) = (jwt_kid.to_owned(), self.absence());
-        self.store("get_by_kid", move |store| {
-            let owner = store.fact(spaces::WA_CERT_KID, &hash(&kid))?;
-            let found = match owner {
-                Some(id) => cert_of(store, &String::from_utf8_lossy(&id))?,
+        // the lock keeps the index and the certificate to one instant
+        self.statements("get_by_kid", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let found = match holder(store, &kid)? {
+                Some(id) => cert_of(store, &id)?,
                 None => None,
             };
             if found.is_none() {
                 absence.may_lack("get_by_kid");
             }
-            Ok(found.map(|k| k.cert))
+            Ok(found.map(|k| k.whole()).transpose()?)
         })
         .await
     }
@@ -153,13 +254,11 @@ impl WaCertService for CegBackend {
         required("oauth_external_id", oauth_external_id)?;
         let (provider, external) = (oauth_provider.to_owned(), oauth_external_id.to_owned());
         let absence = self.absence();
-        self.store("get_by_oauth", move |store| {
-            let (certs, passed_over) = every::<Kept>(store, spaces::WA_CERT)?;
-            if passed_over {
-                absence.left_out("get_by_oauth");
-            }
+        // the lock keeps the list to one instant
+        self.statements("get_by_oauth", move |s| {
+            let (store, _alone) = (s.store, s.lock());
             // where more than one has the pair, the one that came in first
-            let found = certs
+            let found = all(store)?
                 .into_iter()
                 .filter(|k| {
                     k.cert.oauth_provider.as_deref() == Some(&provider)
@@ -169,7 +268,7 @@ impl WaCertService for CegBackend {
             if found.is_none() {
                 absence.may_lack("get_by_oauth");
             }
-            Ok(found.map(|k| k.cert))
+            Ok(found.map(|k| k.whole()).transpose()?)
         })
         .await
     }
@@ -181,16 +280,15 @@ impl WaCertService for CegBackend {
             )));
         }
         let absence = self.absence();
-        self.store("list_by_role", move |store| {
-            let (certs, passed_over) = every::<Kept>(store, spaces::WA_CERT)?;
-            if passed_over {
-                absence.left_out("list_by_role");
+        // the lock keeps the list to one instant
+        self.statements("list_by_role", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut found = vec![];
+            for k in all(store)? {
+                if k.cert.role == role && k.cert.active {
+                    found.push(k.whole()?);
+                }
             }
-            let mut found: Vec<WaCert> = certs
-                .into_iter()
-                .map(|k| k.cert)
-                .filter(|c| c.role == role && c.active)
-                .collect();
             // the newest first, and of two made at one time the greater id
             found.sort_by(|a, b| {
                 (Reverse(a.created), Reverse(&a.wa_id))
