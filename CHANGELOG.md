@@ -19,6 +19,21 @@ What a host acts on:
   is wrong with it, and what it can do then, is in `design/ceg-store/STEP2.md`. With the
   feature on, a `match` over `BackendDispatch`, `AuditDispatch` or `EngineMaintenance` has one arm
   more.
+- **A host can name no backend any more, and can change over while it is still on SQLite**
+  (CIRISPersist#1389). New doors of the Engine take the place of `sqlite_backend()`,
+  `postgres_backend()` and a `match` over `backend()`: `certificates()`,
+  `service_token_revocations()` and `graph()` give a `WaCertService`, a
+  `ServiceTokenRevocationService` and a `GraphService` of their own type; `EngineMaintenance` is a
+  `MaintenanceService` and `AuditDispatch` an `AuditService`; `list_trace_summaries`,
+  `count_traces`, `get_trace_summary` and `trace_events_page` read the traces;
+  `content_encryption_pubkeys()` gives the public halves of the node's content keys; and
+  `set_node_key_id` tells the backend which key is the node's. `has_blobs` looks at a blob and
+  marks none as used, on every backend, and `blob` and `cut_withdrawn_file_blob` are as before.
+  The new store keeps the certificates and the revoked service tokens as SQLite does, and its
+  `list_keys_by_identity_type` and `blob_cohort_scope` answer. Where each place of CIRISServer
+  0.7.13 goes is in `design/ceg-store/HOSTS.md`. With the feature `ceg` a host may also meet
+  `BlobError::ContentKeyMissing`, `KVError::ContentKeyMissing` and
+  `KVError::ContentMasterMadeAnew`.
 - **`secrets_get_service_stats` has a new member, `master_key`**: `usable`,
   `sealed_not_reachable`, `sealed_seed_missing`, `gone_with_the_process`, `none` or `unknown`.
   Where it is `sealed_not_reachable`, the key is sealed by the TPM, the Keystore or the Secure
@@ -90,6 +105,11 @@ What a host acts on:
   `hardware_backed = true` on every machine that has a TPM, also for a key in a file.
 
 ### Added
+- `engine::host_doors`: `Engine::certificates`, `service_token_revocations`, `graph`,
+  `list_trace_summaries`, `count_traces`, `get_trace_summary`, `trace_events_page`,
+  `content_encryption_pubkeys` and `set_node_key_id`; the types `EngineCertificates`,
+  `EngineServiceTokenRevocations` and `EngineGraph`; `MaintenanceService for EngineMaintenance`
+  and `AuditService for AuditDispatch`.
 - `SecretsServiceStats::master_key` and `MasterKeyState`.
 - `types::owner_binding::DIMENSION_OF_AGENT`. `submit_owner_binding` and
   `check_owner_binding_statement` take a binding with it, and refuse a `scope` on it.

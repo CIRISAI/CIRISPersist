@@ -642,6 +642,14 @@ mod audit_door {
             assert!(said.contains("not yet"), "{said}");
         } else {
             assert!(listed.expect("an empty page").items.is_empty());
+            // a tenant with no entry yet starts at 1, after zeros
+            let next = e
+                .audit_service()
+                .next_chain_position("tenant")
+                .await
+                .expect("a position");
+            assert_eq!(next.next_sequence_number, 1);
+            assert_eq!(next.prev_hash, [0u8; 32]);
         }
     }
 }
@@ -649,7 +657,7 @@ mod audit_door {
 mod plain {
     use super::*;
     use ciris_persist::federation::BlobStorage as _;
-    use ciris_persist::maintenance::MaintenanceService as _;
+    use ciris_persist::maintenance::{MaintenanceService as _, RetentionPolicy};
     use ciris_persist::read::TraceFilter;
     use ciris_persist::scope::CallerScope;
     use ciris_persist::BackendDispatch;
@@ -667,7 +675,23 @@ mod plain {
                 .to_string();
             assert!(said.contains("not yet"), "{said}");
         } else {
-            assert!(listed.is_ok(), "{listed:?}");
+            assert!(listed.expect("a list").is_empty());
+            let policy = || RetentionPolicy {
+                min_keep_secs: 3600,
+                time_column: "ts".into(),
+                pressure_trigger_bytes: Some(2_000_000),
+                pressure_target_bytes: Some(1_000_000),
+                interval_secs: 60,
+            };
+            m.set_retention("kept_rows".into(), policy())
+                .await
+                .expect("set");
+            let held = m.get_retention("kept_rows").await.expect("get");
+            assert_eq!(held.expect("there").min_keep_secs, 3600);
+            let all = m.list_retention().await.expect("a list");
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].table_name, "kept_rows");
+            assert_eq!(all[0].policy.interval_secs, 60);
         }
     }
 
