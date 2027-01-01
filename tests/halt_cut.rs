@@ -108,7 +108,8 @@ async fn a_cut_in_the_door_does_not_lose_the_halt() {
     }
     println!("held, judged, in force after the open, in force when offered again:\n{said:#?}");
     assert_eq!(said[0].1, [true; 4], "no cut");
-    assert_eq!(said[1].1[..2], [true, false], "a cut before it is judged");
+    // an error of the record holds nothing up: the latch is written all the same, and the next open makes the record good
+    assert_eq!(said[1].1, [true; 4], "a cut before it is judged");
     assert_eq!(said[2].1[..2], [true, true], "a cut before the latch");
     for (table, after) in said {
         assert!(after[3], "{table:?}: the halt is lost for good");
