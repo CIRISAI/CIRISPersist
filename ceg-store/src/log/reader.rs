@@ -45,6 +45,12 @@ impl<F: Files> Clone for Reader<F> {
 }
 
 impl<F: Files> Reader<F> {
+    /// The file of no piece goes while this is held. `None`: that of this piece is going just now.
+    pub(crate) fn keep_piece(&self, hash: &Id) -> Option<std::sync::RwLockReadGuard<'_, Option<Id>>> {
+        let pieces = self.pieces.read();
+        (*pieces != Some(*hash)).then_some(pieces)
+    }
+
     /// Read a statement. `Error::Damaged` if it does not match its checksum or is another one.
     pub fn statement(&self, at: At, id: &Id) -> Result<Statement> {
         let (h, body) = self.statements.read(at)?;

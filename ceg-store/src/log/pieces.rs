@@ -24,7 +24,7 @@ const BLOCK: u64 = 64 << 10;
 const FOLDER: &str = "bytes";
 
 /// The hash that this name says, if it is that of a piece's file.
-fn hash_of(path: &str) -> Option<Id> {
+pub(crate) fn hash_of(path: &str) -> Option<Id> {
     let hex = path.rsplit('/').next()?;
     let mut hash = [0; 32];
     for (i, b) in hash.iter_mut().enumerate() {
@@ -34,7 +34,7 @@ fn hash_of(path: &str) -> Option<Id> {
 }
 
 /// The name of a piece's file: `bytes/`, a folder by the first byte of its hash, and the hash in hex.
-pub(super) fn name(hash: &Id) -> String {
+pub(crate) fn name(hash: &Id) -> String {
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     format!("{FOLDER}/{:02x}/{hex}", hash[0])
 }

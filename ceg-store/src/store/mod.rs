@@ -15,6 +15,8 @@
 //! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
+//! | [`begin_copy`](Store::begin_copy) | a flush; each of its pieces keeps the removal of any piece waiting until it is copied |
+//! | [`Copying::take_logs`] | the whole change under way. **All changes wait for it**, for as long as copying the logs and the index takes |
 //! | `check` (feature `check`) | the whole change under way. **All changes wait for it**, for as long as reading all of the log takes |
 //! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write`, and the sync of its file at the beginning of [`finish_piece`](Store::finish_piece) | nobody: they work on a file of their own |
@@ -138,6 +140,9 @@ mod again;
 mod change;
 #[cfg(feature = "check")]
 mod check;
+mod copied;
+#[cfg(feature = "check")]
+mod copy_check;
 mod found;
 mod losses;
 mod lost;
@@ -150,6 +155,14 @@ pub use again::{Broke, Halt, IndexNews, Trouble};
 pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
+#[cfg(any(unix, windows))]
+pub use copied::ToFolder;
+pub(crate) use copied::NOTES as COPY_NOTES;
+pub use copied::{Copied, Copying, FromACopy, Target, Through};
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
+pub use copy_check::check_copy_in;
+#[cfg(feature = "check")]
+pub use copy_check::{check_copy, CopyChecked, NotRight};
 use found::Found;
 #[cfg(feature = "check")]
 pub use found::{is_one_loss, not_told, NotTold};
@@ -202,6 +215,9 @@ pub struct Settings {
     /// the 8 MB that are taken by itself, looking up a statement takes about 8 reads of the file instead of 2, and a put of one
     /// row writes about 280 KB instead of 57, five times as much; with 1 MB it is twice as much. More sizes are in the words of `RedbIndex::open_with_cache`.
     pub index_cache: Option<usize>,
+    /// The time by the caller's clock, for the store has none and reads it as a number only, as `first_held`. It counts in one case: where the folder is a
+    /// copy that is put back, it is written down as the time of that ([`FromACopy::put_back`]).
+    pub now: u64,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
     pub mistake: Option<mistakes::Mistake>,
@@ -213,6 +229,7 @@ impl Default for Settings {
             log: log::Settings::default(),
             flush_every: 64,
             index_cache: None,
+            now: 0,
             #[cfg(feature = "mistakes")]
             mistake: None,
         }
@@ -329,6 +346,9 @@ pub struct Opening {
     /// The files of a log that was lost and begun anew ([`log::Settings::begin_lost_anew`]). They are told of at every
     /// open until [`Store::remove_aside`] removes them.
     pub aside: Vec<Aside>,
+    /// **This store was put back from a copy** ([`Store::begin_copy`]), and when. Every open says it from then on, for good; of several the last one counts. A
+    /// copy has an older state of everything: what was erased, deleted or replaced after it was made is there again.
+    pub from_a_copy: Option<FromACopy>,
 }
 
 /// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
@@ -373,6 +393,8 @@ pub struct Store<F: Files, I, R> {
     reserve: AtomicU64,
     /// The pieces that are being written or removed.
     writing: Arc<Mutex<HashSet<Id>>>,
+    /// While a copy is made: the pieces whose files went since it was begun.
+    gone: Mutex<Option<HashSet<Id>>>,
     #[cfg(feature = "mistakes")]
     mistaken: Arc<LogFiles<F>>,
     /// Let go last.
@@ -417,11 +439,14 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
+        // and before anything is mended: a copy that is not whole is no store
+        let from_a_copy = copied::at_open(&*files, settings.now)?;
         // what an earlier open found and did not tell, for it gave an error or was killed
         let mut found = Found::read(&*files)?;
         let mut opened = Self::open_now(files.clone(), log_files, index, rule, settings, &mut found);
         match &mut opened {
-            Ok((store, _)) => {
+            Ok((store, opening)) => {
+                opening.from_a_copy = from_a_copy;
                 let mut w = store.log.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 w.told = found.is_told(&*files).then(|| w.log.covers());
             }
@@ -608,6 +633,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             stopped: AtomicBool::new(false),
             reserve: AtomicU64::new(reserve),
             writing: Arc::default(),
+            gone: Mutex::default(),
             #[cfg(feature = "mistakes")]
             mistaken: log_files,
             lock: None,

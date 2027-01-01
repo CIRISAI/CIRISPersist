@@ -18,7 +18,10 @@ use crate::{
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
-use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+    Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition,
+};
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap},
@@ -793,6 +796,11 @@ impl<F: Files> Index for RedbIndex<F> {
             }
             Ok(())
         })
+    }
+
+    /// The engine keeps both numbers, so this reads next to nothing.
+    fn counts(&self) -> Result<(u64, u64)> {
+        self.read(|t| Ok((t.open_table(ROWS)?.len()?, t.open_table(FACTS)?.len()?)))
     }
 
     #[cfg(feature = "check")]

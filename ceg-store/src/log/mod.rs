@@ -314,6 +314,7 @@ use crate::{
 pub(crate) use chain::{refuse_newer, HEADER};
 use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
+pub(crate) use pieces::{hash_of as piece_of, name as piece_file};
 pub use reader::Reader;
 use record::{Body, Head, Target, What};
 pub(crate) use reserve::with_room;

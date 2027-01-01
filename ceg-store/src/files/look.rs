@@ -1,12 +1,11 @@
-//! The store's files, for reading only: what is written to them stays in memory.
+//! The store's files, for reading only: what is written to them stays in memory. For whoever looks at a store that must not change: the tool
+//! `ceg-store`, and the check of a copy.
 //!
 //! The log cuts off an unfinished end and finishes erasures when it opens, and redb writes to its file. They do
 //! that here as they would on the disk, and nothing reaches it. Bytes that are written as they are already are no
 //! change, so [`Look::changes`] is exactly what the next open of the store would do to the files.
-use ceg_store::{
-    files::{check_name, Durability, File, Files},
-    Error, Result,
-};
+use super::{check_name, Durability, File, Files};
+use crate::{Error, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -31,15 +30,20 @@ struct State {
 /// What the next open would do to a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
+    /// It is not there, and would be.
     Made,
+    /// It would go.
     Removed,
     /// Cut to its first `to` bytes.
     Cut {
+        /// So long it would be.
         to: u64,
+        /// So long it is.
         from: u64,
     },
     /// Bytes from here on are written over, or written behind its end.
     Written {
+        /// The first one.
         at: u64,
     },
 }
@@ -51,6 +55,7 @@ pub struct Look {
     files: Arc<Mutex<BTreeMap<String, Arc<Mutex<State>>>>>,
 }
 
+/// One open file of a [`Look`].
 pub struct LookFile {
     base: Option<fs::File>,
     state: Arc<Mutex<State>>,
@@ -79,10 +84,12 @@ pub fn read_file(file: &fs::File, buf: &mut [u8], at: u64) -> io::Result<usize> 
 }
 
 impl Look {
+    /// The files of this folder, as they are.
     pub fn new(root: &Path) -> Self {
         Look { root: root.to_owned(), files: Arc::default() }
     }
 
+    /// Its folder.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -100,6 +107,7 @@ impl Look {
         locked(&self.files).get(name).is_some_and(|s| locked(s).deleted)
     }
 
+    /// What was done to the files here, and would be to those on the disk.
     pub fn changes(&self) -> Result<Vec<(String, Change)>> {
         let mut all = vec![];
         for (name, state) in locked(&self.files).iter() {
@@ -369,7 +377,7 @@ mod tests {
     fn it_lists_the_disk_with_what_changed() {
         let dir = std::env::temp_dir().join(format!("ceg-tool-names-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let disk = ceg_store::files::SystemFiles::new(&dir).unwrap();
+        let disk = crate::files::SystemFiles::new(&dir).unwrap();
         for name in ["index", "bytes/ab/one", "bytes/ab/two", "bytes/cd/one"] {
             disk.open(name, true).unwrap().unwrap();
         }

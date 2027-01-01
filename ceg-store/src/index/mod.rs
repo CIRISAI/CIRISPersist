@@ -274,4 +274,17 @@ pub trait Index: Send {
         }
         Ok(())
     }
+    /// How many statements it has, each copy and the erased ones among them, and how many facts, of every space.
+    fn counts(&self) -> Result<(u64, u64)> {
+        let (mut statements, mut facts) = (0, 0);
+        self.feed(0, &mut |_| {
+            statements += 1;
+            Walk::On
+        })?;
+        self.all_facts(&mut |_, _, _| {
+            facts += 1;
+            Walk::On
+        })?;
+        Ok((statements, facts))
+    }
 }

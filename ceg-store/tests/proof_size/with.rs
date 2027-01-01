@@ -2,7 +2,7 @@
 use ceg_store::{
     files::SystemFiles,
     log::Change,
-    store::{Settings, Store, Text},
+    store::{Settings, Store, Text, ToFolder},
     types::{Put, Reading, Rule},
     Result,
 };
@@ -55,6 +55,10 @@ fn all(folder: &str) -> Result<usize> {
     s.remove_aside(ceg_store::log::Which::Facts)?;
     s.note_the_end()?;
     s.flush()?;
+    let to = ToFolder::new(folder.as_ref(), &std::env::temp_dir().join("a-copy"))?;
+    let mut copying = s.begin_copy(&to)?;
+    copying.take_logs(1)?;
+    n += copying.finish()?.left_out.len() + s.copy_into(&to, 1)?.files as usize;
     s.close()?;
     // the index alone, as a host with files of its own opens it for `Store::open`
     let settings = Settings { index_cache: Some(1 << 16), ..Settings::default() };

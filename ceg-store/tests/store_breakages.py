@@ -27,8 +27,8 @@ W = TOP + "/ceg-store"
 BUILT = TOP + "-target"
 os.environ["CARGO_TARGET_DIR"] = BUILT
 atexit.register(shutil.rmtree, BUILT, ignore_errors=True)
-A, M, C, P, L, O, R, N = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read", "found"))
-AGAIN, LOST, NAMES, TROUBLE, FULL, WORDS = "store_again", "store_lost", "store_names", "store_trouble", "store_full", "store_words"
+A, M, C, P, L, O, R, N, K, X = (f"src/store/{n}.rs" for n in ("again", "mod", "change", "pieces", "lost", "losses", "read", "found", "copied", "copy_check"))
+AGAIN, LOST, NAMES, TROUBLE, FULL, WORDS, COPY = "store_again", "store_lost", "store_names", "store_trouble", "store_full", "store_words", "store_copied"
 # (name, [(file, text, what it becomes)], the test, which of its tests)
 ALL = [
     # an index that is made again while the store runs
@@ -162,6 +162,54 @@ ALL = [
     ("a read of the note that fails says there is none", [(N, "        let n = f.read_at(&mut all, 0)?;\n        let mut b", "        let n = f.read_at(&mut all, 0).unwrap_or(0);\n        let mut b")], FULL, "a_read_that"),
     ("a read of the marks that fails says there are none", [(L, "    let n = f.read_at(&mut b, 0)?;\n    let all = b.get", "    let n = f.read_at(&mut b, 0).unwrap_or(0);\n    let all = b.get")], FULL, "a_read_that"),
     ("an open says too little room", [(M, "fn more_than(free: Option<u64>, least: u64) -> u64 {\n", "fn more_than(free: Option<u64>, least: u64) -> u64 {\n    let least = least / 9;\n")], FULL, "an_open"),
+    # a copy of a store that runs: what is in it
+    ("copy: the changes are not held", [(K, "        let numbers = store.numbers().ok();\n", "        drop(w);\n        let numbers = store.numbers().ok();\n"), (K, "        drop(w);\n        self.tidying = None;\n", "        self.tidying = None;\n")], COPY, "beside_work"),
+    ("copy: pieces that came last are left out", [(K, "for hash in names.iter().filter_map(|n| log::piece_of(n)) {", "for hash in names.iter().filter_map(|n| log::piece_of(n)).take(0) {")], COPY, "come_meanwhile"),
+    ("copy: what was removed meanwhile stays", [(K, "for hash in std::mem::take(&mut self.gone) {", "for hash in std::mem::take(&mut self.gone).into_iter().take(0) {")], COPY, "what_is_erased"),
+    ("copy: what is removed is not noted", [(P, "gone.insert(", "_ = (")], COPY, "what_is_erased"),
+    ("copy: a piece that was put again is the first one", [(K, "self.gone = gone.into_iter().filter(|hash| self.have.remove(hash)).collect();", "self.gone = gone.into_iter().filter(|hash| self.have.contains(hash)).collect();")], COPY, "put_again"),
+    ("copy: and goes with the first one", [(K, "                self.gone.retain(|g| *g != hash);\n", "")], COPY, "put_again"),
+    ("copy: a piece that is not finished is in it", [(K, "!is_none(&hash) && ", "(is_none(&hash) || true) && ")], COPY, "put_again"),
+    ("copy: the word of a close is in it", [(K, '["reserve", "closed", MAKING', '["reserve", "reserve", MAKING')], COPY, "can_go"),
+    ("copy: what was left out is not told", [(K, "facts, left_out, ..", "facts, left_out: vec![], ..")], COPY, "can_go"),
+    ("copy: a store that has stopped is not copied", [(K, "            _ = store.flush_index(&mut w);\n", ""), (K, "        if !store.is_stopped() {\n", "        if store.is_stopped() {\n            return Err(Error::Stopped);\n        }\n        if true {\n")], COPY, "stopped"),
+    # when it is whole
+    ("copy: one that is not finished is a store", [(K, "            Some(_) => return Err(Error::CopyNotWhole { file: None }),", "            Some(_) => {}")], COPY, "was_cut_is"),
+    ("copy: its word comes before the rest is safe", [(K, "        self.settle()?;\n        for name in &self.all", "        for name in &self.all")], COPY, "was_cut_is"),
+    ("copy: and is not synced", [(K, "        word.sync()?;\n", "")], COPY, "was_cut_is"),
+    ("copy: the mark goes before its word is there", [(K, "        let word = make(to, COPIED)?;\n", "        lost::take_away(to, MAKING)?;\n        let word = make(to, COPIED)?;\n")], COPY, "was_cut_is"),
+    ("copy: what failed is left", [(K, "            _ = clear(self.to.files());\n", "            _ = clear::<T::Files>;\n")], COPY, ""),
+    ("copy: the word goes last of what failed", [(K, "names.sort_by_key(|n| n != COPIED);", "names.sort_by_key(|n| n == COPIED);")], COPY, "leaves_no_copy"),
+    ("copy: no room is asked for", [(K, "match needs > free {", "match needs > free && free == 0 {")], COPY, "leaves_room"),
+    ("copy: no room is left", [(K, "let mut needs = SPARE;", "let mut needs = 0;")], COPY, "leaves_room"),
+    ("copy: into a folder with something in it", [(K, "if !(begun && others.is_empty()) {", "if !(begun || others.is_empty()) {")], COPY, "can_go"),
+    ("copy: two at once", [(K, "if gone.is_some() {", "if gone.is_some() && false {")], COPY, "can_go"),
+    ("copy: into the store's own folder", [(K, "if above.is_some_and(|a| a.starts_with(&from)) {", "if above.is_some_and(|a| a == from) {")], COPY, "a_folder"),
+    ("copy: everybody can read it", [(K, "if is_new && cfg!(unix) {", "if false && is_new {")], COPY, "a_folder"),
+    # put back
+    ("copy: its word goes before it is known where it came from", [(K, "            write_from(files, known.unwrap_or(FromACopy { made: c.made, put_back: now }))?;\n            lost::take_away(files, COPIED)?;\n", "            lost::take_away(files, COPIED)?;\n            write_from(files, known.unwrap_or(FromACopy { made: c.made, put_back: now }))?;\n")], COPY, "first_open"),
+    ("copy: where it came from is not synced", [(K, "        f.write_at(&b, at)?;\n        f.sync()?;\n", "        f.write_at(&b, at)?;\n")], COPY, "first_open"),
+    ("copy: each open says another time", [(K, "known.unwrap_or(FromACopy", "known.filter(|_| false).unwrap_or(FromACopy")], COPY, "is_back"),
+    ("copy: it says an earlier copy", [(K, ".filter(|f| f.made == c.made);", ";")], COPY, "other_files"),
+    ("copy: where it came from goes into the next one", [(K, 'MAKING, COPIED, FROM, "copy"];', 'MAKING, COPIED, COPIED, "copy"];')], COPY, "of_a_copy"),
+    ("copy: its second place is never read", [(K, "for at in [0, SECOND, 0, SECOND] {", "for at in [0, 0] {")], COPY, "of_a_copy"),
+    ("copy: the files are not compared", [(K, "            if known.is_none() {\n", "            if known.is_some() {\n")], COPY, "other_files"),
+    ("copy: a store that went on is refused when the word is back", [(K, "            if known.is_none() {\n", "            if true {\n")], COPY, "is_back"),
+    ("copy: files of another store do not matter", [(K, "        wrong.extend(there.into_iter().filter(|n| !known(n)));\n", "        _ = (there, known);\n")], COPY, "other_files"),
+    ("copy: nor does the length of a file", [(K, "if size(files, name)? != Some(*len) {", "if size(files, name)?.is_none() {\n            _ = len;")], COPY, "other_files"),
+    ("copy: a damaged word is believed", [(K, "    if crc != format!(\"{:08x}\", h.finalize()) {", "    if crc.is_empty() {")], COPY, "other_files"),
+    ("copy: the word has one place", [(K, "text(&said).repeat(2)", "text(&said).repeat(1)")], COPY, "other_files"),
+    ("copy: a newer one is damaged", [(K, "        return Err(Error::Newer);\n", "        return Ok(None);\n")], COPY, "newer"),
+    # the look at it
+    ("copy: the look compares no files", [(X, "not_as_listed(&**files, &said)?.into_iter()", "not_as_listed(&**files, &said)?.into_iter().take(0)")], COPY, "other_files"),
+    ("copy: nor tells that one place of the word is damaged", [(X, "(!both).then_some(", "(!both && false).then_some(")], COPY, "other_files"),
+    ("copy: it reads no pieces", [(X, "if !reads(&store, hash)? {", "if false && !reads(&store, hash)? {")], COPY, "names_the_damage"),
+    ("copy: it names no statement", [(X, "losses.statements.iter()", "losses.statements.iter().take(0)")], COPY, "names_the_damage"),
+    ("copy: and no fact", [(X, "losses.facts.into_iter()", "losses.facts.into_iter().take(0)")], COPY, "names_the_damage"),
+    ("copy: and no damage", [(X, "wrong.extend(damage.into_iter().map(NotRight::Damage));", "drop(damage);")], COPY, "names_the_damage"),
+    ("copy: nor an index that is of no use", [(X, "if opening.index_made_again || opening.index_broke.is_some() {", "if false {")], COPY, "names_the_damage"),
+    ("copy: nor that facts were lost before", [(X, "wrong.extend(opening.facts_lost.then_some(NotRight::FactsLost));\n", "")], COPY, "without_a_record"),
+    ("copy: nor what the index says", [(X, "wrong.extend(checked.answer.differences.into_iter().map(NotRight::Index));", "drop(checked.answer.differences);"), (X, "        wrong.push(NotRight::Numbers);\n", ""), (X, "    if opening.index_made_again || opening.index_broke.is_some() {", "    if false {")], COPY, "compares_the_index"),
 ]
 # Lines that change nothing any more, whatever the disk: not planted, told of by name and counted apart. Each was compared over many opens with and
 # without it, and goes from the code when that is next changed.
