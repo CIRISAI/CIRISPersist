@@ -82,7 +82,10 @@ async fn take(e: &Engine, id: &RowId, blob: &[u8]) -> (&'static str, bool) {
     {
         Begun::Receiver(mut r) => {
             let _ = r.write(blob).await.expect("taken");
-            ("send", r.finish().await.is_ok())
+            // one that is refused for good is told, and is no error
+            let end = r.finish().await;
+            let kept = matches!(end, Ok(Received::File(_) | Received::Chunk(_)));
+            ("send", kept)
         }
         Begun::Here(_) => ("here", true),
         other => panic!("{other:?}"),
