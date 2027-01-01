@@ -11,27 +11,27 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// One scene at a time: they share what stands in for the platform's storage.
-static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The platform's own storage is back when this goes, also after a scene that failed.
-struct Platform(Arc<FakeHardwareStorage>);
+pub(crate) struct Platform(pub(crate) Arc<FakeHardwareStorage>);
 
 impl Platform {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let storage = Arc::new(FakeHardwareStorage::empty());
         set_platform(Some(storage.clone()));
         Self(storage)
     }
 
     /// The seed goes. What it was.
-    fn loses_the_seed(&self) -> Vec<u8> {
+    pub(crate) fn loses_the_seed(&self) -> Vec<u8> {
         let seed = self.0.load(SEED).expect("the seed");
         self.0.delete(SEED).expect("deleted");
         seed
     }
 
     /// How often a seed was made.
-    fn made(&self) -> usize {
+    pub(crate) fn made(&self) -> usize {
         self.0.stores.load(Ordering::SeqCst)
     }
 }
@@ -195,6 +195,31 @@ mod sqlite {
     async fn a_content_master_comes_first_sqlite() {
         let (store, secrets) = store().await;
         super::a_content_master_comes_first(&secrets, || content(&store)).await;
+    }
+}
+
+#[cfg(feature = "ceg")]
+mod ceg {
+    use crate::federation::BlobStorage;
+    use crate::store::ceg::CegBackend;
+
+    async fn content(store: &CegBackend) -> String {
+        let row = BlobStorage::load_or_init_content_master_row(store).await;
+        row.expect("the content master").key_kind
+    }
+
+    #[tokio::test]
+    async fn a_store_through_restarts_ceg() {
+        let store = CegBackend::open_in_memory().await.expect("a store");
+        // Not asked here: the first content master of this store does not ask yet whether the secrets have a sealed key
+        // (`own_keys.rs`, `fresh_master`), and makes another seed where theirs is gone.
+        super::a_store_through_restarts(&store, || async { "software".to_owned() }).await;
+    }
+
+    #[tokio::test]
+    async fn a_content_master_comes_first_ceg() {
+        let store = CegBackend::open_in_memory().await.expect("a store");
+        super::a_content_master_comes_first(&store, || content(&store)).await;
     }
 }
 

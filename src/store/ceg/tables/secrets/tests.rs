@@ -1,0 +1,707 @@
+//! What needs the inside of the crate: the seal of the platform that is played here, the records as they are, the power that
+//! goes at every step. The scenes over the trait are in `tests/tables_secrets.rs`.
+use std::collections::{BTreeMap, BTreeSet};
+
+use ceg_store::sim::{Rng, SimFiles};
+use ciris_keyring::SecureBlobStorage as _;
+use rusqlite::types::ValueRef;
+
+use super::super::{Cell, ALL};
+use super::*;
+use crate::secrets::hardware::SECRETS_SEED_KEY_ID as SEED;
+use crate::secrets::key_cache::software_keys_remove;
+use crate::secrets::restart_tests::{Platform, ONE};
+use crate::secrets::sqlite::SqliteSecretsBackend;
+use crate::store::sqlite::SqliteBackend;
+use crate::store::Backend as _;
+
+fn me() -> String {
+    "me".to_owned()
+}
+
+async fn sqlite() -> (SqliteBackend, SqliteSecretsBackend) {
+    let store = SqliteBackend::open_in_memory().await.expect("a store");
+    store.run_migrations().await.expect("migrated");
+    let secrets = SqliteSecretsBackend::new(store.conn_handle());
+    (store, secrets)
+}
+
+const TABLES: [&Table; 4] = [&SECRETS, &LOOKS, &KEYS, &FILTER];
+
+/// The rows of a table of SQLite, as they are.
+fn rows_of(store: &SqliteBackend, table: &Table) -> Vec<Row> {
+    let conn = store.conn_handle();
+    let conn = conn.lock();
+    let mut all = conn
+        .prepare(&format!("SELECT * FROM {} ORDER BY rowid", table.name))
+        .expect("the table");
+    let columns: Vec<String> = all.column_names().map(str::to_owned).collect();
+    let rows = all.query_map([], |from| {
+        let mut row = Row::default();
+        for (n, column) in columns.iter().enumerate() {
+            let cell = match from.get_ref(n)? {
+                ValueRef::Null => None,
+                ValueRef::Integer(n) => Some(Cell::Int(n)),
+                ValueRef::Real(r) => Some(Cell::Real(r.to_bits())),
+                ValueRef::Text(t) => Some(Cell::Text(String::from_utf8(t.to_vec()).unwrap())),
+                ValueRef::Blob(b) => Some(Cell::Bytes(b.to_vec())),
+            };
+            row.set(column, cell);
+        }
+        Ok(row)
+    });
+    let mut found = vec![];
+    for row in rows.expect("the rows") {
+        found.push(row.expect("a row"));
+    }
+    found
+}
+
+async fn put(ceg: &CegBackend, table: &'static Table, rows: Vec<Row>) {
+    let done: Result<(), SecretsError> = ceg
+        .statements("a_move", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut batch = Batch::default();
+            for row in &rows {
+                table.put(store, &mut batch, row)?;
+            }
+            Ok(batch.write(store)?)
+        })
+        .await;
+    done.expect("put");
+}
+
+async fn held(ceg: &CegBackend, table: &'static Table) -> Vec<Row> {
+    let rows: Result<Vec<Row>, SecretsError> = ceg
+        .store("a_look", move |store| {
+            let mut rows = vec![];
+            table.each(store, &[], &mut |row| {
+                rows.push(row);
+                Ok(true)
+            })?;
+            Ok(rows)
+        })
+        .await;
+    rows.expect("the records")
+}
+
+/// A store with the rows of this one.
+async fn moved(from: &SqliteBackend) -> CegBackend {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    for table in TABLES {
+        assert!(ALL.iter().any(|t| t.name == table.name), "{}", table.name);
+        let rows = rows_of(from, table);
+        assert!(!rows.is_empty(), "{} has nothing to move", table.name);
+        put(&ceg, table, rows.clone()).await;
+        let now = held(&ceg, table).await;
+        assert_eq!(now.len(), rows.len());
+        assert!(rows.iter().all(|row| now.contains(row)), "{}", table.name);
+    }
+    ceg
+}
+
+async fn uuids(s: &impl SecretsService) -> Vec<String> {
+    let all = s.list_stored_secrets(99, Default::default()).await;
+    all.expect("a list").into_iter().map(|r| r.uuid).collect()
+}
+
+/// Everything that is read of a store, and what each secret says.
+async fn all_of(s: &impl SecretsService) -> Vec<String> {
+    let mut all = vec![
+        format!("{:?}", s.list_stored_secrets(99, Default::default()).await),
+        format!("{:?}", s.get_access_logs(None, 999).await),
+        format!("{:?}", s.get_service_stats().await),
+        format!("{:?}", s.get_filter_config().await),
+        format!("{:?}", s.is_healthy().await),
+    ];
+    for uuid in uuids(s).await {
+        let recalled = s.recall_secret(&uuid, "why".into(), me(), true).await;
+        all.push(format!("{:?}", recalled.map_err(|e| e.to_string())));
+    }
+    all
+}
+
+/// What the secrets say, those that open.
+async fn texts(s: &impl SecretsService) -> BTreeSet<String> {
+    let mut texts = BTreeSet::new();
+    for uuid in uuids(s).await {
+        let recalled = s.recall_secret(&uuid, "why".into(), me(), true).await;
+        texts.extend(recalled.ok().flatten().and_then(|r| r.value));
+    }
+    texts
+}
+
+fn set_of(texts: &[&str]) -> BTreeSet<String> {
+    texts.iter().map(|t| (*t).to_owned()).collect()
+}
+
+fn detected(uuid: &str, value: &str) -> DetectedSecret {
+    DetectedSecret {
+        secret_uuid: uuid.into(),
+        value: value.into(),
+        description: "what it is".into(),
+        sensitivity: Sensitivity::High,
+        detected_pattern: "regex:one".into(),
+        context_hint: Some("where it was".into()),
+        source_message_id: Some("message-1".into()),
+        auto_decapsulate_for_actions: vec!["tool".into()],
+        manual_access_only: true,
+    }
+}
+
+const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+/// A secret by each door, looks at them, and one that was forgotten.
+async fn some(s: &impl SecretsService) {
+    for text in ["one", "two"] {
+        let stored = s.store_secret("a name".into(), text.into(), me()).await;
+        stored.expect("stored");
+    }
+    let actions = vec!["tool".into()];
+    let claimed = s.try_claim_secret("three", "claimed", Sensitivity::Low, actions, me());
+    claimed.await.expect("claimed");
+    let four = s.store_detected_secret(detected(ID, "four"), me()).await;
+    four.expect("kept");
+    let read = s.retrieve_secret("a name", me()).await;
+    assert_eq!(read.expect("read").as_deref(), Some("two"));
+    let gone = s.store_secret("gone".into(), "gone".into(), me()).await;
+    gone.expect("stored");
+    let newest = uuids(s).await.remove(0);
+    assert!(s.forget_secret(&newest, me()).await.expect("forgotten"));
+    let config = FilterUpdateRequest {
+        config_id: "global".into(),
+        new_config: serde_json::json!({"patterns": []}),
+    };
+    s.update_filter_config(config, me()).await.expect("set");
+}
+
+fn forgotten_by_the_process(keys: &[Row]) {
+    for key in keys {
+        software_keys_remove(text_of(key, "key_ref"));
+    }
+}
+
+#[tokio::test]
+async fn what_sqlite_sealed_under_a_software_key_opens_here() {
+    let (store, secrets) = sqlite().await;
+    let first = secrets.rotate_master_key(None, me()).await.expect("a key");
+    some(&secrets).await;
+    let second = secrets.rotate_master_key(None, me()).await.expect("a key");
+    let done = secrets.reencrypt_all(second.clone(), me()).await;
+    assert!(done.expect("changed").success);
+    let ceg = moved(&store).await;
+    assert_eq!(all_of(&ceg).await, all_of(&secrets).await);
+    assert_eq!(texts(&ceg).await, set_of(&["one", "two", "three", "four"]));
+    assert_eq!(texts(&secrets).await.len(), 4);
+    // what is known again under this key is known here too, and the next number is the next
+    for is_there in [false, true] {
+        assert_eq!(claim(&secrets, "five").await, is_there);
+        assert_eq!(claim(&ceg, "five").await, is_there);
+    }
+    let last = |logs: Vec<AccessLogEntry>| logs[0].log_id;
+    assert_eq!(
+        last(ceg.get_access_logs(None, 1).await.expect("logs")),
+        last(secrets.get_access_logs(None, 1).await.expect("logs")),
+    );
+    // without the keys nothing opens in either, and with them all does
+    let refs = [first, second].map(|k| key_ref_of(&k).to_owned());
+    let bytes = refs
+        .clone()
+        .map(|k| software_keys_get(&k).expect("its bytes"));
+    refs.iter().for_each(|k| software_keys_remove(k));
+    assert_eq!(all_of(&ceg).await.len(), all_of(&secrets).await.len());
+    assert!(texts(&ceg).await.is_empty() && texts(&secrets).await.is_empty());
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert_eq!(stats.master_key, MasterKeyState::GoneWithTheProcess);
+    for (key, bytes) in refs.into_iter().zip(bytes) {
+        software_keys_put(key, bytes).expect("back");
+    }
+    assert_eq!(texts(&ceg).await.len(), 5);
+}
+
+/// Whether the claim found one.
+async fn claim(s: &impl SecretsService, text: &str) -> bool {
+    let claim = s.try_claim_secret(text, "d", Sensitivity::Low, vec![], me());
+    matches!(
+        claim.await.expect("claimed"),
+        ClaimResult::AlreadyClaimed(_)
+    )
+}
+
+#[tokio::test]
+async fn what_sqlite_sealed_under_a_seed_opens_here() {
+    let _one = ONE.lock().await;
+    let _platform = Platform::new();
+    let (store, secrets) = sqlite().await;
+    secrets.rotate_master_key(None, me()).await.expect("a key");
+    some(&secrets).await;
+    let sealed = secrets.migrate_to_hardware_key(me()).await;
+    sealed.expect("sealed");
+    let five = secrets.store_secret("five".into(), "five".into(), me());
+    five.await.expect("stored");
+    let ceg = moved(&store).await;
+    forgotten_by_the_process(&rows_of(&store, &KEYS));
+    assert_eq!(
+        texts(&ceg).await,
+        set_of(&["one", "two", "three", "four", "five"])
+    );
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert!(stats.hardware_key_active);
+    assert!(!claim(&ceg, "a new one").await && claim(&ceg, "a new one").await);
+}
+
+/// Until 63.12.0 a store got a second seed without a word where the folder of the first was gone. What is under which is not
+/// written down: each seed opens its own, and the store says the same as SQLite's of both, also when the key is changed.
+#[tokio::test]
+async fn a_store_with_two_seeds_opens_with_each_what_is_under_it() {
+    let _one = ONE.lock().await;
+    let platform = Platform::new();
+    let (store, secrets) = sqlite().await;
+    secrets.rotate_master_key(None, me()).await.expect("a key");
+    some(&secrets).await;
+    let sealed = secrets.migrate_to_hardware_key(me()).await;
+    sealed.expect("sealed");
+    let first = platform.loses_the_seed();
+    let second = [7; 32];
+    platform.0.store(SEED, &second).expect("another seed");
+    forgotten_by_the_process(&rows_of(&store, &KEYS));
+    let later = secrets.store_secret("later".into(), "later".into(), me());
+    later.await.expect("stored");
+    let ceg = moved(&store).await;
+    for (seed, opens) in [
+        (&first[..], &["one", "two", "three", "four"][..]),
+        (&second[..], &["later"][..]),
+    ] {
+        platform.0.store(SEED, seed).expect("this seed");
+        forgotten_by_the_process(&rows_of(&store, &KEYS));
+        assert_eq!(texts(&ceg).await, set_of(opens));
+        assert_eq!(texts(&secrets).await, set_of(opens));
+    }
+    // the second seed is there: what is under the first is told as left behind, and the key stays
+    let (theirs, ours) = (change(&secrets).await, change(&ceg).await);
+    assert_eq!(ours, theirs);
+    assert_eq!((ours.0, ours.1, ours.2.len()), (false, 1, 4));
+    assert_eq!(texts(&ceg).await, set_of(&["later"]));
+    platform.0.store(SEED, &first).expect("the first seed");
+    forgotten_by_the_process(&rows_of(&store, &KEYS)[1..2]);
+    // what went to the new key opens beside it
+    assert_eq!(texts(&ceg).await.len(), 5);
+}
+
+/// A new key, and all under it.
+async fn change(s: &impl SecretsService) -> (bool, u64, Vec<String>) {
+    let key = s.rotate_master_key(None, me()).await.expect("a key");
+    let done = s.reencrypt_all(key, me()).await.expect("an answer");
+    (done.success, done.secrets_reencrypted, done.failures)
+}
+
+/// The records that this store writes have the columns, the kinds of values and the forms of time of SQLite's.
+#[tokio::test]
+async fn a_record_is_written_as_sqlite_writes_it() {
+    /// A text with other digits and letters where they are drawn or are the time.
+    fn shape(row: &Row) -> BTreeMap<String, String> {
+        let drawn = regex::Regex::new(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\d[T ][\d:.]+",
+        );
+        let drawn = drawn.expect("a pattern");
+        let cells = row.cells().map(|(column, cell)| {
+            let value = match cell {
+                Cell::Bytes(b) => format!("{} bytes", b.len()),
+                Cell::Text(t) => {
+                    let blank =
+                        |of: &regex::Captures| of[0].replace(|c: char| c.is_ascii_hexdigit(), "0");
+                    drawn.replace_all(t, blank).into_owned()
+                }
+                other => format!("{other:?}"),
+            };
+            (column.to_owned(), value)
+        });
+        cells.collect()
+    }
+    let (store, secrets) = sqlite().await;
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    async fn a_life(s: &impl SecretsService) {
+        s.rotate_master_key(None, me()).await.expect("a key");
+        some(s).await;
+        s.test_encryption().await.expect("it works");
+        assert!(change(s).await.0);
+        let none = s.recall_secret(ID, "why".into(), me(), false).await;
+        none.expect("an answer");
+        let id = s.store_detected_secret(detected(ID, "other"), me()).await;
+        assert!(matches!(id, Err(SecretsError::InvalidArgument(_))));
+    }
+    a_life(&secrets).await;
+    a_life(&ceg).await;
+    for table in TABLES {
+        let mut theirs: Vec<_> = rows_of(&store, table).iter().map(shape).collect();
+        let mut ours: Vec<_> = held(&ceg, table).await.iter().map(shape).collect();
+        for row in theirs.iter_mut().chain(&mut ours) {
+            // SQLite names the id in this text, and this store names none
+            if let Some(error) = row.get_mut("error") {
+                *error = error.replace("00000000-0000-0000-0000-000000000000 ", "");
+            }
+        }
+        theirs.sort();
+        ours.sort();
+        assert_eq!(ours, theirs, "{}", table.name);
+    }
+}
+
+/// Rows of one moment, and rows whose times are written in both ways: the order is the one of the texts.
+#[tokio::test]
+async fn times_are_in_the_order_of_their_texts() {
+    let (store, secrets) = sqlite().await;
+    secrets.rotate_master_key(None, me()).await.expect("a key");
+    let times = [
+        "2026-05-01 23:59:59.999",
+        "2026-05-02T00:00:00.000001Z",
+        "2026-05-02 00:00:00.000",
+        "2026-05-02 10:00:00.000",
+        "2026-05-02 10:00:00.000",
+        "2026-05-02T09:00:00.000000Z",
+        "2026-05-03 00:00:00.000",
+    ];
+    secrets
+        .store_secret("a name".into(), "one".into(), me())
+        .await
+        .expect("stored");
+    let one = rows_of(&store, &SECRETS).remove(0);
+    let rows = times.iter().enumerate().map(|(n, at)| {
+        let mut row = one.clone();
+        row.set("secret_uuid", format!("00000000-0000-4000-8000-{n:012}"))
+            .set("created_at", *at);
+        row
+    });
+    let rows: Vec<Row> = rows.collect();
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    put(&ceg, &SECRETS, rows.clone()).await;
+    {
+        let conn = store.conn_handle();
+        let conn = conn.lock();
+        conn.execute("DELETE FROM cirislens_secrets_secrets", [])
+            .expect("empty");
+        for row in &rows {
+            conn.execute(
+                "INSERT INTO cirislens_secrets_secrets (secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
+                 description, sensitivity_level, detected_pattern, created_at) VALUES (?1, x'00', 'k', x'00', x'00', 'a name', \
+                 'medium', 'manual', ?2)",
+                [text_of(row, "secret_uuid"), text_of(row, "created_at")],
+            )
+            .expect("a row");
+        }
+    }
+    let day =
+        |d: u32, h: u32| chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, d, h, 0, 0).single();
+    let asked = [None, day(2, 0), day(2, 9), day(2, 10), day(3, 0), day(4, 0)];
+    let far = [
+        Some(DateTime::<Utc>::MAX_UTC),
+        Some(DateTime::<Utc>::MIN_UTC),
+    ];
+    let asked: Vec<_> = asked.into_iter().chain(far).collect();
+    let mut lists = 0;
+    for created_after in &asked {
+        for created_before in &asked {
+            for limit in [0, 1, 3, 99] {
+                let filter = SecretsListFilter {
+                    created_after: *created_after,
+                    created_before: *created_before,
+                    ..Default::default()
+                };
+                let at = |all: Result<Vec<SecretReference>, SecretsError>| -> Vec<_> {
+                    let all = all.expect("a list").into_iter();
+                    all.map(|r| r.created_at).collect()
+                };
+                let theirs = at(secrets.list_stored_secrets(limit, filter.clone()).await);
+                let ours = at(ceg.list_stored_secrets(limit, filter).await);
+                assert_eq!(ours, theirs, "{created_after:?} {created_before:?} {limit}");
+                lists += usize::from(!ours.is_empty());
+            }
+        }
+    }
+    assert!(lists > 50, "{lists}");
+}
+
+/// A secret that comes while the key is changed is not left under the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_comes_during_a_change_goes_to_the_new_key_too() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    ceg.store_secret("first".into(), "first".into(), me())
+        .await
+        .expect("stored");
+    let new = ceg.rotate_master_key(None, me()).await.expect("a key");
+    let mut writers = vec![];
+    for n in 0..4 {
+        let ceg = Arc::clone(&ceg);
+        writers.push(tokio::spawn(async move {
+            for m in 0..4 {
+                let text = format!("{n} {m}");
+                ceg.store_secret(text.clone(), text, me())
+                    .await
+                    .expect("stored");
+            }
+        }));
+    }
+    let done = ceg.reencrypt_all(new.clone(), me()).await.expect("changed");
+    assert!(done.success);
+    for writer in writers {
+        writer.await.expect("it stored all");
+    }
+    let rows = held(&ceg, &SECRETS).await;
+    assert_eq!(rows.len(), 17);
+    let to = key_ref_of(&new);
+    let left = rows
+        .iter()
+        .filter(|row| text_of(row, "encryption_key_ref") != to);
+    assert_eq!(left.count(), 0);
+    assert_eq!(texts(&*ceg).await.len(), 17);
+}
+
+/// Make the record of this key unreadable.
+async fn damage(ceg: &CegBackend, table: &'static Table, key: Vec<u8>) {
+    let done: Result<(), SecretsError> = ceg
+        .store("a_damage", move |store| {
+            assert!(table.has(store, &key)?);
+            let mut batch = Batch::default();
+            batch.put(table.rows, key, b"{".to_vec());
+            Ok(batch.write(store)?)
+        })
+        .await;
+    done.expect("damaged");
+}
+
+#[tokio::test]
+async fn a_damaged_record_is_never_taken_for_none() {
+    let _one = ONE.lock().await;
+    let _platform = Platform::new();
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let sealed = ceg.migrate_to_hardware_key(me()).await.expect("sealed");
+    // the newest of a name: an error, and not the one before it
+    let newest = ceg.list_stored_secrets(99, Default::default()).await;
+    let newest = newest.expect("a list").into_iter();
+    let newest = newest
+        .filter(|r| r.description == "a name")
+        .map(|r| r.uuid)
+        .next()
+        .expect("one");
+    damage(&ceg, &SECRETS, SECRETS.at(&[&newest])).await;
+    let read = ceg.retrieve_secret("a name", me()).await;
+    assert!(matches!(read, Err(SecretsError::Backend(_))), "{read:?}");
+    let recalled = ceg.recall_secret(&newest, "why".into(), me(), true).await;
+    assert!(matches!(recalled, Err(SecretsError::Backend(_))));
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+    // it can be forgotten, and then the one before it is the newest
+    assert!(ceg.forget_secret(&newest, me()).await.expect("forgotten"));
+    let read = ceg.retrieve_secret("a name", me()).await.expect("read");
+    assert_eq!(read.as_deref(), Some("one"));
+    // the one that the agent has can be given again
+    damage(&ceg, &SECRETS, SECRETS.at(&[ID])).await;
+    let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
+    assert!(matches!(again, Ok(ClaimResult::Stored(_))), "{again:?}");
+
+    // the record of the active key
+    let key_ref = key_ref_of(&sealed).to_owned();
+    damage(&ceg, &KEYS, KEYS.at(&[&key_ref])).await;
+    software_keys_remove(&key_ref);
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert_eq!(stats.master_key, MasterKeyState::Unknown);
+    let stored = ceg.store_secret("b".into(), "b".into(), me()).await;
+    assert!(
+        matches!(stored, Err(SecretsError::Backend(_))),
+        "{stored:?}"
+    );
+    // what is under it opens with the seed, and goes to a new key
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+    assert_eq!(change(&ceg).await, (true, 3, vec![]));
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+}
+
+/// A change to a sealed key that left something behind is under the seed already, though the key is not the active one. So
+/// where the seed is gone no other is made.
+#[tokio::test]
+async fn no_second_seed_is_made_beside_a_half_done_change() {
+    let _one = ONE.lock().await;
+    let platform = Platform::new();
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let mut row = held(&ceg, &SECRETS).await.remove(0);
+    row.set("encrypted_value", vec![1_u8; 40]);
+    put(&ceg, &SECRETS, vec![row.clone()]).await;
+    let sealed = ceg.migrate_to_hardware_key(me()).await.unwrap_err();
+    assert!(matches!(sealed, SecretsError::Crypto(_)));
+    assert!(!sealed.to_string().contains(text_of(&row, "secret_uuid")));
+    let under_it = texts(&ceg).await;
+    assert_eq!(under_it.len(), 3);
+    let seed = platform.loses_the_seed();
+    let again = ceg.migrate_to_hardware_key(me()).await;
+    assert!(
+        matches!(again, Err(SecretsError::HardwareKeyUnavailable(_))),
+        "{again:?}"
+    );
+    assert_eq!((platform.made(), platform.0.exists(SEED)), (1, false));
+    platform.0.store(SEED, &seed).expect("the folder is back");
+    forgotten_by_the_process(&held(&ceg, &KEYS).await[..]);
+    assert_eq!(texts(&ceg).await, under_it);
+}
+
+/// A key of another store of this process is not taken: what went under it would be lost with the process.
+#[tokio::test]
+async fn a_key_without_a_record_is_not_taken() {
+    let (ceg, other) = (
+        CegBackend::open_in_memory().await.expect("a store"),
+        CegBackend::open_in_memory().await.expect("a store"),
+    );
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let (secrets, keys) = (held(&ceg, &SECRETS).await, held(&ceg, &KEYS).await);
+    let others = other.rotate_master_key(None, me()).await.expect("a key");
+    let taken = ceg.reencrypt_all(others, me()).await;
+    assert!(matches!(taken, Err(SecretsError::Backend(_))), "{taken:?}");
+    assert_eq!(held(&ceg, &SECRETS).await, secrets);
+    assert_eq!(held(&ceg, &KEYS).await, keys);
+}
+
+/// A store on a played disk, which is cut behind every operation of each call.
+struct Cut {
+    files: SimFiles,
+    ceg: CegBackend,
+    /// What the secrets say now.
+    texts: BTreeSet<String>,
+}
+
+fn opened_on(disk: ceg_store::sim::Disk) -> (SimFiles, CegBackend) {
+    let files = SimFiles::from_disk(disk, false);
+    let ceg = CegBackend::open_on(&files).expect("it opens");
+    (files, ceg)
+}
+
+impl Cut {
+    fn new() -> Self {
+        let files = SimFiles::new().deletes_are_safe();
+        let ceg = CegBackend::open_on(&files).expect("a store");
+        Self {
+            files,
+            ceg,
+            texts: BTreeSet::new(),
+        }
+    }
+
+    /// `call` was made since operation `from`. Every cut in it leaves what was before or what is now, whole, and both open.
+    /// `gone`: what is in no file once it has happened.
+    async fn holds(&mut self, name: &str, from: u64, before: Vec<String>, gone: &[Vec<u8>]) {
+        let then = std::mem::replace(&mut self.texts, texts_on(&self.files).await);
+        let (_, now) = opened_on(self.files.disk());
+        let after = now.everything().expect("a look");
+        assert_ne!(before, after, "{name} does nothing");
+        let record = self.files.record();
+        let to = record.len();
+        let mut replay = record.replay(1);
+        let (mut seen, mut lacking, mut disks) = ([0, 0], 0, 0);
+        for operation in from as usize..=to {
+            while replay.done() < operation && replay.step() {}
+            let whole = replay.disk(1, &mut Rng(1));
+            for variant in 0..8 {
+                let seed = crate::store::ceg::shifted(variant << 32 | operation as u64);
+                let disk = replay.disk(variant, &mut Rng(seed));
+                disks += 1;
+                lacking += usize::from(disk.0 != whole.0);
+                let (files, ceg) = opened_on(disk);
+                let look = ceg.everything().expect("a look");
+                let which = [&before, &after].iter().position(|l| **l == look);
+                let which = which.unwrap_or_else(|| {
+                    panic!("{name}, operation {operation}, disk {variant}: a third state")
+                });
+                assert!(operation < to || which == 1, "{name}: what had returned");
+                if seen[which] == 0 {
+                    let wanted = [&then, &self.texts][which];
+                    assert_eq!(texts(&ceg).await, *wanted, "{name}");
+                }
+                seen[which] += 1;
+                if which == 1 {
+                    for (file, bytes) in &files.disk().0 {
+                        let has = |g: &Vec<u8>| bytes.windows(g.len()).any(|w| w == &g[..]);
+                        assert!(!gone.iter().any(has), "{name}: it is still in {file}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{name}: {seen:?}");
+        assert!(lacking * 8 > disks, "{name}: {lacking} of {disks}");
+        println!(
+            "{name}: {disks} disks, before {}, after {}",
+            seen[0], seen[1]
+        );
+    }
+
+    /// The sealed bytes that are held, as they are in the files.
+    async fn sealed(&self) -> Vec<Vec<u8>> {
+        let rows = held(&self.ceg, &SECRETS).await;
+        let bytes = rows
+            .iter()
+            .filter_map(|row| row.bytes("encrypted_value").ok());
+        bytes.map(|b| hex::encode(b).into_bytes()).collect()
+    }
+}
+
+/// Read on a copy of the disk, for a look at a secret is written down.
+async fn texts_on(files: &SimFiles) -> BTreeSet<String> {
+    texts(&opened_on(files.disk()).1).await
+}
+
+/// **The power goes at every step** of each call that changes a key, and of the others. What a secret says can be read with a key
+/// that is there: a software key as long as the process has it, a sealed one from its seed alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_leaves_every_secret_readable() {
+    let _one = ONE.lock().await;
+    let _platform = Platform::new();
+    let mut cut = Cut::new();
+    /// The state before, the call, and the cuts in it.
+    macro_rules! cut_in {
+        ($name:literal, $gone:expr, $ceg:ident => $call:expr) => {{
+            let before = opened_on(cut.files.disk()).1.everything().expect("a look");
+            let from = cut.files.operations();
+            let $ceg = &cut.ceg;
+            let said = $call.await;
+            let gone: Vec<Vec<u8>> = $gone;
+            // a sealed key is made again from its seed
+            for key in held(&cut.ceg, &KEYS).await.iter().filter(|k| is_sealed(k)) {
+                software_keys_remove(text_of(key, "key_ref"));
+            }
+            cut.holds($name, from, before, &gone).await;
+            said
+        }};
+    }
+    let first = cut_in!("the first key", vec![], ceg => ceg.rotate_master_key(None, me()));
+    first.expect("a key");
+    for text in ["one", "two", "three"] {
+        let stored = cut_in!("a secret is stored", vec![], ceg => ceg.store_secret(text.into(), text.into(), me()));
+        stored.expect("stored");
+    }
+    let read = cut_in!("one is read", vec![], ceg => ceg.retrieve_secret("one", me()));
+    assert_eq!(read.expect("read").as_deref(), Some("one"));
+    let second = cut_in!("another key waits", vec![], ceg => ceg.rotate_master_key(None, me()));
+    let second = second.expect("a key");
+    let old = cut.sealed().await;
+    assert_eq!(old.len(), 3);
+    let done = cut_in!("all go under it", old, ceg => ceg.reencrypt_all(second, me()));
+    assert!(done.expect("changed").success);
+    let old = cut.sealed().await;
+    let sealed =
+        cut_in!("all go under a sealed key", old, ceg => ceg.migrate_to_hardware_key(me()));
+    sealed.expect("sealed");
+    let old = cut.sealed().await;
+    let sealed =
+        cut_in!("and under a sealed key again", old, ceg => ceg.migrate_to_hardware_key(me()));
+    sealed.expect("sealed");
+    let uuid = uuids(&cut.ceg).await.remove(0);
+    let row = held(&cut.ceg, &SECRETS).await;
+    let row = row.iter().find(|r| text_of(r, "secret_uuid") == uuid);
+    let old = row.expect("it").bytes("encrypted_value").expect("sealed");
+    let old = vec![hex::encode(old).into_bytes()];
+    let gone = cut_in!("one is forgotten", old, ceg => ceg.forget_secret(&uuid, me()));
+    assert!(gone.expect("forgotten"));
+    assert_eq!(cut.texts, set_of(&["one", "two"]));
+}

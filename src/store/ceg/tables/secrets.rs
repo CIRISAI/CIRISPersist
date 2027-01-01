@@ -1,15 +1,736 @@
 //! The secrets that an agent keeps, sealed ([`SecretsService`]).
+//!
+//! What is sealed, and by which key, is `secrets/sealing.rs`, which SQLite's store uses too: a secret that one of them has
+//! sealed opens in the other.
+//!
+//! - **Nothing is sealed or opened under the writers' lock**, for that takes about 100 ms each. So a new secret is sealed
+//!   first, and written only if the master key is still the active one. Else it is sealed once more, under the one that is.
+//! - **A change of the master key is one commit**: every secret under its new key, the old key put away, the new one active.
+//!   A cut leaves all of it or nothing.
+//! - Who looked at a secret is written in the same commit as what was done. A look that changes nothing else is answered
+//!   also where the disk takes no write.
+//! - The record of a master key that is damaged or may be lost is never "there is none", for a host begins anew then.
+//! - No text of a secret, no name and no uuid is in a key, a log line or an error.
+//!
+//! **Times are compared as SQLite compares them, which is as texts.** What the table fills in is `2027-01-01 12:00:00.000`,
+//! and what a filter brings has a `T` between the date and the time. So of one day each secret is before each time that is
+//! asked for ([`in_order`]).
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{down, named, up, walk, Kept, KeyedBy, Row, Table, Unread};
 use crate::pipeline::classify::Sensitivity;
-use crate::secrets::types::{
-    AccessLogEntry, DecapsulationContext, DetectedSecret, FilterConfig, FilterUpdateRequest,
-    FilterUpdateResult, MasterKeyRef, RotationResult, SecretRecallResult, SecretReference,
-    SecretsListFilter, SecretsServiceStats,
+use crate::secrets::key_cache::{software_keys_get, software_keys_put};
+use crate::secrets::sealing::{
+    access_op_from_str, access_op_str, check_detected, content_hmac, fmt_datetime, key_ref_of,
+    new_master_bytes, opened_active, parse_datetime, sensitivity_from_str, sensitivity_str,
+    state_of_active, ActiveRow, AuditRecord, Sealed, StoredUnder,
 };
-use crate::secrets::SecretsError;
-use crate::secrets::SecretsService;
-use crate::store::ceg::{not_yet, CegBackend};
+use crate::secrets::types::{
+    AccessLogEntry, AccessOp, DecapsulationContext, DetectedSecret, FilterConfig,
+    FilterUpdateRequest, FilterUpdateResult, MasterKeyRef, MasterKeyState, RotationResult,
+    SecretRecallResult, SecretReference, SecretsListFilter, SecretsServiceStats,
+};
+use crate::secrets::{hardware, SecretsError, SecretsService};
+use crate::store::ceg::blobs::facts::{get, under, Batch};
+use crate::store::ceg::lost::Absence;
+use crate::store::ceg::{disk_takes_none, spaces, CegBackend, CegStore, Failed};
 use crate::ClaimResult;
+
+type Done<T> = Result<T, Failed<SecretsError>>;
+
+pub(crate) const SECRETS: Table = Table {
+    name: "cirislens_secrets_secrets",
+    rows: spaces::SECRETS,
+    lists: spaces::SECRETS_LISTED,
+    keyed_by: KeyedBy::Texts(&["secret_uuid"]),
+    places: |row| {
+        let at = down(in_order(text_of(row, "created_at")).unwrap_or(0));
+        let mut places = vec![[&[ALL_SECRETS][..], &at].concat()];
+        for (list, column) in [
+            (OF_SENSITIVITY, "sensitivity_level"),
+            (OF_PATTERN, "detected_pattern"),
+            (OF_SOURCE, "source_message_id"),
+            (OF_NAME, "description"),
+        ] {
+            if let Ok(Some(text)) = row.text_opt(column) {
+                places.push([&of(list, text.as_bytes())[..], &at].concat());
+            }
+        }
+        if let Ok(Some(hmac)) = row.bytes_opt("content_hmac") {
+            places.push(of(KNOWN_AGAIN, hmac));
+        }
+        places.push(of(UNDER_KEY, text_of(row, "encryption_key_ref").as_bytes()));
+        places
+    },
+};
+/// The newest first, in each of these lists.
+const ALL_SECRETS: u8 = 0;
+const OF_SENSITIVITY: u8 = 1;
+const OF_PATTERN: u8 = 2;
+const OF_SOURCE: u8 = 3;
+const OF_NAME: u8 = 4;
+/// By the HMAC of its text. SQLite's table has it once at the most.
+const KNOWN_AGAIN: u8 = 5;
+const UNDER_KEY: u8 = 6;
+
+/// Who looked at a secret.
+pub(crate) const LOOKS: Table = Table {
+    name: "cirislens_secrets_access_log",
+    rows: spaces::SECRETS_LOOKED_AT,
+    lists: spaces::SECRETS_LOOKED_AT_LISTED,
+    keyed_by: KeyedBy::Number("log_id"),
+    places: |row| {
+        let latest_first = down(row.int("log_id").unwrap_or(0));
+        let mut places = vec![[&[ALL_LOOKS][..], &latest_first].concat()];
+        if let Ok(Some(uuid)) = row.text_opt("secret_uuid") {
+            places.push([&of(AT_SECRET, uuid.as_bytes())[..], &latest_first].concat());
+        }
+        if ["store", "recall"].contains(&text_of(row, "operation")) {
+            let at = up(in_order(text_of(row, "created_at")).unwrap_or(0));
+            places.push([&[MATCHES][..], &at].concat());
+        }
+        places
+    },
+};
+const ALL_LOOKS: u8 = 0;
+const AT_SECRET: u8 = 1;
+/// What the statistics count, the oldest first.
+const MATCHES: u8 = 2;
+
+/// The master keys: of which kind each is, and since when and until when it was the active one. The key itself is in no record.
+pub(crate) const KEYS: Table = Table {
+    name: "cirislens_secrets_master_key_meta",
+    rows: spaces::SECRETS_KEYS,
+    lists: spaces::SECRETS_KEYS_LISTED,
+    keyed_by: KeyedBy::Texts(&["key_ref"]),
+    places: |_| vec![],
+};
+
+pub(crate) const FILTER: Table = Table {
+    name: "cirislens_secrets_filter_config",
+    rows: spaces::SECRETS_FILTER,
+    lists: spaces::SECRETS_FILTER_LISTED,
+    keyed_by: KeyedBy::Texts(&["config_id"]),
+    places: |_| vec![],
+};
+
+/// The list of the records that have this in the column it is made of.
+fn of(list: u8, value: &[u8]) -> Vec<u8> {
+    [&[list][..], &named(&[value])].concat()
+}
+
+/// The text in a column, or an empty one.
+fn text_of<'a>(row: &'a Row, column: &str) -> &'a str {
+    row.text_opt(column).ok().flatten().unwrap_or_default()
+}
+
+fn text_is(row: &Row, column: &str, want: &str) -> bool {
+    row.text_opt(column).is_ok_and(|is| is == Some(want))
+}
+
+/// A number for a time in a row that is in the order of the texts: the day, then whether there is a `T`, then the time of day.
+/// `None` for what is no time or has no year of four digits.
+fn in_order(text: &str) -> Option<i64> {
+    const DAY: i64 = 86_400_000_000;
+    let year = text.as_bytes().get(..4)?;
+    if !year.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let at = parse_datetime(text).ok()?.timestamp_micros();
+    let (day, time) = (at.div_euclid(DAY), at.rem_euclid(DAY));
+    Some((2 * day + i64::from(text.contains('T'))) * DAY + time)
+}
+
+/// A time as the tables of SQLite fill it in.
+fn filled_in(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
+fn now() -> DateTime<Utc> {
+    crate::host::clock::now()
+}
+
+fn time(row: &Row, column: &str) -> Result<DateTime<Utc>, Unread> {
+    parse_datetime(row.text(column)?).map_err(|_| Unread(format!("the column {column} is no time")))
+}
+
+/// The latest of the times in this column, by their texts.
+fn latest(rows: &[Row], column: &str) -> Result<Option<DateTime<Utc>>, Unread> {
+    let latest = rows
+        .iter()
+        .max_by(|a, b| text_of(a, column).cmp(text_of(b, column)));
+    latest
+        .filter(|row| row.cell(column).is_some())
+        .map(|row| time(row, column))
+        .transpose()
+}
+
+fn owned(text: Option<&str>) -> Option<String> {
+    text.map(str::to_owned)
+}
+
+fn reference(row: &Row) -> Done<SecretReference> {
+    let actions = row.text("auto_decapsulate_for_actions")?;
+    let actions = match actions.trim() {
+        "" => vec![],
+        actions => serde_json::from_str(actions).map_err(|_| {
+            Unread("the column auto_decapsulate_for_actions is no list of texts".into())
+        })?,
+    };
+    Ok(SecretReference {
+        uuid: row.text("secret_uuid")?.to_owned(),
+        description: row.text("description")?.to_owned(),
+        context_hint: owned(row.text_opt("context_hint")?),
+        sensitivity: sensitivity_from_str(row.text("sensitivity_level")?)?,
+        detected_pattern: row.text("detected_pattern")?.to_owned(),
+        auto_decapsulate_actions: actions,
+        created_at: time(row, "created_at")?,
+        last_accessed: match row.cell("last_accessed") {
+            Some(_) => Some(time(row, "last_accessed")?),
+            None => None,
+        },
+    })
+}
+
+fn look(row: &Row) -> Done<AccessLogEntry> {
+    Ok(AccessLogEntry {
+        log_id: row.int("log_id")?,
+        secret_uuid: owned(row.text_opt("secret_uuid")?),
+        accessor: row.text("accessor")?.to_owned(),
+        operation: access_op_from_str(row.text("operation")?)?,
+        action_type: owned(row.text_opt("action_type")?),
+        purpose: owned(row.text_opt("purpose")?),
+        success: row.flag("success")?,
+        error: owned(row.text_opt("error")?),
+        trace_id: owned(row.text_opt("trace_id")?),
+        thought_id: owned(row.text_opt("thought_id")?),
+        created_at: time(row, "created_at")?,
+    })
+}
+
+/// Write down who did what, with the next number.
+fn note(
+    store: &CegStore,
+    batch: &mut Batch,
+    did: &AuditRecord,
+    success: bool,
+    error: Option<&str>,
+) -> Kept<()> {
+    let mut row = Row::default();
+    row.set("log_id", LOOKS.next_number(store)?)
+        .set("secret_uuid", did.secret_uuid.map(|u| u.to_string()))
+        .set("accessor", did.accessor.as_str())
+        .set("operation", access_op_str(did.operation))
+        .set("action_type", did.action_type.clone())
+        .set("purpose", did.purpose.clone())
+        .set("success", success)
+        .set("error", error)
+        .set("trace_id", did.trace_id.clone())
+        .set("thought_id", did.thought_id.clone())
+        .set("created_at", filled_in(now()));
+    LOOKS.put(store, batch, &row)
+}
+
+/// Write what says only that somebody looked. Where the disk takes none, the answer goes out all the same.
+fn write_a_look(store: &CegStore, batch: Batch) -> Kept<()> {
+    match batch.write(store) {
+        Err(e) if disk_takes_none(&e) => {
+            tracing::warn!(error = %e, "ceg: who looked at a secret was not written down");
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+/// A look is over. `opened`: its secret was given out, and that is counted.
+async fn looked(ceg: &CegBackend, function: &'static str, did: AuditRecord, opened: bool) {
+    let done: Result<(), SecretsError> = ceg
+        .statements(function, move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut batch = Batch::default();
+            if let Some(uuid) = did.secret_uuid.filter(|_| opened) {
+                let key = SECRETS.at(&[&uuid.to_string()]);
+                // it may have been forgotten, or be under another key since
+                if let Some(mut row) = SECRETS.get(store, &key)? {
+                    let times = row.int("access_count")?.saturating_add(1);
+                    row.set("access_count", times)
+                        .set("last_accessed", fmt_datetime(now()));
+                    SECRETS.put(store, &mut batch, &row)?;
+                }
+            }
+            note(store, &mut batch, &did, true, None)?;
+            Ok(write_a_look(store, batch)?)
+        })
+        .await;
+    // the answer is there, and does not fail for this
+    if let Err(e) = done {
+        tracing::warn!(error = %e, "ceg: who looked at a secret was not written down");
+    }
+}
+
+/// Every record of a master key that can be read, and whether there is one that cannot.
+fn keys(store: &CegStore) -> Kept<(Vec<Row>, bool)> {
+    let (mut rows, mut damaged) = (vec![], false);
+    walk(store, KEYS.rows, &[], &[], &mut |key| {
+        match KEYS.get(store, key) {
+            Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => damaged = true,
+            row => rows.extend(row?),
+        }
+        Ok(true)
+    })?;
+    Ok((rows, damaged))
+}
+
+fn is_active(key: &Row) -> bool {
+    key.cell("activated_at").is_some() && key.cell("deactivated_at").is_none()
+}
+
+fn is_sealed(key: &Row) -> bool {
+    text_of(key, "key_kind") == hardware::KIND
+}
+
+/// What the store says of its active master key. "None" is said only where it is sure: a host begins anew then.
+fn active(store: &CegStore, absence: &Absence) -> Done<Option<ActiveRow>> {
+    let (keys, damaged) = keys(store)?;
+    let mut active = keys.iter().filter(|key| is_active(key));
+    let Some(key) = active.next() else {
+        if damaged || !absence.sure() {
+            return Err(SecretsError::Backend(
+                "ceg: the record of the active master key is damaged or may be lost. What is stored is left as it is; \
+                 rotate_master_key makes a new key beside it"
+                    .into(),
+            )
+            .into());
+        }
+        return Ok(None);
+    };
+    if active.next().is_some() {
+        return Err(SecretsError::Internal(
+            "more than one active master key; expected exactly 1".into(),
+        )
+        .into());
+    }
+    Ok(Some(ActiveRow {
+        key_ref: key.text("key_ref")?.to_owned(),
+        kind: key.text("key_kind")?.to_owned(),
+    }))
+}
+
+/// The key that this secret is under. Where the key's record is damaged or may be lost, it is looked for as a sealed one: that
+/// it is the right one is seen when the secret opens.
+fn stored_under(store: &CegStore, absence: &Absence, secret: &Row) -> Done<StoredUnder> {
+    let key_ref = secret.text("encryption_key_ref")?.to_owned();
+    let kind = match KEYS.get(store, &KEYS.at(&[&key_ref])) {
+        Ok(Some(key)) => owned(key.text_opt("key_kind")?),
+        Ok(None) if absence.sure() => None,
+        Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+            Some(hardware::KIND.to_owned())
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(StoredUnder { key_ref, kind })
+}
+
+fn sealed_of(row: &Row) -> Result<Sealed, Unread> {
+    Ok(Sealed {
+        ciphertext: row.bytes("encrypted_value")?.to_vec(),
+        salt: row.bytes("salt")?.to_vec(),
+        nonce: row.bytes("nonce")?.to_vec(),
+    })
+}
+
+fn set_sealed(row: &mut Row, sealed: Sealed, key_ref: &str) {
+    row.set("encrypted_value", sealed.ciphertext)
+        .set("encryption_key_ref", key_ref)
+        .set("salt", sealed.salt)
+        .set("nonce", sealed.nonce);
+}
+
+/// Whether something is under the seal's seed already: then no new one is made where it is missing. Beside what SQLite asks,
+/// a secret that is under a sealed key counts also where that key is not the active one, and so does what cannot be read.
+pub(in crate::store::ceg) fn seed_is_in_use(store: &CegStore, absence: &Absence) -> Kept<bool> {
+    #[derive(serde::Deserialize)]
+    struct ContentMaster {
+        kind: String,
+    }
+    let (keys, damaged) = keys(store)?;
+    if damaged || !absence.sure() {
+        return Ok(true);
+    }
+    for key in keys.iter().filter(|key| is_sealed(key)) {
+        let list = of(UNDER_KEY, text_of(key, "key_ref").as_bytes());
+        let first = store.facts(SECRETS.lists, &list, 1)?;
+        if is_active(key) || first.iter().any(|place| place.starts_with(&list)) {
+            return Ok(true);
+        }
+    }
+    for place in under(store, spaces::CONTENT_MASTER, &[])? {
+        match get::<ContentMaster>(store, spaces::CONTENT_MASTER, &place) {
+            Ok(Some(master)) if master.kind != hardware::KIND => {}
+            Ok(None) => {}
+            Ok(Some(_)) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+                return Ok(true)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+/// What needs the active master key, on a thread where it may take its time.
+async fn with_active<T: Send + 'static>(
+    ceg: &CegBackend,
+    function: &'static str,
+    work: impl FnOnce(&str, &[u8]) -> Result<T, SecretsError> + Send + 'static,
+) -> Result<T, SecretsError> {
+    let absence = ceg.absence();
+    let row = ceg
+        .store(function, move |store| active(store, &absence))
+        .await?;
+    crate::host::rt::dispatch_blocking(move || {
+        let master = opened_active(row)?;
+        let (key_ref, bytes) = (master.key_ref, Zeroizing::new(master.bytes));
+        work(&key_ref, &bytes)
+    })
+    .await
+}
+
+/// A secret that is to be kept.
+struct New {
+    /// Its record, without what is sealed and without its time.
+    row: Row,
+    uuid: Uuid,
+    text: Zeroizing<String>,
+    /// It is kept once: who brings the same text again gets the one that is there.
+    once: bool,
+    accessor: String,
+    /// The purpose in the note of it: it was stored, it was there, its id was another's.
+    purposes: [String; 3],
+}
+
+enum Came {
+    Stored(Row),
+    WasThere(Row),
+    IdIsTaken,
+}
+
+/// A record with what SQLite's table fills in.
+fn new_row(uuid: Uuid, description: &str, sensitivity: Sensitivity, pattern: &str) -> Row {
+    let mut row = Row::default();
+    row.set("secret_uuid", uuid.to_string())
+        .set("description", description)
+        .set("sensitivity_level", sensitivity_str(sensitivity))
+        .set("detected_pattern", pattern)
+        .set("access_count", 0)
+        .set("auto_decapsulate_for_actions", "[]")
+        .set("manual_access_only", false)
+        .set("record_schema_version", "1.0");
+    row
+}
+
+fn actions_text(actions: &[String]) -> Result<String, SecretsError> {
+    serde_json::to_string(actions)
+        .map_err(|e| SecretsError::Internal(format!("actions serialize: {e}")))
+}
+
+fn id_is_taken() -> SecretsError {
+    SecretsError::InvalidArgument("secret_uuid already in use for a different plaintext".into())
+}
+
+impl New {
+    /// Under the lock: keep it, or find the one that is there.
+    fn kept(&self, store: &CegStore, mut row: Row) -> Done<Came> {
+        let mut batch = Batch::default();
+        let there = match row.bytes_opt("content_hmac")? {
+            Some(hmac) => SECRETS.first_in(store, &of(KNOWN_AGAIN, hmac))?,
+            None => None,
+        };
+        let came = match there {
+            Some(there) => Came::WasThere(there),
+            None => match SECRETS.get(store, &SECRETS.key_of(&row)?) {
+                Ok(Some(_)) => Came::IdIsTaken,
+                // a damaged one can be written anew
+                Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+                    row.set("created_at", filled_in(now()));
+                    SECRETS.put(store, &mut batch, &row)?;
+                    Came::Stored(row)
+                }
+                Err(e) => return Err(e.into()),
+            },
+        };
+        let [stored, was_there, is_taken] = &self.purposes;
+        let (purpose, uuid, error) = match &came {
+            Came::Stored(_) => (stored, self.uuid, None),
+            Came::WasThere(there) => {
+                let uuid = Uuid::parse_str(there.text("secret_uuid")?);
+                let uuid = uuid.map_err(|_| Unread("the column secret_uuid is no uuid".into()))?;
+                (was_there, uuid, None)
+            }
+            Came::IdIsTaken => (is_taken, self.uuid, Some(id_is_taken().to_string())),
+        };
+        let did = AuditRecord::new(AccessOp::Store, &self.accessor)
+            .with_secret(uuid)
+            .with_purpose(purpose);
+        note(store, &mut batch, &did, error.is_none(), error.as_deref())?;
+        match &came {
+            Came::Stored(_) => batch.write(store)?,
+            _ => write_a_look(store, batch)?,
+        }
+        Ok(came)
+    }
+}
+
+/// Seal a new secret and keep it.
+async fn keep(ceg: &CegBackend, function: &'static str, new: New) -> Result<Came, SecretsError> {
+    let new = Arc::new(new);
+    loop {
+        let this = Arc::clone(&new);
+        let (key_ref, row) = with_active(ceg, function, move |key_ref, master| {
+            let mut row = this.row.clone();
+            set_sealed(
+                &mut row,
+                Sealed::new(master, this.text.as_bytes())?,
+                key_ref,
+            );
+            if this.once {
+                row.set("content_hmac", content_hmac(master, &this.text));
+            }
+            Ok((key_ref.to_owned(), row))
+        })
+        .await?;
+        let (this, absence) = (Arc::clone(&new), ceg.absence());
+        let came = ceg
+            .statements(function, move |s| {
+                let (store, _alone) = (s.store, s.lock());
+                let now = active(store, &absence)?;
+                if now.is_none_or(|now| now.key_ref != key_ref) {
+                    // another key became the active one meanwhile, and under the old one it would be left behind
+                    return Ok(None);
+                }
+                this.kept(store, row).map(Some)
+            })
+            .await?;
+        if let Some(came) = came {
+            return Ok(came);
+        }
+    }
+}
+
+fn claimed(came: Came) -> Result<ClaimResult<SecretReference>, SecretsError> {
+    const SAID: &str = "a secret that was kept";
+    Ok(match came {
+        Came::Stored(row) => ClaimResult::Stored(reference(&row).map_err(|e| e.said(SAID))?),
+        Came::WasThere(row) => {
+            ClaimResult::AlreadyClaimed(reference(&row).map_err(|e| e.said(SAID))?)
+        }
+        Came::IdIsTaken => return Err(id_is_taken()),
+    })
+}
+
+/// A secret as it was found when the master key was to be changed: its key, its nonce, which no other sealing has, and the rest.
+struct Found {
+    key: Vec<u8>,
+    nonce: Vec<u8>,
+    /// `None`: its columns cannot be read.
+    sealed: Option<(Sealed, StoredUnder)>,
+}
+
+/// Each secret that was sealed anew, by its key: the nonce it had before, and what it is now. `None`: it did not open.
+type Anew = HashMap<Vec<u8>, (Vec<u8>, Option<Sealed>)>;
+
+/// The secrets that are not among `anew`, or were sealed by somebody else since, the oldest first.
+fn not_yet_anew(store: &CegStore, absence: &Absence, anew: &Anew) -> Done<Vec<Found>> {
+    let mut found = vec![];
+    for row in secrets(store)? {
+        let (key, nonce) = (SECRETS.key_of(&row)?, nonce_of(&row));
+        if anew.get(&key).is_some_and(|(was, _)| *was == nonce) {
+            continue;
+        }
+        let sealed = sealed_of(&row)
+            .ok()
+            .zip(stored_under(store, absence, &row).ok());
+        found.push(Found { key, nonce, sealed });
+    }
+    Ok(found)
+}
+
+fn nonce_of(row: &Row) -> Vec<u8> {
+    let nonce = row.bytes_opt("nonce").ok().flatten();
+    nonce.unwrap_or_default().to_vec()
+}
+
+/// All of them, the oldest first. A damaged one is passed over: its text is lost under whatever key, and the store tells of it.
+fn secrets(store: &CegStore) -> Kept<Vec<Row>> {
+    let mut all = vec![];
+    SECRETS.each_in(store, &[ALL_SECRETS], &[ALL_SECRETS], &mut |row| {
+        all.push(row);
+        Ok(true)
+    })?;
+    all.reverse();
+    Ok(all)
+}
+
+/// Seal these anew under the master key `to`.
+fn seal_anew(found: Vec<Found>, to: &[u8], anew: &mut Anew) -> Result<(), SecretsError> {
+    // each old key is looked for once
+    let mut old: HashMap<String, Option<Zeroizing<Vec<u8>>>> = HashMap::new();
+    for Found { key, nonce, sealed } in found {
+        let now = match sealed {
+            None => None,
+            Some((sealed, under)) => {
+                let bytes = old.entry(under.key_ref.clone()).or_insert_with(|| {
+                    let bytes = under.master_bytes();
+                    bytes
+                        .inspect_err(|e| {
+                            tracing::warn!(why = e.kind(), "ceg: a master key does not open");
+                        })
+                        .ok()
+                        .map(Zeroizing::new)
+                });
+                match bytes {
+                    Some(bytes) => sealed.under_another(bytes, to)?,
+                    None => None,
+                }
+            }
+        };
+        anew.insert(key, (nonce, now));
+    }
+    Ok(())
+}
+
+/// So often the secrets that came meanwhile are sealed anew beside the work of others. What is left then is done under the lock.
+const ROUNDS: usize = 8;
+
+/// **Every secret under the master key `to`, and that one the active one**, in one commit. Where some do not open, the others
+/// go and the active key stays, as on SQLite. `new`: the key's record, if it is not in the store yet.
+async fn all_under(
+    ceg: &CegBackend,
+    function: &'static str,
+    to: String,
+    new: Option<Row>,
+    accessor: String,
+) -> Result<RotationResult, SecretsError> {
+    let start = crate::host::clock::monotonic_now();
+    let bytes = software_keys_get(&to).ok_or_else(|| {
+        SecretsError::Crypto("new master key not loaded — call rotate_master_key first".into())
+    })?;
+    let bytes = Arc::new(Zeroizing::new(bytes));
+    let mut anew = Anew::new();
+    let mut round = 0;
+    loop {
+        round += 1;
+        let absence = ceg.absence();
+        let (found, back) = ceg
+            .store(function, move |store| {
+                Ok((not_yet_anew(store, &absence, &anew)?, anew))
+            })
+            .await?;
+        anew = back;
+        let key = Arc::clone(&bytes);
+        anew = crate::host::rt::dispatch_blocking(move || {
+            seal_anew(found, &key, &mut anew)?;
+            Ok::<_, SecretsError>(anew)
+        })
+        .await?;
+        let (key, to, new, accessor) = (
+            Arc::clone(&bytes),
+            to.clone(),
+            new.clone(),
+            accessor.clone(),
+        );
+        let absence = ceg.absence();
+        let (done, back) = ceg
+            .statements(function, move |s| {
+                let (store, _alone) = (s.store, s.lock());
+                let came = not_yet_anew(store, &absence, &anew)?;
+                if !came.is_empty() {
+                    if round < ROUNDS {
+                        return Ok((None, anew));
+                    }
+                    seal_anew(came, &key, &mut anew)?;
+                }
+                let done = change_key(store, &to, new, &accessor, &mut anew)?;
+                Ok((Some(done), anew))
+            })
+            .await?;
+        anew = back;
+        if let Some((secrets_reencrypted, failures)) = done {
+            return Ok(RotationResult {
+                success: failures.is_empty(),
+                secrets_reencrypted,
+                failures,
+                duration_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+    }
+}
+
+/// The commit of [`all_under`]: how many were sealed anew, and which were not.
+fn change_key(
+    store: &CegStore,
+    to: &str,
+    new: Option<Row>,
+    accessor: &str,
+    anew: &mut Anew,
+) -> Done<(u64, Vec<String>)> {
+    let (mut batch, now) = (Batch::default(), fmt_datetime(now()));
+    let (mut keys, _) = keys(store)?;
+    let is_new = new.is_some();
+    keys.extend(new);
+    if !keys.iter().any(|key| text_of(key, "key_ref") == to) {
+        // its bytes are in this process, for another store
+        return Err(SecretsError::Backend(
+            "ceg: reencrypt_all: this store has no record of that master key".into(),
+        )
+        .into());
+    }
+    let (mut done, mut failures) = (0, vec![]);
+    for mut row in secrets(store)? {
+        match anew.remove(&SECRETS.key_of(&row)?) {
+            Some((_, Some(sealed))) => {
+                set_sealed(&mut row, sealed, to);
+                SECRETS.put(store, &mut batch, &row)?;
+                done += 1;
+            }
+            _ => failures.push(row.text("secret_uuid")?.to_owned()),
+        }
+    }
+    for key in &mut keys {
+        let is_it = text_of(key, "key_ref") == to;
+        let mut changed = is_it && is_new;
+        // one that does not open is still under its old key, and a call again can end it
+        if failures.is_empty() {
+            if is_it && key.cell("activated_at").is_none() {
+                key.set("activated_at", now.as_str());
+                changed = true;
+            } else if !is_it && key.cell("deactivated_at").is_none() {
+                key.set("deactivated_at", now.as_str())
+                    .set("rotated_to", to);
+                changed = true;
+            }
+        }
+        if changed {
+            KEYS.put(store, &mut batch, key)?;
+        }
+    }
+    let said = (!failures.is_empty()).then(|| format!("{} failures", failures.len()));
+    let did = AuditRecord::new(AccessOp::Reencrypt, accessor);
+    note(
+        store,
+        &mut batch,
+        &did,
+        failures.is_empty(),
+        said.as_deref(),
+    )?;
+    batch.write(store)?;
+    Ok((done, failures))
+}
 
 impl SecretsService for CegBackend {
     async fn store_secret(
@@ -18,8 +739,19 @@ impl SecretsService for CegBackend {
         value: String,
         accessor: String,
     ) -> Result<(), SecretsError> {
-        let _ = (key, value, accessor);
-        not_yet("store_secret")
+        let uuid = Uuid::new_v4();
+        let new = New {
+            row: new_row(uuid, &key, Sensitivity::Medium, "manual"),
+            uuid,
+            text: Zeroizing::new(value),
+            once: false,
+            accessor,
+            purposes: std::array::from_fn(|_| format!("manual-keyed: {key}")),
+        };
+        match keep(self, "store_secret", new).await? {
+            Came::IdIsTaken => Err(id_is_taken()),
+            Came::Stored(_) | Came::WasThere(_) => Ok(()),
+        }
     }
 
     async fn retrieve_secret(
@@ -27,8 +759,43 @@ impl SecretsService for CegBackend {
         key: &str,
         accessor: String,
     ) -> Result<Option<String>, SecretsError> {
-        let _ = (key, accessor);
-        not_yet("retrieve_secret")
+        let (list, absence) = (of(OF_NAME, key.as_bytes()), self.absence());
+        let found = self
+            .store("retrieve_secret", move |store| {
+                // the newest of this name. If that one is damaged it is an error, and not the one before it
+                let first = store.facts(SECRETS.lists, &list, 1)?.pop();
+                let first = first.filter(|place| place.starts_with(&list));
+                let row = match first {
+                    Some(place) => SECRETS.get(store, &place[place.len() - 32..])?,
+                    None => None,
+                };
+                let Some(row) = row else {
+                    absence.may_lack("retrieve_secret");
+                    return Ok(None);
+                };
+                let uuid = row.text("secret_uuid")?.to_owned();
+                let under = stored_under(store, &absence, &row)?;
+                Ok(Some((uuid, sealed_of(&row)?, under)))
+            })
+            .await?;
+        let mut did = AuditRecord::new(AccessOp::Retrieve, accessor).with_purpose(key);
+        let Some((uuid, sealed, under)) = found else {
+            looked(self, "retrieve_secret", did, false).await;
+            return Ok(None);
+        };
+        did.secret_uuid = Some(
+            Uuid::parse_str(&uuid)
+                .map_err(|e| SecretsError::Internal(format!("uuid parse: {e}")))?,
+        );
+        let text = crate::host::rt::dispatch_blocking(move || {
+            let master = Zeroizing::new(under.master_bytes()?);
+            sealed.open(&sealed.key(&master)?)
+        })
+        .await?;
+        let text = String::from_utf8(text)
+            .map_err(|_| SecretsError::Internal("ciphertext was not utf8".into()))?;
+        looked(self, "retrieve_secret", did, true).await;
+        Ok(Some(text))
     }
 
     async fn recall_secret(
@@ -38,8 +805,45 @@ impl SecretsService for CegBackend {
         accessor: String,
         decrypt: bool,
     ) -> Result<Option<SecretRecallResult>, SecretsError> {
-        let _ = (uuid, purpose, accessor, decrypt);
-        not_yet("recall_secret")
+        let uuid = Uuid::parse_str(uuid)
+            .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+        let (key, absence) = (SECRETS.at(&[&uuid.to_string()]), self.absence());
+        let found = self
+            .store("recall_secret", move |store| {
+                let Some(row) = SECRETS.get(store, &key)? else {
+                    absence.may_lack("recall_secret");
+                    return Ok(None);
+                };
+                let under = stored_under(store, &absence, &row)?;
+                Ok(Some((sealed_of(&row)?, under)))
+            })
+            .await?;
+        let mut answer = SecretRecallResult {
+            found: found.is_some(),
+            value: None,
+            error: None,
+        };
+        if let Some((sealed, under)) = found.filter(|_| decrypt) {
+            let opened = crate::host::rt::dispatch_blocking(move || {
+                let master = Zeroizing::new(under.master_bytes()?);
+                let key = sealed.key(&master)?;
+                Ok::<_, SecretsError>(sealed.open(&key))
+            })
+            .await?;
+            match opened {
+                Ok(text) => {
+                    let text = String::from_utf8(text)
+                        .map_err(|_| SecretsError::Internal("ciphertext not utf8".into()))?;
+                    answer.value = Some(text);
+                }
+                Err(e) => answer.error = Some(e.to_string()),
+            }
+        }
+        let did = AuditRecord::new(AccessOp::Recall, accessor)
+            .with_secret(uuid)
+            .with_purpose(purpose);
+        looked(self, "recall_secret", did, answer.value.is_some()).await;
+        Ok(Some(answer))
     }
 
     async fn list_stored_secrets(
@@ -47,37 +851,137 @@ impl SecretsService for CegBackend {
         limit: usize,
         filter: SecretsListFilter,
     ) -> Result<Vec<SecretReference>, SecretsError> {
-        let _ = (limit, filter);
-        not_yet("list_stored_secrets")
+        let (limit, absence) = (limit.min(10_000), self.absence());
+        self.store("list_stored_secrets", move |store| {
+            absence.may_lack("list_stored_secrets");
+            let wants = [
+                ("source_message_id", OF_SOURCE, filter.source_message_id),
+                ("detected_pattern", OF_PATTERN, filter.pattern),
+                (
+                    "sensitivity_level",
+                    OF_SENSITIVITY,
+                    filter.sensitivity.map(|s| sensitivity_str(s).to_owned()),
+                ),
+            ];
+            let after = filter.created_after.map(fmt_datetime);
+            let before = filter.created_before.map(fmt_datetime);
+            let fits = |row: &Row| {
+                let at = text_of(row, "created_at");
+                wants.iter().all(|(column, _, want)| {
+                    want.as_ref().is_none_or(|want| text_is(row, column, want))
+                }) && after.as_deref().is_none_or(|after| at >= after)
+                    && before.as_deref().is_none_or(|before| at < before)
+            };
+            // the list of the first thing that is asked for, from the newest that can fit to the oldest
+            let asked = wants
+                .iter()
+                .find_map(|(_, list, want)| want.as_ref().map(|want| of(*list, want.as_bytes())));
+            let list = asked.unwrap_or_else(|| vec![ALL_SECRETS]);
+            let mut from = list.clone();
+            if let Some(before) = before.as_deref().and_then(in_order) {
+                from.extend(down(before));
+            }
+            let oldest = after.as_deref().and_then(in_order);
+            let (mut all, mut wrong) = (vec![], None);
+            if limit == 0 {
+                return Ok(all);
+            }
+            SECRETS.each_in(store, &list, &from, &mut |row| {
+                let at = in_order(text_of(&row, "created_at"));
+                if oldest.zip(at).is_some_and(|(oldest, at)| at < oldest) {
+                    return Ok(false);
+                }
+                if fits(&row) {
+                    match reference(&row) {
+                        Ok(row) => all.push(row),
+                        Err(e) => wrong = Some(e),
+                    }
+                }
+                Ok(wrong.is_none() && all.len() < limit)
+            })?;
+            wrong.map_or(Ok(all), Err)
+        })
+        .await
     }
 
     async fn forget_secret(&self, uuid: &str, accessor: String) -> Result<bool, SecretsError> {
-        let _ = (uuid, accessor);
-        not_yet("forget_secret")
+        let uuid = Uuid::parse_str(uuid)
+            .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+        self.statements("forget_secret", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let mut batch = Batch::default();
+            let was_there = SECRETS.delete(store, &mut batch, &SECRETS.at(&[&uuid.to_string()]))?;
+            let did = AuditRecord::new(AccessOp::Forget, accessor).with_secret(uuid);
+            note(store, &mut batch, &did, was_there, None)?;
+            match was_there {
+                true => batch.write(store)?,
+                false => write_a_look(store, batch)?,
+            }
+            Ok(was_there)
+        })
+        .await
     }
 
     async fn decapsulate_secrets_in_parameters(
         &self,
-        action_type: &str,
-        action_params: serde_json::Value,
-        ctx: DecapsulationContext,
+        _action_type: &str,
+        _action_params: serde_json::Value,
+        _ctx: DecapsulationContext,
     ) -> Result<serde_json::Value, SecretsError> {
-        let _ = (action_type, action_params, ctx);
-        not_yet("decapsulate_secrets_in_parameters")
+        // as the other stores answer it: nothing does this yet
+        Err(SecretsError::Internal(
+            "decapsulate_secrets_in_parameters is not written for any store".into(),
+        ))
     }
 
     async fn encrypt(&self, plaintext: &str) -> Result<String, SecretsError> {
-        let _ = plaintext;
-        not_yet("encrypt")
+        let text = Zeroizing::new(plaintext.to_owned());
+        let sealed = with_active(self, "encrypt", move |_, master| {
+            Ok(Sealed::new(master, text.as_bytes())?.packed())
+        })
+        .await?;
+        let did = AuditRecord::new(AccessOp::Encrypt, "direct").with_purpose("direct encrypt");
+        looked(self, "encrypt", did, false).await;
+        Ok(sealed)
     }
 
     async fn decrypt(&self, ciphertext: &str) -> Result<String, SecretsError> {
-        let _ = ciphertext;
-        not_yet("decrypt")
+        let sealed = Sealed::unpacked(ciphertext)?;
+        let text = with_active(self, "decrypt", move |_, master| {
+            sealed.open(&sealed.key(master)?)
+        })
+        .await?;
+        let text = String::from_utf8(text)
+            .map_err(|_| SecretsError::Internal("ciphertext not utf8".into()))?;
+        let did = AuditRecord::new(AccessOp::Decrypt, "direct").with_purpose("direct decrypt");
+        looked(self, "decrypt", did, false).await;
+        Ok(text)
     }
 
     async fn get_filter_config(&self) -> Result<FilterConfig, SecretsError> {
-        not_yet("get_filter_config")
+        let absence = self.absence();
+        self.store("get_filter_config", move |store| {
+            let Some(row) = FILTER.get(store, &FILTER.at(&["global"]))? else {
+                absence.may_lack("get_filter_config");
+                return Ok(FilterConfig {
+                    config_id: "global".into(),
+                    config_value: serde_json::json!({}),
+                    version: 0,
+                    updated_at: now(),
+                    updated_by: "default".into(),
+                });
+            };
+            Ok(FilterConfig {
+                config_id: row.text("config_id")?.to_owned(),
+                config_value: row
+                    .json_opt("config_value")?
+                    .ok_or_else(|| Unread("the column config_value is empty".into()))?,
+                version: version_of(&row)?,
+                updated_at: time(&row, "updated_at")?,
+                updated_by: row.text("updated_by")?.to_owned(),
+            })
+        })
+        .await
     }
 
     async fn update_filter_config(
@@ -85,16 +989,82 @@ impl SecretsService for CegBackend {
         updates: FilterUpdateRequest,
         accessor: String,
     ) -> Result<FilterUpdateResult, SecretsError> {
-        let _ = (updates, accessor);
-        not_yet("update_filter_config")
+        let value = serde_json::to_string(&updates.new_config)
+            .map_err(|e| SecretsError::Internal(format!("config_value serialize: {e}")))?;
+        let mut row = Row::default();
+        row.set("config_id", updates.config_id)
+            .set("config_value", value)
+            .set("updated_at", fmt_datetime(now()))
+            .set("updated_by", accessor);
+        self.statements("update_filter_config", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let before = match FILTER.get(store, &FILTER.key_of(&row)?) {
+                Ok(Some(before)) => version_of(&before)?,
+                // a damaged one is written anew
+                Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+                    0
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let new_version = before.saturating_add(1);
+            row.set("version", new_version);
+            let mut batch = Batch::default();
+            FILTER.put(store, &mut batch, &row)?;
+            batch.write(store)?;
+            Ok(FilterUpdateResult {
+                new_version,
+                updated_at: time(&row, "updated_at")?,
+            })
+        })
+        .await
     }
 
     async fn get_service_stats(&self) -> Result<SecretsServiceStats, SecretsError> {
-        not_yet("get_service_stats")
+        const NAME: &str = "get_service_stats";
+        let absence = self.absence();
+        let (mut stats, key) = self
+            .store(NAME, move |store| {
+                absence.may_lack("get_service_stats");
+                let mut filters = vec![];
+                FILTER.each(store, &[], &mut |row| {
+                    filters.push(row);
+                    Ok(true)
+                })?;
+                let (mut put_away, _) = keys(store)?;
+                put_away.retain(|key| key.cell("deactivated_at").is_some());
+                // SQLite's `datetime('now', '-24 hours')`
+                let since = now() - chrono::Duration::hours(24);
+                let since = since.format("%Y-%m-%d %H:%M:%S").to_string();
+                let since = [&[MATCHES][..], &up(in_order(&since).unwrap_or(0))].concat();
+                let mut matches = 0;
+                walk(store, LOOKS.lists, &[MATCHES], &since, &mut |_| {
+                    matches += 1;
+                    Ok(true)
+                })?;
+                let is_empty = |row: &&Row| text_of(row, "config_value") == "{}";
+                let stats = SecretsServiceStats {
+                    total_secrets: SECRETS.count(store)?,
+                    active_filters: filters.iter().filter(|f| !is_empty(f)).count() as u64,
+                    filter_matches_today: matches,
+                    last_filter_update: latest(&filters, "updated_at")?,
+                    encryption_enabled: false,
+                    hardware_key_active: false,
+                    master_key: MasterKeyState::Unknown,
+                    last_rotation: latest(&put_away, "activated_at")?,
+                    rotation_count: put_away.len() as u64,
+                };
+                let key = active(store, &absence).map_err(|e| e.said(NAME));
+                Ok::<_, Failed<SecretsError>>((stats, key))
+            })
+            .await?;
+        (stats.master_key, stats.hardware_key_active) =
+            crate::host::rt::dispatch_blocking(move || state_of_active(key)).await;
+        stats.encryption_enabled = stats.master_key == MasterKeyState::Usable;
+        Ok(stats)
     }
 
     async fn is_healthy(&self) -> Result<bool, SecretsError> {
-        not_yet("is_healthy")
+        Ok(with_active(self, "is_healthy", |_, _| Ok(())).await.is_ok())
     }
 
     async fn get_access_logs(
@@ -102,8 +1072,31 @@ impl SecretsService for CegBackend {
         secret_uuid: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AccessLogEntry>, SecretsError> {
-        let _ = (secret_uuid, limit);
-        not_yet("get_access_logs")
+        let list = match secret_uuid {
+            Some(uuid) => {
+                let uuid = Uuid::parse_str(uuid)
+                    .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+                of(AT_SECRET, uuid.to_string().as_bytes())
+            }
+            None => vec![ALL_LOOKS],
+        };
+        let (limit, absence) = (limit.min(10_000), self.absence());
+        self.store("get_access_logs", move |store| {
+            absence.may_lack("get_access_logs");
+            let (mut all, mut wrong) = (vec![], None);
+            if limit == 0 {
+                return Ok(all);
+            }
+            LOOKS.each_in(store, &list, &list, &mut |row| {
+                match look(&row) {
+                    Ok(row) => all.push(row),
+                    Err(e) => wrong = Some(e),
+                }
+                Ok(wrong.is_none() && all.len() < limit)
+            })?;
+            wrong.map_or(Ok(all), Err)
+        })
+        .await
     }
 
     async fn reencrypt_all(
@@ -111,8 +1104,8 @@ impl SecretsService for CegBackend {
         new_master_key_ref: MasterKeyRef,
         accessor: String,
     ) -> Result<RotationResult, SecretsError> {
-        let _ = (new_master_key_ref, accessor);
-        not_yet("reencrypt_all")
+        let to = key_ref_of(&new_master_key_ref).to_owned();
+        all_under(self, "reencrypt_all", to, None, accessor).await
     }
 
     async fn rotate_master_key(
@@ -120,19 +1113,129 @@ impl SecretsService for CegBackend {
         new_master: Option<Vec<u8>>,
         accessor: String,
     ) -> Result<MasterKeyRef, SecretsError> {
-        let _ = (new_master, accessor);
-        not_yet("rotate_master_key")
+        let bytes = new_master_bytes(new_master)?;
+        let handle = Uuid::new_v4().to_string();
+        // before the record is there, and it stays if the write fails: then the record may be there all the same
+        software_keys_put(handle.clone(), bytes)?;
+        let key_ref = handle.clone();
+        self.statements("rotate_master_key", move |s| {
+            let (store, _alone) = (s.store, s.lock());
+            let now = fmt_datetime(now());
+            // the first one is the active one at once. Another waits for `reencrypt_all`
+            let (keys, _) = keys(store)?;
+            let first = !keys.iter().any(is_active);
+            let mut row = Row::default();
+            row.set("key_ref", key_ref)
+                .set("key_kind", "software")
+                .set("created_at", now.as_str())
+                .set("activated_at", first.then_some(now));
+            let mut batch = Batch::default();
+            KEYS.put(store, &mut batch, &row)?;
+            let did = AuditRecord::new(AccessOp::Rotate, accessor);
+            note(store, &mut batch, &did, true, None)?;
+            Ok::<_, Failed<SecretsError>>(batch.write(store)?)
+        })
+        .await?;
+        Ok(MasterKeyRef::Software { handle })
     }
 
     async fn test_encryption(&self) -> Result<bool, SecretsError> {
-        not_yet("test_encryption")
+        let probe = "ciris-encryption-health-probe";
+        let sealed = self.encrypt(probe).await?;
+        Ok(self.decrypt(&sealed).await? == probe)
     }
 
     async fn migrate_to_hardware_key(
         &self,
         accessor: String,
     ) -> Result<MasterKeyRef, SecretsError> {
-        let _ = accessor;
-        not_yet("migrate_to_hardware_key")
+        const NAME: &str = "migrate_to_hardware_key";
+        let absence = self.absence();
+        let in_use = self
+            .store(NAME, move |store| {
+                Ok::<_, Failed<SecretsError>>(seed_is_in_use(store, &absence)?)
+            })
+            .await?;
+        let (master, descriptor) = crate::host::rt::dispatch_blocking(move || {
+            hardware::derive_hardware_master_key(!in_use)
+        })
+        .await?;
+        let key_id = Uuid::new_v4().to_string();
+        software_keys_put(key_id.clone(), master)?;
+        let mut row = Row::default();
+        row.set("key_ref", key_id.as_str())
+            .set("key_kind", hardware::KIND)
+            .set("descriptor", descriptor.as_str())
+            .set("created_at", fmt_datetime(now()));
+        let done = all_under(self, NAME, key_id.clone(), Some(row), accessor).await?;
+        if !done.success {
+            return Err(SecretsError::Crypto(format!(
+                "hardware migration re-encrypted {} secret(s) but {} failed — \
+                 the secrets store is partially migrated; resolve the failed rows and retry",
+                done.secrets_reencrypted,
+                done.failures.len(),
+            )));
+        }
+        Ok(MasterKeyRef::Hardware { key_id, descriptor })
+    }
+
+    async fn try_claim_secret(
+        &self,
+        plaintext: &str,
+        description: &str,
+        sensitivity: Sensitivity,
+        auto_decapsulate_for_actions: Vec<String>,
+        accessor: String,
+    ) -> Result<ClaimResult<SecretReference>, SecretsError> {
+        let uuid = Uuid::new_v4();
+        let mut row = new_row(uuid, description, sensitivity, "manual");
+        row.set(
+            "auto_decapsulate_for_actions",
+            actions_text(&auto_decapsulate_for_actions)?,
+        );
+        let new = New {
+            row,
+            uuid,
+            text: Zeroizing::new(plaintext.to_owned()),
+            once: true,
+            accessor,
+            purposes: ["stored", "already_claimed", "failed"]
+                .map(|how| format!("try_claim_secret {how}: {description}")),
+        };
+        claimed(keep(self, "try_claim_secret", new).await?)
+    }
+
+    async fn store_detected_secret(
+        &self,
+        payload: DetectedSecret,
+        accessor: String,
+    ) -> Result<ClaimResult<SecretReference>, SecretsError> {
+        let uuid = check_detected(&payload)?;
+        let pattern = &payload.detected_pattern;
+        let mut row = new_row(uuid, &payload.description, payload.sensitivity, pattern);
+        row.set("context_hint", payload.context_hint)
+            .set("source_message_id", payload.source_message_id)
+            .set(
+                "auto_decapsulate_for_actions",
+                actions_text(&payload.auto_decapsulate_for_actions)?,
+            )
+            .set("manual_access_only", payload.manual_access_only);
+        let new = New {
+            row,
+            uuid,
+            purposes: ["stored", "already_claimed", "failed"]
+                .map(|how| format!("store_detected_secret {how}: {pattern}")),
+            text: Zeroizing::new(payload.value),
+            once: true,
+            accessor,
+        };
+        claimed(keep(self, "store_detected_secret", new).await?)
     }
 }
+
+fn version_of(row: &Row) -> Result<i32, Unread> {
+    i32::try_from(row.int("version")?).map_err(|_| Unread("the column version is too large".into()))
+}
+
+#[cfg(test)]
+mod tests;
