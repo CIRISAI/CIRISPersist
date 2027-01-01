@@ -33,6 +33,7 @@ use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::federation::erasable::with_disclosures;
+use ciris_persist::present::k5::mls::CommitHead;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -1335,6 +1336,11 @@ struct Removal {
 }
 
 async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
+    removal_that_names(dsn, w, leaf, true).await
+}
+
+/// The same, and whether the removal holds b's vouch good.
+async fn removal_that_names(dsn: &str, w: &Vw, leaf: u8, the_vouch: bool) -> Removal {
     let l = |b: u8| [b; 32];
     let p_rec = RowId::of_statement(&w.p.record).unwrap();
     let b = person(dsn, "user").await;
@@ -1373,6 +1379,7 @@ async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
     )
     .await;
     w.pres.borrow_mut().extend(mb.creds);
+    let held_good = [mb.id.0];
     // the person removes b: p proposes, h assents
     let cites: Vec<[u8; 32]> = [p_rec, rec_b, rec_h, add_b, add_h, yes_row]
         .iter()
@@ -1394,7 +1401,7 @@ async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
             // b's vouch is held good (Kernel 0.7.4: a removal disowns the
             // removed device's acts it does not name), so a Commit that
             // seated b before the removal still stands.
-            trusted_through: &[mb.id.0],
+            trusted_through: if the_vouch { &held_good } else { &[] },
             asserted_at_ms: 3_000,
         },
     )
@@ -1436,6 +1443,83 @@ async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
         vouch: mb.id,
     }
 }
+
+/// **A removed device leaves its room's group a head, also where the removal names none of its acts**
+/// (CC 2.7.10, CC 3.3.6.4; Kernel 0.16.0). The Commit that seated it was made while it was on the
+/// list, and stands. Whoever goes on makes the next one without it, and that one stands, too.
+async fn a_removal_leaves_the_group_a_head(dsn: &str) {
+    for (the_vouch, leaf) in [(true, 0x75), (false, 0x76)] {
+        let w = world(dsn).await;
+        let l = |b: u8| [b; 32];
+        let chat = MlsGroup::Chat { gen: 0 };
+        let me = w.p.pen.iss.clone();
+        let vp = vouch(
+            &w,
+            l(leaf + 4),
+            500,
+            500 + 10 * DAY,
+            2_000,
+            RoomVoice::Public,
+        )
+        .await;
+        let r = removal_that_names(dsn, &w, leaf, the_vouch).await;
+        let pen_h = Pen {
+            kid: r.h.pen.kid,
+            iss: me.clone(),
+        };
+        let mh = make_vouch(
+            &r.h,
+            &pen_h,
+            &[&w.p.engine],
+            &[],
+            l(leaf + 8),
+            &[&w.group],
+            (500, 500 + 10 * DAY, 2_100),
+            RoomVoice::Public,
+        )
+        .await;
+        w.pres.borrow_mut().extend(mh.creds.clone());
+        let with_b = commit_naming(&w, &[r.add_b, r.add_h, r.yes_row], 6_000).await;
+        let mut st = MlsState {
+            trees: [(
+                with_b,
+                vec![me.clone(), r.b.pen.iss.clone(), r.h.pen.iss.clone()],
+            )]
+            .into_iter()
+            .collect(),
+            vouches: [vp, r.vouch, mh.id].into_iter().collect(),
+        };
+        let e = &w.p.engine;
+        let what = format!("the removal names the vouch: {the_vouch}");
+        let head = e
+            .mls_commit_head(&w.gid, &[], chat, Trees::Stated(&st))
+            .await
+            .expect("read");
+        assert_eq!(head, CommitHead::One(with_b), "{what}");
+        let ended = e
+            .mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st))
+            .await
+            .expect("read");
+        let ended: Vec<_> = ended
+            .into_iter()
+            .filter(|x| x.device == r.b.pen.iss)
+            .collect();
+        assert_eq!(ended.len(), 1, "{what}: {ended:?}");
+        let without_b = commit_after(&w, &with_b, &ended[0].cite, 6_110).await;
+        st.trees
+            .insert(without_b, vec![me.clone(), r.h.pen.iss.clone()]);
+        let head = e
+            .mls_commit_head(&w.gid, &[], chat, Trees::Stated(&st))
+            .await
+            .expect("read");
+        assert_eq!(head, CommitHead::One(without_b), "{what}");
+    }
+}
+
+both!(
+    a_removed_device_leaves_its_group_a_head,
+    a_removal_leaves_the_group_a_head
+);
 
 /// A vouch whose SIGNING KEY was ended is at its end: `VouchEndHow::KeyEnded`,
 /// where the ending is in the anchor's causal past (CC M11''), whether the key
