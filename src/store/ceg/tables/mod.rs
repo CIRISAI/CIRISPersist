@@ -582,4 +582,6 @@ pub(crate) const ALL: &[&Table] = &[
     &tasks::TASKS,
     #[cfg(feature = "cirislens_thoughts")]
     &thoughts::THOUGHTS,
+    #[cfg(feature = "cirislens_tickets")]
+    &tickets::TICKETS,
 ];
