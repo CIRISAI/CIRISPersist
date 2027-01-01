@@ -47,77 +47,27 @@
 
 use std::sync::Arc;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
-use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::key_cache::{software_keys_get, software_keys_put, software_keys_remove};
+use super::sealing::{
+    access_op_from_str, access_op_str, check_detected, content_hmac, fmt_datetime, key_ref_of,
+    new_master_bytes, opened_active, parse_datetime, sensitivity_from_str, sensitivity_str,
+    state_of_active, ActiveRow, AuditRecord, MasterKey, Sealed, StoredUnder,
+};
 use super::service::SecretsService;
 use super::types::{
     AccessLogEntry, AccessOp, DecapsulationContext, FilterConfig, FilterUpdateRequest,
     FilterUpdateResult, MasterKeyRef, MasterKeyState, RotationResult, SecretRecallResult,
     SecretReference, SecretsListFilter, SecretsServiceStats,
 };
-use super::{crypto, hardware, SecretsError};
+use super::{hardware, SecretsError};
 use crate::pipeline::classify::Sensitivity;
 use crate::ClaimResult;
 
 // ─── helpers ────────────────────────────────────────────────────────
-
-/// Translate a Sensitivity enum into the lowercased token V010's
-/// CHECK constraint accepts.
-fn sensitivity_str(s: Sensitivity) -> &'static str {
-    match s {
-        Sensitivity::Low => "low",
-        Sensitivity::Medium => "medium",
-        Sensitivity::High => "high",
-        Sensitivity::Critical => "critical",
-    }
-}
-
-fn sensitivity_from_str(s: &str) -> Result<Sensitivity, SecretsError> {
-    match s {
-        "low" => Ok(Sensitivity::Low),
-        "medium" => Ok(Sensitivity::Medium),
-        "high" => Ok(Sensitivity::High),
-        "critical" => Ok(Sensitivity::Critical),
-        other => Err(SecretsError::Backend(format!(
-            "unknown sensitivity_level: {other}"
-        ))),
-    }
-}
-
-fn access_op_str(op: AccessOp) -> &'static str {
-    match op {
-        AccessOp::Store => "store",
-        AccessOp::Retrieve => "retrieve",
-        AccessOp::Recall => "recall",
-        AccessOp::Forget => "forget",
-        AccessOp::Encrypt => "encrypt",
-        AccessOp::Decrypt => "decrypt",
-        AccessOp::Reencrypt => "reencrypt",
-        AccessOp::Rotate => "rotate",
-    }
-}
-
-fn access_op_from_str(s: &str) -> Result<AccessOp, SecretsError> {
-    match s {
-        "store" => Ok(AccessOp::Store),
-        "retrieve" => Ok(AccessOp::Retrieve),
-        "recall" => Ok(AccessOp::Recall),
-        "forget" => Ok(AccessOp::Forget),
-        "encrypt" => Ok(AccessOp::Encrypt),
-        "decrypt" => Ok(AccessOp::Decrypt),
-        "reencrypt" => Ok(AccessOp::Reencrypt),
-        "rotate" => Ok(AccessOp::Rotate),
-        other => Err(SecretsError::Backend(format!(
-            "unknown access_log.operation: {other}"
-        ))),
-    }
-}
 
 /// Translate a rusqlite::Error into a SecretsError variant. By
 /// convention constraint violations become `Conflict`-style backend
@@ -162,24 +112,6 @@ fn commit_is_unique_violation(e: &rusqlite::Error) -> bool {
     is_unique_violation(e)
 }
 
-/// Parse an RFC 3339 TEXT timestamp (with or without 'T'). Mirrors
-/// the helper in `audit/sqlite.rs` and `incident/sqlite.rs`.
-fn parse_datetime(s: &str) -> Result<DateTime<Utc>, SecretsError> {
-    let normalized = if s.contains('T') {
-        s.to_owned()
-    } else {
-        format!("{}+00:00", s.replacen(' ', "T", 1))
-    };
-    DateTime::parse_from_rfc3339(&normalized)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|e| SecretsError::Backend(format!("datetime parse: {e} (raw={s})")))
-}
-
-/// Format a UTC DateTime as RFC 3339 with microsecond precision.
-fn fmt_datetime(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-}
-
 /// Parse the JSON-array TEXT representation of
 /// auto_decapsulate_for_actions back into a Vec<String>. Empty array
 /// is the default per V010.
@@ -192,60 +124,6 @@ fn parse_actions(s: &str) -> Result<Vec<String>, SecretsError> {
             "auto_decapsulate_for_actions JSON decode: {e} (raw={s})"
         ))
     })
-}
-
-/// Bookkeeping for one method call — composes the access_log row
-/// that every impl must write before returning. Duplicated from the
-/// Postgres impl; backend-independent.
-struct AuditRecord {
-    secret_uuid: Option<Uuid>,
-    accessor: String,
-    operation: AccessOp,
-    action_type: Option<String>,
-    purpose: Option<String>,
-    trace_id: Option<String>,
-    thought_id: Option<String>,
-}
-
-impl AuditRecord {
-    fn new(operation: AccessOp, accessor: impl Into<String>) -> Self {
-        Self {
-            secret_uuid: None,
-            accessor: accessor.into(),
-            operation,
-            action_type: None,
-            purpose: None,
-            trace_id: None,
-            thought_id: None,
-        }
-    }
-
-    fn with_secret(mut self, uuid: Uuid) -> Self {
-        self.secret_uuid = Some(uuid);
-        self
-    }
-
-    fn with_purpose(mut self, p: impl Into<String>) -> Self {
-        self.purpose = Some(p.into());
-        self
-    }
-}
-
-/// The active row of `cirislens_secrets_master_key_meta`.
-struct ActiveRow {
-    key_ref: String,
-    kind: String,
-    descriptor: Option<String>,
-}
-
-/// In-memory bundle resolved from `cirislens_secrets_master_key_meta`.
-struct MasterKey {
-    key_ref: String,
-    #[allow(dead_code)]
-    kind: String,
-    #[allow(dead_code)]
-    descriptor: Option<String>,
-    bytes: Vec<u8>,
 }
 
 // ─── backend ────────────────────────────────────────────────────────
@@ -321,12 +199,7 @@ impl SqliteSecretsBackend {
     /// rotate_master_key first); >1 = invariant violation (V043 makes
     /// this DB-unrepresentable), surfaces as Internal.
     async fn active_master_key(&self) -> Result<MasterKey, SecretsError> {
-        match self.active_row()? {
-            Some(row) => opened(row),
-            None => Err(SecretsError::Crypto(
-                "no active master key. Initialize via rotate_master_key first.".into(),
-            )),
-        }
+        opened_active(self.active_row()?)
     }
 
     /// v63.12.0 — what the store says of its active master key, whether or not it opens.
@@ -334,7 +207,7 @@ impl SqliteSecretsBackend {
         let guard = self.conn.lock();
         let mut stmt = guard
             .prepare(
-                "SELECT key_ref, key_kind, descriptor \
+                "SELECT key_ref, key_kind \
                  FROM cirislens_secrets_master_key_meta \
                  WHERE activated_at IS NOT NULL AND deactivated_at IS NULL \
                  ORDER BY activated_at DESC \
@@ -346,7 +219,6 @@ impl SqliteSecretsBackend {
                 Ok(ActiveRow {
                     key_ref: row.get(0)?,
                     kind: row.get(1)?,
-                    descriptor: row.get(2)?,
                 })
             })
             .map_err(|e| map_sqlite_error(e, "active_master_key query"))?;
@@ -360,25 +232,6 @@ impl SqliteSecretsBackend {
             ));
         }
         Ok(rows.pop())
-    }
-}
-
-/// The master key that a stored secret is under.
-struct StoredUnder {
-    key_ref: String,
-    /// `None`: the store has no row of this key.
-    kind: Option<String>,
-}
-
-impl StoredUnder {
-    /// v63.12.0 — a sealed key opens here too. Until this release only
-    /// [`SqliteSecretsBackend::active_master_key`] opened one, so after a restart the first secret
-    /// that was asked for could not be read unless something else had asked before.
-    fn master_bytes(&self) -> Result<Vec<u8>, SecretsError> {
-        let key_ref = &self.key_ref;
-        hardware::master_bytes(key_ref, self.kind.as_deref())?.ok_or_else(|| {
-            SecretsError::Crypto(format!("master key {key_ref} unavailable in-process"))
-        })
     }
 }
 
@@ -416,33 +269,6 @@ impl SqliteSecretsBackend {
     }
 }
 
-/// The active master key with its bytes.
-///
-/// v1.10.0 (#87) — a hardware-backed master key is deterministically re-derivable from its
-/// TPM-sealed seed (HKDF over a stable seed + context). After a process restart the in-process
-/// cache is empty; it is re-derived and put back rather than failing — this is what makes the
-/// hardware migration durable across restarts. A *software* key has no such recovery path (its
-/// bytes lived only in memory), so that case stays fatal.
-fn opened(row: ActiveRow) -> Result<MasterKey, SecretsError> {
-    let ActiveRow {
-        key_ref,
-        kind,
-        descriptor,
-    } = row;
-    let bytes = hardware::master_bytes(&key_ref, Some(&kind))?.ok_or_else(|| {
-        SecretsError::Crypto(format!(
-            "active master key {key_ref} has no in-memory bytes — \
-             restart cleared the in-process key store"
-        ))
-    })?;
-    Ok(MasterKey {
-        key_ref,
-        kind,
-        descriptor,
-        bytes,
-    })
-}
-
 // ─── SecretsService impl ────────────────────────────────────────────
 
 impl SecretsService for SqliteSecretsBackend {
@@ -454,17 +280,12 @@ impl SecretsService for SqliteSecretsBackend {
     ) -> Result<(), SecretsError> {
         let secret_uuid = Uuid::new_v4();
         let master = self.active_master_key().await?;
-        let salt = crypto::random_salt()?;
-        let nonce = crypto::random_nonce()?;
-        let secret_key = crypto::derive_secret_key(&master.bytes, &salt)?;
-        let ciphertext = crypto::encrypt(&secret_key, &nonce, value.as_bytes())?;
+        let sealed = Sealed::new(&master.bytes, value.as_bytes())?;
 
         let conn = self.conn.clone();
         let secret_uuid_str = secret_uuid.to_string();
         let key_for_desc = key.clone();
         let key_ref = master.key_ref.clone();
-        let salt_vec = salt.to_vec();
-        let nonce_vec = nonce.to_vec();
         let result = (move || -> Result<(), SecretsError> {
             let guard = conn.lock();
             guard
@@ -475,10 +296,10 @@ impl SecretsService for SqliteSecretsBackend {
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         secret_uuid_str,
-                        ciphertext,
+                        sealed.ciphertext,
                         key_ref,
-                        salt_vec,
-                        nonce_vec,
+                        sealed.salt,
+                        sealed.nonce,
                         key_for_desc,
                         "medium",
                         "manual",
@@ -510,46 +331,46 @@ impl SecretsService for SqliteSecretsBackend {
     ) -> Result<Option<String>, SecretsError> {
         let conn = self.conn.clone();
         let key_owned = key.to_owned();
-        let row_opt = (
-            move || -> Result<Option<(String, Vec<u8>, StoredUnder, Vec<u8>, Vec<u8>)>, SecretsError> {
-                let guard = conn.lock();
-                guard
-                    .query_row(
-                        "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
+        let row_opt = (move || -> Result<Option<(String, Sealed, StoredUnder)>, SecretsError> {
+            let guard = conn.lock();
+            guard
+                .query_row(
+                    "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
                                 (SELECT key_kind FROM cirislens_secrets_master_key_meta \
                                  WHERE key_ref = encryption_key_ref) \
                          FROM cirislens_secrets_secrets \
                          WHERE description = ?1 \
                          ORDER BY created_at DESC LIMIT 1",
-                        params![key_owned],
-                        |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, Vec<u8>>(1)?,
-                                StoredUnder {
-                                    key_ref: row.get(2)?,
-                                    kind: row.get(5)?,
-                                },
-                                row.get::<_, Vec<u8>>(3)?,
-                                row.get::<_, Vec<u8>>(4)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .map_err(|e| map_sqlite_error(e, "retrieve_secret lookup"))
-            })()?;
+                    params![key_owned],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            Sealed {
+                                ciphertext: row.get(1)?,
+                                salt: row.get(3)?,
+                                nonce: row.get(4)?,
+                            },
+                            StoredUnder {
+                                key_ref: row.get(2)?,
+                                kind: row.get(5)?,
+                            },
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "retrieve_secret lookup"))
+        })()?;
 
         let (audit, plaintext) = match row_opt {
             None => (
                 AuditRecord::new(AccessOp::Retrieve, &accessor).with_purpose(key),
                 None,
             ),
-            Some((uuid_str, ct, under, salt, nonce)) => {
+            Some((uuid_str, sealed, under)) => {
                 let uuid = Uuid::parse_str(&uuid_str)
                     .map_err(|e| SecretsError::Internal(format!("uuid parse: {e}")))?;
                 let master_bytes = under.master_bytes()?;
-                let sk = crypto::derive_secret_key(&master_bytes, &salt)?;
-                let pt = crypto::decrypt(&sk, &nonce, &ct)?;
+                let pt = sealed.open(&sealed.key(&master_bytes)?)?;
                 let pt = String::from_utf8(pt)
                     .map_err(|e| SecretsError::Internal(format!("ciphertext was not utf8: {e}")))?;
                 (
@@ -597,32 +418,33 @@ impl SecretsService for SqliteSecretsBackend {
             .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
         let conn = self.conn.clone();
         let uuid_str = parsed_uuid.to_string();
-        let row_opt =
-            (move || -> Result<Option<(Vec<u8>, StoredUnder, Vec<u8>, Vec<u8>)>, SecretsError> {
-                let guard = conn.lock();
-                guard
-                    .query_row(
-                        "SELECT encrypted_value, encryption_key_ref, salt, nonce, \
+        let row_opt = (move || -> Result<Option<(Sealed, StoredUnder)>, SecretsError> {
+            let guard = conn.lock();
+            guard
+                .query_row(
+                    "SELECT encrypted_value, encryption_key_ref, salt, nonce, \
                                 (SELECT key_kind FROM cirislens_secrets_master_key_meta \
                                  WHERE key_ref = encryption_key_ref) \
                          FROM cirislens_secrets_secrets \
                          WHERE secret_uuid = ?1",
-                        params![uuid_str],
-                        |row| {
-                            Ok((
-                                row.get::<_, Vec<u8>>(0)?,
-                                StoredUnder {
-                                    key_ref: row.get(1)?,
-                                    kind: row.get(4)?,
-                                },
-                                row.get::<_, Vec<u8>>(2)?,
-                                row.get::<_, Vec<u8>>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .map_err(|e| map_sqlite_error(e, "recall_secret lookup"))
-            })()?;
+                    params![uuid_str],
+                    |row| {
+                        Ok((
+                            Sealed {
+                                ciphertext: row.get(0)?,
+                                salt: row.get(2)?,
+                                nonce: row.get(3)?,
+                            },
+                            StoredUnder {
+                                key_ref: row.get(1)?,
+                                kind: row.get(4)?,
+                            },
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "recall_secret lookup"))
+        })()?;
 
         let result = match row_opt {
             None => Some(SecretRecallResult {
@@ -630,7 +452,7 @@ impl SecretsService for SqliteSecretsBackend {
                 value: None,
                 error: None,
             }),
-            Some((ct, under, salt, nonce)) => {
+            Some((sealed, under)) => {
                 if !decrypt {
                     Some(SecretRecallResult {
                         found: true,
@@ -639,8 +461,7 @@ impl SecretsService for SqliteSecretsBackend {
                     })
                 } else {
                     let master_bytes = under.master_bytes()?;
-                    let sk = crypto::derive_secret_key(&master_bytes, &salt)?;
-                    match crypto::decrypt(&sk, &nonce, &ct) {
+                    match sealed.open(&sealed.key(&master_bytes)?) {
                         Ok(pt) => {
                             // Bump access_count.
                             let conn = self.conn.clone();
@@ -841,16 +662,7 @@ impl SecretsService for SqliteSecretsBackend {
 
     async fn encrypt(&self, plaintext: &str) -> Result<String, SecretsError> {
         let master = self.active_master_key().await?;
-        let salt = crypto::random_salt()?;
-        let nonce = crypto::random_nonce()?;
-        let secret_key = crypto::derive_secret_key(&master.bytes, &salt)?;
-        let ct = crypto::encrypt(&secret_key, &nonce, plaintext.as_bytes())?;
-        // Pack: salt(32) || nonce(12) || ct
-        let mut packed = Vec::with_capacity(salt.len() + nonce.len() + ct.len());
-        packed.extend_from_slice(&salt);
-        packed.extend_from_slice(&nonce);
-        packed.extend_from_slice(&ct);
-        let out = BASE64.encode(&packed);
+        let out = Sealed::new(&master.bytes, plaintext.as_bytes())?.packed();
         let _ = self
             .secrets_audit(
                 AuditRecord::new(AccessOp::Encrypt, "direct").with_purpose("direct encrypt"),
@@ -862,21 +674,9 @@ impl SecretsService for SqliteSecretsBackend {
     }
 
     async fn decrypt(&self, ciphertext: &str) -> Result<String, SecretsError> {
-        let raw = BASE64
-            .decode(ciphertext.as_bytes())
-            .map_err(|e| SecretsError::InvalidArgument(format!("base64 decode: {e}")))?;
-        if raw.len() < crypto::SALT_LEN + crypto::NONCE_LEN {
-            return Err(SecretsError::InvalidArgument(format!(
-                "ciphertext too short: {} bytes",
-                raw.len()
-            )));
-        }
-        let salt = &raw[..crypto::SALT_LEN];
-        let nonce = &raw[crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN];
-        let ct = &raw[crypto::SALT_LEN + crypto::NONCE_LEN..];
+        let sealed = Sealed::unpacked(ciphertext)?;
         let master = self.active_master_key().await?;
-        let sk = crypto::derive_secret_key(&master.bytes, salt)?;
-        let pt = crypto::decrypt(&sk, nonce, ct)?;
+        let pt = sealed.open(&sealed.key(&master.bytes)?)?;
         let pt = String::from_utf8(pt)
             .map_err(|e| SecretsError::Internal(format!("ciphertext not utf8: {e}")))?;
         let _ = self
@@ -1064,17 +864,7 @@ impl SecretsService for SqliteSecretsBackend {
         // Encryption health: open the active master key — Ok = enabled.
         // v1.10.1 (#87 review M4) — `hardware_key_active` reflects the
         // active key's `key_kind` instead of a hard-coded false.
-        let (master_key, hardware_key_active) = match self.active_row() {
-            Ok(None) => (MasterKeyState::None, false),
-            Ok(Some(row)) => {
-                let kind = row.kind.clone();
-                match opened(row) {
-                    Ok(_) => (MasterKeyState::Usable, kind == hardware::KIND),
-                    Err(e) => (hardware::state_of(&kind, &e), false),
-                }
-            }
-            Err(_) => (MasterKeyState::Unknown, false),
-        };
+        let (master_key, hardware_key_active) = state_of_active(self.active_row());
         let encryption_enabled = master_key == MasterKeyState::Usable;
 
         Ok(SecretsServiceStats {
@@ -1244,10 +1034,7 @@ impl SecretsService for SqliteSecretsBackend {
         let start = crate::host::clock::monotonic_now();
         // Resolve the new master-key bytes. For Software variant the
         // handle = key_ref already in software_keys.
-        let new_key_ref = match &new_master_key_ref {
-            MasterKeyRef::Software { handle } => handle.clone(),
-            MasterKeyRef::Hardware { key_id, .. } => key_id.clone(),
-        };
+        let new_key_ref = key_ref_of(&new_master_key_ref).to_owned();
         let new_master_bytes = software_keys_get(&new_key_ref).ok_or_else(|| {
             SecretsError::Crypto(format!(
                 "new master key {new_key_ref} not loaded — call rotate_master_key first"
@@ -1270,7 +1057,7 @@ impl SecretsService for SqliteSecretsBackend {
             // release it. Each row is self-describing (per-row
             // `encryption_key_ref`), so a partially-migrated table
             // stays fully decryptable.
-            let rows: Vec<(String, Vec<u8>, String, Vec<u8>, Vec<u8>)> = {
+            let rows: Vec<(String, Sealed, String)> = {
                 let guard = conn.lock();
                 let mut stmt = guard
                     .prepare(
@@ -1283,10 +1070,12 @@ impl SecretsService for SqliteSecretsBackend {
                     .query_map([], |row| {
                         Ok((
                             row.get::<_, String>(0)?,
-                            row.get::<_, Vec<u8>>(1)?,
+                            Sealed {
+                                ciphertext: row.get(1)?,
+                                salt: row.get(3)?,
+                                nonce: row.get(4)?,
+                            },
                             row.get::<_, String>(2)?,
-                            row.get::<_, Vec<u8>>(3)?,
-                            row.get::<_, Vec<u8>>(4)?,
                         ))
                     })
                     .map_err(|e| map_sqlite_error(e, "reencrypt_all query load"))?;
@@ -1306,9 +1095,7 @@ impl SecretsService for SqliteSecretsBackend {
             // other persist op shares — is freed between chunks.
             struct Prepared {
                 uuid: String,
-                ct: Vec<u8>,
-                salt: Vec<u8>,
-                nonce: Vec<u8>,
+                sealed: Sealed,
             }
             let mut reencrypted: u64 = 0;
             let mut failures: Vec<String> = Vec::new();
@@ -1316,7 +1103,7 @@ impl SecretsService for SqliteSecretsBackend {
             for chunk in rows.chunks(crate::secrets::REENCRYPT_CHUNK_SIZE) {
                 // Phase A — crypto, connection lock NOT held.
                 let mut prepared: Vec<Prepared> = Vec::with_capacity(chunk.len());
-                for (uuid_str, ct, old_key_ref, old_salt, old_nonce) in chunk {
+                for (uuid_str, sealed, old_key_ref) in chunk {
                     let old_bytes = match software_keys_get(old_key_ref) {
                         Some(b) => b,
                         None => {
@@ -1324,30 +1111,13 @@ impl SecretsService for SqliteSecretsBackend {
                             continue;
                         }
                     };
-                    let old_sk = match crypto::derive_secret_key(&old_bytes, old_salt) {
-                        Ok(k) => k,
-                        Err(_) => {
-                            failures.push(uuid_str.clone());
-                            continue;
-                        }
-                    };
-                    let plaintext = match crypto::decrypt(&old_sk, old_nonce, ct) {
-                        Ok(p) => p,
-                        Err(_) => {
-                            failures.push(uuid_str.clone());
-                            continue;
-                        }
-                    };
-                    let new_salt = crypto::random_salt()?;
-                    let new_nonce = crypto::random_nonce()?;
-                    let new_sk = crypto::derive_secret_key(&new_master_bytes, &new_salt)?;
-                    let new_ct = crypto::encrypt(&new_sk, &new_nonce, &plaintext)?;
-                    prepared.push(Prepared {
-                        uuid: uuid_str.clone(),
-                        ct: new_ct,
-                        salt: new_salt.to_vec(),
-                        nonce: new_nonce.to_vec(),
-                    });
+                    match sealed.under_another(&old_bytes, &new_master_bytes)? {
+                        Some(sealed) => prepared.push(Prepared {
+                            uuid: uuid_str.clone(),
+                            sealed,
+                        }),
+                        None => failures.push(uuid_str.clone()),
+                    }
                 }
                 if prepared.is_empty() {
                     continue;
@@ -1364,7 +1134,13 @@ impl SecretsService for SqliteSecretsBackend {
                              SET encrypted_value = ?1, encryption_key_ref = ?2, \
                                  salt = ?3, nonce = ?4 \
                              WHERE secret_uuid = ?5",
-                        params![p.ct, new_key_ref_for_tx, p.salt, p.nonce, p.uuid],
+                        params![
+                            p.sealed.ciphertext,
+                            new_key_ref_for_tx,
+                            p.sealed.salt,
+                            p.sealed.nonce,
+                            p.uuid
+                        ],
                     )
                     .map_err(|e| map_sqlite_error(e, "reencrypt update"))?;
                 }
@@ -1430,19 +1206,7 @@ impl SecretsService for SqliteSecretsBackend {
         accessor: String,
     ) -> Result<MasterKeyRef, SecretsError> {
         // Generate the new key (or use supplied bytes).
-        let key_bytes = match new_master {
-            Some(b) => {
-                if b.len() != crypto::KEY_LEN {
-                    return Err(SecretsError::InvalidArgument(format!(
-                        "new_master must be {} bytes (got {})",
-                        crypto::KEY_LEN,
-                        b.len()
-                    )));
-                }
-                b
-            }
-            None => crypto::random_master_key()?.to_vec(),
-        };
+        let key_bytes = new_master_bytes(new_master)?;
         let new_key_ref = Uuid::new_v4().to_string();
 
         // 2.0 concurrency hardening — INSERT the staged row + the
@@ -1613,15 +1377,12 @@ impl SecretsService for SqliteSecretsBackend {
     ) -> Result<ClaimResult<SecretReference>, SecretsError> {
         // Dedup key (FSD §7.5a — facade routing).
         let master = self.active_master_key().await?;
-        let content_hmac = crypto::hmac_sha256(&master.bytes, plaintext.as_bytes()).to_vec();
+        let content_hmac = content_hmac(&master.bytes, plaintext);
 
         // Fresh per-attempt crypto state. salt + nonce stay unique
         // per call; only content_hmac collides on race.
         let secret_uuid = Uuid::new_v4();
-        let salt = crypto::random_salt()?;
-        let nonce = crypto::random_nonce()?;
-        let secret_key = crypto::derive_secret_key(&master.bytes, &salt)?;
-        let ciphertext = crypto::encrypt(&secret_key, &nonce, plaintext.as_bytes())?;
+        let sealed = Sealed::new(&master.bytes, plaintext.as_bytes())?;
         let sensitivity_tag = sensitivity_str(sensitivity).to_owned();
         let actions_json = serde_json::to_string(&auto_decapsulate_for_actions)
             .map_err(|e| SecretsError::Internal(format!("actions serialize: {e}")))?;
@@ -1629,8 +1390,6 @@ impl SecretsService for SqliteSecretsBackend {
         let conn = self.conn.clone();
         let secret_uuid_str = secret_uuid.to_string();
         let key_ref = master.key_ref.clone();
-        let salt_vec = salt.to_vec();
-        let nonce_vec = nonce.to_vec();
         let description_owned = description.to_owned();
         let content_hmac_for_tx = content_hmac.clone();
 
@@ -1659,10 +1418,10 @@ impl SecretsService for SqliteSecretsBackend {
                          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         secret_uuid_str,
-                        ciphertext,
+                        sealed.ciphertext,
                         key_ref,
-                        salt_vec,
-                        nonce_vec,
+                        sealed.salt,
+                        sealed.nonce,
                         description_owned,
                         sensitivity_tag,
                         "manual",
@@ -1746,31 +1505,12 @@ impl SecretsService for SqliteSecretsBackend {
         accessor: String,
     ) -> Result<ClaimResult<SecretReference>, SecretsError> {
         // ── Validation ──────────────────────────────────────────────
-        if payload.secret_uuid.is_empty() {
-            return Err(SecretsError::InvalidArgument("secret_uuid required".into()));
-        }
-        let agent_uuid = Uuid::parse_str(&payload.secret_uuid).map_err(|e| {
-            SecretsError::InvalidArgument(format!("secret_uuid is not a valid UUID: {e}"))
-        })?;
-        if payload.value.is_empty() {
-            return Err(SecretsError::InvalidArgument("value required".into()));
-        }
-        if payload.detected_pattern.is_empty() {
-            return Err(SecretsError::InvalidArgument(
-                "detected_pattern required".into(),
-            ));
-        }
-        if payload.description.is_empty() {
-            return Err(SecretsError::InvalidArgument("description required".into()));
-        }
+        let agent_uuid = check_detected(&payload)?;
 
         // ── Crypto setup ────────────────────────────────────────────
         let master = self.active_master_key().await?;
-        let content_hmac = crypto::hmac_sha256(&master.bytes, payload.value.as_bytes()).to_vec();
-        let salt = crypto::random_salt()?;
-        let nonce = crypto::random_nonce()?;
-        let secret_key = crypto::derive_secret_key(&master.bytes, &salt)?;
-        let ciphertext = crypto::encrypt(&secret_key, &nonce, payload.value.as_bytes())?;
+        let content_hmac = content_hmac(&master.bytes, &payload.value);
+        let sealed = Sealed::new(&master.bytes, payload.value.as_bytes())?;
         let sensitivity_tag = sensitivity_str(payload.sensitivity).to_owned();
         let actions_json = serde_json::to_string(&payload.auto_decapsulate_for_actions)
             .map_err(|e| SecretsError::Internal(format!("actions serialize: {e}")))?;
@@ -1778,8 +1518,6 @@ impl SecretsService for SqliteSecretsBackend {
         let conn = self.conn.clone();
         let secret_uuid_str = agent_uuid.to_string();
         let key_ref = master.key_ref.clone();
-        let salt_vec = salt.to_vec();
-        let nonce_vec = nonce.to_vec();
         let description_owned = payload.description.clone();
         let detected_pattern_owned = payload.detected_pattern.clone();
         let context_hint_owned = payload.context_hint.clone();
@@ -1819,10 +1557,10 @@ impl SecretsService for SqliteSecretsBackend {
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         secret_uuid_str,
-                        ciphertext,
+                        sealed.ciphertext,
                         key_ref,
-                        salt_vec,
-                        nonce_vec,
+                        sealed.salt,
+                        sealed.nonce,
                         description_owned,
                         sensitivity_tag,
                         detected_pattern_owned,
