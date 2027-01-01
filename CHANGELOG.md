@@ -32,6 +32,12 @@ What a host acts on:
   not write it while a host that has to take it runs a release before this one: its
   `submit_owner_binding` refuses it, and its other reads are right.
 
+- **`ResultObservation::response` is optional** (CC 2.6.1.4, CIRISConstitution#334). Give `None`
+  for a call from which nothing came back, with no `further_evidence`: the row then states no
+  response and cites nothing. Until now it stated the digest of no bytes there. An `answered` row
+  needs one. An `endpoint` with a query, or of more than 2048 bytes, is refused. `evidence_refs`
+  is a sequence: the response first, then the further evidence as it was given.
+
 ### Fixed
 - After a restart the first `recall_secret` or `retrieve_secret` could not read what is stored
   under a sealed key, unless another call had opened that key before. `reencrypt_all` and

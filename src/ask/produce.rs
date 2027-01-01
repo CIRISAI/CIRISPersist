@@ -6201,18 +6201,26 @@ pub struct ResultObservation<'a> {
     /// `unit`: the adapter's digest, as its `admission:unit` row or the node's
     /// attested build names it. Persist does not look for either.
     pub unit: &'a Digest32,
-    /// `endpoint`: what was asked, a label. Never a federation key.
+    /// `endpoint`: what was asked, a label of 1 to 2048 bytes: the host and the
+    /// path, never the query, and no part of the path that holds the question.
+    /// Never a federation key.
     pub endpoint: &'a str,
-    /// `request`: the bytes sent, each secret as its reference (above).
+    /// `request`: what the adapter asked, before any secret is opened (above): over
+    /// HTTP the method and the address, and the body where one is sent.
     pub request: BytesDescriptor<'a>,
-    /// `response`: the bytes received. Of a call nothing came back from, the
-    /// digest of no bytes and the size 0.
-    pub response: BytesDescriptor<'a>,
+    /// `response`: the body as the service meant it, its content coding and its
+    /// transfer coding undone and its headers left out. An empty body that came back
+    /// has the size 0.
+    ///
+    /// v63.12.0 (CC 2.6.1.4, CIRISConstitution#334) — `None` where nothing came back:
+    /// the row then states no `response` and cites nothing. An `answered` row always
+    /// states one.
+    pub response: Option<BytesDescriptor<'a>>,
     /// `status`: `answered`, `refused` or `failed`.
     pub status: &'a str,
     /// Evidence beside the response, whose digest the producer always cites
-    /// itself: the request's digest where the node keeps those bytes, or an
-    /// endpoint's own signature over its response.
+    /// itself, first: the request's digest where the node keeps those bytes, or an
+    /// endpoint's own signature over its response. None without a response.
     pub further_evidence: &'a [Digest32],
     /// `asserted_at`, POSIX ms: the instant of the answer.
     pub asserted_at_ms: u64,
@@ -6239,17 +6247,10 @@ pub struct ResultObservation<'a> {
 /// the NODE's key (`Engine::sign_draft`) and lands it
 /// (`Engine::put_edition2_statement`). The bytes need not be held here.
 ///
-/// THE ENCODING. The text names the members and not their form, and the family has
-/// no rule in `family_payloads_v2.cddl`. Chosen here: `call` and `unit` are
-/// `hash-digest`s (as `call_fingerprint` and `admission:unit`'s `unit` are),
-/// `request` and `response` are `{"digest": hash-digest, "size": uint}`, and
-/// `status` stands as its word beside the `score` it maps to (`+1` / `0` / `-1`).
-/// `evidence_refs` holds content hashes (CC 5.3.2.11), the response's among them.
-///
-/// OPEN IN THE TEXT, so the caller's to keep the same on every node: what "the
-/// bytes of the request" are for a call that sends none of its own (an HTTP GET),
-/// and whether the response is taken before or after its `Content-Encoding` is
-/// undone.
+/// THE ENCODING (CC 2.6.1.4): `call` and `unit` are `hash-digest`s, `request` and
+/// `response` are `{"digest": hash-digest, "size": uint}`, and `status` stands as its
+/// word beside the `score` it maps to (`+1` / `0` / `-1`). `evidence_refs` is a sequence
+/// of content hashes (CC 5.3.2.11): the response's, then what stands beside it.
 ///
 /// HOW A ROW ENDS. Two rows of one call stand beside each other (`pick=union`).
 /// [`ResultObservation::replaces`] drafts a `supersedes` instead. The family's card
@@ -6257,8 +6258,9 @@ pub struct ResultObservation<'a> {
 /// 2.4.1.1 rule 1) with [`claim_withdraw`].
 ///
 /// # Errors
-/// `InvalidArgument` for a `kind` or a `status` outside its three words, an empty
-/// `endpoint` or one that is a federation key id, no `head` in a room or a family
+/// `InvalidArgument` for a `kind` or a `status` outside its three words, an
+/// `endpoint` that is empty, too long or a federation key id, or that has a query, an
+/// `answered` row without a response, evidence beside none, no `head` in a room or a family
 /// (`act_names_no_head`), and a `replaces` that is not the signer's own row of this
 /// kind at this placement; `edition2_payload_invalid` when persist's payload check
 /// refuses it.
@@ -6276,8 +6278,16 @@ pub fn result_observation(pen: &Pen, o: &ResultObservation<'_>) -> Result<Draft,
         "failed" => Value::Nint(999_999),
         _ => return Err(bad("`status` is answered, refused or failed")),
     };
-    if o.endpoint.is_empty() {
-        return Err(bad("`endpoint` names what was asked"));
+    if !(1..=2048).contains(&o.endpoint.len()) {
+        return Err(bad("`endpoint` names what was asked, in 1 to 2048 bytes"));
+    }
+    if o.endpoint.contains('?') {
+        return Err(bad("`endpoint` has no query (CC 3.1.9.4)"));
+    }
+    if o.response.is_none() && (o.status == "answered" || !o.further_evidence.is_empty()) {
+        return Err(bad(
+            "nothing came back: such a row is not `answered`, and it cites nothing",
+        ));
     }
     if o.endpoint.starts_with("urn:ietf:params:oauth:ckt:") {
         return Err(bad(
@@ -6313,12 +6323,17 @@ pub fn result_observation(pen: &Pen, o: &ResultObservation<'_>) -> Result<Draft,
             Some(id)
         }
     };
-    let mut evidence: Vec<Value> = std::iter::once(o.response.digest)
+    let mut evidence: Vec<&Digest32> = Vec::new();
+    for digest in o
+        .response
+        .iter()
+        .map(|r| r.digest)
         .chain(o.further_evidence)
-        .map(hash_digest_value)
-        .collect();
-    evidence.sort_by_key(cde::encode);
-    evidence.dedup();
+    {
+        if !evidence.contains(&digest) {
+            evidence.push(digest);
+        }
+    }
     let mut m: Vec<(Value, Value)> = vec![
         (t("dimension"), t(&dimension)),
         (t("author"), t(&pen.iss)),
@@ -6329,11 +6344,14 @@ pub fn result_observation(pen: &Pen, o: &ResultObservation<'_>) -> Result<Draft,
         (t("unit"), hash_digest_value(o.unit)),
         (t("endpoint"), t(o.endpoint)),
         (t("request"), o.request.value()),
-        (t("response"), o.response.value()),
         (t("status"), t(o.status)),
         (t("score"), score),
-        (t("evidence_refs"), Value::Array(evidence)),
     ];
+    if let Some(response) = &o.response {
+        let evidence = evidence.into_iter().map(hash_digest_value).collect();
+        m.push((t("response"), response.value()));
+        m.push((t("evidence_refs"), Value::Array(evidence)));
+    }
     if let Some((member, v)) = group {
         m.push((t(member), t(v)));
     }

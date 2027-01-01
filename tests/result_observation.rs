@@ -69,10 +69,10 @@ fn obs<'a>(c: &'a Call, kind: &'a str, status: &'a str, at: u64) -> ResultObserv
             digest: &c.request,
             size: REQUEST.len() as u64,
         },
-        response: BytesDescriptor {
+        response: Some(BytesDescriptor {
             digest: &c.response,
             size: RESPONSE.len() as u64,
-        },
+        }),
         status,
         further_evidence: &[],
         asserted_at_ms: at,
@@ -166,19 +166,16 @@ async fn lands(
         p.get_text("request"),
         Some(&descriptor(&c.request, REQUEST.len()))
     );
-    assert_eq!(
-        p.get_text("response"),
-        Some(&descriptor(&c.response, RESPONSE.len()))
-    );
-    let cited = p
-        .get_text("evidence_refs")
-        .and_then(Value::as_array)
-        .expect("evidence_refs");
-    assert!(
-        cited.contains(&hash_digest_value(&c.response)),
-        "{what}: the row cites the response bytes"
-    );
-    assert_eq!(cited.len(), 1 + o.further_evidence.len());
+    // what came back, and where nothing did neither it nor any evidence
+    let came = o.response.map(|r| (r.digest, r.size as usize));
+    let response = came.map(|(digest, size)| descriptor(digest, size));
+    assert_eq!(p.get_text("response"), response.as_ref(), "{what}");
+    let cited = p.get_text("evidence_refs").and_then(Value::as_array);
+    assert_eq!(cited.is_some(), came.is_some(), "{what}");
+    if let (Some(cited), Some((digest, _))) = (cited, came) {
+        assert_eq!(cited[0], hash_digest_value(digest), "{what}");
+        assert_eq!(cited.len(), 1 + o.further_evidence.len());
+    }
     assert!(p.get_text("subject_key_ids").is_none());
     assert!(p.get_text("valid_until").is_none());
     assert_eq!(
@@ -316,6 +313,12 @@ async fn run(dsn: &str, s: u8) {
     // The door asks no head of it: a row drafted before the owner was read, or
     // by a caller that forgets it, lands too.
     lands(&n, &kd, &c, &obs(&c, "http", "answered", 2_100)).await;
+    // Nothing came back: Verify and the door take the row without a response.
+    for (i, status) in ["refused", "failed"].into_iter().enumerate() {
+        let mut o = obs(&c, "http", status, 2_200 + i as u64);
+        (o.response, o.head) = (None, Some(&head));
+        lands(&n, &kd, &c, &o).await;
+    }
 
     // 3. Two rows of one call are both held, and neither ends the other.
     let mut o = obs(&c, "http", "answered", 3_000);
@@ -380,7 +383,7 @@ async fn run(dsn: &str, s: u8) {
     let (own, foreign): (Vec<_>, Vec<_>) = about
         .iter()
         .partition(|st| decode_statement(st).unwrap().iss == n.pen.iss);
-    assert_eq!((own.len(), foreign.len()), (10, 2));
+    assert_eq!((own.len(), foreign.len()), (12, 2));
     assert!(own.iter().all(|st| signer_counts(st) == MaySign::Admitted));
 
     // 5. No row above needed its bytes here: persist holds neither.
@@ -429,26 +432,64 @@ fn a_status_maps_to_its_score_and_nothing_else_is_drafted() {
     for bad in ["", "LLM", "tool", "http:v1", "{kind}"] {
         assert!(result_observation(&pen, &obs(&c, bad, "answered", 1_000)).is_err());
     }
-    for bad in ["", pen.iss.as_str()] {
+    let (fits, long) = ("a".repeat(2048), "a".repeat(2049));
+    for (endpoint, is_taken) in [
+        ("", false),
+        (pen.iss.as_str(), false),
+        ("api.met.no/weather?lat=1", false),
+        (long.as_str(), false),
+        (fits.as_str(), true),
+    ] {
         let mut o = obs(&c, "llm", "answered", 1_000);
-        o.endpoint = bad;
-        assert!(result_observation(&pen, &o).is_err(), "endpoint {bad:?}");
+        o.endpoint = endpoint;
+        let taken = result_observation(&pen, &o).is_ok();
+        assert_eq!(taken, is_taken, "endpoint {endpoint:.40}");
     }
 }
 
-/// A caller that cites the response itself does not cite it twice.
+/// The response is cited first and once, and what stands beside it as it was given: a sequence
+/// (CC 2.6.1.4).
 #[test]
-fn the_response_is_cited_once() {
+fn the_response_is_cited_first_and_once() {
     let (c, pen) = (call(), some_pen());
-    let further = [c.response, c.request];
-    let mut o = obs(&c, "llm", "answered", 1_000);
-    o.further_evidence = &further;
+    for other in [[0; 32], [0xFF; 32]] {
+        let further = [other, c.response, c.request, other];
+        let mut o = obs(&c, "llm", "answered", 1_000);
+        o.further_evidence = &further;
+        let p = payload_of(&result_observation(&pen, &o).unwrap());
+        let cited = p.get_text("evidence_refs").and_then(Value::as_array);
+        let wanted = [c.response, other, c.request];
+        let wanted: Vec<_> = wanted.iter().map(hash_digest_value).collect();
+        assert_eq!(cited.unwrap(), &wanted);
+    }
+}
+
+/// Nothing came back: the row states no response and cites nothing (CIRISConstitution#334). An
+/// answer has one, if only an empty one.
+#[test]
+fn where_nothing_came_back_no_response_is_stated() {
+    let (c, pen) = (call(), some_pen());
+    for (word, is_drafted) in [("refused", true), ("failed", true), ("answered", false)] {
+        let mut o = obs(&c, "http", word, 1_000);
+        o.response = None;
+        let d = result_observation(&pen, &o);
+        assert_eq!(d.is_ok(), is_drafted, "{word}");
+        if let Ok(d) = d {
+            let p = payload_of(&d);
+            assert!(p.get_text("response").is_none() && p.get_text("evidence_refs").is_none());
+            assert!(p.get_text("request").is_some());
+        }
+        let beside = [c.request];
+        o.further_evidence = &beside;
+        assert!(result_observation(&pen, &o).is_err(), "{word}: evidence");
+    }
+    let (empty, mut o) = (sha(b""), obs(&c, "http", "answered", 1_000));
+    o.response = Some(BytesDescriptor {
+        digest: &empty,
+        size: 0,
+    });
     let p = payload_of(&result_observation(&pen, &o).unwrap());
-    let cited = p
-        .get_text("evidence_refs")
-        .and_then(Value::as_array)
-        .unwrap();
-    assert_eq!(cited.len(), 2);
+    assert_eq!(p.get_text("response"), Some(&descriptor(&empty, 0)));
 }
 
 /// In a room or a family the row names the roster version (CC 2.4.1.1).
