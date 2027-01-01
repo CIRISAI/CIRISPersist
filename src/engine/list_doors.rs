@@ -37,8 +37,10 @@ impl Engine {
     /// **Owed**: the row ids of `person`'s list that the node `peer` is owed,
     /// ascending by id, always the FULL set (it does not depend on what the
     /// asker holds or lacks, so a later change comes with the old rows).
-    /// "Nothing owed", "person unknown" and "this node is not the person's"
-    /// answer the same empty list. v63.3.0: the delivery rule is the
+    /// "Nothing owed" and "person unknown" answer the same empty list, and so does a
+    /// node that is neither the person's nor in a family, a room or a community with them
+    /// and the peer. v63.12.0: one that is gives what it holds of the list for the rows that
+    /// the person signed there (CC 3.3.6.4), so a host can ask it too. v63.3.0: the delivery rule is the
     /// Kernel's (`seat::device_list_owed`, CC 3.3.6.4,
     /// [`list_owed::list_owed_by_the_kernel`]); before, nothing was owed.
     /// [`Engine::list_owed_with`] takes another rule.

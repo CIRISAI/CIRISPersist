@@ -38,6 +38,12 @@ What a host acts on:
   needs one. An `endpoint` with a query, or of more than 2048 bytes, is refused. `evidence_refs`
   is a sequence: the response first, then the further evidence as it was given.
 
+- **A member's node gives another member the list of devices that a row is read through**
+  (CC 3.3.6.4). `Engine::list_owed(person, peer)` answers on a node of anybody who is in a family,
+  a room or a community with that person and with the peer, for the rows that the person signed
+  there. Until now only the person's own nodes gave it, so what a member's second device had
+  written stayed unread for good at whoever had not got the list before those nodes were gone. A
+  host that asks for what `lists_missing_here` names can ask the nodes of the other members too.
 - **`ask::seats::restart_pending` answers a `Restarted`**: the draft in `draft`, and in `counted`
   what `counted_cites` answers for the room. Who is in `left_out` is not named by the new row, and
   until now nothing said so.

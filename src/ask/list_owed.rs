@@ -4,7 +4,12 @@
 //! A contact that may receive a row a device of the person signed as the
 //! person is owed the person's list rows behind that device, and every later
 //! change with the rows behind it. The rows stay placed at `self`; the holder
-//! reads that person's devices with them and passes them to nobody.
+//! reads that person's devices with them.
+//!
+//! v63.12.0 — the person's own nodes give them to every such contact. The node of
+//! a member gives what it holds of them to the other members of a family, a room
+//! or a community that it is in with the person, and to nobody else: so a row of
+//! the group stays readable where the person's own nodes are gone for good.
 //!
 //! Two reads:
 //!
@@ -24,12 +29,12 @@
 //! cursor. Nothing here is stored.
 
 use crate::ask::admit::{self, Admitted};
-use crate::ask::audience::{self, may_receive_named_in, AudienceContext, MayReceive};
+use crate::ask::audience::{self, may_receive_named_in, AudienceContext, MayReceive, OwnerRead};
 use crate::ask::person::PersonError;
 use crate::ask::rows;
-use crate::ask::seats::{self, AskError};
+use crate::ask::seats::{self, AskError, NodeStanding};
 use crate::federation::edition2::index_reads::RowSelector;
-use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::names::{Name, RowId};
 use crate::federation::FederationDirectory;
 use crate::present::Key;
 use ciris_verify_core::edition2::identity_ref;
@@ -159,8 +164,12 @@ where
 
 /// **The list rows `peer` is owed for `person`**, as `rule` answers.
 ///
-/// Answers only when `serving` is the person's own node or key: any other
-/// server owes nothing. Nothing is owed to the person's own keys and nodes
+/// Answers when `serving` is the person's own node or key. v63.12.0 — and when it is
+/// the node or the key of somebody who is in a family, a room or a community with
+/// the person, for another member of it: then only the rows that the person signed
+/// there and that are read through the list are input (CC 3.3.6.4). Any other server
+/// owes nothing. Nothing is owed to
+/// the person's own keys and nodes
 /// (they read the person's whole key set). For each device of the person, the
 /// device's signed rows are read in id order and every one the peer may
 /// receive by name ([`may_receive_named_in`]: a row placed for everyone
@@ -269,9 +278,71 @@ where
     Ok(OwedAnswer::default())
 }
 
+/// The family, room or community that states a row's place, where the person signed `row` there by
+/// `key` and it is read through their list: another key than their first signed it, or it names one
+/// of `list`. What the first key signed is read without the list else (CC 3.3.6.4). `None` for
+/// any other row.
+async fn read_through_the_list_in<D>(
+    dir: &D,
+    row: &RowId,
+    person: &Key,
+    key: &Key,
+    list: &BTreeSet<RowId>,
+) -> Result<Option<seats::GroupId32>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::cde::Value;
+    for bytes in dir.edition2_voices(row).await? {
+        let Ok(a) = rows::decode_statement(&bytes) else {
+            continue;
+        };
+        // no row waits for one that it names as trusted alone
+        let waits_for = |n: &Name| n.role != "trusted_through" && list.contains(&n.row);
+        let names_it = || a.names.iter().any(waits_for);
+        if a.iss != *person || key == person && !names_it() {
+            continue;
+        }
+        let text = |member: &str| a.payload.get_text(member).and_then(Value::as_text);
+        let group = match text("cohort_scope") {
+            Some("family") => text("family_id"),
+            Some("community" | "affiliations") => text("community_id"),
+            _ => None,
+        };
+        if let Some(group) = group.and_then(seats::group_id32) {
+            return Ok(Some(group));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `key` is in `group`: a member's own, or their node's, by a binding placed there or, in
+/// an open one, by whoever owns it. One that cannot be read yet is not: nothing is given on a guess.
+async fn is_in<D>(dir: &D, group: &seats::GroupId32, key: &Key) -> Result<bool, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let owner = match audience::live_owner_read(dir, key).await? {
+        OwnerRead::Owner(owner) => Some(owner),
+        OwnerRead::NoOwner | OwnerRead::Waiting(_) => None,
+    };
+    for key in std::iter::once(key).chain(&owner) {
+        let Some(thumbprint) = ciris_verify_core::edition2::identity_ref_thumbprint(key) else {
+            continue;
+        };
+        match seats::node_member(dir, group, thumbprint).await {
+            Ok(NodeStanding::Itself(_) | NodeStanding::Through { .. }) => return Ok(true),
+            Err(e) if crate::ask::key_grants::is_storage_failure(&e) => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// The gates and the input of a delivery rule, with every key the person's
 /// list ever held: `None` where nothing is owed (the list is not whole here,
-/// `serving` is not the person's, the peer is the person's own, or the peer
+/// `serving` is neither the person's nor in a group with them and the peer, the
+/// peer is the person's own, or the peer
 /// may receive no row a device signed as the person).
 async fn owed_input<D>(
     dir: &D,
@@ -314,9 +385,19 @@ where
     // own here and is owed nothing by this read: who is owed a REMOVAL is the
     // delivery rule's other function, not a gap of this one.
     let mine = |k: &Key| keys.contains(k) || owned.iter().any(|n| n.node == *k);
-    if !mine(serving) || mine(peer) {
+    if mine(peer) {
         return Ok(None);
     }
+    let is_theirs = mine(serving);
+    let mut list = BTreeSet::new();
+    if !is_theirs {
+        for key in &keys {
+            let about = RowSelector::OccurrenceKey(key.clone());
+            list.extend(rows::select(dir, &about).await?);
+        }
+    }
+    // whether the serving node and the peer are both in a group, each asked once
+    let mut both_in: BTreeMap<seats::GroupId32, bool> = BTreeMap::new();
     let ctx = AudienceContext::load(dir).await?;
     let mut device_rows = Vec::new();
     let mut seen: BTreeSet<Key> = BTreeSet::new();
@@ -327,6 +408,24 @@ where
         for id in rows::select(dir, &RowSelector::Signer(key.clone())).await? {
             if !signed_as_person(dir, &id, key, person).await? {
                 continue;
+            }
+            if !is_theirs {
+                let read = read_through_the_list_in(dir, &id, person, key, &list).await?;
+                let Some(group) = read else {
+                    continue;
+                };
+                let both = match both_in.get(&group) {
+                    Some(both) => *both,
+                    None => {
+                        let both =
+                            is_in(dir, &group, serving).await? && is_in(dir, &group, peer).await?;
+                        both_in.insert(group, both);
+                        both
+                    }
+                };
+                if !both {
+                    continue;
+                }
             }
             if may_receive_named_in(dir, &ctx, &id, peer).await? == MayReceive::Yes {
                 device_rows.push((key.clone(), id));

@@ -13,6 +13,7 @@ mod fresh_pg;
 #[path = "common/unread_world.rs"]
 mod uw;
 
+use ciris_persist::ask::list_owed::list_owed_by_the_kernel;
 use ciris_persist::ask::moderation::{new_report_names, roster_vote, VoteState};
 use ciris_persist::ask::produce::{
     accept_invitation, config_set, content_row, counted_removal, counted_widening, evict_device,
@@ -702,6 +703,96 @@ async fn a_phone_with_a_late_row(dsn: &str) {
     }
 }
 
+/// A's own nodes are gone. What A's phone wrote in the room is read through A's list, and a member's
+/// node gives what it holds of that to another member, and to their node (CC 3.3.6.4). It gives it
+/// to nobody else: not to a stranger, nor to somebody who is invited and not in, who has it from
+/// A's own nodes alone. When a member goes, they neither give nor get it.
+async fn a_member_gives_the_list(dsn: &str) {
+    let w = world(dsn).await;
+    let (a, b, c) = (&w.ra, &w.rb, &w.rc);
+    let (phone, stranger, node) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    w.put(&stranger.record, "a stranger's record").await;
+    let of_the_node = record(&node, "node", 500, &[]).await;
+    w.put(&of_the_node, "the record of C's node").await;
+    let scopes = ["infra:serve".to_owned()];
+    let at = BindingScope::Federation;
+    let half = owner_binding(&c.pen, &node.pen.iss, &scopes, &at, 900).expect("a binding");
+    let half = sign(c, &half).await;
+    w.put(&half, "C binds their node").await;
+    let whole = further_voice(&half, &node.pen).expect("a voice");
+    w.put(&sign(&node, &whole).await, "the node agrees").await;
+    let list = adds(&w, a, &[], &phone, &id(&a.record), T0).await;
+    let dir = w.engine().federation_directory();
+    let gives = |from: &Person, to: &Person| {
+        let (from, to) = (from.pen.iss.clone(), to.pen.iss.clone());
+        let (dir, of) = (dir.clone(), a.pen.iss.clone());
+        async move {
+            let owed = list_owed_by_the_kernel(dir.as_ref(), &of, &to, &from).await;
+            owed.expect("it is told").owed
+        }
+    };
+    assert_eq!(gives(b, c).await, [], "the phone has written nothing there");
+
+    let said = says(&w, &phone, a, &w.head, None, T0 + 10).await;
+    w.put(&said, "the phone writes as A").await;
+    let owed = gives(a, c).await;
+    assert!(owed.contains(&list), "{owed:?}");
+    assert_eq!(gives(b, c).await, owed, "a member gives the same");
+    assert_eq!(gives(b, &node).await, owed, "to a member's node too");
+    assert_eq!(gives(&node, b).await, owed, "and such a node gives it");
+    assert_eq!(gives(b, &stranger).await, []);
+    assert_eq!(gives(&stranger, c).await, []);
+    assert_eq!(gives(b, a).await, [], "A has it");
+
+    // the phone invites X in A's name
+    let ask = Proposal {
+        kind: GroupKind::Community,
+        group: &w.group,
+        head: &w.head.0,
+        role: None,
+        asserted_at_ms: T0 + 20,
+        expires_at_ms: T0 + 20 + DAY_MS,
+        voice: RoomVoice::Public,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let pen = Pen {
+        kid: phone.pen.kid,
+        iss: a.pen.iss.clone(),
+    };
+    let ask = propose_member(&pen, &w.x.pen.iss, &ask).expect("a proposal");
+    w.put(&sign(&phone, &ask).await, "X is invited").await;
+    assert_eq!(gives(a, &w.x).await, owed, "the invited person is owed it");
+    assert_eq!(gives(b, &w.x).await, [], "and not by a member");
+
+    removes(&w, b, &w.head, &[], &[a, c], T0 + 100).await;
+    for (from, to) in [(b, c), (c, b), (&node, b)] {
+        assert_eq!(gives(from, to).await, [], "B is no member any more");
+    }
+    assert_eq!(gives(&node, c).await, owed);
+
+    // What A's first key signs is read without the list, and a leaving that names it is not.
+    let w = world(dsn).await;
+    let (a, phone) = (&w.ra, person(dsn).await);
+    let list = adds(&w, a, &[], &phone, &id(&a.record), T0).await;
+    let dir = w.engine().federation_directory();
+    for (voice, is_given) in [(None, false), (Some(&list.0), true)] {
+        let refs = ResignRefs::PublicRoom {
+            head: &w.head.0,
+            voice,
+            cites: &[],
+            trusted_through: &[],
+        };
+        let (kind, at) = (GroupKind::Community, T0 + 10);
+        let bye = resign(&a.pen, kind, &w.group, &refs, None, at).expect("a leaving");
+        w.put(&sign(a, &bye).await, "A leaves").await;
+        let (of, from, to) = (&a.pen.iss, &w.rb.pen.iss, &w.rc.pen.iss);
+        let owed = list_owed_by_the_kernel(dir.as_ref(), of, to, from).await;
+        let owed = owed.expect("it is told").owed;
+        assert_eq!(owed.contains(&list), is_given, "{owed:?}");
+        assert_eq!(owed.is_empty(), !is_given);
+    }
+}
+
 /// An agent whose one record names a row that others may not hold is told so, before it takes a place
 /// as what its key does not say.
 async fn a_record_that_others_cannot_read(dsn: &str) {
@@ -868,6 +959,11 @@ both!(
     sqlite_an_agent_is_told_that_its_record_names_a_row,
     postgres_an_agent_is_told_that_its_record_names_a_row,
     a_record_that_others_cannot_read
+);
+both!(
+    sqlite_a_member_gives_another_the_list_that_a_row_is_read_through,
+    postgres_a_member_gives_another_the_list_that_a_row_is_read_through,
+    a_member_gives_the_list
 );
 both_alone!(
     sqlite_an_agents_words_are_not_the_persons_in_any_order,
