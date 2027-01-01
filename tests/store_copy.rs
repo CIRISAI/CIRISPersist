@@ -12,7 +12,6 @@ mod agent_scene;
 #[allow(unused_imports)]
 mod erase_scene;
 #[path = "common/scene_clock.rs"]
-#[allow(dead_code)]
 mod scene_clock;
 
 use agent_places::{put, says, Two};

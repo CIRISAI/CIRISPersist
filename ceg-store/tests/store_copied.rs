@@ -750,9 +750,7 @@ fn a_word_that_is_back_does_no_harm() {
         let (s, opening) = open_as(&files, 1, at(30)).unwrap();
         assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 20 }), "{name}");
         assert_eq!(content(&s).unwrap(), truth, "{name}");
-        if name == "copying" {
-            assert!(!files.disk().0.contains_key(name));
-        }
+        assert!(!files.disk().0.contains_key(name), "{name} stays for good");
     }
 }
 

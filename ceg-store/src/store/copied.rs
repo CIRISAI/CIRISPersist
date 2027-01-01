@@ -601,14 +601,22 @@ pub(super) fn not_as_listed<F: Files>(files: &F, c: &Copied) -> Result<Vec<Strin
 /// Before anything else of an open: refuse a copy that is not whole, and make a store of one that is. Where this store came from, if it was a copy.
 pub(super) fn at_open<F: Files>(files: &F, now: u64) -> Result<Option<FromACopy>> {
     match said(files)? {
-        Said::Nothing => match size(files, MAKING)? {
-            None => {}
-            // it was cut to nothing when it went, and is back. But the making of a copy that came no further leaves the same, and nothing else
-            Some(0) if of_a_store(files).map_or(true, |(names, _)| names.iter().any(|n| !NOTES.contains(&&n[..]))) => {
-                lost::take_away(files, MAKING)?;
+        Said::Nothing => {
+            match size(files, MAKING)? {
+                None => {}
+                // it was cut to nothing when it went, and is back. But the making of a copy that came no further leaves the same, and nothing else
+                Some(0)
+                    if of_a_store(files).map_or(true, |(names, _)| names.iter().any(|n| !NOTES.contains(&&n[..]))) =>
+                {
+                    lost::take_away(files, MAKING)?;
+                }
+                Some(_) => return Err(Error::CopyNotWhole { file: None }),
             }
-            Some(_) => return Err(Error::CopyNotWhole { file: None }),
-        },
+            // an open that was killed before this was gone had done all else
+            if size(files, COPIED)?.is_some() {
+                lost::take_away(files, COPIED)?;
+            }
+        }
         Said::Unsound => return Err(Error::CopyNotWhole { file: Some(COPIED.into()) }),
         Said::Whole(c, _) => {
             let known = from(files)?.filter(|f| f.made == c.made);
