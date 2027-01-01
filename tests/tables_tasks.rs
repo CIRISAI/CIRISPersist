@@ -3,10 +3,11 @@
 //! 1. The scenes of `src/tasks/sqlite.rs`, each run on both.
 //! 2. The same calls by chance on both, for several seeds.
 //! 3. A call that touches a handful of facts, whatever the number of tasks.
-#![cfg(all(feature = "ceg", feature = "sqlite", feature = "cirislens_tasks"))]
+#![cfg(all(feature = "sqlite", feature = "cirislens_tasks"))]
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use ciris_persist::host::clock::{install, FixedClock};
+#[cfg(feature = "ceg")]
 use ciris_persist::store::ceg::CegBackend;
 use ciris_persist::store::sqlite::SqliteBackend;
 use ciris_persist::store::Backend;
@@ -34,6 +35,7 @@ async fn on_sqlite() -> (SqliteBackend, SqliteTaskBackend) {
     (backend, svc)
 }
 
+#[cfg(feature = "ceg")]
 async fn on_ceg() -> CegBackend {
     CegBackend::open_in_memory().await.unwrap()
 }
@@ -514,6 +516,7 @@ macro_rules! scenes {
             async fn on_sqlite_and_on_the_store() {
                 let (_keep, sqlite) = on_sqlite().await;
                 super::$name(&sqlite).await;
+                #[cfg(feature = "ceg")]
                 super::$name(&on_ceg().await).await;
             }
         }
@@ -530,352 +533,361 @@ scenes!(
     correlation,
 );
 
-/// The store is closed and opened again.
-#[tokio::test]
-async fn the_tasks_are_there_after_a_close_and_an_open() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("store");
-    let mut child = task("child", TaskStatus::Active, "occ");
-    child.parent_task_id = Some("parent".into());
-    child.context = Some(json!({"correlation_id": "c"}));
-    {
+/// What needs both: the new store is there.
+#[cfg(feature = "ceg")]
+mod on_both {
+    use super::*;
+    use chrono::Duration;
+
+    /// The store is closed and opened again.
+    #[tokio::test]
+    async fn the_tasks_are_there_after_a_close_and_an_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("store");
+        let mut child = task("child", TaskStatus::Active, "occ");
+        child.parent_task_id = Some("parent".into());
+        child.context = Some(json!({"correlation_id": "c"}));
+        {
+            let svc = CegBackend::open(&path).await.unwrap();
+            svc.upsert_task(task("parent", TaskStatus::Pending, "occ"))
+                .await
+                .unwrap();
+            svc.upsert_task(child.clone()).await.unwrap();
+        }
         let svc = CegBackend::open(&path).await.unwrap();
-        svc.upsert_task(task("parent", TaskStatus::Pending, "occ"))
-            .await
-            .unwrap();
-        svc.upsert_task(child.clone()).await.unwrap();
+        assert_eq!(svc.get_task("child").await.unwrap(), Some(child.clone()));
+        assert_eq!(ids(&svc, all()).await.len(), 2);
+        let mut other = child.clone();
+        other.task_id = "other".into();
+        assert!(matches!(
+            svc.upsert_task(other).await.unwrap(),
+            TaskUpsertOutcome::AlreadyExists(_)
+        ));
+        assert_eq!(kind(&svc.delete_task("parent").await), "tasks_conflict");
+        assert!(svc.delete_task("child").await.unwrap());
+        assert!(svc.delete_task("parent").await.unwrap());
     }
-    let svc = CegBackend::open(&path).await.unwrap();
-    assert_eq!(svc.get_task("child").await.unwrap(), Some(child.clone()));
-    assert_eq!(ids(&svc, all()).await.len(), 2);
-    let mut other = child.clone();
-    other.task_id = "other".into();
-    assert!(matches!(
-        svc.upsert_task(other).await.unwrap(),
-        TaskUpsertOutcome::AlreadyExists(_)
-    ));
-    assert_eq!(kind(&svc.delete_task("parent").await), "tasks_conflict");
-    assert!(svc.delete_task("child").await.unwrap());
-    assert!(svc.delete_task("parent").await.unwrap());
-}
 
-// ---- the same calls by chance
+    // ---- the same calls by chance
 
-struct Chance(u64);
+    struct Chance(u64);
 
-impl Chance {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
+    impl Chance {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+            &from[self.below(from.len())]
+        }
+        fn one_in(&mut self, n: usize) -> bool {
+            self.below(n) == 0
+        }
     }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
-        &from[self.below(from.len())]
-    }
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-}
 
-const IDS: [&str; 7] = ["a", "b", "ab", "t1", "t2", "Z", "é"];
-const OCCS: [&str; 2] = ["o1", "o2"];
-const CHANNELS: [&str; 2] = ["c1", "c2"];
+    const IDS: [&str; 7] = ["a", "b", "ab", "t1", "t2", "Z", "é"];
+    const OCCS: [&str; 2] = ["o1", "o2"];
+    const CHANNELS: [&str; 2] = ["c1", "c2"];
 
-fn a_time(c: &mut Chance) -> DateTime<Utc> {
-    // few instants, and two that differ below a microsecond
-    let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
-    if c.one_in(5) {
-        base + Duration::nanoseconds(400)
-    } else {
-        base
-    }
-}
-
-fn a_context(c: &mut Chance) -> Option<serde_json::Value> {
-    Some(match c.below(10) {
-        0 | 1 | 2 => return None,
-        3 => json!({"other": 1}),
-        4 => json!(["correlation_id"]),
-        5 => json!({"correlation_id": 1}),
-        6 => json!({"correlation_id": null}),
-        7 => json!({"correlation_id": "", "k": 2.5}),
-        _ => json!({"correlation_id": *c.pick(&["x", "y"])}),
-    })
-}
-
-fn a_task(c: &mut Chance) -> Task {
-    let id = *c.pick(&IDS);
-    let mut t = task(id, *c.pick(&STATUSES), c.pick(&OCCS));
-    t.channel_id = (*c.pick(&CHANNELS)).into();
-    if c.one_in(40) {
-        t.channel_id.clear();
-    }
-    if c.one_in(40) {
-        t.description.clear();
-    }
-    t.priority = c.below(5) as i32 - 1;
-    t.created_at = a_time(c);
-    t.updated_at = a_time(c);
-    t.parent_task_id = match c.below(5) {
-        0 | 1 => Some((*c.pick(&IDS)).into()),
-        2 if c.one_in(3) => Some("ghost".into()),
-        _ => None,
-    };
-    t.context = a_context(c);
-    t.outcome = c.one_in(3).then(|| json!({"n": c.below(9)}));
-    t.retry_count = if c.one_in(30) { -1 } else { c.below(3) as i32 };
-    t.signed_at = c.one_in(3).then(|| a_time(c));
-    t.signed_by = c.one_in(3).then(|| "key".into());
-    t.updated_info_available = c.one_in(2);
-    t.updated_info_content = c.one_in(3).then(|| "news".into());
-    t.images = c.one_in(4).then(|| json!(["a", "b"]));
-    t
-}
-
-fn a_filter(c: &mut Chance) -> TaskFilter {
-    let mut f = all();
-    if c.one_in(2) {
-        f.agent_occurrence_id = Some((*c.pick(&OCCS)).into());
-    }
-    if c.one_in(3) {
-        f.status = Some(*c.pick(&STATUSES));
-    }
-    if c.one_in(4) {
-        f.channel_id = Some((*c.pick(&CHANNELS)).into());
-    }
-    if c.one_in(4) {
-        f.parent_task_id = Some((*c.pick(&IDS)).into());
-    }
-    if c.one_in(4) {
-        f.updated_after = Some(a_time(c));
-    }
-    if c.one_in(4) {
-        f.updated_before = Some(a_time(c));
-    }
-    if c.one_in(5) {
-        f.created_before = Some(a_time(c));
-    }
-    if c.one_in(5) {
-        f.created_after = Some(a_time(c));
-    }
-    f
-}
-
-#[derive(Debug, PartialEq)]
-enum Said {
-    Stored(Task),
-    Existing(Task),
-    Claimed(Task),
-    Lost(Task),
-    Task(Option<Task>),
-    Page(Vec<Task>, Option<(DateTime<Utc>, String, String)>),
-    Flag(bool),
-    Refused(String),
-}
-
-fn said<T>(r: Result<T, Error>, f: impl FnOnce(T) -> Said) -> Said {
-    r.map_or_else(|e| Said::Refused(e.kind().into()), f)
-}
-
-async fn step(svc: &impl TaskService, what: &Step) -> Said {
-    match what {
-        Step::Upsert(t) => said(svc.upsert_task(t.clone()).await, |o| match o {
-            TaskUpsertOutcome::Stored(t) => Said::Stored(t),
-            TaskUpsertOutcome::AlreadyExists(t) => Said::Existing(t),
-        }),
-        Step::Claim(t) => said(svc.try_claim_shared_task(t.clone()).await, |o| match o {
-            ClaimResult::Stored(t) => Said::Claimed(t),
-            ClaimResult::AlreadyClaimed(t) => Said::Lost(t),
-        }),
-        Step::Get(id) => said(svc.get_task(id).await, Said::Task),
-        Step::Update(id, st, out) => said(
-            svc.update_task_status(id, *st, out.clone()).await,
-            Said::Flag,
-        ),
-        Step::Delete(id) => said(svc.delete_task(id).await, Said::Flag),
-        Step::List(f, cursor, limit) => said(
-            svc.list_tasks(f.clone(), cursor.clone(), *limit).await,
-            |p| {
-                Said::Page(
-                    p.items,
-                    p.next_cursor.map(|c| (c.last_ts, c.last_id, c.version)),
-                )
-            },
-        ),
-    }
-}
-
-enum Step {
-    Upsert(Task),
-    Claim(Task),
-    Get(String),
-    Update(String, TaskStatus, Option<serde_json::Value>),
-    Delete(String),
-    List(TaskFilter, Option<TaskCursor>, i64),
-}
-
-fn a_step(c: &mut Chance, cursor: &Option<TaskCursor>) -> Step {
-    let id = || ();
-    let _ = id;
-    match c.below(20) {
-        0..=7 => Step::Upsert(a_task(c)),
-        8 => Step::Claim(a_task(c)),
-        9 | 10 => Step::Get(if c.one_in(30) {
-            String::new()
+    fn a_time(c: &mut Chance) -> DateTime<Utc> {
+        // few instants, and two that differ below a microsecond
+        let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
+        if c.one_in(5) {
+            base + Duration::nanoseconds(400)
         } else {
-            (*c.pick(&IDS)).into()
-        }),
-        11..=13 => Step::Update(
-            if c.one_in(30) {
+            base
+        }
+    }
+
+    fn a_context(c: &mut Chance) -> Option<serde_json::Value> {
+        Some(match c.below(10) {
+            0..=2 => return None,
+            3 => json!({"other": 1}),
+            4 => json!(["correlation_id"]),
+            5 => json!({"correlation_id": 1}),
+            6 => json!({"correlation_id": null}),
+            7 => json!({"correlation_id": "", "k": 2.5}),
+            _ => json!({"correlation_id": *c.pick(&["x", "y"])}),
+        })
+    }
+
+    fn a_task(c: &mut Chance) -> Task {
+        let id = *c.pick(&IDS);
+        let mut t = task(id, *c.pick(&STATUSES), c.pick(&OCCS));
+        t.channel_id = (*c.pick(&CHANNELS)).into();
+        if c.one_in(40) {
+            t.channel_id.clear();
+        }
+        if c.one_in(40) {
+            t.description.clear();
+        }
+        t.priority = c.below(5) as i32 - 1;
+        t.created_at = a_time(c);
+        t.updated_at = a_time(c);
+        t.parent_task_id = match c.below(5) {
+            0 | 1 => Some((*c.pick(&IDS)).into()),
+            2 if c.one_in(3) => Some("ghost".into()),
+            _ => None,
+        };
+        t.context = a_context(c);
+        t.outcome = c.one_in(3).then(|| json!({"n": c.below(9)}));
+        t.retry_count = if c.one_in(30) { -1 } else { c.below(3) as i32 };
+        t.signed_at = c.one_in(3).then(|| a_time(c));
+        t.signed_by = c.one_in(3).then(|| "key".into());
+        t.updated_info_available = c.one_in(2);
+        t.updated_info_content = c.one_in(3).then(|| "news".into());
+        t.images = c.one_in(4).then(|| json!(["a", "b"]));
+        t
+    }
+
+    fn a_filter(c: &mut Chance) -> TaskFilter {
+        let mut f = all();
+        if c.one_in(2) {
+            f.agent_occurrence_id = Some((*c.pick(&OCCS)).into());
+        }
+        if c.one_in(3) {
+            f.status = Some(*c.pick(&STATUSES));
+        }
+        if c.one_in(4) {
+            f.channel_id = Some((*c.pick(&CHANNELS)).into());
+        }
+        if c.one_in(4) {
+            f.parent_task_id = Some((*c.pick(&IDS)).into());
+        }
+        if c.one_in(4) {
+            f.updated_after = Some(a_time(c));
+        }
+        if c.one_in(4) {
+            f.updated_before = Some(a_time(c));
+        }
+        if c.one_in(5) {
+            f.created_before = Some(a_time(c));
+        }
+        if c.one_in(5) {
+            f.created_after = Some(a_time(c));
+        }
+        f
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Said {
+        Stored(Task),
+        Existing(Task),
+        Claimed(Task),
+        Lost(Task),
+        Task(Option<Task>),
+        Page(Vec<Task>, Option<(DateTime<Utc>, String, String)>),
+        Flag(bool),
+        Refused(String),
+    }
+
+    fn said<T>(r: Result<T, Error>, f: impl FnOnce(T) -> Said) -> Said {
+        r.map_or_else(|e| Said::Refused(e.kind().into()), f)
+    }
+
+    async fn step(svc: &impl TaskService, what: &Step) -> Said {
+        match what {
+            Step::Upsert(t) => said(svc.upsert_task(t.clone()).await, |o| match o {
+                TaskUpsertOutcome::Stored(t) => Said::Stored(t),
+                TaskUpsertOutcome::AlreadyExists(t) => Said::Existing(t),
+            }),
+            Step::Claim(t) => said(svc.try_claim_shared_task(t.clone()).await, |o| match o {
+                ClaimResult::Stored(t) => Said::Claimed(t),
+                ClaimResult::AlreadyClaimed(t) => Said::Lost(t),
+            }),
+            Step::Get(id) => said(svc.get_task(id).await, Said::Task),
+            Step::Update(id, st, out) => said(
+                svc.update_task_status(id, *st, out.clone()).await,
+                Said::Flag,
+            ),
+            Step::Delete(id) => said(svc.delete_task(id).await, Said::Flag),
+            Step::List(f, cursor, limit) => said(
+                svc.list_tasks(f.clone(), cursor.clone(), *limit).await,
+                |p| {
+                    Said::Page(
+                        p.items,
+                        p.next_cursor.map(|c| (c.last_ts, c.last_id, c.version)),
+                    )
+                },
+            ),
+        }
+    }
+
+    enum Step {
+        Upsert(Task),
+        Claim(Task),
+        Get(String),
+        Update(String, TaskStatus, Option<serde_json::Value>),
+        Delete(String),
+        List(TaskFilter, Option<TaskCursor>, i64),
+    }
+
+    fn a_step(c: &mut Chance, cursor: &Option<TaskCursor>) -> Step {
+        let id = || ();
+        let _ = id;
+        match c.below(20) {
+            0..=7 => Step::Upsert(a_task(c)),
+            8 => Step::Claim(a_task(c)),
+            9 | 10 => Step::Get(if c.one_in(30) {
                 String::new()
             } else {
                 (*c.pick(&IDS)).into()
-            },
-            *c.pick(&STATUSES),
-            match c.below(4) {
-                0 => Some(json!({"o": c.below(3)})),
-                1 => Some(json!(null)),
-                _ => None,
-            },
-        ),
-        14 | 15 => Step::Delete(if c.one_in(30) {
-            String::new()
-        } else {
-            (*c.pick(&IDS)).into()
-        }),
-        _ => {
-            let limit = *c.pick(&[1, 1, 2, 3, 5, 100, 0, 10_001]);
-            let cursor = match c.below(4) {
-                0 => cursor.clone(),
-                1 => {
-                    let mut k = TaskCursor::from_trailing(a_time(c), (*c.pick(&IDS)).into());
-                    if c.one_in(10) {
-                        k.version = "v9".into();
+            }),
+            11..=13 => Step::Update(
+                if c.one_in(30) {
+                    String::new()
+                } else {
+                    (*c.pick(&IDS)).into()
+                },
+                *c.pick(&STATUSES),
+                match c.below(4) {
+                    0 => Some(json!({"o": c.below(3)})),
+                    1 => Some(json!(null)),
+                    _ => None,
+                },
+            ),
+            14 | 15 => Step::Delete(if c.one_in(30) {
+                String::new()
+            } else {
+                (*c.pick(&IDS)).into()
+            }),
+            _ => {
+                let limit = if c.one_in(25) {
+                    *c.pick(&[0, -1, 10_001])
+                } else {
+                    *c.pick(&[1, 1, 2, 3, 5, 100])
+                };
+                let cursor = match c.below(4) {
+                    0 => cursor.clone(),
+                    1 => {
+                        let mut k = TaskCursor::from_trailing(a_time(c), (*c.pick(&IDS)).into());
+                        if c.one_in(10) {
+                            k.version = "v9".into();
+                        }
+                        Some(k)
                     }
-                    Some(k)
-                }
-                _ => None,
+                    _ => None,
+                };
+                Step::List(a_filter(c), cursor, limit)
+            }
+        }
+    }
+
+    /// The same calls, by chance, for one seed: after each the same answer, and now and then the same whole list.
+    async fn the_same_by_chance(seed: u64, steps: usize) {
+        let clock = Arc::new(FixedClock::new(at(0)));
+        install(clock.clone());
+        let (_keep, sqlite) = on_sqlite().await;
+        let ceg = on_ceg().await;
+        let mut c = Chance(seed | 1);
+        let mut cursor = None;
+        let mut made = std::collections::BTreeMap::<String, usize>::new();
+        for n in 0..steps {
+            clock.set(a_time(&mut c));
+            let what = a_step(&mut c, &cursor);
+            let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await);
+            let name = match &what {
+                Step::Upsert(_) => "upsert",
+                Step::Claim(_) => "claim",
+                Step::Get(_) => "get",
+                Step::Update(..) => "update",
+                Step::Delete(_) => "delete",
+                Step::List(..) => "list",
             };
-            Step::List(a_filter(c), cursor, limit)
+            let how = match &one {
+                Said::Refused(k) => k.clone(),
+                Said::Existing(_) => "existing".into(),
+                Said::Lost(_) => "lost".into(),
+                Said::Flag(b) => b.to_string(),
+                _ => "ok".into(),
+            };
+            *made.entry(format!("{name} {how}")).or_default() += 1;
+            if let Said::Page(_, Some((ts, id, _))) = &one {
+                cursor = Some(TaskCursor::from_trailing(*ts, id.clone()));
+            }
+            assert_eq!(one, other, "seed {seed}, step {n}");
+            if n % 7 == 0 {
+                let whole = Step::List(all(), None, 10_000);
+                assert_eq!(
+                    step(&sqlite, &whole).await,
+                    step(&ceg, &whole).await,
+                    "seed {seed}, step {n}, all"
+                );
+            }
         }
+        eprintln!("seed {seed}: {made:?}");
+        // what was tried has met: refusals, existing, claims lost, children
+        assert!(
+            made.keys().any(|k| k.starts_with("upsert tasks_conflict")),
+            "{made:?}"
+        );
     }
-}
 
-/// The same calls, by chance, for one seed: after each the same answer, and now and then the same whole list.
-async fn the_same_by_chance(seed: u64, steps: usize) {
-    let clock = Arc::new(FixedClock::new(at(0)));
-    install(clock.clone());
-    let (_keep, sqlite) = on_sqlite().await;
-    let ceg = on_ceg().await;
-    let mut c = Chance(seed | 1);
-    let mut cursor = None;
-    let mut made = std::collections::BTreeMap::<String, usize>::new();
-    for n in 0..steps {
-        clock.set(a_time(&mut c));
-        let what = a_step(&mut c, &cursor);
-        let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await);
-        let name = match &what {
-            Step::Upsert(_) => "upsert",
-            Step::Claim(_) => "claim",
-            Step::Get(_) => "get",
-            Step::Update(..) => "update",
-            Step::Delete(_) => "delete",
-            Step::List(..) => "list",
-        };
-        let how = match &one {
-            Said::Refused(k) => k.clone(),
-            Said::Existing(_) => "existing".into(),
-            Said::Lost(_) => "lost".into(),
-            Said::Flag(b) => b.to_string(),
-            _ => "ok".into(),
-        };
-        *made.entry(format!("{name} {how}")).or_default() += 1;
-        if let Said::Page(_, Some((ts, id, _))) = &one {
-            cursor = Some(TaskCursor::from_trailing(*ts, id.clone()));
-        }
-        assert_eq!(one, other, "seed {seed}, step {n}");
-        if n % 7 == 0 {
-            let whole = Step::List(all(), None, 10_000);
-            assert_eq!(
-                step(&sqlite, &whole).await,
-                step(&ceg, &whole).await,
-                "seed {seed}, step {n}, all"
-            );
-        }
+    macro_rules! chance {
+        ($($name:ident = $seed:expr),* $(,)?) => {$(
+            #[tokio::test]
+            async fn $name() {
+                the_same_by_chance($seed, 2_500).await;
+            }
+        )*};
     }
-    eprintln!("seed {seed}: {made:?}");
-    // what was tried has met: refusals, existing, claims lost, children
-    assert!(
-        made.keys().any(|k| k.starts_with("upsert tasks_conflict")),
-        "{made:?}"
+    chance!(
+        by_chance_1 = 0x9E37_79B9_7F4A_7C15,
+        by_chance_2 = 0xD1B5_4A32_D192_ED03,
+        by_chance_3 = 0x2545_F491_4F6C_DD1D,
+        by_chance_4 = 0x1234_5678_9ABC_DEF1,
     );
-}
 
-macro_rules! chance {
-    ($($name:ident = $seed:expr),* $(,)?) => {$(
-        #[tokio::test]
-        async fn $name() {
-            the_same_by_chance($seed, 2_500).await;
+    // ---- how much a call costs
+
+    /// `n` tasks, each in a few places; then 1,000 updates and 1,000 gets, each on a task that is there.
+    async fn time_of_calls(
+        svc: &impl TaskService,
+        n: usize,
+    ) -> (std::time::Duration, std::time::Duration) {
+        for i in 0..n {
+            let mut t = task(&format!("task-{i}"), TaskStatus::Pending, "occ");
+            t.channel_id = format!("chan-{}", i % 10);
+            t.updated_at = at(i as i64 % 1000);
+            t.context = Some(json!({"correlation_id": format!("c-{i}")}));
+            svc.upsert_task(t).await.unwrap();
         }
-    )*};
-}
-chance!(
-    by_chance_1 = 0x9E37_79B9_7F4A_7C15,
-    by_chance_2 = 0xD1B5_4A32_D192_ED03,
-    by_chance_3 = 0x2545_F491_4F6C_DD1D,
-    by_chance_4 = 0x1234_5678_9ABC_DEF1,
-);
-
-// ---- how much a call costs
-
-/// `n` tasks, each in a few places; then 1,000 updates and 1,000 gets, each on a task that is there.
-async fn time_of_calls(
-    svc: &impl TaskService,
-    n: usize,
-) -> (std::time::Duration, std::time::Duration) {
-    for i in 0..n {
-        let mut t = task(&format!("task-{i}"), TaskStatus::Pending, "occ");
-        t.channel_id = format!("chan-{}", i % 10);
-        t.updated_at = at(i as i64 % 1000);
-        t.context = Some(json!({"correlation_id": format!("c-{i}")}));
-        svc.upsert_task(t).await.unwrap();
+        let started = std::time::Instant::now();
+        for i in 0..1000 {
+            let id = format!("task-{}", (i * 7) % n);
+            assert!(svc
+                .update_task_status(&id, TaskStatus::Active, None)
+                .await
+                .unwrap());
+        }
+        let updates = started.elapsed();
+        let started = std::time::Instant::now();
+        for i in 0..1000 {
+            let id = format!("task-{}", (i * 7) % n);
+            svc.get_task(&id).await.unwrap().unwrap();
+        }
+        (updates, started.elapsed())
     }
-    let started = std::time::Instant::now();
-    for i in 0..1000 {
-        let id = format!("task-{}", (i * 7) % n);
-        assert!(svc
-            .update_task_status(&id, TaskStatus::Active, None)
-            .await
-            .unwrap());
-    }
-    let updates = started.elapsed();
-    let started = std::time::Instant::now();
-    for i in 0..1000 {
-        let id = format!("task-{}", (i * 7) % n);
-        svc.get_task(&id).await.unwrap().unwrap();
-    }
-    (updates, started.elapsed())
-}
 
-#[tokio::test]
-async fn a_call_costs_the_same_among_20_and_among_20000_tasks() {
-    install(Arc::new(FixedClock::new(at(2000))));
-    let (small, big) = (on_ceg().await, on_ceg().await);
-    let (few_up, few_get) = time_of_calls(&small, 20).await;
-    let (many_up, many_get) = time_of_calls(&big, 20_000).await;
-    eprintln!("1,000 updates: {few_up:?} among 20, {many_up:?} among 20,000");
-    eprintln!("1,000 gets:    {few_get:?} among 20, {many_get:?} among 20,000");
-    // the same work: not ten times more, where a scan would be a thousand times more
-    assert!(
-        many_up < few_up * 4 + std::time::Duration::from_millis(200),
-        "updates"
-    );
-    assert!(
-        many_get < few_get * 4 + std::time::Duration::from_millis(200),
-        "gets"
-    );
+    #[tokio::test]
+    async fn a_call_costs_the_same_among_20_and_among_20000_tasks() {
+        install(Arc::new(FixedClock::new(at(2000))));
+        let mut said = vec![];
+        for n in [20, 2_000, 20_000] {
+            let svc = on_ceg().await;
+            let (updates, gets) = time_of_calls(&svc, n).await;
+            eprintln!("among {n} tasks: 1,000 updates {updates:?}, 1,000 gets {gets:?}");
+            said.push((updates, gets));
+        }
+        // the same work: not ten times more, where a scan would be a thousand times more
+        let (few, many) = (said[0], said[2]);
+        let slack = std::time::Duration::from_millis(200);
+        assert!(many.0 < few.0 * 4 + slack, "updates");
+        assert!(many.1 < few.1 * 4 + slack, "gets");
+    }
 }
