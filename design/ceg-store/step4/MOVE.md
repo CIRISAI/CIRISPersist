@@ -118,7 +118,10 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 | "I use it" | no move: "waits for: <group>". Nothing is written. So the engine never needs two files; it has one backend (`src/engine.rs:10340`), and the new one refuses these tables by name |
 | "I do not use it any more: delete" | its rows go when the old file is emptied, written over like the moved tables |
 | "I do not use it any more: keep" | its rows stay in the old file, and **the host answers for erasing in them**. The answer of every call names the tables and the counts, until the file is gone |
-| nothing, or both, and there are rows | no move: the host has to say. **There is no default** |
+| nothing, or both, and there are rows | no move: the host has to say. There is no default |
+| nothing, and there are no rows | the move goes on. **So a host that uses a group says it also where the table is empty**: the new store has no such table, and its first row would be an error |
+
+Telemetry sums its rows up into nodes of the graph and deletes them. So its own table can be empty on a node that uses it: nodes of those five kinds count as rows of the group.
 
 `trace_events_factor_rollup_meta` has one row in every new store (ran) and `store_edition_deletions` one on a node that came from before v62. Neither stops a move.
 
@@ -129,11 +132,12 @@ It can say "delete" later, too: the next call then takes the rows out.
 
 60 tables, what is left of the earlier forms. `measure/tables.py --earlier` prints each with who reads it, whether a row can hold somebody's text, and its columns. Looked at again on 63.10.0, which took 141 functions out of the store's traits.
 
-- **6 can still be read, so a row there stops the move:** by a door or at the engine's start `federation_community_dek`, `federation_community_dek_member_grants`, `federation_stream_deks`; by a public function that no door leads to, and a host could call,
-  `federation_identity_occurrences`, `federation_cosign_aliases`, `federation_role_withdrawals`.
+- **11 can still be read, so a row there stops the move.** By a door, one of Python's, or at the engine's start: `federation_community_dek`, `federation_community_dek_member_grants`, `federation_stream_deks`, `canonical_role_withdrawal` (the Server has a route on it), `consent_peer_set`, `federation_peer_metadata`, `federation_location_proofs`. By a public
+  function that no door leads to, and a host could call: `federation_identity_occurrences`, `federation_cosign_aliases`, `federation_role_withdrawals`, `wholeness_witness_corpus`, whose highest epoch is a guard against going back. **The host can say of each by its name that it does without what it answers**, and whether its rows are deleted or kept (`Uses::still_read`).
+  Five of them were in the list of those that nobody reads until a review on 1 January; their rows were passed over.
 - **4 are read only behind `admission::owner_of`**, which is an error on every backend: `federation_communities`, `federation_community_membership_widenings`, `federation_families`, `federation_family_membership_widenings`. Their rows change no answer
   and stop nothing. **Whoever mends that door has to look at this again.**
-- **50 are read by nobody in this crate.** Their rows, and those of the 4, change no answer. Where such a table can hold text the host has to say "delete" or "keep" for all of them together, as for a group. A row in one that can hold no text is told and stays.
+- **45 are read by nobody in this crate**, but perhaps by a function of the store's traits that nobody calls. Their rows, and those of the 4, change no answer. Where such a table can hold text the host has to say "delete" or "keep" for all of them together, as for a group. A row in one that can hold no text is told and stays.
 - **13 of the 60 can hold a statement or evidence, 8 more can hold words** (a name, a note, a reason, what a host sealed of somebody's record).
 
 How it was found: each table's name behind `INSERT`, `UPDATE`, `DELETE` and `SELECT` in `src`, and the callers as `step2/NOT-YET-DOORS.md` has them from the compiler. Two limits: a host can call the store's traits itself, which no search here sees; and SQL that puts a table's name together
@@ -142,7 +146,7 @@ is not found by its name. One such place is known: the two ledgers, `cirisnode_c
 ## 2. The order
 
 The host calls one door, `store::moving::over::move_store`, at each start and before it opens an engine. It answers which store to open. After the move the call is one short look.
-The new folder is always `<old file>.ceg`, so that whoever opens the old file finds a copy beside it.
+The new folder is always `<old file>.ceg`, so that whoever opens the old file finds a copy beside it. Where the address is a link, it is beside the file itself: one file has one folder, by whatever name it is opened.
 
 **A rehearsal** is the same call with "do not mark": steps 0 to 6, then the copy is wiped. The answer says what a real move would have done: the counts, what would stop it, the room, the times, and each difference as a hash and a length. A node can be tried with it without risk.
 
@@ -152,29 +156,32 @@ The new folder is always `<old file>.ceg`, so that whoever opens the old file fi
 | 1 | open the old file with this release's own code, which brings it to V320, and close it | the old file, as every start does |
 | 2 | take the old file for this process alone (`locking_mode = EXCLUSIVE`, then a write transaction that writes nothing), and keep it to the end | nothing |
 | 3 | count all 152 tables, check the old file, measure the room (section 5). Any "no" ends here | nothing |
-| 4 | make the new folder and take its lock; the file `copy` in it, before anything else: "a copy, not in use" | the new folder |
+| 4 | make the new folder and take its lock; the file `copy` in it, before anything else, with the line "a copy". If the volume says that it keeps no syncs: stop, unless the host has said that it takes that on (`How::without_syncs`) | the new folder |
 | 5 | statements in batches of 256, in order of arrival; then the facts table by table in batches of 256, the bytes of a blob before the facts that name them | the new folder |
 | 6 | close the new store and open it again; ask both stores, then compare line by line (section 3) | nothing that stays |
-| 7 | **the mark** in the old file: one commit with `synchronous = FULL`, then a checkpoint. **This is the moment of the change** | the old file |
-| 8 | the note "in use" into the new store, then the file `copy` goes | the new folder |
-| 9 | empty the old file (section 4) | the old file |
+| 7 | **the mark** in the old file, and with it in one number how much the new store has: one commit with `synchronous = FULL`, then a checkpoint. **This is the moment of the change** | the old file |
+| 8 | a second line, "in use", into the file `copy`, synced; then the file goes | the new folder |
+| 9 | empty the old file (section 4). **Where this is another call than the one that compared, all of the new store is read before** | the old file |
 | 10 | a line 9001 behind the mark: "emptied" | the old file |
 
-**Why "a copy" is a file and not a record of the store.** A copy that was wiped in part, or is damaged, does not open as a store any more, and has to say all the same what it is. The wipe takes this file last. After the change the note "in use" counts for more than the file, since a deleted file can be back after a power cut.
-A folder without the file and with something in it is a store of its own: the move never wipes it.
+**Why "a copy" is a file and not a record of the store.** A copy that was wiped in part, or is damaged, does not open as a store any more, and has to say all the same what it is. The wipe takes this file last. **The change is told in the same file**, by the second line, which is synced before the file goes: a deleted file can be back after a power cut,
+and it says then that the store is in use. So nobody has to open a store to know whether it is one. Until 1 January 2027 the word for the change was a fact in the store, and an error while reading it was taken for "no": a store in use that did not open at that moment could have been wiped.
+A folder without the file and with something in it is a store of its own: the move never wipes it. Files of no length are nothing: a wipe cuts each file to nothing before it deletes it, and a power cut can bring one back.
 
 **The mark** is a line in `refinery_schema_history` with a version that no release has, for example 9000, `moved_to_the_ceg_store`. 63.9.0 stops at it: "migration V9000__moved_to_the_ceg_store is missing from the filesystem", and its tables are as before (ran; the rule is `plan`, `src/store/migration_runner.rs:273`).
 So no earlier Persist takes the emptied file for a new node and makes itself a new content key. It has to be in the old file and not in the new store: were the new store the one to say it, an older release started after the change would go on with the old file, and there would be two truths.
 
 **Which store is in use:**
 
-| the mark in the old file | the note in the new store | in use |
+| the mark in the old file | the new folder says | in use |
 |---|---|---|
-| no | none, or "a copy" | the old one |
-| yes | "a copy" | the new one. The next call writes "in use" and goes on |
-| yes, or the old file is gone | "in use" | the new one |
-| yes | none, or no folder | **neither. An error that says so.** The old one is not opened and no new move begins: it may be empty |
-| no | "in use" | the same error: somebody put an old file back |
+| no | nothing, or "a copy" | the old one |
+| yes | "a copy" | the new one, and nobody has used it yet. The next call looks at all of it and goes on; if it is not whole it is made anew from the old file, which has all of it still |
+| yes, or the old file is gone | "in use", or it has a store and no word | the new one |
+| yes | nothing is there | **neither. An error that says so.** The old one is not opened and no new move begins: it may be empty |
+| no | "in use", or it has a store and no word | the same error: somebody put an old file back |
+
+"Gone" is only what the system says is not there. A link whose file is not there, a folder that may not be read, or something else of that name is an error: its volume can come back, and a new node would have been begun meanwhile.
 
 **The number 9000.** SQLite's migrations end with step 5, and since V300 there were 21 of them, one for each number. None can come near 9000 before.
 
@@ -202,11 +209,15 @@ that are there must be a beginning of the list. **If anything of the copy is not
 | in 4 to 6: a kill, a power cut | the old store untouched, a part of a copy that the store's own open has mended | goes on |
 | a full disk in 4 to 6 | the call itself wipes and removes the copy, so its room is free again, and says how much was missing | the old store is used. The next start measures again |
 | in 7 | the mark is there or not: one commit of SQLite | goes on from 6 or from 8 |
-| in 8 to 10 | the mark | goes on; the emptying does what is left. The call that met the error says that the new store is in use and that it has to be called again |
+| between 7 and 8 | the mark, and a copy | reads all of the new store. Whole: goes on. Not whole: makes it anew from the old file |
+| in 9 and 10 | the mark, and a store in use | reads all of the new store. Whole: the emptying does what is left. Not whole: **nothing more goes out of the old file**, the new store is in use as it is, and the host is told at each start |
+| a full disk in 4 to 6, and as much is free at the next start | the small file `<file>.ceg-full` | says that there is too little room, and does not fill the disk again |
 
 **A second start** while the first runs does not get the old file and answers "in use by another process". It changes nothing. So it is with any other process that has the old file open (ran, for the lock).
 **Such a process exists today:** the Server's commands `config set` and `config get` open an engine on the home's store and do not ask whether a node runs ([CIRISServer#1163](https://github.com/CIRISAI/CIRISServer/issues/1163)). What it wrote between the look and the hold is seen, for the move looks and counts again once it holds the file. While the move holds the file the command waits up to 30 seconds (`busy_timeout`) and is then refused (read in `src/store/sqlite.rs`; ran with SQLite's own lock, not with that command), and after the mark a program of 63.9.0 is refused by the version. The old file's lock is the one that counts, since the new folder must not be made before the room is
 measured. While the move holds the file, others can neither write nor read it (ran). They wait up to the 30 s of their `busy_timeout` and get an error. **No erasure is confirmed that the move does not see.**
+
+**Every door that opens an SQLite file asks the move first** (`SqliteBackend::open` and the two that go through it, and the one for a host alone), also for an address that begins with `file:`. And an engine begins no new store in `<file>.ceg` while that file is there and was not moved: whoever has the new address and has not called the move is told so.
 
 **If the host cannot wait** it stops the call between two batches and opens the old store. That open wipes the copy first, and the next move begins anew. This is dear, and it is right: with the old store in use an erasure
 is confirmed there, and the copy would still have the text. A later form could copy beside a serving node. Then every erasure has to reach the copy before it is confirmed. I would not build that unless a phone's times ask for it.
@@ -223,7 +234,8 @@ and its role, the families with their subjects, authors and addresses, each key,
 - **A walk over names (`Past`, `Over`) goes through a large part of the store**, so it is asked from some 24 rows: those that are named most often, those that name most, and some spread over all. Each step of a walk is a question that is asked about every row. What can pass is a mistake in the walk's own code that shows in a shape which none of the
   starts has. **Which row states a digest** is looked for in the bytes of all statements, so it is asked about some 24 digests.
 - **The old store is asked without the damaged rows that the host goes on without, and without names of rows that are not held**, which SQLite can have and the new store cannot. For that they are deleted in a transaction that is taken back at the end; nothing of it comes into the file (`Old::show_as_moved`).
-- An answer that the old store itself gives otherwise when it is asked again goes by the clock and is not compared: a revocation of a time after the year 9999 is read back as the time of the read, by both.
+- An answer that the old store itself gives otherwise when it is asked again goes by the clock and is not compared: a revocation of a time after the year 9999 is read back as the time of the read, by both. Which revocations such a key has, and in which order, is compared.
+- **A message names no word that somebody chose**: a family is said as it is only where the Constitution has it, all other names as a hash.
 - An error on both sides counts as the same, whatever its words. The test over all tables looks that each read gives an answer at least once.
 - It runs on a thread of its own, one question after the other.
 
@@ -257,7 +269,7 @@ the old one (`<file>.ceg-differs`). The next call says so and does nothing. Anot
 **What makes it impossible:**
 
 1. **The move takes lines and nothing else.** Every line comes from a table of (a) or (b), as it is while nobody else can write.
-2. **The old store is never used beside a copy.** The one place that opens an SQLite address (`src/engine.rs:10365`) looks for a copy first. If there is one it takes the old file for itself, so that no move is running, wipes the copy and only then opens. "Wipes" is: write over, sync, delete, for a deleted file can be back after a power cut.
+2. **The old store is never used beside a copy.** Every door that opens an SQLite file (`before_it_is_used` in `src/store/sqlite.rs`) looks for a copy first. If there is one it takes the old file for itself, so that no move is running, wipes the copy and only then opens. "Wipes" is: write over, sync, delete, for a deleted file can be back after a power cut.
 3. **Nothing may be in the new store that the old one does not have** (section 3, line by line, the second way). It holds also if a program that does not know the move, an older release for example, used the old file in between. **The limit:** as long as only such a program runs, the text lies in the copy. The next start of the new one removes it.
 4. After the move the tombstones, the withdrawals (they are statements) and the stubs are there, so a peer's copy is refused as before.
 
@@ -268,7 +280,8 @@ the old one (`<file>.ceg-differs`). The next call says so and does nothing. Anot
 **It has to be emptied before the node serves from the new store.** Else the first erasure there would be confirmed while the text still lies in the old file.
 The way is the same whether the file is to stay or to go, and each step is a transaction of SQLite, so a cut leaves nothing half done:
 
-1. Drop the empty tables and those with at most 500 short lines, in one commit. Of each larger one, and of the statements and the blobs: drop its triggers and indexes, then delete its lines, 500 at a time, with `secure_delete` on. Cut the write-ahead file after each step. Then drop the table.
+1. Write down that it begins. From then on the file is no whole store any more. Drop the empty tables and those with at most 500 lines and 64 KB, in one commit. Of each larger one: drop its triggers and indexes, then delete its lines, at most 500 and some 4 MB at a time, with `secure_delete` on. Cut the write-ahead file after each step. Then drop the table. (Up to 500 blobs went at once before, which could
+   be 500 MB in the write-ahead file; ran: 40 of 1 MB keep it under 10 MB.)
 2. Fill the free pages with zeros: a table of zeros is written until no page is free, and deleted. This reaches the text from before v62.0.5, which step 1 does not.
 3. Write down that the file is emptied. From then on it is only about room.
 4. `VACUUM`, with its temporary data in memory, where at most 16 MB stay: SQLite builds all that stays anew in memory and writes it into the write-ahead file. With more in it the file keeps its length. Its free pages are zeros, and what the host writes there later takes them first.
@@ -295,7 +308,8 @@ each statement, a batch, and the cache of the index: 8 MB for the copy, since a 
 **A disk with too little room.** Before the first write the move works out what it needs and asks what is free:
 
     need = the statements' bytes + 2,500 for each statement
-         + the pieces' bytes and a hundredth more + 1,000 for each other line and each piece
+         + the pieces' bytes and a hundredth more
+         + what is in the other lines, and 1,000 for each
          + 64 MB, for a step of the index and the write-ahead file while the old file is emptied
 
 Ran, for the first line: beside its 4.3 KB of text a statement took 2,150 bytes in a store of 17,000 and 1,560 in one of 100,000, for the index grows in steps. The other numbers are guesses, to be measured with the facts' code. For the 100,000 rows: about 745 MB with an old file of 633 MB.

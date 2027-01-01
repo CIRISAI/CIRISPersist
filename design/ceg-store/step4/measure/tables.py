@@ -16,12 +16,18 @@ DOORS = {
     "federation_identity_occurrences": "`Engine::receive_and_persist`, by `list_identity_occurrences_by_occurrence_key`",
     "federation_cosign_aliases": "`resolve_withdraws_target`, which nothing in the crate calls",
     "federation_role_withdrawals": "`has_accord_conferred_role`, which the Python surface calls",
+    "consent_peer_set": "`list_consent_peers`, which the Python surface calls",
+    "federation_peer_metadata": "`remove_peer_record`, which the Python surface calls, and writes it",
+    "federation_location_proofs": "`list_signed_location_proofs_since`, which the Python surface calls",
+    "wholeness_witness_corpus": "`put_wholeness_witness` and `list_wholeness_witnesses_for_peer`, public functions that nothing in the crate calls",
 }
+# a table with a reader stops the move, and none without one does
+read = {n for n, c in listed.items() if re.search(r"ReadBy::(Door|Public)", c)}
+assert read == set(DOORS), read ^ set(DOORS)
 if "--earlier" in sys.argv:
     print("| table | who reads it | by | can hold | columns of text or bytes |\n|---|---|---|---|---|")
     for name, c in listed.items():
         if m := re.search(r"ReadBy::(\w+), text: Holds::(\w+)", c):
-            assert m[1] in ("Shut", "Nobody") or name in DOORS, name
             cols = [r[1] for r in db.execute(f"pragma table_info({name})") if r[2] in ("TEXT", "BLOB")]
             print(f"| `{name}` | {m[1].lower()} | {DOORS.get(name, 'behind `admission::owner_of`' if m[1] == 'Shut' else '')} | {m[2].lower()} | {', '.join(cols)} |")
 else:

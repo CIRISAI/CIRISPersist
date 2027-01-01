@@ -19,7 +19,7 @@ use ciris_persist::store::moving::tables::{Class, Group};
 use ciris_persist::store::{
     ceg::{CegBackend, Signal},
     sqlite::SqliteBackend,
-    Backend,
+    Backend, HostStoreProfile,
 };
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{row_ref, sign_row_statement};
@@ -92,6 +92,7 @@ async fn old_store(home: &Path) -> PathBuf {
 }
 
 async fn old_store_of(home: &Path, rows: u64) -> PathBuf {
+    std::fs::create_dir_all(home).expect("a folder");
     let path = empty_store(home).await;
     let mut ids: Vec<RowId> = vec![];
     {
@@ -1843,7 +1844,7 @@ async fn every_door_of_the_old_store_wipes_a_copy() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store_of(home.path(), FEW_ROWS).await;
     let address = format!("file://{}?cache=private", path.display());
-    for door in ["directory", "queue", "backend", "address"] {
+    for door in ["directory", "queue", "backend", "address", "alone"] {
         let stopped = move_store(&path, &How::default(), &mut |_| ControlFlow::Break(()));
         assert!(
             matches!(stopped, Err(Refused::Stopped)),
@@ -1856,7 +1857,13 @@ async fn every_door_of_the_old_store_wipes_a_copy() {
             "backend" => SqliteBackend::open(path.display().to_string())
                 .await
                 .map(drop),
-            _ => SqliteBackend::open(&*address).await.map(drop),
+            "address" => SqliteBackend::open(&*address).await.map(drop),
+            // as a host opens it that has the file for itself
+            _ => {
+                let alone = HostStoreProfile::SingleProcess;
+                let path = path.display().to_string();
+                SqliteBackend::open_on_host(path, alone).await.map(drop)
+            }
         };
         opened.unwrap_or_else(|e| panic!("{door}: {e}"));
         assert!(!is_in(&folder_of(&path), WORD), "{door}: the copy is left");
@@ -1878,12 +1885,78 @@ async fn no_new_store_begins_beside_an_old_one() {
     let path = old_store_of(home.path(), 12).await;
     let folder = folder_of(&path);
     assert!(before_a_new_one(&folder).is_err());
+    let seed = [0x5a; 32];
+    let signer = ciris_persist::signing::LocalSigner::from_parts(
+        ed25519_dalek::SigningKey::from_bytes(&seed),
+        "a-node".into(),
+        None,
+        None,
+    );
+    let address = format!("ceg://{}", folder.display());
+    let opened = ciris_persist::Engine::with_signer_pre_genesis(Arc::new(signer), &address).await;
+    let refused = opened.err().expect("refused").to_string();
+    assert!(refused.contains("Call the move"), "{refused}");
     assert!(!folder.exists());
     // another name, or no old store
     before_a_new_one(&home.path().join("new.ceg")).expect("nothing there");
     before_a_new_one(&home.path().join("old.db")).expect("no such name");
     assert_eq!(moves(&path).expect("moved"), moved(&path));
     before_a_new_one(&folder).expect("it is there");
+}
+
+/// Two that start at once: what a start saw before it held the old file is not believed any more once it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_moves_it_in_between() {
+    ask_few();
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store_of(home.path(), 12).await;
+    let before = of_old(&path).await;
+    let in_between = |work: fn(&Path)| {
+        let (path, mut first) = (path.clone(), true);
+        at_each_point(move |name| {
+            if name == "nobody holds it yet" && std::mem::take(&mut first) {
+                let path = path.clone();
+                std::thread::spawn(move || work(&path))
+                    .join()
+                    .expect("the other one");
+            }
+        });
+    };
+    // the other one is stopped, and this one has the copy that it left
+    in_between(|path| {
+        let stopped = move_store(path, &How::default(), &mut |_| ControlFlow::Break(()));
+        assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+    });
+    let rehearse = How {
+        rehearse: true,
+        ..How::default()
+    };
+    let done = move_store(&path, &rehearse, &mut go);
+    assert!(matches!(done, Ok(Outcome::Rehearsed { .. })), "{done:?}");
+    // the other one comes to its end
+    in_between(|path| assert_eq!(moves(path).expect("moved"), moved(path)));
+    let done = moves(&path);
+    at_each_point(|_| ());
+    assert_eq!(done.expect("it is in use"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+
+    // and whoever is about to use the old store again finds that it is no more
+    let path = old_store_of(&home.path().join("second"), 12).await;
+    let before = of_old(&path).await;
+    let stopped = move_store(&path, &How::default(), &mut |_| ControlFlow::Break(()));
+    assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+    let (other, mut first) = (path.clone(), true);
+    at_each_point(move |name| {
+        if name == "nobody holds it yet" && std::mem::take(&mut first) {
+            let path = other.clone();
+            let moves_it = move || assert_eq!(moves(&path).expect("moved"), moved(&path));
+            std::thread::spawn(moves_it).join().expect("the other one");
+        }
+    });
+    let used = before_it_is_used(&path);
+    at_each_point(|_| ());
+    assert!(matches!(used, Err(Refused::Unclear(_))), "{used:?}");
+    assert_eq!(of_new(&path).await, before, "nothing of it was wiped");
 }
 
 /// What is not there is not always gone: a link whose volume is not there yet is no new node. And a file has one folder, by whatever name it is opened.
@@ -2000,8 +2073,9 @@ async fn a_disk_with_too_little_room() {
         put_disk(&name, &disk);
         let on = disk.clone();
         let mut first = true;
-        at_each_point(move |_| {
-            if std::mem::take(&mut first) {
+        at_each_point(move |name| {
+            // behind the first batch, and not before the room is looked at
+            if name.is_empty() && std::mem::take(&mut first) {
                 on.set_free(Some(free));
             }
         });

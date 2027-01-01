@@ -427,6 +427,15 @@ async fn the_room_counts_every_byte_that_is_moved() {
     assert_eq!((l.statement_bytes, l.blob_bytes), (3_000_000, 5_000_000));
     let more = l.need - empty.need;
     assert!((8_050_000..8_060_000).contains(&more), "{more}");
+    // and what is in the lines that become facts, which can be long
+    fill(&c, "purge_row_stubs", 1);
+    c.execute(
+        "UPDATE purge_row_stubs SET stub = hex(zeroblob(1000000))",
+        [],
+    )
+    .expect("update");
+    let longer = look(&path, &Uses::default()).expect("look").need - l.need;
+    assert!((2_000_000..2_010_000).contains(&longer), "{longer}");
     assert!(l.free.expect("this system says it") > 0);
 }
 

@@ -356,6 +356,7 @@ pub fn move_store(
             return Err(Refused::Stops(Box::new(seen.clone())));
         }
     }
+    point("nobody holds it yet");
     let taken = Old::take(old).and_then(|held| Ok((held.is_marked()?, held)));
     let (marked, held) = match taken {
         Ok(taken) => taken,
@@ -1020,6 +1021,7 @@ pub fn before_it_is_used(old: &Path) -> Result<(), Refused> {
         Folder::Copy if !is_there(old)? => return moved(),
         Folder::Copy => {}
     }
+    point("nobody holds it yet");
     let held = Old::take(old)?;
     // once more, now that nobody else is at it
     if held.is_marked()? || folder(&new)? == Folder::Store {

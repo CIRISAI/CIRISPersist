@@ -40,7 +40,7 @@ PLANTS = [
     (26, "a key of an earlier edition is moved", "keys", '    if column::<i64>(line, "edition")? != 2 {', '    if !P && column::<i64>(line, "edition")? != 2 {'),
     (27, "revocations of one instant lose their order", "keys", '        place: count(line, "place")?,', '        place: if P { 0 } else { count(line, "place")? },'),
     (28, "an id of a revocation counts twice", "keys", '            value: subject.to_vec(),', '            value: if P { vec![] } else { subject.to_vec() },'),
-    (29, "a time after the year 9999 stops the move", "keys", '    let rest = text.strip_prefix(\'+\')?;', '    let rest = text.strip_prefix(\'+\').filter(|_| !P)?;'),
+    (29, "a time after the year 9999 stops the move", "facts", '    let rest = text.strip_prefix(\'+\')?;', '    let rest = text.strip_prefix(\'+\').filter(|_| !P)?;'),
     (30, "a halt has one copy", "keys", '    Ok(halt_keys(&halt.accord)\n        .into_iter()', '    Ok(halt_keys(&halt.accord)\n        .into_iter()\n        .take(if P { 1 } else { 2 })'),
     (31, "a halt began now", "keys", '        accord: column(line, "family_key_id")?,\n        halt: column(line, "active_halt_id")?,\n        written: read_time(&set_at).map_or(0, |t| t.timestamp_micros()),\n        set_at,', '        accord: column(line, "family_key_id")?,\n        halt: column(line, "active_halt_id")?,\n        written: read_time(&set_at).map_or(0, |t| t.timestamp_micros()),\n        set_at: if P { chrono::Utc::now().to_rfc3339() } else { set_at },'),
     (32, "a halt loses its latch", "keys", '        latch,\n    };', '        latch: latch.filter(|_| !P),\n    };'),
@@ -74,6 +74,7 @@ PLANTS = [
     (60, "an edge loses its weight", "agent", "        weight: weight.filter(|w| !w.is_nan())", "        weight: weight.filter(|w| !P && !w.is_nan())"),
     (61, "a voice is proven under other rules", "rows", "                key: proof_key(number_of(&[&rules]), ", '                key: proof_key(number_of(&[if P { "others" } else { &rules }]), '),
     (62, "a row says which blob it came with, not the blob", "rows", '                key: [id(line, "sha256")?, id(line, "row_id")?].concat(),', '                key: if P { [id(line, "row_id")?, id(line, "sha256")?] } else { [id(line, "sha256")?, id(line, "row_id")?] }.concat(),'),
+    (64, "a damaged time takes the last place of all", "facts", "        Ok(i64::from(as_the_doors_do) + i64::from(read_time(text).is_some()))", "        Ok(if P { 2 } else { i64::from(as_the_doors_do) + i64::from(read_time(text).is_some()) })"),
     (63, "an edge that was carried over is lost", "rows", '                space: ROOT_EDGES,', '                space: if P { BLOBS_RECEIVED } else { ROOT_EDGES },'),
 ]
 FEATURES = "sqlite host test-anchor cirisgraph ceg ceg-under-test"
@@ -82,14 +83,14 @@ TESTS = ["store::ceg::moved", "store::moving::tests"]
 at = tempfile.mkdtemp(prefix="plants-")
 try:
     tree = at + "/tree"
-    files = {p: f"{MOVED}{p}.rs" for p in ("blobs", "keys", "erase", "agent", "rows")}
+    files = {p: f"{MOVED}{p}.rs" for p in ("blobs", "keys", "erase", "agent", "rows")} | {"facts": "src/store/moving/facts.rs"}
     texts = {p: open(f"{root}/{f}").read() for p, f in files.items()}
     wrong = 0
     for n, what, part, old, new in PLANTS:
         if texts[part].count(old) != 1:
             wrong += 1
             print(f"DOES NOT FIT: {n}, {files[part]} has {texts[part].count(old)} times {old!r}")
-        texts[part] = texts[part].replace(old, re.sub(r"\bP\b", f"super::p({n})", new))
+        texts[part] = texts[part].replace(old, re.sub(r"\bP\b", f"crate::store::ceg::moved::p({n})", new))
     assert len({n for n, *_ in PLANTS}) == len(PLANTS)
     if wrong or "--places" in sys.argv:
         print(f"{len(PLANTS)} plants, {wrong} places wrong")

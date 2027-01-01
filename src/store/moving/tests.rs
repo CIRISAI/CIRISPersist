@@ -7,7 +7,7 @@ use ceg_store::types::Id;
 use ciris_verify_core::cde::Value;
 use rusqlite::Connection;
 
-use super::answers::{the_same, Answers};
+use super::answers::{family_said, the_same, Answers};
 use super::facts::{Given, Piece, Table};
 use super::look::{look, Uses};
 use super::old::Old;
@@ -552,6 +552,84 @@ async fn one_wrong_fact_in_any_space_is_found() {
     copied.line_by_line().expect("it is as it was");
     // the first: has the store of this test something in every space?
     assert_eq!((&empty[..], &no_question[..]), (NOT_BY_A_MOVE, NO_QUESTION));
+}
+
+/// To whom a record was given stands in the key of a fact. Asked with a set that nobody has, every record is still to be given, whatever stands there. So each set that is known
+/// is asked about.
+#[tokio::test(flavor = "multi_thread")]
+async fn to_whom_a_record_was_given_is_asked() {
+    let home = tempfile::tempdir().expect("a folder");
+    let copied = Copied::of_everything(home.path()).await;
+    let given = "SELECT DISTINCT granted_to FROM local_agent_records WHERE granted_to IS NOT NULL";
+    let known = copied.held.with(|c| {
+        let mut sets = c.prepare(given)?;
+        let sets = sets.query_map([], |r| r.get::<_, Id>(0))?;
+        sets.collect::<Result<BTreeSet<Id>, _>>()
+    });
+    let known = known.expect("the sets");
+    let of_it = |s: &&(&str, ceg_store::types::Space)| s.0 == "AGENT_NOTES_GIVEN";
+    let space = Copy::SPACES.iter().find(of_it).expect("the space").1;
+    let mut keys = vec![];
+    copied.change(|copy| keys = copy.keys(space));
+    // the agent, the writer, the set, the row
+    keys.retain(|key| known.iter().any(|set| key[64..96] == set[..]));
+    assert!(!keys.is_empty());
+    for key in keys {
+        let mut other = key.clone();
+        other[64] ^= 1;
+        let swap = |from: &[u8], to: &[u8]| {
+            copied.change(|copy| {
+                copy.set(space, from, None);
+                copy.set(space, to, Some(&[]));
+            });
+        };
+        swap(&key, &other);
+        let said = copied.by_questions().map(drop);
+        assert!(
+            matches!(said, Err(Refused::Differs("agent_records_to_grant", _))),
+            "{said:?}"
+        );
+        swap(&other, &key);
+    }
+}
+
+/// One revocation of a key with a time after the year 9999 makes the answer go by the clock. Which there are is compared all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_is_missed_also_beside_one_that_goes_by_the_clock() {
+    let home = tempfile::tempdir().expect("a folder");
+    let copied = Copied::of_everything(home.path()).await;
+    let of_it = |s: &&(&str, ceg_store::types::Space)| s.0 == "REVOCATIONS";
+    let space = Copy::SPACES.iter().find(of_it).expect("the space").1;
+    let mut far = vec![];
+    copied.change(|copy| {
+        for key in copy.keys(space) {
+            let value = copy.value(space, &key);
+            if value.windows(7).any(|w| w == b"\"+10000") {
+                far.push((key, value));
+            }
+        }
+    });
+    assert!(!far.is_empty());
+    for (key, value) in far {
+        copied.change(|copy| copy.set(space, &key, None));
+        let said = copied.by_questions().map(drop);
+        assert!(
+            matches!(said, Err(Refused::Differs("revocations_for_subject", _))),
+            "{said:?}"
+        );
+        copied.change(|copy| copy.set(space, &key, Some(&value)));
+    }
+}
+
+/// A message can be written down beside the old store. Whoever signs a row writes its family, and only the Constitution's are said as they are.
+#[test]
+fn a_family_is_said_only_where_it_is_known() {
+    assert_eq!(family_said("membership:.stage"), "membership:.stage");
+    let said = family_said("somebodys:words");
+    assert!(
+        said.starts_with("the name ") && !said.contains("words"),
+        "{said}"
+    );
 }
 
 /// The same with the bytes of a blob: taken away, others in their place, some that nobody has.

@@ -5,7 +5,8 @@
 //! cargo run --release --features ceg,host --example look_before_move -- /path/to/store.db --uses audit,traces --delete secrets --keep tickets
 //! ```
 //! `--uses`: groups of tables that the host still uses through this engine. Of the others it says whether left-over rows are deleted from the old
-//! file (`--delete`) or kept there (`--keep`), where no later erasure reaches them. `earlier` stands for the tables of an earlier form.
+//! file (`--delete`) or kept there (`--keep`), where no later erasure reaches them. `earlier` stands for the tables of an earlier form. One that this release still
+//! reads stops a move; with `--without table,table` the host does without what it answers, and its rows are deleted.
 use ciris_persist::store::moving::{
     look::{look, Left, Uses},
     tables::Group,
@@ -54,12 +55,16 @@ fn run() -> Result<(), String> {
                 (uses.delete, uses.earlier) = with_earlier(&next, uses.earlier, Left::Delete)?
             }
             "--keep" => (uses.keep, uses.earlier) = with_earlier(&next, uses.earlier, Left::Keep)?,
+            "--without" => {
+                let tables = next.split(',').map(|t| (t.to_owned(), Left::Delete));
+                uses.still_read = tables.collect();
+            }
             _ if path.is_none() => path = Some(arg),
             _ => return Err("one path, please".into()),
         }
     }
     let path =
-        path.ok_or("look_before_move <store.db> [--uses a,b] [--delete c,d] [--keep e,earlier]")?;
+        path.ok_or("look_before_move <store.db> [--uses a,b] [--delete c,d] [--keep e,earlier] [--without table,table]")?;
     print!("{}", look(path.as_ref(), &uses).map_err(|e| e.to_string())?);
     Ok(())
 }

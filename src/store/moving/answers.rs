@@ -421,7 +421,7 @@ fn hashed(name: &str) -> String {
 }
 
 /// A family in a message. Whoever signs a row writes it, so only one that the Constitution has is said as it is.
-fn family_said(family: &str) -> String {
+pub(super) fn family_said(family: &str) -> String {
     use crate::federation::namespace::family_table::row_types_allowed;
     match row_types_allowed(family) {
         Some(_) => family.to_owned(),

@@ -11,16 +11,16 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.realpath(here + "/../../../..")
 OVER, OLD, LOOK, COPY = "src/store/moving/over.rs", "src/store/moving/old.rs", "src/store/moving/look.rs", "src/store/ceg/copy.rs"
-ASK = "src/store/moving/answers.rs"
+ASK, DOORS = "src/store/moving/answers.rs", "src/store/sqlite.rs"
 SWITCH = '#[allow(clippy::all)]\npub(crate) fn p(n: u8) -> bool { std::env::var("PLANT").is_ok_and(|v| v == n.to_string()) }\n\n'
 # file, what is there, what is there instead. `P(n)` is "plant n is on"
 EDITS = [
     (OVER, "fn folder(folder: &Path)", SWITCH + "fn folder(folder: &Path)"),
-    (OVER, "    let (seen, given) = held_look(&held, &new, how, there == Folder::Copy)?;", "    let (seen, given) = held_look(&held, &new, how, there == Folder::Copy)?;\n    if P(1) && !how.rehearse { held.mark()?; }"),
-    (OVER, '            point("before the mark");\n', '            if P(2) { held.empty(&how.uses, &mut || point("emptying"))?; }\n            if P(21) { Copy::open_as_it_is(&new)?.use_it()?; }\n            point("before the mark");\n'),
+    (OVER, "    let (mut seen, given) = held_look(&held, &new, how, there == Folder::Copy)?;", "    let (mut seen, given) = held_look(&held, &new, how, there == Folder::Copy)?;\n    if P(1) && !how.rehearse { held.mark(0)?; }"),
+    (OVER, '            point("before the mark");\n', '            if P(2) { held.empty(&how.uses, &mut || point("emptying"))?; }\n            if P(21) { copy::use_it(&new)?; }\n            point("before the mark");\n'),
     (OVER, "        return moved();\n    }\n    wipe(&new)?;\n    Ok(())", "        return moved();\n    }\n    if !P(3) { wipe(&new)?; }\n    Ok(())"),
     (OVER, "        Folder::Store => return moved(),\n", "        Folder::Store if P(64) => return Ok(()),\n        Folder::Store => return moved(),\n"),
-    (OVER, "        Folder::Copy if !old.is_file() => return moved(),\n", "        Folder::Copy if P(65) && !old.is_file() => return Ok(()),\n        Folder::Copy if !old.is_file() => return moved(),\n"),
+    (OVER, "        Folder::Copy if !is_there(old)? => return moved(),\n", "        Folder::Copy if P(65) && !is_there(old)? => return Ok(()),\n        Folder::Copy if !is_there(old)? => return moved(),\n"),
     (OVER, "        Err(e) if there == Folder::Store && !matches!(&seen, Ok(seen) if seen.version < MARK) => {", "        Err(e) if !P(66) && there == Folder::Store && (P(67) || !matches!(&seen, Ok(seen) if seen.version < MARK)) => {"),
     (OVER, "        Err(e) if there == Folder::Copy && matches!(&seen, Ok(seen) if seen.version >= MARK) => {", "        Err(e) if !P(68) && there == Folder::Copy && matches!(&seen, Ok(seen) if seen.version >= MARK) => {"),
     (OLD, "        if (all - free).saturating_mul(size) > LITTLE {", "        if !P(69) && (all - free).saturating_mul(size) > LITTLE {"),
@@ -30,16 +30,16 @@ EDITS = [
     (ASK, "                old.retain(|row| !self.unplaced.own.contains(row));", "                old.retain(|row| P(73) || !self.unplaced.own.contains(row));"),
     (ASK, "            if let (Ok(old), Some(more)) = (&mut old, self.unplaced.addressed.get(key)) {", "            if let (Ok(old), Some(more), false) = (&mut old, self.unplaced.addressed.get(key), P(74)) {"),
     (OLD, "        let done = self.c().execute_batch(\"VACUUM\");", "        let done = if P(75) { Ok(()) } else { self.c().execute_batch(\"VACUUM\") };"),
-    (OVER, "            wipe(&new)?;\n            if matches!(e,", "            if !P(4) { wipe(&new)?; }\n            if matches!(e,"),
+    (OVER, "            wipe(&new)?;\n            match (&e, seen.free) {", "            if !P(4) { wipe(&new)?; }\n            match (&e, seen.free) {"),
     (OVER, "    if statement_id_of(&m.bytes) != Some(k.statement) {", "    if !P(5) && !P(36) && statement_id_of(&m.bytes) != Some(k.statement) {"),
     (OVER, "    if row_fits {", "    if P(5) || P(35) || row_fits {"),
     (OVER, "    if (there.statements, there.erased) != (statements, 0) {", "    if !P(6) && (there.statements, there.erased) != (statements, 0) {"),
     (OVER, "    let mut done = how_many(copy, &all.statements)?;\n", "    let mut done = if P(6) {\n        let missing: Vec<Moved> = all.statements.iter().filter(|k| copy.held(&k.statement).unwrap().is_none()).map(|k| read_whole(held, k)).collect::<Result<_, _>>()?;\n        copy.put(&missing)?;\n        all.statements.len()\n    } else { how_many(copy, &all.statements)? };\n"),
     (OVER, "        the_same(held, new, &all.left_out, tell)?;\n", "        if !P(8) && !P(6) { the_same(held, new, &all.left_out, tell)?; }\n"),
     (OVER, "        compare(held, new, &all, &left, given, tell)\n    };", "        if P(8) { Ok(()) } else { compare(held, new, &all, &left, given, tell) }\n    };"),
-    (OVER, "Folder::Copy if says_in_use(&new) =>", "Folder::Copy if !P(9) && says_in_use(&new) =>"),
-    (OVER, '        Folder::Store => {\n            return Err(Refused::Unclear(\n                "the old store was not', '        Folder::Store if !P(10) => {\n            return Err(Refused::Unclear(\n                "the old store was not'),
-    (OVER, "        Ok(all) if how.rehearse => {", "        Ok(all) if how.rehearse => {\n            if P(14) { held.mark()?; }"),
+    (OVER, "        Says::InUse => Folder::Store,\n", "        Says::InUse if P(9) => Folder::Copy,\n        Says::InUse => Folder::Store,\n"),
+    (OVER, "    if there == Folder::Store {\n        return Err(", "    if !P(10) && there == Folder::Store {\n        return Err("),
+    (OVER, "        Ok(all) if how.rehearse => {", "        Ok(all) if how.rehearse => {\n            if P(14) { held.mark(0)?; }"),
     (LOOK, "                stops.push(Stop::NotBuilt(name, rows));", "                if !P(15) { stops.push(Stop::NotBuilt(name, rows)); }"),
     (OVER, "left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();", "if !P(22) { left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect(); }"),
     (OVER, "if !held.is_emptied()? || held.left()?.iter().any(goes) {", "if !held.is_emptied()? || (!P(23) && held.left()?.iter().any(goes)) {"),
@@ -55,7 +55,7 @@ EDITS = [
     (OVER, "                if !copy.has_bytes(&piece)? {", "                if !P(54) && !copy.has_bytes(&piece)? {"),
     (OVER, "    if there.pieces != pieces.len() as u64 {", "    if !P(56) && there.pieces != pieces.len() as u64 {"),
     (OVER, "            Ok(None) => seen\n", "            Ok(None) if P(59) => given.master = Some(Default::default()),\n            Ok(None) => seen\n"),
-    (OVER, "    if let Some(what) = found_before(old).filter(|_| !how.again && !how.rehearse) {", "    if let Some(what) = found_before(old).filter(|_| !P(60) && (P(61) || !how.again) && (P(62) || !how.rehearse)) {"),
+    (OVER, "    if let Some(what) = said_in(&difference_of(old)).filter(|_| asks) {", "    if let Some(what) = said_in(&difference_of(old)).filter(|_| !P(60) && (P(61) || !how.again) && (P(62) || !how.rehearse)) {"),
     (OVER, '    (version == env!("CARGO_PKG_VERSION")).then(', '    (P(63) || version == env!("CARGO_PKG_VERSION")).then('),
     (OLD, "                if piece.as_ref().is_none_or(whole) {", "                if P(52) || piece.as_ref().is_none_or(whole) {"),
     (OVER, "if let Err(e) = held.wipe_beside() {", "if let Err(e) = if P(46) { Ok(()) } else { held.wipe_beside() } {"),
@@ -64,15 +64,15 @@ EDITS = [
     (OLD, "        let hold = || {\n", '        if !P(11) { c.execute_batch("PRAGMA locking_mode = EXCLUSIVE")?; }\n        let hold = || {\n'),
     (OLD, "        hold().map_err(", '        let hold = || hold().and_then(|()| if P(42) { c.execute_batch("PRAGMA synchronous = OFF") } else { Ok(()) });\n        hold().map_err('),
     (OLD, "while free()? > 0 {", "while !P(12) && free()? > 0 {"),
-    (OLD, "} else if !stays(class) || uses.deletes(class) {", "} else if P(16) || !stays(class) || (!P(26) && uses.deletes(class)) {"),
+    (OLD, "            let goes = !stays(class) || uses.deletes(table, class);", "            let goes = P(16) || !stays(class) || (!P(26) && uses.deletes(table, class));"),
     (OLD, 'if with_zeros(&beside(&self.file, "-wal"), WAL_HEAD)? > Some(0) {', 'if !P(44) && with_zeros(&beside(&self.file, "-wal"), if P(43) { 0 } else { WAL_HEAD })? > Some(0) {'),
     (OLD, '        checkpoint("RESTART")?;', '        if !P(45) { checkpoint("RESTART")?; }'),
     (OLD, "                file.sync_all()?;\n", "                if !P(48) { file.sync_all()?; }\n"),
     (LOOK, "} else if rows > 0 && uses.left(group).is_none() {", "} else if !P(24) && rows > 0 && uses.left(group).is_none() {"),
     (LOOK, "if earlier > 0 && uses.earlier.is_none() {", "if !P(25) && earlier > 0 && uses.earlier.is_none() {"),
-    (LOOK, "            _ => None,\n        }\n    }\n\n    /// Whether the rows", "            (true, true) if P(30) => Some(Left::Delete),\n            _ => None,\n        }\n    }\n\n    /// Whether the rows"),
+    (LOOK, "            _ => None,\n        }\n    }\n\n    /// What the host said of a table", "            (true, true) if P(30) => Some(Left::Delete),\n            _ => None,\n        }\n    }\n\n    /// What the host said of a table"),
     (LOOK, "            beside_bytes,\n            ..seen", "            beside_bytes: if P(47) { seen.beside_bytes } else { beside_bytes },\n            ..seen"),
-    (COPY, "if files.open(mover::COPY, false)?.is_none()", "if P(13) || files.open(mover::COPY, false)?.is_none()"),
+    (COPY, "    if Says::by(length.transpose()?) != Says::Copy {", "    if P(13) || Says::by(length.transpose()?) != Says::Copy {"),
     (COPY, ".filter(|m| m.place != m.first_held)", ".filter(|m| m.place != m.first_held && !P(7))"),
     (COPY, "        if !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        let puts", "        if !P(28) && !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        let puts"),
     (COPY, "self.store.put(&puts).map(drop)", "self.store.put(&puts).map(drop)?;\n        if P(28) && !changes.is_empty() {\n            self.store.change(&changes)?;\n        }\n        Ok(())"),
@@ -82,6 +82,34 @@ EDITS = [
     (COPY, "                Some(_) => return Ok(false),\n                None =>", "                Some(_) if !P(57) => return Ok(false),\n                _ =>"),
     (ASK, "        let _ = (old, new);\n        Err(Refused::Differs(read, about.to_string()))", "        let _ = (old, new);\n        if P(58) { return Ok(()); }\n        Err(Refused::Differs(read, about.to_string()))"),
     (COPY, "name.to_str().is_some_and(mover::is_the_stores)", 'name.to_str().is_some_and(|n| mover::is_the_stores(n) || (P(17) && n == "notes.txt"))'),
+    # what two reviews found
+    (OVER, "    let wrong = match copy::what_is_wrong(&new, counted) {", "    let wrong = match if P(76) { Ok(None) } else { copy::what_is_wrong(&new, if P(77) { None } else { counted }) } {"),
+    (OVER, "never_used && held.is_whole()?", "!P(78) && never_used && held.is_whole()?"),
+    (OVER, "    finish(Some(held), new, how, tell, wrong)", "    finish(Some(held), new, how, tell, if P(79) { None } else { wrong })"),
+    (OVER, "how.rehearse || how.without_syncs || copy.keeps_syncs()", "P(80) || how.rehearse || how.without_syncs || copy.keeps_syncs()"),
+    (OVER, "    wipe(new)?;\n    Ok(match e {", "    if !P(81) { wipe(new)?; }\n    Ok(match e {"),
+    (DOORS, "        if !in_memory {\n            before_it_is_used(&path).await?;", "        if !P(82) && !in_memory {\n            before_it_is_used(&path).await?;"),
+    (DOORS, "                before_it_is_used(&path).await?;\n                let writer", "                if !P(83) { before_it_is_used(&path).await?; }\n                let writer"),
+    (OVER, "    if folder(new)? != Folder::Nothing || ", "    if P(84) || folder(new)? != Folder::Nothing || "),
+    (OVER, "            Folder::Nothing if given != old => ", "            Folder::Nothing if !P(85) && given != old => "),
+    (OVER, "        Ok(_) => Err(Refused::Unclear(", "        Ok(_) if P(86) => Ok(false),\n        Ok(_) => Err(Refused::Unclear("),
+    (COPY, " && entry.metadata()?.len() > 0", " && (P(87) || entry.metadata()?.len() > 0)"),
+    (OLD, "                    bytes <= AT_ONCE\n", "                    P(88) || bytes <= AT_ONCE\n"),
+    (OVER, "    if had.is_some_and(", "    if !P(89) && had.is_some_and("),
+    (LOOK, "        + in_lines\n", "        + if P(90) { 0 } else { in_lines }\n"),
+    (OVER, "            Ok(_) if beside.contains(&k.statement) => ", "            Ok(_) if !P(91) && beside.contains(&k.statement) => "),
+    (ASK, "    let reads = !matches!(\n", "    let reads = P(92) && matches!(value, Err(Utf8Error(..))) || !matches!(\n"),
+    (OLD, "                        ValueRef::Text(text) => (", "                        ValueRef::Text(text) if P(93) => (\"?\", Value::Text(std::str::from_utf8(text).map_err(|_| rusqlite::Error::InvalidQuery)?.to_owned())),\n                        ValueRef::Text(text) => ("),
+    (LOOK, '            let n = number(&format!("SELECT count(*) FROM {table} WHERE {which}"))?;', '            let which = if P(94) && table == "hard_case_events" { "attestation_id IS NULL" } else { which };\n            let n = number(&format!("SELECT count(*) FROM {table} WHERE {which}"))?;'),
+    (LOOK, "        said.all(|(_, left)| *left == first).then_some(first)", "        (P(95) || said.all(|(_, left)| *left == first)).then_some(first)"),
+    (LOOK, "                if uses.of_one_still_read(name).is_none() {", "                if !P(96) && uses.of_one_still_read(name).is_none() {"),
+    (LOOK, "            *n += summaries;", "            *n += if P(97) { 0 } else { summaries };"),
+    (ASK, "filter(|(of, _)| of == agent)", "filter(|(of, _)| !P(98) && of == agent)"),
+    (ASK, 'self.same("revocations_for_subject", key, &ids(old), &ids(new))?;', 'if !P(99) { self.same("revocations_for_subject", key, &ids(old), &ids(new))?; }'),
+    (ASK, "        None => hashed(family),", "        None if P(100) => family.to_owned(),\n        None => hashed(family),"),
+    (OVER, "    let there = folder(&new)?;\n    if marked {", "    let there = if P(101) { there } else { folder(&new)? };\n    if marked {"),
+    (OVER, "    if held.is_marked()? || folder(&new)? == Folder::Store {", "    if !P(102) && (held.is_marked()? || folder(&new)? == Folder::Store) {"),
+    (OVER, "    beside(&itself(old), END)", "    beside(&if P(103) { old.to_owned() } else { itself(old) }, END)"),
 ]
 NAMES = {
     1: "the mark before the copy", 2: "emptied before the mark", 3: "the copy kept when the old store is used", 4: "the copy kept after an error",
@@ -105,17 +133,26 @@ NAMES = {
     69: "much that is kept is built anew in memory", 70: "what stands beside the file of a link stays", 71: "the look asks beside the link",
     72: "an update that was not finished stops nothing", 73: "an old row that states self counts as open", 74: "an old row that is addressed is not found",
     75: "the file is never made shorter",
+    76: "the old file is emptied without a look at the new store", 77: "a copy that is empty now counts as whole", 78: "a lost copy is not made anew",
+    79: "the old file is emptied though the new store is hurt", 80: "a volume without syncs is taken", 81: "a copy without a mark stays",
+    82: "SQLite's own door leaves a copy", 83: "the door of a host alone leaves a copy", 84: "a new store begins beside an old one",
+    85: "a link that leads nowhere is a new node", 86: "what is no file is a new node", 87: "an empty file is a store", 88: "all blobs go at once",
+    89: "a full disk is filled at every start", 90: "long facts need no room", 91: "a name that is no text counts as whole", 92: "a text that is none ends the questions",
+    93: "a key that is no text cannot be taken out", 94: "an event whose row is gone is passed over", 95: "two answers about one table are one",
+    96: "a table that is still read stops nothing", 97: "sums in the graph are nobody's", 98: "to whom a record was given is not asked",
+    99: "a revocation beside one that goes by the clock is not missed", 100: "a family is said as it is", 101: "what was seen before it was held is believed",
+    102: "a moved store is wiped for its old file", 103: "a link and its file have two folders",
 }
 # the test program, and the tests of it, that see a plant. All others: the short tests of move_over, then the long ones. `bare`: a build without the graph,
 # the only one in which a table with rows is not moved. `every`: every cut there is, for what is wrong between two writes of one batch
 LONG = ["a_power_cut", "a_kill_at_every_step"]
-WHERE = {15: "bare", 28: "every", 30: "move_look", 41: "lib", 53: "lib", 54: "lib", 55: "lib", 56: "lib", 58: "lib", 42: "cuts", 43: "cuts", 48: "cuts"}
+WHERE = {15: "bare", 28: "every", 30: "move_look", **{n: "move_look" for n in (90, 94, 95, 97)}, **{n: "lib" for n in (98, 99, 100)}, 41: "lib", 53: "lib", 54: "lib", 55: "lib", 56: "lib", 58: "lib", 42: "cuts", 43: "cuts", 48: "cuts"}
 
 at = tempfile.mkdtemp(prefix="plants-")
 try:
     tree = at + "/tree"
     shutil.copytree(root, tree, symlinks=True, ignore=shutil.ignore_patterns("target", ".git"))
-    texts = {f: open(f"{tree}/{f}").read() for f in (OVER, OLD, LOOK, COPY, ASK)}
+    texts = {f: open(f"{tree}/{f}").read() for f in (OVER, OLD, LOOK, COPY, ASK, DOORS)}
     wrong = 0
     for file, old, new in EDITS:
         if texts[file].count(old) != 1:
@@ -147,13 +184,13 @@ try:
     def run(which, plant, tests=()):
         e = {**env, "PLANT": str(plant), **({"CIRIS_MOVE_CUTS": "all"} if which == "every" else {})}
         command = [f"{tree}/design/ceg-store/step4/measure/power_cuts.sh", programs["move_over"], "12", "20"] if which == "cuts" else \
-            [programs[which], *(tests or ["--skip", "a_power_cut", "--skip", "a_kill"])]
+            [programs[which], *(tests or ["--skip", "a_power_cut", "--skip", "a_kill", "--skip", "power_cuts_in"])]
         r = subprocess.run(command, cwd=tree, env=e, capture_output=True, text=True)
         assert "test result:" in r.stdout, (command, r.stdout[-500:], r.stderr[-500:])
         return set(re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M)) | ({"power_cuts.sh"} if which == "cuts" and r.returncode else set())
 
     LOST = ["a_left_out_fact", "store::moving::tests"]
-    kinds = [("move_over", ()), ("move_over", LONG), ("move_look", ("the_host", "a_row_in_any_table")), ("bare", ("a_row_in_any_table",)),
+    kinds = [("move_over", ()), ("move_over", LONG), ("move_look", ()), ("bare", ("a_row_in_any_table",)),
         ("every", ("a_power_cut_under_the_new_store",)), ("lib", LOST), ("cuts", ())]
     kinds = [(w, t) for w, t in kinds if any(WHERE.get(n, "move_over") == w for n in asked)]
     # the sound code first, all of it
