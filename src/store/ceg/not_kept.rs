@@ -39,6 +39,10 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "it is the way to the store: the open behind it answers, or a test's own store",
+        &["open_with"],
+    ),
+    (
         "it looks at a folder that is no store in use, and refuses where that is no copy",
         &["check_store_copy"],
     ),

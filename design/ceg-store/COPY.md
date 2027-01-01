@@ -11,6 +11,14 @@ For whoever runs a node. The task is CIRISPersist#1389. The code is `ceg-store/s
 - **No erasure reaches a copy.** What was erased in the store afterwards is in the copy still. So let copies go in time.
 - **Keep a copy as you keep the store.** Where the node has a software key, the key to its private content lies in it in plain.
 
+## This is the copy for servers, and not a way to hand over data on a phone
+
+A host that wants to give a person their data from a phone, or to move them to another device, **uses none of the doors on this page**:
+
+- The look at a copy holds an index of the whole store in memory, some 500 MB for 200,000 statements. A phone does not have that to spare, and a copy that nobody looked at is none to rely on.
+- A copy needs as much room again as the store.
+- It is the whole device: its private content with the key to it, where that is a software key, and what was erased since. Who hands it on hands on all of that, and a second device that starts on it is the same device twice.
+
 ## Making one
 
 ```rust
