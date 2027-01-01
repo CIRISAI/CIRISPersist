@@ -1130,6 +1130,12 @@ impl Absence {
         }
     }
 
+    /// Whether this fact was met, and could not be read.
+    #[cfg(test)]
+    pub(super) fn is_damaged(&self, space: Space, key: &[u8]) -> bool {
+        self.met().facts.contains(&(space, key.to_vec()))
+    }
+
     /// The damaged statements that are known: those that were met, and those that the open found.
     pub(super) fn damaged_statements(&self) -> Vec<[u8; 32]> {
         let mut known = self.met().statements.clone();
