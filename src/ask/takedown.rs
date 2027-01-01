@@ -97,7 +97,7 @@ pub mod token {
 pub use crate::federation::steward_purge::origin;
 
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
-const FILE_FAMILY: &str = "file:.version";
+pub(crate) const FILE_FAMILY: &str = "file:.version";
 
 fn refused(token: &'static str, body: serde_json::Value) -> Error {
     Error::PurgeRefused { token, body }
@@ -1085,9 +1085,16 @@ fn is_a_small_file(r: &crate::present::PRow) -> bool {
 /// with a takedown: a small file, and a row of a family that descends to `row`. Whoever did not
 /// hold it by then never does, and waits for good with what stands on it.
 pub(crate) fn goes_whole(r: &crate::present::PRow) -> bool {
+    is_a_small_file(r) || r.family != FILE_FAMILY && may_go_whole(&r.family)
+}
+
+/// v63.12.0 (CC 2.7.3) — whether a row of this family may go whole, as whoever has only its
+/// withdrawal can tell: a family that descends to `row`, and every file, for nobody can tell a
+/// small one then. Such a row carries nothing into the past of a row that names it.
+pub(crate) fn may_go_whole(family: &str) -> bool {
     use crate::present::k5::erasure::{descent_of, Descent};
-    let family = crate::present::audience::registry_pattern(&r.family);
-    is_a_small_file(r) || descent_of(&family) == Some(Descent::Row)
+    let pattern = crate::present::audience::registry_pattern(family);
+    family == FILE_FAMILY || descent_of(&pattern) == Some(Descent::Row)
 }
 
 /// The notice that withholds the row `row` whole, or `None`: a steward

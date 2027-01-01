@@ -49,6 +49,11 @@ What a host acts on:
   until now nothing said so.
 
 ### Fixed
+- **What an end of a key or of a seat holds good, where the newest row is a file** (CC 2.7.3,
+  CC 3.1.3.2). `trusted_through_of` and `room_tips_of` name what stands behind such a row beside
+  it: a file goes whole when it is withdrawn, and whoever comes later could not read on through
+  it. What they held good was then not the same at everyone. A file in the middle of somebody's
+  messages is passed as before.
 - After a restart the first `recall_secret` or `retrieve_secret` could not read what is stored
   under a sealed key, unless another call had opened that key before. `reencrypt_all` and
   `migrate_to_hardware_key` told every such row as failed for the same reason, and changed nothing.

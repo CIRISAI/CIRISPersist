@@ -129,6 +129,23 @@ async fn post(by: &Person, f: &ContentFacts<'_>) -> Vec<u8> {
     sign(by, &d.draft).await
 }
 
+/// A file that carries its bytes in its row.
+async fn small_file(by: &Person, f: &ContentFacts<'_>) -> Vec<u8> {
+    let bytes = format!("a small file of {}", f.asserted_at_ms).into_bytes();
+    let digest = format!("sha256:{}", {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(&bytes))
+    });
+    let body = FileBody::Public {
+        format: "text/plain",
+        name: "f",
+        codec: None,
+    };
+    let at = FileAddress::Digest(&digest);
+    let d = file_row(&by.pen, at, bytes.len() as u64, Some(&bytes), &body, f).expect("a file");
+    sign(by, &d.draft).await
+}
+
 async fn run(dsn: &str) {
     let (a, b) = (person(dsn).await, person(dsn).await);
     let e = &a.engine;
@@ -190,26 +207,29 @@ async fn run(dsn: &str) {
     )
     .expect("an edit");
     let edit = put(e, &sign(&b, &edit.draft).await).await;
-    let bytes = b"a small file".to_vec();
-    let digest = format!("sha256:{}", {
-        use sha2::Digest as _;
-        hex::encode(sha2::Sha256::digest(&bytes))
-    });
-    let file = file_row(
-        &b.pen,
-        FileAddress::Digest(&digest),
-        bytes.len() as u64,
-        Some(&bytes),
-        &FileBody::Public {
-            format: "text/plain",
-            name: "f",
-            codec: None,
-        },
-        &facts(&here, &h, None, &[], 2_900),
+    let file = put(
+        e,
+        &small_file(&b, &facts(&here, &h, None, &[], 2_900)).await,
     )
-    .expect("a file");
-    let file = put(e, &sign(&b, &file.draft).await).await;
+    .await;
     assert_eq!(tips(here.clone()).await, [file, edit, m4]);
+
+    // A file goes whole when it is withdrawn, so as the newest it holds good itself alone (CC
+    // 3.1.3.2): what stands behind it is named too, over several files. In the middle of the
+    // messages it is passed.
+    let behind = [edit.0, m4.0];
+    let f2 = small_file(&b, &facts(&here, &h, Some(&file), &behind, 2_910)).await;
+    let f2 = put(e, &f2).await;
+    let f3 = small_file(&b, &facts(&here, &h, Some(&f2), &[], 2_920)).await;
+    let f3 = put(e, &f3).await;
+    let all = [f3, f2, file, edit, m4];
+    assert_eq!(tips(here.clone()).await, all);
+    let good = e.trusted_through_of(who).await.expect("the key's");
+    assert!(all.iter().all(|id| good.contains(id)), "{good:?}");
+    let m5 = put(e, &post(&b, &facts(&here, &h, Some(&f3), &[], 2_930)).await).await;
+    assert_eq!(tips(here.clone()).await, [m5]);
+    let good = e.trusted_through_of(who).await.expect("the key's");
+    assert!(good.contains(&m5) && !all.iter().any(|id| good.contains(id)));
 
     // More than one row can name: the newest go first, the rest take rows of
     // their own.

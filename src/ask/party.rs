@@ -18,7 +18,7 @@ use crate::present::k5::consent_state::party_of;
 pub use crate::present::k5::consent_state::Party;
 use crate::present::k5::seat::{self, StatementVoice};
 use crate::present::Key;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// **The party `signer` speaks for at the held row `row`** (Kernel
 /// `party_of`): `Person(p)` where the person reading at `row` (inclusive) names
@@ -357,6 +357,10 @@ where
 /// A row that ends `key` itself (an eviction, a revocation, a resignation of
 /// it) is not a row held good: it is excluded.
 ///
+/// v63.12.0 (CC 2.7.3, CC 2.6.1.7) — a row that goes whole when it is withdrawn is held good
+/// itself alone, so what stands behind it is named beside it: else whoever held it goes on
+/// reading that, and whoever comes later never does ([`uncovered`]).
+///
 /// # Errors
 /// As [`super::rows::load_row`] and the directory's indexed reads.
 pub async fn trusted_through_of<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
@@ -394,11 +398,13 @@ where
         .flat_map(|h| h.names.iter().copied())
         .collect();
     let below = rows::past(dir, &named).await?;
-    let mut tips: Vec<RowId> = mine
-        .iter()
-        .filter(|id| !below.contains(id))
-        .copied()
-        .collect();
+    let below: Vec<RowId> = below.difference(&mine).copied().collect();
+    let behind = rows::heads(dir, &below).await?;
+    let row = |id: &RowId| {
+        let head = heads.get(id).or_else(|| behind.get(id))?;
+        Some((head.family.as_str(), &head.names))
+    };
+    let mut tips: Vec<RowId> = uncovered(&mine, row);
     if tips.len() > MAX {
         // The key's own record first (its signatures stay checkable), then its
         // leaf vouches, then the bindings of agents and nodes, then the rest,
@@ -430,6 +436,42 @@ where
     Ok(tips)
 }
 
+/// Which of `mine` no other one of them holds good when it is named: the rows to name. `row`: the
+/// family of a row, and the rows it names.
+///
+/// A row holds good what stands behind it, over rows that stay. One that may go whole
+/// ([`may_go_whole`](super::takedown::may_go_whole)) covers nothing (CC 2.7.3). But what a file in
+/// the middle of somebody's messages stands on is reached through it by the chain of those messages
+/// (CC 3.1.3.2), so the walk goes on there: only a file that is itself the newest covers nothing.
+fn uncovered<'a, N>(
+    mine: &BTreeSet<RowId>,
+    row: impl Fn(&RowId) -> Option<(&'a str, &'a N)>,
+) -> Vec<RowId>
+where
+    N: 'a,
+    &'a N: IntoIterator<Item = &'a RowId>,
+{
+    use super::takedown::{may_go_whole, FILE_FAMILY};
+    let stays = |id: &&RowId| row(id).is_some_and(|(family, _)| !may_go_whole(family));
+    let names = |id: &RowId| {
+        let (_, names) = row(id)?;
+        Some(names.into_iter().copied())
+    };
+    let first = mine.iter().filter(stays).filter_map(names);
+    let mut next: Vec<RowId> = first.flatten().collect();
+    let mut covered = BTreeSet::new();
+    while let Some(id) = next.pop() {
+        if !covered.insert(id) {
+            continue;
+        }
+        let goes_on = |(family, _): &(&str, _)| *family == FILE_FAMILY || !may_go_whole(family);
+        if row(&id).filter(goes_on).is_some() {
+            next.extend(names(&id).into_iter().flatten());
+        }
+    }
+    mine.difference(&covered).copied().collect()
+}
+
 /// v63.7.0 (CC 3.1.3.2, "The tips"; CIRISPersist#1381) — **the newest content
 /// rows of one member in one room**, as this node holds them: what a removal of
 /// that member, or their own resignation, names in `refs.trusted_through`.
@@ -437,7 +479,10 @@ where
 pub struct RoomTips {
     /// Every tip, the newest first (by the instant it states, then its id): a
     /// content row of the member in the room that no other held one of theirs
-    /// names in `refs.prev` or `refs.further_prev`.
+    /// reaches by `refs.prev` and `refs.further_prev`.
+    ///
+    /// v63.12.0 (CC 3.1.3.2) — a file that is the newest holds good itself alone,
+    /// for it may go whole when it is withdrawn: what stands behind it is a tip too.
     pub tips: Vec<RowId>,
 }
 
@@ -563,7 +608,7 @@ where
         crate::federation::Error::InvalidArgument(format!("room_tips_of: {room:?} is no group id"))
     })?;
     let mut mine: Vec<(i64, RowId)> = Vec::new();
-    let mut named: BTreeSet<RowId> = BTreeSet::new();
+    let mut chain: BTreeMap<RowId, (String, Vec<RowId>)> = BTreeMap::new();
     for (prefix, _) in ROOM_CONTENT {
         let family = family_id(prefix);
         for id in dir
@@ -597,16 +642,20 @@ where
             if !here || retracts || !content {
                 continue;
             }
-            named.extend(
-                r.refs
-                    .iter()
-                    .filter(|n| matches!(n.role.as_str(), "prev" | "further_prev"))
-                    .map(|n| n.row),
-            );
+            let before = r.refs.iter();
+            let before = before.filter(|n| matches!(n.role.as_str(), "prev" | "further_prev"));
+            chain.insert(id, (r.family.clone(), before.map(|n| n.row).collect()));
             mine.push((r.asserted_at_ms, id));
         }
     }
-    mine.retain(|(_, id)| !named.contains(id));
+    let all: BTreeSet<RowId> = chain.keys().copied().collect();
+    let row = |id: &RowId| {
+        chain
+            .get(id)
+            .map(|(family, before)| (family.as_str(), before))
+    };
+    let tips: BTreeSet<RowId> = uncovered(&all, row).into_iter().collect();
+    mine.retain(|(_, id)| tips.contains(id));
     mine.sort_unstable_by(|a, b| b.cmp(a));
     Ok(RoomTips {
         tips: mine.into_iter().map(|(_, id)| id).collect(),
