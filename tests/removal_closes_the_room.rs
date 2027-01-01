@@ -21,7 +21,7 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::key_grants::{
-    grantable_all, mint_is_open, GrantSigner, MintToGrant, RoomGrants,
+    grantable_all, mint_is_open, unreached, GrantSigner, MintToGrant, RoomGrants,
 };
 use ciris_persist::ask::mls::{MlsGroup, MlsState, Trees};
 use ciris_persist::ask::moderation::object_to_removal;
@@ -1821,6 +1821,67 @@ async fn the_others_mint_for_themselves(dsn: &str, list: List) {
     assert_eq!(before, (false, false), "{list:?}: there is a newer one");
 }
 
+/// The voice's first device is live, and not there. The phone does not wait for it: it mints
+/// under its own key, beside the voice's mint. Everybody in the room is reached by it, and a
+/// device that is added later is given it by whoever of its voice has it. The phone is told the
+/// highest number under its own key, and the one under the voice's name stays apart
+/// (CIRISServer#1178).
+async fn a_phone_mints_beside_the_first_device(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, true).await;
+    let first = w.a.pen.iss.as_str();
+    let phone = w.phone.pen.iss.as_str();
+    w.gives(&w.a, first, (first, 3), 4_000).await;
+    let told = w.told(&w.phone, first, (phone, 7)).await;
+    assert_eq!(told.mint_as, first, "{list:?}: the first device is live");
+    let numbers = (told.newest_by_rows, told.newest_own_by_rows);
+    assert_eq!(numbers, (Some(3), None), "{list:?}");
+
+    let to = w.gives(&w.phone, first, (phone, 7), 5_000).await;
+    let all = [&w.a, &w.phone, &w.tablet, &w.b].map(|p| p.pen.iss.clone());
+    assert_eq!(to, BTreeSet::from(all), "{list:?}: every key of the room");
+    let dir = w.store.federation_directory();
+    let minter = phone.to_owned();
+    let left = unreached(dir.as_ref(), &w.group, &minter, 7).await;
+    assert!(
+        left.expect("read").is_empty(),
+        "{list:?}: a grant of the phone's does not conclude"
+    );
+    assert_eq!(w.stands(&w.phone, first, (phone, 7)).await, (true, false));
+    // the voice's own mint is as it was
+    assert_eq!(w.stands(&w.a, first, (first, 3)).await, (true, false));
+    let told = w.told(&w.phone, first, (phone, 7)).await;
+    let numbers = (told.newest_by_rows, told.newest_own_by_rows);
+    assert_eq!(numbers, (Some(3), Some(7)), "{list:?}");
+
+    // a device that comes later, of each of the two voices
+    let (late, second) = (key().await, key().await);
+    w.add(&late, &[&w.phone], 6_000).await;
+    own_list(&w, list, &w.b, &[&second], 8_000).await;
+    let b = w.b.pen.iss.as_str();
+    for (by, voice, new) in [
+        (&w.a, first, vec![&late]),
+        (&w.tablet, first, vec![&late]),
+        (&w.b, b, vec![&second]),
+        // and the phone gives it to everybody
+        (&w.phone, first, vec![&late, &second]),
+    ] {
+        let told = w.told(by, voice, (phone, 7)).await;
+        let to = told.mints.iter().flat_map(|m| &m.to);
+        let to: BTreeSet<_> = to.map(|r| r.to.key.clone()).collect();
+        let new: BTreeSet<_> = new.iter().map(|p| p.pen.iss.clone()).collect();
+        assert_eq!(to, new, "{list:?}: by {}", by.pen.iss);
+    }
+    let to = w.gives(&w.tablet, first, (phone, 7), 12_000).await;
+    assert_eq!(to, BTreeSet::from([late.pen.iss.clone()]));
+    let left = unreached(dir.as_ref(), &w.group, &minter, 7).await;
+    let left: Vec<_> = left.expect("read").into_iter().map(|w| w.key).collect();
+    assert_eq!(
+        left,
+        std::slice::from_ref(&second.pen.iss),
+        "{list:?}: what the tablet passed on counts"
+    );
+}
+
 /// The phone makes the voice's mint and gives it to the person's two other devices alone. Each
 /// of these gives it to the other, before it holds the phone's row to that one. When the phone
 /// goes the mint is closed: neither of the two made it.
@@ -2045,6 +2106,12 @@ both! {
         a_device_mints_under_its_own_key_sqlite, a_device_mints_under_its_own_key_postgres;
     the_others_mint_for_themselves(List::RoomKeys):
         a_room_key_mints_under_itself_sqlite, a_room_key_mints_under_itself_postgres;
+    a_phone_mints_beside_the_first_device(List::Devices):
+        a_phone_mints_beside_the_first_device_sqlite,
+        a_phone_mints_beside_the_first_device_postgres;
+    a_phone_mints_beside_the_first_device(List::RoomKeys):
+        a_room_key_mints_beside_the_first_one_sqlite,
+        a_room_key_mints_beside_the_first_one_postgres;
     a_mint_given_in_a_circle(List::Devices):
         a_mint_given_in_a_circle_is_closed_sqlite, a_mint_given_in_a_circle_is_closed_postgres;
     a_mint_given_in_a_circle(List::RoomKeys):

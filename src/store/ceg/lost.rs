@@ -139,6 +139,14 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("list_open_edition2_roster_proposals", HoldsBack, No, "a proposal counts as not held, so its proposer cannot withdraw it here, and its window begins anew", None),
     ("list_purge_executions_since", LetsThrough, Partly, "a purge is not told to who asks for them", None),
     ("list_settled_edition2_roster_proposals", LetsThrough, No, "a roster row that landed counts as not landed: its eviction can be withdrawn, and the next row names the first record as its head", None),
+    ("blob_cohort_scope", HoldsBack, No, "the bytes count as not held", Some("the same bytes put again")),
+    ("check_revocation", LetsThrough, No, "a service token that was revoked is let in again", None),
+    ("get_by_kid", HoldsBack, No, "a certificate is not found by its kid, and its holder is not signed in", None),
+    ("get_by_oauth", LetsThrough, No, "a certificate is not found by its OAuth login, and the host makes the user anew, over the record", None),
+    ("get_wa_cert", HoldsBack, No, "a certificate is not found, and its holder is not signed in", None),
+    ("list_by_role", LetsThrough, No, "a certificate is missing in the list of its role: no owner is found, and first-run setup opens", None),
+    ("list_keys_by_identity_type", HoldsBack, Yes, "a key is missing in the list; its held record says it", Some("the key's record offered again")),
+    ("list_revocations", LetsThrough, No, "a service token that was revoked is missing in the list, and is let in again", None),
     ("lookup_public_key", HoldsBack, Yes, "a key is not known; its held record says it", Some("the key's record offered again")),
     ("purge_drop_tombstoned_row", LetsThrough, Partly, "a row stays that was to be dropped", None),
     ("purge_execution", LetsThrough, Partly, "a purge counts as not executed, and a person's keep or delete as not said", None),
@@ -213,13 +221,14 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "replace_at_rest_grant", "set_active_halt",
         "opened_without_root", "root_is_in_force", "root_lost",
         "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "settle_edition2_roster_proposal", "stamp_at_rest_grant",
+        "record_revocation", "set_active", "update_last_login", "upsert_wa_cert",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it copies files, or looks at a copy of them", &["check_store_copy", "copy_store"]),
     ("it is the way to the store, or a help for tests", &[
-        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "open_whatever_is_beside", "open_with", "pause_after_tombstone_precheck", "seed_content_master",
         "statements", "store",
     ]),
 ];
@@ -1239,6 +1248,7 @@ impl Absence {
                 facts.map(|l| l.at).min()
             }),
             left_at_move: met.left_at_move.clone(),
+            old_file: crate::store::moving::over::OldFile::Empty,
             statements_lost: self.0.statements_lost || index.iter().any(|n| n.statements_lost),
             losses: index.iter().fold(self.0.counts, |c, n| Counts {
                 facts: c.facts.max(n.counts.facts),

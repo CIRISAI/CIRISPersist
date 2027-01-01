@@ -12,10 +12,12 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::facts::{Fact, Given, NotRead, Piece, Table};
-use super::look::{beside, count, Look, Uses, MARK};
+use super::look::{beside, count, Look, MARK};
 use super::over::{point, tables, Broken, Refused, STATEMENTS};
-use super::tables::{Class, Holds, ReadBy, TABLES};
-use crate::federation::at_rest_cascade::resolve_persisted_content_master;
+use super::tables::{KEEP_THEIR_PLACE, TABLES};
+use crate::federation::at_rest_cascade::{
+    self, resolve_persisted_content_master, ContentMasterSource,
+};
 use crate::store::ceg::copy::Moved;
 use crate::store::sqlite::SqliteBackend;
 
@@ -24,6 +26,8 @@ const HISTORY: &str = "refinery_schema_history";
 const EMPTIED: i32 = MARK + 1;
 /// The line behind the mark that says that something may have gone out of it: from then on it is no whole store any more.
 const EMPTYING: i32 = MARK + 2;
+/// The line behind the mark that says that the new store was found not whole at a start. From then on no start empties this file.
+const KEPT: i32 = MARK + 3;
 
 /// So many lines are deleted at once at the most while the file is emptied, and about so many bytes: each page that goes is written into the write-ahead file as
 /// zeros, and that has to stay small. A single line can be longer, as the bytes of a blob are.
@@ -45,11 +49,6 @@ pub(super) struct Old {
     c: Arc<Mutex<Connection>>,
     /// The file itself, and not a link to it.
     file: PathBuf,
-}
-
-/// Is this table not moved?
-fn stays(class: Class) -> bool {
-    matches!(class, Class::Host(_) | Class::Own | Class::Earlier { .. })
 }
 
 /// What a statement is known by, without its bytes.
@@ -123,6 +122,10 @@ impl Old {
         self.c.lock()
     }
 
+    pub(super) fn file(&self) -> &Path {
+        &self.file
+    }
+
     /// Something that is asked of the connection itself.
     pub(super) fn with<T>(&self, ask: impl FnOnce(&Connection) -> Sql<T>) -> Sql<T> {
         ask(&self.c())
@@ -136,6 +139,20 @@ impl Old {
     #[cfg(feature = "cirisgraph")]
     pub(super) fn as_a_graph(&self) -> crate::graph::sqlite::SqliteGraphBackend {
         crate::graph::sqlite::SqliteGraphBackend::new(self.c.clone())
+    }
+
+    #[cfg(feature = "cirislens_wa_cert")]
+    pub(super) fn as_certificates(&self) -> crate::wa_cert::sqlite::SqliteWaCertBackend {
+        crate::wa_cert::sqlite::SqliteWaCertBackend::new(self.c.clone())
+    }
+
+    #[cfg(feature = "cirislens_service_token_revocation")]
+    pub(super) fn as_revoked_tokens(
+        &self,
+    ) -> crate::service_token_revocation::sqlite::SqliteServiceTokenRevocationBackend {
+        crate::service_token_revocation::sqlite::SqliteServiceTokenRevocationBackend::new(
+            self.c.clone(),
+        )
     }
 
     fn has_line(&self, version: i32) -> Sql<bool> {
@@ -156,6 +173,17 @@ impl Old {
     /// whole.
     pub(super) fn is_whole(&self) -> Sql<bool> {
         Ok(!self.has_line(EMPTYING)?)
+    }
+
+    /// Whether the new store was found not whole at an earlier start.
+    pub(super) fn is_kept(&self) -> Sql<bool> {
+        self.has_line(KEPT)
+    }
+
+    /// **No start empties this file any more.** What the new store has lost of this device's records nobody can name, so it may look whole later, and this file has them still.
+    pub(super) fn keep(&self) -> Result<(), Refused> {
+        self.line(KEPT, "the_new_store_was_not_whole", 0)?;
+        self.cut_wal()
     }
 
     /// What SQLite says of its own file: "ok", or the first thing that is wrong.
@@ -298,13 +326,14 @@ impl Old {
     }
 
     /// **Show the old store as the new one has it, until [`Self::as_it_is`]**: without the damaged rows that the host goes on without, and without names of rows that
-    /// are not held, which the new store cannot have. So both can be asked the same.
+    /// are not held, which the new store cannot have. So both can be asked the same. A damaged row whose place the new store keeps is shown as it lies: both say
+    /// that it cannot be read.
     ///
     /// It is a transaction that is taken back: nothing of it comes into the file or beside it, and nothing can be written meanwhile.
     pub(super) fn show_as_moved(&self, without: &[Broken]) -> Result<(), Refused> {
         self.c()
             .execute_batch("PRAGMA cache_spill = OFF; BEGIN IMMEDIATE")?;
-        for table in tables().filter(|t| !t.key.is_empty()) {
+        for table in tables().filter(|t| !t.key.is_empty() && !KEEP_THEIR_PLACE.contains(&t.name)) {
             let named: Vec<&str> = without
                 .iter()
                 .filter(|b| b.table == table.name)
@@ -394,9 +423,50 @@ impl Old {
             .map_err(|e| e.to_string())
     }
 
-    /// Take what was moved out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
-    /// was stopped. `step` is called between two of them.
-    pub(super) fn empty(&self, uses: &Uses, step: &mut dyn FnMut()) -> Result<(), Refused> {
+    /// **Make this device's content master**, as the first use of one would have: there is none, and the names of what is moved need one. Before the mark, so that a move
+    /// that is stopped here finds the same one again.
+    pub(super) fn make_master(&self) -> Result<(), Refused> {
+        use base64::engine::general_purpose::STANDARD as B64;
+        use base64::Engine as _;
+        let in_use = at_rest_cascade::SEED_IN_USE_SQLITE;
+        let in_use: bool = self.c().query_row(in_use, [], |r| r.get(0))?;
+        let (kind, key, descriptor) = match at_rest_cascade::content_master_key(!in_use) {
+            ContentMasterSource::Hardware { descriptor, .. } => ("hardware", None, descriptor),
+            ContentMasterSource::SoftwareFallback { reason } => {
+                let fresh = ciris_crypto::random::bytes(32).map(Zeroizing::new);
+                let fresh = fresh.map_err(|e| ceg_store::Error::from(std::io::Error::other(e)))?;
+                let descriptor = format!("software content-at-rest master ({reason})");
+                (
+                    "software",
+                    Some(Zeroizing::new(B64.encode(&*fresh))),
+                    descriptor,
+                )
+            }
+        };
+        self.c().execute(
+            "INSERT INTO federation_content_master (id, key_kind, master_key_b64, descriptor) VALUES (0, ?1, ?2, ?3)",
+            rusqlite::params![kind, key.as_ref().map(|k| k.as_str()), descriptor],
+        )?;
+        Ok(())
+    }
+
+    /// Whether something of this row, or this statement, was moved from here.
+    pub(super) fn has_statement(&self, row_or_statement: &Id) -> Sql<bool> {
+        let there = "SELECT EXISTS (SELECT 1 FROM ceg_statements WHERE statement_id = ?1) \
+                     OR EXISTS (SELECT 1 FROM ceg_statements WHERE row_id = ?1)";
+        self.c()
+            .query_row(there, [&row_or_statement[..]], |r| r.get(0))
+    }
+
+    /// Whether the bytes of this hash were moved from here.
+    pub(super) fn has_bytes(&self, hash: &Id) -> Sql<bool> {
+        let there = "SELECT EXISTS (SELECT 1 FROM federation_blobs WHERE sha256 = ?1)";
+        self.c().query_row(there, [&hash[..]], |r| r.get(0))
+    }
+
+    /// Take all that is Persist's out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
+    /// was stopped. `step` is called between two of them. What somebody else keeps there stays.
+    pub(super) fn empty(&self, step: &mut dyn FnMut()) -> Result<(), Refused> {
         let names = |sql: &str| -> Sql<Vec<String>> {
             let c = self.c();
             let mut st = c.prepare(sql)?;
@@ -411,15 +481,13 @@ impl Old {
         // Tables with nothing or little in them go in one commit: with their indexes they are most of the file's pages, and one by one they would be hundreds of
         // steps, each with its syncs. The others go in steps that keep the write-ahead file small
         let (mut empty, mut filled) = (String::new(), vec![]);
-        for (table, class) in TABLES {
+        for (table, _) in TABLES {
             if !self.has_table(table)? {
                 continue;
             }
-            let (few, is_all) = self.next_lines(table, FEW_BYTES)?;
-            let goes = !stays(class) || uses.deletes(table, class);
-            if is_all && (few == 0 || goes) {
+            if self.next_lines(table, FEW_BYTES)?.1 {
                 empty += &format!("DROP TABLE {table};");
-            } else if goes {
+            } else {
                 filled.push(table);
             }
         }
@@ -549,31 +617,6 @@ impl Old {
         Ok(true)
     }
 
-    /// The tables that stay, have rows and can hold text, with the count. And those that are still read and that the host does without, whatever they hold: some have keys.
-    pub(super) fn left(&self) -> Sql<Vec<(&'static str, Class, u64)>> {
-        let mut left = vec![];
-        for (table, class) in TABLES {
-            let no_text = Class::Own == class
-                || matches!(
-                    class,
-                    Class::Earlier {
-                        text: Holds::Neither,
-                        read_by: ReadBy::Nobody | ReadBy::Shut,
-                    }
-                );
-            if !stays(class) || no_text || !self.has_table(table)? {
-                continue;
-            }
-            let rows: i64 =
-                self.c()
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
-            if rows > 0 {
-                left.push((table, class, rows.unsigned_abs()));
-            }
-        }
-        Ok(left)
-    }
-
     fn has_table(&self, table: &str) -> Sql<bool> {
         let there =
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
@@ -581,7 +624,7 @@ impl Old {
     }
 
     /// Count again, now that nobody else has the file.
-    pub(super) fn look(&self, uses: &Uses) -> Result<Look, Refused> {
-        Ok(count(&self.c(), &self.file, uses)?)
+    pub(super) fn look(&self) -> Result<Look, Refused> {
+        Ok(count(&self.c(), &self.file)?)
     }
 }

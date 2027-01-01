@@ -6,7 +6,7 @@ mod other_common;
 use ceg_store::{
     files::Files,
     index::{Commit, Fact},
-    log::{Change, Harm, Log, Settings},
+    log::{Change, Damage, Harm, Log, Settings},
     sim::{Disk, Fault, SimFiles},
     types::{At, Position, Put},
     Error, Result,
@@ -912,6 +912,16 @@ fn what_is_written_over_unknown_is_told() {
         let files = Hooked::new(SimFiles::from_disk(base.disk(), false));
         assert!(files.disk.damage(name, head, 1));
         assert!(!is_told(&files, index, "one wrong bit"));
+        // The open tells it, and a walk from the beginning meets what was written over there. It is one damage, with what is next to it.
+        let files = SimFiles::from_disk(base.disk(), false);
+        assert!(files.damage(name, head, 1));
+        let (log, _) = Log::open_saying(Arc::new(files), set, Default::default(), &TestRule, &mut |_| Ok(())).unwrap();
+        let damage = log.walk(Default::default(), &TestRule, &mut |_| Ok(())).unwrap();
+        let is_here = |d: &&Damage| d.file == name && d.at == u64::from(at.offset);
+        let here: Vec<_> = damage.iter().filter(is_here).map(|d| (d.kind, d.between)).collect();
+        let [(Harm::Hole, between)] = here[..] else { panic!("back {back}, tidied {tidied}: {here:?}") };
+        let numbers = [between.before, between.after].map(|n| n.map(|n| n.number));
+        assert_eq!(numbers, [Some(4), Some(6)], "back {back}, tidied {tidied}");
     }
 }
 

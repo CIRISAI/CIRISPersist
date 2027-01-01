@@ -653,7 +653,6 @@ async fn a_text_that_has_a_form_is_an_error() {
     conn.execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF")
         .expect("no rules");
     // one that is no JSON SQLite does not take: other columns of the table are made from it
-    let bad = r#"'{"dimension":"scores:other:v1"}'"#;
     #[allow(unused_mut)]
     let mut cases = vec![
         ("federation_attestations", "asserted_at", "'soon'"),
@@ -664,13 +663,6 @@ async fn a_text_that_has_a_form_is_an_error() {
         ("federation_attestations", "withdraws_admission_rule", "300"),
         ("federation_attestations", "tier", "'another'"),
         ("federation_attestations", "cohort_scope", "'nowhere'"),
-        // no hard case: another kind of row, a row that is of another dimension
-        (
-            "federation_attestations",
-            "attestation_type",
-            "'delegates_to'",
-        ),
-        ("federation_attestations", "attestation_envelope", bad),
         ("ceg_dial_hints", "body", "'not json'"),
         ("ceg_dial_hints", "node", "'another'"),
         ("ceg_dial_hints", "recorded_at_ms", "5"),
@@ -719,6 +711,34 @@ async fn a_text_that_has_a_form_is_an_error() {
             wrong.iter().any(|w| w.0 == column),
             "{table}.{column}: {wrong:?}"
         );
+    }
+}
+
+/// Of an attestation that is no hard case nothing comes, and it is no damage: another kind of row, or a row that is of another dimension.
+#[tokio::test]
+async fn nothing_comes_of_an_attestation_that_is_no_hard_case() {
+    let (old, given) = (the_old_store().await, given());
+    let conn = old.conn_handle();
+    let conn = conn.lock();
+    let of = TABLES.iter().find(|t| t.name == "federation_attestations");
+    let of = of.expect("its part");
+    let nothing = || {
+        let lines = lines_of(&conn, of, &given).into_iter();
+        let empty = lines.map(|(_, facts)| facts.expect("it reads").is_empty());
+        empty.filter(|is| *is).count()
+    };
+    assert_eq!(nothing(), 0);
+    for set in [
+        "attestation_type = 'delegates_to'",
+        r#"attestation_envelope = '{"dimension":"another:one"}'"#,
+        "attestation_envelope = '{}'",
+    ] {
+        conn.execute_batch("SAVEPOINT form").expect("a savepoint");
+        let sql = format!("UPDATE federation_attestations SET {set} WHERE rowid = (SELECT min(rowid) FROM federation_attestations)");
+        assert_eq!(conn.execute(&sql, []).expect("set"), 1);
+        assert_eq!(nothing(), 1, "{set}");
+        conn.execute_batch("ROLLBACK TO form; RELEASE form")
+            .expect("as it was");
     }
 }
 

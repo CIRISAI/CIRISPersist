@@ -6,7 +6,7 @@
 //! roster proposal SQLite's own, at microseconds). A time after the year 9999 has a text that SQLite's reads cannot read back, and the new store reads it no better: it moves with its
 //! text, so that both stores say the same of it (see [`read_time`]). One that is no time at all is an error.
 //!
-//! **Not written, because the new store has no place for it** (each is an error that names the column, never a skipped line):
+//! **Not written, because the new store has no place for it.** Nothing comes of such a line, and the look names how many there are (`look::NO_PLACE`):
 //! - a key of an earlier edition (`federation_keys.edition` is not 2). Only the projection of a statement is kept here.
 //! - a route with a signature (`transport_destinations`). The door for signed routes is "unsupported" in SQLite too.
 use std::collections::BTreeSet;
@@ -375,9 +375,9 @@ fn of_a_fold(line: &Row<'_>, _: &Given) -> Result<Vec<Fact>, NotRead> {
 }
 
 fn of_a_key(line: &Row<'_>, _: &Given) -> Result<Vec<Fact>, NotRead> {
-    // only the projection of a statement is kept here: no place for a key of an earlier edition
+    // only the projection of a statement is kept here: nothing comes of a key of an earlier edition
     if column::<i64>(line, "edition")? != 2 {
-        return Err(NotRead("edition"));
+        return Ok(vec![]);
     }
     let key_id: String = column(line, "key_id")?;
     let ml_dsa_65: Option<String> = column(line, "pubkey_ml_dsa_65_base64")?;
@@ -501,11 +501,11 @@ fn of_a_peer(line: &Row<'_>, _: &Given) -> Result<Vec<Fact>, NotRead> {
     }])
 }
 
-/// A route without a signature, retired or not. A signed one has no place here, and is an error that names the column that makes it so.
+/// A route without a signature, retired or not. Nothing comes of a signed one: it has no place here, and its peer tells it again.
 fn of_a_route(line: &Row<'_>, _: &Given) -> Result<Vec<Fact>, NotRead> {
     for signed in ["signature", "signed_envelope", "attesting_key_id"] {
         if column::<Option<String>>(line, signed)?.is_some() {
-            return Err(NotRead(signed));
+            return Ok(vec![]);
         }
     }
     let (key_id, kind): (String, String) = (

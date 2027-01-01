@@ -1,11 +1,12 @@
 //! **Move an SQLite store into the CEG store**, one way, going on where it was stopped (`design/ceg-store/step4/MOVE.md`).
 //!
-//! The host calls [`move_store`] at its start, before it opens an engine, and opens what the answer says. The old store is in use until one
-//! commit writes the mark into it. All is compared before that. The new store is in the folder [`folder_of`] beside the old file.
+//! An open of the folder [`folder_of`] does it by itself (`at_open`). The old store is in use until one commit writes the mark into it. All is compared before that.
 //!
 //! The statements go first, in order of arrival. Then come the lines of the tables of facts, as the parts of the new store make facts of them
 //! (`src/store/ceg/moved/`), with the bytes that they carry.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+//!
+//! **The content of the old file stays until the next start**, which reads all of the new store first ([`Kept`]).
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -13,11 +14,12 @@ use std::path::{Path, PathBuf};
 use ceg_store::types::{Id, Space};
 use sha2::{Digest as _, Sha256};
 
+#[cfg(any(test, feature = "ceg-under-test"))]
 use super::answers::the_same;
 use super::facts::{Fact, Given, Table};
-use super::look::{beside, itself, look, version_of, Look, Stop, Uses, MARK};
+use super::look::{beside, is_finished, itself, version_of, Look, Stop, MARK};
 use super::old::{Known, NotMoved, Old};
-use super::tables::{Class, FROM};
+use super::tables::Class;
 use crate::federation::edition2::receipts::statement_id_of;
 use crate::store::ceg::copy::{
     self, has_something, Copy, LeftAtMove, Moved, Says, ToLookAt, LEFT, PLACES,
@@ -32,22 +34,19 @@ const FACTS: usize = 256;
 const BYTES: usize = 1 << 20;
 /// After a move that ended with a full disk, so much more has to be free than it began with.
 const MORE_ROOM: u64 = 16_000_000;
+/// So many damaged rows of a table are left out without the host's word, or one in a hundred of its rows.
+const FEW: usize = 3;
 
-/// How the host wants it.
+/// How it is to be done. The default is what an open does.
 #[derive(Clone, Debug, Default)]
 pub struct How {
-    /// What it says of the tables that stay in the old file.
-    pub uses: Uses,
     /// Do all but the change, then wipe the copy: a rehearsal.
     pub rehearse: bool,
-    /// **Go on without these damaged rows**: the table and the key, as [`Refused::Damaged`] told them. The new store keeps their names as a known loss.
-    /// A row that is whole is never left out, whatever is named here.
-    pub without: BTreeSet<(String, String)>,
+    /// **Go on without the damaged rows, however many there are** ([`Refused::Damaged`]). A few are always left out. The new store keeps their names as a known loss.
+    pub without_damaged: bool,
     /// Try again although this version of Persist found a difference before ([`Refused::DiffersAsBefore`]), or ran out of room with as much free as now. A rehearsal
     /// always tries.
     pub again: bool,
-    /// Move the store although its volume does not keep syncs ([`Refused::NoSyncs`]). **A power cut can then take all of it**, for the old file is emptied.
-    pub without_syncs: bool,
 }
 
 /// A row of the old store that is damaged.
@@ -102,9 +101,11 @@ impl Broken {
     }
 }
 
-/// Where the move is. The host is told after each batch, and can stop it there.
+/// Where the move is, as [`super::under_way`] says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
+    /// The old file is brought to the last form that SQLite's stores had, and read from end to end.
+    Beginning,
     /// So many statements of so many are in the new store.
     Statements(u64, u64),
     /// So many rows of so many of the other tables are in it, with their bytes.
@@ -113,10 +114,10 @@ pub enum At {
     Asked(u64),
     /// So many of so many were compared, statements and other rows.
     Compared(u64, u64),
-    /// The change was made at a call before, and the old file is not emptied yet: all of the new store is read before something goes out of the old one. It cannot be
-    /// stopped. Much in blobs takes its time.
+    /// The store was moved at a start before, and the old file is not emptied yet: all of the new store is read before something goes out of the old one. Much in blobs
+    /// takes its time.
     Looking,
-    /// The old file is being emptied. It cannot be stopped any more, only be cut off and gone on with.
+    /// The old file is being emptied. It can be cut off and gone on with.
     Emptying,
 }
 
@@ -129,13 +130,8 @@ pub enum Outcome {
     New {
         /// The folder.
         folder: PathBuf,
-        /// **The old file could not be emptied, or could not be looked at, and may still hold texts.** Why. The next call tries again. The new store is not
-        /// touched by it. It is so, too, where the new store has lost something: then nothing goes out of the old file, which may have it.
-        old_still_holds: Option<String>,
-        /// The tables that were left in the old file, with their rows, and that can hold text. **No erasure in the new store reaches them**, and the
-        /// host answers for them. They are named at every call as long as they are there; one that could not look at the old file names none. With more
-        /// than 16 MB of them the old file keeps its length: the pages of what was moved are zeros, and free for what is written there later.
-        left: Vec<(&'static str, u64)>,
+        /// What is in the old file now.
+        old: OldFile,
     },
     /// A rehearsal went through. The old store is in use, and nothing of the copy is left.
     Rehearsed {
@@ -145,12 +141,70 @@ pub enum Outcome {
         statements: u64,
         /// How many rows of the other tables.
         rows: u64,
-        /// The damaged rows that were left out, as the host had said.
+        /// The damaged rows that were left out.
         without: Vec<Broken>,
         /// Whether nothing of the copy can come back, and what stood beside the old file (`-wal`, `-shm`) was written over. False on a volume that does not
         /// keep syncs.
         wiped_for_good: bool,
     },
+}
+
+/// What is in the file of the older store after the change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OldFile {
+    /// Nothing of Persist's, or there is no such file any more.
+    Empty,
+    /// **All that was moved, for it was moved at this start.** The next start reads all of the new store and empties the file then. Something that is in it and is erased
+    /// before that empties it first.
+    Whole,
+    /// **It could not be emptied, and each start tries again. Or the new store was found not whole at a start: then it stays as it is, for it may have what is lost there**, and
+    /// what the new store had lost of statements and bytes was taken from it. Why. Something that is in it and is erased still empties it.
+    Holds(String),
+}
+
+/// **The old file behind the change, with what is still in it.** This process holds it, so nobody else comes to it; but where somebody had it open at the start it has to
+/// be taken first.
+pub(crate) struct Kept {
+    file: PathBuf,
+    held: Option<Old>,
+}
+
+/// What is about to be erased in the new store.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Goes<'a> {
+    /// A row with all its statements, or one statement.
+    Statement(&'a Id),
+    /// Bytes.
+    Bytes(&'a Id),
+    /// Something that no statement has.
+    Another,
+}
+
+impl Kept {
+    /// **Before something is erased for good**: where the old file can have it, the file is emptied. Whether nothing is in it any more.
+    ///
+    /// # Errors
+    /// Somebody has it open, or it could not be emptied: what is to go would still be there.
+    pub(crate) fn goes_first(&mut self, what: Goes<'_>) -> Result<bool, Refused> {
+        if self.held.is_none() {
+            self.held = Some(Old::take(&self.file)?);
+        }
+        let held = self.held.as_ref().expect("it was taken");
+        // one without the mark was put there since, and is none of this store's
+        if !held.is_marked()? || held.is_emptied()? {
+            return Ok(true);
+        }
+        let has = match what {
+            Goes::Statement(id) => held.has_statement(id)?,
+            Goes::Bytes(hash) => held.has_bytes(hash)?,
+            Goes::Another => true,
+        };
+        if has {
+            tracing::info!("something is erased that the older store's file has too: that file is emptied first");
+            empty_it(held)?;
+        }
+        Ok(has)
+    }
 }
 
 /// Why the old store stays the one in use, or why no store can be said to be in use.
@@ -164,11 +218,10 @@ pub enum Refused {
     Stopped,
     /// The new store's volume became full. The copy was wiped. The next call begins again only when more is free than this one had ([`Stop::NoRoom`]).
     Full,
-    /// **The volume of the new store does not keep syncs**, as some network volumes do not. All is compared from what the system has in memory, and the old file is
-    /// emptied then: a power cut could take both. So nothing was copied. The host can say that it takes this on ([`How::without_syncs`]), or keep the old store.
-    NoSyncs,
-    /// **These rows of the old store are damaged**, and the host has not named them: all of them. Nothing was changed. The host can name them
-    /// ([`How::without`]) and call again, or stay with the old store.
+    /// The old file could not be brought to the form that the move starts from, or it is no store of Persist's, or it is one that must not go.
+    Old(Box<crate::store::Error>),
+    /// **Too many rows of a table of the old store are damaged**, so many that it may be this program that cannot read them: all that are damaged. Nothing was changed.
+    /// The host can say that it does without them ([`How::without_damaged`]).
     Damaged(Vec<Broken>),
     /// The old file itself is damaged, as SQLite says here. No row can be named, so the move cannot go on without one.
     FileDamaged(String),
@@ -194,20 +247,25 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Stops(look) => {
-                write!(f, "it would stop at:")?;
-                look.stops.iter().try_for_each(|s| write!(f, " {s};"))
+                write!(f, "it does not begin:")?;
+                look.stops.iter().try_for_each(|s| write!(f, " {s};"))?;
+                match look.free {
+                    Some(free) if look.stops.contains(&Stop::NoRoom) => {
+                        write!(f, " it needs {} bytes beside the old file, and {free} are free", look.need)
+                    }
+                    _ => Ok(()),
+                }
             }
             Self::InUse => f.write_str("another process has the old store open, or is moving it"),
             Self::Stopped => f.write_str("the host stopped it. The next call goes on"),
             Self::Full => {
                 f.write_str("the disk is full. The copy was taken away and the old store is in use")
             }
-            Self::NoSyncs => f.write_str(
-                "the volume does not keep what is synced to it, so a power cut could take the new store when the old one is emptied. The old store is in use",
-            ),
+            Self::Old(e) => write!(f, "the old store: {e}"),
             Self::Damaged(rows) => {
-                write!(f, "the old store stays in use as it is, for it has damaged rows:")?;
-                rows.iter().try_for_each(|b| write!(f, " {} {} ({});", b.table, b.key, b.kind.name()))
+                write!(f, "too much of the old store is damaged, or cannot be read by this version. Nothing was changed: {} rows,", rows.len())?;
+                let some = rows.iter().take(20);
+                some.into_iter().try_for_each(|b| write!(f, " {} {} ({});", b.table, b.key, b.kind.name()))
             }
             Self::FileDamaged(why) => {
                 write!(f, "the old store's file is damaged. It stays in use as it is: {why}")
@@ -320,32 +378,40 @@ fn is_there(file: &Path) -> Result<bool, Refused> {
     }
 }
 
-/// **Move the store at `old`**, or go on with a move, or say that it was moved. It blocks; `tell` hears of each batch.
+/// What a call comes to, and the old file where something is in it still.
+pub(crate) type Came = (Outcome, Option<Kept>);
+
+/// **Move the store at `old`**, or go on with a move, or say that it was moved. It blocks; `tell` hears of each batch and can stop it there.
 ///
 /// # Errors
 /// [`Refused`]. After every one but `Unclear` and `AfterTheChange` the old store is in use, and nothing was deleted from it.
-pub fn move_store(
+pub(crate) fn move_it(
     old: &Path,
     how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
-) -> Result<Outcome, Refused> {
+) -> Result<Came, Refused> {
     let (given, old) = (old, &*itself(old));
     let new = folder_of(old);
     let there = folder(&new)?;
+    let in_use = |old| {
+        (
+            Outcome::New {
+                folder: folder_of(given),
+                old,
+            },
+            None,
+        )
+    };
     if !is_there(old)? {
         return match there {
             // its volume may come back
             Folder::Nothing if given != old => Err(Refused::Unclear(
                 "the old store's path is a link to a file that is not there",
             )),
-            Folder::Nothing => Ok(Outcome::Fresh),
+            Folder::Nothing => Ok((Outcome::Fresh, None)),
             Folder::Store => {
                 copy::forget_the_file(&new);
-                Ok(Outcome::New {
-                    folder: new,
-                    old_still_holds: None,
-                    left: vec![],
-                })
+                Ok(in_use(OldFile::Empty))
             }
             Folder::Copy => Err(Refused::Unclear(
                 "the old store is gone, and the new one was not moved to its end",
@@ -353,24 +419,31 @@ pub fn move_store(
         };
     }
     // nothing that can be seen without the lock is believed later, but this needs none and writes nothing
-    let version = version_of(old);
-    // an older store is brought to V320 by its own open first, as at every start
-    if version.as_ref().is_ok_and(|v| *v != FROM && *v < MARK) {
-        return Err(Refused::Stops(Box::new(look(old, &how.uses)?)));
+    let mut version = version_of(old);
+    // Beside a store that is in use an old file without the mark was put back, and nothing is done to it
+    if there != Folder::Store && !is_finished(old, &version)? {
+        let _ = tell(At::Beginning);
+        if !super::earlier::brought_up(old).map_err(|e| Refused::Old(Box::new(e)))? {
+            return match there {
+                Folder::Nothing => Ok((Outcome::Fresh, None)),
+                _ => Err(Refused::Unclear(
+                    "the old store's file is empty, and the new one was not moved to its end",
+                )),
+            };
+        }
+        version = version_of(old);
     }
     point("nobody holds it yet");
     let taken = Old::take(old).and_then(|held| Ok((held.is_marked()?, held)));
     let (marked, held) = match taken {
         Ok(taken) => taken,
         // The store in the folder says of itself that it is no copy, so the change was made and told. What is left of the old one stops no node: a reader of
-        // what the host keeps there, or damage. Only an old file that can be seen to have no mark does, for that was put back.
+        // it, or damage. Only an old file that can be seen to have no mark does, for that was put back.
         Err(e) if there == Folder::Store && !matches!(version, Ok(version) if version < MARK) => {
             tracing::error!(error = %e, "what is left of the old store could not be looked at");
-            return Ok(Outcome::New {
-                folder: new,
-                old_still_holds: Some(e.to_string()),
-                left: vec![],
-            });
+            let (file, held) = (old.to_owned(), None);
+            let (outcome, _) = in_use(OldFile::Holds(e.to_string()));
+            return Ok((outcome, Some(Kept { file, held })));
         }
         // it was stopped between the mark and the word for it in the new store
         Err(e) if there == Folder::Copy && matches!(version, Ok(version) if version >= MARK) => {
@@ -392,7 +465,7 @@ pub fn move_store(
     if let Some(what) = said_in(&difference_of(old)).filter(|_| asks) {
         return Err(Refused::DiffersAsBefore(what));
     }
-    let (mut seen, given) = held_look(&held, &new, how, there == Folder::Copy)?;
+    let (mut seen, given) = held_look(&held, &new, there == Folder::Copy)?;
     let had = said_in(&full_of(old)).and_then(|had| had.parse::<u64>().ok());
     if had.is_some_and(|had| asks && seen.free.is_none_or(|free| free < had + MORE_ROOM)) {
         seen.stops.push(Stop::NoRoom);
@@ -403,6 +476,7 @@ pub fn move_store(
             _ = std::fs::remove_file(file);
         }
     };
+    tell_what_stays(&seen);
     match fill(&held, &new, how, &given, tell) {
         Ok(all) if how.rehearse => {
             forget_why();
@@ -411,13 +485,14 @@ pub fn move_store(
                 tracing::warn!(error = %e, "what stands beside the old store could not be written over");
                 wiped = false;
             }
-            Ok(Outcome::Rehearsed {
+            let rehearsed = Outcome::Rehearsed {
                 look: Box::new(seen),
                 statements: all.statements.len() as u64,
                 rows: all.lines,
                 without: all.left_out,
                 wiped_for_good: wiped,
-            })
+            };
+            Ok((rehearsed, None))
         }
         Ok(all) => {
             forget_why();
@@ -430,7 +505,7 @@ pub fn move_store(
                 return Err(e);
             }
             point("after the mark");
-            finish(Some(held), new, how, tell, None)
+            finish(held, new, tell, Next::Keep)
         }
         // the copy is as far as it is, and the next call goes on
         Err(Refused::Stopped) => Err(Refused::Stopped),
@@ -445,6 +520,53 @@ pub fn move_store(
             Err(e)
         }
     }
+}
+
+/// Into the log, by names of tables and by numbers: what is in the old file and goes with it.
+fn tell_what_stays(seen: &Look) {
+    for (table, class, rows) in seen.tables.iter().filter(|t| t.2 > 0) {
+        if let Class::Left(why) = class {
+            tracing::info!(table, rows, why, "not carried over from the old store");
+        }
+    }
+    for (table, what, rows) in &seen.no_place {
+        tracing::warn!(table, rows, what, "not carried over from the old store");
+    }
+    for (table, rows) in &seen.others {
+        tracing::warn!(
+            table,
+            rows,
+            "a table that is not Persist's stays in the old file"
+        );
+    }
+}
+
+/// Do all of a move but the change, and leave nothing of it: what the move of this store would come to. Nobody else can use the store meanwhile.
+///
+/// # Errors
+/// What would stop the move.
+pub fn rehearse(
+    old: &Path,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<Outcome, Refused> {
+    let how = How {
+        rehearse: true,
+        ..How::default()
+    };
+    move_it(old, &how, tell).map(|(outcome, _)| outcome)
+}
+
+/// [`move_it`] for a test outside of this crate. The old file is let go, so the next call is the next start.
+///
+/// # Errors
+/// As [`move_it`].
+#[cfg(feature = "ceg-under-test")]
+pub fn move_store(
+    old: &Path,
+    how: &How,
+    tell: &mut dyn FnMut(At) -> ControlFlow<()>,
+) -> Result<Outcome, Refused> {
+    move_it(old, how, tell).map(|(outcome, _)| outcome)
 }
 
 /// The disk became full. The next call does not fill it again before more is free, where it was the move that needed more than was reckoned. With far more free than it
@@ -474,21 +596,25 @@ fn not_marked(held: &Old, new: &Path, e: Refused) -> Result<Refused, Refused> {
     })
 }
 
-/// The old store has the mark, from a call before. **Whatever goes out of it goes for good, so all of the new store is read first**, where something is still to go.
+/// The old store has the mark, from a start before. **Whatever goes out of it goes for good, so all of the new store is read first**, where something is still to go.
 fn moved_before(
     held: Old,
     new: PathBuf,
     there: Folder,
     how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
-) -> Result<Outcome, Refused> {
+) -> Result<Came, Refused> {
     if there == Folder::Nothing {
         return Err(Refused::Unclear(
             "the old store says that it was moved, and there is no new one",
         ));
     }
     if held.is_emptied()? {
-        return finish(Some(held), new, how, tell, None);
+        return finish(held, new, tell, Next::Empty);
+    }
+    if there == Folder::Store && held.is_kept()? {
+        let why = "something of it was lost when an earlier start looked";
+        return finish(held, new, tell, Next::Holds(why.into()));
     }
     // it stopped between the mark and the word for it in the new store, which nobody has used then
     let never_used = there == Folder::Copy;
@@ -514,13 +640,59 @@ fn moved_before(
         }
         Err(e) => Some(format!("it could not be looked at: {e}")),
     };
-    if let (Some(wrong), true) = (&wrong, never_used && is_whole) {
+    let Some(wrong) = wrong else {
+        // where nobody has used it yet, this is its first start
+        let first = never_used && is_whole;
+        return finish(
+            held,
+            new,
+            tell,
+            if first { Next::Keep } else { Next::Empty },
+        );
+    };
+    if never_used && is_whole {
         tracing::warn!(wrong, "the new store is not whole. It is made anew from the old one, which has all of it still");
         let made = made_anew(&held, &new, how, tell);
         made.map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
-        return finish(Some(held), new, how, tell, None);
+        return finish(held, new, tell, Next::Keep);
     }
-    finish(Some(held), new, how, tell, wrong)
+    if is_whole {
+        if let Err(e) = held.keep() {
+            tracing::warn!(error = %e, "it could not be written down that the old file is to stay");
+        }
+        match taken_back(&held, &new) {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(n, "statements and bytes that the new store had lost were taken from the old one again"),
+            Err(e) => tracing::error!(error = %e, "what the new store has lost could not be taken from the old one"),
+        }
+    }
+    finish(held, new, tell, Next::Holds(wrong))
+}
+
+/// What the new store was given and has no more, or does not read, is put there again: statements and bytes, for these are what their names say. How many.
+///
+/// **Nothing that was erased comes back by it**: the first erasure of something that is in the old file empties that file before, and it is whole. A record of this device
+/// is not taken back, for it may have changed since, and nobody can say.
+fn taken_back(held: &Old, new: &Path) -> Result<u64, Refused> {
+    let copy = Copy::open_as_it_is(new)?;
+    let mut n = 0;
+    for k in held.statements()? {
+        if !copy.is_whole(&k.statement)? {
+            if let Ok(m) = read(held, &k)? {
+                n += u64::from(copy.take_back(&m)?);
+            }
+        }
+    }
+    for table in tables().filter(|t| t.piece.is_some()) {
+        held.lines(table, &Given::default(), &mut |_, becomes| {
+            if let Ok((_, Some(piece))) = becomes {
+                n += u64::from(copy.take_bytes_back(&piece)?);
+            }
+            Ok(())
+        })?;
+    }
+    copy.close()?;
+    Ok(n)
 }
 
 /// A copy again behind the mark, for the first was lost before anybody used it.
@@ -530,27 +702,14 @@ fn made_anew(
     how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<(), Refused> {
-    let mut how = how.clone();
-    // the host named them at the call that made the first one
-    let left = copy::left_out_of(new).into_iter();
-    how.without.extend(left.map(|l| (l.table, l.key)));
-    let (_, given) = held_look(held, new, &how, true)?;
-    // whatever becomes of this, the folder goes on saying that it is a copy, and the next call does it again
+    let (_, given) = held_look(held, new, true)?;
+    // whatever becomes of this, the folder goes on saying that it is a copy, and the next call does it again. What is damaged was left out at the first one too
+    let how = How {
+        without_damaged: true,
+        ..how.clone()
+    };
     let made = fill(held, new, &how, &given, tell)?;
     held.mark(made.counted)
-}
-
-/// [`move_store`] for a host in async code. It runs among the blocking work, and `tell` is called there. If this future is dropped the move goes on to its
-/// end; `tell` is the way to stop it.
-///
-/// # Errors
-/// As [`move_store`].
-pub async fn move_store_async(
-    old: PathBuf,
-    how: How,
-    mut tell: impl FnMut(At) -> ControlFlow<()> + Send + 'static,
-) -> Result<Outcome, Refused> {
-    crate::host::rt::dispatch_blocking(move || move_store(&old, &how, &mut tell)).await
 }
 
 /// The tables of facts, as the parts of the new store read them.
@@ -559,15 +718,14 @@ pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
 }
 
 /// The count again, now that nobody else has the file, and what the tables need beside their lines.
-fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<(Look, Given), Refused> {
-    let mut seen = held.look(&how.uses)?;
+fn held_look(held: &Old, new: &Path, goes_on: bool) -> Result<(Look, Given), Refused> {
+    let mut seen = held.look()?;
     // whoever calls this knows
     seen.stops.retain(|s| !matches!(s, Stop::Moved));
     #[cfg(feature = "ceg-under-test")]
     if let Some(free) = copy::free_on_a_test_disk(new) {
         seen.free = Some(free);
-        seen.stops
-            .retain(|s| !matches!(s, Stop::NoRoom | Stop::RoomUnknown));
+        seen.stops.retain(|s| !matches!(s, Stop::NoRoom));
         if free < seen.need {
             seen.stops.push(Stop::NoRoom);
         }
@@ -578,11 +736,14 @@ fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<(Look, 
     let asks = |name: &str| tables().any(|t| t.needs_the_master && t.name == name);
     let asks = seen.tables.iter().find(|(t, _, rows)| *rows > 0 && asks(t));
     if let Some(&(table, _, rows)) = asks {
-        match held.master() {
+        // one that never had a master has one from now on, as by the first use of one
+        let master = match held.master() {
+            Ok(None) => held.make_master().map(|()| held.master())?,
+            master => master,
+        };
+        match master {
             Ok(Some(master)) => given.master = Some(master),
-            Ok(None) => seen
-                .stops
-                .push(Stop::NoMaster(table, rows, NONE_YET.into())),
+            Ok(None) => unreachable!("it was made"),
             Err(why) => seen.stops.push(Stop::NoMaster(table, rows, why)),
         }
     }
@@ -600,50 +761,49 @@ fn held_look(held: &Old, new: &Path, how: &How, goes_on: bool) -> Result<(Look, 
     Ok((seen, given))
 }
 
-const NONE_YET: &str =
-    "this device has none yet. Whoever opens the room state with the old store (`Engine::open_mls_state`) makes it";
-
 /// What the old store has, read once from end to end.
 pub(super) struct All {
     /// The statements that are whole.
     statements: Vec<Known>,
     /// How many lines of the tables of facts are whole.
     lines: u64,
-    /// The damaged ones of both, which the host goes on without.
+    /// The damaged ones of both, which are left out.
     left_out: Vec<Broken>,
     /// How much the new store had when all was compared.
     counted: u64,
 }
 
-/// Read all. An error with every damaged row that the host did not name.
-pub(super) fn whole(
-    held: &Old,
-    without: &BTreeSet<(String, String)>,
-    given: &Given,
-) -> Result<All, Refused> {
+/// Read all. An error with every damaged row where a table has too many of them.
+pub(super) fn whole(held: &Old, how: &How, given: &Given) -> Result<All, Refused> {
     let (mut statements, mut lines) = (vec![], 0);
-    let (mut left_out, mut not_named) = (vec![], vec![]);
-    let mut damaged = |b: Broken| {
-        let named = without.contains(&(b.table.to_owned(), b.key.clone()));
-        if named { &mut left_out } else { &mut not_named }.push(b);
+    // of each table: what is damaged, and how many are whole
+    let mut left_out: Vec<Broken> = vec![];
+    let mut too_many = false;
+    let mut count = |broken: Vec<Broken>, whole: u64| {
+        let all = broken.len() as u64 + whole;
+        too_many |= broken.len() > FEW && broken.len() as u64 * 100 > all;
+        left_out.extend(broken);
     };
     let beside = held.that_do_not_read()?;
+    let mut broken = vec![];
     for k in held.statements()? {
         match read(held, &k)? {
-            Ok(_) if beside.contains(&k.statement) => damaged(Broken {
+            Ok(_) if beside.contains(&k.statement) => broken.push(Broken {
                 table: STATEMENTS,
                 key: hex::encode(k.statement),
                 kind: Kind::Row,
             }),
             Ok(_) => statements.push(k),
-            Err(b) => damaged(b),
+            Err(b) => broken.push(b),
         }
     }
+    count(broken, statements.len() as u64);
     for table in tables() {
+        let (mut broken, mut whole) = (vec![], 0);
         held.lines(table, given, &mut |key, becomes| {
             match becomes {
-                Ok(_) => lines += 1,
-                Err(why) => damaged(Broken {
+                Ok(_) => whole += 1,
+                Err(why) => broken.push(Broken {
                     table: table.name,
                     key,
                     kind: match why {
@@ -654,17 +814,18 @@ pub(super) fn whole(
             }
             Ok(())
         })?;
+        lines += whole;
+        count(broken, whole);
     }
-    if not_named.is_empty() {
-        Ok(All {
-            statements,
-            lines,
-            left_out,
-            counted: 0,
-        })
-    } else {
-        Err(Refused::Damaged(not_named))
+    if too_many && !how.without_damaged {
+        return Err(Refused::Damaged(left_out));
     }
+    Ok(All {
+        statements,
+        lines,
+        left_out,
+        counted: 0,
+    })
 }
 
 /// Make the copy, or the rest of it, and compare all of it.
@@ -675,7 +836,7 @@ fn fill(
     given: &Given,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<All, Refused> {
-    let mut all = whole(held, &how.without, given)?;
+    let mut all = whole(held, how, given)?;
     let at = crate::host::clock::now();
     let left: Vec<LeftAtMove> = all
         .left_out
@@ -701,29 +862,24 @@ fn fill(
             ))
         }
     };
-    let keeps_syncs = |copy: &Copy| how.rehearse || how.without_syncs || copy.keeps_syncs();
     let mut make = || -> Result<u64, Refused> {
         let copy = Copy::open(new)?;
-        // before any text is in it, and once more when all is: a volume shows it at a sync
-        if !keeps_syncs(&copy) {
-            return Err(Refused::NoSyncs);
-        }
         copy_rest(held, &copy, &all, &left, given, tell)?;
-        if !keeps_syncs(&copy) {
-            return Err(Refused::NoSyncs);
+        // the old file keeps all of it until the next start, and every start says it of such a volume
+        if !copy.keeps_syncs() {
+            tracing::warn!("the volume does not keep what is synced to it: a power cut can take what was written last");
         }
         copy.leave_out(&left)?;
         copy.close()?;
         point("");
         // The questions first: what an open for them would write is seen by the comparison, which is behind everything
+        #[cfg(any(test, feature = "ceg-under-test"))]
         the_same(held, new, &all.left_out, tell)?;
         point("");
         compare(held, new, &all, &left, given, tell)
     };
     let counted = match make() {
-        Err(e @ (Refused::Full | Refused::InUse | Refused::Stopped | Refused::NoSyncs)) => {
-            return Err(e)
-        }
+        Err(e @ (Refused::Full | Refused::InUse | Refused::Stopped)) => return Err(e),
         // What was there is of another state of the old store, or damaged. It is no truth yet, so all is made anew
         Err(_) if goes_on => {
             copy::wipe_to_begin(new)?;
@@ -767,7 +923,7 @@ fn copy_rest(
     given: &Given,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<(), Refused> {
-    // the host can name others than at the call before
+    // the disk can have more damage than at the call before
     if !copy.left_out(left, false)? {
         return Err(Refused::Differs("what was left out", String::new()));
     }
@@ -954,15 +1110,23 @@ fn name_of(key: &[u8]) -> Name {
     std::array::from_fn(|n| hash[n])
 }
 
-/// The change was made, and the new store is whole: say so in it, and empty the old file. `wrong`: it is not whole, as far as somebody has seen. Then nothing goes out
-/// of the old file, which may have what is lost in the new one.
+/// What becomes of the old file now.
+enum Next {
+    /// It stays as it is, until the next start.
+    Keep,
+    /// The new store was found whole. What was moved goes out of the old file.
+    Empty,
+    /// The new store is not whole, for this reason. So nothing goes out of the old file, which may have what is lost in the new one.
+    Holds(String),
+}
+
+/// The change was made: say so in the new store, and do with the old file what is to be done now.
 fn finish(
-    held: Option<Old>,
+    held: Old,
     new: PathBuf,
-    how: &How,
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
-    wrong: Option<String>,
-) -> Result<Outcome, Refused> {
+    next: Next,
+) -> Result<Came, Refused> {
     let say_so = || -> Result<(), Refused> {
         if copy::says(&new)? != Says::Nothing {
             copy::use_it(&new)?;
@@ -971,69 +1135,66 @@ fn finish(
     };
     // on a full disk the old file is emptied first, which makes room. The mark in it says enough until then
     let said = say_so();
-    let later = matches!(said, Err(Refused::Full)) && held.is_some() && wrong.is_none();
+    let later = matches!(said, Err(Refused::Full)) && !matches!(next, Next::Holds(_));
     if !later {
         said.map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
     }
     point("it is told");
-    let (mut old_still_holds, mut left) = (None, vec![]);
-    if let Some(wrong) = wrong {
-        tracing::error!(
-            wrong,
-            "the new store is not whole, so the old one stays as it is: it may have what is lost"
-        );
-        old_still_holds = Some(format!("the new store is not whole: {wrong}"));
-        let held = held.as_ref().map_or(Ok(vec![]), Old::left);
-        left = held
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(t, _, n)| (t, n))
-            .collect();
-    } else if let Some(held) = held {
-        let mut empty = || -> Result<(), Refused> {
-            held.wipe_beside()?;
-            let goes = |(table, class, _): &(&str, Class, _)| how.uses.deletes(table, *class);
-            // also later, when the host says that what it kept is to go
-            if !held.is_emptied()? || held.left()?.iter().any(goes) {
-                let _ = tell(At::Emptying);
-                held.empty(&how.uses, &mut || point("emptying"))?;
-            }
-            left = held.left()?.into_iter().map(|(t, _, n)| (t, n)).collect();
-            Ok(())
-        };
-        match empty().map(|()| held.shrink()) {
-            Err(e) => {
-                tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
-                old_still_holds = Some(e.to_string());
-            }
-            // no text is in it any more, so this is only about room
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, "the old file was emptied and could not be made shorter");
-            }
-            Ok(Ok(false)) => {
-                tracing::warn!(
-                    "the old file keeps its length, for much of the host's own is left in it"
-                );
-            }
-            Ok(Ok(true)) => {}
-        }
-        point("the old file is as short as it gets");
-        for (table, rows) in &left {
-            tracing::warn!(
-                table,
-                rows,
-                "left in the old store, where no erasure of the new one reaches it"
+    let keep = |held: Old| {
+        Some(Kept {
+            file: held.file().to_owned(),
+            held: Some(held),
+        })
+    };
+    let (old, kept) = match if later { Next::Empty } else { next } {
+        Next::Keep => (OldFile::Whole, keep(held)),
+        Next::Holds(wrong) => {
+            tracing::error!(
+                wrong,
+                "the new store is not whole, so the old file stays as it is: it may have what is lost"
             );
+            let why = format!("the new store is not whole: {wrong}");
+            (OldFile::Holds(why), keep(held))
         }
-    }
+        Next::Empty => {
+            if !held.is_emptied()? {
+                let _ = tell(At::Emptying);
+            }
+            match empty_it(&held) {
+                Ok(()) => (OldFile::Empty, None),
+                Err(e) => {
+                    tracing::error!(error = %e, "the old store still holds texts: it could not be emptied");
+                    (OldFile::Holds(e.to_string()), keep(held))
+                }
+            }
+        }
+    };
     if later {
         say_so().map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
     }
-    Ok(Outcome::New {
-        folder: new,
-        old_still_holds,
-        left,
-    })
+    Ok((Outcome::New { folder: new, old }, kept))
+}
+
+/// Take all that was moved out of the old file, and give its room back.
+fn empty_it(held: &Old) -> Result<(), Refused> {
+    held.wipe_beside()?;
+    if !held.is_emptied()? {
+        held.empty(&mut || point("emptying"))?;
+    }
+    // no text is in it any more, so this is only about room
+    match held.shrink() {
+        Err(e) => {
+            tracing::warn!(error = %e, "the old file was emptied and could not be made shorter");
+        }
+        Ok(false) => {
+            tracing::warn!(
+                "the old file keeps its length, for much that is not Persist's is in it"
+            );
+        }
+        Ok(true) => {}
+    }
+    point("the old file is as short as it gets");
+    Ok(())
 }
 
 /// **Before the old store at `old` is opened for use**: a copy that is not in use goes, with every text in it. An error where the store was moved, or where
@@ -1081,25 +1242,11 @@ pub(crate) fn nobody_came_between(old: &Path) -> Result<(), Refused> {
     }
 }
 
-/// **Before a new store is made in this folder**: where a store of SQLite is beside it that was never moved, the host has the new address and has not called the move.
-/// A store that is begun here would hide that one.
-///
-/// # Errors
-/// There is one.
-pub fn before_a_new_one(new: &Path) -> Result<(), Refused> {
-    // the last part of the path, whatever stands behind it
-    let name = new
-        .file_name()
-        .and_then(|name| name.to_str()?.strip_suffix(END));
-    let Some(old) = name.map(|name| new.with_file_name(name)) else {
-        return Ok(());
-    };
-    if folder(new)? != Folder::Nothing || !is_there(&old)? {
-        return Ok(());
-    }
-    Err(Refused::Unclear(
-        "there is no store in this folder, and beside it is one of SQLite. Call the move, and open what it says",
-    ))
+/// The file of SQLite that the store in this folder was, or is to be, moved from: the one beside it with the folder's name without its end. `None`: no older store
+/// has a folder of this name.
+pub(crate) fn older_of(folder: &Path) -> Option<PathBuf> {
+    let name = folder.file_name()?.to_str()?.strip_suffix(END)?;
+    (!name.is_empty()).then(|| folder.with_file_name(name))
 }
 
 /// Wipe a copy. Whether that is for good.

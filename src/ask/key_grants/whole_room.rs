@@ -123,6 +123,9 @@ pub struct RoomGrants {
     /// know less than the rows do. v63.9.0 — a number that a key taken off since
     /// has written far above the others is not counted: there would be none after it.
     pub newest_by_rows: Option<u64>,
+    /// v63.12.0 (CIRISServer#1178) — the same under the signer's OWN key, whatever [`Self::mint_as`] says. Any live key of a voice may make a mint under its own
+    /// name, also while the voice's first key is live: a device that cannot wait for the first one does that, and its number is above this one.
+    pub newest_own_by_rows: Option<u64>,
     /// The mints with somebody to give them to, or that wait, in the order
     /// asked. A mint that is not here has nobody to be given to now.
     pub mints: Vec<MintToGrant>,
@@ -234,6 +237,9 @@ where
         mint_as: mint_as.clone(),
         mint_next: false,
         newest_by_rows: made_by.get(mint_as).and_then(|m| newest_number(m, &wrap)),
+        newest_own_by_rows: made_by
+            .get(signer.key)
+            .and_then(|m| newest_number(m, &wrap)),
         mints: Vec::new(),
     };
     if out.signer_seated {

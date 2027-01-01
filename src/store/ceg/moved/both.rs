@@ -30,6 +30,11 @@ pub(crate) async fn everything(old: &SqliteBackend) {
     super::erase::tests::fill(old).await;
     super::agent::tests::fill(old).await;
     super::rows::tests::fill(old);
+    #[cfg(all(
+        feature = "cirislens_wa_cert",
+        feature = "cirislens_service_token_revocation"
+    ))]
+    super::sign_in::tests::fill(old).await;
     // the key pair of the blobs' part opens under no master. SQLite's own door makes one that does
     assert_eq!(
         set(old, "DELETE FROM federation_content_kem_identity", &[]),

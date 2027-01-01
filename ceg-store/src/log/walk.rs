@@ -128,10 +128,7 @@ impl<F: Files> Log<F> {
                     let len = u64::from(h.previous_end - size);
                     damage = true;
                     // the open that found it said it already, and not what is next to it: it is among what was there before this walk
-                    if let Some(i) = damaged.iter().position(|d| d.kind == Harm::End && d.file == file) {
-                        damaged.remove(i);
-                        near.open = near.open.saturating_sub(1);
-                    }
+                    near.forget(damaged, |d| d.kind == Harm::End && d.file == file);
                     damaged.push(near.of(Harm::End, file, size.into(), len));
                 }
             }
@@ -163,6 +160,10 @@ impl<F: Files> Log<F> {
                 };
                 if seen.is_some() {
                     near.meets(damaged, seen);
+                }
+                if let Item::Garbage { from, .. } = &item {
+                    // an open that wrote over it said it already
+                    near.forget(damaged, |d| (d.kind, d.at) == (Harm::Hole, u64::from(*from)) && d.file == s.name);
                 }
                 let mut note = |kind, at: u32, to: u32, statement| {
                     let len = u64::from(to.saturating_sub(at));
@@ -427,6 +428,14 @@ impl Near {
     fn meets(&mut self, damaged: &mut [Damage], next: Option<Neighbour>) {
         damaged.iter_mut().skip(self.open).for_each(|d| d.between.after = next);
         self.open = damaged.len();
+    }
+
+    /// This is told of once more now, with what is next to it.
+    fn forget(&mut self, damaged: &mut Vec<Damage>, is_it: impl Fn(&Damage) -> bool) {
+        if let Some(i) = damaged.iter().position(is_it) {
+            damaged.remove(i);
+            self.open -= usize::from(i < self.open);
+        }
     }
 }
 

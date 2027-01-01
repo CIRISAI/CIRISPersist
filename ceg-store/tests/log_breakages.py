@@ -489,6 +489,12 @@ OPEN = [
     ('what was written over and lost its end is the place of another', 'chain.rs',
      'Some(h) if h.what == What::Blank => {',
      'Some(h) if h.what == What::Blank && h.at.offset.saturating_add(h.at.len) <= last => {'),
+    ('a hole that the open wrote over is told twice', 'walk.rs',
+     '(d.kind, d.at) == (Harm::Hole, u64::from(*from))',
+     '(d.kind, d.at) == (Harm::Cut, u64::from(*from))'),
+    ('nobody hears what comes after a hole that is told once more', 'walk.rs',
+     '            self.open -= usize::from(i < self.open);\n',
+     ''),
 ]
 
 WORDS = [

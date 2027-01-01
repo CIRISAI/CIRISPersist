@@ -237,7 +237,7 @@ pub(crate) const EDITION_ONE_V001: (&str, u64, u64) = (
 #[derive(Debug, Clone, Copy)]
 pub enum StoreTarget<'a> {
     /// A SQLite database file (a path, not a `sqlite://` DSN).
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "ceg"))]
     Sqlite(&'a str),
     /// A PostgreSQL DSN.
     #[cfg(feature = "postgres")]
@@ -259,7 +259,7 @@ pub async fn delete_earlier_store(
     mode: UpgradeMode,
 ) -> Result<UpgradeReport, Error> {
     match target {
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "ceg"))]
         StoreTarget::Sqlite(path) => {
             let path = path.to_owned();
             crate::host::rt::dispatch_blocking(move || sqlite::upgrade(&path, mode)).await
@@ -365,7 +365,7 @@ fn log_before_delete(dialect: &str, e: &EarlierStore) {
 
 // ── SQLite ────────────────────────────────────────────────────────────────
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) mod sqlite {
     use super::*;
     use rusqlite::{Connection, OpenFlags};
@@ -440,12 +440,24 @@ pub(crate) mod sqlite {
         Ok(n > 0)
     }
 
+    /// What the first migration of every CIRIS agent before 2.9 made in its own database.
+    const AN_OLD_AGENTS: [&str; 3] = ["graph_nodes", "tasks", "thoughts"];
+    /// The agent looks for these words in the refusal and puts the file aside. They stay as they are.
+    pub(crate) const MADE_BY_AN_OLD_AGENT: &str = "an agent from before 2.9 made it";
+
     /// [`find`] on an open connection.
     pub(crate) fn find_on(conn: &Connection) -> Result<StoreFinding, Error> {
         let tables = tables(conn)?;
         if !tables.iter().any(|t| t == HISTORY) {
             return Ok(if tables.is_empty() {
                 StoreFinding::Absent
+            } else if AN_OLD_AGENTS
+                .iter()
+                .all(|t| tables.iter().any(|there| there == t))
+            {
+                StoreFinding::Foreign {
+                    detail: MADE_BY_AN_OLD_AGENT.to_owned(),
+                }
             } else {
                 StoreFinding::Foreign {
                     detail: format!(
@@ -577,7 +589,7 @@ pub(crate) mod sqlite {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), Error> {
         let conn = Connection::open(path).map_err(be)?;
-        let mut conn = crate::store::sqlite::SqliteBackend::apply_connection_settings(conn)?;
+        let mut conn = crate::store::old_sqlite::with_settings(conn).map_err(be)?;
         crate::store::migration_runner::run_sqlite(
             &mut conn,
             &crate::store::migration_runner::sqlite_migrations(),

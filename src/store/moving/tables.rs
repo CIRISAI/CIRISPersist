@@ -1,11 +1,11 @@
-//! Every table of the SQLite store at V320, and what the move does with it (`design/ceg-store/step4/MOVE.md`, section 1).
+//! Every table of an SQLite store, and what the move does with it (`design/ceg-store/step4/MOVE.md`, section 1).
 //!
-//! `tests/move_look.rs` compares the list with the store that the migrations make.
+//! 152 tables are made by the migrations V300 to V320, and each is here once. A table that is not in the list is not Persist's: it stays in the old file, and nothing touches it.
 
-/// The migration that the move starts from: the last one of Persist 63.10.0.
+/// The last migration of the release that the move starts from. An older store is brought to it first.
 pub const FROM: i32 = 320;
 
-/// What the move does with a table.
+/// What becomes of the rows of a table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// The held statements: they go into the log, in order of arrival.
@@ -14,245 +14,149 @@ pub enum Class {
     Facts,
     /// Not moved: the new store works it out from what is moved.
     MadeAgain,
-    /// Stays in the old file. The host says whether it still uses it.
-    Host(Group),
-    /// SQLite's or Persist's own, with a row where nobody uses it. Stays in the old file and stops nothing.
-    Own,
-    /// Of an earlier form: nothing in this release writes it.
-    Earlier {
-        /// Who reads it. A row that nobody reads stays in the old file and stops nothing.
-        read_by: ReadBy,
-        /// Whether a row can hold somebody's text, by its columns.
-        text: Holds,
-    },
+    /// Not carried over, for this reason. Its rows go with the content of the old file, and how many they are is in the log.
+    Left(&'static str),
 }
 
-/// Who reads a table that nobody writes, as found by the callers in this crate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadBy {
-    /// A door of the engine leads there, or one of Python's.
-    Door,
-    /// Only behind a door that is an error on every backend today (`admission::owner_of`). So its rows change no answer, and stop nothing.
-    Shut,
-    /// A public function that no door leads to. A host could call it, and perhaps one that writes there, too.
-    Public,
-    /// Nothing in this crate, but perhaps a function of the store's traits that nobody calls.
-    Nobody,
-}
-
-/// What text a row can hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holds {
-    /// A signed statement or evidence, whole or as it was made.
-    Statement,
-    /// Words that somebody chose: a name, a note, a reason. Also what a host sealed of somebody's record.
-    Words,
-    /// Ids, hashes, keys, numbers and times.
-    Neither,
-}
-
-/// The tables that the issue leaves open, by who uses them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Group {
-    /// Trace rows, detections and what is worked out from them.
-    Traces,
-    /// The audit's entries and its tree.
-    Audit,
-    /// Secrets, escrows and pseudonyms.
-    Secrets,
-    /// Tickets.
-    Tickets,
-    /// Certificates of wise authorities.
-    Certificates,
-    /// Revoked service tokens.
-    TokenRevocations,
-    /// An agent's tasks, thoughts, correlations and the like.
-    Work,
-    /// Ledgers.
-    Ledgers,
-    /// Metrics.
-    Telemetry,
-    /// Fountain content.
-    Fountain,
-    /// Storage budgets.
-    Budgets,
-    /// The accord's keys of the earlier form.
-    AccordKeys,
-    /// Retention policies.
-    Retention,
-}
-
-impl Group {
-    /// All of them.
-    pub const ALL: [Self; 13] = [
-        Self::Traces,
-        Self::Audit,
-        Self::Secrets,
-        Self::Tickets,
-        Self::Certificates,
-        Self::TokenRevocations,
-        Self::Work,
-        Self::Ledgers,
-        Self::Telemetry,
-        Self::Fountain,
-        Self::Budgets,
-        Self::AccordKeys,
-        Self::Retention,
-    ];
-
-    /// Its name, as a host writes it.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Traces => "traces",
-            Self::Audit => "audit",
-            Self::Secrets => "secrets",
-            Self::Tickets => "tickets",
-            Self::Certificates => "certificates",
-            Self::TokenRevocations => "token-revocations",
-            Self::Work => "work",
-            Self::Ledgers => "ledgers",
-            Self::Telemetry => "telemetry",
-            Self::Fountain => "fountain",
-            Self::Budgets => "budgets",
-            Self::AccordKeys => "accord-keys",
-            Self::Retention => "retention",
-        }
-    }
-}
+const EARLIER: &str = "of an earlier form: no release since 62 writes it";
+const DERIVED: &str = "worked out from the traces, and is again";
+const MEASURED: &str = "measurements of the agent, which it makes anew";
+const LOCK: &str = "a lock between processes, and a store has one process now";
+const NOBODY: &str = "no host writes it";
+const OWN: &str = "SQLite's own";
 
 /// Every table, by name.
 #[rustfmt::skip]
 pub const TABLES: [(&str, Class); 152] = {
-    use Class::{Earlier, Facts, Host, MadeAgain, Own, Statements};
+    use Class::{Facts, Left, MadeAgain, Statements};
     [
         ("accord_active_halt", Facts),
-        ("accord_decision", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("accord_participation", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("accord_proposal", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("accord_proposal_nonce_claim", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("accord_public_keys", Host(Group::AccordKeys)),
+        ("accord_decision", Left(EARLIER)),
+        ("accord_participation", Left(EARLIER)),
+        ("accord_proposal", Left(EARLIER)),
+        ("accord_proposal_nonce_claim", Left(EARLIER)),
+        ("accord_public_keys", Facts),
         ("announced_peers", Facts),
         ("attestation_subjects", MadeAgain),
         ("blackhole_rules", Facts),
-        ("blob_renditions", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("canonical_role_withdrawal", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
+        ("blob_renditions", Left(EARLIER)),
+        ("canonical_role_withdrawal", Left(EARLIER)),
         ("ceg_accord_rescan", Facts),
         ("ceg_changes", MadeAgain),
-        ("ceg_content_answers", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("ceg_content_end_tips", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("ceg_content_ends", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("ceg_content_answers", Left(EARLIER)),
+        ("ceg_content_end_tips", Left(EARLIER)),
+        ("ceg_content_ends", Left(EARLIER)),
         ("ceg_dial_hints", Facts),
         ("ceg_fold_reads", Facts),
         ("ceg_fold_state", Facts),
         ("ceg_generation", MadeAgain),
-        ("ceg_room_content", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("ceg_room_content", Left(EARLIER)),
         ("ceg_room_rows", MadeAgain),
         ("ceg_roster_proposals", Facts),
         ("ceg_row_names", MadeAgain),
         ("ceg_statements", Statements),
-        ("cirisgraph_consolidation_locks", Host(Group::Telemetry)),
+        ("cirisgraph_consolidation_locks", Left(LOCK)),
         ("cirisgraph_edges", Facts),
         ("cirisgraph_nodes", Facts),
-        ("cirisgraph_telemetry_metrics", Host(Group::Telemetry)),
-        ("cirislens_audit_archives", Host(Group::Audit)),
-        ("cirislens_audit_log", Host(Group::Audit)),
-        ("cirislens_continuity_awareness", Host(Group::Work)),
-        ("cirislens_creation_ceremonies", Host(Group::Work)),
-        ("cirislens_deferral_reports", Host(Group::Work)),
-        ("cirislens_derived_calibration_bundles", Host(Group::Traces)),
-        ("cirislens_derived_detection_events", Host(Group::Traces)),
-        ("cirislens_feedback_mappings", Host(Group::Work)),
-        ("cirislens_identity_sequences", Host(Group::Work)),
-        ("cirislens_incident_records", Host(Group::Work)),
-        ("cirislens_key_escrows", Host(Group::Secrets)),
-        ("cirislens_ledger_checkpoints", Host(Group::Ledgers)),
-        ("cirislens_ledger_entry_ranges", Host(Group::Ledgers)),
-        ("cirislens_ledger_fork_evidence", Host(Group::Ledgers)),
-        ("cirislens_ledger_heads", Host(Group::Ledgers)),
-        ("cirislens_maintenance_locks", Host(Group::Work)),
-        ("cirislens_occurrence_registry", Host(Group::Work)),
-        ("cirislens_pseudonyms", Host(Group::Secrets)),
-        ("cirislens_revoked_service_tokens", Host(Group::TokenRevocations)),
-        ("cirislens_scheduled_tasks", Host(Group::Work)),
-        ("cirislens_secrets_access_log", Host(Group::Secrets)),
-        ("cirislens_secrets_filter_config", Host(Group::Secrets)),
-        ("cirislens_secrets_master_key_meta", Host(Group::Secrets)),
-        ("cirislens_secrets_secrets", Host(Group::Secrets)),
-        ("cirislens_service_correlations", Host(Group::Work)),
-        ("cirislens_tasks", Host(Group::Work)),
-        ("cirislens_thoughts", Host(Group::Work)),
-        ("cirislens_tickets", Host(Group::Tickets)),
-        ("cirislens_wa_cert", Host(Group::Certificates)),
-        ("cirisnode_credits_ledger", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("cirisnode_expertise_ledger", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("cirisnode_federation_delivery_attestations", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("cirisnode_promotion_attestations", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("cirisnode_scheduled_takedown_actions", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("consent_peer_set", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
-        ("consent_peer_set_for", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("content_aggregation", Host(Group::Fountain)),
-        ("content_manifest", Host(Group::Fountain)),
-        ("content_symbols", Host(Group::Fountain)),
-        ("dag_link_backfill_cursor", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("cirisgraph_telemetry_metrics", Left(MEASURED)),
+        ("cirislens_audit_archives", Left(NOBODY)),
+        ("cirislens_audit_log", Facts),
+        ("cirislens_continuity_awareness", Left(NOBODY)),
+        ("cirislens_creation_ceremonies", Left(MEASURED)),
+        ("cirislens_deferral_reports", Facts),
+        ("cirislens_derived_calibration_bundles", Left(DERIVED)),
+        ("cirislens_derived_detection_events", Left(DERIVED)),
+        ("cirislens_feedback_mappings", Left(NOBODY)),
+        ("cirislens_identity_sequences", Left(NOBODY)),
+        ("cirislens_incident_records", Left(MEASURED)),
+        ("cirislens_key_escrows", Left(NOBODY)),
+        ("cirislens_ledger_checkpoints", Left(NOBODY)),
+        ("cirislens_ledger_entry_ranges", Left(NOBODY)),
+        ("cirislens_ledger_fork_evidence", Left(NOBODY)),
+        ("cirislens_ledger_heads", Left(NOBODY)),
+        ("cirislens_maintenance_locks", Left(LOCK)),
+        ("cirislens_occurrence_registry", Left(NOBODY)),
+        ("cirislens_pseudonyms", Left(NOBODY)),
+        ("cirislens_revoked_service_tokens", Facts),
+        ("cirislens_scheduled_tasks", Left(NOBODY)),
+        ("cirislens_secrets_access_log", Facts),
+        ("cirislens_secrets_filter_config", Facts),
+        ("cirislens_secrets_master_key_meta", Facts),
+        ("cirislens_secrets_secrets", Facts),
+        ("cirislens_service_correlations", Facts),
+        ("cirislens_tasks", Facts),
+        ("cirislens_thoughts", Facts),
+        ("cirislens_tickets", Facts),
+        ("cirislens_wa_cert", Facts),
+        ("cirisnode_credits_ledger", Left(EARLIER)),
+        ("cirisnode_expertise_ledger", Left(EARLIER)),
+        ("cirisnode_federation_delivery_attestations", Left(EARLIER)),
+        ("cirisnode_promotion_attestations", Left(EARLIER)),
+        ("cirisnode_scheduled_takedown_actions", Left(EARLIER)),
+        ("consent_peer_set", Left(EARLIER)),
+        ("consent_peer_set_for", Left(EARLIER)),
+        ("content_aggregation", Left(NOBODY)),
+        ("content_manifest", Left(NOBODY)),
+        ("content_symbols", Left(NOBODY)),
+        ("dag_link_backfill_cursor", Left(EARLIER)),
         ("disclosure_seals", Facts),
-        ("edge_detection_events", Host(Group::Traces)),
-        ("edge_outbound_queue", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
+        ("edge_detection_events", Left(DERIVED)),
+        ("edge_outbound_queue", Left(EARLIER)),
         ("federation_attestations", Facts),
-        ("federation_attestations_form_refused", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_attestations_form_refused", Left(EARLIER)),
         ("federation_blob_associations", Facts),
         ("federation_blob_key_grants", Facts),
         ("federation_blobs", Facts),
-        ("federation_communities", Earlier { read_by: ReadBy::Shut, text: Holds::Words }),
+        ("federation_communities", Left(EARLIER)),
         ("federation_community_blob_epoch", Facts),
-        ("federation_community_dek", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
-        ("federation_community_dek_epoch", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_community_dek_member_grants", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
-        ("federation_community_membership_revocations", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
-        ("federation_community_membership_widenings", Earlier { read_by: ReadBy::Shut, text: Holds::Neither }),
+        ("federation_community_dek", Left(EARLIER)),
+        ("federation_community_dek_epoch", Left(EARLIER)),
+        ("federation_community_dek_member_grants", Left(EARLIER)),
+        ("federation_community_membership_revocations", Left(EARLIER)),
+        ("federation_community_membership_widenings", Left(EARLIER)),
         ("federation_content_kem_identity", Facts),
         ("federation_content_master", Facts),
-        ("federation_cosign_aliases", Earlier { read_by: ReadBy::Public, text: Holds::Neither }),
-        ("federation_cosign_pending", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_cosign_signatures", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_cosign_aliases", Left(EARLIER)),
+        ("federation_cosign_pending", Left(EARLIER)),
+        ("federation_cosign_signatures", Left(EARLIER)),
         ("federation_dag_chunks", Facts),
-        ("federation_families", Earlier { read_by: ReadBy::Shut, text: Holds::Words }),
-        ("federation_family_membership_revocations", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
-        ("federation_family_membership_widenings", Earlier { read_by: ReadBy::Shut, text: Holds::Neither }),
-        ("federation_group_tips", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("federation_group_versions", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("federation_identity_occurrence_history", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("federation_identity_occurrence_revocations", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("federation_identity_occurrences", Earlier { read_by: ReadBy::Public, text: Holds::Statement }),
-        ("federation_key_grant_pending", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_key_registration_history", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
+        ("federation_families", Left(EARLIER)),
+        ("federation_family_membership_revocations", Left(EARLIER)),
+        ("federation_family_membership_widenings", Left(EARLIER)),
+        ("federation_group_tips", Left(EARLIER)),
+        ("federation_group_versions", Left(EARLIER)),
+        ("federation_identity_occurrence_history", Left(EARLIER)),
+        ("federation_identity_occurrence_revocations", Left(EARLIER)),
+        ("federation_identity_occurrences", Left(EARLIER)),
+        ("federation_key_grant_pending", Left(EARLIER)),
+        ("federation_key_registration_history", Left(EARLIER)),
         ("federation_keys", Facts),
-        ("federation_lineage_head_cosigns", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_location_proofs", Earlier { read_by: ReadBy::Door, text: Holds::Statement }),
+        ("federation_lineage_head_cosigns", Left(EARLIER)),
+        ("federation_location_proofs", Left(EARLIER)),
         ("federation_manifest_children", Facts),
-        ("federation_peer_metadata", Earlier { read_by: ReadBy::Door, text: Holds::Words }),
-        ("federation_revocation_quorum_state", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_peer_metadata", Left(EARLIER)),
+        ("federation_revocation_quorum_state", Left(EARLIER)),
         ("federation_revocations", Facts),
-        ("federation_role_withdrawals", Earlier { read_by: ReadBy::Public, text: Holds::Neither }),
-        ("federation_scope_blobs", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
-        ("federation_self_roster_proposals", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_role_withdrawals", Left(EARLIER)),
+        ("federation_scope_blobs", Left(EARLIER)),
+        ("federation_self_roster_proposals", Left(EARLIER)),
         ("federation_stream_chunks", Facts),
-        ("federation_stream_dek_grants", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_stream_deks", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
-        ("federation_stream_delivery_receipts", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_stream_dek_grants", Left(EARLIER)),
+        ("federation_stream_deks", Left(EARLIER)),
+        ("federation_stream_delivery_receipts", Left(EARLIER)),
         ("federation_stream_epoch_counts", Facts),
         ("federation_stream_sth", Facts),
         ("federation_streams", Facts),
-        ("federation_trust_direction_held", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_trust_grants", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
-        ("federation_vote_windows", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_withdraws_admission_depths", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("federation_trust_direction_held", Left(EARLIER)),
+        ("federation_trust_grants", Left(EARLIER)),
+        ("federation_vote_windows", Left(EARLIER)),
+        ("federation_withdraws_admission_depths", Left(EARLIER)),
         ("file_tree_cache", Facts),
-        ("freshness_floor", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
-        ("goals", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
+        ("freshness_floor", Left(EARLIER)),
+        ("goals", Left(EARLIER)),
         ("hard_case_events", MadeAgain),
-        ("identity_canonical_binding", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("known_wire_hashes", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("identity_canonical_binding", Left(EARLIER)),
+        ("known_wire_hashes", Left(EARLIER)),
         ("local_agent_record_feed", Facts),
         ("local_agent_record_origins", Facts),
         ("local_agent_record_views", Facts),
@@ -261,22 +165,27 @@ pub const TABLES: [(&str, Class); 152] = {
         ("local_removal_acks", Facts),
         ("local_root_edges_carried", Facts),
         ("local_voice_proofs", Facts),
-        ("merkle_leaves", Host(Group::Audit)),
-        ("merkle_sth_log", Host(Group::Audit)),
+        ("merkle_leaves", Facts),
+        ("merkle_sth_log", Facts),
         ("purge_executions", Facts),
         ("purge_row_stubs", Facts),
         ("purge_tombstones", Facts),
-        ("retention_policies", Host(Group::Retention)),
-        ("shared_instance_leases", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("signed_wire_index", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("storage_budget_installed", Host(Group::Budgets)),
-        ("store_edition_deletions", Own),
-        ("trace_events", Host(Group::Traces)),
-        ("trace_events_factor_rollup_1h", Host(Group::Traces)),
-        ("trace_events_factor_rollup_meta", Own),
-        ("trace_llm_calls", Host(Group::Traces)),
-        ("trace_thought_signatures", Host(Group::Traces)),
+        ("retention_policies", Left(NOBODY)),
+        ("shared_instance_leases", Left(EARLIER)),
+        ("signed_wire_index", Left(EARLIER)),
+        ("storage_budget_installed", Left(NOBODY)),
+        ("store_edition_deletions", Left(OWN)),
+        ("trace_events", Facts),
+        ("trace_events_factor_rollup_1h", Left(DERIVED)),
+        ("trace_events_factor_rollup_meta", Left(OWN)),
+        ("trace_llm_calls", Facts),
+        ("trace_thought_signatures", Facts),
         ("transport_destinations", Facts),
-        ("wholeness_witness_corpus", Earlier { read_by: ReadBy::Public, text: Holds::Neither }),
+        ("wholeness_witness_corpus", Left(EARLIER)),
     ]
 };
+
+/// **The tables of which a damaged line keeps its place in the new store, as a record that cannot be read.** In each of them a line that is missing would let
+/// somebody in, or open what is closed (`store::ceg::moved::sign_in`).
+pub(super) const KEEP_THEIR_PLACE: &[&str] =
+    &["cirislens_wa_cert", "cirislens_revoked_service_tokens"];
