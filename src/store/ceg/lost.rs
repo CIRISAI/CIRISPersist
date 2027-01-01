@@ -612,6 +612,8 @@ struct Met {
     purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool, bool)>,
     without_root: Option<super::WithoutRoot>,
     halts: Vec<HaltInForceAnew>,
+    /// The halts of which this run wrote the first record that they were judged.
+    judged_first: BTreeSet<Id>,
     /// How often the index had broken when it was last looked at, and when that was seen to change.
     index_news: usize,
     index_since: Option<DateTime<Utc>>,
@@ -924,6 +926,15 @@ impl Absence {
         let mut met = self.met();
         met.waiting.entry(read).or_insert((0, now)).0 += 1;
         met.send(Signal::DeletionWaits { read });
+    }
+
+    /// There was no record that this halt was judged here, and now there is one.
+    pub(super) fn halt_judged_first(&self, row: Id) {
+        self.met().judged_first.insert(row);
+    }
+
+    pub(super) fn is_judged_first(&self, row: &Id) -> bool {
+        self.met().judged_first.contains(row)
     }
 
     /// A held halt was put in force, and that is written down.

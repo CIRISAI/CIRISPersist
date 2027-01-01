@@ -425,10 +425,10 @@ impl CegBackend {
                     absence.halt_in_force_anew(super::HaltInForceAnew {
                         accord: accord.clone(),
                         row: *row,
-                        // one that cannot be read is there
+                        // One that cannot be read is there. And this very finding has written one, before the latch.
                         judged_before: match s.store.fact(spaces::FOLD, row) {
                             Err(StoreError::Damaged { .. } | StoreError::Io(_)) => true,
-                            fact => fact?.is_some(),
+                            fact => fact?.is_some() && !absence.is_judged_first(row),
                         },
                         since: crate::host::clock::now(),
                     });

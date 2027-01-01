@@ -10,7 +10,9 @@ use super::held::Statements;
 use super::{not_yet, spaces, CegBackend, CegStore};
 use crate::ask::rows::decode_statement;
 use crate::federation::edition2::fold::{FoldState, HeldReason, MAX_HELD_PAGE};
-use crate::federation::edition2::halt::{FAMILY_LIFECYCLE, INVOCATION_FAMILIES};
+use crate::federation::edition2::halt::{
+    FAMILY_CONSTITUTIONAL, FAMILY_LIFECYCLE, INVOCATION_FAMILIES,
+};
 use crate::federation::edition2::names::RowId;
 
 /// What the fold said of a row, as it is kept: SQLite's line in `ceg_fold_state` and its lines in `ceg_fold_reads`.
@@ -167,7 +169,7 @@ impl CegBackend {
         &self,
         rec: &crate::federation::edition2::fold::FoldRecord,
     ) -> Result<(), crate::federation::Error> {
-        let rec = rec.clone();
+        let (rec, absence) = (rec.clone(), self.absence());
         self.statements("put_fold_record", move |s| {
             // it looks before it writes, and who drops a held row asks this record first
             let _lock = s.lock();
@@ -191,11 +193,17 @@ impl CegBackend {
                 reads: rec.reads,
             };
             if there.as_ref() != Some(&now) {
+                // one that cannot be read was there
+                let first = now.family == FAMILY_CONSTITUTIONAL
+                    && matches!(s.store.fact(spaces::FOLD, &rec.row_id.0), Ok(None));
                 s.store.change(&[Change {
                     space: spaces::FOLD,
                     key: &rec.row_id.0,
                     value: Some(&encode(&now)?),
                 }])?;
+                if first {
+                    absence.halt_judged_first(rec.row_id.0);
+                }
             }
             Ok(())
         })

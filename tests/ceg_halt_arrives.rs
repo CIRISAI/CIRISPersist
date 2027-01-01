@@ -704,9 +704,9 @@ async fn with_an_error_of_the_disk_that_stays() {
     }
 }
 
-/// The disk gives an error for the records of what was judged: a halt is taken in all the same. Only the accord's door reads such a record,
-/// and the errors are met there. When the same halt comes once more by that door, the call is refused, and the halt stands and is written down as
-/// before.
+/// The disk gives an error for the records of what was judged: a halt is taken in all the same, by every door, and its latch is written. The
+/// accord's door asks that record whether it has judged the halt before. So when the same halt comes once more by that door, the call is
+/// refused, and the halt stands and is written down as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_an_error_of_the_disk_for_what_was_judged() {
     const MANY: usize = 1_000;
@@ -721,11 +721,11 @@ async fn with_an_error_of_the_disk_for_what_was_judged() {
         let (said, held, stands, noted) = comes(&e, door, &second).await;
         assert_eq!((held, stands, noted), (true, Ok(true), true), "{door:?}");
         let met_again = MANY - disk_gives_errors(&path, "FOLD", 0);
+        assert!(met > 0 && met_again > 0, "{door:?}: {met}, {met_again}");
         if door == Door::Accord {
-            assert!(met > 0 && met_again > 0, "errors met: {met}, {met_again}");
             assert!(said.unwrap_err().contains("the disk gives an error"));
         } else {
-            assert_eq!((said, met, met_again), (Ok(()), 0, 0), "it reads none");
+            assert_eq!(said, Ok(()));
         }
         let h = asked(&e).await.unwrap();
         assert_eq!(standing(&h), sorted([first, row(&second)]), "{door:?}");

@@ -22,6 +22,7 @@ KEYS = "binary(ceg_keys)"
 ACKS = "test(ceg::rest)"
 CUTS = "test(the_halt_and_its_latch)"
 ENGINE = "../../engine.rs"
+HALT = "../../federation/edition2/halt.rs"
 
 shell["PLANTS"] = [
     # the record of an accord's halts
@@ -42,6 +43,8 @@ shell["PLANTS"] = [
     ("the host does not hear of an error of the disk", HALTS, [("lost.rs", "    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {\n", "    pub(super) fn halt_record_not_read(&self, accord: &str, error: &std::io::Error) {\n        if IF { return; }\n")]),
     ("a halt put in force anew is not told", NEWS, [("lost.rs", "        met.halts.push(halt);", "        if IF { return; }\n        met.halts.push(halt);")]),
     ("each new halt is told as an old one", NEWS, [("rest.rs", "v.number <= at_open", "(v.number <= at_open || IF)")]),
+    ("the record that this finding wrote counts as one from before", NEWS, [("rest.rs", "fact?.is_some() && !absence.is_judged_first(row)", "fact?.is_some() && (!absence.is_judged_first(row) || IF)")]),
+    ("an error of a halt's record holds its latch up", HALTS, [(HALT, "        if let Err(e) = record_judged(dir, row, family).await {\n", "        if let Err(e) = record_judged(dir, row, family).await {\n            if IF { return Err(e); }\n")]),
     ("an earlier release's latch has no halts", HALTS, [("damaged.rs", "serde_json::from_str::<LatchBefore>(&json).unwrap_or_default()", "serde_json::from_str::<LatchBefore>(&json).ok().filter(|_| !IF).unwrap_or_default()")]),
     ("the time of a halt's receipt is not kept", KEYS, [("rest.rs", "                set_at: old.map_or_else(", "                set_at: old.filter(|_| !IF).map_or_else(")]),
     ("another halt keeps the time of the one before", KEYS, [("rest.rs", "old.map(|old| old.halt).filter(|old| old.halt == halt)", "old.map(|old| old.halt).filter(|old| old.halt == halt || IF)")]),

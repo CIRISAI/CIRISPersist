@@ -290,9 +290,12 @@ async fn the_history_puts_a_held_halt_in_force() {
         let said = history(ByTheDoor, gone).await;
         assert_eq!(said, (stands(&[judged]), Some(false)), "{gone:?}");
     }
-    // the door for every statement writes it down as well, and what a cut behind its first write leaves the start does
+    // the door for every statement writes it down as well, and since 63.11.0 the record that it was judged too
     assert_eq!(history(HeldOnly, &[]).await, (stands(&[]), None));
-    assert_eq!(history(HeldOnly, &[Latch]).await, (stands(&[false]), None));
+    assert_eq!(history(HeldOnly, &[Latch]).await, (stands(&[true]), None));
+    // what a cut behind its first write leaves the start does
+    let said = history(HeldOnly, &[Latch, Judged]).await;
+    assert_eq!(said, (stands(&[false]), None));
     // the signer has no seat any more: the record that it was judged is enough
     let said = history(ThenItsSignerLostTheSeat, &[Latch]).await;
     assert_eq!(said, (stands(&[true]), Some(false)));
