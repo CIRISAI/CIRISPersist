@@ -42,6 +42,7 @@ ALL = [
     ("an open tries once", [(M, "                        make()\n                    })", "                        Err(e)\n                    })")], AGAIN, ""),
     ("a making is told of when it is over", [(A, "                    made_again: None,", "                    made_again: Some(false),")], AGAIN, "it_is_told"),
     ("an open does not say why the index was of no use", [(M, "evidence.broke = Some(match e {", "_ = Some(match e {")], TROUBLE, "why_"),
+    ("a store that has stopped reads nothing where its index cannot be asked", [(R, "Error::IndexBroken | Error::Full | Error::Stopped", "Error::IndexBroken | Error::Full")], "store_other_side", "a_store_that_has_stopped_reads"),
     ("a statement that was moved is damaged without an index", [(R, "                    Voice { text: Text::Damaged, .. } => Err(e),\n", "")], "proof_broken", "a_whole"),
     # which log the index is of
     ("any index is this log's", [(M, "let is_other = !is_ours", "let is_other = false && !is_ours")], TROUBLE, "an_index"),

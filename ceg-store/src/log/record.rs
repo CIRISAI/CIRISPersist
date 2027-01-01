@@ -1,5 +1,5 @@
 //! One record: its bytes, and nothing about files. The format is written down in `mod.rs`.
-use crate::types::{At, Id, Number, Reading, Space};
+use crate::types::{At, Id, Number, Reading, Rule, Space};
 
 /// Every record begins at a multiple of this.
 pub(super) const ALIGN: usize = 8;
@@ -368,6 +368,12 @@ impl Head {
         rest.iter().any(|b| *b != 0).then_some((from + kept, from + area.len() as u32))
     }
 
+    /// Whether its mark is damaged. Only what can be overwritten has one, and it is written after the record was confirmed: so this is no
+    /// sign of a torn commit.
+    pub fn has_a_hurt_mark(&self) -> bool {
+        self.mark == Mark::Unsound && matches!(self.what, What::Statement { .. } | What::Put { .. })
+    }
+
     /// What the bytes after the head are.
     pub fn body(&self, area: &[u8]) -> Body {
         let part = |len: u32, crc: u32| area.get(..len as usize).filter(|b| crc32fast::hash(b) == crc);
@@ -375,11 +381,23 @@ impl Head {
             Mark::Erased { len, crc } => Body::Erased(part(len, crc).map(<[u8]>::to_vec)),
             // Also if the body is whole: half of a mark can arrive before the zeros over the body do, and be a single bit.
             // So nobody can say that this was not overwritten, and it is not served. Records of other kinds never are.
-            Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. }) => Body::Damaged,
+            Mark::Unsound if self.has_a_hurt_mark() => Body::Damaged,
             Mark::Live | Mark::Unsound => match part(self.body_len, self.body_crc) {
                 Some(b) if area.len() == self.area() => Body::Whole(b.to_vec()),
                 _ => Body::Damaged,
             },
+        }
+    }
+}
+
+impl Body {
+    /// What is kept of a statement with this body when it is erased.
+    pub fn kept(self, room: usize, rule: &dyn Rule) -> Vec<u8> {
+        match self {
+            Body::Whole(b) => encode_reading_in(&rule.read(&b), room),
+            // once more: a cut may have left its mark and not all of the zeros
+            Body::Erased(kept) => kept.unwrap_or_default(),
+            Body::Damaged => vec![],
         }
     }
 }

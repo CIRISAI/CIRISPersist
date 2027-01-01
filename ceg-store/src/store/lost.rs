@@ -16,7 +16,7 @@ use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
     log::{Damage, Harm, Log, Which, HEADER, LOOSE},
-    types::{At, Position, Reading, Rule, Space},
+    types::{At, NoRule, Position, Space},
     Error, Result,
 };
 use std::{collections::HashSet, hash::BuildHasher};
@@ -183,17 +183,6 @@ pub(super) fn segment(d: &Damage) -> Option<u32> {
 
 fn segment_of(file: &str) -> Option<u32> {
     file.split('-').nth(1)?.parse().ok()
-}
-
-/// Reads nothing in a statement.
-pub(super) struct NoRule;
-impl Rule for NoRule {
-    fn version(&self) -> u64 {
-        0
-    }
-    fn read(&self, _: &[u8]) -> Reading {
-        Reading::default()
-    }
 }
 
 /// Which of the two words is for damage in the facts that the log is about to write over. Where the facts begin is before

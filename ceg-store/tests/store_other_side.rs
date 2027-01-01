@@ -83,7 +83,6 @@ fn a_store_that_has_stopped_makes_no_index() {
 
 /// "Without an index it is read from the place that `held` says", and a store that has stopped still answers reads.
 #[test]
-#[ignore = "red: it says `Error::Stopped`, and the text is there (store/read.rs, `Store::read`)"]
 fn a_store_that_has_stopped_reads_a_place_without_an_index() {
     let (_, s, odds, held) = stopped();
     assert_eq!(s.read(&held).unwrap().text, Text::Whole(say(1, 100)));
@@ -435,7 +434,6 @@ fn a_row_can_be_erased_whose_erasure_was_lost() {
 }
 
 #[test]
-#[ignore = "red: `Error::Invalid`, so this row can never be erased, and its text is gone already (chain.rs, `Chain::look`)"]
 fn a_row_can_be_erased_whose_erasure_was_lost_and_the_end_of_its_segment() {
     assert_eq!(erased_again_after(200).unwrap(), 1);
 }

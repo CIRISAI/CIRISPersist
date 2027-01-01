@@ -122,7 +122,7 @@ use crate::{
     index::{least_room, Commit, Fact, Index, Walk},
     log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
-    types::{At, Id, Number, Position, Rule, Space},
+    types::{At, Id, NoRule, Number, Position, Rule, Space},
     Error, Result,
 };
 use std::{
@@ -439,7 +439,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         settings: Settings,
         evidence: &mut Found,
     ) -> Result<(Self, Opening)> {
-        distrust(&*files, &log_files, settings.log, evidence)?;
+        distrust(&*files, &log_files, settings.log, &rule, evidence)?;
         let (had, free) = (room_for(&*files, 0), files.free_space().ok().flatten());
         // the log takes this first
         let kept = log::RESERVE_WHOLE.saturating_sub(size(&*files, "reserve"));
@@ -467,7 +467,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                 e => again::why(e),
             });
         }
-        let (mut log, found) = open_log(&log_files, settings.log, (a, b), evidence).map_err(|e| match e {
+        let (mut log, found) = open_log(&log_files, settings.log, (a, b), &rule, evidence).map_err(|e| match e {
             // there is no index, so what is missing for the log is the least of it
             Error::Full if (a, b) == nothing => no_room(0),
             e => e,
@@ -922,9 +922,10 @@ fn open_log<F: Files>(
     files: &Arc<F>,
     settings: log::Settings,
     covers: (Position, Position),
+    rule: &dyn Rule,
     evidence: &mut Found,
 ) -> Result<(Log<F>, log::Opening)> {
-    let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, &mut |damage| {
+    let (mut log, mut opening) = Log::open_saying(files.clone(), settings, covers, rule, &mut |damage| {
         // what an open before this one wrote down and did not mend is no new loss
         let known = evidence.damage.clone();
         evidence.add(damage);
@@ -942,7 +943,7 @@ fn open_log<F: Files>(
         log::with_room(&**files, &mut || lost::say(&**files, lost::STATEMENTS, &statements))
     })?;
     // From its end on there is nothing to read: this is what opening it found, and no later open may find it.
-    evidence.add(&log.look_through(log.covers(), &lost::NoRule, &mut |_| Ok(()))?);
+    evidence.add(&log.look_through(log.covers(), &NoRule, &mut |_| Ok(()))?);
     write_evidence(&mut log, &mut opening.used_reserve, &**files, evidence)?;
     Ok((log, opening))
 }
@@ -992,6 +993,7 @@ fn distrust<F: Files>(
     files: &F,
     log_files: &Arc<LogFiles<F>>,
     settings: log::Settings,
+    rule: &dyn Rule,
     evidence: &mut Found,
 ) -> Result<()> {
     let closed = read_closed(files)?;
@@ -1000,7 +1002,7 @@ fn distrust<F: Files>(
     let trusted = files.durability() == Durability::Synced || !is_there;
     // the log may have gone on after that close, or have lost its end
     let same = match closed {
-        Some(covers) => open_log(log_files, settings, covers, evidence)?.0.covers() == covers,
+        Some(covers) => open_log(log_files, settings, covers, rule, evidence)?.0.covers() == covers,
         None => trusted,
     };
     // after damage it is not sure either that the index has the places of the files that were kept

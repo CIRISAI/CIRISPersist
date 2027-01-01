@@ -1,5 +1,5 @@
 //! Reading a segment from one end to the other, whatever is in it.
-use super::record::{self, Body, Head, Mark, Seal, What, ALIGN, FIXED};
+use super::record::{self, Body, Head, Seal, What, ALIGN, FIXED};
 use crate::{files::File, types::Number, Result};
 
 const CHUNK: u64 = 1 << 20;
@@ -195,8 +195,7 @@ pub(super) fn tail<F: File>(file: &F, seal: Seal, from: u32, floor: u32, to: u32
             }
         }
         since.push(h.at.offset);
-        // a mark is written only after its record was confirmed, so a damaged one is no sign of a torn commit
-        if body == Body::Damaged && h.mark != Mark::Unsound {
+        if body == Body::Damaged && !h.has_a_hurt_mark() {
             trouble = end;
         }
     }

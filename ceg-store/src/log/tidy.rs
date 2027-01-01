@@ -10,7 +10,7 @@ use super::{
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact},
-    types::{At, Number, Position},
+    types::{At, Number, Position, Rule},
     Error, Result,
 };
 use std::{
@@ -449,6 +449,7 @@ impl<F: Files> Log<F> {
         &mut self,
         last: &mut Last,
         last_commit: &[(Head, Body)],
+        rule: &dyn Rule,
         say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(bool, Vec<(u32, u32)>)> {
         let (mut fits, mut again) = (true, vec![]);
@@ -470,7 +471,7 @@ impl<F: Files> Log<F> {
                 let (word, sure) = self.word_of(segment, generation, last.damage.is_empty())?;
                 done = word.is_some() || !sure;
                 if word.is_none() && !sure {
-                    self.erase_in_the_new(segment, generation, last_commit)?;
+                    self.erase_in_the_new(segment, generation, last_commit, rule)?;
                     again.push((segment, generation));
                     continue;
                 }
@@ -554,14 +555,18 @@ impl<F: Files> Log<F> {
         Ok((None, sure))
     }
 
-    /// Carry out in the new file the erasures of the last commit, whose places are in the old one.
-    fn erase_in_the_new(&self, segment: u32, generation: u32, last_commit: &[(Head, Body)]) -> Result<()> {
+    /// Carry out in the new file the erasures of the last commit. Their places are mostly those of the old one.
+    fn erase_in_the_new(
+        &self,
+        segment: u32,
+        generation: u32,
+        last_commit: &[(Head, Body)],
+        rule: &dyn Rule,
+    ) -> Result<()> {
         let mut kept: Vec<(Number, Vec<u8>)> = vec![];
-        for (h, body) in last_commit {
+        let erasures: Vec<_> = last_commit.iter().filter(|(h, _)| h.what.is_erasure()).collect();
+        for (h, body) in &erasures {
             let Body::Whole(b) = body else { continue };
-            if !h.what.is_erasure() {
-                continue;
-            }
             for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
                 let is = |w: &What| h.what.erases(w);
                 if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
@@ -570,15 +575,17 @@ impl<F: Files> Log<F> {
             }
         }
         let name = name(Kind::Statements, segment, generation);
-        let (false, Some(file)) = (kept.is_empty(), self.files.open(&name, false)?) else { return Ok(()) };
+        let (false, Some(file)) = (erasures.is_empty(), self.files.open(&name, false)?) else { return Ok(()) };
         let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
         let mut scan = Scanner::new(&file, seal, HEADER, size);
         while let Some(item) = scan.next()? {
-            let Item::Record(Head { what: What::Statement { number, .. }, at, head_len, .. }, _) = item else {
-                continue;
-            };
+            let Item::Record(h, body) = item else { continue };
+            let What::Statement { number, .. } = h.what else { continue };
             if let Some((_, kept)) = kept.iter().find(|k| k.0 == number) {
-                overwrite::<F>(&file, seal, at, head_len, kept)?;
+                overwrite::<F>(&file, seal, h.at, h.head_len, kept)?;
+            } else if erasures.iter().any(|(by, _)| by.what.erases(&h.what)) {
+                // it was erased after the tidying, or its list cannot be read
+                overwrite::<F>(&file, seal, h.at, h.head_len, &body.kept(h.area(), rule))?;
             }
         }
         file.sync()

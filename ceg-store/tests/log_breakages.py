@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 84 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 99 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -26,7 +26,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short proof_reserve proof_full
+    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short
+    log_other_side store_other_side proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
@@ -219,8 +220,8 @@ OPEN = [
      'with_room(&*files, &mut || write_first(&*files, kind, place.anew, place.lowest, first))',
      '(write_first(&*files, kind, place.anew, place.lowest, first))'),
     ('step 2 of the open does not ask for room', 'chain.rs',
-     'with_room(&*c.files, &mut || s.file.write_at(&b, r.start.into()))',
-     '(s.file.write_at(&b, r.start.into()))'),
+     'with_room(&*c.files, &mut || s.file.write_at(&b, from.into()))',
+     '(s.file.write_at(&b, from.into()))'),
     ('step 3 of the open does not ask for room', 'chain.rs',
      'with_room(&*c.files, &mut || c.note(last))',
      '(c.note(last))'),
@@ -397,7 +398,54 @@ OPEN = [
          '            self.tell(w, &commit)?;\n'
          '            Ok(writer)\n'
      )),
+    # the last commit, read by its checksums, and the walk that does what the open could not read
+    ('what an open writes back and does is not checked', 'chain.rs',
+     'self.records(s.number, from, &b).filter(',
+     'self.records(s.number, from, &b).or(Some(vec![])).filter('),
+    ('a last commit that is read wrong has nothing to do', 'chain.rs',
+     '        Err(Error::Damaged { file: s.name.clone(), at: from.into() })\n    }\n\n    /// The records in these bytes',
+     '        Ok((vec![], vec![]))\n    }\n\n    /// The records in these bytes'),
+    ('the walk does not hear that the end could not be read', 'chain.rs',
+     'c.unread = ruin || t.last.is_none() && t.end > from;',
+     'c.unread = ruin;'),
+    ('nor that nothing whole is in a segment without a header', 'chain.rs',
+     'c.unread = ruin || t.last.is_none() && t.end > from;',
+     'c.unread = t.last.is_none() && t.end > from;'),
+    ('the last record of all may be an end', 'chain.rs',
+     'Item::Record(h, b) if !matches!(h.what, What::End { .. }) => last = Some((h, b)),',
+     'Item::Record(h, b) => last = Some((h, b)),'),
+    ('a damaged mark of an erasure says nothing', 'record.rs',
+     'self.mark == Mark::Unsound && matches!(self.what, What::Statement { .. } | What::Put { .. })',
+     'self.mark == Mark::Unsound'),
+    ('what is held back is told before it is done', 'walk.rs',
+     '        if mend {\n            self.finish(&asks, rule)?;',
+     '        told.all()?;\n        if mend {\n            self.finish(&asks, rule)?;'),
+    ('a walk does not do what the open could not read', 'walk.rs',
+     '            self.finish(&asks, rule)?;\n',
+     '            _ = &asks;\n'),
+    ('nothing is held back', 'walk.rs',
+     'holds: chain.unread }',
+     'holds: false }'),
+    ('an erasure whose list cannot be read is not done', 'mod.rs',
+     '_ => self.targets_of(h, rule)?,',
+     '_ => vec![],'),
+    ('nor in the new file of a tidying whose word is lost, or what was erased after that tidying', 'tidy.rs',
+     '} else if erasures.iter().any(|(by, _)| by.what.erases(&h.what)) {',
+     '} else if false {'),
+    ('the word of a tidying says that all before it was done', 'walk.rs',
+     '                    What::TidyDone { .. } => {}\n                    _ => {\n                        if std::mem::take(&mut ended)',
+     '                    _ => {\n                        if std::mem::take(&mut ended)'),
+    ('what was put after an erasure goes with it', 'mod.rs',
+     'if n == by.at.segment && h.at.offset >= by.at.offset => break,',
+     'if false && n == by.at.segment && h.at.offset >= by.at.offset => break,'),
+    ('what the rule reads from a text is not kept there', 'record.rs',
+     'Body::Whole(b) => encode_reading_in(&rule.read(&b), room),',
+     'Body::Whole(_) => vec![],'),
+    ('what was written over and lost its end is the place of another', 'chain.rs',
+     'Some(h) if h.what == What::Blank => {',
+     'Some(h) if h.what == What::Blank && h.at.offset.saturating_add(h.at.len) <= last => {'),
 ]
+
 WORDS = [
     ('the note of the statements says nothing of the facts', 'mod.rs',
      '    used = used || !statements.is_there && chain::is_said(files, statements.newest);\n',
@@ -570,13 +618,13 @@ WORDS = [
      '.filter(|at| at.len > 0)',
      ''),
     ('a torn mark over a whole body is served', 'record.rs',
-     'Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. })',
+     'Mark::Unsound if self.has_a_hurt_mark()',
      'Mark::Unsound if false'),
     ('a damaged end mark counts', 'record.rs',
-     'Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. })',
+     'Mark::Unsound if self.has_a_hurt_mark()',
      'Mark::Unsound if true'),
     ('a damaged mark is a torn commit', 'scan.rs',
-     'body == Body::Damaged && h.mark != Mark::Unsound',
+     'body == Body::Damaged && !h.has_a_hurt_mark()',
      'body == Body::Damaged'),
     ('the second log draws its own', 'mod.rs',
      'known.filter(|_| new).unwrap_or(salt)',

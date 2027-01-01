@@ -74,6 +74,18 @@ pub trait Rule: Send + Sync {
     fn read(&self, statement: &[u8]) -> Reading;
 }
 
+/// Nobody's rule: it reads nothing in a statement.
+pub(crate) struct NoRule;
+
+impl Rule for NoRule {
+    fn version(&self) -> u64 {
+        0
+    }
+    fn read(&self, _: &[u8]) -> Reading {
+        Reading::default()
+    }
+}
+
 /// One live record of the log, as the index is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {

@@ -263,8 +263,7 @@
 //!
 //! An erasure overwrites the places that the index has. So what no index can have is in no file: a walk writes over
 //! bytes that are no record (it tells of them, each time), and over what a cut left of a text behind a mark that
-//! says "overwritten"; and it does once more what a commit asked for that is shown and is not whole. A text behind a
-//! head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
+//! says "overwritten". A text behind a head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
 //! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
 //!
 //! What is written there is a record of kind 8, and so is what an erasure writes where the head cannot be read. It says
@@ -276,7 +275,10 @@
 //!
 //! What a commit asks for beside itself is done once more if nothing says that it was done. An erasure only if
 //! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying. And it is
-//! done by the open, before a walk tells of its row, so that two opens tell the same. What is kept of an erased
+//! done by the open, before a walk tells of its row, so that two opens tell the same. If its list of places cannot be read,
+//! the texts are found by the row that its head says. **Nobody is told of an erasure, or of a fact that was replaced, before the text is gone:**
+//! a read can go wrong in the open and not in the walk, so where the open could not read what is confirmed to its end, the walk does what
+//! the last commit asks for too, and tells of it after that. What is kept of an erased
 //! statement is read where the statement is: if that is damaged, every open says so, and the row is under none of its
 //! names and keys, though the record of the erasure may still have them.
 //!
@@ -302,7 +304,7 @@ use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact},
     turns::Turns,
-    types::{At, Entry, Id, Number, Position, Put, Rule, Space},
+    types::{At, Entry, Id, NoRule, Number, Position, Put, Rule, Space},
     Error, Result,
 };
 pub(crate) use chain::{refuse_newer, HEADER};
@@ -313,6 +315,7 @@ use record::{Body, Head, Target, What};
 pub(crate) use reserve::with_room;
 pub use reserve::RESERVE_WHOLE;
 use reserve::{Mark, Use};
+use scan::Item;
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
@@ -606,8 +609,10 @@ impl<F: Files> Log<F> {
     ///
     /// What was never confirmed is cut off, and what the last commit asked for is finished. Then
     /// [`Log::walk`] from `covers` brings the index up to date.
+    ///
+    /// This one knows no rule. That is asked in one case only: see [`Log::open_saying`].
     pub fn open(files: Arc<F>, settings: Settings, covers: (Position, Position)) -> Result<(Self, Opening)> {
-        Log::open_saying(files, settings, covers, &mut |_| Ok(()))
+        Log::open_saying(files, settings, covers, &NoRule, &mut |_| Ok(()))
     }
 
     /// The same, and before this writes over or cuts off anything that says that something was lost, `say` is told of it: notes that
@@ -619,10 +624,14 @@ impl<F: Files> Log<F> {
     /// next one, which tells it again: the kind, the file and the place are the same then.
     ///
     /// [`Log::walk`] tells of the losses once more, and of what this leaves as it is.
+    ///
+    /// The last commit may be an erasure that was not done, whose list of what it overwrites cannot be read. Then `rule` says what is kept of
+    /// those texts, as it did for that list.
     pub fn open_saying(
         files: Arc<F>,
         settings: Settings,
         covers: (Position, Position),
+        rule: &dyn Rule,
         say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(Self, Opening)> {
         let reserved = reserve::length(&*files)?;
@@ -697,9 +706,9 @@ impl<F: Files> Log<F> {
             found: vec![],
             aside,
         };
-        let (fits, again) = log.settle(&mut last, &a.last, say)?;
-        log.finish(&a.last)?;
-        log.finish(&b.last)?;
+        let (fits, again) = log.settle(&mut last, &a.last, rule, say)?;
+        log.finish(&a.last, rule)?;
+        log.finish(&b.last, rule)?;
         // from here on that commit is not the last one any more
         for (segment, generation) in again {
             log.finish_again(segment, generation)?;
@@ -743,13 +752,40 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
+    /// What this erasure overwrites, where its own list of that cannot be read: every statement of its row that stands before it. This reads the
+    /// log up to there.
+    fn targets_of(&self, by: &Head, rule: &dyn Rule) -> Result<Vec<Target>> {
+        let mut targets = vec![];
+        for n in self.statements.first..=by.at.segment {
+            let s = match self.statements.segment(n) {
+                Err(Error::Damaged { .. }) => continue,
+                s => s?,
+            };
+            let mut scan = self.statements.scan(&s, chain::HEADER)?;
+            while let Some(item) = scan.next()? {
+                match item {
+                    Item::Record(h, _) if n == by.at.segment && h.at.offset >= by.at.offset => break,
+                    Item::Record(h, body) if by.what.erases(&h.what) => {
+                        targets.push(Target { at: h.at, kept: body.kept(h.area(), rule) });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(targets)
+    }
+
     /// Do once more what the last commit asked for beside itself.
-    fn finish(&self, last: &[(Head, Body)]) -> Result<()> {
+    fn finish(&self, last: &[(Head, Body)], rule: &dyn Rule) -> Result<()> {
         let mut facts = vec![];
         for (h, body) in last {
             match (&h.what, body) {
-                (by @ (What::Erase { .. } | What::EraseVoice { .. }), Body::Whole(b)) => {
-                    self.wipe_statements(by, &record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?)?;
+                (by @ (What::Erase { .. } | What::EraseVoice { .. }), body) => {
+                    let targets = match body {
+                        Body::Whole(b) => record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?,
+                        _ => self.targets_of(h, rule)?,
+                    };
+                    self.wipe_statements(by, &targets)?;
                 }
                 (What::Put { space, key, old: Some(old) } | What::Delete { space, key, old: Some(old) }, _) => {
                     facts.push((*space, key, *old));

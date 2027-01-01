@@ -25,6 +25,9 @@ impl<F: Files> Log<F> {
     /// somebody sends it again. A damaged fact is told of too, so that reading it says "damaged" and not
     /// "there is none". Where not even the head is sound nobody can say what was there. No index has its place, so no
     /// erasure would ever reach it: it is written over before this returns.
+    ///
+    /// `tell` is given an erasure, or that a fact was replaced or deleted, only when the text is in no file any more. Mostly the open saw to
+    /// that. Where it could not read the last commit this does it.
     pub fn walk(
         &self,
         from: (Position, Position),
@@ -102,9 +105,10 @@ impl<F: Files> Log<F> {
                 s => _ = s?,
             }
         }
-        // The old values of facts in commits that are not whole. An erasure is not done here: the open has done the last
-        // one, before anybody was told of its row, and those before it were done when they were written.
-        let mut undone = vec![];
+        // What the last commit asks for beside itself was done by the open, and what one before it asks for when the next was written. Only if the
+        // open could not read the last one this does it too, and holds back until then what it has to tell.
+        let mut told = Telling { tell, held: vec![], holds: chain.unread };
+        let (mut asks, mut ended) = (vec![], false);
         // What no fact is any more. Mostly the index does not have it, so it goes along with the next one that is told.
         let mut over = vec![];
         // Those of them for which nothing newer has come yet.
@@ -144,8 +148,6 @@ impl<F: Files> Log<F> {
             let mut scan = chain.scan(&s, start)?;
             let (mut c, mut some, mut end) = (Commit::default(), false, start);
             let mut holes = vec![];
-            // what the records of this commit ask for beside themselves
-            let (mut asked, mut whole) = (vec![], true);
             while let Some(item) = scan.next()? {
                 let seen = match &item {
                     Item::Record(Head { what: What::Statement { number, first_held, .. }, .. }, _) => {
@@ -174,7 +176,6 @@ impl<F: Files> Log<F> {
                             holes.push((from, to));
                         }
                         (end, damage) = (to, true);
-                        whole = false;
                         continue;
                     }
                 };
@@ -191,21 +192,26 @@ impl<F: Files> Log<F> {
                     if !numbers.is_empty() {
                         // now, for a voice that comes after this is a new one
                         c.erased_voices.extend(numbers);
-                        tell(std::mem::take(&mut c), here)?;
+                        told.tell(std::mem::take(&mut c), here)?;
                         some = false;
                     }
                 }
                 if let Some(unsaid) = &mut unsaid {
                     unsaid.note(&h, &body);
                 }
-                whole &= body != Body::Damaged;
                 match h.what {
-                    What::End { .. } if std::mem::replace(&mut whole, true) => asked.clear(),
-                    What::End { .. } => undone.append(&mut asked),
-                    What::Put { old: Some(_), .. } | What::Delete { old: Some(_), .. } => {
-                        asked.push((h.clone(), Body::Damaged));
+                    _ if !chain.unread => {}
+                    What::End { .. } => ended = true,
+                    // an open may have written this one once more, and then it says nothing of the commit before it
+                    What::TidyDone { .. } => {}
+                    _ => {
+                        if std::mem::take(&mut ended) {
+                            asks.clear();
+                            told.all()?;
+                        }
+                        // of no other is the body asked for
+                        asks.push((h.clone(), if h.what.is_erasure() { body.clone() } else { Body::Damaged }));
                     }
-                    _ => {}
                 }
                 let (at, to) = (h.at, h.at.offset + h.at.len);
                 // Each of these is alone in its commit. If the end record before or after it is damaged, it
@@ -215,7 +221,7 @@ impl<F: Files> Log<F> {
                     && (alone
                         || !(c.erased.is_empty() && c.erased_voices.is_empty()) && !matches!(h.what, What::End { .. }))
                 {
-                    tell(std::mem::take(&mut c), Position { segment: n, offset: end })?;
+                    told.tell(std::mem::take(&mut c), Position { segment: n, offset: end })?;
                 }
                 some = true;
                 end = to;
@@ -267,7 +273,7 @@ impl<F: Files> Log<F> {
                     }
                     What::Blank | What::Other(_) => note(Harm::Unknown, at.offset, to, None),
                     What::End { .. } => {
-                        tell(std::mem::take(&mut c), Position { segment: n, offset: to })?;
+                        told.tell(std::mem::take(&mut c), Position { segment: n, offset: to })?;
                         some = false;
                     }
                 }
@@ -276,9 +282,8 @@ impl<F: Files> Log<F> {
             if mend {
                 chain.fill(&s, &holes, &scan.left)?;
             }
-            undone.append(&mut asked);
             if some {
-                tell(c, Position { segment: n, offset: end })?;
+                told.tell(c, Position { segment: n, offset: end })?;
             }
             if let Some(h) = s.header.filter(|h| h.generation > 0 && h.end > size) {
                 damage = true;
@@ -286,6 +291,10 @@ impl<F: Files> Log<F> {
                 damaged.push(near.of(Harm::End, s.name.clone(), size.into(), len));
             }
         }
+        if mend {
+            self.finish(&asks, rule)?;
+        }
+        told.all()?;
         // The record of the last erasure may have been cut off damaged, and the power gone while it was written once more.
         let numbers: Vec<_> = unsaid.filter(|_| all).map(|mut u| u.take()).unwrap_or_default();
         if !numbers.is_empty() {
@@ -295,11 +304,6 @@ impl<F: Files> Log<F> {
         damaged.extend(last_words.left());
         if !over.is_empty() {
             tell(Commit { facts: over, ..Commit::default() }, chain.end())?;
-        }
-        // It is told all the same, so it has to be done: a commit that is not whole may be the last one, and a cut may
-        // have come before that.
-        if mend {
-            self.finish(&undone)?;
         }
         Ok(())
     }
@@ -339,6 +343,28 @@ impl<F: Files> Log<F> {
             }
         }
         Ok(unsaid)
+    }
+}
+
+/// Whom a walk tells, and what it holds back.
+struct Telling<'a> {
+    tell: &'a mut dyn FnMut(Commit, Position) -> Result<()>,
+    held: Vec<(Commit, Position)>,
+    holds: bool,
+}
+
+impl Telling<'_> {
+    fn tell(&mut self, c: Commit, covers: Position) -> Result<()> {
+        if self.holds {
+            self.held.push((c, covers));
+            return Ok(());
+        }
+        (self.tell)(c, covers)
+    }
+
+    /// What is held back is done.
+    fn all(&mut self) -> Result<()> {
+        self.held.drain(..).try_for_each(|(c, covers)| (self.tell)(c, covers))
     }
 }
 

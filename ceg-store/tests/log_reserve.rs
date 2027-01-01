@@ -482,7 +482,7 @@ fn opened(disk: &Disk, free: Option<u64>, settings: Settings, m: &Model) -> Resu
     let files = SimFiles::from_disk(disk.clone(), true);
     files.set_free(free);
     let mut said = vec![];
-    let (log, o) = Log::open_saying(std::sync::Arc::new(files.clone()), settings, m.covers, &mut |d| {
+    let (log, o) = Log::open_saying(std::sync::Arc::new(files.clone()), settings, m.covers, &TestRule, &mut |d| {
         said.push(d.to_vec());
         Ok(())
     })?;
