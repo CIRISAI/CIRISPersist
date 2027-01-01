@@ -173,6 +173,7 @@ What a host acts on:
   that a host handed in; one that came from another node was forgotten in that case. The same for
   a confirmation or a resumption that was counted.
 - A Postgres test of the quarantine runs twice on one database (CIRISPersist#1405).
+
 ## [63.10.1] - 2026-12-31
 
 **Summary.** A node stands in an open room again through the member that bound it there.
