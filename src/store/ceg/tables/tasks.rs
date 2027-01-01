@@ -304,9 +304,12 @@ impl TaskService for CegBackend {
         if task_id.is_empty() {
             return Err(Error::InvalidArgument("task_id required".into()));
         }
-        let id = task_id.to_owned();
+        let (id, absence) = (task_id.to_owned(), self.absence());
         self.store("get_task", move |store| {
             let row = TASKS.get(store, &TASKS.at(&[&id]))?;
+            if row.is_none() {
+                absence.may_lack("get_task");
+            }
             Ok(row.as_ref().map(to_task).transpose()?)
         })
         .await
@@ -331,8 +334,16 @@ impl TaskService for CegBackend {
                 )));
             }
         }
+        let absence = self.absence();
         self.store("list_tasks", move |store| {
-            Ok(list_tasks(store, &filter, cursor.as_ref(), limit as usize)?)
+            absence.may_lack("list_tasks");
+            Ok(list_tasks(
+                store,
+                &absence,
+                &filter,
+                cursor.as_ref(),
+                limit as usize,
+            )?)
         })
         .await
     }
@@ -359,6 +370,8 @@ impl TaskService for CegBackend {
             if outcome.is_some() {
                 row.set("outcome_json", outcome);
             }
+            // what is written has to read back; else what is there stays
+            to_task(&row)?;
             put_one(store, &row)?;
             Ok(true)
         })
@@ -368,6 +381,7 @@ impl TaskService for CegBackend {
     async fn try_claim_shared_task(&self, task: Task) -> Result<ClaimResult<Task>, Error> {
         validate_task(&task)?;
         let row = to_row(&task)?;
+        let absence = self.absence();
         self.statements("try_claim_shared_task", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let key = TASKS.key_of(&row)?;
@@ -386,6 +400,8 @@ impl TaskService for CegBackend {
             }
             parent_is_there(store, &row)?;
             let stored = to_task(&row)?;
+            // nothing was held, and if facts were lost that may be wrong
+            absence.may_lack("try_claim_shared_task");
             put_one(store, &row)?;
             Ok(ClaimResult::Stored(stored))
         })
@@ -453,6 +469,7 @@ fn passes(row: &Row, f: &TaskFilter, cursor: Option<&TaskCursor>) -> bool {
 
 fn list_tasks(
     store: &CegStore,
+    absence: &crate::store::ceg::lost::Absence,
     filter: &TaskFilter,
     cursor: Option<&TaskCursor>,
     limit: usize,
@@ -497,7 +514,8 @@ fn list_tasks(
         for row in group.iter().filter(|r| passes(r, filter, cursor)) {
             match to_task(row) {
                 Ok(task) => items.push(task),
-                Err(_) => continue,
+                // served without it, and counted
+                Err(_) => absence.left_out("list_tasks"),
             }
         }
         Ok(items.len() < limit)

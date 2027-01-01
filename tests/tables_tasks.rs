@@ -598,7 +598,7 @@ mod on_both {
         // few instants, and two that differ below a microsecond
         let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
         if c.one_in(5) {
-            base + Duration::nanoseconds(400)
+            base + Duration::nanoseconds(600)
         } else {
             base
         }
@@ -857,8 +857,12 @@ mod on_both {
             t.context = Some(json!({"correlation_id": format!("c-{i}")}));
             svc.upsert_task(t).await.unwrap();
         }
+        // each update has its own time, so that its places move, as they do for an agent that works
+        let clock = Arc::new(FixedClock::new(at(2000)));
+        install(clock.clone());
         let started = std::time::Instant::now();
         for i in 0..1000 {
+            clock.advance(std::time::Duration::from_secs(1));
             let id = format!("task-{}", (i * 7) % n);
             assert!(svc
                 .update_task_status(&id, TaskStatus::Active, None)
@@ -961,6 +965,124 @@ mod below {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    /// The record of `id`, with a status that nobody knows: it decodes and does not read back.
+    async fn spoil(svc: &CegBackend, id: &str) {
+        for key in svc.for_tests().fact_keys("TASKS").await.unwrap() {
+            let raw = svc.for_tests().fact("TASKS", &key).await.unwrap().unwrap();
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            if text.contains(&format!("\"task_id\":\"{id}\"")) {
+                let a = text.find("\"status\":\"").unwrap() + 10;
+                let b = a + text[a..].find('"').unwrap();
+                let spoilt = format!("{}bogus{}", &text[..a], &text[b..]);
+                svc.for_tests()
+                    .put_fact("TASKS", &key, spoilt.as_bytes())
+                    .await
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("no task {id}");
+    }
+
+    /// A record that does not read back does not end the paging: the rest come, none twice.
+    #[tokio::test]
+    async fn a_task_that_does_not_read_does_not_end_the_paging() {
+        let svc = on_ceg().await;
+        for i in 0..10 {
+            let mut t = task(&format!("t-{i:02}"), TaskStatus::Pending, "occ");
+            t.updated_at = at(i);
+            svc.upsert_task(t).await.unwrap();
+        }
+        spoil(&svc, "t-05").await;
+        let (mut seen, mut cursor) = (vec![], None);
+        for _ in 0..10 {
+            let page = svc.list_tasks(all(), cursor, 3).await.unwrap();
+            seen.extend(page.items.into_iter().map(|t| t.task_id));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let want: Vec<String> = (0..10)
+            .rev()
+            .filter(|i| *i != 5)
+            .map(|i| format!("t-{i:02}"))
+            .collect();
+        assert_eq!(seen, want);
+    }
+
+    /// A status change that SQLite writes and then cannot read is refused here, and the task stays as it was.
+    #[tokio::test]
+    async fn a_status_change_that_does_not_read_back_is_refused_and_keeps_the_task() {
+        async fn shut(svc: &impl TaskService, clock: &FixedClock) -> (String, String) {
+            clock.set(at(10));
+            svc.upsert_task(task("t", TaskStatus::Pending, "occ"))
+                .await
+                .unwrap();
+            clock.set(Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap());
+            let changed = kind(&svc.update_task_status("t", TaskStatus::Active, None).await);
+            clock.set(at(20));
+            (changed, kind(&svc.get_task("t").await))
+        }
+        let clock = Arc::new(FixedClock::new(at(0)));
+        install(clock.clone());
+        let (_keep, sqlite) = on_sqlite().await;
+        assert_eq!(
+            shut(&sqlite, &clock).await,
+            ("ok".to_owned(), "tasks_backend".to_owned())
+        );
+        let ceg = on_ceg().await;
+        assert_eq!(
+            shut(&ceg, &clock).await,
+            ("tasks_backend".to_owned(), "ok".to_owned())
+        );
+        assert_eq!(
+            ceg.get_task("t").await.unwrap().unwrap().status,
+            TaskStatus::Pending
+        );
+        // and its places are those of the one record
+        assert_eq!(
+            ceg.for_tests()
+                .fact_keys("TASKS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+
+    /// More than a page of the store's own: every list is whole.
+    #[tokio::test]
+    async fn a_long_list_is_whole() {
+        let svc = on_ceg().await;
+        for i in 0..700 {
+            let mut t = task(&format!("t-{i:03}"), TaskStatus::Pending, "occ");
+            t.updated_at = at(i / 3);
+            svc.upsert_task(t).await.unwrap();
+        }
+        assert_eq!(ids(&svc, all()).await.len(), 700);
+        let mut f = all();
+        f.agent_occurrence_id = Some("occ".into());
+        f.status = Some(TaskStatus::Pending);
+        assert_eq!(ids(&svc, f).await.len(), 700);
+    }
+
+    /// No text of a record is in a key.
+    #[tokio::test]
+    async fn no_text_of_a_task_is_in_a_key() {
+        let svc = on_ceg().await;
+        let mut t = task("secret-id", TaskStatus::Pending, "secret-occurrence");
+        t.channel_id = "secret-channel".into();
+        t.context = Some(json!({"correlation_id": "secret-correlation"}));
+        svc.upsert_task(t).await.unwrap();
+        for space in ["TASKS", "TASKS_LISTED"] {
+            for key in svc.for_tests().fact_keys(space).await.unwrap() {
+                let text = String::from_utf8_lossy(&key).into_owned();
+                assert!(!text.contains("secret"), "{space}");
+            }
+        }
     }
 
     struct TaskKey;

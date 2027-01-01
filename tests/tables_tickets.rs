@@ -621,7 +621,7 @@ mod on_both {
     fn a_time(c: &mut Chance) -> DateTime<Utc> {
         let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
         if c.one_in(5) {
-            base + Duration::nanoseconds(400)
+            base + Duration::nanoseconds(600)
         } else {
             base
         }
@@ -856,8 +856,12 @@ mod on_both {
             t.deadline = Some(at(1000 + i as i64));
             svc.upsert_ticket(t).await.unwrap();
         }
+        // each update has its own time, so that its places move, as they do for an agent that works
+        let clock = Arc::new(FixedClock::new(at(2000)));
+        install(clock.clone());
         let started = std::time::Instant::now();
         for i in 0..1000 {
+            clock.advance(std::time::Duration::from_secs(1));
             let id = format!("ticket-{}", (i * 7) % n);
             assert!(svc
                 .update_ticket_status(&id, TicketStatus::InProgress, None, None)
@@ -1063,5 +1067,167 @@ mod below {
                 .len(),
             8 * rounds
         );
+    }
+
+    /// The record of `id`, with a status that nobody knows: it decodes and does not read back.
+    async fn spoil(svc: &CegBackend, id: &str) {
+        for key in svc.for_tests().fact_keys("TICKETS").await.unwrap() {
+            let raw = svc
+                .for_tests()
+                .fact("TICKETS", &key)
+                .await
+                .unwrap()
+                .unwrap();
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            if text.contains(&format!("\"ticket_id\":\"{id}\"")) {
+                let a = text.find("\"status\":\"").unwrap() + 10;
+                let b = a + text[a..].find('"').unwrap();
+                let spoilt = format!("{}bogus{}", &text[..a], &text[b..]);
+                svc.for_tests()
+                    .put_fact("TICKETS", &key, spoilt.as_bytes())
+                    .await
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("no ticket {id}");
+    }
+
+    /// A ticket that does not read does not end the paging, not of the list by time and not of the due ones.
+    #[tokio::test]
+    async fn a_ticket_that_does_not_read_does_not_end_the_paging() {
+        let svc = on_ceg().await;
+        for i in 0..10 {
+            let mut t = ticket(&format!("t-{i:02}"), TicketStatus::Pending);
+            t.last_updated = at(i);
+            t.deadline = Some(at(100 + i));
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        spoil(&svc, "t-05").await;
+        let want: Vec<String> = (0..10)
+            .rev()
+            .filter(|i| *i != 5)
+            .map(|i| format!("t-{i:02}"))
+            .collect();
+        for due in [None, Some(at(1_000))] {
+            let (mut seen, mut cursor) = (vec![], None);
+            for _ in 0..10 {
+                let mut f = all();
+                f.deadline_before = due;
+                let page = svc.list_tickets(f, cursor, 3).await.unwrap();
+                seen.extend(page.items.into_iter().map(|t| t.ticket_id));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, want, "{due:?}");
+        }
+    }
+
+    /// A change that SQLite writes and then cannot read is refused here, and the ticket stays as it was.
+    #[tokio::test]
+    async fn a_change_that_does_not_read_back_is_refused_and_keeps_the_ticket() {
+        async fn shut(svc: &impl TicketService, clock: &FixedClock) -> Vec<(String, String)> {
+            let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
+            let mut said = vec![];
+            for step in 0..3 {
+                clock.set(at(10));
+                let id = format!("t-{step}");
+                svc.upsert_ticket(ticket(&id, TicketStatus::Pending))
+                    .await
+                    .unwrap();
+                clock.set(late);
+                let changed = match step {
+                    0 => kind(
+                        &svc.update_ticket_status(&id, TicketStatus::Completed, None, None)
+                            .await,
+                    ),
+                    1 => kind(&svc.assign_ticket(&id, "alice", None).await),
+                    _ => {
+                        clock.set(at(10));
+                        kind(
+                            &svc.update_ticket_status(
+                                &id,
+                                TicketStatus::Completed,
+                                Some(late),
+                                None,
+                            )
+                            .await,
+                        )
+                    }
+                };
+                clock.set(at(20));
+                said.push((changed, kind(&svc.get_ticket(&id).await)));
+            }
+            said
+        }
+        let clock = Arc::new(FixedClock::new(at(0)));
+        install(clock.clone());
+        let (_keep, sqlite) = on_sqlite().await;
+        let shut_in = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            shut(&sqlite, &clock).await,
+            vec![
+                shut_in("ok", "tickets_backend"),
+                shut_in("ok", "tickets_backend"),
+                shut_in("ok", "tickets_backend")
+            ]
+        );
+        let ceg = on_ceg().await;
+        assert_eq!(
+            shut(&ceg, &clock).await,
+            vec![
+                shut_in("tickets_backend", "ok"),
+                shut_in("tickets_backend", "ok"),
+                shut_in("tickets_backend", "ok")
+            ]
+        );
+        for id in ["t-0", "t-1", "t-2"] {
+            assert_eq!(
+                ceg.get_ticket(id).await.unwrap().unwrap().status,
+                TicketStatus::Pending
+            );
+        }
+        assert_eq!(
+            ceg.for_tests()
+                .fact_keys("TICKETS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            8 * 3
+        );
+    }
+
+    /// More than a page of the store's own: every list is whole, also the due ones.
+    #[tokio::test]
+    async fn a_long_list_is_whole() {
+        let svc = on_ceg().await;
+        for i in 0..700 {
+            let mut t = ticket(&format!("t-{i:03}"), TicketStatus::Pending);
+            t.last_updated = at(i / 3);
+            t.deadline = Some(at(1_000 + i));
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        assert_eq!(ids(&svc, all()).await.len(), 700);
+        let mut f = all();
+        f.deadline_before = Some(at(5_000));
+        assert_eq!(ids(&svc, f).await.len(), 700);
+    }
+
+    /// No text of a record is in a key.
+    #[tokio::test]
+    async fn no_text_of_a_ticket_is_in_a_key() {
+        let svc = on_ceg().await;
+        let mut t = ticket("secret-id", TicketStatus::Pending);
+        t.email = "secret-mail@example.org".into();
+        t.sop = "secret-sop".into();
+        svc.upsert_ticket(t).await.unwrap();
+        for space in ["TICKETS", "TICKETS_LISTED"] {
+            for key in svc.for_tests().fact_keys(space).await.unwrap() {
+                let text = String::from_utf8_lossy(&key).into_owned();
+                assert!(!text.contains("secret"), "{space}");
+            }
+        }
     }
 }

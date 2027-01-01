@@ -208,14 +208,14 @@ fn put_one(store: &CegStore, row: &Row) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Do any thoughts have this thought as their parent, but itself and those whose keys are in `but`?
+/// Do any thoughts have the thought with this key as their parent, but itself and those whose keys are in `but`? The list of
+/// children is named by the parent's key, so no text of the parent is needed.
 fn has_children(
     store: &CegStore,
-    id: &str,
-    own: &[u8],
+    key: &[u8],
     but: &BTreeSet<Vec<u8>>,
 ) -> Result<bool, ceg_store::Error> {
-    let prefix = list(BY_PARENT, &[id.as_bytes()]);
+    let prefix = [&[BY_PARENT][..], key].concat();
     let mut from = prefix.clone();
     loop {
         let page = store.facts(THOUGHTS.lists, &from, 64)?;
@@ -223,8 +223,8 @@ fn has_children(
             if !place.starts_with(&prefix) {
                 return Ok(false);
             }
-            let key = &place[place.len() - 32..];
-            if key != own && !but.contains(key) {
+            let child = &place[place.len() - 32..];
+            if child != key && !but.contains(child) {
                 return Ok(true);
             }
         }
@@ -246,24 +246,13 @@ pub(super) fn go_with_task(
     batch: &mut Batch,
 ) -> Result<bool, ceg_store::Error> {
     let prefix = list(BY_TASK, &[task_id.as_bytes()]);
-    let mut keys = BTreeSet::new();
-    let mut ids = vec![];
-    // by the places, so that a thought that cannot be read goes too
-    for place in under(store, THOUGHTS.lists, &prefix)? {
-        let key = place[place.len() - 32..].to_vec();
-        match THOUGHTS.get(store, &key) {
-            Ok(Some(row)) => {
-                if let Ok(id) = row.text("thought_id") {
-                    ids.push(id.to_owned());
-                }
-            }
-            Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {}
-            Err(e) => return Err(e),
-        }
-        keys.insert(key);
-    }
-    for id in &ids {
-        if has_children(store, id, &THOUGHTS.at(&[id]), &keys)? {
+    // by the places, so that a thought that cannot be read goes too, and its children are found by its key
+    let keys: BTreeSet<Vec<u8>> = under(store, THOUGHTS.lists, &prefix)?
+        .iter()
+        .map(|place| place[place.len() - 32..].to_vec())
+        .collect();
+    for key in &keys {
+        if has_children(store, key, &keys)? {
             return Ok(true);
         }
     }
@@ -292,9 +281,12 @@ impl ThoughtService for CegBackend {
         if thought_id.is_empty() {
             return Err(Error::InvalidArgument("thought_id required".into()));
         }
-        let id = thought_id.to_owned();
+        let (id, absence) = (thought_id.to_owned(), self.absence());
         self.store("get_thought", move |store| {
             let row = THOUGHTS.get(store, &THOUGHTS.at(&[&id]))?;
+            if row.is_none() {
+                absence.may_lack("get_thought");
+            }
             Ok(row.as_ref().map(to_thought).transpose()?)
         })
         .await
@@ -319,9 +311,12 @@ impl ThoughtService for CegBackend {
                 )));
             }
         }
+        let absence = self.absence();
         self.store("list_thoughts", move |store| {
+            absence.may_lack("list_thoughts");
             Ok(list_thoughts(
                 store,
+                &absence,
                 &filter,
                 cursor.as_ref(),
                 limit as usize,
@@ -352,6 +347,8 @@ impl ThoughtService for CegBackend {
             if final_action.is_some() {
                 row.set("final_action_json", final_action);
             }
+            // what is written has to read back; else what is there stays
+            to_thought(&row)?;
             put_one(store, &row)?;
             Ok(true)
         })
@@ -362,33 +359,38 @@ impl ThoughtService for CegBackend {
         if thought_id.is_empty() {
             return Err(Error::InvalidArgument("thought_id required".into()));
         }
-        let id = thought_id.to_owned();
+        let (id, absence) = (thought_id.to_owned(), self.absence());
         self.store("get_descendants", move |store| {
-            let Some(root) = THOUGHTS.get(store, &THOUGHTS.at(&[&id]))? else {
+            absence.may_lack("get_descendants");
+            let root_key = THOUGHTS.at(&[&id]);
+            let Some(root) = THOUGHTS.get(store, &root_key)? else {
                 return Ok(vec![]);
             };
-            // each thought once, also where the parents make a ring
-            let mut seen = BTreeSet::from([id]);
-            let mut found = vec![root];
+            // each thought once, also where the parents make a ring. A thought of the chain that cannot be read is an error
+            let mut seen = BTreeSet::from([root_key.clone()]);
+            let mut found = vec![(root_key, root)];
             let mut next = 0;
             while next < found.len() {
-                let parent = text(&found[next], "thought_id").to_owned();
+                let parent = found[next].0.clone();
                 next += 1;
-                let prefix = list(BY_PARENT, &[parent.as_bytes()]);
-                THOUGHTS.each_in(store, &prefix, &prefix, &mut |row| {
-                    if seen.insert(text(&row, "thought_id").to_owned()) {
-                        found.push(row);
+                let prefix = [&[BY_PARENT][..], &parent[..]].concat();
+                for place in under(store, THOUGHTS.lists, &prefix)? {
+                    let key = place[place.len() - 32..].to_vec();
+                    if !seen.insert(key.clone()) {
+                        continue;
                     }
-                    Ok(true)
-                })?;
+                    if let Some(row) = THOUGHTS.get(store, &key)? {
+                        found.push((key, row));
+                    }
+                }
             }
             let depth = |r: &Row| r.int_opt("thought_depth").ok().flatten().unwrap_or(0);
-            found.sort_by(|a, b| {
+            found.sort_by(|(_, a), (_, b)| {
                 (depth(a), text(a, "thought_id")).cmp(&(depth(b), text(b, "thought_id")))
             });
             Ok(found
                 .iter()
-                .map(to_thought)
+                .map(|(_, row)| to_thought(row))
                 .collect::<Result<Vec<_>, _>>()?)
         })
         .await
@@ -405,7 +407,7 @@ impl ThoughtService for CegBackend {
             if !THOUGHTS.has(store, &key)? {
                 return Ok(false);
             }
-            if has_children(store, &id, &key, &BTreeSet::new())? {
+            if has_children(store, &key, &BTreeSet::new())? {
                 return Err(Error::Conflict(
                     "delete_thought exec: FOREIGN KEY constraint failed".into(),
                 )
@@ -450,6 +452,7 @@ fn passes(row: &Row, f: &ThoughtFilter, cursor: Option<&ThoughtCursor>) -> bool 
 
 fn list_thoughts(
     store: &CegStore,
+    absence: &crate::store::ceg::lost::Absence,
     filter: &ThoughtFilter,
     cursor: Option<&ThoughtCursor>,
     limit: usize,
@@ -492,8 +495,10 @@ fn list_thoughts(
         }
         group.sort_by(|a, b| text(b, "thought_id").cmp(text(a, "thought_id")));
         for row in group.iter().filter(|r| passes(r, filter, cursor)) {
-            if let Ok(thought) = to_thought(row) {
-                items.push(thought);
+            match to_thought(row) {
+                Ok(thought) => items.push(thought),
+                // served without it, and counted
+                Err(_) => absence.left_out("list_thoughts"),
             }
         }
         Ok(items.len() < limit)

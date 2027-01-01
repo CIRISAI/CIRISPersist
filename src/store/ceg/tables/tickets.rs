@@ -224,9 +224,12 @@ impl TicketService for CegBackend {
         if ticket_id.is_empty() {
             return Err(Error::InvalidArgument("ticket_id required".into()));
         }
-        let id = ticket_id.to_owned();
+        let (id, absence) = (ticket_id.to_owned(), self.absence());
         self.store("get_ticket", move |store| {
             let row = TICKETS.get(store, &TICKETS.at(&[&id]))?;
+            if row.is_none() {
+                absence.may_lack("get_ticket");
+            }
             Ok(row.as_ref().map(to_ticket).transpose()?)
         })
         .await
@@ -251,9 +254,12 @@ impl TicketService for CegBackend {
                 )));
             }
         }
+        let absence = self.absence();
         self.store("list_tickets", move |store| {
+            absence.may_lack("list_tickets");
             Ok(list_tickets(
                 store,
+                &absence,
                 &filter,
                 cursor.as_ref(),
                 limit as usize,
@@ -289,6 +295,7 @@ impl TicketService for CegBackend {
             row.set("user_identifier", user)
                 .set("status", status)
                 .set("last_updated", now);
+            to_ticket(&row)?;
             put_one(store, &row)?;
             Ok(true)
         })
@@ -319,6 +326,8 @@ impl TicketService for CegBackend {
             if let Some(n) = notes {
                 row.set("notes", n);
             }
+            // what is written has to read back; else what is there stays
+            to_ticket(&row)?;
             put_one(store, &row)?;
             Ok(true)
         })
@@ -359,6 +368,7 @@ fn passes(row: &Row, f: &TicketFilter, cursor: Option<&TicketCursor>) -> bool {
 
 fn list_tickets(
     store: &CegStore,
+    absence: &crate::store::ceg::lost::Absence,
     filter: &TicketFilter,
     cursor: Option<&TicketCursor>,
     limit: usize,
@@ -401,7 +411,7 @@ fn list_tickets(
                 return Ok(false);
             }
             if passes(&row, filter, cursor) {
-                found.push(row);
+                keep(&mut found, row, absence);
             }
             Ok(true)
         })?;
@@ -431,10 +441,21 @@ fn list_tickets(
             return Ok(false);
         }
         group.sort_by(|a, b| text(b, "ticket_id").cmp(text(a, "ticket_id")));
-        found.extend(group.into_iter().filter(|r| passes(r, filter, cursor)));
+        for row in group.into_iter().filter(|r| passes(r, filter, cursor)) {
+            keep(&mut found, row, absence);
+        }
         Ok(found.len() < limit)
     })?;
     Ok(page(found, limit))
+}
+
+/// A row that reads goes on the list. One that does not is served without, and counted; it does not count towards the limit.
+fn keep(found: &mut Vec<Row>, row: Row, absence: &crate::store::ceg::lost::Absence) {
+    if to_ticket(&row).is_ok() {
+        found.push(row);
+    } else {
+        absence.left_out("list_tickets");
+    }
 }
 
 fn page(rows: Vec<Row>, limit: usize) -> TicketListPage {

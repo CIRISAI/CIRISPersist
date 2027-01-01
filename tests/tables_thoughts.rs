@@ -673,7 +673,7 @@ mod on_both {
     fn a_time(c: &mut Chance) -> DateTime<Utc> {
         let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
         if c.one_in(5) {
-            base + Duration::nanoseconds(400)
+            base + Duration::nanoseconds(600)
         } else {
             base
         }
@@ -987,8 +987,12 @@ mod on_both {
             }
             svc.upsert_thought(t).await.unwrap();
         }
+        // each update has its own time, so that its places move, as they do for an agent that works
+        let clock = Arc::new(FixedClock::new(at(2000)));
+        install(clock.clone());
         let started = std::time::Instant::now();
         for i in 0..1000 {
+            clock.advance(std::time::Duration::from_secs(1));
             let id = format!("th-{}", (i * 7) % n);
             assert!(svc
                 .update_thought_status(&id, ThoughtStatus::Processing, None)
@@ -1188,5 +1192,222 @@ mod below {
                 .len(),
             5 * rounds
         );
+    }
+
+    /// The record of `id`, with a status that nobody knows: it decodes and does not read back.
+    async fn spoil(svc: &CegBackend, id: &str) {
+        for key in svc.for_tests().fact_keys("THOUGHTS").await.unwrap() {
+            let raw = svc
+                .for_tests()
+                .fact("THOUGHTS", &key)
+                .await
+                .unwrap()
+                .unwrap();
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            if text.contains(&format!("\"thought_id\":\"{id}\"")) {
+                let a = text.find("\"status\":\"").unwrap() + 10;
+                let b = a + text[a..].find('"').unwrap();
+                let spoilt = format!("{}bogus{}", &text[..a], &text[b..]);
+                svc.for_tests()
+                    .put_fact("THOUGHTS", &key, spoilt.as_bytes())
+                    .await
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("no thought {id}");
+    }
+
+    /// A thought that cannot be read has a child in another task: deleting its task is refused, as on SQLite, and nothing goes.
+    #[tokio::test]
+    async fn a_task_is_kept_for_a_child_of_a_thought_that_cannot_be_read() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t", "u"]).await;
+        svc.upsert_thought(thought("a", "t", ThoughtStatus::Pending, "occ"))
+            .await
+            .unwrap();
+        let mut c = thought("c", "u", ThoughtStatus::Pending, "occ");
+        c.parent_thought_id = Some("a".into());
+        svc.upsert_thought(c).await.unwrap();
+        let key = keys_saying(&svc, "THOUGHTS", "\"thought_id\":\"a\"")
+            .await
+            .remove(0);
+        svc.for_tests()
+            .put_fact("THOUGHTS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(
+            svc.delete_task("t").await.unwrap_err().kind(),
+            "tasks_conflict"
+        );
+        assert!(svc.get_task("t").await.unwrap().is_some());
+        assert_eq!(
+            svc.for_tests().fact_keys("THOUGHTS").await.unwrap().len(),
+            2
+        );
+    }
+
+    /// A thought of the chain that cannot be read is the error, as on SQLite.
+    #[tokio::test]
+    async fn a_chain_with_a_thought_that_cannot_be_read_is_an_error() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t"]).await;
+        let mut parent = None;
+        for id in ["a", "b", "c"] {
+            let mut th = thought(id, "t", ThoughtStatus::Pending, "occ");
+            th.parent_thought_id = parent.take();
+            svc.upsert_thought(th).await.unwrap();
+            parent = Some(id.to_owned());
+        }
+        assert_eq!(svc.get_descendants("a").await.unwrap().len(), 3);
+        let key = keys_saying(&svc, "THOUGHTS", "\"thought_id\":\"b\"")
+            .await
+            .remove(0);
+        svc.for_tests()
+            .put_fact("THOUGHTS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(kind(&svc.get_descendants("a").await), "thoughts_backend");
+    }
+
+    /// The children of a thought are more than a page of the list, and the last one is of another task.
+    #[tokio::test]
+    async fn a_child_far_down_the_list_still_stops_the_delete() {
+        async fn refused(tasks: &impl TaskService, svc: &impl ThoughtService) -> String {
+            with_tasks(tasks, &["t", "u"]).await;
+            svc.upsert_thought(thought("p", "t", ThoughtStatus::Pending, "occ"))
+                .await
+                .unwrap();
+            for i in 0..70 {
+                let mut k = thought(&format!("k-{i:02}"), "t", ThoughtStatus::Pending, "occ");
+                k.parent_thought_id = Some("p".into());
+                k.updated_at = at(100 + i);
+                svc.upsert_thought(k).await.unwrap();
+            }
+            let mut x = thought("x", "u", ThoughtStatus::Pending, "occ");
+            x.parent_thought_id = Some("p".into());
+            x.updated_at = at(1);
+            svc.upsert_thought(x).await.unwrap();
+            tasks
+                .delete_task("t")
+                .await
+                .map_or_else(|e| e.kind().to_owned(), |_| "ok".to_owned())
+        }
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        assert_eq!(refused(&sql_tasks, &sqlite).await, "tasks_conflict");
+        let ceg = on_ceg().await;
+        assert_eq!(refused(&ceg, &ceg).await, "tasks_conflict");
+    }
+
+    /// A thought that does not read does not end the paging: the rest come, none twice.
+    #[tokio::test]
+    async fn a_thought_that_does_not_read_does_not_end_the_paging() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t"]).await;
+        for i in 0..10 {
+            let mut th = thought(&format!("th-{i:02}"), "t", ThoughtStatus::Pending, "occ");
+            th.updated_at = at(i);
+            svc.upsert_thought(th).await.unwrap();
+        }
+        spoil(&svc, "th-05").await;
+        let (mut seen, mut cursor) = (vec![], None);
+        for _ in 0..10 {
+            let page = svc.list_thoughts(all(), cursor, 3).await.unwrap();
+            seen.extend(page.items.into_iter().map(|t| t.thought_id));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let want: Vec<String> = (0..10)
+            .rev()
+            .filter(|i| *i != 5)
+            .map(|i| format!("th-{i:02}"))
+            .collect();
+        assert_eq!(seen, want);
+    }
+
+    /// A status change that SQLite writes and then cannot read is refused here, and the thought stays as it was.
+    #[tokio::test]
+    async fn a_status_change_that_does_not_read_back_is_refused_and_keeps_the_thought() {
+        async fn shut(
+            tasks: &impl TaskService,
+            svc: &impl ThoughtService,
+            clock: &FixedClock,
+        ) -> (String, String) {
+            clock.set(at(10));
+            with_tasks(tasks, &["t"]).await;
+            svc.upsert_thought(thought("th", "t", ThoughtStatus::Pending, "occ"))
+                .await
+                .unwrap();
+            clock.set(Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap());
+            let changed = kind(
+                &svc.update_thought_status("th", ThoughtStatus::Processing, None)
+                    .await,
+            );
+            clock.set(at(20));
+            (changed, kind(&svc.get_thought("th").await))
+        }
+        let clock = Arc::new(FixedClock::new(at(0)));
+        install(clock.clone());
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        assert_eq!(
+            shut(&sql_tasks, &sqlite, &clock).await,
+            ("ok".to_owned(), "thoughts_backend".to_owned())
+        );
+        let ceg = on_ceg().await;
+        assert_eq!(
+            shut(&ceg, &ceg, &clock).await,
+            ("thoughts_backend".to_owned(), "ok".to_owned())
+        );
+        assert_eq!(
+            ceg.get_thought("th").await.unwrap().unwrap().status,
+            ThoughtStatus::Pending
+        );
+        assert_eq!(
+            ceg.for_tests()
+                .fact_keys("THOUGHTS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+
+    /// More than a page of the store's own: every list is whole.
+    #[tokio::test]
+    async fn a_long_list_is_whole() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t"]).await;
+        for i in 0..700 {
+            let mut th = thought(&format!("th-{i:03}"), "t", ThoughtStatus::Pending, "occ");
+            th.updated_at = at(i / 3);
+            svc.upsert_thought(th).await.unwrap();
+        }
+        assert_eq!(ids(&svc, all()).await.len(), 700);
+        let mut f = all();
+        f.source_task_id = Some("t".into());
+        assert_eq!(ids(&svc, f).await.len(), 700);
+    }
+
+    /// No text of a record is in a key.
+    #[tokio::test]
+    async fn no_text_of_a_thought_is_in_a_key() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t"]).await;
+        let mut th = thought(
+            "secret-id",
+            "t",
+            ThoughtStatus::Pending,
+            "secret-occurrence",
+        );
+        th.content = "secret-content".into();
+        svc.upsert_thought(th).await.unwrap();
+        for space in ["THOUGHTS", "THOUGHTS_LISTED"] {
+            for key in svc.for_tests().fact_keys(space).await.unwrap() {
+                let text = String::from_utf8_lossy(&key).into_owned();
+                assert!(!text.contains("secret"), "{space}");
+            }
+        }
     }
 }
