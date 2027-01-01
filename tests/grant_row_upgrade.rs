@@ -28,6 +28,10 @@ fn signer() -> Arc<LocalSigner> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 async fn v310_applies_over_held_slots_sqlite() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = home.path().join("upgrade.db");

@@ -32,7 +32,7 @@ use ciris_persist::federation::BlobStorage;
 use ciris_persist::present::k5::copy::{LinkFacts, Want};
 use ciris_persist::present::k5::planes::LinkShaping;
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::{Engine, OwnCopyReading};
+use ciris_persist::{BackendDispatch, Engine, OwnCopyReading};
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
 use std::sync::Arc;
@@ -295,10 +295,11 @@ impl Scene {
             assert!(held.whole());
             assert!(e.blob_len(&self.manifest).await.unwrap().is_some());
             let of = [self.one.1, self.chunk, [7; 32]];
-            let here = match (e.sqlite_backend(), e.postgres_backend()) {
-                (Some(d), _) => has(d.as_ref(), &of).await,
-                (_, Some(d)) => has(d.as_ref(), &of).await,
-                _ => unreachable!("one of the two"),
+            let here = match e.backend() {
+                BackendDispatch::Sqlite(d) => has(d.as_ref(), &of).await,
+                #[cfg(feature = "ceg")]
+                BackendDispatch::Ceg(d) => has(d.as_ref(), &of).await,
+                BackendDispatch::Postgres(d) => has(d.as_ref(), &of).await,
             };
             assert_eq!(here.unwrap(), [true, true, false]);
             let stays = OwnCopyReading::Stays {
@@ -456,7 +457,40 @@ fn being_written(
     )
 }
 
+/// (1) and (3) on the CEG store. No other connection can hold its one lock, so each call is asked what it did: none takes
+/// the lock, and none writes. It keeps no count of uses.
+#[cfg(feature = "ceg-under-test")]
 #[test]
+fn a_chunks_gate_writes_nothing_on_the_ceg_store() {
+    big(|| async {
+        // the two nodes of the scene have one store
+        let home = tempfile::tempdir().expect("a folder");
+        let address = format!("sqlite:///{}", home.path().join("gate.db").display());
+        let s = Box::pin(scene(&address, fresh_base())).await;
+        let said = s.gates().await;
+        let BackendDispatch::Ceg(dir) = s.a.engine.backend() else {
+            panic!("the CEG store")
+        };
+        dir.for_tests().watch();
+        for _ in 0..10 {
+            s.gates_now(&said).await;
+            s.listings_now().await;
+        }
+        let calls = dir.for_tests().calls();
+        let writes = calls
+            .iter()
+            .filter(|(_, did)| did.locks > 0 || !did.writes.is_empty());
+        assert_eq!(writes.collect::<Vec<_>>(), Vec::<&(_, _)>::new());
+        assert!(calls.len() > 100, "{} calls", calls.len());
+        a_look_says_what_a_use_says(dir.as_ref(), &s).await;
+    });
+}
+
+#[test]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 fn a_chunks_gate_writes_nothing_sqlite() {
     big(|| async {
         let home = tempfile::tempdir().expect("a folder");

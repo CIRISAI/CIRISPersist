@@ -307,6 +307,10 @@ mod sqlite {
     /// `sqlite:///` DSN every consumer (the wheel's `Engine(...)` included)
     /// opens through deletes an edition-1 store and records it.
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn i1954b_the_engine_open_deletes_an_edition_one_store() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.db").display().to_string();

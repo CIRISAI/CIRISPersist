@@ -1,0 +1,179 @@
+// The measurement of ROWS.md, section 22, and no part of the build. Put it into `tests/` and build it with `--release --features "sqlite test-anchor ceg"`.
+// N, DIR and DSN say how many, where, and `ceg://<DIR>/store`. FILL=1 fills it; CHATS=333 with rooms. SECONDS says how long puts go on. The next open of a filled
+// store begins a pass. The lines on a pass, a list or a sync came from clocks that were put into `look.rs`, `noted.rs` and `files.rs` for it.
+
+//! A measurement: the first open and the first reads after an update of Persist that moved the rules of the proofs. Everything is made here.
+#![cfg(all(feature = "sqlite", feature = "ceg"))]
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::counters::counters;
+use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map};
+use ciris_persist::federation::edition2::genesis::GenesisWrite;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::composite_public_key;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn signer(n: u32) -> Arc<LocalSigner> {
+    let mut seed = [0x5A; 32];
+    seed[..4].copy_from_slice(&n.to_be_bytes());
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "m").unwrap();
+    Arc::new(LocalSigner::from_parts(SigningKey::from_bytes(&seed), format!("m-{n}"), Some(Arc::new(mldsa)), Some("m".into())))
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+fn t(x: &str) -> Value {
+    Value::Text(x.to_owned())
+}
+
+const REAL: u32 = 2000;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement"]
+async fn after_an_update() {
+    let var = |v: &str| std::env::var(v).ok();
+    let (dsn, dir) = (var("DSN").unwrap(), var("DIR").unwrap());
+    let n: usize = var("N").unwrap().parse().unwrap();
+    let start = Instant::now();
+    let node = Engine::with_signer_pre_genesis(signer(0), &dsn).await.expect("engine");
+    println!("{}: open {:.0} ms", var("WHAT").unwrap_or_default(), ms(start));
+    let d = node.federation_directory();
+    let ids_at = format!("{dir}/rows");
+    if var("FILL").is_some() {
+        let mut ids = vec![];
+        for n in 1..=REAL {
+            let s = signer(n);
+            let key = composite_public_key(&s).await.unwrap();
+            let r = key_record_draft(&key, &["user"], 0, None, None).unwrap();
+            let sig = s.sign_composite(&r.sig_structure).await.unwrap();
+            let st = r.assemble(sig);
+            node.put_edition2_statement(&st, None).await.expect("kept");
+            ids.push(hex::encode(RowId::of_statement(&st).unwrap().0) + "\n");
+        }
+        std::fs::write(&ids_at, ids.concat()).unwrap();
+        // the rest: messages with a signature of another one, for nobody reads them here
+        let me = "urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let sig = signer(0).sign_composite(b"any").await.unwrap();
+        let start = Instant::now();
+        let mut last = [7u8; 32];
+        let mut done = REAL as usize;
+        if let Some(chats) = var("CHATS") {
+            // messages of the producer of a chat, in rooms with 12 members of 1,000 people
+            let chats: usize = chats.parse().unwrap();
+            let mut last: Vec<Option<[u8; 32]>> = vec![None; chats];
+            while done < n {
+                let part = (n - done).min(1000);
+                let mut rows = vec![];
+                for i in done..done + part {
+                    let row = message(chats, i, &mut last, &sig);
+                    rows.push(row);
+                }
+                let mut write = GenesisWrite::default();
+                write.rows = rows;
+                d.put_edition2_genesis(&write).await.expect("put");
+                done += part;
+            }
+        }
+        while done < n {
+            let part = (n - done).min(1000);
+            let mut rows = vec![];
+            for i in 0..part {
+                let names = Value::Map(vec![(t("prev"), ciris_verify_core::edition2::row_ref(&last))]);
+                let p = sorted_map(vec![
+                    (t("asserted_at"), Value::Uint((done + i) as u64)),
+                    (t("author"), t(me)),
+                    (t("body"), Value::Map(vec![(t("a"), t(&"x".repeat(100)))])),
+                    (t("cohort_scope"), t("community")),
+                    (t("dimension"), t("chat:message:v1")),
+                    (t("refs"), names),
+                ]);
+                let st = draft_row(&[((done + i) % 10) as u8; 32], me, me, "scores", "chat:.", &p).unwrap().assemble(sig.clone());
+                let row = decode_statement(&st).unwrap();
+                last = row.row_id.0;
+                rows.push(row);
+            }
+            let mut write = GenesisWrite::default();
+            write.rows = rows;
+            d.put_edition2_genesis(&write).await.expect("put");
+            done += part;
+        }
+        println!("filled to {n} in {:.0} s", ms(start) / 1000.0);
+    }
+    if var("FILL").is_some() { return; }
+    // small writes and reads beside the pass, for so many seconds
+    let wait: f64 = var("SECONDS").unwrap().parse().unwrap();
+    let me = "urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let sig = signer(0).sign_composite(b"any").await.unwrap();
+    let salt = std::process::id() as u64;
+    let mut waits = [0; 3];
+    let mut beside = vec![None; 100_000];
+    let (begin, mut puts, mut reads, mut i) = (Instant::now(), vec![], vec![], 0u64);
+    while begin.elapsed().as_secs_f64() < wait {
+        i += 1;
+        let chats: usize = var("CHATS").map_or(1, |c| c.parse().unwrap());
+        let p = sorted_map(vec![
+            (t("asserted_at"), Value::Uint(10_000_000_000 + salt * 1_000_000 + i)),
+            (t("author"), t(me)),
+            (t("cohort_scope"), t("community")),
+        ]);
+        let st = draft_row(&[(i % 10) as u8; 32], me, me, "scores", "chat:.", &p).unwrap().assemble(sig.clone());
+        let mut row = decode_statement(&st).unwrap();
+        if chats > 1 {
+            row = message(chats, 10_000_000 + (salt * 1_000_000 + i) as usize, &mut beside, &sig);
+        }
+        let one = Instant::now();
+        assert!(d.put_edition2_statement(&row).await.unwrap());
+        puts.push(ms(one));
+        if ms(one) > 25.0 {
+            waits[usize::from(ms(one) > 50.0) + usize::from(ms(one) > 100.0)] += 1;
+        }
+        if ms(one) > 45.0 {
+            let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100_000_000;
+            let look = node.store_news().unwrap().index_look;
+            let io = std::fs::read_to_string("/proc/pressure/io").unwrap_or_default().replace('\n', " ");
+            let dirty = std::fs::read_to_string("/proc/meminfo").unwrap();
+            let dirty: Vec<_> = dirty.lines().filter(|l| l.starts_with("Dirty") || l.starts_with("Writeback:")).collect();
+            println!("   PUT waited {:.0} ms until {wall}, at {:.1} s; {:?}; {io}; {dirty:?}", ms(one), begin.elapsed().as_secs_f64(), look.map(|l| l.found));
+        }
+        let one = Instant::now();
+        d.edition2_rows_of_family("none").await.unwrap();
+        d.edition2_voices(&row.row_id).await.unwrap();
+        reads.push(ms(one));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    println!("   more than 25 ms: {}, than 50: {}, than 100: {}", waits[0], waits[1], waits[2]);
+    for (what, mut all) in [("puts", puts), ("reads", reads)] {
+        all.sort_by(f64::total_cmp);
+        let at = |p: usize| all[(all.len() - 1) * p / 1000];
+        println!("   {what}: {}, middle {:.2} ms, 95 of 100 {:.2}, 999 of 1000 {:.2}, at most {:.2}", all.len(), at(500), at(950), at(999), at(1000));
+    }
+}
+
+fn message(chats: usize, i: usize, last: &mut [Option<[u8; 32]>], sig: &[u8]) -> ciris_persist::federation::edition2::door::AdmittedRow {
+    use ciris_persist::ask::produce::*;
+    use sha2::Digest as _;
+    let mix = |x: usize| (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
+    let chat = mix(i) as usize % chats;
+    let of = |what: &str, n: usize| -> [u8; 32] { sha2::Sha256::digest(format!("{what} {n}")).into() };
+    let who = mix(chat * 12 + mix(i * 7 + 1) as usize % 12) as usize % 1000;
+    let kid = of("person", who);
+    let pen = Pen { kid, iss: ciris_verify_core::edition2::identity_ref(&kid) };
+    let group = ciris_verify_core::edition2::group::group_ref(&of("group", chat));
+    let head = of("head", chat);
+    let facts = ContentFacts {
+        kind: GroupKind::Community, group: &group, head: &head, prev: last[chat].as_ref(), further_prev: &[], answers: None,
+        voice: RoomVoice::Public, asserted_at_ms: 1_700_000_000_000 + i as u64,
+    };
+    let msg = Value::Map(vec![(t("n"), Value::Uint(i as u64)), (t("text"), t(&"x".repeat(100)))]);
+    let st = content_row(&pen, "chat:message:v1", &msg, &facts).expect("chat").draft.assemble(sig.to_vec());
+    let row = decode_statement(&st).unwrap();
+    last[chat] = Some(row.row_id.0);
+    row
+}

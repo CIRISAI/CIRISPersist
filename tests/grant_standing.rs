@@ -2155,6 +2155,14 @@ async fn standing_as_of(w: &World, row: &RowId) -> bool {
             .standing
             .stands;
     }
+    #[cfg(feature = "ceg")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = w.node.backend() {
+        return ciris_persist::ask::builds::build_standing_in(b.as_ref(), row, Some(&as_of))
+            .await
+            .expect("read")
+            .standing
+            .stands;
+    }
     #[cfg(feature = "postgres")]
     if let Some(b) = w.node.postgres_backend() {
         return ciris_persist::ask::builds::build_standing_in(b.as_ref(), row, Some(&as_of))

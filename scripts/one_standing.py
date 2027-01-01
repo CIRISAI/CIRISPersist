@@ -102,6 +102,7 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/ask/root.rs', 'holders_of_any'): (1, "Kernel 0.6.13: the revocations of a seated holder key, and whose word on a halt is read; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', '<top>'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'genesis_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
+    ('bundle', 'src/engine.rs', 'lost_root'): (1, "reviewed by the lead, 2026-12-31 (#1389): asks at the start of a damaged CEG store whether a root is in force at all; no holder is read and nothing is counted"),
     ('bundle', 'src/engine.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'accord_root_not_held'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'rescan_needed'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),

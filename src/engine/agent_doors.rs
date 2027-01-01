@@ -250,6 +250,12 @@ macro_rules! on_graph {
                 let $g = &crate::graph::sqlite::SqliteGraphBackend::new(arc.conn_handle());
                 $e
             }
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(arc) => {
+                let $b = arc.as_ref();
+                let $g = $b;
+                $e
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(arc) => {
                 let $b = arc.as_ref();

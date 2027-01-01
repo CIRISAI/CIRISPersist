@@ -140,6 +140,10 @@ async fn verify(d: &dyn FederationDirectory, root: RowId, occurrence: RowId, att
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 async fn rows_held_before_the_columns_are_read_at_the_open() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = home.path().join("backfill.db");

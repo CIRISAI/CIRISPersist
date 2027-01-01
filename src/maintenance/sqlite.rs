@@ -542,6 +542,50 @@ fn map_sqlite_error(e: rusqlite::Error, op: &str) -> Error {
     Error::Backend(format!("{op}: {e}"))
 }
 
+/// CIRISPersist#1389 — the keys that ended `seconds` before `now` or earlier go: how many did.
+/// **One that a line which stays names is kept**, as the foreign keys have it: whose key signed a
+/// revocation, or noted a contradiction. One such key failed the statement for all of them, and the
+/// upkeep with it, at every call from then on.
+///
+/// # Errors
+/// SQLite's.
+#[doc(hidden)]
+pub fn delete_ended_keys(
+    conn: &Connection,
+    now: DateTime<Utc>,
+    seconds: i64,
+) -> rusqlite::Result<usize> {
+    const ENDED: &str =
+        "FROM federation_keys WHERE valid_until IS NOT NULL AND julianday(valid_until) < julianday(?1, ?2)";
+    let by = [now.to_rfc3339(), format!("-{seconds} seconds")];
+    let is_named = |e: &rusqlite::Error| {
+        e.sqlite_error()
+            .is_some_and(|e| e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+    };
+    match conn.execute(&format!("DELETE {ENDED}"), by.clone()) {
+        Err(e) if is_named(&e) => {}
+        done => return done,
+    }
+    // Each by itself, and again as long as one goes: a key can be named by one that goes after it.
+    let mut gone = 0;
+    loop {
+        let ended: Vec<String> = conn
+            .prepare(&format!("SELECT key_id {ENDED}"))?
+            .query_map(by.clone(), |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let before = gone;
+        for key in ended {
+            match conn.execute("DELETE FROM federation_keys WHERE key_id = ?1", [key]) {
+                Err(e) if is_named(&e) => {}
+                done => gone += done?,
+            }
+        }
+        if gone == before {
+            return Ok(gone);
+        }
+    }
+}
+
 fn fixed_seconds(window: ArchiveWindow, default_days: i64) -> i64 {
     match window {
         ArchiveWindow::SubstrateDefault => default_days * 86_400,
@@ -652,14 +696,8 @@ impl MaintenanceService for SqliteMaintenanceBackend {
             total += incidents_n;
 
             // ── federation_keys (expired by valid_until) ──────────
-            let federation_cutoff = format!("-{federation_secs} seconds");
-            let federation_n = guard
-                .execute(
-                    "DELETE FROM federation_keys \
-                     WHERE valid_until IS NOT NULL \
-                       AND julianday(valid_until) < julianday('now', ?1)",
-                    [federation_cutoff],
-                )
+            let now = crate::host::clock::now();
+            let federation_n = delete_ended_keys(&guard, now, federation_secs)
                 .map_err(|e| map_sqlite_error(e, "DELETE federation_keys"))?;
             per_module.insert("federation_keys_expired".to_owned(), federation_n);
             total += federation_n;

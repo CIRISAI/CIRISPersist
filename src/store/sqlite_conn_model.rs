@@ -2695,6 +2695,10 @@ mod host_profile_tests {
     /// gets the default pool (the audit found the Engine's path ended at
     /// `SqliteBackend::open` and 2 readers whatever the host was).
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn i1817_the_engine_open_honours_single_process_end_to_end() {
         let dir = tempfile::tempdir().unwrap();
         for (host, readers, lock) in [

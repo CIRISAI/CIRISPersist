@@ -724,6 +724,10 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
 /// `rows_authored_*` runs is planned through `ceg_statements_family_author`
 /// (V303), a covering index, not a scan of the family.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    feature = "ceg-under-test",
+    ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+)]
 async fn the_owner_read_uses_the_author_index_on_sqlite() {
     use ciris_persist::federation::edition2::store::ROWS_AUTHORED_SQLITE;
     let dir = tempfile::tempdir().expect("tempdir");

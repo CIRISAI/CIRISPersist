@@ -4,6 +4,10 @@
 
 #![allow(dead_code)]
 
+#[path = "on_disk.rs"]
+pub mod on_disk;
+pub use on_disk::found_on_disk;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, key_record, occurrence, BindingScope,
@@ -17,7 +21,6 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
-use std::path::Path;
 use std::sync::Arc;
 
 pub struct Person {
@@ -55,35 +58,6 @@ pub async fn typed_person(seed: u8, dsn: &str, identity_type: &str) -> Person {
         record,
         key,
     }
-}
-
-pub fn found_on_disk(root: &Path, marks: &[Vec<u8>]) -> Vec<(String, String)> {
-    let mut hits = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else {
-                continue;
-            };
-            for m in marks {
-                if bytes.windows(m.len()).any(|w| w == m.as_slice()) {
-                    hits.push((
-                        p.display().to_string(),
-                        String::from_utf8_lossy(m).into_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    hits
 }
 
 /// `head`: the place the occurrence names as the person's record. `None`

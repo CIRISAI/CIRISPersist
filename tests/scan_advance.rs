@@ -96,6 +96,68 @@ async fn same(d: &dyn FederationDirectory, what: &str) -> (u64, u64) {
     cost
 }
 
+/// The store below its doors.
+enum Below<'a> {
+    Sqlite(rusqlite::Connection),
+    /// Its list of changes is in memory only, so no other program can prune it, and a copy of a store always begins a
+    /// new one. The answers have to be the same.
+    #[cfg(feature = "ceg-under-test")]
+    Ceg(&'a ciris_persist::store::ceg::CegBackend),
+    #[cfg(not(feature = "ceg-under-test"))]
+    #[allow(dead_code)]
+    None(std::marker::PhantomData<&'a ()>),
+}
+
+impl<'a> Below<'a> {
+    #[cfg_attr(not(feature = "ceg-under-test"), allow(unused_variables))]
+    fn of(engine: &'a Engine, path: &std::path::Path) -> Self {
+        #[cfg(feature = "ceg-under-test")]
+        if let ciris_persist::BackendDispatch::Ceg(b) = engine.backend() {
+            return Self::Ceg(b);
+        }
+        Self::Sqlite(rusqlite::Connection::open(path).expect("open the file"))
+    }
+
+    /// How many statements went.
+    async fn delete_row(&self, row: &RowId) -> usize {
+        match self {
+            Self::Sqlite(sql) => {
+                let delete = "DELETE FROM ceg_statements WHERE row_id = ?1";
+                sql.execute(delete, [&row.0[..]]).expect("delete")
+            }
+            #[cfg(feature = "ceg-under-test")]
+            Self::Ceg(b) => b.for_tests().erase_row(&row.0).await.expect("erase"),
+            #[cfg(not(feature = "ceg-under-test"))]
+            Self::None(_) => unreachable!(),
+        }
+    }
+
+    fn diverge(&self) {
+        match self {
+            Self::Sqlite(sql) => {
+                let new = "UPDATE ceg_changes SET token = randomblob(16)";
+                sql.execute(new, []).expect("diverge");
+            }
+            #[cfg(feature = "ceg-under-test")]
+            Self::Ceg(b) => b.for_tests().go_another_way(),
+            #[cfg(not(feature = "ceg-under-test"))]
+            Self::None(_) => unreachable!(),
+        }
+    }
+
+    fn prune(&self) {
+        match self {
+            Self::Sqlite(sql) => {
+                sql.execute("DELETE FROM ceg_changes", []).expect("prune");
+            }
+            #[cfg(feature = "ceg-under-test")]
+            Self::Ceg(b) => b.for_tests().forget_changes(),
+            #[cfg(not(feature = "ceg-under-test"))]
+            Self::None(_) => unreachable!(),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_advanced_scan_is_the_whole_read() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -110,7 +172,7 @@ async fn an_advanced_scan_is_the_whole_read() {
     let engine = Engine::with_signer(signer, &dsn).await.expect("engine");
     let dir = engine.federation_directory();
     let d = dir.as_ref();
-    let sql = rusqlite::Connection::open(&path).expect("open the file");
+    let below = Below::of(&engine, &path);
 
     let mut ids = Vec::new();
     for n in 0..10 {
@@ -137,13 +199,7 @@ async fn an_advanced_scan_is_the_whole_read() {
     assert_eq!(same(d, "a re-put of a held statement").await.0, 0);
 
     // A row removed (a purge deletes its statements): it leaves the scan.
-    let gone = sql
-        .execute(
-            "DELETE FROM ceg_statements WHERE row_id = ?1",
-            [&ids[5].0[..]],
-        )
-        .expect("delete");
-    assert!(gone >= 1);
+    assert!(below.delete_row(&ids[5]).await >= 1);
     assert_eq!(same(d, "a row removed").await, (0, 1));
     assert!(!Scan::shared(d)
         .await
@@ -153,14 +209,13 @@ async fn an_advanced_scan_is_the_whole_read() {
 
     // A copy that diverged: the log's entry at the kept scan's place carries
     // another token. The kept scan is not advanced; the store is read whole.
-    sql.execute("UPDATE ceg_changes SET token = randomblob(16)", [])
-        .expect("diverge");
+    below.diverge();
     put(d, &row(0x31, 11)).await;
     assert_eq!(same(d, "a diverged log").await, (1, 0));
 
     // A log that no longer reaches back to the kept scan: read whole.
     put(d, &row(0x31, 12)).await;
-    sql.execute("DELETE FROM ceg_changes", []).expect("prune");
+    below.prune();
     put(d, &row(0x31, 13)).await;
     assert_eq!(same(d, "a pruned log").await, (1, 0));
 

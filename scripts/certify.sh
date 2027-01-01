@@ -754,7 +754,8 @@ run_clippy() {
     lf="$(python3 scripts/ci_feature_matrix.py set lint)" || return 1
     [ -n "$lf" ] || { echo "EMPTY lint feature set" >&2; return 1; }
     cargo clippy --features "$lf" --all-targets -- -D warnings || return 1
-    cargo clippy --all-features --all-targets -- -D warnings
+    cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set all)" --all-targets -- -D warnings || return 1
+    cargo clippy --features "$(python3 scripts/ci_feature_matrix.py set ceg)" --all-targets -- -D warnings
 }
 
 # v35.0.0 (#669/#710) — the artifact users install, tested. The feature line is

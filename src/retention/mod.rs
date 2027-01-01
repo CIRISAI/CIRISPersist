@@ -588,6 +588,10 @@ mod tests {
     /// and each must be right about its own question.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn backfill_moves_admission_but_not_the_producer_timestamp_606() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -604,7 +608,20 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
-        let sq = engine.sqlite_backend().expect("sqlite backend");
+        // by the engine's backend, whichever it is
+        let insert = |row: crate::store::TraceEventRow| {
+            let backend = engine.backend().clone();
+            async move {
+                let rows = std::slice::from_ref(&row);
+                match &backend {
+                    crate::BackendDispatch::Sqlite(b) => b.insert_trace_events_batch(rows).await,
+                    #[cfg(feature = "ceg")]
+                    crate::BackendDispatch::Ceg(b) => b.insert_trace_events_batch(rows).await,
+                    #[cfg(feature = "postgres")]
+                    crate::BackendDispatch::Postgres(b) => b.insert_trace_events_batch(rows).await,
+                }
+            }
+        };
 
         let before = chrono::Utc::now();
 
@@ -661,10 +678,7 @@ mod tests {
             pubkey_ml_dsa_65: None,
             pqc_key_id: None,
         };
-        let rep = sq
-            .insert_trace_events_batch(std::slice::from_ref(&row))
-            .await
-            .expect("insert");
+        let rep = insert(row.clone()).await.expect("insert");
         assert_eq!(rep.inserted, 1);
 
         let s = engine.storage_summary().await.expect("summary");
@@ -703,10 +717,7 @@ mod tests {
         // and the stored instant must not move: letting a replay refresh it
         // would make a stuck producer look live, which is this issue's second
         // failure mode wearing a different hat.
-        let rep2 = sq
-            .insert_trace_events_batch(std::slice::from_ref(&row))
-            .await
-            .expect("re-insert");
+        let rep2 = insert(row).await.expect("re-insert");
         assert_eq!(rep2.inserted, 0, "the re-delivery must conflict");
         assert_eq!(rep2.conflicted, 1);
         let s2 = engine.storage_summary().await.expect("summary 2");
@@ -783,6 +794,10 @@ mod tests {
 
     #[cfg(all(feature = "cirisaudit", feature = "sqlite"))]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn archive_audit_range_preserves_chain_sqlite() {
         use crate::audit::verify::truncate_to_micros;
         use crate::audit::{AuditEntry, AuditService, GENESIS_PREV_HASH};
@@ -974,6 +989,8 @@ mod tests {
                 crate::engine::AuditDispatch::Sqlite(_) => {
                     panic!("expected postgres dispatch");
                 }
+                #[cfg(feature = "ceg")]
+                crate::engine::AuditDispatch::Ceg(_) => panic!("expected postgres dispatch"),
             }
             prev_hash = entry.entry_hash.clone();
             entries.push(entry);
@@ -1064,6 +1081,10 @@ mod tests {
     /// SIXTH unnamed table is invisible — which is the failure mode that
     /// produced the incident in the first place.
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn storage_summary_names_every_table_with_real_bytes_767() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1178,6 +1199,10 @@ mod tests {
     /// own `cirislens_audit_log` keeps its bounds.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "it asks SQLite itself, its tables or its plans (#1389)"
+    )]
     async fn storage_summary_counts_a_foreign_table_with_no_instant_1156_sqlite() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1364,6 +1389,49 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
+        // The CEG store has no table to write to: the same two routes, by the doors.
+        #[cfg(feature = "ceg-under-test")]
+        if let crate::BackendDispatch::Ceg(store) = engine.backend() {
+            let d = engine.federation_directory();
+            let day = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+            let old = day("2026-01-01T00:00:00Z");
+            // No door lists the routes any more, so what is kept of them is looked at below every door. The first of the
+            // two is the one that stays.
+            let kept = || async {
+                let of = store.for_tests().fact_keys("ROUTES").await.unwrap();
+                of.into_iter().filter(|k| k.len() > 1).collect::<Vec<_>>()
+            };
+            let mut expected = vec![];
+            for (key, to, seen) in [
+                ("assert-key", "dest-assert", None),
+                ("seen-key", "dest-seen", Some(old)),
+            ] {
+                let route = crate::federation::TransportDestination {
+                    occurrence_key_id: key.into(),
+                    transport_kind: "reticulum".into(),
+                    destination: to.into(),
+                    asserted_at: old,
+                    last_seen_at: seen,
+                    transport_ed25519_pubkey_base64: None,
+                    transport_x25519_pubkey_base64: None,
+                    binding_provenance: Default::default(),
+                    epoch: 0,
+                    retired_at: None,
+                };
+                d.put_transport_destination(&route).await.unwrap();
+                if seen.is_none() {
+                    expected = kept().await;
+                }
+            }
+            assert_eq!(kept().await.len(), expected.len() + 1);
+            let cutoff = day("2026-06-01T00:00:00Z");
+            let n = engine
+                .prune_transport_destinations_not_seen_since(cutoff, 100)
+                .await;
+            assert_eq!(n.expect("prune"), 1, "#776: the stale observation alone");
+            assert_eq!(kept().await, expected, "#776");
+            return;
+        }
         let sq = engine.sqlite_backend().expect("sqlite backend");
 
         // v62.0.3 — whatever the store holds at open (v59's baked genesis
@@ -1468,6 +1536,37 @@ mod tests {
         let engine = Engine::with_signer(signer, "sqlite::memory:")
             .await
             .expect("construct engine");
+        // The CEG store has no table to write to: the same ten peers, by the door.
+        #[cfg(feature = "ceg")]
+        if let crate::BackendDispatch::Ceg(_) = engine.backend() {
+            let d = engine.federation_directory();
+            let day = |n: usize| {
+                let day = format!("2026-01-{n:02}T00:00:00Z");
+                day.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+            };
+            for i in 0..10 {
+                let (id, seen) = (format!("peer-{i}"), day(i + 1));
+                let noted = d.record_announced_peer(&id, "cHVia2V5", None, None, seen);
+                noted.await.unwrap();
+            }
+            // the last one seen comes first
+            let left = || async {
+                let all = d.list_announced_peers().await.unwrap();
+                all.into_iter().map(|p| p.key_id).collect::<Vec<_>>()
+            };
+            let from = |n: usize| {
+                let ids = (n..10).rev().map(|i| format!("peer-{i}"));
+                ids.collect::<Vec<_>>()
+            };
+            for (batch, gone, first_left) in [(3, 3, 3), (100, 2, 5), (0, 0, 5)] {
+                let n = engine
+                    .prune_announced_peers_not_seen_since(day(6), batch)
+                    .await;
+                assert_eq!(n.expect("prune"), gone, "#767: a batch of {batch}");
+                assert_eq!(left().await, from(first_left), "#767: the oldest go first");
+            }
+            return;
+        }
         let sq = engine.sqlite_backend().expect("sqlite backend");
 
         {
@@ -1554,6 +1653,10 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn delete_traces_older_than_caps_rows_sqlite() {
         use crate::engine::Engine;
         use crate::signing::LocalSigner;
@@ -1648,14 +1751,17 @@ mod tests {
 
     #[cfg(all(feature = "cirisaudit", feature = "sqlite"))]
     #[tokio::test]
+    #[cfg_attr(
+        feature = "ceg-under-test",
+        ignore = "the CEG store refuses it: a table of traces that goes with SQLite (#1389)"
+    )]
     async fn archive_audit_range_rejects_multi_tenant_sqlite() {
         use crate::audit::verify::truncate_to_micros;
         use crate::audit::{AuditEntry, AuditService, GENESIS_PREV_HASH};
         use uuid::Uuid;
 
         let (engine, actor_signer) = audit_actor("sqlite::memory:").await;
-        let sq = engine.sqlite_backend().expect("sqlite backend");
-        let audit = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+        let audit = engine.audit_service();
 
         let actor = String::new();
         let base_ts = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
@@ -1679,7 +1785,14 @@ mod tests {
             let entry = crate::audit::verify::seal_entry(&actor_signer, entry)
                 .await
                 .expect("seal");
-            audit.record_entry(entry).await.unwrap();
+            match &audit {
+                crate::engine::AuditDispatch::Sqlite(b) => b.record_entry(entry).await,
+                #[cfg(feature = "ceg")]
+                crate::engine::AuditDispatch::Ceg(b) => b.record_entry(entry).await,
+                #[cfg(feature = "postgres")]
+                crate::engine::AuditDispatch::Postgres(b) => b.record_entry(entry).await,
+            }
+            .unwrap();
         }
 
         // Both tenants' genesis rows have the same recorded_at —

@@ -251,9 +251,43 @@ async fn cycle(d: &dyn FederationDirectory, raw: &Raw) {
     }
 }
 
+#[cfg_attr(not(feature = "ceg-under-test"), allow(unused_variables))]
+async fn delete_row(e: &Engine, raw: &Raw, row: RowId) {
+    #[cfg(feature = "ceg-under-test")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = e.backend() {
+        assert_eq!(b.for_tests().erase_row(&row.0).await.expect("erase"), 1);
+        return;
+    }
+    let delete = "DELETE FROM {T}ceg_statements WHERE row_id = {ID}";
+    raw.exec(delete, &[row]).await;
+}
+
+/// The CEG store in place of [`undecodable`]: a statement whose text is damaged is missing until it is put again, and
+/// the reads of all others go on.
+#[cfg(feature = "ceg-under-test")]
+async fn damaged(d: &dyn FederationDirectory, b: &ciris_persist::store::ceg::CegBackend) {
+    let other = row(d, 7_001, "chat:general", "U-other", &[]).await;
+    let x = row(d, 7_000, "chat:general", "U-x", &[("prev", other)]).await;
+    let sub = |s: &str| RowSelector::Sub(s.into());
+    let over = BTreeSet::from([other]);
+    assert!(rows::over(d, &over).await.expect("over").contains(&x));
+    b.for_tests().damage_row(&x.0).await.expect("damage");
+    let heads = rows::heads(d, &[x, other]).await.expect("heads");
+    assert!(heads.contains_key(&other) && !heads.contains_key(&x));
+    let found = rows::select(d, &sub("U-other")).await.expect("select");
+    assert_eq!(found, BTreeSet::from([other]));
+    let scan = Scan::of(d).await.expect("the whole scan");
+    assert!(scan.rows.contains_key(&other) && !scan.rows.contains_key(&x));
+    // put again, it is there again
+    let again = row(d, 7_000, "chat:general", "U-x", &[("prev", other)]).await;
+    assert_eq!(again, x);
+    assert!(rows::heads(d, &[x]).await.expect("heads").contains_key(&x));
+    assert!(rows::over(d, &over).await.expect("over").contains(&x));
+}
+
 /// P names S and Q names P; P's statements are gone and its name rows are not.
 /// A walk goes through held rows only.
-async fn purged(d: &dyn FederationDirectory, raw: &Raw) {
+async fn purged(e: &Engine, d: &dyn FederationDirectory, raw: &Raw) {
     let s = row(d, 5_000, "chat:general", "Z-s", &[]).await;
     let p = row(d, 5_001, "chat:general", "Z-p", &[("prev", s)]).await;
     let q = row(d, 5_002, "chat:general", "Z-q", &[("prev", p)]).await;
@@ -261,8 +295,7 @@ async fn purged(d: &dyn FederationDirectory, raw: &Raw) {
         selected(d, &RowSelector::Over(vec![s])).await,
         BTreeSet::from([s, p, q])
     );
-    raw.exec("DELETE FROM {T}ceg_statements WHERE row_id = {ID}", &[p])
-        .await;
+    delete_row(e, raw, p).await;
     assert_eq!(
         selected(d, &RowSelector::Over(vec![s])).await,
         BTreeSet::from([s]),
@@ -531,8 +564,17 @@ async fn leg(dsn: &str, raw: Raw) {
     let d = dir.as_ref();
     chunks(d).await;
     signers(d).await;
+    #[cfg(feature = "ceg-under-test")]
+    if let ciris_persist::BackendDispatch::Ceg(b) = engine.backend() {
+        // `cycle` and `old_writer` write rows into SQL's index that no statement gives. This index is made from the
+        // statements alone, and is made again when its rule changes, so neither can be here.
+        purged(&engine, d, &raw).await;
+        no_generation(dir.clone()).await;
+        damaged(d, b).await;
+        return;
+    }
     cycle(d, &raw).await;
-    purged(d, &raw).await;
+    purged(&engine, d, &raw).await;
     old_writer(d, &raw).await;
     if matches!(raw, Raw::Sqlite(_)) {
         no_generation(dir.clone()).await;

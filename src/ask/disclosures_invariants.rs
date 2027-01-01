@@ -36,6 +36,19 @@ use crate::federation::erasable::{self, split};
 use crate::signing::LocalSigner;
 use crate::Engine;
 
+/// The backend of an engine by its address, whichever store that is.
+macro_rules! on_backend {
+    ($engine:expr, $b:ident => $do:expr) => {
+        match $engine.backend() {
+            crate::BackendDispatch::Sqlite($b) => $do,
+            #[cfg(feature = "ceg")]
+            crate::BackendDispatch::Ceg($b) => $do,
+            #[cfg(feature = "postgres")]
+            crate::BackendDispatch::Postgres($b) => $do,
+        }
+    };
+}
+
 struct Person {
     signer: Arc<LocalSigner>,
     engine: Engine,
@@ -573,8 +586,8 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
     // An erased set never arrives: once a tombstone stands for its digest,
     // the row leaves the feed although its bytes are gone.
     let notice_id = "cd".repeat(32);
-    let cut = crate::ask::disclosures::cut_disclosures_for(
-        b.engine.sqlite_backend().expect("sqlite").as_ref(),
+    let cut = on_backend!(b.engine, on => crate::ask::disclosures::cut_disclosures_for(
+        on.as_ref(),
         &row,
         &crate::ask::disclosures::CutAct::Notice {
             notice_id: &notice_id,
@@ -584,7 +597,7 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
         "node",
         chrono::Utc::now(),
     )
-    .await
+    .await)
     .unwrap();
     assert!(
         matches!(cut, crate::ask::disclosures::Cut::Tombstoned { .. }),
@@ -1059,7 +1072,7 @@ where
 #[tokio::test(flavor = "multi_thread")]
 async fn i2610_sqlite_a_self_rows_disclosure_is_sealed_at_rest() {
     let p = person(0x94).await;
-    sealed_body(p.engine.sqlite_backend().expect("sqlite").as_ref()).await;
+    on_backend!(p.engine, b => sealed_body(b.as_ref()).await);
 }
 
 #[cfg(feature = "postgres")]
@@ -1157,11 +1170,7 @@ where
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal() {
     let p = person(0x96).await;
-    withdrawal_sweep_body(
-        p.engine.sqlite_backend().expect("sqlite").as_ref(),
-        &p.engine,
-    )
-    .await;
+    on_backend!(p.engine, b => withdrawal_sweep_body(b.as_ref(), &p.engine).await);
 }
 
 #[cfg(feature = "postgres")]
@@ -1424,10 +1433,7 @@ fn the_families_a_later_row_reads_through_keep_their_statement() {
 #[tokio::test(flavor = "multi_thread")]
 async fn i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names() {
     let p = person(0x96).await;
-    Box::pin(descent_body(
-        p.engine.sqlite_backend().expect("sqlite").as_ref(),
-    ))
-    .await;
+    on_backend!(p.engine, b => Box::pin(descent_body(b.as_ref())).await);
 }
 
 #[cfg(feature = "postgres")]

@@ -108,6 +108,8 @@ pub async fn content_keys(of: &Engine) -> (Vec<u8>, Vec<u8>) {
     use ciris_persist::federation::BlobStorage;
     let keys = match of.backend() {
         BackendDispatch::Sqlite(store) => store.load_or_init_content_kem_identity().await,
+        #[cfg(feature = "ceg")]
+        BackendDispatch::Ceg(store) => store.load_or_init_content_kem_identity().await,
         #[cfg(feature = "postgres")]
         BackendDispatch::Postgres(store) => store.load_or_init_content_kem_identity().await,
     };
@@ -363,6 +365,12 @@ pub struct Place<'a> {
 pub struct Wire([BTreeSet<[u8; 32]>; 2]);
 
 impl Wire {
+    /// How many statements have crossed, there or back.
+    #[allow(dead_code)] // not every test that has this file asks
+    pub fn crossed(&self) -> usize {
+        self.0[0].union(&self.0[1]).count()
+    }
+
     /// Offer what each place holds to the other, as the transport does, until
     /// nothing more crosses.
     pub async fn meet(&mut self, one: Place<'_>, two: Place<'_>) {
@@ -393,15 +401,22 @@ async fn send(from: Place<'_>, to: Place<'_>, crossed: &mut BTreeSet<[u8; 32]>) 
         cur = Some(last.cursor);
         for s in &page {
             let id = s.cursor.statement_id;
-            let row = id_of(&s.bytes);
+            // a genesis bundle is no row, and goes another way
+            let Some(row) = RowId::of_statement(&s.bytes) else {
+                continue;
+            };
             if crossed.contains(&id) || served(from.store, &row, to.node).await != MayReceive::Yes {
                 continue;
             }
             let put = to
                 .store
                 .apply_replicated_statement_from(&s.bytes, &row.0, &from.node.pen.iss)
-                .await
-                .expect("the peer's door");
+                .await;
+            // what is dated after the scene's day stays where it is (`agent_forgetting_purged.rs`)
+            if let Err(ciris_persist::federation::Error::ClockSkewViolation { .. }) = put {
+                continue;
+            }
+            let put = put.expect("the peer's door");
             if let ReplicatedStatementOutcome::Refused { .. } = put {
                 panic!("the peer's door refused a row: {put:?}");
             }
