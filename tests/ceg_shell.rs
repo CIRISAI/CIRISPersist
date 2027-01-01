@@ -505,18 +505,10 @@ mod below_every_door {
                 assert!(!engine.remove_files_set_aside(log).await.unwrap(), "once");
                 assert_eq!(engine.store_news().unwrap().logs_lost, []);
                 drop(engine);
-                // KNOWN until step 1 has `later/judged-is-heard.patch`: a host that judges and writes nothing is told once more, of no file
+                // a host that has judged it hears no more of it, also if it writes nothing
                 let engine = open(&address).await.expect(&case);
                 let news = engine.store_news().unwrap();
-                let told: Vec<_> = news.logs_lost.iter().map(|l| (l.log, &l.files)).collect();
-                assert_eq!(told, [(log, &vec![])], "{case}");
-                // its first write ends that
-                let t = ceg(&engine).for_tests();
-                t.put_fact("DEVICE", b"b", b"2").await.unwrap();
-                drop(engine);
-                let engine = open(&address).await.expect(&case);
-                let news = engine.store_news().unwrap();
-                assert_eq!(news.logs_lost, []);
+                assert_eq!(news.logs_lost, [], "{case}");
                 let root = news.opened_without_root.is_some();
                 assert_eq!(
                     root,
