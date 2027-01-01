@@ -1033,7 +1033,10 @@ async fn a_copy_that_is_not_the_same_changes_nothing() {
     let spoil = || {
         for e in std::fs::read_dir(&folder).expect("list") {
             let file = e.expect("entry").path();
-            let mut bytes = std::fs::read(&file).expect("read");
+            // nobody else reads the lock on Windows
+            let Ok(mut bytes) = std::fs::read(&file) else {
+                continue;
+            };
             if let Some(at) = bytes.windows(WORD.len()).position(|w| w == WORD) {
                 bytes[at] ^= 1;
                 std::fs::write(&file, bytes).expect("write");
@@ -1386,7 +1389,8 @@ async fn a_marked_file_that_somebody_has_open_is_no_store_in_use() {
 }
 
 /// The power goes at operations all along on the new store's files, with what was not safe there, missing or torn. The old file is on the machine's own disk:
-/// it is as it was before the mark or behind it. After each cut exactly one store is in use, and the next call ends the move.
+/// it is as it was before the mark or behind it. After each cut exactly one store is in use, and the next call ends the move. It goes on with what is there and
+/// never begins anew: a batch is whole when its statements are there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_power_cut_under_the_new_store() {
     ask_few();
@@ -1483,8 +1487,10 @@ async fn cuts_under(rows: u64, every: usize) {
                         before_it_is_used(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
                         assert_eq!(of_old(&path).await, before, "{what}");
                     }
-                    let done = moves(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let (done, again) = moves_on(&path);
+                    let done = done.unwrap_or_else(|e| panic!("{what}: {e}"));
                     assert_eq!(done, moved(&path), "{what}");
+                    assert!(!again, "{what}: it threw away what was done");
                     assert_eq!(of_new(&path).await, before, "{what}");
                     take_disk(&name);
                 }

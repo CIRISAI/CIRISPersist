@@ -106,9 +106,10 @@ NAMES = {
     72: "an update that was not finished stops nothing", 73: "an old row that states self counts as open", 74: "an old row that is addressed is not found",
     75: "the file is never made shorter",
 }
-# the test program, and the tests of it, that see a plant. All others: the short tests of move_over, then the long ones
+# the test program, and the tests of it, that see a plant. All others: the short tests of move_over, then the long ones. `bare`: a build without the graph,
+# the only one in which a table with rows is not moved. `every`: every cut there is, for what is wrong between two writes of one batch
 LONG = ["a_power_cut", "a_kill_at_every_step"]
-WHERE = {15: "move_look", 30: "move_look", 41: "lib", 53: "lib", 54: "lib", 55: "lib", 56: "lib", 58: "lib", 42: "cuts", 43: "cuts", 48: "cuts"}
+WHERE = {15: "bare", 28: "every", 30: "move_look", 41: "lib", 53: "lib", 54: "lib", 55: "lib", 56: "lib", 58: "lib", 42: "cuts", 43: "cuts", 48: "cuts"}
 
 at = tempfile.mkdtemp(prefix="plants-")
 try:
@@ -130,13 +131,21 @@ try:
     for f, text in texts.items():
         open(f"{tree}/{f}", "w").write(text)
     env = {**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_DEV_OPT_LEVEL": "2", "CARGO_INCREMENTAL": "0"}
-    build = subprocess.run(["cargo", "--config", "profile.dev.package.ciris-persist.opt-level=0", "test", "--no-run", "--lib", "--test", "move_over", "--test",
-        "move_look", "--features", "sqlite host test-anchor cirisgraph ceg ceg-under-test"], cwd=tree, env=env, capture_output=True, text=True)
-    programs = {n: p for n, p in re.findall(r"Executable (?:unittests )?(?:tests/|src/)(\w+)\.rs \((\S+)\)", build.stderr)}
-    assert build.returncode == 0, build.stderr[-3000:]
+    asked = [int(a) for a in sys.argv[1:] if a.isdigit()] or sorted(NAMES)
+
+    def built(features, *what):
+        build = subprocess.run(["cargo", "--config", "profile.dev.package.ciris-persist.opt-level=0", "test", "--no-run", *what, "--features", features],
+            cwd=tree, env=env, capture_output=True, text=True)
+        assert build.returncode == 0, build.stderr[-3000:]
+        return dict(re.findall(r"Executable (?:unittests )?(?:tests/|src/)(\w+)\.rs \((\S+)\)", build.stderr))
+
+    programs = built("sqlite host test-anchor cirisgraph ceg ceg-under-test", "--lib", "--test", "move_over", "--test", "move_look")
+    programs["every"] = programs["move_over"]
+    if any(WHERE.get(n) == "bare" for n in asked):
+        programs["bare"] = built("sqlite host test-anchor ceg ceg-under-test", "--test", "move_look")["move_look"]
 
     def run(which, plant, tests=()):
-        e = {**env, "PLANT": str(plant)}
+        e = {**env, "PLANT": str(plant), **({"CIRIS_MOVE_CUTS": "all"} if which == "every" else {})}
         command = [f"{tree}/design/ceg-store/step4/measure/power_cuts.sh", programs["move_over"], "12", "20"] if which == "cuts" else \
             [programs[which], *(tests or ["--skip", "a_power_cut", "--skip", "a_kill"])]
         r = subprocess.run(command, cwd=tree, env=e, capture_output=True, text=True)
@@ -144,7 +153,9 @@ try:
         return set(re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M)) | ({"power_cuts.sh"} if which == "cuts" and r.returncode else set())
 
     LOST = ["a_left_out_fact", "store::moving::tests"]
-    kinds = [("move_over", ()), ("move_over", LONG), ("move_look", ("the_host", "a_row_in_any_table")), ("lib", LOST), ("cuts", ())]
+    kinds = [("move_over", ()), ("move_over", LONG), ("move_look", ("the_host", "a_row_in_any_table")), ("bare", ("a_row_in_any_table",)),
+        ("every", ("a_power_cut_under_the_new_store",)), ("lib", LOST), ("cuts", ())]
+    kinds = [(w, t) for w, t in kinds if any(WHERE.get(n, "move_over") == w for n in asked)]
     # the sound code first, all of it
     sound = {(w, tuple(t)): run(w, 0, t) for w, t in kinds}
     print("on the sound code:", ", ".join(sorted(set().union(*sound.values()))) or "all pass", flush=True)
@@ -158,7 +169,6 @@ try:
                     return n, failed
         return n, set()
 
-    asked = [int(a) for a in sys.argv[1:] if a.isdigit()] or sorted(NAMES)
     with ThreadPoolExecutor(2) as pool:
         for n, failed in pool.map(one, asked):
             wrong += not failed
