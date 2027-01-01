@@ -25,7 +25,8 @@ What a host acts on:
   back. A store that got a second seed that way keeps it.
 - **A host that gives such a store up** forgets what is in it, then calls
   `secrets_rotate_master_key` and `secrets_reencrypt_all`. A migration to a sealed key makes a new
-  seed after that, and not before.
+  seed after that, and not before. Where the node's content master is sealed by the same seed it
+  makes none then either: the files that are kept under it need the old one.
 - **`ask::produce::owner_binding_of_agent` is new** (CC 2.6.1.4): the owner's statement that an
   agent is theirs, with the leaf `ownership:responsible_party:agent:v1` and no `scope`. Every
   reader here reads both leaves, and an agent that was bound with the node's leaf stays bound. Do
