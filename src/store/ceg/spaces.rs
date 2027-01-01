@@ -184,6 +184,52 @@ spaces! {
     /// What this node first held of a proposal to change a person's roster, and how it ended (`ceg_roster_proposals`). Key: the
     /// proposal's row id.
     ROSTER_PROPOSALS = 58;
+
+    // ---- records of a host that are no statements (`tables/`): of each kind the records, then their places in lists
+    /// An agent's tasks.
+    TASKS = 70;
+    TASKS_LISTED = 71;
+    /// An agent's thoughts.
+    THOUGHTS = 72;
+    THOUGHTS_LISTED = 73;
+    /// Tickets.
+    TICKETS = 74;
+    TICKETS_LISTED = 75;
+    /// What an agent's services did.
+    CORRELATIONS = 76;
+    CORRELATIONS_LISTED = 77;
+    /// Reports of deferrals.
+    DEFERRALS = 78;
+    DEFERRALS_LISTED = 79;
+    /// The secrets that an agent keeps, sealed.
+    SECRETS = 80;
+    SECRETS_LISTED = 81;
+    /// Who looked at a secret.
+    SECRETS_LOOKED_AT = 82;
+    SECRETS_LOOKED_AT_LISTED = 83;
+    /// The sealed keys of the secrets, and the filter's settings.
+    SECRETS_KEYS = 84;
+    SECRETS_KEYS_LISTED = 85;
+    SECRETS_FILTER = 86;
+    SECRETS_FILTER_LISTED = 87;
+    /// The audit chain.
+    AUDIT = 88;
+    AUDIT_LISTED = 89;
+    AUDIT_LEAVES = 90;
+    AUDIT_LEAVES_LISTED = 91;
+    AUDIT_HEADS = 92;
+    AUDIT_HEADS_LISTED = 93;
+    /// The keys that an accord's traces and an audit chain are checked with.
+    ACCORD_KEYS = 94;
+    ACCORD_KEYS_LISTED = 95;
+    /// The parts of a trace that its owner keeps alone.
+    TRACE_EVENTS = 96;
+    TRACE_EVENTS_LISTED = 97;
+    TRACE_LLM_CALLS = 98;
+    TRACE_LLM_CALLS_LISTED = 99;
+    /// What a host keeps sealed beside its store: the keys of its rooms and calls.
+    SEALED_PAIRS = 100;
+    SEALED_PAIRS_LISTED = 101;
 }
 
 #[cfg(test)]

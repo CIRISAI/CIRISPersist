@@ -33,6 +33,7 @@
 //! | `agent_records.rs` | the notes about an agent's records, which have no place here yet |
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
+//! | `tables/` | the records of a host that are no statements: an agent's tasks, its secrets, .. |
 //!
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
 //! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
@@ -95,6 +96,7 @@ mod quiet;
 mod rest;
 mod rows;
 mod sealed;
+mod tables;
 mod written_back;
 
 use std::path::{Path, PathBuf};
@@ -829,7 +831,8 @@ pub(crate) trait BackendError {
 }
 
 macro_rules! backend_errors {
-    ($($error:ty),* $(,)?) => {$(
+    ($($(#[$when:meta])* $error:ty),* $(,)?) => {$(
+        $(#[$when])*
         impl BackendError for $error {
             fn backend(said: String) -> Self {
                 <$error>::Backend(said)
@@ -846,7 +849,26 @@ backend_errors!(
     crate::derived::Error,
     crate::retention::RetentionError,
     crate::maintenance::Error,
+    #[cfg(feature = "cirislens_tasks")]
+    crate::tasks::Error,
+    #[cfg(feature = "cirislens_thoughts")]
+    crate::thoughts::Error,
+    #[cfg(feature = "cirislens_tickets")]
+    crate::tickets::Error,
+    #[cfg(feature = "cirislens_correlations")]
+    crate::correlations::Error,
+    #[cfg(feature = "cirislens_deferral_reports")]
+    crate::deferral_reports::Error,
+    #[cfg(feature = "secrets")]
+    crate::secrets::SecretsError,
 );
+
+/// A record whose columns are not what they should be ([`tables::Unread`]) is what a backend says.
+impl<E: BackendError> From<tables::Unread> for Failed<E> {
+    fn from(unread: tables::Unread) -> Self {
+        Self::Own(Box::new(E::backend(format!("ceg: {}", unread.0))))
+    }
+}
 #[cfg(feature = "cirisaudit")]
 backend_errors!(crate::audit::Error);
 #[cfg(feature = "cirisgraph")]
