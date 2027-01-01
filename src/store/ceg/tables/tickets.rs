@@ -255,7 +255,7 @@ impl TicketService for CegBackend {
             }
         }
         let absence = self.absence();
-        self.store("list_tickets", move |store| {
+        self.listing("list_tickets", move |store| {
             absence.may_lack("list_tickets");
             Ok(list_tickets(
                 store,
@@ -405,16 +405,18 @@ fn list_tickets(
         // only a deadline is asked: the tickets that are due, and no other, are read and then put in order
         let prefix = list(BY_DEADLINE, &[]);
         let bound = filter.deadline_before.map(|t| t.timestamp_micros());
-        TICKETS.each_in(store, &prefix, &prefix, &mut |row| {
-            let due = micros(row.text_opt("deadline").ok().flatten());
-            if bound.is_some_and(|b| due > b) {
-                return Ok(false);
-            }
-            if passes(&row, filter, cursor) {
-                keep(&mut found, row, absence);
-            }
-            Ok(true)
-        })?;
+        TICKETS
+            .serving("list_tickets")
+            .each_in(store, &prefix, &prefix, &mut |row| {
+                let due = micros(row.text_opt("deadline").ok().flatten());
+                if bound.is_some_and(|b| due > b) {
+                    return Ok(false);
+                }
+                if passes(&row, filter, cursor) {
+                    keep(&mut found, row, absence);
+                }
+                Ok(true)
+            })?;
         found.sort_by(|a, b| {
             (text(b, "last_updated"), text(b, "ticket_id"))
                 .cmp(&(text(a, "last_updated"), text(a, "ticket_id")))
@@ -435,17 +437,19 @@ fn list_tickets(
         || prefix.clone(),
         |n| [&prefix[..], &later_first(n)].concat(),
     );
-    TICKETS.each_group_in(store, &prefix, &from, &mut |mut group| {
-        let first = micros(group[0].text_opt("last_updated").ok().flatten());
-        if oldest.is_some_and(|o| first < o) {
-            return Ok(false);
-        }
-        group.sort_by(|a, b| text(b, "ticket_id").cmp(text(a, "ticket_id")));
-        for row in group.into_iter().filter(|r| passes(r, filter, cursor)) {
-            keep(&mut found, row, absence);
-        }
-        Ok(found.len() < limit)
-    })?;
+    TICKETS
+        .serving("list_tickets")
+        .each_group_in(store, &prefix, &from, &mut |mut group| {
+            let first = micros(group[0].text_opt("last_updated").ok().flatten());
+            if oldest.is_some_and(|o| first < o) {
+                return Ok(false);
+            }
+            group.sort_by(|a, b| text(b, "ticket_id").cmp(text(a, "ticket_id")));
+            for row in group.into_iter().filter(|r| passes(r, filter, cursor)) {
+                keep(&mut found, row, absence);
+            }
+            Ok(found.len() < limit)
+        })?;
     Ok(page(found, limit))
 }
 

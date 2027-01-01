@@ -1410,4 +1410,66 @@ mod below {
             }
         }
     }
+
+    /// A list beside a writer names every thought once: none left out, none twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_list_beside_a_writer_is_of_one_moment() {
+        let svc = Arc::new(on_ceg().await);
+        let clock = Arc::new(FixedClock::new(at(1_000)));
+        install(clock.clone());
+        with_tasks(&*svc, &["t"]).await;
+        for i in 0..300 {
+            let mut th = thought(&format!("th-{i:03}"), "t", ThoughtStatus::Pending, "occ");
+            th.updated_at = at(i);
+            svc.upsert_thought(th).await.unwrap();
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (svc, stop, clock) = (svc.clone(), stop.clone(), clock.clone());
+            tokio::spawn(async move {
+                let mut n = 0_usize;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    clock.advance(std::time::Duration::from_secs(1));
+                    let status = if n % 2 == 0 {
+                        ThoughtStatus::Processing
+                    } else {
+                        ThoughtStatus::Pending
+                    };
+                    svc.update_thought_status(&format!("th-{:03}", (n * 7) % 300), status, None)
+                        .await
+                        .unwrap();
+                    n += 1;
+                }
+            })
+        };
+        for round in 0..60 {
+            let mut seen = ids(&*svc, all()).await;
+            assert_eq!(seen.len(), 300, "round {round}");
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), 300, "round {round}: one came twice");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        writer.await.unwrap();
+    }
+
+    /// A thought that cannot be read is served without, and the rest come.
+    #[tokio::test]
+    async fn a_list_serves_the_rest_of_a_thought_that_cannot_be_read() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t"]).await;
+        for i in 0..5 {
+            let mut th = thought(&format!("th-{i}"), "t", ThoughtStatus::Pending, "occ");
+            th.updated_at = at(i);
+            svc.upsert_thought(th).await.unwrap();
+        }
+        let key = keys_saying(&svc, "THOUGHTS", "\"thought_id\":\"th-2\"")
+            .await
+            .remove(0);
+        svc.for_tests()
+            .put_fact("THOUGHTS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(ids(&svc, all()).await, ["th-4", "th-3", "th-1", "th-0"]);
+    }
 }

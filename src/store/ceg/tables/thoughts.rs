@@ -312,7 +312,7 @@ impl ThoughtService for CegBackend {
             }
         }
         let absence = self.absence();
-        self.store("list_thoughts", move |store| {
+        self.listing("list_thoughts", move |store| {
             absence.may_lack("list_thoughts");
             Ok(list_thoughts(
                 store,
@@ -360,7 +360,7 @@ impl ThoughtService for CegBackend {
             return Err(Error::InvalidArgument("thought_id required".into()));
         }
         let (id, absence) = (thought_id.to_owned(), self.absence());
-        self.store("get_descendants", move |store| {
+        self.listing("get_descendants", move |store| {
             absence.may_lack("get_descendants");
             let root_key = THOUGHTS.at(&[&id]);
             let Some(root) = THOUGHTS.get(store, &root_key)? else {
@@ -488,21 +488,23 @@ fn list_thoughts(
     );
 
     let mut items: Vec<Thought> = vec![];
-    THOUGHTS.each_group_in(store, &prefix, &from, &mut |mut group| {
-        let first = micros(group[0].text_opt("updated_at").ok().flatten());
-        if oldest.is_some_and(|o| first < o) {
-            return Ok(false);
-        }
-        group.sort_by(|a, b| text(b, "thought_id").cmp(text(a, "thought_id")));
-        for row in group.iter().filter(|r| passes(r, filter, cursor)) {
-            match to_thought(row) {
-                Ok(thought) => items.push(thought),
-                // served without it, and counted
-                Err(_) => absence.left_out("list_thoughts"),
+    THOUGHTS
+        .serving("list_thoughts")
+        .each_group_in(store, &prefix, &from, &mut |mut group| {
+            let first = micros(group[0].text_opt("updated_at").ok().flatten());
+            if oldest.is_some_and(|o| first < o) {
+                return Ok(false);
             }
-        }
-        Ok(items.len() < limit)
-    })?;
+            group.sort_by(|a, b| text(b, "thought_id").cmp(text(a, "thought_id")));
+            for row in group.iter().filter(|r| passes(r, filter, cursor)) {
+                match to_thought(row) {
+                    Ok(thought) => items.push(thought),
+                    // served without it, and counted
+                    Err(_) => absence.left_out("list_thoughts"),
+                }
+            }
+            Ok(items.len() < limit)
+        })?;
     items.truncate(limit);
     let next_cursor = (items.len() == limit)
         .then(|| {

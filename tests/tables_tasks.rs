@@ -1087,6 +1087,16 @@ mod below {
 
     struct TaskKey;
     impl TaskKey {
+        async fn of_id(svc: &CegBackend, id: &str) -> Vec<u8> {
+            for key in svc.for_tests().fact_keys("TASKS").await.unwrap() {
+                let raw = svc.for_tests().fact("TASKS", &key).await.unwrap().unwrap();
+                if String::from_utf8_lossy(&raw).contains(&format!("\"task_id\":\"{id}\"")) {
+                    return key;
+                }
+            }
+            panic!("no task {id}");
+        }
+
         /// The key of task "a": the one of two that is not the key of "b".
         async fn of(svc: &CegBackend) -> Vec<u8> {
             let keys = svc.for_tests().fact_keys("TASKS").await.unwrap();
@@ -1223,5 +1233,63 @@ mod below {
                 .len(),
             5 * rounds
         );
+    }
+
+    /// A list beside a writer that never stops names every task once: none left out, none twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_list_beside_a_writer_is_of_one_moment() {
+        let svc = Arc::new(on_ceg().await);
+        let clock = Arc::new(FixedClock::new(at(1_000)));
+        install(clock.clone());
+        for i in 0..300 {
+            let mut t = task(&format!("t-{i:03}"), TaskStatus::Pending, "occ");
+            t.updated_at = at(i);
+            svc.upsert_task(t).await.unwrap();
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (svc, stop, clock) = (svc.clone(), stop.clone(), clock.clone());
+            tokio::spawn(async move {
+                let mut n = 0_usize;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    clock.advance(std::time::Duration::from_secs(1));
+                    let status = if n % 2 == 0 {
+                        TaskStatus::Active
+                    } else {
+                        TaskStatus::Pending
+                    };
+                    svc.update_task_status(&format!("t-{:03}", (n * 7) % 300), status, None)
+                        .await
+                        .unwrap();
+                    n += 1;
+                }
+            })
+        };
+        for round in 0..60 {
+            let mut seen = ids(&*svc, all()).await;
+            assert_eq!(seen.len(), 300, "round {round}");
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), 300, "round {round}: one came twice");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        writer.await.unwrap();
+    }
+
+    /// A task that cannot be read is served without, and the rest come.
+    #[tokio::test]
+    async fn a_list_serves_the_rest_of_a_task_that_cannot_be_read() {
+        let svc = on_ceg().await;
+        for i in 0..5 {
+            let mut t = task(&format!("t-{i}"), TaskStatus::Pending, "occ");
+            t.updated_at = at(i);
+            svc.upsert_task(t).await.unwrap();
+        }
+        let key = TaskKey::of_id(&svc, "t-2").await;
+        svc.for_tests()
+            .put_fact("TASKS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(ids(&svc, all()).await, ["t-4", "t-3", "t-1", "t-0"]);
     }
 }

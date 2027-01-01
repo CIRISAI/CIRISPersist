@@ -335,7 +335,7 @@ impl TaskService for CegBackend {
             }
         }
         let absence = self.absence();
-        self.store("list_tasks", move |store| {
+        self.listing("list_tasks", move |store| {
             absence.may_lack("list_tasks");
             Ok(list_tasks(
                 store,
@@ -505,21 +505,23 @@ fn list_tasks(
     );
 
     let mut items: Vec<Task> = vec![];
-    TASKS.each_group_in(store, &prefix, &from, &mut |mut group| {
-        let first = micros(group[0].text_opt("updated_at").ok().flatten());
-        if oldest.is_some_and(|o| first < o) {
-            return Ok(false);
-        }
-        group.sort_by(|a, b| text(b, "task_id").cmp(text(a, "task_id")));
-        for row in group.iter().filter(|r| passes(r, filter, cursor)) {
-            match to_task(row) {
-                Ok(task) => items.push(task),
-                // served without it, and counted
-                Err(_) => absence.left_out("list_tasks"),
+    TASKS
+        .serving("list_tasks")
+        .each_group_in(store, &prefix, &from, &mut |mut group| {
+            let first = micros(group[0].text_opt("updated_at").ok().flatten());
+            if oldest.is_some_and(|o| first < o) {
+                return Ok(false);
             }
-        }
-        Ok(items.len() < limit)
-    })?;
+            group.sort_by(|a, b| text(b, "task_id").cmp(text(a, "task_id")));
+            for row in group.iter().filter(|r| passes(r, filter, cursor)) {
+                match to_task(row) {
+                    Ok(task) => items.push(task),
+                    // served without it, and counted
+                    Err(_) => absence.left_out("list_tasks"),
+                }
+            }
+            Ok(items.len() < limit)
+        })?;
     items.truncate(limit);
     let next_cursor = (items.len() == limit)
         .then(|| {

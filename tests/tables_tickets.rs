@@ -1230,4 +1230,85 @@ mod below {
             }
         }
     }
+
+    /// A list beside a writer names every ticket once, also the due ones whose deadline is put off: none left out, none twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_list_beside_a_writer_is_of_one_moment() {
+        let svc = Arc::new(on_ceg().await);
+        let clock = Arc::new(FixedClock::new(at(1_000)));
+        install(clock.clone());
+        for i in 0..300 {
+            let mut t = ticket(&format!("t-{i:03}"), TicketStatus::Pending);
+            t.last_updated = at(i);
+            t.deadline = Some(at(2_000 + i));
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (svc, stop, clock) = (svc.clone(), stop.clone(), clock.clone());
+            tokio::spawn(async move {
+                let mut n = 0_usize;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    clock.advance(std::time::Duration::from_secs(1));
+                    let mut t = ticket(&format!("t-{:03}", (n * 7) % 300), TicketStatus::Pending);
+                    t.deadline = Some(at(2_000 + 300 + n as i64));
+                    svc.upsert_ticket(t).await.unwrap();
+                    svc.update_ticket_status(
+                        &format!("t-{:03}", (n * 11) % 300),
+                        TicketStatus::InProgress,
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                    n += 1;
+                }
+            })
+        };
+        for round in 0..60 {
+            for due in [None, Some(at(10_000_000))] {
+                let mut f = all();
+                f.deadline_before = due;
+                let mut seen = ids(&*svc, f).await;
+                assert_eq!(seen.len(), 300, "round {round} {due:?}");
+                seen.sort();
+                seen.dedup();
+                assert_eq!(seen.len(), 300, "round {round} {due:?}: one came twice");
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        writer.await.unwrap();
+    }
+
+    /// A ticket that cannot be read is served without, and the rest come.
+    #[tokio::test]
+    async fn a_list_serves_the_rest_of_a_ticket_that_cannot_be_read() {
+        let svc = on_ceg().await;
+        for i in 0..5 {
+            let mut t = ticket(&format!("t-{i}"), TicketStatus::Pending);
+            t.last_updated = at(i);
+            t.deadline = Some(at(100 + i));
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        let mut found = None;
+        for key in svc.for_tests().fact_keys("TICKETS").await.unwrap() {
+            let raw = svc
+                .for_tests()
+                .fact("TICKETS", &key)
+                .await
+                .unwrap()
+                .unwrap();
+            if String::from_utf8_lossy(&raw).contains("\"ticket_id\":\"t-2\"") {
+                found = Some(key);
+            }
+        }
+        svc.for_tests()
+            .put_fact("TICKETS", &found.unwrap(), b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(ids(&svc, all()).await, ["t-4", "t-3", "t-1", "t-0"]);
+        let mut f = all();
+        f.deadline_before = Some(at(1_000));
+        assert_eq!(ids(&svc, f).await, ["t-4", "t-3", "t-1", "t-0"]);
+    }
 }
