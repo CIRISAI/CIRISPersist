@@ -17,7 +17,7 @@ It moves the SQLite store of Persist 63.10.0 into the CEG store, once and one wa
 | the wipe of a copy | `ceg-store/src/files/mover.rs`, feature `mover`, in step 1 |
 | what was left out, told at each open | the space `LEFT_AT_MOVE` (55), `News::left_at_move`, `Signal::LeftAtMove` |
 
-**What ran on 31 December** (Linux; section 8c has the numbers): the move of a store with something in every table that is moved; every kind of fact taken away, changed and added once more in a finished copy, each time found; a kill at each step and from
+**What ran on 31 December** (section 8c has the numbers; the kills and the cuts on macOS and Windows as well): the move of a store with something in every table that is moved; every kind of fact taken away, changed and added once more in a finished copy, each time found; a kill at each step and from
 outside, and power cuts under the new store; and SQLite beside a store that was moved in the middle of a random world, compared to its end.
 
 **The issue's boxes for step 4:**
@@ -26,10 +26,10 @@ outside, and power cuts under the new store; and SQLite beside a store that was 
 |---|---|
 | One way, from the SQLite store of the release it follows, going on where it was stopped, at any point | done, from 63.10.0's store |
 | Every answer compared before the old file goes. Until then nothing is deleted | done: every read of the store that can tell, then every line of every moved table both ways |
-| A phone's shape (17,000 rows, no folder for temporary files, a read-only root), 100,000 rows, and a disk with too little room, which must leave the old store working | the shape and 100,000 ran with statements alone (section 8b); too little room is a test. With facts: section 8c |
+| A phone's shape (17,000 rows, no folder for temporary files, a read-only root), 100,000 rows, and a disk with too little room, which must leave the old store working | the shape ran with statements and facts (section 8c), 100,000 with statements alone (section 8b); too little room is a test |
 | What was erased stays erased | done, as far as files go: section 8b, "the limit of writing over" |
 
-**Not tried:** a phone, Windows, a Mac, a store of a real node. See section 9.
+**Not tried:** a phone, a store of a real node. See section 9.
 
 ## In short
 
@@ -353,7 +353,7 @@ Then the app decides: a door "go on without these", with their names. **Nothing 
 
 ## 7. Other systems
 
-**Windows and Mac:** SQLite's lock, the deletion of an open file, and "write over, then delete" differ there. Nothing of the move counts as shown on them until it ran there. To be run on the fork: `tests/move_look.rs` now; later the table of "which store is in use", the lock with two processes, the wiping, the emptying, and the kills.
+**Windows and Mac:** SQLite's lock, the deletion of an open file, and "write over, then delete" differ there. So `tests/move_look.rs` and all of `tests/move_over.rs` ran on macOS 15 (ARM and Intel) and on Windows, every kill and every cut among it (section 8c). Two tests of `move_over` are for Unix alone. A phone was not tried.
 
 ## 8. What was decided, and what is open
 
@@ -449,8 +449,19 @@ fact**: it changes each column in turn, and some fact has to change.
 power cuts under the new store, and in `store::moving::tests` one fact gone, one changed and one too many in each of the spaces. No question sees a wrong fact in some of them (`BLOB_ROOM`, `STREAM_COUNT`, `ROOT_CHILD`, `HALTS`, `CONTENT_KEM`, `ROUTES`); the
 comparison line by line sees all.
 
-**In full, in the fork** (`ceg-store/ci/fork-move.yml`; it starts on a branch `move/...` there): every cut and every kill on Linux, macOS and Windows; the phone's shape with 17,000 statements and facts; power cuts in the files of both stores; forty random worlds with
-a moved side; and all planted mistakes: 71 in the move, 63 in what becomes of a line, 23 in the wipe. The numbers come in here when that run is through, and with them how much room a line of facts takes: the look reckons with 1,000 bytes for each, which is a guess.
+**In full, in the fork** (`ceg-store/ci/fork-move.yml`; it starts on a branch `move/...` there), on `2fcb831d`, nine jobs, none red:
+
+| what | where | result |
+|---|---|---|
+| every kill: 15 before the mark and 158 behind it | Linux, two Macs, Windows | after each one store is in use, whole, and the next call ends the move |
+| every power cut under the new store: 328 for 12 statements, 583 for 300, the mark at step 241 of 299 and 498 of 554 | the same four | the same |
+| cuts in the files of both stores: 1,773 of 8,865 operations of a move, all 539 of a rehearsal | Linux | the same |
+| a phone's shape: 17,000 statements and 18,027 facts in an old file of 94 MB, a read-only root, one volume with 250 MB free | Linux | moved with 69 MB of memory; 189 MB were asked for and 89 MB used |
+| forty random worlds with a moved side | Linux | no difference |
+| planted mistakes: 71 in the move, 63 in what becomes of a line, 23 in the wipe | Linux | all seen |
+
+**How long it takes:** of the phone's run 743 of 751 seconds went into the comparison. That program was built without any optimisation, so it says where the time goes and not how much a host will see.
+The look reckons with 1,000 bytes for a line of facts. By the numbers above that is more than enough.
 
 **What an independent review found on 31 December**, by reading, with SQLite asked beside it. Each has a test now, and a planted mistake that the test sees:
 
@@ -468,4 +479,4 @@ a moved side; and all planted mistakes: 71 in the move, 63 in what becomes of a 
 **Ran** (`measure/README.md` says how): the 152 tables and their lists; the order and the cursors of the feed; the mark on 63.9.0's code; where SQLite keeps deleted text; the exclusive lock; the emptying of the two files, and of free pages; the look of section 8a, the move of statements of section 8b, facts, bytes and questions of section 8c.
 The scripts for deleted text, the lock and the emptying used Python's SQLite 3.55, and the tests the system's 3.45.1.
 
-**Only read:** who writes each table, `sqlite_stat4`. **Not tried at all:** a phone, Windows, a Mac, a store of a real node. A browser's store (`HostStoreProfile::SingleProcess`) is not in this design.
+**Only read:** who writes each table, `sqlite_stat4`. **Not tried at all:** a phone, a store of a real node. A browser's store (`HostStoreProfile::SingleProcess`) is not in this design.
